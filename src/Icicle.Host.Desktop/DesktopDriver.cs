@@ -1,0 +1,357 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Gpu;
+using Icicle.Host.Native;
+
+namespace Icicle.Host.Desktop;
+
+public sealed record DesktopAppHostOptions
+{
+    public AppLaunchInputs App { get; init; } = new();
+    public DesktopWindowOptions Window { get; init; } = new();
+    public Func<NativeAppHost, IPlugin>? Editor { get; init; }
+    public double? FixedDt { get; init; }
+    public Action? OnAppsChanged { get; init; }
+    public ISystemFiles? SystemFiles { get; init; }
+    /// <summary>Native upscaler preference (<c>"auto"</c> or wire <see cref="UpscaleKind"/> name).</summary>
+    public string Upscaler { get; init; } = "auto";
+    public IDesktopNativeAddon? Addon { get; init; }
+    public bool WatchCode { get; init; } = true;
+}
+
+public sealed record RunDesktopAppOptions
+{
+    public DesktopAppHostOptions Host { get; init; } = new();
+    public int? MaxFrames { get; init; }
+    public UpscaleQuality? UpscaleQuality { get; init; }
+    public double? UpscaleSharpness { get; init; }
+    public HttpServeOptions? Http { get; init; }
+    public Action<string>? OnListening { get; init; }
+}
+
+public sealed record RunDesktopAppResult(
+    bool Ok,
+    string Host,
+    GpuAdapterPreference Adapter,
+    int Frames,
+    int PresentedFrames,
+    string Mode,
+    string UpscalerPreference,
+    DesktopUpscalerDiagnostic UpscalerDiagnostic,
+    DesktopUpscalerProbeSummary Probe,
+    string? Url = null);
+
+/// <summary>An App Host bound to one native GLFW window with routed input, miniaudio, and shared WindowTextures.</summary>
+public sealed class DesktopAppHost : IAsyncDisposable
+{
+    private readonly DesktopAudio? _audio;
+    private readonly InputFocusRouter _input;
+    private Action<double>? _pendingFrame;
+
+    private DesktopAppHost(
+        NativeAppHost appHost,
+        DesktopWindow window,
+        DesktopAudio? audio,
+        InputFocusRouter input)
+    {
+        AppHost = appHost;
+        Window = window;
+        _audio = audio;
+        _input = input;
+    }
+
+    public NativeAppHost AppHost { get; }
+    public DesktopWindow Window { get; }
+    public InputFocusRouter InputRouter => _input;
+    public DesktopAudio? Audio => _audio;
+
+    public static string DefaultDesktopAppName(string? title, AppLaunchInputs app)
+    {
+        if (!string.IsNullOrWhiteSpace(title) && !string.Equals(title, "Icicle Desktop", StringComparison.Ordinal))
+            return title;
+        if (app.GamePlugin is not null && !string.IsNullOrEmpty(app.GamePlugin.Name))
+            return app.GamePlugin.Name;
+        if (!string.IsNullOrEmpty(app.GamePath))
+        {
+            var resolved = Path.GetFullPath(app.GamePath);
+            var stem = Path.GetFileNameWithoutExtension(resolved);
+            if (!string.IsNullOrEmpty(stem)) return stem;
+        }
+        if (!string.IsNullOrEmpty(app.Root))
+        {
+            var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(app.Root)));
+            if (!string.IsNullOrEmpty(name)) return name;
+        }
+        return "icicle";
+    }
+
+    public static async Task<DesktopAppHost> CreateAsync(
+        DesktopAppHostOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var addon = options.Addon ?? DesktopNativeAddon.Load();
+        var gpuPref = options.App.GpuAdapter;
+        NativeAppHost? appHost = null;
+
+        async Task RequestEditorQuitAsync()
+        {
+            if (appHost is null) throw new InvalidOperationException("AppHost not ready.");
+            var send = appHost.Connect("editor");
+            const string msg = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"editor.run_command\",\"params\":{\"id\":\"app.quit\",\"interactive\":true}}";
+            var answer = await send(msg, CancellationToken.None).ConfigureAwait(false);
+            if (answer is null || JsonNode.Parse(answer) is not JsonObject obj || obj.ContainsKey("error"))
+                throw new InvalidOperationException(answer ?? "No answer from editor.");
+        }
+
+        var upscalerPref = string.IsNullOrEmpty(options.Upscaler) ? "auto" : options.Upscaler;
+        var upscaler = DesktopUpscaler.IsWgslOrNone(upscalerPref)
+            ? null
+            : DesktopUpscaler.Create(upscalerPref, addon);
+
+        DesktopWindow? window = null;
+        window = DesktopWindow.Create(addon, options.Window with
+        {
+            CreateSurface = options.Window.CreateSurface ?? (handle =>
+                NativeGpuFactory.Create(gpuPref).CreateCanvasContext(
+                    new NativeWindowHandle(handle.Kind, handle.WindowHandle, handle.DisplayHandle))),
+            OnCloseRequest = options.Editor is null
+                ? options.Window.OnCloseRequest
+                : () => _ = RequestEditorQuitAsync().ContinueWith(
+                    t =>
+                    {
+                        if (t.IsFaulted) window?.Control(new WindowControlParams("close"));
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default),
+        });
+
+        var presenter = options.Editor is null ? "main" : "editor";
+        var presenterTargets = new Dictionary<string, IPresentationTarget>(StringComparer.Ordinal)
+        {
+            ["main"] = window.Target,
+        };
+        var fontFallback = SystemFontFallback.Create();
+        var audio = DesktopAudio.Create(addon, headlessNull: options.Window.Headless);
+        var storage = new NativeStorage(appName: DefaultDesktopAppName(options.Window.Title, options.App));
+        var input = new InputFocusRouter(presenter, window.Input, (appId, winId) =>
+        {
+            var tex = appHost?.WindowTextures.Get(appId, winId);
+            return tex is null ? null : (tex.Width, tex.Height);
+        });
+
+        DesktopAppHost? wrapper = null;
+        Action<double>? earlyPending = null;
+
+        try
+        {
+            appHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+            {
+                Launch = options.App,
+                Editor = options.Editor is null
+                    ? null
+                    : host =>
+                    {
+                        appHost = host;
+                        return options.Editor(host);
+                    },
+                FixedDt = options.FixedDt,
+                WatchCode = options.WatchCode,
+                SystemFiles = options.SystemFiles ?? Icicle.Host.Native.SystemFiles.Create(),
+                RequestFrame = cb =>
+                {
+                    if (wrapper is not null) wrapper._pendingFrame = cb;
+                    else earlyPending = cb;
+                },
+                OnAppsChanged = () =>
+                {
+                    if (appHost is not null)
+                        input.Retain(appHost.Apps().Select(static a => (a.AppId, a.Instance)));
+                    options.OnAppsChanged?.Invoke();
+                },
+                Lend = appId => new LentHostOptions
+                {
+                    Name = "desktop",
+                    Input = input.InputFor(appId),
+                    FontFallback = cp => fontFallback(cp),
+                    Audio = audio,
+                    Storage = storage,
+                    Upscaler = upscaler,
+                    PresentationTargets = string.Equals(appId, presenter, StringComparison.Ordinal)
+                        ? presenterTargets
+                        : null,
+                },
+                BeforeDeviceDestroy = window.Dispose,
+                NativeWindow = new NativeWindowBridge
+                {
+                    Window = _ => ValueTask.FromResult<JsonNode?>(window.State().ToJson(input.Focus)),
+                    WindowControl = p =>
+                    {
+                        var action = p["action"]!.GetValue<string>();
+                        int? w = p["width"] is JsonValue wv && wv.TryGetValue<int>(out var wi) ? wi : null;
+                        int? h = p["height"] is JsonValue hv && hv.TryGetValue<int>(out var hi) ? hi : null;
+                        var edge = p["edge"] is JsonValue ev && ev.TryGetValue<string>(out var es) ? es : null;
+                        var done = window.Control(new WindowControlParams(action, w, h, edge));
+                        return ValueTask.FromResult<JsonNode?>(new JsonObject { ["done"] = done });
+                    },
+                    SetInputFocus = p =>
+                    {
+                        var appId = p["appId"]!.GetValue<string>();
+                        var winId = p["window"]!.GetValue<string>();
+                        var known = appHost?.Apps().Select(static a => a.AppId).ToArray() ?? [];
+                        if (!known.Contains(appId, StringComparer.Ordinal))
+                            throw IcicleError.UnknownName("App", appId, known, "appId");
+
+                        InputFocusRect? rect = null;
+                        if (p["rect"] is JsonObject ro)
+                        {
+                            var rx = ro["x"]?.GetValue<double>() ?? 0.0;
+                            var ry = ro["y"]?.GetValue<double>() ?? 0.0;
+                            var rw = ro["width"]?.GetValue<double>() ?? 0.0;
+                            var rh = ro["height"]?.GetValue<double>() ?? 0.0;
+                            if (!(rw > 0 && rh > 0))
+                                throw IcicleError.InvalidParams("rect", "must have a positive width and height");
+                            rect = new InputFocusRect(rx, ry, rw, rh);
+                        }
+                        input.SetFocus(new InputFocus(appId, winId, rect));
+                        return ValueTask.FromResult<JsonNode?>(null);
+                    },
+                },
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            audio?.Dispose();
+            window.Dispose();
+            throw;
+        }
+
+        input.Retain(appHost.Apps().Select(static a => (a.AppId, a.Instance)));
+        wrapper = new DesktopAppHost(appHost, window, audio, input) { _pendingFrame = earlyPending };
+        return wrapper;
+    }
+
+    /// <summary>Drains native window events, routes them through <see cref="InputFocusRouter"/>, and ticks Game Apps then Editor App.</summary>
+    public void Frame(double nowMs)
+    {
+        _input.Route(Window.Input.Drain());
+        var next = _pendingFrame;
+        _pendingFrame = null;
+        next?.Invoke(nowMs);
+    }
+
+    public async Task CloseAsync()
+    {
+        try
+        {
+            await AppHost.CloseAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _audio?.Dispose();
+            Window.Dispose();
+        }
+    }
+
+    public ValueTask DisposeAsync() => new(CloseAsync());
+}
+
+/// <summary>Desktop frame loop driver executing <c>PollGpu -> Route(Drain) -> Tick -> Flush(fixedDt)</c>.</summary>
+public static class DesktopDriver
+{
+    public static async Task<RunDesktopAppResult> RunAsync(
+        RunDesktopAppOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var hostOpts = options.Host;
+        var adapter = hostOpts.App.GpuAdapter;
+        var pref = string.IsNullOrEmpty(hostOpts.Upscaler) ? "auto" : hostOpts.Upscaler;
+
+        var probe = DesktopUpscaler.Probe(hostOpts.Addon);
+        var diag = DesktopUpscaler.Diagnose(pref, probe, adapter);
+        if (!diag.Available)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                diag.Reason ?? $"Upscaler \"{pref}\" is unavailable on this desktop host.",
+                hint: $"Choose one of: {string.Join(", ", diag.AvailableBackends.Select(static k => k.ToWireName()))}, or \"auto\".",
+                path: "upscaler");
+        }
+
+        HttpServing? server = null;
+        DesktopAppHost running = await DesktopAppHost.CreateAsync(hostOpts with
+        {
+            Upscaler = pref,
+            OnAppsChanged = () =>
+            {
+                server?.AppsChanged();
+                hostOpts.OnAppsChanged?.Invoke();
+            },
+        }, cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            if (options.Http is not null)
+            {
+                server = await InspectionTransport.ServeHttpAsync(running.AppHost, options.Http, cancellationToken).ConfigureAwait(false);
+                options.OnListening?.Invoke(server.Url);
+            }
+
+            var startTicks = Stopwatch.GetTimestamp();
+            var frames = 0;
+            while (!cancellationToken.IsCancellationRequested && !running.Window.CloseRequested)
+            {
+                if (options.MaxFrames.HasValue && frames >= options.MaxFrames.Value)
+                    break;
+
+                if (running.Window.PollGpu())
+                {
+                    await Task.Yield();
+                    await Task.Yield();
+                }
+
+                var presentedBefore = running.Window.Presentation.PresentedFrames;
+                running.Frame(Stopwatch.GetElapsedTime(startTicks).TotalMilliseconds);
+                frames++;
+
+                if (hostOpts.FixedDt.HasValue)
+                    await running.Window.FlushAsync().ConfigureAwait(false);
+
+                if (running.Window.Presentation.PresentedFrames != presentedBefore)
+                    await Task.Yield();
+                else
+                    await Task.Delay(1, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            await running.Window.FlushAsync().ConfigureAwait(false);
+            var summary = running.Window.Presentation;
+            return new RunDesktopAppResult(
+                Ok: true,
+                Host: "desktop",
+                Adapter: adapter,
+                Frames: frames,
+                PresentedFrames: summary.PresentedFrames,
+                Mode: summary.Mode,
+                UpscalerPreference: pref,
+                UpscalerDiagnostic: diag,
+                Probe: probe,
+                Url: server?.Url);
+        }
+        finally
+        {
+            try
+            {
+                if (server is not null)
+                    await server.CloseAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                await running.CloseAsync().ConfigureAwait(false);
+            }
+        }
+    }
+}

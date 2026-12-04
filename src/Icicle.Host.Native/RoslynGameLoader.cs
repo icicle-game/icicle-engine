@@ -1,0 +1,433 @@
+using System.Text;
+using Icicle.Core;
+using Icicle.IO;
+#if ICICLE_ROSLYN
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using System.Runtime.Loader;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+#endif
+
+namespace Icicle.Host.Native;
+
+/// <summary>One loaded revision of a Game <see cref="IPlugin"/> with its tracked source files and unload hook.</summary>
+public sealed class LoadedGameRevision : IDisposable
+{
+    private Action? _unload;
+
+    public LoadedGameRevision(
+        IPlugin plugin,
+        int revision,
+        IReadOnlyDictionary<string, string>? files = null,
+        Action? unload = null)
+    {
+        ArgumentNullException.ThrowIfNull(plugin);
+        Plugin = plugin;
+        Revision = revision;
+        Files = files ?? EmptyFiles;
+        _unload = unload;
+    }
+
+    public IPlugin Plugin { get; }
+    public int Revision { get; }
+    public IReadOnlyDictionary<string, string> Files { get; }
+
+    public void Unload() => Interlocked.Exchange(ref _unload, null)?.Invoke();
+
+    public void Dispose() => Unload();
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyFiles =
+        new Dictionary<string, string>(StringComparer.Ordinal);
+}
+
+/// <summary>A Project opened with a statically linked <see cref="IPlugin"/> (works under AOT compilation).</summary>
+public sealed record BundledProject(
+    OpenedProject Project,
+    IPlugin Game,
+    IReadOnlyList<AssetMount> Mounts,
+    string? StartSceneFile);
+
+/// <summary>Opens Projects and loads Game plugins from static bindings or dynamic C# sources.</summary>
+public static class GameLoader
+{
+    /// <summary>Opens the Project at <paramref name="dir"/>, or returns <see langword="null"/> when <paramref name="dir"/> is not a directory.</summary>
+    public static async Task<OpenedProject?> OpenProjectAsync(
+        string dir,
+        bool baked = true,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            return null;
+
+        var root = Path.GetFullPath(dir);
+        Task<string> ReadAsync(string relative) => ReadProjectTextAsync(root, relative, cancellationToken);
+        Task<IEnumerable<(string Path, string Id)>> IdsAsync(IReadOnlyList<string> dirs, IReadOnlyList<string> authored)
+        {
+            var scanner = new AssetIdScanner(root, dirs);
+            return Task.FromResult<IEnumerable<(string Path, string Id)>>(scanner.Scan(authored));
+        }
+
+        return await ProjectManifestCodec.OpenProjectAsync(root, ReadAsync, baked, IdsAsync).ConfigureAwait(false);
+    }
+
+    /// <summary>Resolves a Scene path (absolute or Project-relative) to its source or baked file path.</summary>
+    public static string SceneFileOf(OpenedProject project, string path)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrEmpty(path);
+        var resolved = Path.GetFullPath(path, project.Root);
+        var rel = Path.GetRelativePath(project.Root, resolved).Replace('\\', '/');
+        return Path.GetFullPath(project.SceneFile(rel), project.Root);
+    }
+
+    /// <summary>
+    /// Opens the Project at <paramref name="dir"/> bound directly to a statically compiled <paramref name="game"/>
+    /// plugin without dynamic source compilation (supported under <c>PublishAot=true</c>).
+    /// </summary>
+    public static async Task<BundledProject> OpenBundledProjectAsync(
+        string dir,
+        IPlugin game,
+        bool baked = true,
+        string? assetsOverride = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(game);
+        var project = await OpenProjectAsync(dir, baked: baked && assetsOverride is null, cancellationToken).ConfigureAwait(false)
+            ?? throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"\"{dir}\" is not a Project directory.",
+                hint: ProjectManifestCodec.NoProjectManifestHint);
+
+        var mounts = project.Baked
+            ? AssetMounts.BakedMounts(project.Root, project.Manifest)
+            : AssetMounts.ProjectMounts(project.Root, project.Manifest, assetsOverride is null ? null : Path.GetFullPath(assetsOverride));
+        var startScene = await project.GetStartScenePathAsync().ConfigureAwait(false);
+        var startSceneFile = startScene is null ? null : SceneFileOf(project, startScene);
+        return new BundledProject(project, game, mounts, startSceneFile);
+    }
+
+    /// <summary>Loads a Game <see cref="IPlugin"/> from a C# source directory or single <c>.cs</c> file.</summary>
+    public static LoadedGameRevision LoadFromSource(
+        string codeRootOrFile,
+        string? entryScriptPath = null,
+        int revision = 1,
+        CodeRevisionTracker? tracker = null)
+    {
+#if ICICLE_ROSLYN
+        return RoslynGameLoader.Load(codeRootOrFile, entryScriptPath, revision, tracker);
+#else
+        var stamps = CollectSourceStamps(codeRootOrFile, entryScriptPath);
+        tracker?.Record(revision, stamps);
+        throw new IcicleError(
+            IcicleErrorCodes.BadState,
+            "Dynamic C# compilation is unavailable in ahead-of-time published builds.",
+            hint: "Supply a compiled IPlugin via GameLoader.OpenBundledProjectAsync.");
+#endif
+    }
+
+    internal static Dictionary<string, string> CollectSourceStamps(string codeRootOrFile, string? entryScriptPath)
+    {
+        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        var full = Path.GetFullPath(codeRootOrFile);
+        if (File.Exists(full))
+        {
+            files[full] = CodeRevisionTracker.StampOf(full);
+            return files;
+        }
+        if (Directory.Exists(full))
+        {
+            WalkCsFiles(full, files);
+        }
+        if (!string.IsNullOrEmpty(entryScriptPath))
+        {
+            var entryFull = Path.GetFullPath(entryScriptPath);
+            files.TryAdd(entryFull, CodeRevisionTracker.StampOf(entryFull));
+        }
+        return files;
+    }
+
+    private static void WalkCsFiles(string dir, Dictionary<string, string> files)
+    {
+        var entries = new DirectoryInfo(dir).GetFileSystemInfos();
+        Array.Sort(entries, static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+        foreach (var entry in entries)
+        {
+            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                continue;
+            if (entry is DirectoryInfo sub)
+            {
+                if (!AssetId.IsPassedOver(sub.Name) &&
+                    !string.Equals(sub.Name, "bin", StringComparison.Ordinal) &&
+                    !string.Equals(sub.Name, "obj", StringComparison.Ordinal))
+                {
+                    WalkCsFiles(sub.FullName, files);
+                }
+            }
+            else if (entry is FileInfo file && file.Name.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                files[file.FullName] = $"{file.LastWriteTimeUtc.Ticks}:{file.Length}";
+            }
+        }
+    }
+
+    private static async Task<string> ReadProjectTextAsync(string root, string relative, CancellationToken ct)
+    {
+        var full = Path.Combine(root, relative);
+        try
+        {
+            return await File.ReadAllTextAsync(full, Encoding.UTF8, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new NotFoundError($"No file \"{relative}\".", ex);
+        }
+    }
+}
+
+#if ICICLE_ROSLYN
+/// <summary>
+/// Compiles a Project's <c>.cs</c> files in-memory with Roslyn into a collectible
+/// <see cref="AssemblyLoadContext"/> so each <see cref="NativeAppHost.RebuildAsync"/> can hot-reload
+/// and unload earlier revisions.
+/// </summary>
+public static class RoslynGameLoader
+{
+    private static readonly CSharpParseOptions ParseOptions =
+        new(LanguageVersion.Latest, DocumentationMode.None, SourceCodeKind.Regular);
+
+    /// <summary>Compiles all <c>.cs</c> files under <paramref name="codeRootOrFile"/> and resolves the Game <see cref="IPlugin"/>.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    public static LoadedGameRevision Load(
+        string codeRootOrFile,
+        string? entryScriptPath = null,
+        int revision = 1,
+        CodeRevisionTracker? tracker = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(codeRootOrFile);
+        var stamps = GameLoader.CollectSourceStamps(codeRootOrFile, entryScriptPath);
+        tracker?.Record(revision, stamps);
+
+        var sourcePaths = stamps
+            .Where(static kv => kv.Value != "none")
+            .Select(static kv => kv.Key)
+            .OrderBy(static p => p, StringComparer.Ordinal)
+            .ToArray();
+
+        if (sourcePaths.Length == 0)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Cannot load the Game \"{entryScriptPath ?? codeRootOrFile}\": no .cs source files were found.");
+        }
+
+        if (!string.IsNullOrEmpty(entryScriptPath))
+        {
+            var entryFull = Path.GetFullPath(entryScriptPath);
+            if (!File.Exists(entryFull))
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.InvalidInput,
+                    $"Cannot load the Game \"{entryScriptPath}\": file does not exist.");
+            }
+        }
+
+        var trees = new SyntaxTree[sourcePaths.Length];
+        for (var i = 0; i < sourcePaths.Length; i++)
+        {
+            var text = File.ReadAllText(sourcePaths[i], Encoding.UTF8);
+            trees[i] = CSharpSyntaxTree.ParseText(text, ParseOptions, path: sourcePaths[i], encoding: Encoding.UTF8);
+        }
+
+        var compilation = CSharpCompilation.Create(
+            $"IcicleGame_Rev{revision}_{Guid.NewGuid():N}",
+            trees,
+            CollectMetadataReferences(),
+            new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary,
+                optimizationLevel: OptimizationLevel.Debug,
+                nullableContextOptions: NullableContextOptions.Enable));
+
+        using var peStream = new MemoryStream();
+        using var pdbStream = new MemoryStream();
+        var emit = compilation.Emit(peStream, pdbStream);
+        if (!emit.Success)
+        {
+            var errors = emit.Diagnostics
+                .Where(static d => d.Severity == DiagnosticSeverity.Error)
+                .Select(static d => d.ToString())
+                .ToArray();
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Cannot compile the Game \"{entryScriptPath ?? codeRootOrFile}\":\n{string.Join('\n', errors)}");
+        }
+
+        peStream.Position = 0;
+        pdbStream.Position = 0;
+
+        var alc = new CollectibleGameLoadContext(revision);
+        try
+        {
+            var assembly = alc.LoadFromStream(peStream, pdbStream);
+            var stem = !string.IsNullOrEmpty(entryScriptPath)
+                ? Path.GetFileNameWithoutExtension(entryScriptPath)
+                : (File.Exists(codeRootOrFile) ? Path.GetFileNameWithoutExtension(codeRootOrFile) : null);
+            var plugin = DiscoverPlugin(assembly, stem, entryScriptPath ?? codeRootOrFile);
+            return new LoadedGameRevision(plugin, revision, stamps, alc.Unload);
+        }
+        catch
+        {
+            alc.Unload();
+            throw;
+        }
+    }
+
+    [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    private static List<MetadataReference> CollectMetadataReferences()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var refs = new List<MetadataReference>();
+
+        void AddPath(string? path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                return;
+            var fileName = Path.GetFileName(path);
+            if (seen.Add(fileName))
+                refs.Add(MetadataReference.CreateFromFile(path));
+        }
+
+        foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (asm.IsDynamic) continue;
+            var name = asm.GetName().Name;
+            if (name is not null && name.StartsWith("IcicleGame_Rev", StringComparison.Ordinal))
+                continue;
+            try
+            {
+                AddPath(asm.Location);
+            }
+            catch
+            {
+                // Ignore assemblies without a backing file path.
+            }
+        }
+
+        if (Directory.Exists(AppContext.BaseDirectory))
+        {
+            foreach (var dll in Directory.EnumerateFiles(AppContext.BaseDirectory, "Icicle.*.dll"))
+                AddPath(dll);
+        }
+
+        if (AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") is string tpa)
+        {
+            foreach (var path in tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+                AddPath(path);
+        }
+
+        return refs;
+    }
+
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
+    private static IPlugin DiscoverPlugin(Assembly assembly, string? entryStem, string label)
+    {
+        var candidates = new List<(Type Type, int Priority, Func<IPlugin> Create)>();
+        const BindingFlags staticFlags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
+
+        foreach (var type in assembly.GetTypes())
+        {
+            if (type.IsGenericTypeDefinition || type.IsNestedPrivate)
+                continue;
+
+            var nameMatch = !string.IsNullOrEmpty(entryStem) &&
+                (string.Equals(type.Name, entryStem, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(type.Name, $"{entryStem}Plugin", StringComparison.OrdinalIgnoreCase));
+            var basePrio = nameMatch ? 0 : 10;
+
+            var createMethod = type.GetMethod("CreatePlugin", staticFlags, binder: null, Type.EmptyTypes, null);
+            if (createMethod is not null && typeof(IPlugin).IsAssignableFrom(createMethod.ReturnType))
+            {
+                candidates.Add((type, basePrio + 0, () =>
+                    (IPlugin)(createMethod.Invoke(null, null)
+                        ?? throw new InvalidOperationException($"{type.FullName}.CreatePlugin() returned null."))));
+                continue;
+            }
+
+            var defaultProp = type.GetProperty("Default", staticFlags);
+            if (defaultProp is not null && defaultProp.GetMethod is not null &&
+                typeof(IPlugin).IsAssignableFrom(defaultProp.PropertyType))
+            {
+                candidates.Add((type, basePrio + 1, () =>
+                    (IPlugin)(defaultProp.GetValue(null)
+                        ?? throw new InvalidOperationException($"{type.FullName}.Default was null."))));
+                continue;
+            }
+
+            var defaultField = type.GetField("Default", staticFlags);
+            if (defaultField is not null && typeof(IPlugin).IsAssignableFrom(defaultField.FieldType))
+            {
+                candidates.Add((type, basePrio + 1, () =>
+                    (IPlugin)(defaultField.GetValue(null)
+                        ?? throw new InvalidOperationException($"{type.FullName}.Default was null."))));
+                continue;
+            }
+
+            if (!type.IsAbstract && !type.IsInterface && typeof(IPlugin).IsAssignableFrom(type))
+            {
+                var ctor = type.GetConstructor(
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                    binder: null,
+                    Type.EmptyTypes,
+                    null);
+                if (ctor is not null)
+                {
+                    candidates.Add((type, basePrio + 2, () => (IPlugin)ctor.Invoke(null)));
+                }
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Cannot load the Game \"{label}\": no type implements IPlugin or exports static CreatePlugin() / Default.");
+        }
+
+        candidates.Sort(static (a, b) =>
+        {
+            var cmp = a.Priority.CompareTo(b.Priority);
+            return cmp != 0 ? cmp : string.CompareOrdinal(a.Type.FullName, b.Type.FullName);
+        });
+
+        try
+        {
+            return candidates[0].Create();
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is not null)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Cannot load the Game \"{label}\": {ex.InnerException.Message}",
+                innerException: ex.InnerException);
+        }
+        catch (Exception ex) when (ex is not IcicleError)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Cannot load the Game \"{label}\": {ex.Message}",
+                innerException: ex);
+        }
+    }
+
+    private sealed class CollectibleGameLoadContext(int revision)
+        : AssemblyLoadContext($"icicle-game-rev-{revision}", isCollectible: true)
+    {
+        protected override Assembly? Load(AssemblyName assemblyName) => null;
+    }
+}
+#endif

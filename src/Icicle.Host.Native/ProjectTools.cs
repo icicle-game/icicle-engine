@@ -1,0 +1,872 @@
+using System.Buffers;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.IO;
+
+namespace Icicle.Host.Native;
+
+public sealed record ProjectIdsResult(
+    IReadOnlyList<string> Changes,
+    IReadOnlyList<string> Problems);
+
+public sealed record BakeResult(
+    IReadOnlyList<string> Problems,
+    int Assets);
+
+public sealed record ImportedFile(string Source, string Path);
+public sealed record FailedImport(string Source, string Error);
+
+public sealed record ImportFilesResult(
+    IReadOnlyList<ImportedFile> Imported,
+    IReadOnlyList<FailedImport> Failed)
+{
+    public JsonObject ToJson()
+    {
+        var importedArr = new JsonArray();
+        foreach (var item in Imported)
+            importedArr.Add((JsonNode?)new JsonObject { ["source"] = item.Source, ["path"] = item.Path });
+        var failedArr = new JsonArray();
+        foreach (var item in Failed)
+            failedArr.Add((JsonNode?)new JsonObject { ["source"] = item.Source, ["error"] = item.Error });
+        return new JsonObject { ["imported"] = importedArr, ["failed"] = failedArr };
+    }
+}
+
+/// <summary>Inspects, assigns, and verifies Project Asset Ids offline without starting the GPU.</summary>
+public static class ProjectIds
+{
+    public static Task<IReadOnlyList<(string Id, string Path)>> ListAssetIdsAsync(
+        string dir,
+        IPlugin? gamePlugin = null,
+        IReadOnlyList<PluginRef>? extraPlugins = null,
+        CancellationToken cancellationToken = default) =>
+        WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
+        {
+            var files = await app.Assets.ListFilesAsync(cancellationToken).ConfigureAwait(false);
+            var list = new List<(string Id, string Path)>();
+            foreach (var path in files)
+            {
+                if (!own(path)) continue;
+                var id = app.Assets.Index.IdOf(path);
+                if (id is not null)
+                    list.Add((id, path));
+            }
+            return (IReadOnlyList<(string Id, string Path)>)list;
+        }, cancellationToken);
+
+    public static Task<ProjectIdsResult> AssignProjectIdsAsync(
+        string dir,
+        bool fix = false,
+        IPlugin? gamePlugin = null,
+        IReadOnlyList<PluginRef>? extraPlugins = null,
+        CancellationToken cancellationToken = default) =>
+        WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
+        {
+            var res = await AssetAssigner.AssignIdsAsync(app.Assets, new AssignIdsOptions(Fix: fix)).ConfigureAwait(false);
+            var rewritten = await RewritePathRefsAsync(app.Assets, own, cancellationToken).ConfigureAwait(false);
+
+            var changes = new List<string>();
+            foreach (var a in res.Assigned)
+            {
+                if (!own(a.Path)) continue;
+                var suffix = a.CopyOf is not null ? $" (a copy of {a.CopyOf})" : string.Empty;
+                changes.Add($"{a.Id} {a.Path}{suffix}");
+            }
+            foreach (var file in rewritten)
+                changes.Add($"Rewrote the references in {file}");
+
+            var problems = res.Problems
+                .Where(p => own(p.Path))
+                .Select(static p => $"{p.Path}: {p.Problem}.")
+                .ToArray();
+
+            return new ProjectIdsResult(changes, problems);
+        }, cancellationToken);
+
+    public static Task<IReadOnlyList<string>> CheckProjectIdsAsync(
+        string dir,
+        IPlugin? gamePlugin = null,
+        IReadOnlyList<PluginRef>? extraPlugins = null,
+        CancellationToken cancellationToken = default) =>
+        WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
+        {
+            var res = await AssetAssigner.AssignIdsAsync(app.Assets, new AssignIdsOptions(DryRun: true)).ConfigureAwait(false);
+            var broken = (await AssetAuthoring.FindBrokenRefsAsync(app.Assets).ConfigureAwait(false))
+                .Where(b => own(b.File))
+                .ToArray();
+
+            var issues = new List<string>();
+            foreach (var a in res.Assigned)
+            {
+                if (!own(a.Path)) continue;
+                issues.Add(a.CopyOf is not null
+                    ? $"{a.Path}: is a copy of {a.CopyOf} with its Asset Id."
+                    : $"{a.Path}: has no Asset Id.");
+            }
+            foreach (var p in res.Problems)
+            {
+                if (!own(p.Path)) continue;
+                if (broken.Any(b => b.Reason == "duplicate_id" && string.Equals(b.File, p.Path, StringComparison.Ordinal)))
+                    continue;
+                issues.Add($"{p.Path}: {p.Problem}.");
+            }
+            foreach (var b in broken)
+                issues.Add(ProjectBaker.BrokenRefText(b));
+
+            return (IReadOnlyList<string>)issues;
+        }, cancellationToken);
+
+    internal static async Task<List<string>> RewritePathRefsAsync(
+        AssetStore store,
+        Func<string, bool> own,
+        CancellationToken cancellationToken)
+    {
+        var rewritten = new List<string>();
+        var files = await store.ListFilesAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var file in files)
+        {
+            if (!own(file) || !AssetId.MayHoldAssetId(file, store.AuthoredEndings))
+                continue;
+            string text;
+            try
+            {
+                text = Encoding.UTF8.GetString(await store.ReadFileAsync(file, cancellationToken).ConfigureAwait(false));
+            }
+            catch
+            {
+                continue;
+            }
+            var updated = AssetReference.RewriteStrings(text, s =>
+            {
+                var parts = AssetReference.TryParseParts(s);
+                if (parts is null || AssetId.IsValid(parts.Target))
+                    return null;
+                var id = store.Index.IdOf(parts.Target);
+                return id is null ? null : $"{parts.Kind}:{id}{parts.Name}";
+            });
+            if (updated is not null && !string.Equals(updated, text, StringComparison.Ordinal))
+            {
+                await store.WriteFileAsync(file, Encoding.UTF8.GetBytes(updated), cancellationToken).ConfigureAwait(false);
+                rewritten.Add(file);
+            }
+        }
+        return rewritten;
+    }
+
+    internal static async Task<T> WithProjectAppAsync<T>(
+        string dir,
+        IPlugin? gamePlugin,
+        IReadOnlyList<PluginRef>? extraPlugins,
+        Func<App, Func<string, bool>, Task<T>> use,
+        CancellationToken cancellationToken)
+    {
+        var project = await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
+            ?? throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"\"{dir}\" is not a Project directory.",
+                hint: ProjectManifestCodec.NoProjectManifestHint);
+
+        LoadedGameRevision? loaded = null;
+        try
+        {
+            IPlugin plugin;
+            if (gamePlugin is not null)
+            {
+                plugin = gamePlugin;
+            }
+            else
+            {
+                string gameRel;
+                try
+                {
+                    gameRel = await project.GetGamePathAsync().ConfigureAwait(false);
+                }
+                catch (IcicleError err) when (err.Candidates is { Count: > 0 })
+                {
+                    gameRel = err.Candidates[0];
+                }
+                var codeDir = Path.Combine(project.Root, project.Manifest.CodeDir);
+                loaded = GameLoader.LoadFromSource(codeDir, Path.Combine(project.Root, gameRel));
+                plugin = loaded.Plugin;
+            }
+
+            var plugins = new List<PluginRef>
+            {
+                AssetDirectoryPlugin.Create(AssetMounts.ProjectMounts(project.Root, project.Manifest)),
+                PluginRef.From(plugin),
+            };
+            if (extraPlugins is not null)
+                plugins.AddRange(extraPlugins);
+
+            await using var app = App.Create(new AppOptions(
+                plugins,
+                Host: new NativeHost(new NativeHostOptions { Root = project.Root }),
+                ExecutorMode: ExecutorMode.Single));
+            await app.Assets.StartIdsAsync(cancellationToken).ConfigureAwait(false);
+            return await use(app, AssetMounts.OwnFile(project.Manifest)).ConfigureAwait(false);
+        }
+        finally
+        {
+            loaded?.Unload();
+        }
+    }
+}
+
+/// <summary>Offline content-hashed asset baker producing <c>baked/&lt;sha256[..32]&gt;.bin</c> and <c>baked/manifest.json</c>.</summary>
+public static class ProjectBaker
+{
+    private static readonly JsonWriterOptions IndentedJson = new()
+    {
+        Indented = true,
+        IndentSize = 2,
+        NewLine = "\n",
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    public static string BrokenRefText(BrokenAssetRef b)
+    {
+        var reason = b.Reason switch
+        {
+            "unknown_kind" => "names no registered Asset Kind",
+            "unknown_id" => "names an Asset Id no file has",
+            "duplicate_id" => "is an Asset Id several files have",
+            "path_ref" => "names a file by its path",
+            "missing_file" => "names a missing file",
+            "missing_asset" => "names an Asset its file does not make",
+            "wrong_kind" => "names an Asset of another kind",
+            _ => b.Reason,
+        };
+        return $"{b.File}: \"{b.Ref}\" {reason}.";
+    }
+
+    public static async Task<BakeResult> BakeAsync(
+        string dir,
+        string? outDir = null,
+        IReadOnlyList<PluginRef>? extraPlugins = null,
+        IPlugin? gamePlugin = null,
+        CancellationToken cancellationToken = default)
+    {
+        var project = await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
+            ?? throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"\"{dir}\" is not a Project directory.",
+                hint: ProjectManifestCodec.NoProjectManifestHint);
+
+        var outputRoot = Path.GetFullPath(outDir ?? Path.Combine(project.Root, "dist"));
+        var bakedDir = Path.Combine(outputRoot, "baked");
+        var manifestFile = Path.Combine(bakedDir, "manifest.json");
+
+        string? preservedGame = null;
+        if (File.Exists(manifestFile))
+        {
+            try
+            {
+                var prevText = await File.ReadAllTextAsync(manifestFile, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+                preservedGame = AssetManifest.Parse(prevText).Game;
+            }
+            catch
+            {
+                // Corrupt or unreadable previous manifest is overwritten.
+            }
+        }
+
+        if (preservedGame is null)
+        {
+            if (File.Exists(manifestFile))
+                File.Delete(manifestFile);
+        }
+        else
+        {
+            await WriteManifestAsync(
+                manifestFile,
+                new AssetManifest(AssetManifest.CurrentFormat, new Dictionary<string, string>(), new Dictionary<string, string>(), preservedGame),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        return await ProjectIds.WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
+        {
+            var broken = (await AssetAuthoring.FindBrokenRefsAsync(app.Assets).ConfigureAwait(false))
+                .Where(b => own(b.File))
+                .ToArray();
+            if (broken.Length > 0)
+                return new BakeResult(broken.Select(BrokenRefText).ToArray(), 0);
+
+            var store = app.Assets;
+            var allFiles = await store.ListFilesAsync(cancellationToken).ConfigureAwait(false);
+            var assetsPrefix = $"{project.Manifest.AssetsDir}/";
+            var codePrefix = $"{project.Manifest.CodeDir}/";
+
+            var files = new List<string>();
+            foreach (var f in allFiles)
+            {
+                if (f.StartsWith(assetsPrefix, StringComparison.Ordinal))
+                    files.Add(f);
+                else if (f.StartsWith(codePrefix, StringComparison.Ordinal) && store.IdHolderOf(f) is not null)
+                    files.Add(f);
+            }
+
+            var written = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            var writtenChunks = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            var problems = new List<string>();
+            var mappers = app.Registry.GetEntries(MaterialMapperDefinition.Kind)
+                .Where(static e => e.Enabled)
+                .Select(static e => e.Value)
+                .ToArray();
+
+            async Task<string> WriteHashedAsync(byte[] bytes)
+            {
+                var hash = Convert.ToHexStringLower(SHA256.HashData(bytes))[..32];
+                var fileName = $"{hash}.bin";
+                await AtomicFile.WriteWholeAsync(Path.Combine(bakedDir, fileName), bytes, cancellationToken).ConfigureAwait(false);
+                return fileName;
+            }
+
+            foreach (var file in files)
+            {
+                if (AssetId.IsSidecar(file)) continue;
+                var kind = store.FindKindForFile(file);
+                if (kind is { IsCode: true }) continue;
+
+                var importer = store.FindImporterForFile(file);
+                if (importer is null)
+                {
+                    var raw = await store.ReadFileAsync(file, cancellationToken).ConfigureAwait(false);
+                    written[file] = await WriteHashedAsync(raw).ConfigureAwait(false);
+                    continue;
+                }
+
+                ImportResult imported;
+                try
+                {
+                    imported = await ImportPipeline.ImportAssetAsync(
+                        importer,
+                        file,
+                        p => store.ReadFileAsync(p, cancellationToken),
+                        mappers,
+                        k => store.FindKind(k)?.BakedVersion ?? 0).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    problems.Add($"\"{file}\" failed to import: {ex.Message}");
+                    continue;
+                }
+
+                foreach (var (name, bytes) in imported.Assets)
+                {
+                    var key = name.Length == 0 ? file : $"{file}#{name}";
+                    written[key] = await WriteHashedAsync(bytes).ConfigureAwait(false);
+                }
+
+                if (imported.ChunkIds is { Count: > 0 } chunkIds)
+                {
+                    foreach (var chunkId in chunkIds)
+                    {
+                        byte[]? chunkBytes = null;
+                        if (imported.Chunks is not null)
+                            imported.Chunks.TryGetValue(chunkId, out chunkBytes);
+                        chunkBytes ??= await store.ReadChunkAsync(file, chunkId, cancellationToken).ConfigureAwait(false);
+                        if (chunkBytes is null)
+                        {
+                            problems.Add($"\"{file}\" is missing emitted chunk \"{chunkId}\".");
+                            continue;
+                        }
+                        writtenChunks[$"{file}#{chunkId}"] = await WriteHashedAsync(chunkBytes).ConfigureAwait(false);
+                    }
+                }
+            }
+
+            if (problems.Count > 0)
+                return new BakeResult(problems, 0);
+
+            var ids = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (var key in written.Keys)
+            {
+                var hashIdx = key.IndexOf('#');
+                var sourceFile = hashIdx < 0 ? key : key[..hashIdx];
+                if (ids.ContainsKey(sourceFile)) continue;
+                var id = store.Index.IdOf(sourceFile) ?? store.Index.HeldBy(sourceFile);
+                if (id is not null)
+                    ids[sourceFile] = id;
+            }
+
+            var manifest = new AssetManifest(
+                AssetManifest.CurrentFormat,
+                written,
+                ids,
+                preservedGame,
+                writtenChunks.Count > 0 ? writtenChunks : null);
+            await WriteManifestAsync(manifestFile, manifest, cancellationToken).ConfigureAwait(false);
+            return new BakeResult([], written.Count);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static Task WriteManifestAsync(string file, AssetManifest manifest, CancellationToken ct)
+    {
+        var buffer = new ArrayBufferWriter<byte>(256);
+        using (var writer = new Utf8JsonWriter(buffer, IndentedJson))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("format", manifest.Format);
+            if (manifest.Game is not null)
+                writer.WriteString("game", manifest.Game);
+            writer.WriteStartObject("assets");
+            foreach (var (k, v) in manifest.Assets.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                writer.WriteString(k, v);
+            writer.WriteEndObject();
+            writer.WriteStartObject("ids");
+            foreach (var (k, v) in manifest.Ids.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                writer.WriteString(k, v);
+            writer.WriteEndObject();
+            if (manifest.Chunks is { Count: > 0 })
+            {
+                writer.WriteStartObject("chunks");
+                foreach (var (k, v) in manifest.Chunks.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                    writer.WriteString(k, v);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+        }
+        var output = new byte[buffer.WrittenCount + 1];
+        buffer.WrittenSpan.CopyTo(output);
+        output[^1] = (byte)'\n';
+        return AtomicFile.WriteWholeAsync(file, output, ct);
+    }
+}
+
+/// <summary>Copies external files into a Project directory with unique <c>-2/-3</c> collision suffixes.</summary>
+public static class FileImporter
+{
+    public static async Task<ImportFilesResult> ImportAsync(
+        string root,
+        IReadOnlyList<string> dirs,
+        IReadOnlyList<string> paths,
+        string folder,
+        IReadOnlyList<string>? claimedEndings = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(root);
+        ArgumentNullException.ThrowIfNull(dirs);
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentNullException.ThrowIfNull(folder);
+
+        var normalized = NormalizePosix(folder);
+        var matchDir = dirs.FirstOrDefault(d =>
+            string.Equals(normalized, d, StringComparison.Ordinal) ||
+            normalized.StartsWith($"{d}/", StringComparison.Ordinal));
+        if (matchDir is null)
+        {
+            var names = string.Join(" or ", dirs.Select(d => $"\"{d}\""));
+            throw IcicleError.InvalidParams("folder", $"must be {names} or a directory in it, not \"{folder}\"");
+        }
+        if (normalized.Split('/').Any(AssetId.IsPassedOver))
+            throw IcicleError.InvalidParams("folder", "is in a dot directory or node_modules, where no Asset is found");
+
+        string destDir;
+        if (string.Equals(normalized, matchDir, StringComparison.Ordinal))
+        {
+            destDir = Path.Combine(root, normalized);
+        }
+        else
+        {
+            var sub = normalized[(matchDir.Length + 1)..];
+            try
+            {
+                destDir = new RootFs(Path.Combine(root, matchDir), new RootFsOptions(Label: "Project")).Inside(sub);
+            }
+            catch (Exception ex)
+            {
+                throw IcicleError.InvalidParams("folder", $"cannot be imported into: {ex.Message.TrimEnd('.')}");
+            }
+        }
+
+        var imported = new List<ImportedFile>();
+        var failed = new List<FailedImport>();
+        foreach (var source in paths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Path.IsPathRooted(source))
+            {
+                failed.Add(new FailedImport(source, $"\"{source}\" is not an absolute path."));
+                continue;
+            }
+            if (!File.Exists(source))
+            {
+                failed.Add(new FailedImport(source, $"Source file \"{source}\" does not exist."));
+                continue;
+            }
+
+            Directory.CreateDirectory(destDir);
+            var (stem, ext) = SplitEnding(Path.GetFileName(source), claimedEndings);
+            for (var n = 1; ; n++)
+            {
+                var fileName = n == 1 ? $"{stem}{ext}" : $"{stem}-{n}{ext}";
+                var targetPath = Path.Combine(destDir, fileName);
+                try
+                {
+                    await using var dst = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    await using var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    await src.CopyToAsync(dst, cancellationToken).ConfigureAwait(false);
+                    imported.Add(new ImportedFile(source, $"{normalized}/{fileName}"));
+                    break;
+                }
+                catch (IOException) when (File.Exists(targetPath))
+                {
+                    continue;
+                }
+                catch (Exception ex)
+                {
+                    failed.Add(new FailedImport(source, ex.Message));
+                    break;
+                }
+            }
+        }
+
+        return new ImportFilesResult(imported, failed);
+    }
+
+    private static (string Stem, string Ext) SplitEnding(string fileName, IReadOnlyList<string>? claimedEndings)
+    {
+        if (claimedEndings is { Count: > 0 })
+        {
+            string? longest = null;
+            foreach (var e in claimedEndings)
+            {
+                if (fileName.Length > e.Length &&
+                    fileName.EndsWith(e, StringComparison.OrdinalIgnoreCase) &&
+                    (longest is null || e.Length > longest.Length))
+                {
+                    longest = e;
+                }
+            }
+            if (longest is not null)
+                return (fileName[..^longest.Length], fileName[^longest.Length..]);
+        }
+
+        var dot = fileName.LastIndexOf('.');
+        return dot > 0 ? (fileName[..dot], fileName[dot..]) : (fileName, string.Empty);
+    }
+
+    private static string NormalizePosix(string path)
+    {
+        var segs = new List<string>();
+        foreach (var part in path.Replace('\\', '/').Split('/'))
+        {
+            if (part.Length == 0 || part == ".") continue;
+            if (part == ".." && segs.Count > 0 && segs[^1] != "..") segs.RemoveAt(segs.Count - 1);
+            else segs.Add(part);
+        }
+        return string.Join('/', segs);
+    }
+}
+
+public sealed record PublishStageOptions(
+    string ProjectDir,
+    string OutDir,
+    string Suffix,
+    string? Name = null,
+    bool Bake = true,
+    IPlugin? GamePlugin = null,
+    IReadOnlyList<PluginRef>? ExtraPlugins = null);
+
+public sealed class PublishStageContext(
+    string projectDir,
+    OpenedProject opened,
+    string name,
+    string outRoot,
+    string outputDir,
+    bool shouldBake,
+    IPlugin? gamePlugin,
+    IReadOnlyList<PluginRef>? extraPlugins)
+{
+    public string ProjectDir { get; } = projectDir;
+    public OpenedProject Opened { get; } = opened;
+    public string Name { get; } = name;
+    public string OutRoot { get; } = outRoot;
+    public string OutputDir { get; } = outputDir;
+    public bool ShouldBake { get; } = shouldBake;
+
+    public async Task<int> BakeIntoAsync(string destDir, CancellationToken cancellationToken = default)
+    {
+        var result = await ProjectBaker.BakeAsync(ProjectDir, destDir, extraPlugins, gamePlugin, cancellationToken).ConfigureAwait(false);
+        if (result.Problems.Count > 0)
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, string.Join('\n', result.Problems));
+        return result.Assets;
+    }
+}
+
+/// <summary>Validates a publish staging target and rolls back partial outputs on failure.</summary>
+public static class PublishStage
+{
+    private static readonly StringComparison PathCmp =
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+    public static bool ContainsPath(string parent, string child)
+    {
+        var p = Path.TrimEndingDirectorySeparator(Path.GetFullPath(parent));
+        var c = Path.TrimEndingDirectorySeparator(Path.GetFullPath(child));
+        return string.Equals(p, c, PathCmp) ||
+            c.StartsWith(p + Path.DirectorySeparatorChar, PathCmp);
+    }
+
+    public static async Task<T> WithPublishTargetAsync<T>(
+        PublishStageOptions options,
+        Func<PublishStageContext, Task<T>> run,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(run);
+
+        var projectDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.ProjectDir));
+        var opened = await GameLoader.OpenProjectAsync(projectDir, baked: false, cancellationToken).ConfigureAwait(false)
+            ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"\"{projectDir}\" is not a Project.");
+
+        var name = string.IsNullOrEmpty(options.Name) ? Path.GetFileName(projectDir) : options.Name;
+        var outRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.OutDir));
+        var outputDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(outRoot, $"{name}-{options.Suffix}")));
+
+        if (ContainsPath(outputDir, projectDir))
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Output directory \"{outputDir}\" cannot contain the Project directory.");
+        }
+
+        var hadOutRoot = Directory.Exists(outRoot);
+        var stage = new PublishStageContext(
+            projectDir, opened, name, outRoot, outputDir, options.Bake, options.GamePlugin, options.ExtraPlugins);
+
+        try
+        {
+            return await run(stage).ConfigureAwait(false);
+        }
+        catch
+        {
+            try
+            {
+                if (Directory.Exists(outputDir))
+                    Directory.Delete(outputDir, recursive: true);
+            }
+            catch
+            {
+                // Preserve original publish error during rollback.
+            }
+            if (!hadOutRoot)
+            {
+                try
+                {
+                    if (Directory.Exists(outRoot) && !Directory.EnumerateFileSystemEntries(outRoot).Any())
+                        Directory.Delete(outRoot, recursive: false);
+                }
+                catch
+                {
+                    // Preserve original publish error during rollback.
+                }
+            }
+            throw;
+        }
+    }
+}
+
+public sealed record ProcessLaunchResult(int? ExitCode, string Stdout);
+
+public delegate Task<ProcessLaunchResult> ProcessLauncher(
+    string command,
+    IReadOnlyList<string> args,
+    bool stayDetached = false,
+    CancellationToken cancellationToken = default);
+
+/// <summary>OS file manager, external code editor, and native file dialog abstraction.</summary>
+public interface ISystemFiles
+{
+    Task RevealAsync(string path, bool isDirectory, CancellationToken cancellationToken = default);
+    Task OpenCodeAsync(string path, string projectRoot, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<string>> PickFilesAsync(bool folder = false, bool multiple = false, CancellationToken cancellationToken = default);
+}
+
+/// <summary>Cross-platform <see cref="ISystemFiles"/> factory launching OS utilities without a shell.</summary>
+public static class SystemFiles
+{
+    public static ISystemFiles Create(
+        OSPlatform? platform = null,
+        ProcessLauncher? launch = null,
+        string? codeEditor = null) =>
+        new DefaultSystemFiles(
+            platform ?? CurrentPlatform(),
+            launch ?? SpawnAsync,
+            codeEditor ?? Environment.GetEnvironmentVariable("ICICLE_CODE_EDITOR"));
+
+    private static OSPlatform CurrentPlatform()
+    {
+        if (OperatingSystem.IsWindows()) return OSPlatform.Windows;
+        if (OperatingSystem.IsMacOS()) return OSPlatform.OSX;
+        return OSPlatform.Linux;
+    }
+
+    private static async Task<ProcessLaunchResult> SpawnAsync(
+        string command,
+        IReadOnlyList<string> args,
+        bool stayDetached,
+        CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo(command)
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = false,
+            RedirectStandardOutput = !stayDetached,
+            RedirectStandardError = false,
+            CreateNoWindow = false,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+
+        var proc = Process.Start(psi)
+            ?? throw new FileNotFoundException($"Could not start \"{command}\".");
+
+        if (stayDetached)
+            return new ProcessLaunchResult(null, string.Empty);
+
+        using (proc)
+        {
+            var stdout = await proc.StandardOutput.ReadToEndAsync(ct).ConfigureAwait(false);
+            await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+            return new ProcessLaunchResult(proc.ExitCode, stdout);
+        }
+    }
+
+    private sealed class DefaultSystemFiles(
+        OSPlatform platform,
+        ProcessLauncher launch,
+        string? editor) : ISystemFiles
+    {
+        public async Task RevealAsync(string path, bool isDirectory, CancellationToken ct = default)
+        {
+            if (platform == OSPlatform.Windows)
+            {
+                await launch("explorer.exe", isDirectory ? [path] : ["/select,", path], false, ct).ConfigureAwait(false);
+                return;
+            }
+            if (platform == OSPlatform.OSX)
+            {
+                await launch("open", isDirectory ? [path] : ["-R", path], false, ct).ConfigureAwait(false);
+                return;
+            }
+            if (!isDirectory)
+            {
+                try
+                {
+                    var uri = new Uri(Path.GetFullPath(path)).AbsoluteUri;
+                    var res = await launch("dbus-send", [
+                        "--session",
+                        "--print-reply",
+                        "--dest=org.freedesktop.FileManager1",
+                        "/org/freedesktop/FileManager1",
+                        "org.freedesktop.FileManager1.ShowItems",
+                        $"array:string:{uri}",
+                        "string:",
+                    ], false, ct).ConfigureAwait(false);
+                    if (res.ExitCode == 0) return;
+                }
+                catch
+                {
+                    // Fall back to xdg-open on the containing folder.
+                }
+            }
+            await launch("xdg-open", [isDirectory ? path : (Path.GetDirectoryName(path) ?? path)], false, ct).ConfigureAwait(false);
+        }
+
+        public async Task OpenCodeAsync(string path, string projectRoot, CancellationToken ct = default)
+        {
+            if (!string.IsNullOrEmpty(editor))
+            {
+                await launch(editor, [path], true, ct).ConfigureAwait(false);
+                return;
+            }
+            if (platform == OSPlatform.Windows)
+            {
+                await launch("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", path], true, ct).ConfigureAwait(false);
+                return;
+            }
+            try
+            {
+                await launch("code", [projectRoot, path], true, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsNotInstalled(ex))
+            {
+                if (platform == OSPlatform.OSX)
+                    await launch("open", ["-t", path], true, ct).ConfigureAwait(false);
+                else
+                    await launch("xdg-open", [path], true, ct).ConfigureAwait(false);
+            }
+        }
+
+        public async Task<IReadOnlyList<string>> PickFilesAsync(bool folder = false, bool multiple = false, CancellationToken ct = default)
+        {
+            if (platform == OSPlatform.Windows)
+            {
+                var body = folder
+                    ? "$d = New-Object System.Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"
+                    : $"$d = New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect = ${(multiple ? "true" : "false")}; if ($d.ShowDialog() -eq 'OK') {{ $d.FileNames }}";
+                return await RunDialogAsync("powershell.exe", [
+                    "-NoProfile", "-STA", "-Command",
+                    $"Add-Type -AssemblyName System.Windows.Forms; {body}",
+                ], ct).ConfigureAwait(false);
+            }
+            if (platform == OSPlatform.OSX)
+            {
+                return await RunDialogAsync("osascript", [
+                    "-e", folder ? "set picked to {choose folder}" : $"set picked to (choose file{(multiple ? " with multiple selections allowed" : string.Empty)})",
+                    "-e", "if class of picked is not list then set picked to {picked}",
+                    "-e", "set out to \"\"",
+                    "-e", "repeat with p in picked",
+                    "-e", "set out to out & POSIX path of p & linefeed",
+                    "-e", "end repeat",
+                    "-e", "out",
+                ], ct).ConfigureAwait(false);
+            }
+
+            try
+            {
+                var zArgs = new List<string> { "--file-selection" };
+                if (folder) zArgs.Add("--directory");
+                else if (multiple) { zArgs.Add("--multiple"); zArgs.Add("--separator=\n"); }
+                return await RunDialogAsync("zenity", zArgs, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsNotInstalled(ex))
+            {
+                // Fall back to kdialog.
+            }
+
+            try
+            {
+                var kArgs = folder
+                    ? new[] { "--getexistingdirectory", "." }
+                    : (multiple ? new[] { "--getopenfilename", ".", "--multiple", "--separate-output" } : ["--getopenfilename", "."]);
+                return await RunDialogAsync("kdialog", kArgs, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (IsNotInstalled(ex))
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.BadState,
+                    "The system has no file dialog to show: install zenity or kdialog.",
+                    hint: "host.import_files copies files in by their paths without a dialog.",
+                    innerException: ex);
+            }
+        }
+
+        private async Task<IReadOnlyList<string>> RunDialogAsync(string cmd, IReadOnlyList<string> args, CancellationToken ct)
+        {
+            var res = await launch(cmd, args, false, ct).ConfigureAwait(false);
+            if (res.ExitCode != 0) return [];
+            return res.Stdout
+                .Split(["\r\n", "\n"], StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        private static bool IsNotInstalled(Exception ex) =>
+            ex is FileNotFoundException or System.ComponentModel.Win32Exception;
+    }
+}

@@ -1,0 +1,1012 @@
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Gpu;
+using Icicle.Host.Native;
+using Icicle.IO;
+
+namespace Icicle.Hosts.Tests;
+
+public sealed class NativeHostTests : IDisposable
+{
+    private readonly string _tempRoot;
+
+    public NativeHostTests()
+    {
+        _tempRoot = Path.Combine(Path.GetTempPath(), $"icicle-native-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempRoot))
+                Directory.Delete(_tempRoot, recursive: true);
+        }
+        catch
+        {
+            // Ignore best-effort temp cleanup errors.
+        }
+    }
+
+    private string MakeDir(string name)
+    {
+        var path = Path.Combine(_tempRoot, name);
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static ComponentDefinition DefineCounterComponent() =>
+        ComponentDefinition.Define("test.Counter", ComponentSchema.Create(("value", FieldSchema.F32)));
+
+    private static PluginDefinition MakeCounterPlugin(
+        string name = "test.game",
+        float deltaPerStep = 1f,
+        Action? onStep = null,
+        string versionTag = "v1")
+    {
+        var counter = DefineCounterComponent();
+        var stepSys = SystemDefinition.Define(
+            "test.tick",
+            ctx =>
+            {
+                onStep?.Invoke();
+                foreach (var arch in ctx.World.Archetypes)
+                {
+                    if (!arch.Has(counter)) continue;
+                    foreach (var chunk in arch.Chunks)
+                    {
+                        foreach (var entity in chunk.Entities)
+                        {
+                            var cur = (float)ctx.World.Get(entity, counter)!["value"]!;
+                            ctx.World.Insert(entity, counter, new Dictionary<string, object?> { ["value"] = cur + deltaPerStep });
+                        }
+                    }
+                }
+            },
+            paramsMap: new() { ["world"] = SystemParam.World() });
+
+        var verMethod = InspectionMethodDefinition.DefineSync(
+            "test.version",
+            "Returns plugin version tag.",
+            InspectionEffect.Read,
+            JsonSchemaValidator.EmptyObjectSchema(),
+            JsonSchemaValidator.OpenObjectSchema(),
+            (_, _) => new JsonObject { ["version"] = versionTag });
+
+        return new PluginDefinition(
+            name,
+            register: [counter, verMethod],
+            build: (app, _) => app.AddSystems(CoreSchedules.Update, [stepSys]));
+    }
+
+    private string CreateCsProject(string folderName, string gameCsSource, string? startSceneToml = null)
+    {
+        var dir = MakeDir(folderName);
+        Directory.CreateDirectory(Path.Combine(dir, "assets"));
+        Directory.CreateDirectory(Path.Combine(dir, "src"));
+        var startLine = startSceneToml is null ? string.Empty : "startScene = \"icicle.scene:assets/main.scene\"\n";
+        File.WriteAllText(
+            Path.Combine(dir, "project.icicle"),
+            $"format = \"icicle.project@2\"\ngame = \"icicle.script:src/Game.cs\"\nassets = \"assets\"\ncode = \"src\"\n{startLine}");
+        File.WriteAllText(Path.Combine(dir, "src", "Game.cs"), gameCsSource);
+        if (startSceneToml is not null)
+            File.WriteAllText(Path.Combine(dir, "assets", "main.scene"), startSceneToml);
+        return dir;
+    }
+
+    [Fact]
+    public void NativeHost_ExposesExpectedCapabilities()
+    {
+        var host = new NativeHost();
+        Assert.Equal("native", host.Name);
+        Assert.True(host.SharedMemory);
+        Assert.True(host.Threads);
+        Assert.True(host.CanBlock);
+        Assert.Equal(Math.Max(1, Environment.ProcessorCount), host.CoreBudget);
+        Assert.Equal("vulkan", host.GpuBackend);
+        Assert.NotNull(host.Now());
+    }
+
+    [Fact]
+    public async Task FileAssetSource_AndBakedDirectoryPlugin_ReadWriteAndScanIds()
+    {
+        var root = MakeDir("proj-src");
+        Directory.CreateDirectory(Path.Combine(root, "assets"));
+        var manifest = new ProjectManifest(ProjectManifest.CurrentFormat, "icicle.script:src/Game.cs", "assets", "src");
+
+        var mounts = AssetMounts.ProjectMounts(root, manifest);
+        Assert.Equal(2, mounts.Count);
+        Assert.Equal("icicle.files", mounts[0].Id);
+        Assert.Equal("assets/", mounts[0].Prefix);
+        Assert.Equal("icicle.code", mounts[1].Id);
+        Assert.Equal("src/", mounts[1].Prefix);
+
+        var src = new FileAssetSource(mounts[0]);
+        var id = AssetId.CreateRandom();
+        var sceneText = $"id = \"{id}\"\nformat = \"icicle.scene@1\"\nentities = []\n";
+        await src.WriteAsync("main.scene", Encoding.UTF8.GetBytes(sceneText));
+
+        var listed = await src.ListAsync();
+        Assert.Equal(["main.scene"], listed);
+        var ids = src.GetIds([AssetSuffixes.Scene]).ToArray();
+        Assert.Equal([("main.scene", id)], ids);
+
+        var bakedMounts = AssetMounts.BakedMounts(root, manifest);
+        Assert.Equal("icicle.baked", bakedMounts[0].Id);
+        var bakedDir = Path.Combine(root, "baked");
+        Directory.CreateDirectory(bakedDir);
+        await File.WriteAllBytesAsync(Path.Combine(bakedDir, "abc.bin"), "baked-bytes"u8.ToArray());
+        var assetManifest = new AssetManifest(
+            AssetManifest.CurrentFormat,
+            new Dictionary<string, string> { ["assets/main.scene"] = "abc.bin" },
+            new Dictionary<string, string> { ["assets/main.scene"] = id });
+        await File.WriteAllTextAsync(Path.Combine(bakedDir, "manifest.json"), assetManifest.ToJsonString());
+
+        await using var app = App.Create(new AppOptions(
+            [BakedDirectoryPlugin.Create(bakedMounts)],
+            Host: new NativeHost()));
+        await app.StartAsync();
+        var read = await app.Assets.ReadFileAsync("assets/main.scene");
+        Assert.Equal("baked-bytes", Encoding.UTF8.GetString(read));
+        Assert.Equal(id, app.Assets.Index.IdOf("assets/main.scene"));
+    }
+
+    [Fact]
+    public async Task NativePng_AndGoldenCompare_RoundTripAndReportMismatch()
+    {
+        var pixels = new byte[2 * 2 * 4];
+        pixels[0] = 255; pixels[1] = 10; pixels[2] = 20; pixels[3] = 255;
+        pixels[4] = 0; pixels[5] = 200; pixels[6] = 50; pixels[7] = 128;
+        pixels[8] = 30; pixels[9] = 40; pixels[10] = 240; pixels[11] = 255;
+        pixels[12] = 100; pixels[13] = 100; pixels[14] = 100; pixels[15] = 255;
+        var img = new RgbaImage(2, 2, pixels);
+
+        var encoded = NativePng.Encode(img);
+        var decoded = NativePng.Decode(encoded);
+        Assert.Equal(2, decoded.Width);
+        Assert.Equal(2, decoded.Height);
+        Assert.Equal(pixels, decoded.Data);
+
+        var goldenPath = Path.Combine(MakeDir("golden"), "shot.png");
+        var missing = await GoldenCompare.ExpectGoldenAsync(img, goldenPath);
+        Assert.Equal(GoldenStatus.Missing, missing.Status);
+        Assert.True(File.Exists(missing.ActualPath));
+
+        var updated = await GoldenCompare.ExpectGoldenAsync(img, goldenPath, updateGolden: true);
+        Assert.Equal(GoldenStatus.Updated, updated.Status);
+        Assert.True(File.Exists(goldenPath));
+
+        var matched = await GoldenCompare.ExpectGoldenAsync(img, goldenPath);
+        Assert.Equal(GoldenStatus.Match, matched.Status);
+
+        var altered = (byte[])pixels.Clone();
+        altered[0] = 0;
+        var mismatch = await GoldenCompare.ExpectGoldenAsync(new RgbaImage(2, 2, altered), goldenPath);
+        Assert.Equal(GoldenStatus.Mismatch, mismatch.Status);
+        Assert.True(mismatch.DiffRatio > 0);
+        Assert.True(File.Exists(mismatch.DiffPath));
+    }
+
+    [Fact]
+    public async Task NativeStorage_PersistsBase64UrlKeysAtomically()
+    {
+        var dir = MakeDir("storage");
+        var storage = new NativeStorage(dir);
+        Assert.Equal("native-fs", storage.Backend);
+        await storage.SetAsync("slot/a:b", "{\"hp\":42}");
+        await storage.SetAsync("slot/c", "1");
+        await storage.SetAsync("other", "x");
+
+        Assert.Equal("{\"hp\":42}", await storage.GetAsync("slot/a:b"));
+        Assert.Equal(["slot/a:b", "slot/c"], await storage.KeysAsync("slot/"));
+
+        await storage.RemoveAsync("slot/a:b");
+        Assert.Null(await storage.GetAsync("slot/a:b"));
+    }
+
+    [Fact]
+    public async Task SharedGpuDevice_RecreatesAfterDeviceLost()
+    {
+        var created = 0;
+        var lostSources = new List<TaskCompletionSource<GpuDeviceLostInfo>>();
+        var gpu = new FakeGpu(() =>
+        {
+            created++;
+            var tcs = new TaskCompletionSource<GpuDeviceLostInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lostSources.Add(tcs);
+            return new FakeGpuDevice(tcs.Task);
+        });
+
+        var getDevice = SharedGpuDevice.Create(gpu);
+        var d1 = await getDevice();
+        var d2 = await getDevice();
+        Assert.Same(d1, d2);
+        Assert.Equal(1, created);
+
+        lostSources[0].SetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Unknown, "lost"));
+        await Task.Delay(20);
+
+        var d3 = await getDevice();
+        Assert.NotSame(d1, d3);
+        Assert.Equal(2, created);
+    }
+
+    [Fact]
+    public async Task WindowTextures_ReusesLastFrameOnSameDeviceRebuild_AndClearsOnLost()
+    {
+        var lost = new TaskCompletionSource<GpuDeviceLostInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dev = new FakeGpuDevice(lost.Task);
+        var wt = new WindowTextures();
+        var target = wt.PresentationTargets("main").GetOrCreate("main");
+        target.Resize(64, 32);
+        target.Configure(dev);
+        var tex1 = target.GetCurrentTexture();
+        Assert.Equal(64u, tex1.Width);
+        Assert.Equal(32u, tex1.Height);
+        Assert.Equal(GpuTextureFormat.Rgba8Unorm, tex1.Format);
+        Assert.Same(tex1, wt.Get("main", "main"));
+
+        target.Configure(dev);
+        Assert.Same(tex1, wt.Get("main", "main"));
+
+        lost.SetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Destroyed, "lost"));
+        await Task.Delay(20);
+        Assert.Null(wt.Get("main", "main"));
+
+        wt.Release("main");
+        Assert.Null(wt.Get("main", "main"));
+    }
+
+    [Fact]
+    public async Task NativeAppHost_StepsGameAppsBeforeEditor_AndOrdersShutdownHooks()
+    {
+        var order = new List<string>();
+        var shutdownEvents = new List<string>();
+        Action<double>? scheduled = null;
+
+        var fakeDevice = new FakeGpuDevice(
+            new TaskCompletionSource<GpuDeviceLostInfo>().Task,
+            onDestroy: () => shutdownEvents.Add("device.destroy"));
+        var fakeGpu = new FakeGpu(() => fakeDevice);
+
+        var gamePlugin = MakeCounterPlugin("test.game", onStep: () => order.Add("game"));
+        var editorSys = SystemDefinition.Define("test.editor_tick", _ => order.Add("editor"));
+        var editorPlugin = new PluginDefinition(
+            "test.editor",
+            build: (app, _) => app.AddSystems(CoreSchedules.Update, [editorSys]));
+
+        var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = gamePlugin, Gpu = fakeGpu },
+            Editor = _ => editorPlugin,
+            RequestFrame = cb => scheduled = cb,
+            FixedDt = 1.0 / 60.0,
+            BeforeDeviceDestroy = () => shutdownEvents.Add("beforeDeviceDestroy"),
+            WatchCode = false,
+        });
+
+        await host.CreateAsync(new CreateAppRequest { AppId = "play", Mode = AppMode.Play, Paused = false });
+        _ = await host.GpuDevice();
+
+        Assert.NotNull(scheduled);
+        var tick = scheduled!;
+        scheduled = null;
+        tick(16.0);
+
+        Assert.Equal(3, order.Count);
+        Assert.Equal("game", order[0]);
+        Assert.Equal("game", order[1]);
+        Assert.Equal("editor", order[2]);
+
+        await host.CloseAsync();
+        Assert.Equal(["beforeDeviceDestroy", "device.destroy"], shutdownEvents);
+    }
+
+    [Fact]
+    public async Task NativeAppHost_CreateSceneFrom_MutuallyExclusiveWithScene_AndHostOnlyFallback()
+    {
+        var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = MakeCounterPlugin() },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        await using var _ = host;
+
+        var notifications = new List<string>();
+        var mainSend = host.Connect("main", new AppConnectOptions(Notify: notifications.Add));
+        var mainClient = new ProtocolClient(mainSend);
+
+        await mainClient.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "spawn",
+                ["id"] = "hero",
+                ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 10 } },
+            }));
+
+        // scene + sceneFrom must fail with invalid_params.
+        var bad = await Assert.ThrowsAsync<IcicleError>(() =>
+            host.CreateAsync(new CreateAppRequest { AppId = "bad", ScenePath = "a.scene", SceneFrom = "main" }));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, bad.Code);
+
+        // Clone world from main into play.
+        var playInfo = await host.CreateAsync(new CreateAppRequest { AppId = "play", SceneFrom = "main", Paused = true });
+        Assert.Equal("play", playInfo.AppId);
+        Assert.Contains(notifications, n => n.Contains("host.apps_changed", StringComparison.Ordinal));
+
+        var playClient = new ProtocolClient(host.Connect("play"));
+        var saved = (await playClient.SaveSceneAsync())!.AsObject();
+        var entities = saved["scene"]!["entities"]!.AsArray();
+        Assert.Single(entities);
+        Assert.Equal(10.0, entities[0]!["components"]!["test.Counter"]!["value"]!.GetValue<double>(), 3);
+
+        // Dispose play and verify host-only fallback still serves host.apps & rpc.discover.
+        await host.DisposeAppAsync("play");
+        var apps = (await playClient.CallAsync("host.apps"))!.AsArray();
+        Assert.Single(apps);
+        var discover = (await playClient.DiscoverAsync())!.AsObject();
+        Assert.NotNull(discover["methods"]);
+        var missingErr = await Assert.ThrowsAsync<IcicleError>(() => playClient.AppInfoAsync());
+        Assert.Equal(IcicleErrorCodes.MethodNotFound, missingErr.Code);
+    }
+
+    [Fact]
+    public async Task NativeAppHost_Rebuild_PreservesSceneAndPaused_RejectsEditor_AndKeepsOldOnFailure()
+    {
+        var shouldFail = false;
+        var version = 1;
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GameFactory = _ =>
+                {
+                    if (shouldFail) throw new InvalidOperationException("broken factory");
+                    return MakeCounterPlugin(deltaPerStep: version == 1 ? 1f : 5f, versionTag: $"v{version}");
+                },
+            },
+            Editor = _ => new PluginDefinition("test.editor"),
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+
+        var editorErr = await Assert.ThrowsAsync<IcicleError>(() => host.RebuildAsync("editor"));
+        Assert.Equal(IcicleErrorCodes.BadState, editorErr.Code);
+
+        var client = new ProtocolClient(host.Connect("main"));
+        await client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "spawn",
+                ["id"] = "unit",
+                ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 7 } },
+            }));
+        var beforeInfo = (await client.AppInfoAsync())!.AsObject();
+        var oldInstance = beforeInfo["instance"]!.GetValue<string>();
+
+        // Failed rebuild must keep the old App running and record lastError.
+        shouldFail = true;
+        var failErr = await Assert.ThrowsAsync<IcicleError>(() => host.RebuildAsync("main"));
+        Assert.Equal(IcicleErrorCodes.MethodFailed, failErr.Code);
+        var afterFailApp = host.Apps().Single(a => a.AppId == "main");
+        Assert.Equal(oldInstance, afterFailApp.Instance);
+        Assert.Equal(1, afterFailApp.Generation);
+        Assert.Contains("broken factory", afterFailApp.LastError);
+
+        // Successful rebuild bumps generation, changes instance, preserves scene and paused state.
+        shouldFail = false;
+        version = 2;
+        var rebuilt = await host.RebuildAsync("main");
+        Assert.Equal(2, rebuilt.Generation);
+        Assert.Equal("paused", rebuilt.Status);
+        Assert.NotEqual(oldInstance, rebuilt.Instance);
+        Assert.Null(rebuilt.LastError);
+
+        // Existing dynamic Connect() client automatically routes to the rebuilt instance.
+        var verResp = (await client.CallAsync("test.version"))!.AsObject();
+        Assert.Equal("v2", verResp["version"]!.GetValue<string>());
+        await client.CallAsync("app.step", new JsonObject { ["frames"] = 1 });
+        var saved = (await client.SaveSceneAsync())!.AsObject();
+        var val = saved["scene"]!["entities"]![0]!["components"]!["test.Counter"]!["value"]!.GetValue<double>();
+        Assert.Equal(12.0, val, 3);
+    }
+
+    [Fact]
+    public async Task RoslynGameLoader_HotReloadsV1ToV2_AndRecoversFromCompileError()
+    {
+        const string sourceV1 = """
+            using System.Collections.Generic;
+            using System.Text.Json.Nodes;
+            using Icicle.Core;
+            using Icicle.Core.Protocol;
+
+            public static class Game
+            {
+                public static IPlugin CreatePlugin()
+                {
+                    var counter = ComponentDefinition.Define(
+                        "demo.Score",
+                        ComponentSchema.Create(("points", FieldSchema.F32)));
+                    var sys = SystemDefinition.Define("demo.add", ctx =>
+                    {
+                        foreach (var arch in ctx.World.Archetypes)
+                        {
+                            if (!arch.Has(counter)) continue;
+                            foreach (var chunk in arch.Chunks)
+                            {
+                                foreach (var e in chunk.Entities)
+                                {
+                                    var cur = (float)ctx.World.Get(e, counter)!["points"]!;
+                                    ctx.World.Insert(e, counter, new Dictionary<string, object?> { ["points"] = cur + 1f });
+                                }
+                            }
+                        }
+                    }, paramsMap: new() { ["world"] = SystemParam.World() });
+                    var ver = InspectionMethodDefinition.DefineSync(
+                        "demo.ver", "version", InspectionEffect.Read,
+                        JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
+                        (_, _) => new JsonObject { ["tag"] = "v1" });
+                    return new PluginDefinition("demo.game", register: [counter, ver],
+                        build: (app, _) => app.AddSystems(CoreSchedules.Update, [sys]));
+                }
+            }
+            """;
+
+        var projectDir = CreateCsProject("roslyn-proj", sourceV1);
+        var gameFile = Path.Combine(projectDir, "src", "Game.cs");
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = projectDir },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = true,
+        });
+
+        var client = new ProtocolClient(host.Connect("main"));
+        Assert.Equal("v1", (await client.CallAsync("demo.ver"))!["tag"]!.GetValue<string>());
+
+        await client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "spawn",
+                ["id"] = "player",
+                ["components"] = new JsonObject { ["demo.Score"] = new JsonObject { ["points"] = 10 } },
+            }));
+        await client.CallAsync("app.step", new JsonObject { ["frames"] = 1 });
+        var ptsV1 = (await client.SaveSceneAsync())!["scene"]!["entities"]![0]!["components"]!["demo.Score"]!["points"]!.GetValue<double>();
+        Assert.Equal(11.0, ptsV1, 3);
+
+        // Introduce compile error -> RebuildAsync fails cleanly and preserves v1.
+        await File.WriteAllTextAsync(gameFile, "public static class Game { THIS IS BROKEN ");
+        var compileFail = await Assert.ThrowsAsync<IcicleError>(() => host.RebuildAsync("main"));
+        Assert.Equal(IcicleErrorCodes.MethodFailed, compileFail.Code);
+        Assert.Equal("v1", (await client.CallAsync("demo.ver"))!["tag"]!.GetValue<string>());
+
+        // Write v2 (+10 per step, tag = "v2") and trigger CodeWatcher poll -> settle.
+        var sourceV2 = sourceV1.Replace("cur + 1f", "cur + 10f").Replace("\"v1\"", "\"v2\"");
+        await File.WriteAllTextAsync(gameFile, sourceV2);
+        File.SetLastWriteTimeUtc(gameFile, DateTime.UtcNow.AddSeconds(2));
+        host.PollCodeChanges(); // detects modification
+        host.PollCodeChanges(); // settles
+        Assert.True(host.Apps().Single(a => a.AppId == "main").CodeChanges >= 1);
+
+        var rebuilt = await host.RebuildAsync("main");
+        Assert.Equal(2, rebuilt.Generation);
+        Assert.Equal("v2", (await client.CallAsync("demo.ver"))!["tag"]!.GetValue<string>());
+
+        await client.CallAsync("app.step", new JsonObject { ["frames"] = 1 });
+        var ptsV2 = (await client.SaveSceneAsync())!["scene"]!["entities"]![0]!["components"]!["demo.Score"]!["points"]!.GetValue<double>();
+        Assert.Equal(21.0, ptsV2, 3);
+    }
+
+    [Fact]
+    public async Task OpenAndCloseProject_KeepsCurrentStateOnInvalidPath()
+    {
+        const string gameSrc = """
+            using Icicle.Core;
+            public sealed class Game : IPlugin
+            {
+                public string Name => "sample.game";
+                public void Build(IAppBuilder app, System.Text.Json.Nodes.JsonObject config) { }
+            }
+            """;
+        var projA = CreateCsProject("proj-a", gameSrc);
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = projA },
+            Editor = _ => new PluginDefinition("test.editor"),
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+
+        var missingDir = Path.Combine(_tempRoot, "does-not-exist");
+        await Assert.ThrowsAsync<IcicleError>(() => host.OpenProjectAsync(missingDir));
+        Assert.Equal(Path.GetFullPath(projA), host.Project?.Root);
+        Assert.Equal(2, host.Apps().Count);
+
+        await host.CloseProjectAsync();
+        Assert.Null(host.Project);
+        Assert.Single(host.Apps());
+        Assert.Equal("editor", host.Apps()[0].AppId);
+    }
+
+    [Fact]
+    public async Task HttpTransport_ServesAppsAndRpc_WritesEndpointFile_AndPinDetectsRebuildAndDispose()
+    {
+        const string gameSrc = """
+            using Icicle.Core;
+            public sealed class Game : IPlugin
+            {
+                public string Name => "http.game";
+                public void Build(IAppBuilder app, System.Text.Json.Nodes.JsonObject config) { }
+            }
+            """;
+        var projDir = CreateCsProject("http-proj", gameSrc);
+        HttpServing? server = null;
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = projDir },
+            Editor = _ => new PluginDefinition("test.editor"),
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+            OnAppsChanged = () => server?.AppsChanged(),
+        });
+
+        server = await InspectionTransport.ServeHttpAsync(host, new HttpServeOptions(Port: 0));
+        await using var _ = server;
+
+        var endpointPath = Path.Combine(projDir, EndpointFile.EndpointFileName);
+        Assert.True(File.Exists(endpointPath));
+
+        // GET /__icicle/apps lists main (game) and editor (editor).
+        using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        var appsUrl = server.Url.Replace("/__icicle/rpc", "/__icicle/apps", StringComparison.Ordinal);
+        var appsJson = JsonNode.Parse(await http.GetStringAsync(appsUrl))!.AsArray();
+        Assert.Equal(2, appsJson.Count);
+
+        // Unknown appId returns 404 JSON-RPC -32001 / icicle.unknown_name.
+        using var badResp = await http.PostAsync(
+            $"{server.Url}/nope",
+            new StringContent("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"app.info\"}", Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.NotFound, badResp.StatusCode);
+        var badBody = JsonNode.Parse(await badResp.Content.ReadAsStringAsync())!.AsObject();
+        Assert.Equal(-32001, badBody["error"]!["code"]!.GetValue<int>());
+        Assert.Equal(IcicleErrorCodes.UnknownName, badBody["error"]!["data"]!["kind"]!.GetValue<string>());
+
+        // Unpinned auto client calls main and auto/editor reaches editor.
+        var autoClient = new ProtocolClient(HttpRpcClient.ConnectHttp("auto", new HttpRpcClientOptions(Project: projDir)));
+        var mainInfo = (await autoClient.AppInfoAsync())!.AsObject();
+        Assert.Equal("play", mainInfo["mode"]!.GetValue<string>());
+
+        var editorClient = new ProtocolClient(HttpRpcClient.ConnectHttp("auto/editor", new HttpRpcClientOptions(Project: projDir)));
+        var edInfo = (await editorClient.AppInfoAsync())!.AsObject();
+        Assert.Equal(host.Apps().Single(a => a.AppId == "editor").Instance, edInfo["instance"]!.GetValue<string>());
+
+        // Pinned client chooses latest non-editor Game App (main, NOT editor!) and fails with icicle.disconnected after rebuild.
+        var pinnedClient = new ProtocolClient(HttpRpcClient.ConnectHttp("auto", new HttpRpcClientOptions(Project: projDir, Pin: true)));
+        var pinnedFirst = (await pinnedClient.AppInfoAsync())!.AsObject();
+        Assert.Equal(mainInfo["instance"]!.GetValue<string>(), pinnedFirst["instance"]!.GetValue<string>());
+
+        await host.RebuildAsync("main");
+        var rebuildErr = await Assert.ThrowsAsync<IcicleError>(() => pinnedClient.AppInfoAsync());
+        Assert.Equal(IcicleErrorCodes.Disconnected, rebuildErr.Code);
+
+        // Reconnect pinned to rebuilt main, then dispose main -> icicle.disconnected.
+        var pinned2 = new ProtocolClient(HttpRpcClient.ConnectHttp("auto", new HttpRpcClientOptions(Project: projDir, Pin: true)));
+        await pinned2.AppInfoAsync();
+        await host.DisposeAppAsync("main");
+        var goneErr = await Assert.ThrowsAsync<IcicleError>(() => pinned2.AppInfoAsync());
+        Assert.Equal(IcicleErrorCodes.Disconnected, goneErr.Code);
+
+        await server.CloseAsync();
+        Assert.False(File.Exists(endpointPath));
+    }
+
+    [Fact]
+    public async Task StdioTransport_PreservesOrderAndPushesNotifications()
+    {
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = MakeCounterPlugin() },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+
+        var inputLines = string.Join('\n',
+        [
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"app.info\",\"params\":{}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"host.create_app\",\"params\":{\"appId\":\"aux\",\"mode\":\"play\",\"paused\":true}}",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"host.apps\",\"params\":{}}",
+        ]);
+        using var reader = new StringReader(inputLines);
+        using var writer = new StringWriter();
+
+        await InspectionTransport.ServeStdioLinesAsync(host, reader, writer);
+
+        var lines = writer.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var responses = new List<JsonObject>();
+        var sawNotification = false;
+        foreach (var line in lines)
+        {
+            var obj = JsonNode.Parse(line)!.AsObject();
+            if (obj.TryGetPropertyValue("method", out var m) && m?.GetValue<string>() == "host.apps_changed")
+                sawNotification = true;
+            else if (obj.ContainsKey("id"))
+                responses.Add(obj);
+        }
+
+        Assert.True(sawNotification);
+        Assert.Equal([1, 2, 3], responses.Select(r => r["id"]!.GetValue<int>()).ToArray());
+        Assert.Equal(2, responses[2]["result"]!.AsArray().Count);
+    }
+
+    [Fact]
+    public async Task ServeInProcess_StartsPaused_AndRejectsAfterClose()
+    {
+        await using var served = await InspectionTransport.ServeInProcessAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = MakeCounterPlugin() },
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        var client = new ProtocolClient(served.Send);
+        var info = (await client.AppInfoAsync())!.AsObject();
+        Assert.True(info["paused"]!.GetValue<bool>());
+
+        await served.CloseAsync();
+        var err = await Assert.ThrowsAsync<IcicleError>(() => client.AppInfoAsync());
+        Assert.Equal(IcicleErrorCodes.Disconnected, err.Code);
+    }
+
+    [Fact]
+    public async Task HeadlessRunner_MapsExitCodes01234_GoldenCompare_Save_AndDiffRuns()
+    {
+        var work = MakeDir("headless");
+        var goldenDir = MakeDir("headless-golden");
+        var shotBytes = new byte[2 * 2 * 4];
+        shotBytes[0] = 255; shotBytes[3] = 255;
+
+        var shotMethod = InspectionMethodDefinition.DefineAsync(
+            "render.screenshot",
+            "Writes a deterministic 2x2 RGBA PNG.",
+            InspectionEffect.Read,
+            JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+            {
+                ["name"] = JsonSchemaValidator.StringSchema(),
+                ["path"] = JsonSchemaValidator.StringSchema(),
+            }, ["name", "path"]),
+            JsonSchemaValidator.OpenObjectSchema(),
+            async (p, ctx) =>
+            {
+                var path = p["path"]!.GetValue<string>();
+                var name = p["name"]!.GetValue<string>();
+                await ctx.App.Host.Files!.WriteAsync(path, NativePng.Encode(new RgbaImage(2, 2, shotBytes)));
+                return new JsonObject { ["name"] = name, ["path"] = path };
+            });
+
+        var renderShotPlugin = new PluginDefinition("icicle.render_shot", register: [shotMethod]);
+        var plugin = new PluginDefinition(
+            "test.shot",
+            requires: [renderShotPlugin],
+            register: [DefineCounterComponent()]);
+
+        // Seed golden image first.
+        await File.WriteAllBytesAsync(Path.Combine(goldenDir, "s1.png"), NativePng.Encode(new RgbaImage(2, 2, shotBytes)));
+
+        var saveFile = Path.Combine(work, "final.scene");
+        var okRun = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            GamePlugin = plugin,
+            Root = work,
+            Frames = 2,
+            Shots = [new ShotRequest(1, "s1")],
+            GoldenDir = goldenDir,
+            HashEvery = 1,
+            SavePath = saveFile,
+        });
+        Assert.True(okRun.Ok, string.Join("; ", okRun.Errors.Select(e => $"{e.Kind}: {e.Message}")));
+        Assert.Equal(0, okRun.ExitCode);
+        Assert.Equal(2, okRun.Frames);
+        Assert.Single(okRun.Shots);
+        Assert.Equal(GoldenStatus.Match, okRun.Shots[0].Golden?.Status);
+        Assert.True(File.Exists(saveFile));
+
+        // Exit code 1: expectHash mismatch.
+        var failExpect = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            GamePlugin = plugin,
+            Root = work,
+            Frames = 1,
+            ExpectHash = "0000000000000000",
+        });
+        Assert.False(failExpect.Ok);
+        Assert.Equal(1, failExpect.ExitCode);
+
+        // Exit code 2: invalid input / bad script.
+        var badScript = Path.Combine(work, "bad.run");
+        await File.WriteAllTextAsync(badScript, "format = \"wrong@99\"\nsteps = []\n");
+        var badInput = await HeadlessRunner.RunHeadlessAsync(new RunOptions
+        {
+            GamePlugin = plugin,
+            Root = work,
+            ScriptPath = badScript,
+        });
+        Assert.Equal(2, badInput.ExitCode);
+
+        // Exit code 3: runtime error in System.
+        var crashPlugin = new PluginDefinition(
+            "test.crash",
+            build: (app, _) => app.AddSystems(CoreSchedules.Update, [
+                SystemDefinition.Define("test.boom", _ => throw new InvalidOperationException("kaboom")),
+            ]));
+        var runtimeErr = await HeadlessRunner.RunHeadlessAsync(new RunOptions { GamePlugin = crashPlugin, Frames = 1 });
+        Assert.Equal(3, runtimeErr.ExitCode);
+
+        // Exit code 4: icicle.gpu error.
+        var gpuErrPlugin = new PluginDefinition(
+            "test.gpuerr",
+            startSync: (_, _) => throw new IcicleError(IcicleErrorCodes.Gpu, "no vulkan"));
+        var gpuErr = await HeadlessRunner.RunHeadlessAsync(new RunOptions { GamePlugin = gpuErrPlugin, Frames = 1 });
+        Assert.Equal(4, gpuErr.ExitCode);
+
+        // DiffRuns detects exact diverging frame when seed/script differs.
+        var scriptA = new RunScript(RunScript.CurrentFormat, [
+            new RunScriptStep(1, "world.apply", new JsonObject
+            {
+                ["ops"] = new JsonArray(new JsonObject
+                {
+                    ["op"] = "spawn",
+                    ["id"] = "e1",
+                    ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 1 } },
+                }),
+            }),
+        ]);
+        var scriptB = new RunScript(RunScript.CurrentFormat, [
+            new RunScriptStep(1, "world.apply", new JsonObject
+            {
+                ["ops"] = new JsonArray(new JsonObject
+                {
+                    ["op"] = "spawn",
+                    ["id"] = "e1",
+                    ["components"] = new JsonObject { ["test.Counter"] = new JsonObject { ["value"] = 99 } },
+                }),
+            }),
+        ]);
+        var runA = await HeadlessRunner.RunHeadlessAsync(new RunOptions { GamePlugin = plugin, Frames = 2, HashEvery = 1, Script = scriptA });
+        var runB = await HeadlessRunner.RunHeadlessAsync(new RunOptions { GamePlugin = plugin, Frames = 2, HashEvery = 1, Script = scriptB });
+        var diff = await HeadlessRunner.DiffRunsAsync(runA, runB);
+        Assert.Equal(1, diff.Frame);
+        Assert.NotNull(diff.Differences);
+        Assert.NotEmpty(diff.Differences);
+    }
+
+    [Fact]
+    public async Task ProjectIds_AndProjectBaker_AssignCheckAndBakeOffline()
+    {
+        var game = new PluginDefinition("bake.game");
+        var proj = CreateCsProject(
+            "bake-proj",
+            "public sealed class Game {}\n",
+            "format = \"icicle.scene@1\"\nentities = []\n");
+        var rawData = "hello-baked-asset"u8.ToArray();
+        await File.WriteAllBytesAsync(Path.Combine(proj, "assets", "data.bin"), rawData);
+
+        var beforeCheck = await ProjectIds.CheckProjectIdsAsync(proj, game);
+        Assert.NotEmpty(beforeCheck);
+
+        var assigned = await ProjectIds.AssignProjectIdsAsync(proj, fix: true, gamePlugin: game);
+        Assert.Empty(assigned.Problems);
+        Assert.NotEmpty(assigned.Changes);
+
+        var listed = await ProjectIds.ListAssetIdsAsync(proj, game);
+        Assert.Contains(listed, x => x.Path == "assets/main.scene");
+
+        var afterCheck = await ProjectIds.CheckProjectIdsAsync(proj, game);
+        Assert.Empty(afterCheck);
+
+        var outDir = MakeDir("bake-out");
+        var bakedDir = Path.Combine(outDir, "baked");
+        Directory.CreateDirectory(bakedDir);
+        await File.WriteAllTextAsync(
+            Path.Combine(bakedDir, "manifest.json"),
+            "{\"format\":\"icicle.assetManifest@1\",\"game\":\"game.js\",\"assets\":{},\"ids\":{}}");
+
+        var bake = await ProjectBaker.BakeAsync(proj, outDir, gamePlugin: game);
+        Assert.Empty(bake.Problems);
+        Assert.Equal(2, bake.Assets);
+
+        var manifest = AssetManifest.Parse(await File.ReadAllTextAsync(Path.Combine(bakedDir, "manifest.json")));
+        Assert.Equal("game.js", manifest.Game);
+        var expectedHash = Convert.ToHexStringLower(SHA256.HashData(rawData))[..32] + ".bin";
+        Assert.Equal(expectedHash, manifest.Assets["assets/data.bin"]);
+        Assert.True(File.Exists(Path.Combine(bakedDir, expectedHash)));
+        Assert.True(manifest.Ids.ContainsKey("assets/main.scene"));
+
+        // Bundled project entry reads manifest cleanly without Roslyn.
+        var bundled = await GameLoader.OpenBundledProjectAsync(proj, game);
+        Assert.Same(game, bundled.Game);
+        Assert.Equal(Path.GetFullPath(proj), bundled.Project.Root);
+
+        // Broken reference blocks bake and leaves manifest unwritten.
+        var brokenProj = CreateCsProject(
+            "broken-proj",
+            "public sealed class Game {}\n",
+            "format = \"icicle.scene@1\"\n[[entities]]\nid = \"a\"\n[entities.components.\"test.Ref\"]\nscene = \"icicle.scene:assets/missing.scene\"\n");
+        var brokenOut = MakeDir("broken-out");
+        var brokenRes = await ProjectBaker.BakeAsync(brokenProj, brokenOut, gamePlugin: game);
+        Assert.NotEmpty(brokenRes.Problems);
+        Assert.False(File.Exists(Path.Combine(brokenOut, "baked", "manifest.json")));
+    }
+
+    [Fact]
+    public async Task FileImporter_PublishStage_AndSystemFiles_HandleEdgeCases()
+    {
+        var proj = CreateCsProject("import-proj", "public sealed class Game {}\n");
+        var ext = Path.Combine(MakeDir("external"), "tex.png");
+        await File.WriteAllBytesAsync(ext, [1, 2, 3]);
+
+        var r1 = await FileImporter.ImportAsync(proj, ["assets", "src"], [ext, ext, "relative.png"], "assets");
+        Assert.Equal(["assets/tex.png", "assets/tex-2.png"], r1.Imported.Select(i => i.Path).ToArray());
+        Assert.Single(r1.Failed);
+
+        // PublishStage rejects outputDir containing projectDir.
+        var nestedProj = CreateCsProject(Path.Combine("app-web", "sub"), "public sealed class Game {}\n");
+        var badStage = await Assert.ThrowsAsync<IcicleError>(() =>
+            PublishStage.WithPublishTargetAsync(
+                new PublishStageOptions(nestedProj, _tempRoot, "web", Name: "app"),
+                _ => Task.FromResult(0)));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, badStage.Code);
+
+        // PublishStage rolls back outputDir and newly created empty outRoot on exception.
+        var freshOutRoot = Path.Combine(_tempRoot, "fresh-publish-root");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            PublishStage.WithPublishTargetAsync<int>(
+                new PublishStageOptions(proj, freshOutRoot, "linux-x64", Name: "demo", Bake: false),
+                stage =>
+                {
+                    Directory.CreateDirectory(stage.OutputDir);
+                    File.WriteAllText(Path.Combine(stage.OutputDir, "partial.bin"), "x");
+                    throw new InvalidOperationException("stage failed");
+                }));
+        Assert.False(Directory.Exists(freshOutRoot));
+
+        // SystemFiles invokes expected commands cleanly.
+        var calls = new List<(string Cmd, IReadOnlyList<string> Args, bool Stay)>();
+        var sys = SystemFiles.Create(
+            OSPlatform.Linux,
+            (cmd, args, stay, _) =>
+            {
+                calls.Add((cmd, args, stay));
+                if (cmd == "zenity") return Task.FromResult(new ProcessLaunchResult(0, "/tmp/a.png\n/tmp/b.png\n"));
+                return Task.FromResult(new ProcessLaunchResult(0, string.Empty));
+            },
+            codeEditor: "nvim");
+
+        await sys.OpenCodeAsync("/proj/src/Game.cs", "/proj");
+        var picked = await sys.PickFilesAsync(folder: false, multiple: true);
+        Assert.Equal("nvim", calls[0].Cmd);
+        Assert.True(calls[0].Stay);
+        Assert.Equal(["/tmp/a.png", "/tmp/b.png"], picked);
+    }
+
+    [Fact]
+    public async Task Connect_ForwardsRpcSubscribeNotifications_AndPreservesExtraWindowsOnRebuild()
+    {
+        var addedWindows = new List<string>();
+        var listWin = InspectionMethodDefinition.DefineSync(
+            "render.windows", "lists windows", InspectionEffect.Read,
+            JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
+            (_, _) => new JsonArray(
+                new JsonObject { ["window"] = "main" },
+                new JsonObject { ["window"] = "inspector", ["width"] = 320, ["height"] = 240 }));
+        var addWin = InspectionMethodDefinition.DefineSync(
+            "render.add_window", "adds window", InspectionEffect.Control,
+            JsonSchemaValidator.OpenObjectSchema(), JsonSchemaValidator.OpenObjectSchema(),
+            (p, _) =>
+            {
+                addedWindows.Add(p["window"]!.GetValue<string>());
+                return new JsonObject { ["ok"] = true };
+            });
+        var fakeRender = new PluginDefinition("icicle.render_fake", register: [listWin, addWin]);
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs
+            {
+                GameFactory = _ => new PluginDefinition("test.win", requires: [fakeRender]),
+            },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+
+        var pushed = new List<string>();
+        var send = host.Connect("main", new AppConnectOptions(Notify: pushed.Add));
+        var client = new ProtocolClient(send);
+        var sub = (await client.CallAsync("rpc.subscribe", new JsonObject { ["method"] = "log.read" }))!.AsObject();
+        Assert.NotNull(sub["subscription"]);
+
+        host.TryGetApp("main")!.Log.Write(LogLevel.Info, "test", "hello");
+        await client.CallAsync("app.step", new JsonObject { ["frames"] = 1 });
+        Assert.Contains(pushed, msg => msg.Contains("rpc.notify", StringComparison.Ordinal) && msg.Contains("hello", StringComparison.Ordinal));
+
+        await host.RebuildAsync("main");
+        Assert.Equal(["inspector"], addedWindows);
+    }
+
+    private sealed class FakeGpu(Func<IGpuDevice> makeDevice) : IGpu
+    {
+        public Task<IGpuAdapter?> RequestAdapterAsync(GpuRequestAdapterOptions? options = null) =>
+            Task.FromResult<IGpuAdapter?>(new FakeGpuAdapter(makeDevice));
+        public GpuTextureFormat GetPreferredCanvasFormat() => GpuTextureFormat.Bgra8Unorm;
+        public void Dispose() { }
+    }
+
+    private sealed class FakeGpuAdapter(Func<IGpuDevice> makeDevice) : IGpuAdapter
+    {
+        public IReadOnlySet<string> Features { get; } = new HashSet<string>(["indirect-first-instance"]);
+        public GpuLimits Limits { get; } = new();
+        public GpuAdapterInfo Info { get; } = new();
+        public Task<IGpuDevice> RequestDeviceAsync(GpuDeviceDescriptor? descriptor = null) =>
+            Task.FromResult(makeDevice());
+        public void Dispose() { }
+    }
+
+    private sealed class FakeGpuDevice(Task<GpuDeviceLostInfo> lost, Action? onDestroy = null) : IGpuDevice
+    {
+        public string Label { get; set; } = string.Empty;
+        public IReadOnlySet<string> Features { get; } = new HashSet<string>(["indirect-first-instance"]);
+        public GpuLimits Limits { get; } = new();
+        public GpuAdapterInfo AdapterInfo { get; } = new();
+        public IGpuQueue Queue => throw new NotSupportedException();
+        public Task<GpuDeviceLostInfo> Lost { get; } = lost;
+        public event Action<GpuError>? UncapturedError { add { } remove { } }
+        public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => new FakeGpuTexture(descriptor);
+        public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => throw new NotSupportedException();
+        public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => throw new NotSupportedException();
+        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => throw new NotSupportedException();
+        public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => throw new NotSupportedException();
+        public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) => throw new NotSupportedException();
+        public void PushErrorScope(GpuErrorFilter filter) { }
+        public Task<GpuError?> PopErrorScopeAsync() => Task.FromResult<GpuError?>(null);
+        public void Destroy() => onDestroy?.Invoke();
+        public void Dispose() => Destroy();
+    }
+
+    private sealed class FakeGpuTexture(GpuTextureDescriptor desc) : IGpuTexture
+    {
+        public string Label { get; set; } = desc.Label;
+        public uint Width { get; } = desc.Size.Width;
+        public uint Height { get; } = desc.Size.Height;
+        public uint DepthOrArrayLayers { get; } = desc.Size.DepthOrArrayLayers;
+        public uint MipLevelCount { get; } = desc.MipLevelCount;
+        public uint SampleCount { get; } = desc.SampleCount;
+        public GpuTextureDimension Dimension { get; } = desc.Dimension;
+        public GpuTextureFormat Format { get; } = desc.Format;
+        public GpuTextureUsage Usage { get; } = desc.Usage;
+        public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null) => throw new NotSupportedException();
+        public void Destroy() { }
+        public void Dispose() { }
+    }
+}
