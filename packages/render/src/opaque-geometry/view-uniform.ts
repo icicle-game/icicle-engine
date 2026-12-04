@@ -52,17 +52,18 @@ ${Object.entries(layout)
 
 /** How much sun reaches \`world\`: 1 outside the cascade, filtered by the hardware compare otherwise. */
 fn cascade_shadow(
-  view: View,
+  light_clip_from_world: mat4x4f,
+  shadow: vec4f,
   map: texture_depth_2d_array,
   compare: sampler_comparison,
   world: vec3f,
   n: vec3f,
 ) -> f32 {
-  if (view.shadow.z > 0.5) { return 1.0; }
-  let p = view.light_clip_from_world * vec4f(world + n * view.shadow.x, 1.0);
+  if (shadow.z > 0.5) { return 1.0; }
+  let p = light_clip_from_world * vec4f(world + n * shadow.x, 1.0);
   let at = p.xy * vec2f(0.5, -0.5) + 0.5;
   if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
-  return textureSampleCompareLevel(map, compare, at, 0, p.z + view.shadow.y);
+  return textureSampleCompareLevel(map, compare, at, 0, p.z + shadow.y);
 }
 `,
   },

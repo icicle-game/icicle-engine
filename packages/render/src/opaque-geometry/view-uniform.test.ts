@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import { type CameraView, projectionMatrix } from "../extract/camera.ts";
 import { project } from "../forward-plus/view-math.ts";
+import { drawLibrary, shade } from "./draw.wesl.ts";
 import { packView, viewLibrary, viewMatrices } from "./view-uniform.ts";
 
 const lighting = {
@@ -93,4 +94,15 @@ test("jitter moves only what is drawn, not what is culled or shadowed", () => {
   expect(matrices.cascade).toEqual(still.cascade);
   const words = packView(jittered, matrices, lighting, "lit", 0);
   expect(words[(members().get("frame") as number) + 2]).toBe(0.5);
+});
+
+test("cascade_shadow and lightmap shader helpers avoid copying full View or Instance structs by value", () => {
+  const viewSrc = viewLibrary.modules["./lib.wesl"] ?? "";
+  expect(viewSrc).toMatch(/fn cascade_shadow\([^)]*light_clip_from_world: mat4x4f/);
+  expect(viewSrc).not.toMatch(/fn cascade_shadow\([^)]*:\s*View\b/);
+  expect(viewSrc).toMatch(/return textureSampleCompareLevel\(map, compare, at, 0, [^;]+\);/);
+
+  const lmSrc = drawLibrary([]).modules["./lightmap.wesl"] ?? "";
+  expect(lmSrc).not.toMatch(/:\s*Instance\b/);
+  expect(shade).not.toContain("apply_instance_lightmap(instances[input.instance]");
 });

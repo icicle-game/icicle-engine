@@ -130,7 +130,15 @@ fn surface_input(in: Varyings, front: bool) -> SurfaceInput {
 
 /** How much sun reaches \`world\`. */
 fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  return cascade_shadow(view, shadow_map, shadow_sampler, world, n);
+  if (view.shadow.z > 0.5) { return 1.0; }
+  return cascade_shadow(
+    view.light_clip_from_world,
+    view.shadow,
+    shadow_map,
+    shadow_sampler,
+    world,
+    n,
+  );
 }
 
 /** Evaluates dynamic light \`idx\` at \`world_pos\`, returning zero color when out of range/cone. */
@@ -229,7 +237,6 @@ export const alphaTest: string = /* wgsl */ `
 `;
 
 const lightmap = /* wgsl */ `
-import icicle_instance_pool::Instance;
 import icicle_texture::sample;
 import icicle::shading::SurfaceInput;
 import icicle::gi::set_lightmap_irradiance;
@@ -237,39 +244,37 @@ import icicle::gi::set_lightmap_irradiance;
 const LIGHTMAP_RGBM_MAX = 16.0;
 
 /** Decodes an instance's baked RGBM lightmap or dynamic probe irradiance; alpha is 0 none, 1 atlas, 2 probe. */
-fn eval_instance_lightmap(inst: Instance, input: SurfaceInput) -> vec4f {
-  let intensity = f32(inst.lightmap_params >> 16u) * (1.0 / 4095.0);
-  if (inst.lightmap_texture != 0u) {
-    let lm_uv = input.uv1 * inst.lightmap_st.xy + inst.lightmap_st.zw;
-    let lm_ddx = input.uv1_ddx * inst.lightmap_st.xy;
-    let lm_ddy = input.uv1_ddy * inst.lightmap_st.xy;
-    let rgbm = sample(inst.lightmap_texture, lm_uv, lm_ddx, lm_ddy);
+fn eval_instance_lightmap(tex: u32, params: u32, st: vec4f, input: SurfaceInput) -> vec4f {
+  if (tex == 0u && (params & 1u) == 0u) { return vec4f(0.0); }
+  let intensity = f32(params >> 16u) * (1.0 / 4095.0);
+  if (tex != 0u) {
+    let lm_uv = input.uv1 * st.xy + st.zw;
+    let lm_ddx = input.uv1_ddx * st.xy;
+    let lm_ddy = input.uv1_ddy * st.xy;
+    let rgbm = sample(tex, lm_uv, lm_ddx, lm_ddy);
     return vec4f(rgbm.rgb * (rgbm.a * LIGHTMAP_RGBM_MAX) * intensity, 1.0);
   }
-  if ((inst.lightmap_params & 1u) != 0u) {
-    return vec4f(inst.lightmap_st.rgb * intensity, 2.0);
-  }
-  return vec4f(0.0);
+  return vec4f(st.rgb * intensity, 2.0);
 }
 
 /** Uploads baked lightmap or volumetric probe irradiance into icicle::gi for the current pixel. */
-fn apply_instance_lightmap(inst: Instance, input: SurfaceInput) {
-  let lm = eval_instance_lightmap(inst, input);
+fn apply_instance_lightmap(tex: u32, params: u32, st: vec4f, input: SurfaceInput) {
+  let lm = eval_instance_lightmap(tex, params, st, input);
   if (lm.a > 0.0) {
-    let hybrid = (inst.lightmap_params & 2u) != 0u;
-    let baked_direct = (inst.lightmap_texture != 0u) && ((inst.lightmap_params & 4u) != 0u);
+    let hybrid = (params & 2u) != 0u;
+    let baked_direct = (tex != 0u) && ((params & 4u) != 0u);
     set_lightmap_irradiance(lm.rgb, hybrid, baked_direct);
   }
 }
 
 /** False-color UV1 checkerboard visualizing baked lightmap chart density and probe fallback. */
-fn lightmap_density_color(inst: Instance, input: SurfaceInput) -> vec3f {
-  if (inst.lightmap_texture != 0u) {
-    let uv = input.uv1 * inst.lightmap_st.xy * 64.0;
+fn lightmap_density_color(tex: u32, params: u32, st: vec4f, input: SurfaceInput) -> vec3f {
+  if (tex != 0u) {
+    let uv = input.uv1 * st.xy * 64.0;
     let checker = select(0.55, 1.0, ((i32(floor(uv.x)) + i32(floor(uv.y))) & 1) == 0);
     return vec3f(0.18, 0.85, 0.35) * checker;
   }
-  if ((inst.lightmap_params & 1u) != 0u) {
+  if ((params & 1u) != 0u) {
     return vec3f(0.2, 0.65, 0.9);
   }
   return vec3f(0.18, 0.18, 0.22);
@@ -281,7 +286,12 @@ export const shade: string = /* wgsl */ `
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   set_hemisphere(view.sky.rgb, view.ground.rgb);
   set_gi_context(input.position, normalize(input.normal), v);
-  apply_instance_lightmap(instances[input.instance], input);
+  // Read only the two lightmap header words on the common unbaked path instead of a full Instance.
+  let lm_tex = instances[input.instance].lightmap_texture;
+  let lm_params = instances[input.instance].lightmap_params;
+  if (lm_tex != 0u || (lm_params & 1u) != 0u) {
+    apply_instance_lightmap(lm_tex, lm_params, instances[input.instance].lightmap_st, input);
+  }
   var lit = model::indirect(s, v);
   if (lightmap_has_direct()) { return lit; }
   let light_count = icicle_draw::dynamic_light_count();

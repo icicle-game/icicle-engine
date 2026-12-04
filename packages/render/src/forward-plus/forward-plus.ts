@@ -126,15 +126,32 @@ ${shade}
     let n = normalize(input.normal);
     set_hemisphere(view.sky.rgb, view.ground.rgb);
     set_gi_context(input.position, n, v);
-    apply_instance_lightmap(instances[input.instance], input);
+    let lm_tex = instances[input.instance].lightmap_texture;
+    let lm_params = instances[input.instance].lightmap_params;
+    if (lm_tex != 0u || (lm_params & 1u) != 0u) {
+      apply_instance_lightmap(lm_tex, lm_params, instances[input.instance].lightmap_st, input);
+    }
     return vec4f(irradiance(n), 1.0);
   }
   if (mode == mode_lightmap) {
-    let lm = eval_instance_lightmap(instances[input.instance], input);
+    let lm = eval_instance_lightmap(
+      instances[input.instance].lightmap_texture,
+      instances[input.instance].lightmap_params,
+      instances[input.instance].lightmap_st,
+      input,
+    );
     return vec4f(select(vec3f(0.03, 0.03, 0.05), lm.rgb, lm.a > 0.0), 1.0);
   }
   if (mode == mode_lightmap_density) {
-    return vec4f(lightmap_density_color(instances[input.instance], input), 1.0);
+    return vec4f(
+      lightmap_density_color(
+        instances[input.instance].lightmap_texture,
+        instances[input.instance].lightmap_params,
+        instances[input.instance].lightmap_st,
+        input,
+      ),
+      1.0,
+    );
   }
   return vec4f(model::resolve(s, shade(s, input, v), v).rgb, 1.0);
 }

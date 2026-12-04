@@ -255,13 +255,13 @@ ${shade}
     let n_unit = normalize(input.normal);
     set_hemisphere(view.sky.rgb, view.ground.rgb);
     set_gi_context(input.position, n_unit, v);
-    apply_instance_lightmap(inst, input);
+    apply_instance_lightmap(inst.lightmap_texture, inst.lightmap_params, inst.lightmap_st, input);
     rgb = irradiance(n_unit);
   } else if (mode == mode_lightmap) {
-    let lm = eval_instance_lightmap(inst, input);
+    let lm = eval_instance_lightmap(inst.lightmap_texture, inst.lightmap_params, inst.lightmap_st, input);
     rgb = select(vec3f(0.03, 0.03, 0.05), lm.rgb, lm.a > 0.0);
   } else if (mode == mode_lightmap_density) {
-    rgb = lightmap_density_color(inst, input);
+    rgb = lightmap_density_color(inst.lightmap_texture, inst.lightmap_params, inst.lightmap_st, input);
   } else {
     rgb = model::resolve(s, shade(s, input, v), v).rgb;
     if (mode == mode_lit_wireframe) {

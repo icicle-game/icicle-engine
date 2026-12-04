@@ -170,8 +170,15 @@ fn soft_fade(frag_pos: vec4f, fade_dist: f32) -> f32 {
 }
 
 fn particle_sun_shadow(world: vec3f, n: vec3f) -> f32 {
-  if (view.flags.y < 0.5) { return 1.0; }
-  return cascade_shadow(scene_view, shadow_map, shadow_sampler, world, n);
+  if (view.flags.y < 0.5 || scene_view.shadow.z > 0.5) { return 1.0; }
+  return cascade_shadow(
+    scene_view.light_clip_from_world,
+    scene_view.shadow,
+    shadow_map,
+    shadow_sampler,
+    world,
+    n,
+  );
 }
 
 fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
