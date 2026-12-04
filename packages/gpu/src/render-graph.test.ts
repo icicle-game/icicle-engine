@@ -827,6 +827,70 @@ test("the structure hash ignores which GPU objects are imported and changes with
   expect(first).toMatch(/^[0-9a-f]{8}$/);
 });
 
+test("steady-state frames skip JSON.stringify and still recompile when structural fields change", () => {
+  const { session } = fakeSession();
+  let clear: GPUColor = [0, 0, 0, 1];
+  let mips = 1;
+  const feature: RenderFeature = {
+    id: "test.dynamic",
+    setup(g, ctx) {
+      const tmp = g.createTexture("tmp", {
+        format: "rgba8unorm",
+        size: [ctx.width, ctx.height],
+        mipLevelCount: mips,
+        clear,
+      });
+      g.rasterPass("fill", { color: [tmp] }, () => {});
+      g.rasterPass("copy", { reads: [[tmp, "sampled"]], color: [ctx.target] }, () => {});
+    },
+  };
+  const graph = createRenderGraph(session, { features: [feature] });
+  graph.render([view(["test.dynamic"])]);
+  const initialHash = graph.snapshot().hash;
+
+  const origStringify = JSON.stringify;
+  let stringifyCalls = 0;
+  JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+    stringifyCalls++;
+    return origStringify(...args);
+  }) as typeof JSON.stringify;
+  try {
+    // Same structure, new imported canvas object: zero JSON.stringify calls.
+    graph.render([view(["test.dynamic"], canvas())]);
+    expect(stringifyCalls).toBe(0);
+    expect(graph.snapshot().hash).toBe(initialHash);
+
+    // Changing clear color or mipLevelCount invalidates the cache and updates the hash.
+    clear = [1, 0, 0, 1];
+    graph.render([view(["test.dynamic"])]);
+    const clearHash = graph.snapshot().hash;
+    expect(stringifyCalls).toBeGreaterThan(0);
+    expect(clearHash).not.toBe(initialHash);
+
+    stringifyCalls = 0;
+    mips = 2;
+    graph.render([view(["test.dynamic"])]);
+    expect(stringifyCalls).toBeGreaterThan(0);
+    expect(graph.snapshot().hash).not.toBe(clearHash);
+
+    // Dict GPUColor form compares by r/g/b/a channels too.
+    clear = { r: 0.2, g: 0.4, b: 0.6, a: 1 };
+    graph.render([view(["test.dynamic"])]);
+    const dictHash = graph.snapshot().hash;
+    stringifyCalls = 0;
+    clear = { r: 0.2, g: 0.4, b: 0.6, a: 1 };
+    graph.render([view(["test.dynamic"])]);
+    expect(stringifyCalls).toBe(0);
+    expect(graph.snapshot().hash).toBe(dictHash);
+
+    clear = { r: 0.9, g: 0.4, b: 0.6, a: 1 };
+    graph.render([view(["test.dynamic"])]);
+    expect(graph.snapshot().hash).not.toBe(dictHash);
+  } finally {
+    JSON.stringify = origStringify;
+  }
+});
+
 test("a View with a clear value clears its target in its first pass; its later passes and later Views load it", () => {
   const { session, log, renderPasses } = fakeSession();
   const graph = createRenderGraph(session, {

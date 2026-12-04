@@ -388,6 +388,120 @@ interface HistoryPair {
   next: Optional<{ readonly state: unknown }>;
 }
 
+interface FrameShape {
+  readonly frameFeatures: readonly string[];
+  readonly views: readonly SnapshotView[];
+  readonly resources: readonly Omit<ResourceNode, "object">[];
+  readonly passes: readonly Omit<PassNode, "execute">[];
+}
+
+function arrayEqual<T>(a: Optional<readonly T[]>, b: Optional<readonly T[]>): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function clearEqual(a: Optional<GPUColor | number>, b: Optional<GPUColor | number>): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || typeof a !== "object" || typeof b !== "object") {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && arrayEqual(a, b);
+  }
+  if (Symbol.iterator in a || Symbol.iterator in b) return false;
+  const da = a as GPUColorDict;
+  const db = b as GPUColorDict;
+  return da.r === db.r && da.g === db.g && da.b === db.b && da.a === db.a;
+}
+
+function framesEqual(a: FrameShape, b: Frame): boolean {
+  if (!arrayEqual(a.frameFeatures, b.frameFeatures)) return false;
+  if (a.views.length !== b.views.length) return false;
+  for (let i = 0; i < a.views.length; i++) {
+    const va = a.views[i] as SnapshotView;
+    const vb = b.views[i] as SnapshotView;
+    if (
+      va.id !== vb.id ||
+      va.path !== vb.path ||
+      !arrayEqual(va.features, vb.features) ||
+      !arrayEqual(va.ties, vb.ties)
+    ) {
+      return false;
+    }
+  }
+  if (a.resources.length !== b.resources.length) return false;
+  for (let i = 0; i < a.resources.length; i++) {
+    const ra = a.resources[i] as Omit<ResourceNode, "object">;
+    const rb = b.resources[i] as ResourceNode;
+    if (
+      ra.name !== rb.name ||
+      ra.type !== rb.type ||
+      ra.kind !== rb.kind ||
+      ra.format !== rb.format ||
+      ra.mipLevelCount !== rb.mipLevelCount ||
+      ra.usage !== rb.usage ||
+      ra.output !== rb.output ||
+      (ra.history === undefined) !== (rb.history === undefined) ||
+      (ra.history !== undefined &&
+        rb.history !== undefined &&
+        (ra.history.name !== rb.history.name || ra.history.previous !== rb.history.previous)) ||
+      !arrayEqual(ra.size, rb.size) ||
+      !clearEqual(ra.clear, rb.clear)
+    ) {
+      return false;
+    }
+  }
+  if (a.passes.length !== b.passes.length) return false;
+  for (let i = 0; i < a.passes.length; i++) {
+    const pa = a.passes[i] as Omit<PassNode, "execute">;
+    const pb = b.passes[i] as PassNode;
+    if (
+      pa.id !== pb.id ||
+      pa.kind !== pb.kind ||
+      pa.feature !== pb.feature ||
+      pa.view !== pb.view ||
+      pa.depth !== pb.depth ||
+      pa.depthReadOnly !== pb.depthReadOnly ||
+      pa.accesses.length !== pb.accesses.length ||
+      !arrayEqual(pa.color, pb.color)
+    ) {
+      return false;
+    }
+    for (let j = 0; j < pa.accesses.length; j++) {
+      const aa = pa.accesses[j] as AccessNode;
+      const ab = pb.accesses[j] as AccessNode;
+      if (aa.resource !== ab.resource || aa.usage !== ab.usage || aa.write !== ab.write) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function cloneClear(clear: GPUColor | number): GPUColor | number {
+  if (typeof clear !== "object") return clear;
+  if (Array.isArray(clear)) return [...clear];
+  if (Symbol.iterator in clear) return clear;
+  const d = clear as GPUColorDict;
+  return { r: d.r, g: d.g, b: d.b, a: d.a };
+}
+
+function captureShape(frame: Frame): FrameShape {
+  // Drop transient GPU handles and pass closures so cached shapes never retain frame objects.
+  return {
+    frameFeatures: frame.frameFeatures,
+    views: frame.views,
+    resources: frame.resources.map(({ object: _, clear, size, ...rest }) => ({
+      ...rest,
+      size: [...size],
+      ...(clear !== undefined ? { clear: cloneClear(clear) } : {}),
+    })),
+    passes: frame.passes.map(({ execute: _, ...rest }) => rest),
+  };
+}
+
 interface Compiled {
   readonly live: readonly boolean[];
   readonly usage: readonly number[];
@@ -486,7 +600,7 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
   const kept = new Map<string, { destroy(): void }>();
   const historyKey = (r: Pick<ResourceNode, "type" | "format" | "size" | "mipLevelCount">) =>
     JSON.stringify([r.type, r.format, r.size, r.mipLevelCount ?? 1]);
-  let cached: Optional<{ key: string; compiled: Compiled }>;
+  let cached: Optional<{ shape: FrameShape; compiled: Compiled }>;
   let last: Optional<{ compiled: Compiled; counts: readonly PassCount[] }>;
 
   function build(views: readonly View[], advances: boolean): Frame {
@@ -1067,10 +1181,12 @@ export function createRenderGraph(session: GpuSession, options: RenderGraphOptio
         }
       }
       const frame = build(views, advances);
-      const key = JSON.stringify(frame, (k, v) =>
-        ["object", "execute", "states", "kept"].includes(k) ? undefined : v,
-      );
-      if (cached?.key !== key) cached = { key, compiled: compile(frame, key) };
+      if (!cached || !framesEqual(cached.shape, frame)) {
+        const key = JSON.stringify(frame, (k, v) =>
+          ["object", "execute", "states", "kept"].includes(k) ? undefined : v,
+        );
+        cached = { shape: captureShape(frame), compiled: compile(frame, key) };
+      }
       last = {
         compiled: cached.compiled,
         counts: execute(frame, cached.compiled, advances, timing),

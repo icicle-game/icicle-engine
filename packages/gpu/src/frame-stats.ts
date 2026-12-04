@@ -67,20 +67,31 @@ export interface FrameWindow {
 export function createFrameWindow(now: () => number, timestampsSupported = true): FrameWindow {
   const started = now();
   /** When each frame's GPU work completed. */
-  let completions: number[] = [];
+  const completions: number[] = [];
   /** When each real-time Driver frame asked whether it may step. */
-  let requests: number[] = [];
-  let samples: { at: number; ms: number }[] = [];
+  const requests: number[] = [];
+  const samples: { at: number; ms: number }[] = [];
   /** When each frame still on the GPU was submitted. */
   const pending = new Set<{ at: number }>();
 
   const prune = (at: number) => {
-    completions = completions.filter((t) => t > at - sampleMs);
-    requests = requests.filter((t) => t > at - sampleMs);
-    samples = samples.filter((s) => s.at > at - sampleMs);
+    const cutoff = at - sampleMs;
+    let ci = 0;
+    while (ci < completions.length && (completions[ci] as number) <= cutoff) ci++;
+    if (ci > 0) completions.splice(0, ci);
+    let ri = 0;
+    while (ri < requests.length && (requests[ri] as number) <= cutoff) ri++;
+    if (ri > 0) requests.splice(0, ri);
+    let si = 0;
+    while (si < samples.length && (samples[si] as { at: number }).at <= cutoff) si++;
+    if (si > 0) samples.splice(0, si);
   };
   // A frame stuck past the sample stops counting, so a lost frame is not in flight for good.
-  const inFlight = (at: number) => [...pending].filter((f) => at - f.at <= sampleMs).length;
+  const inFlight = (at: number) => {
+    let count = 0;
+    for (const f of pending) if (at - f.at <= sampleMs) count++;
+    return count;
+  };
 
   return {
     submitted() {

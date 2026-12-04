@@ -89,6 +89,26 @@ test("a frame stuck past a second no longer holds ready back", () => {
   expect(window.ready()).toBe(true);
 });
 
+test("sliding window trims entries at or before the 1 s cutoff while keeping newer ones", () => {
+  let ms = 0;
+  const window = createFrameWindow(() => ms);
+  window.ready();
+  window.submitted()(true);
+  window.recordGpuTime(4);
+  ms = 250;
+  window.ready();
+  window.submitted()(true);
+  window.recordGpuTime(8);
+  ms = 1000;
+  expect(window.read()).toMatchObject({
+    sampleMs: 1000,
+    completedFps: 1,
+    requestedFps: 1,
+    gpuSamples: 1,
+    gpuFrameMs: 8,
+  });
+});
+
 /** A minimal RenderGraph + FrameStats harness whose GPU timestamp reads settle on demand. */
 function timedGraph({
   timestamps = true,
