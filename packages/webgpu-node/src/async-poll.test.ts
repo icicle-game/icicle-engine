@@ -216,4 +216,30 @@ describe("shared non-blocking device async polling", () => {
     expect(buf.mapState).toBe("mapped");
     device.destroy();
   });
+
+  test("explicit 1ms poll() driving suppresses redundant internal timer device_poll calls", async () => {
+    const { requestDevice, doneOps, pollCalls } = fakeNativeDevice();
+    const device = await requestDevice();
+
+    const p = device.queue.onSubmittedWorkDone();
+    await Promise.resolve();
+    await Promise.resolve();
+    device.poll();
+    const before = pollCalls.length;
+    expect(before).toBe(2);
+
+    let driven = 0;
+    for (let i = 0; i < 6; i++) {
+      await new Promise((r) => setTimeout(r, 1));
+      device.poll();
+      driven++;
+    }
+    // Internal fallback timer should not fire in lockstep with a caller polling every 1ms.
+    expect(pollCalls.length).toBeLessThanOrEqual(before + driven + 1);
+
+    doneOps.add(1n);
+    device.poll();
+    await p;
+    device.destroy();
+  });
 });

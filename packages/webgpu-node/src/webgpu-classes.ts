@@ -1862,12 +1862,12 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
     }
   }
 
-  private _armPollTimer(): void {
+  private _armPollTimer(delayMs = 1): void {
     if (this._pollTimer !== null || this._destroyed || this._pendingOps.size === 0) return;
     this._pollTimer = setTimeout(() => {
       this._pollTimer = null;
-      this.poll();
-    }, 1);
+      this._pollOnce(1);
+    }, delayMs);
   }
 
   private _scheduleAsyncPoll(): void {
@@ -1877,16 +1877,15 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
     // (such as device.destroy() right after buffer.mapAsync()) can abort pending ops cleanly.
     queueMicrotask(() => {
       this._pollMicrotask = false;
-      this.poll();
+      this._pollOnce(1);
     });
   }
 
-  /** Never uses wait = 1 so CPU work overlaps submitted GPU commands across in-flight frames. */
-  poll(): boolean {
+  private _pollOnce(nextDelayMs: number): boolean {
     if (this._destroyed || this._handle === 0n || this._pendingOps.size === 0) return false;
     this._syms.icicle_wgpu_device_poll(this._handle, 0);
     let settledAny = false;
-    for (const op of Array.from(this._pendingOps)) {
+    for (const op of this._pendingOps) {
       const st = this._syms.icicle_wgpu_async_status(op.opHandle);
       if (st === 0) continue;
       let res: AsyncPollResult;
@@ -1903,9 +1902,17 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
       settledAny = true;
     }
     if (settledAny) this._scheduleErrorDrain();
-    if (this._pendingOps.size > 0) this._armPollTimer();
+    if (this._pendingOps.size > 0) this._armPollTimer(nextDelayMs);
     else this._clearPollTimer();
     return settledAny;
+  }
+
+  /** Never uses wait = 1 so CPU work overlaps submitted GPU commands across in-flight frames. */
+  poll(): boolean {
+    // Push back the fallback timer so a caller driving poll() on a 1 ms frame loop does not
+    // trigger a duplicate device_poll(0) on the same tick.
+    this._clearPollTimer();
+    return this._pollOnce(4);
   }
 
   _waitAsyncOp(
