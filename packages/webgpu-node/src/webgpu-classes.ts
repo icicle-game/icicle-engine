@@ -258,6 +258,7 @@ class GPUBufferImpl implements GPUBuffer {
   private _mapMode = 0;
   private _mapOffset = 0;
   private _mapSize = 0;
+  private _mapGen = 0;
   private _destroyed = false;
 
   constructor(
@@ -302,6 +303,7 @@ class GPUBufferImpl implements GPUBuffer {
       throw new DOMException("Buffer is already mapped or pending", "OperationError");
     }
     const actualSize = size ?? this.size - offset;
+    const gen = ++this._mapGen;
     this.mapState = "pending";
     const opHandle = this._syms.icicle_wgpu_buffer_map_async(
       this._handle,
@@ -311,15 +313,22 @@ class GPUBufferImpl implements GPUBuffer {
     );
     try {
       const res = await this._device._waitAsyncOp(opHandle, () => {
-        if (this.mapState === "pending") this.mapState = "unmapped";
+        if (this._mapGen === gen && this.mapState === "pending") this.mapState = "unmapped";
       });
+      // As WebGPU has it: destroy() or unmap() while the map was pending aborts it, even if a
+      // newer mapAsync() has since returned mapState to "pending".
+      if (this._destroyed || this._mapGen !== gen) {
+        throw new DOMException(
+          "Buffer was unmapped or destroyed before mapAsync resolved",
+          "AbortError",
+        );
+      }
       if (!res.ok) {
         this.mapState = "unmapped";
         const name = res.aborted ? "AbortError" : "OperationError";
         throw new DOMException(res.message || "buffer.mapAsync failed", name);
       }
-      // As WebGPU has it: destroy() or unmap() while the map was pending aborts it.
-      if (this._destroyed || this.mapState !== "pending") {
+      if (this.mapState !== "pending") {
         throw new DOMException(
           "Buffer was unmapped or destroyed before mapAsync resolved",
           "AbortError",
@@ -331,7 +340,7 @@ class GPUBufferImpl implements GPUBuffer {
       this._mapSize = actualSize;
       return undefined;
     } catch (e) {
-      if (this.mapState === "pending") this.mapState = "unmapped";
+      if (this._mapGen === gen && this.mapState === "pending") this.mapState = "unmapped";
       throw e;
     }
   }
@@ -358,6 +367,7 @@ class GPUBufferImpl implements GPUBuffer {
   }
 
   unmap(): undefined {
+    this._mapGen++;
     if (this._handle !== 0n && this.mapState !== "unmapped") {
       this._syms.icicle_wgpu_buffer_unmap(this._handle);
     }
@@ -370,6 +380,7 @@ class GPUBufferImpl implements GPUBuffer {
 
   destroy(): undefined {
     this._destroyed = true;
+    this._mapGen++;
     this.mapState = "unmapped";
     if (this._handle !== 0n) {
       this._syms.icicle_wgpu_buffer_destroy(this._handle);
@@ -1706,6 +1717,26 @@ const OK_ASYNC_RESULT: AsyncPollResult = {
   message: "",
 };
 
+const DESTROYED_ASYNC_RESULT: AsyncPollResult = {
+  done: true,
+  ok: false,
+  status: 0,
+  errorType: 0,
+  message: "Device destroyed",
+  aborted: true,
+};
+
+function settleDestroyedOp(
+  resolve: (res: AsyncPollResult) => void,
+  resolveOnDestroy: boolean,
+  onAbort?: () => void,
+): void {
+  onAbort?.();
+  queueMicrotask(() => {
+    resolve(resolveOnDestroy ? OK_ASYNC_RESULT : DESTROYED_ASYNC_RESULT);
+  });
+}
+
 class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
   readonly __brand = "GPUDevice";
   label: string;
@@ -1883,31 +1914,16 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
     resolveOnDestroy = false,
   ): Promise<AsyncPollResult> {
     return new Promise<AsyncPollResult>((resolve) => {
-      const op: PendingAsyncOp = {
+      if (this._destroyed) {
+        settleDestroyedOp(resolve, resolveOnDestroy, onAbort);
+        return;
+      }
+      this._pendingOps.add({
         opHandle,
         ...(onAbort !== undefined ? { onAbort } : {}),
         resolveOnDestroy,
         resolve,
-      };
-      if (this._destroyed) {
-        onAbort?.();
-        queueMicrotask(() => {
-          resolve(
-            resolveOnDestroy
-              ? OK_ASYNC_RESULT
-              : {
-                  done: true,
-                  ok: false,
-                  status: 0,
-                  errorType: 0,
-                  message: "Device destroyed",
-                  aborted: true,
-                },
-          );
-        });
-        return;
-      }
-      this._pendingOps.add(op);
+      });
       this._scheduleAsyncPoll();
     });
   }
@@ -1919,21 +1935,7 @@ class GPUDeviceImpl extends EventTarget implements NativeGpuDevice {
     const pending = Array.from(this._pendingOps);
     this._pendingOps.clear();
     for (const op of pending) {
-      op.onAbort?.();
-      queueMicrotask(() => {
-        op.resolve(
-          op.resolveOnDestroy
-            ? OK_ASYNC_RESULT
-            : {
-                done: true,
-                ok: false,
-                status: 0,
-                errorType: 0,
-                message: "Device destroyed",
-                aborted: true,
-              },
-        );
-      });
+      settleDestroyedOp(op.resolve, op.resolveOnDestroy, op.onAbort);
     }
     if (this._handle !== 0n) {
       this._syms.icicle_wgpu_device_destroy(this._handle, this._stateHandle);

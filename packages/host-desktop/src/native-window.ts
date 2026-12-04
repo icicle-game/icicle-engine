@@ -10,7 +10,7 @@ import {
   type Optional,
   type PresentationTarget,
 } from "@icicle-engine/core";
-import type { NativeCanvasContext } from "@icicle-engine/host-node";
+import type { NativeCanvasContext, NativeGpuDevice } from "@icicle-engine/host-node";
 import type { DesktopNativeAddon, NativeWindowHandleInfo } from "./native-addon.ts";
 
 export interface NativeWindowOptions {
@@ -371,7 +371,7 @@ export function createNativeWindow(
     },
     pollGpu() {
       if (disposed || !configured) return false;
-      const dev = configured.device as GPUDevice & { poll?: () => boolean };
+      const dev = configured.device as Partial<NativeGpuDevice>;
       return dev.poll?.() === true;
     },
     async flush() {

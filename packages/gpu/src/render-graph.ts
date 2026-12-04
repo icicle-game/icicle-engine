@@ -403,10 +403,8 @@ function arrayEqual<T>(a: Optional<readonly T[]>, b: Optional<readonly T[]>): bo
 }
 
 function clearEqual(a: Optional<GPUColor | number>, b: Optional<GPUColor | number>): boolean {
-  if (a === b) return true;
-  if (a === undefined || b === undefined || typeof a !== "object" || typeof b !== "object") {
-    return false;
-  }
+  if (a === undefined || b === undefined) return a === b;
+  if (typeof a !== "object" || typeof b !== "object") return a === b;
   if (Array.isArray(a) || Array.isArray(b)) {
     return Array.isArray(a) && Array.isArray(b) && arrayEqual(a, b);
   }
@@ -492,7 +490,7 @@ function captureShape(frame: Frame): FrameShape {
   // Drop transient GPU handles and pass closures so cached shapes never retain frame objects.
   return {
     frameFeatures: frame.frameFeatures,
-    views: frame.views,
+    views: frame.views.map((v) => (v.ties ? { ...v, ties: [...v.ties] } : v)),
     resources: frame.resources.map(({ object: _, clear, size, ...rest }) => ({
       ...rest,
       size: [...size],

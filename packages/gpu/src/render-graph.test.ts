@@ -886,8 +886,96 @@ test("steady-state frames skip JSON.stringify and still recompile when structura
     clear = { r: 0.9, g: 0.4, b: 0.6, a: 1 };
     graph.render([view(["test.dynamic"])]);
     expect(graph.snapshot().hash).not.toBe(dictHash);
+
+    // Mutating a reused non-Array iterable clear (Float32Array) in place never falsely hits cache.
+    const f32 = new Float32Array([0.1, 0.2, 0.3, 1]);
+    clear = f32 as unknown as GPUColor;
+    graph.render([view(["test.dynamic"])]);
+    const f32Hash = graph.snapshot().hash;
+    f32[0] = 0.8;
+    stringifyCalls = 0;
+    graph.render([view(["test.dynamic"])]);
+    expect(stringifyCalls).toBeGreaterThan(0);
+    expect(graph.snapshot().hash).not.toBe(f32Hash);
   } finally {
     JSON.stringify = origStringify;
+  }
+});
+
+test("RenderGraph cache invalidates when ResourceNode, PassNode, or mutated view.ties fields change", () => {
+  const { session } = fakeSession();
+  let format: GPUTextureFormat = "rgba8unorm";
+  let size: [number, number] = [8, 8];
+  let passId = "fill";
+  let useDepthReadOnly = false;
+  let readExtra = false;
+  let markOutput = false;
+  let historyName = "hist";
+  const feature: RenderFeature = {
+    id: "test.fields",
+    setup(g, ctx) {
+      const tmp = g.createTexture("tmp", { format, size });
+      const depth = g.createTexture("depth", { format: "depth24plus", size, clear: 1 });
+      const extra = g.createBuffer("extra", { size: 64 });
+      const { current } = g.history(historyName, { format: "rgba8unorm", size });
+      g.computePass("prep", { writes: [[extra, "storage"]] }, () => {});
+      g.rasterPass(passId, { color: [tmp], depth }, () => {});
+      g.rasterPass(
+        "present",
+        {
+          color: [ctx.target, current],
+          depth,
+          ...(useDepthReadOnly ? { depthReadOnly: true } : {}),
+          reads: readExtra
+            ? [
+                [tmp, "sampled"],
+                [extra, "uniform"],
+              ]
+            : [[tmp, "sampled"]],
+        },
+        () => {},
+      );
+      if (markOutput) g.output(extra);
+    },
+  };
+  const graph = createRenderGraph(session, { features: [feature] });
+  const ties = ["peer-a"];
+  const renderOnce = () => {
+    graph.render([{ ...view(["test.fields"]), ties }]);
+    return graph.snapshot().hash;
+  };
+  const mutations: Array<() => void> = [
+    () => {
+      format = "rgba16float";
+    },
+    () => {
+      size = [16, 8];
+    },
+    () => {
+      passId = "fill2";
+    },
+    () => {
+      useDepthReadOnly = true;
+    },
+    () => {
+      readExtra = true;
+    },
+    () => {
+      markOutput = true;
+    },
+    () => {
+      historyName = "hist2";
+    },
+    () => {
+      ties[0] = "peer-b";
+    },
+  ];
+  let prev = renderOnce();
+  for (const mutate of mutations) {
+    mutate();
+    const next = renderOnce();
+    expect(next).not.toBe(prev);
+    prev = next;
   }
 });
 

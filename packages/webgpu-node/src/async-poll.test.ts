@@ -1,6 +1,7 @@
 import { ptr } from "bun:ffi";
 import { describe, expect, test } from "bun:test";
 import type { WebGpuSymbols } from "./ffi.ts";
+import type { NativeGpuDevice } from "./index.ts";
 import { createNativeGpu } from "./webgpu-classes.ts";
 
 function fakeNativeDevice() {
@@ -13,6 +14,7 @@ function fakeNativeDevice() {
 
   let nextOp = 1n;
   const doneOps = new Set<bigint>();
+  const failedOps = new Map<bigint, string>();
   const pollCalls: number[] = [];
 
   const adapterJson = JSON.stringify({
@@ -50,8 +52,15 @@ function fakeNativeDevice() {
     icicle_wgpu_buffer_destroy: () => {},
     icicle_wgpu_buffer_unmap: () => {},
     icicle_wgpu_buffer_map_async: () => nextOp++,
-    icicle_wgpu_async_status: (op: bigint) => (doneOps.has(op) ? 1 : 0),
-    icicle_wgpu_async_poll: () => toPtr('{"done":false}'),
+    icicle_wgpu_async_status: (op: bigint) => (failedOps.has(op) ? 2 : doneOps.has(op) ? 1 : 0),
+    icicle_wgpu_async_poll: (op: bigint) => {
+      const msg = failedOps.get(op);
+      return toPtr(
+        msg !== undefined
+          ? JSON.stringify({ done: true, ok: false, status: 2, errorType: 0, message: msg })
+          : '{"done":false}',
+      );
+    },
     icicle_wgpu_last_error: () => toPtr(""),
   } as unknown as WebGpuSymbols;
 
@@ -59,9 +68,9 @@ function fakeNativeDevice() {
   const requestDevice = async () => {
     const adapter = await gpu.requestAdapter();
     if (!adapter) throw new Error("expected fake adapter");
-    return (await adapter.requestDevice()) as GPUDevice & { poll(): boolean };
+    return (await adapter.requestDevice()) as NativeGpuDevice;
   };
-  return { requestDevice, doneOps, pollCalls };
+  return { requestDevice, doneOps, failedOps, pollCalls };
 }
 
 describe("shared non-blocking device async polling", () => {
@@ -158,7 +167,7 @@ describe("shared non-blocking device async polling", () => {
     device.destroy();
   });
 
-  test("buffer.unmap() while mapAsync is pending aborts the pending map", async () => {
+  test("buffer.unmap() while mapAsync is pending aborts the pending map with AbortError", async () => {
     const { requestDevice, doneOps } = fakeNativeDevice();
     const device = await requestDevice();
 
@@ -167,7 +176,44 @@ describe("shared non-blocking device async polling", () => {
     buf.unmap();
     doneOps.add(1n);
     device.poll();
-    await expect(pending).rejects.toThrow();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    device.destroy();
+  });
+
+  test("stale mapAsync completion after unmap() and a second mapAsync() does not corrupt the active map", async () => {
+    const { requestDevice, doneOps, failedOps } = fakeNativeDevice();
+    const device = await requestDevice();
+
+    const buf = device.createBuffer({ size: 16, usage: 1 });
+    const first = buf.mapAsync(1);
+    buf.unmap();
+    const second = buf.mapAsync(1);
+
+    // First op succeeds late: must reject with AbortError without marking second mapped.
+    doneOps.add(1n);
+    device.poll();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(buf.mapState).toBe("pending");
+
+    doneOps.add(2n);
+    device.poll();
+    await expect(second).resolves.toBeUndefined();
+    expect(buf.mapState).toBe("mapped");
+
+    // Stale failure path: third fails late after unmap() + fourth starts.
+    buf.unmap();
+    const third = buf.mapAsync(1);
+    buf.unmap();
+    const fourth = buf.mapAsync(1);
+    failedOps.set(3n, "cancelled");
+    device.poll();
+    await expect(third).rejects.toMatchObject({ name: "AbortError" });
+    expect(buf.mapState).toBe("pending");
+
+    doneOps.add(4n);
+    device.poll();
+    await expect(fourth).resolves.toBeUndefined();
+    expect(buf.mapState).toBe("mapped");
     device.destroy();
   });
 });
