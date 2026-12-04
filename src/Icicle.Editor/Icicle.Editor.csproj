@@ -5,4 +5,8 @@
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
     <ProjectReference Include="../Icicle.UI/Icicle.UI.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="I18n/en-US.json" LogicalName="Icicle.Editor.I18n.en-US.json" />
+    <EmbeddedResource Include="I18n/zh-CN.json" LogicalName="Icicle.Editor.I18n.zh-CN.json" />
+  </ItemGroup>
 </Project>

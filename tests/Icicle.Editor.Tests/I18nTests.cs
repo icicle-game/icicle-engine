@@ -1,0 +1,217 @@
+using Icicle.Editor.I18n;
+
+namespace Icicle.Editor.Tests;
+
+public sealed class I18nTests
+{
+    private static readonly (string Section, int Count)[] ExpectedSections =
+    [
+        ("shell", 41),
+        ("start", 33),
+        ("panels", 11),
+        ("profiler", 13),
+        ("dock", 36),
+        ("menus", 10),
+        ("commands", 178),
+        ("descriptions", 200),
+        ("settings", 52),
+        ("palette", 7),
+        ("categories", 17),
+        ("themeDiagnostics", 15),
+        ("console", 14),
+        ("hierarchy", 24),
+        ("viewport", 99),
+        ("fields", 13),
+        ("fieldGallery", 21),
+        ("common", 18),
+        ("themeEditor", 27),
+        ("dnd", 10),
+        ("inspector", 25),
+        ("timeline", 16),
+        ("assets", 59),
+        ("assetTypes", 10),
+        ("vfx", 26),
+        ("vfxNodes", 5),
+        ("vfxPins", 5),
+        ("vfxParams", 54),
+    ];
+
+    [Fact]
+    public void EnUsAndZhCnHaveExact28SectionsAnd1039IsomorphicEntries()
+    {
+        var en = MessageCatalog.EnUs;
+        var zh = MessageCatalog.ZhCn;
+
+        Assert.Equal(28, en.Sections.Count);
+        Assert.Equal(28, zh.Sections.Count);
+        Assert.Equal(1039, en.TotalCount);
+        Assert.Equal(1039, zh.TotalCount);
+        Assert.Equal<string>(ExpectedSections.Select(static s => s.Section), en.SectionOrder);
+        Assert.Equal<string>(en.SectionOrder, zh.SectionOrder);
+
+        foreach (var (section, expectedCount) in ExpectedSections)
+        {
+            var enSec = en.Sections[section];
+            var zhSec = zh.Sections[section];
+            Assert.Equal(expectedCount, enSec.Count);
+            Assert.Equal(expectedCount, zhSec.Count);
+            Assert.Equal<string>(en.KeyOrder(section), zh.KeyOrder(section));
+
+            foreach (var key in en.KeyOrder(section))
+            {
+                var enPh = MessageCatalog.ExtractPlaceholders(enSec[key]);
+                var zhPh = MessageCatalog.ExtractPlaceholders(zhSec[key]);
+                Assert.True(
+                    enPh.SequenceEqual(zhPh),
+                    $"Placeholder mismatch for {section}.{key}: en=[{string.Join(",", enPh)}] vs zh=[{string.Join(",", zhPh)}]");
+                Assert.Equal(en.IsParameterized(section, key), zh.IsParameterized(section, key));
+                Assert.False(string.IsNullOrEmpty(enSec[key]), $"Empty en-US string at {section}.{key}");
+                Assert.False(string.IsNullOrEmpty(zhSec[key]), $"Empty zh-CN string at {section}.{key}");
+            }
+        }
+    }
+
+    [Fact]
+    public void EnUsAndZhCnFormattersMatchExpectedLocaleOutputs()
+    {
+        var en = MessageCatalog.EnUs;
+        var zh = MessageCatalog.ZhCn;
+
+        Assert.Equal("Create Empty Entity", en.Get("commands", "entityCreateEmpty"));
+        Assert.Equal("Playing · 00:12.4", en.Format("shell", "playing", ("seconds", 12.4)));
+        Assert.Equal("运行中 · 00:12.4", zh.Format("shell", "playing", ("seconds", 12.4)));
+        Assert.Equal("Paused · frame 1,204", en.Format("shell", "paused", ("frame", 1204)));
+        Assert.Equal("已暂停 · 第 1,204 帧", zh.Format("shell", "paused", ("frame", 1204)));
+        Assert.Equal("1 entity", en.Format("shell", "entities", ("selected", 0), ("entities", 1)));
+        Assert.Equal("3 selected · 12 entities", en.Format("shell", "entities", ("selected", 3), ("entities", 12)));
+        Assert.Equal("已选 3 个 · 12 个实体", zh.Format("shell", "entities", ("selected", 3), ("entities", 12)));
+        Assert.Equal("Couldn't run Save As.", en.Format("commands", "failed", ("title", "Save As…")));
+        Assert.Equal("无法执行“另存为”。", zh.Format("commands", "failed", ("title", "另存为…")));
+        Assert.Equal("“Fjord” has 1 error. Fix the theme file to use it.", en.Format("settings", "themeBroken", ("name", "Fjord"), ("errors", 1)));
+        Assert.Equal("“Fjord” has 3 errors. Fix the theme file to use it.", en.Format("settings", "themeBroken", ("name", "Fjord"), ("errors", 3)));
+        Assert.Equal("必须是字符串。", zh.Format("themeDiagnostics", "wrong-type", ("expected", "string")));
+        Assert.Equal("必须是数字。", zh.Format("themeDiagnostics", "wrong-type", ("expected", "number")));
+        Assert.Equal("必须是表。", zh.Format("themeDiagnostics", "wrong-type", ("expected", "table")));
+        Assert.Equal("That isn't an Animation Clip of this project", en.Format("inspector", "noSuchAsset", ("type", "Animation Clip")));
+        Assert.Equal("That isn't a Mesh of this project", en.Format("inspector", "noSuchAsset", ("type", "Mesh")));
+        Assert.Equal("2 m", en.Format("viewport", "meters", ("value", 2)));
+        Assert.Equal("0.5 m", en.Format("viewport", "meters", ("value", 0.5)));
+        Assert.Equal("0.25 m", en.Format("viewport", "meters", ("value", 0.25)));
+        Assert.Equal("60 fps · 16.6 ms", en.Format("shell", "frame", ("fps", 60), ("ms", 16.64)));
+        Assert.Equal("125%", en.Format("shell", "uiScale", ("ratio", 1.25)));
+        Assert.Equal("The 1 pair passes", en.Format("themeEditor", "allPass", ("count", 1)));
+        Assert.Equal("All 34 pairs pass", en.Format("themeEditor", "allPass", ("count", 34)));
+    }
+
+    [Fact]
+    public void LocaleFormattersFormatNumbersQuantitiesClockAndAgo()
+    {
+        var f = LocaleFormatters.For(EditorLocales.EnUs);
+        Assert.Equal("1,204", f.Integer(1204));
+        Assert.Equal("8", f.Integer(7.6));
+        Assert.Equal("16.6", f.Decimal(16.64, 1));
+        Assert.Equal("2.00", f.Decimal(2, 2));
+        Assert.Equal("12,345.7", f.Decimal(12345.678, 1));
+        Assert.Equal("67%", f.Percent(0.666));
+        Assert.Equal("125%", f.Percent(1.25));
+        Assert.Equal("16.6 ms", f.Quantity(16.62, LocaleUnits.Milliseconds, 1));
+        Assert.Equal("60 fps", f.Quantity(60, LocaleUnits.Fps));
+        Assert.Equal("1,500 m", f.Quantity(1500, LocaleUnits.Meters));
+        Assert.Equal("90°", f.Quantity(90, LocaleUnits.Degrees));
+        Assert.Equal("50%", f.Quantity(50, LocaleUnits.Percent));
+
+        var forms = new PluralForms("# assets selected", One: "# asset selected");
+        Assert.Equal("1 asset selected", f.Plural(1, forms));
+        Assert.Equal("0 assets selected", f.Plural(0, forms));
+        Assert.Equal("1,204 assets selected", f.Plural(1204, forms));
+        Assert.Equal("1 items", f.Plural(1, new PluralForms("# items")));
+
+        Assert.Equal("00:12.4", f.Clock(12.4));
+        Assert.Equal("00:02.3", f.Clock(2.3));
+        Assert.Equal("00:00.0", f.Clock(0.09));
+        Assert.Equal("12:34.9", f.Clock(754.99));
+
+        var now = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        Assert.Equal("2h ago", f.Ago(now - 2 * 3_600_000L, now));
+        Assert.Equal("3d ago", f.Ago(now - 72 * 3_600_000L, now));
+        Assert.Equal("5m ago", f.Ago(now - 5 * 60_000L, now));
+        Assert.Equal("1m ago", f.Ago(now - 5_000L, now));
+        var older = new DateTimeOffset(2026, 11, 12, 12, 0, 0, TimeSpan.Zero).ToUnixTimeMilliseconds();
+        Assert.Equal("Nov 12, 2026", f.Ago(older, now));
+
+        var zh = LocaleFormatters.For(EditorLocales.ZhCn);
+        Assert.Equal("2小时前", zh.Ago(now - 2 * 3_600_000L, now));
+        Assert.Equal("2026年11月12日", zh.Ago(older, now));
+    }
+
+    [Fact]
+    public void PseudoLocalizerAccentsPadsWrapsAndDetectsUntranslated()
+    {
+        Assert.Equal("［Íðļé汉汉］", PseudoLocalizer.LocalizeString("Idle"));
+        Assert.Equal("［Šñáƥ ţó Ĝŕíð汉汉汉汉］", PseudoLocalizer.LocalizeString("Snap to Grid"));
+        Assert.Equal("［Importing 3 of 12汉汉汉汉汉汉］", PseudoLocalizer.Wrap("Importing 3 of 12"));
+
+        var xa = MessageCatalog.EnXa;
+        Assert.Equal("［Íðļé汉汉］", xa.Get("shell", "idle"));
+        Assert.Equal("［Importing 3 of 12汉汉汉汉汉汉］", xa.Format("shell", "importing", ("done", 3), ("total", 12)));
+        Assert.Equal(1039, xa.TotalCount);
+
+        // Zero-arg function messages are wrapped without accenting, matching catalog semantics.
+        var invalidMode = xa.Format("themeDiagnostics", "invalid-mode");
+        Assert.StartsWith("［Must be \"dark\" or \"light\".", invalidMode);
+        Assert.EndsWith("］", invalidMode);
+
+        var tree = new TextInspectNode(
+            Children:
+            [
+                new TextInspectNode(Text: new InspectableText("［Íðļé汉汉］")),
+                new TextInspectNode(Text: new InspectableText("Hard-coded")),
+                new TextInspectNode(Placeholder: "Filter entities"),
+                new TextInspectNode(Children: [new TextInspectNode(Text: new InspectableText("Nested"))]),
+                new TextInspectNode(Text: PseudoLocalizer.Verbatim("main.scene")),
+                new TextInspectNode(Text: new InspectableText("Camera")),
+            ]);
+        Assert.Equal<string>(["Hard-coded", "Filter entities", "Nested", "Camera"], PseudoLocalizer.Untranslated(tree));
+    }
+
+    [Fact]
+    public void LocaleResolverMatchesExactAndLanguageScriptTags()
+    {
+        Assert.Equal("en-US", LocaleResolver.MatchLocale(["en-US"]));
+        Assert.Equal("en-XA", LocaleResolver.MatchLocale(["EN-xa"]));
+        Assert.Equal("en-US", LocaleResolver.MatchLocale(["en-XB"]));
+        Assert.Equal("en-US", LocaleResolver.MatchLocale(["en"]));
+        Assert.Equal("en-US", LocaleResolver.MatchLocale(["en-GB"]));
+        Assert.Equal("en-US", LocaleResolver.MatchLocale(["en-Latn-AU"]));
+
+        Assert.Equal("zh-CN", LocaleResolver.MatchLocale(["zh"]));
+        Assert.Equal("zh-CN", LocaleResolver.MatchLocale(["zh-SG"]));
+        Assert.Equal("zh-CN", LocaleResolver.MatchLocale(["zh-Hans-HK"]));
+        Assert.Equal("zh-CN", LocaleResolver.MatchLocale(["ZH-cn"]));
+        Assert.Equal("en-US", LocaleResolver.MatchLocale(["zh-TW", "en-GB"]));
+        Assert.Equal("zh-CN", LocaleResolver.MatchLocale(["zh-HK", "zh"]));
+
+        Assert.Equal("en-XA", LocaleResolver.MatchLocale(["fr-FR", "en-XA"]));
+        Assert.Equal("en-XA", LocaleResolver.MatchLocale(["en-Cyrl", "en-XA"]));
+        Assert.Equal("en-XA", LocaleResolver.MatchLocale(["not a tag", "en-XA"]));
+        Assert.Equal("en-US", LocaleResolver.MatchLocale(["fr-FR", "de"]));
+        Assert.Equal("en-US", LocaleResolver.MatchLocale([]));
+
+        Assert.Equal("zh-CN", LocaleResolver.ResolvePreference("system", ["zh-SG"]));
+        Assert.Equal("zh-CN", LocaleResolver.ResolvePreference("zh-CN", ["en-US"]));
+        Assert.Equal("en-XA", LocaleResolver.ResolvePreference("en-XA", ["zh-CN"]));
+        Assert.Equal("English (US)", EditorLocales.LanguageNames["en-US"]);
+        Assert.Equal("简体中文", EditorLocales.LanguageNames["zh-CN"]);
+    }
+
+    [Fact]
+    public void TermsAndCaseCheckBannedTermsAndCapitalization()
+    {
+        Assert.Equal<string>(["Studio", "Level"], TermsAndCase.FindBannedTerms("Open this Studio Level"));
+        Assert.Empty(TermsAndCase.FindBannedTerms("Open this Scene in the Editor"));
+        Assert.True(TermsAndCase.IsTitleCase("Save Scene As"));
+        Assert.True(TermsAndCase.IsTitleCase("Snap to Grid"));
+        Assert.False(TermsAndCase.IsTitleCase("Save scene as"));
+        Assert.True(TermsAndCase.IsSentenceCase("Opens the Command Palette for GPU actions."));
+    }
+}
