@@ -1,0 +1,1027 @@
+using System.Globalization;
+using System.Runtime.ExceptionServices;
+using System.Text.Json.Nodes;
+
+namespace Icicle.Core;
+
+public interface IExecutor : IDisposable
+{
+    string Kind { get; }
+    void Run(string schedule);
+    Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
+}
+
+public delegate IExecutor ExecutorFactory(ExecutorContext context);
+
+public sealed class ExecutorContext(World world, Func<StepProfile> profile, Func<string, IScheduleRun> begin)
+{
+    public World World { get; } = world;
+    public StepProfile Profile => profile();
+    public IScheduleRun Begin(string schedule) => begin(schedule);
+    public IExecutor Single() => new SingleThreadExecutor(this);
+}
+
+public interface IScheduleRun
+{
+    string Schedule { get; }
+    IReadOnlyList<ISystemRun> Systems { get; }
+    void End();
+}
+
+public interface ISystemRun
+{
+    string Id { get; }
+    int Position { get; }
+    SystemAccess Access { get; }
+    bool Sliced { get; }
+    IReadOnlyList<int> After { get; }
+    int Start();
+    void RunSlices(int from, int to);
+    void Finish();
+    void Run();
+}
+
+public sealed record ScheduleRunOptions(
+    bool EditMode,
+    EngineLog Log,
+    IScreenPrinter Screen,
+    Func<double?>? Now,
+    Func<Dictionary<string, double>> SystemMs,
+    Func<string> ExecutorKind);
+
+public sealed class ScheduleRecording(List<StepProfileSpan> spans, int iteration)
+{
+    public List<StepProfileSpan> Spans { get; } = spans;
+    public int Iteration { get; set; } = iteration;
+    public double WorkMs { get; set; }
+    public double CriticalPathMs { get; set; }
+    public List<string> CriticalPath { get; } = [];
+}
+
+internal readonly record struct BufferedLogEntry(
+    byte Kind, // 0 = log, 1 = print, 2 = clear
+    LogLevel Level,
+    string Text,
+    JsonNode? Data,
+    ScreenPrintOptions? ScreenOptions);
+
+internal sealed class SliceOutput
+{
+    public List<Commands> Commands { get; } = [];
+    public List<(MessageDefinition Message, IReadOnlyDictionary<string, object?>? Value)> Messages { get; } = [];
+    public List<BufferedLogEntry> Logs { get; } = [];
+    public List<string> IteratedReaders { get; } = [];
+}
+
+internal sealed class BufferedLogger(List<BufferedLogEntry> target) : ISystemLogger
+{
+    public void Debug(string message, JsonNode? data = null) => target.Add(new(0, LogLevel.Debug, message, data, null));
+    public void Info(string message, JsonNode? data = null) => target.Add(new(0, LogLevel.Info, message, data, null));
+    public void Warn(string message, JsonNode? data = null) => target.Add(new(0, LogLevel.Warn, message, data, null));
+    public void Error(string message, JsonNode? data = null) => target.Add(new(0, LogLevel.Error, message, data, null));
+}
+
+internal sealed class BufferedScreen(List<BufferedLogEntry> target) : IScreenPrinter
+{
+    public void Print(string text, ScreenPrintOptions? options = null) => target.Add(new(1, default, text, null, options));
+    public void Clear(string? key = null) => target.Add(new(2, default, key ?? string.Empty, null, key is null ? null : new ScreenPrintOptions { Key = key }));
+}
+
+/// <summary>Manages Schedule Run state, Sync Points, tick clamping, and deterministic merging of slice outputs.</summary>
+public sealed class ScheduleRuns
+{
+    private const uint ClampEvery = 1u << 28;
+
+    private readonly Dictionary<string, ScheduleState> _schedules = new(StringComparer.Ordinal);
+    private readonly ScheduleRunOptions _options;
+    private ScheduleState? _active;
+    internal Action? SettleWorkers { get; set; }
+
+    public ScheduleRuns(World world, IReadOnlyList<FrozenSchedule> schedules, ScheduleRunOptions options)
+    {
+        _options = options;
+        foreach (var fs in schedules)
+        {
+            var state = new ScheduleState(fs.Id, world, options);
+            for (var pos = 0; pos < fs.Systems.Count; pos++)
+            {
+                var sys = fs.Systems[pos];
+                if (!sys.Enabled || (options.EditMode && sys.Edit != EditPolicy.Run)) continue;
+                var run = new SystemRunState(state, sys.Entry.Value, pos, sys.Access, sys.Edit == EditPolicy.Run);
+                state.All.Add(run);
+                if (run.EditRuns) state.Edit.Add(run);
+            }
+            _schedules[fs.Id] = state;
+        }
+    }
+
+    public IScheduleRun Begin(string schedule)
+    {
+        if (_active is null)
+            throw new InvalidOperationException($"Executor \"{_options.ExecutorKind()}\" began Schedule \"{schedule}\" outside a Step.");
+        if (!string.Equals(_active.Schedule, schedule, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Executor \"{_options.ExecutorKind()}\" began Schedule \"{schedule}\" while asked to run \"{_active.Schedule}\".");
+        if (_active.Ended)
+            throw new InvalidOperationException($"Executor \"{_options.ExecutorKind()}\" began another Schedule Run of \"{schedule}\" after ending it.");
+        if (_active.Began)
+            throw new InvalidOperationException($"Executor \"{_options.ExecutorKind()}\" began Schedule \"{schedule}\" twice without ending it.");
+        _active.Began = true;
+        return _active.Open();
+    }
+
+    public void Run(IExecutor executor, string schedule, ScheduleRecording? recording = null, bool editOnly = false)
+    {
+        if (!_schedules.TryGetValue(schedule, out var state))
+            throw new KeyNotFoundException($"No Schedule is named \"{schedule}\".");
+
+        _active = state;
+        state.Recording = recording;
+        state.EditOnly = editOnly;
+        try
+        {
+            executor.Run(schedule);
+            if (!state.Ended)
+            {
+                throw new InvalidOperationException(
+                    $"Executor \"{executor.Kind}\" returned from running Schedule \"{schedule}\" without beginning and ending exactly one run.");
+            }
+        }
+        catch
+        {
+            SettleWorkers?.Invoke();
+            if (state.Began) state.Abort();
+            throw;
+        }
+        finally
+        {
+            _active = null;
+            state.Began = false;
+            state.Ended = false;
+            state.Recording = null;
+        }
+        if (recording is not null) state.RecordCriticalPath(recording);
+    }
+
+    internal sealed class SystemRunState : ISystemRun
+    {
+        internal enum RunPhase { Ready, Started, Finished }
+
+        private readonly Dictionary<string, Query> _queries = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, ResourceDefinition> _resources = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, bool> _resourceWritable = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, MessageReader> _readers = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, MessageDefinition> _writers = new(StringComparer.Ordinal);
+        private readonly List<string> _commandParams = [];
+        private readonly bool _hasLog;
+        private readonly bool _hasScreen;
+        private readonly bool _hasWorld;
+        private readonly bool _hasHierarchy;
+        private readonly Query? _slicedQuery;
+
+        internal readonly ScheduleState Owner;
+        internal readonly SystemDefinition System;
+        internal readonly bool EditRuns;
+        internal readonly int[] AfterAll;
+        internal readonly int[] AfterEdit;
+
+        internal uint Tick;
+        internal int SliceCount;
+        internal double StartedMs;
+        internal double FirstSpan;
+        internal double LastSpan;
+        internal double PathMs;
+        internal SystemRunState? Predecessor;
+        internal RunPhase Phase;
+        internal int NextSlice;
+        internal bool DispatchedToWorkers;
+        internal bool HandedBack;
+        internal int CoveredSlices;
+        internal int InFlightTasks;
+        internal SliceOutput?[]? WorkerOutputs;
+
+        internal readonly List<Commands> PendingCommands = [];
+        internal readonly List<List<BufferedLogEntry>> PendingLogs = [];
+
+        public SystemRunState(
+            ScheduleState owner,
+            SystemDefinition system,
+            int position,
+            SystemAccess access,
+            bool editRuns)
+        {
+            Owner = owner;
+            System = system;
+            Position = position;
+            Access = access;
+            EditRuns = editRuns;
+            Id = system.Id;
+            Sliced = system.ParallelParam is not null;
+
+            AfterAll = BuildAfter(owner.All, access);
+            AfterEdit = editRuns ? BuildAfter(owner.Edit, access) : [];
+
+            foreach (var (name, p) in system.Params)
+            {
+                switch (p.Kind)
+                {
+                    case SystemParamKind.Query:
+                        _queries[name] = owner.World.Query(p.QuerySpec!);
+                        break;
+                    case SystemParamKind.Resource:
+                        _resources[name] = p.Resource!;
+                        _resourceWritable[name] = p.IsWrite;
+                        break;
+                    case SystemParamKind.Messages:
+                        if (p.IsWrite) _writers[name] = p.Message!;
+                        else _readers[name] = new MessageReader(owner.World.Messages, p.Message!);
+                        break;
+                    case SystemParamKind.Commands:
+                        _commandParams.Add(name);
+                        break;
+                    case SystemParamKind.Log:
+                        _hasLog = true;
+                        break;
+                    case SystemParamKind.Screen:
+                        _hasScreen = true;
+                        break;
+                    case SystemParamKind.World:
+                        _hasWorld = true;
+                        break;
+                    case SystemParamKind.Hierarchy:
+                        _hasHierarchy = true;
+                        break;
+                }
+            }
+            if (system.ParallelParam is not null) _slicedQuery = _queries[system.ParallelParam];
+        }
+
+        private static int[] BuildAfter(List<SystemRunState> prior, SystemAccess access)
+        {
+            var indices = new List<int>();
+            for (var i = 0; i < prior.Count; i++)
+            {
+                if (prior[i].Access.ConflictsWith(access)) indices.Add(i);
+            }
+            return [.. indices];
+        }
+
+        public string Id { get; }
+        public int Position { get; }
+        public SystemAccess Access { get; }
+        public bool Sliced { get; }
+        public int ExpectedCount => Sliced ? SliceCount : 1;
+        public IReadOnlyList<int> After => Owner.EditOnly ? AfterEdit : AfterAll;
+
+        public int Start()
+        {
+            Owner.AssertOpen();
+            if (Phase != RunPhase.Ready)
+                throw new InvalidOperationException($"Executor \"{Owner.Options.ExecutorKind()}\" started System \"{Id}\" twice.");
+            var activeSystems = Owner.ActiveSystems;
+            foreach (var idx in After)
+            {
+                var before = activeSystems[idx];
+                if (before.Phase != RunPhase.Finished)
+                {
+                    throw new InvalidOperationException(
+                        $"Executor \"{Owner.Options.ExecutorKind()}\" started System \"{Id}\" before conflicting System \"{before.Id}\" finished.");
+                }
+            }
+            Phase = RunPhase.Started;
+            Owner.World.Tick = Tick;
+            if (Access.Exclusive) Owner.Sync();
+
+            foreach (var q in _queries.Values) q.Begin();
+            foreach (var r in _readers.Values) r.BeginWindow();
+            PendingCommands.Clear();
+            PendingLogs.Clear();
+
+            SliceCount = _slicedQuery is not null ? _slicedQuery.SliceCount(System.SlicePartitions ?? 1) : 0;
+            WorkerOutputs = null;
+            if (Owner.Options.Now?.Invoke() is double nowMs) StartedMs = nowMs;
+            return SliceCount;
+        }
+
+        private SystemContext BuildAppContext(QuerySlice? slice, SliceOutput output)
+        {
+            if (_slicedQuery is not null) _slicedQuery.Only = slice;
+            var cmds = new Dictionary<string, Commands>(_commandParams.Count, StringComparer.Ordinal);
+            Commands? firstCmd = null;
+            foreach (var name in _commandParams)
+            {
+                var buf = new Commands();
+                cmds[name] = buf;
+                output.Commands.Add(buf);
+                firstCmd ??= buf;
+            }
+            var writers = new Dictionary<string, MessageWriter>(_writers.Count, StringComparer.Ordinal);
+            foreach (var (name, msg) in _writers)
+            {
+                writers[name] = new MessageWriter((m, v) => Owner.World.Messages.Write(m, v), msg);
+            }
+            var logger = _hasLog ? new BufferedLogger(output.Logs) : null;
+            var screen = _hasScreen ? new BufferedScreen(output.Logs) : null;
+            return new SystemContext(
+                Owner.World, Tick, _queries, _resources, _resourceWritable,
+                _readers, writers, cmds, firstCmd, logger, screen, _hasWorld, _hasHierarchy, slice);
+        }
+
+        /// <summary>Executes slice range [from, to) isolated from App-thread mutable state (safe on worker threads).</summary>
+        internal SliceOutput?[] ExecuteIsolatedRange(int from, int to, SliceOutput?[] outputs)
+        {
+            var forkedQueries = new Dictionary<string, Query>(_queries.Count, StringComparer.Ordinal);
+            foreach (var (name, q) in _queries)
+            {
+                forkedQueries[name] = q.Fork(Tick, q.LastRun);
+            }
+            var forkedSliced = System.ParallelParam is not null ? forkedQueries[System.ParallelParam] : null;
+
+            var forkedReaders = new Dictionary<string, MessageReader>(_readers.Count, StringComparer.Ordinal);
+            foreach (var (name, r) in _readers)
+            {
+                var copy = new MessageReader(Owner.World.Messages, System.Params[name].Message!);
+                var (wf, wt) = r.Window;
+                copy.ResumeWindow(wf, wt);
+                forkedReaders[name] = copy;
+            }
+
+            SystemContext MakeWorkerContext(QuerySlice? slice, SliceOutput output)
+            {
+                if (forkedSliced is not null) forkedSliced.Only = slice;
+                foreach (var r in forkedReaders.Values)
+                {
+                    var (wf, wt) = r.Window;
+                    r.ResumeWindow(wf, wt);
+                }
+                var cmds = new Dictionary<string, Commands>(_commandParams.Count, StringComparer.Ordinal);
+                Commands? firstCmd = null;
+                foreach (var name in _commandParams)
+                {
+                    var buf = new Commands();
+                    cmds[name] = buf;
+                    output.Commands.Add(buf);
+                    firstCmd ??= buf;
+                }
+                var writers = new Dictionary<string, MessageWriter>(_writers.Count, StringComparer.Ordinal);
+                foreach (var (name, msg) in _writers)
+                {
+                    writers[name] = new MessageWriter((m, v) => output.Messages.Add((m, v)), msg);
+                }
+                var logger = _hasLog ? new BufferedLogger(output.Logs) : null;
+                var screen = _hasScreen ? new BufferedScreen(output.Logs) : null;
+                return new SystemContext(
+                    Owner.World, Tick, forkedQueries, _resources, _resourceWritable,
+                    forkedReaders, writers, cmds, firstCmd, logger, screen, _hasWorld, _hasHierarchy, slice);
+            }
+
+            void RecordIterated(SliceOutput output)
+            {
+                foreach (var (name, r) in forkedReaders)
+                {
+                    if (r.WasIterated) output.IteratedReaders.Add(name);
+                }
+            }
+
+            if (!Sliced)
+            {
+                var outSingle = new SliceOutput();
+                outputs[0] = outSingle;
+                var ctx = MakeWorkerContext(null, outSingle);
+                System.Run(ctx);
+                RecordIterated(outSingle);
+                return outputs;
+            }
+
+            var slices = _slicedQuery!.SlicesIn(from, to, System.SlicePartitions ?? 1);
+            if (System.RunSlices is not null)
+            {
+                var batchOut = new SliceOutput();
+                if (outputs.Length > 0) outputs[0] = batchOut;
+                var ctx = MakeWorkerContext(null, batchOut);
+                System.RunSlices(ctx, slices);
+                RecordIterated(batchOut);
+                return outputs;
+            }
+
+            for (var i = 0; i < slices.Count; i++)
+            {
+                var sliceOut = new SliceOutput();
+                outputs[i] = sliceOut;
+                var ctx = MakeWorkerContext(slices[i], sliceOut);
+                System.Run(ctx);
+                RecordIterated(sliceOut);
+            }
+            return outputs;
+        }
+
+        internal void MergeWorkerOutputs()
+        {
+            if (WorkerOutputs is not null)
+            {
+                for (var i = 0; i < WorkerOutputs.Length; i++)
+                {
+                    var output = WorkerOutputs[i];
+                    if (output is null) continue;
+                    foreach (var cmd in output.Commands)
+                    {
+                        if (!cmd.IsEmpty) PendingCommands.Add(cmd);
+                    }
+                    if (output.Logs.Count > 0) PendingLogs.Add(output.Logs);
+                    foreach (var name in output.IteratedReaders)
+                    {
+                        if (_readers.TryGetValue(name, out var r)) r.MarkIteratedElsewhere();
+                    }
+                    foreach (var (m, v) in output.Messages)
+                    {
+                        Owner.World.Messages.Write(m, v);
+                    }
+                }
+                WorkerOutputs = null;
+            }
+            NextSlice = ExpectedCount;
+            HandedBack = true;
+        }
+
+        public void RunSlices(int from, int to)
+        {
+            Owner.AssertOpen();
+            if (DispatchedToWorkers)
+                throw new InvalidOperationException($"System \"{Id}\" was already dispatched to workers.");
+            if (Phase != RunPhase.Started || from != NextSlice || to < from || to > SliceCount)
+                throw new InvalidOperationException($"System \"{Id}\" slices [{from}, {to}) ran out of order.");
+
+            NextSlice = Sliced ? to : 1;
+            Owner.World.Tick = Tick;
+            var clock = Owner.Recording is not null && (!Sliced || from < to) ? Owner.Options.Now : null;
+            var startMs = clock?.Invoke();
+
+            if (!Sliced)
+            {
+                var output = new SliceOutput();
+                try
+                {
+                    System.Run(BuildAppContext(null, output));
+                }
+                finally
+                {
+                    foreach (var c in output.Commands) if (!c.IsEmpty) PendingCommands.Add(c);
+                    if (output.Logs.Count > 0) PendingLogs.Add(output.Logs);
+                }
+            }
+            else if (from < to)
+            {
+                var mine = _slicedQuery!.SlicesIn(from, to, System.SlicePartitions ?? 1);
+                if (System.RunSlices is not null)
+                {
+                    var output = new SliceOutput();
+                    try
+                    {
+                        System.RunSlices(BuildAppContext(null, output), mine);
+                    }
+                    finally
+                    {
+                        foreach (var c in output.Commands) if (!c.IsEmpty) PendingCommands.Add(c);
+                        if (output.Logs.Count > 0) PendingLogs.Add(output.Logs);
+                    }
+                }
+                else
+                {
+                    foreach (var slice in mine)
+                    {
+                        var output = new SliceOutput();
+                        try
+                        {
+                            System.Run(BuildAppContext(slice, output));
+                        }
+                        finally
+                        {
+                            foreach (var c in output.Commands) if (!c.IsEmpty) PendingCommands.Add(c);
+                            if (output.Logs.Count > 0) PendingLogs.Add(output.Logs);
+                        }
+                    }
+                }
+                _slicedQuery.Only = null;
+            }
+
+            if (startMs.HasValue && clock?.Invoke() is double endMs)
+            {
+                RecordSpan("app", startMs.Value, endMs);
+            }
+        }
+
+        internal void RecordSpan(string thread, double startMs, double endMs)
+        {
+            var recording = Owner.Recording;
+            if (recording is null) return;
+            if (startMs < FirstSpan) FirstSpan = startMs;
+            if (endMs > LastSpan) LastSpan = endMs;
+            recording.WorkMs += Math.Max(0.0, endMs - startMs);
+            recording.Spans.Add(new StepProfileSpan(
+                Owner.Schedule, recording.Iteration, Id, Position, thread, startMs, endMs));
+        }
+
+        public void Finish()
+        {
+            Owner.AssertOpen();
+            if (Phase != RunPhase.Started)
+                throw new InvalidOperationException($"System \"{Id}\" finished outside Start/Finish.");
+            if (DispatchedToWorkers && !HandedBack)
+                throw new InvalidOperationException($"System \"{Id}\" finished before worker results were merged.");
+            if (NextSlice != ExpectedCount)
+                throw new InvalidOperationException($"System \"{Id}\" finished after running {NextSlice} of {ExpectedCount} slices.");
+
+            if (Owner.Options.Now?.Invoke() is double nowMs)
+            {
+                var ms = Owner.Options.SystemMs();
+                ms[Id] = ms.GetValueOrDefault(Id) + Math.Max(0.0, nowMs - StartedMs);
+            }
+            Phase = RunPhase.Finished;
+            if (Access.Exclusive) Owner.Sync();
+        }
+
+        public void Run()
+        {
+            RunSlices(0, Start());
+            Finish();
+        }
+    }
+
+    internal sealed class ScheduleState(string schedule, World world, ScheduleRunOptions options) : IScheduleRun
+    {
+        public string Schedule { get; } = schedule;
+        public World World { get; } = world;
+        public ScheduleRunOptions Options { get; } = options;
+        public List<SystemRunState> All { get; } = [];
+        public List<SystemRunState> Edit { get; } = [];
+        public List<SystemRunState> ActiveSystems { get; private set; } = [];
+        public IReadOnlyList<ISystemRun> Systems => ActiveSystems;
+        public bool EditOnly { get; set; }
+        public ScheduleRecording? Recording { get; set; }
+        public uint BaseTick { get; private set; }
+        public bool Began { get; set; }
+        public bool Ended { get; set; }
+
+        public ScheduleState Open()
+        {
+            BaseTick = World.Tick;
+            if ((BaseTick % ClampEvery) + (uint)All.Count + 1u >= ClampEvery)
+            {
+                World.ClampTicks(unchecked(BaseTick + 1u));
+            }
+            ActiveSystems = EditOnly ? Edit : All;
+            for (var i = 0; i < All.Count; i++)
+            {
+                var r = All[i];
+                r.Tick = unchecked(BaseTick + (uint)i + 1u);
+                r.Phase = SystemRunState.RunPhase.Ready;
+                r.NextSlice = 0;
+                r.DispatchedToWorkers = false;
+                r.HandedBack = false;
+                r.CoveredSlices = 0;
+                r.InFlightTasks = 0;
+                r.WorkerOutputs = null;
+                r.FirstSpan = double.PositiveInfinity;
+                r.LastSpan = double.NegativeInfinity;
+            }
+            return this;
+        }
+
+        public void Sync()
+        {
+            foreach (var r in All)
+            {
+                foreach (var buf in r.PendingCommands) buf.Replay(World);
+                r.PendingCommands.Clear();
+            }
+        }
+
+        public void FlushLogs()
+        {
+            foreach (var r in All)
+            {
+                foreach (var list in r.PendingLogs) WriteEntries(r.Id, list);
+                r.PendingLogs.Clear();
+                if (r.WorkerOutputs is not null)
+                {
+                    foreach (var output in r.WorkerOutputs)
+                    {
+                        if (output is not null) WriteEntries(r.Id, output.Logs);
+                    }
+                    r.WorkerOutputs = null;
+                }
+            }
+        }
+
+        private void WriteEntries(string source, List<BufferedLogEntry> list)
+        {
+            foreach (var entry in list)
+            {
+                switch (entry.Kind)
+                {
+                    case 0:
+                        Options.Log.Write(entry.Level, source, entry.Text, entry.Data);
+                        break;
+                    case 1:
+                        Options.Screen.Print(entry.Text, entry.ScreenOptions);
+                        break;
+                    case 2:
+                        Options.Screen.Clear(entry.ScreenOptions?.Key);
+                        break;
+                }
+            }
+        }
+
+        public void End()
+        {
+            AssertOpen();
+            foreach (var r in ActiveSystems)
+            {
+                if (r.Phase != SystemRunState.RunPhase.Finished)
+                    throw new InvalidOperationException($"Schedule \"{Schedule}\" ended before System \"{r.Id}\" finished.");
+            }
+            World.Tick = unchecked(BaseTick + (uint)All.Count + 1u);
+            Sync();
+            FlushLogs();
+            Ended = true;
+        }
+
+        public void Abort()
+        {
+            FlushLogs();
+            foreach (var r in All) r.PendingCommands.Clear();
+        }
+
+        public void AssertOpen()
+        {
+            if (!Began || Ended)
+                throw new InvalidOperationException($"Schedule \"{Schedule}\" used outside Begin/End.");
+        }
+
+        public void RecordCriticalPath(ScheduleRecording recording)
+        {
+            SystemRunState? last = null;
+            foreach (var run in ActiveSystems)
+            {
+                SystemRunState? pred = null;
+                foreach (var before in run.After)
+                {
+                    var cand = ActiveSystems[before];
+                    if (cand.PathMs > (pred?.PathMs ?? 0.0)) pred = cand;
+                }
+                run.Predecessor = pred;
+                var dur = double.IsFinite(run.FirstSpan) && double.IsFinite(run.LastSpan)
+                    ? Math.Max(0.0, run.LastSpan - run.FirstSpan)
+                    : 0.0;
+                run.PathMs = (pred?.PathMs ?? 0.0) + dur;
+                if (last is null || run.PathMs > last.PathMs) last = run;
+            }
+            if (last is null) return;
+            recording.CriticalPathMs += last.PathMs;
+            var chain = new List<string>();
+            for (var cur = last; cur is not null; cur = cur.Predecessor) chain.Add(cur.Id);
+            for (var i = chain.Count - 1; i >= 0; i--) recording.CriticalPath.Add(chain[i]);
+        }
+    }
+}
+
+/// <summary>Reference single-threaded Executor running every System sequentially in linear order.</summary>
+public sealed class SingleThreadExecutor(ExecutorContext context) : IExecutor
+{
+    public string Kind => "single";
+
+    public void Run(string schedule)
+    {
+        var run = context.Begin(schedule);
+        foreach (var sys in run.Systems) sys.Run();
+        run.End();
+    }
+
+    public void Dispose() { }
+}
+
+/// <summary>
+/// Pre-warmed shared-memory .NET worker-thread Executor that runs non-conflicting Systems and
+/// interleaved query Slices concurrently, keeping Pinned and Exclusive Systems strictly on the App thread
+/// and merging Commands, Messages, Logs, and Screen prints in exact deterministic order.
+/// </summary>
+public sealed class ParallelExecutor : IExecutor
+{
+    private readonly record struct WorkItem(
+        ScheduleRuns.SystemRunState Run,
+        int From,
+        int To,
+        Func<double?>? Clock);
+
+    private readonly record struct DoneItem(
+        ScheduleRuns.SystemRunState Run,
+        int From,
+        SliceOutput?[]? Outputs,
+        string ThreadLabel,
+        double? StartMs,
+        double? EndMs,
+        Exception? Error);
+
+    private readonly ExecutorContext _context;
+    private readonly ScheduleRuns _runs;
+    private readonly Thread[] _threads;
+    private readonly object _workLock = new();
+    private readonly Queue<WorkItem> _workQueue = new();
+    private readonly object _doneLock = new();
+    private readonly Queue<DoneItem> _doneQueue = new();
+    private int _idleWorkers;
+    private int _inFlight;
+    private bool _disposed;
+
+    public ParallelExecutor(ExecutorContext context, ScheduleRuns runs, int workers)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(workers, 1);
+        _context = context;
+        _runs = runs;
+        Workers = workers;
+        _idleWorkers = workers;
+        _runs.SettleWorkers = Settle;
+
+        _threads = new Thread[workers];
+        for (var i = 0; i < workers; i++)
+        {
+            var workerId = i + 1;
+            var label = workerId.ToString(CultureInfo.InvariantCulture);
+            var t = new Thread(() => WorkerLoop(label))
+            {
+                IsBackground = true,
+                Name = $"icicle-worker-{workerId}",
+            };
+            t.Start();
+            _threads[i] = t;
+        }
+    }
+
+    public string Kind => "parallel";
+    public int Workers { get; }
+
+    private void WorkerLoop(string threadLabel)
+    {
+        for (;;)
+        {
+            WorkItem item;
+            lock (_workLock)
+            {
+                while (!_disposed && _workQueue.Count == 0)
+                {
+                    Monitor.Wait(_workLock);
+                }
+                if (_disposed) return;
+                item = _workQueue.Dequeue();
+            }
+
+            var startMs = item.Clock?.Invoke();
+            var slotCount = item.Run.Sliced ? Math.Max(0, item.To - item.From) : 1;
+            var outputs = new SliceOutput?[slotCount];
+            Exception? error = null;
+            try
+            {
+                item.Run.ExecuteIsolatedRange(item.From, item.To, outputs);
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+            var endMs = startMs.HasValue ? item.Clock?.Invoke() : null;
+
+            lock (_doneLock)
+            {
+                _idleWorkers++;
+                _inFlight--;
+                _doneQueue.Enqueue(new DoneItem(item.Run, item.From, outputs, threadLabel, startMs, endMs, error));
+                Monitor.PulseAll(_doneLock);
+            }
+        }
+    }
+
+    private void Submit(ScheduleRuns.SystemRunState run, int from, int to)
+    {
+        if (!run.DispatchedToWorkers)
+        {
+            run.DispatchedToWorkers = true;
+            run.WorkerOutputs = new SliceOutput?[run.ExpectedCount];
+        }
+        run.CoveredSlices += run.Sliced ? (to - from) : 1;
+        if (run.Sliced && from == to) return;
+
+        run.InFlightTasks++;
+        lock (_doneLock)
+        {
+            _idleWorkers--;
+            _inFlight++;
+        }
+        var clock = run.Owner.Recording is not null ? run.Owner.Options.Now : null;
+        lock (_workLock)
+        {
+            _workQueue.Enqueue(new WorkItem(run, from, to, clock));
+            Monitor.Pulse(_workLock);
+        }
+    }
+
+    private List<ScheduleRuns.SystemRunState> PollCompleted(bool wait, List<ScheduleRuns.SystemRunState> pending)
+    {
+        Exception? firstError = null;
+
+        void DrainDone()
+        {
+            while (_doneQueue.Count > 0)
+            {
+                var d = _doneQueue.Dequeue();
+                if (d.Outputs is not null && d.Run.WorkerOutputs is not null)
+                {
+                    for (var i = 0; i < d.Outputs.Length; i++)
+                    {
+                        if (d.Outputs[i] is not null) d.Run.WorkerOutputs[d.From + i] = d.Outputs[i];
+                    }
+                }
+                if (d.StartMs.HasValue && d.EndMs.HasValue)
+                {
+                    d.Run.RecordSpan(d.ThreadLabel, d.StartMs.Value, d.EndMs.Value);
+                }
+                d.Run.InFlightTasks--;
+                if (d.Error is not null && firstError is null) firstError = d.Error;
+            }
+        }
+
+        static bool IsComplete(ScheduleRuns.SystemRunState r) =>
+            !r.HandedBack && r.InFlightTasks == 0 && r.CoveredSlices == r.ExpectedCount;
+
+        lock (_doneLock)
+        {
+            DrainDone();
+            while (wait && firstError is null && !pending.Any(IsComplete) && pending.Any(static r => r.InFlightTasks > 0))
+            {
+                Monitor.Wait(_doneLock);
+                DrainDone();
+            }
+        }
+
+        if (firstError is not null)
+        {
+            ExceptionDispatchInfo.Capture(firstError).Throw();
+        }
+
+        var finished = new List<ScheduleRuns.SystemRunState>();
+        for (var i = pending.Count - 1; i >= 0; i--)
+        {
+            if (IsComplete(pending[i]))
+            {
+                var r = pending[i];
+                pending.RemoveAt(i);
+                r.MergeWorkerOutputs();
+                finished.Add(r);
+            }
+        }
+        finished.Sort(static (a, b) => a.Position.CompareTo(b.Position));
+        return finished;
+    }
+
+    private void Settle()
+    {
+        lock (_workLock)
+        {
+            while (_workQueue.Count > 0)
+            {
+                var dropped = _workQueue.Dequeue();
+                lock (_doneLock)
+                {
+                    _idleWorkers++;
+                    _inFlight--;
+                    dropped.Run.InFlightTasks--;
+                }
+            }
+        }
+        lock (_doneLock)
+        {
+            while (_inFlight > 0) Monitor.Wait(_doneLock);
+            _doneQueue.Clear();
+        }
+    }
+
+    public void Run(string schedule)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var s = _context.Begin(schedule);
+        var systems = s.Systems;
+        var count = systems.Count;
+        var waiting = new int[count];
+        var next = new List<int>[count];
+        var indexOf = new Dictionary<ISystemRun, int>(count, ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < count; i++)
+        {
+            next[i] = [];
+            indexOf[systems[i]] = i;
+        }
+        var ready = new List<int>();
+        for (var i = 0; i < count; i++)
+        {
+            var after = systems[i].After;
+            waiting[i] = after.Count;
+            if (after.Count == 0) ready.Add(i);
+            foreach (var dep in after) next[dep].Add(i);
+        }
+
+        var pending = new List<ScheduleRuns.SystemRunState>();
+        var finishedCount = 0;
+
+        void FinishRun(ISystemRun r)
+        {
+            r.Finish();
+            finishedCount++;
+            foreach (var depIdx in next[indexOf[r]])
+            {
+                if (--waiting[depIdx] == 0) ready.Add(depIdx);
+            }
+            ready.Sort();
+        }
+
+        while (finishedCount < count)
+        {
+            foreach (var done in PollCompleted(false, pending)) FinishRun(done);
+
+            var held = new List<int>();
+            var empty = new List<ScheduleRuns.SystemRunState>();
+            var readySliced = ready.Count(i => systems[i].Sliced && !systems[i].Access.Pinned);
+            var tasksPerSliced = (Workers + Math.Max(1, readySliced) - 1) / Math.Max(1, readySliced);
+
+            foreach (var i in ready)
+            {
+                var r = (ScheduleRuns.SystemRunState)systems[i];
+                int idle;
+                lock (_doneLock) idle = _idleWorkers;
+
+                if (r.Access.Pinned || (!r.Sliced && idle <= 0))
+                {
+                    held.Add(i);
+                    continue;
+                }
+
+                var slices = r.Start();
+                if (!r.Sliced)
+                {
+                    pending.Add(r);
+                    Submit(r, 0, 0);
+                }
+                else if (slices == 0)
+                {
+                    empty.Add(r);
+                }
+                else
+                {
+                    pending.Add(r);
+                    for (var k = 0; k < tasksPerSliced; k++)
+                    {
+                        var from = (k * slices) / tasksPerSliced;
+                        var to = ((k + 1) * slices) / tasksPerSliced;
+                        Submit(r, from, to);
+                    }
+                }
+            }
+
+            ready = held;
+            foreach (var e in empty) FinishRun(e);
+            if (empty.Count > 0) continue;
+
+            var hereIdx = -1;
+            for (var k = 0; k < ready.Count; k++)
+            {
+                if (systems[ready[k]].Access.Pinned) { hereIdx = k; break; }
+            }
+            if (hereIdx < 0 && ready.Count > 0) hereIdx = 0;
+
+            if (hereIdx >= 0)
+            {
+                var sysIdx = ready[hereIdx];
+                ready.RemoveAt(hereIdx);
+                var r = systems[sysIdx];
+                r.RunSlices(0, r.Start());
+                FinishRun(r);
+            }
+            else
+            {
+                foreach (var done in PollCompleted(true, pending)) FinishRun(done);
+            }
+        }
+
+        s.End();
+    }
+
+    public void Dispose()
+    {
+        lock (_workLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            Monitor.PulseAll(_workLock);
+        }
+        foreach (var t in _threads)
+        {
+            t.Join();
+        }
+        _runs.SettleWorkers = null;
+    }
+}

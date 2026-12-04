@@ -1,0 +1,1273 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+
+namespace Icicle.Core;
+
+public enum StructuralChangeKind
+{
+    Spawn,
+    Despawn,
+    Insert,
+    Remove,
+    Reorder,
+}
+
+public sealed record WorldOptions(int ChunkRows = 256)
+{
+    internal void Validate()
+    {
+        if (ChunkRows < 1 || !BitOperations.IsPow2((uint)ChunkRows))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(ChunkRows),
+                ChunkRows,
+                $"ChunkRows must be a positive power of two, not {ChunkRows}.");
+        }
+    }
+}
+
+/// <summary>View over one Component's 16-byte aligned SoA column inside a <see cref="Chunk"/>.</summary>
+public readonly unsafe struct ColumnView
+{
+    private readonly byte* _ptr;
+    private readonly int _capacity;
+
+    internal ColumnView(byte* ptr, int capacity, ComponentDefinition component)
+    {
+        _ptr = ptr;
+        _capacity = capacity;
+        Component = component;
+        StrideWords = component.Schema.StrideWords;
+    }
+
+    public ComponentDefinition Component { get; }
+    public int StrideWords { get; }
+    public bool IsValid => _ptr is not null;
+
+    public Span<uint> Words => new(_ptr, _capacity * StrideWords);
+    public Span<float> Floats => new(_ptr, _capacity * StrideWords);
+    public Span<int> Ints => new(_ptr, _capacity * StrideWords);
+    internal float* FloatPointer => (float*)_ptr;
+    internal uint* WordPointer => (uint*)_ptr;
+}
+
+/// <summary>
+/// Fixed-capacity SoA chunk backed by a single 16-byte aligned unmanaged allocation
+/// containing entity handles, per-column change ticks, and 16-byte aligned POD component columns.
+/// </summary>
+public sealed unsafe class Chunk : IDisposable
+{
+    private byte* _base;
+    private readonly int _ticksOffset;
+    private readonly int[] _columnOffsets;
+    private readonly int[] _strides;
+    private readonly object?[]?[]? _objects;
+
+    internal Chunk(Archetype archetype, int capacity, int totalBytes, int ticksOffset, int[] columnOffsets, int[] strides)
+    {
+        Archetype = archetype;
+        Capacity = capacity;
+        TotalBytes = totalBytes;
+        _ticksOffset = ticksOffset;
+        _columnOffsets = columnOffsets;
+        _strides = strides;
+        _base = (byte*)NativeMemory.AlignedAlloc((nuint)totalBytes, 16);
+        NativeMemory.Clear(_base, (nuint)totalBytes);
+
+        var hasObjects = false;
+        foreach (var c in archetype.Components)
+        {
+            if (c.IsObject) { hasObjects = true; break; }
+        }
+        if (hasObjects)
+        {
+            _objects = new object?[archetype.Components.Count][];
+            for (var s = 0; s < archetype.Components.Count; s++)
+            {
+                if (archetype.Components[s].IsObject)
+                {
+                    _objects[s] = new object?[capacity];
+                }
+            }
+        }
+    }
+
+    public Archetype Archetype { get; }
+    public int Capacity { get; }
+    public int TotalBytes { get; }
+    public int Length { get; internal set; }
+    public byte* BasePointer => _base;
+    internal bool IsDisposed => _base is null;
+
+    public ReadOnlySpan<Entity> Entities => new(_base, Length);
+    internal Span<Entity> AllEntities => new(_base, Capacity);
+    public Span<uint> Ticks => new(_base + _ticksOffset, Archetype.Components.Count);
+
+    public bool TryGetColumn(ComponentDefinition component, out ColumnView view)
+    {
+        if (Archetype.TryGetSlot(component, out var slot) && _columnOffsets[slot] >= 0)
+        {
+            view = new ColumnView(_base + _columnOffsets[slot], Capacity, component);
+            return true;
+        }
+        view = default;
+        return false;
+    }
+
+    public ColumnView GetColumn(int slot) =>
+        _columnOffsets[slot] >= 0
+            ? new ColumnView(_base + _columnOffsets[slot], Capacity, Archetype.Components[slot])
+            : throw new InvalidOperationException($"Slot {slot} has no POD column.");
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint* ColumnWordPtr(int slot) => (uint*)(_base + _columnOffsets[slot]);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal float* ColumnFloatPtr(int slot) => (float*)(_base + _columnOffsets[slot]);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint* TicksPtr() => (uint*)(_base + _ticksOffset);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal Entity* EntitiesPtr() => (Entity*)_base;
+
+    public object?[]? GetObjects(ComponentDefinition component) =>
+        _objects is not null && Archetype.TryGetSlot(component, out var slot) ? _objects[slot] : null;
+
+    internal object?[]? GetObjectsBySlot(int slot) => _objects?[slot];
+
+    internal void ClearSlotRow(int slot, int row)
+    {
+        var off = _columnOffsets[slot];
+        if (off >= 0)
+        {
+            var stride = _strides[slot];
+            NativeMemory.Clear(_base + off + (nuint)(row * stride * 4), (nuint)(stride * 4));
+        }
+        else if (_objects?[slot] is { } arr)
+        {
+            arr[row] = null;
+        }
+    }
+
+    internal void CopySlotRow(int dstSlot, int dstRow, Chunk src, int srcSlot, int srcRow)
+    {
+        var off = _columnOffsets[dstSlot];
+        if (off >= 0)
+        {
+            var bytes = (nuint)(_strides[dstSlot] * 4);
+            Buffer.MemoryCopy(
+                src._base + src._columnOffsets[srcSlot] + (nuint)srcRow * bytes,
+                _base + off + (nuint)dstRow * bytes,
+                bytes,
+                bytes);
+        }
+        else if (_objects?[dstSlot] is { } dstArr && src._objects?[srcSlot] is { } srcArr)
+        {
+            dstArr[dstRow] = srcArr[srcRow];
+        }
+    }
+
+    internal void SwapMoveRow(int dstRow, Chunk src, int srcRow)
+    {
+        AllEntities[dstRow] = src.AllEntities[srcRow];
+        for (var s = 0; s < _columnOffsets.Length; s++)
+        {
+            CopySlotRow(s, dstRow, src, s, srcRow);
+            if (src._objects?[s] is { } srcArr) srcArr[srcRow] = null;
+        }
+    }
+
+    internal void ResetForReuse()
+    {
+        Length = 0;
+        Ticks.Clear();
+        if (_objects is not null)
+        {
+            foreach (var arr in _objects)
+            {
+                if (arr is not null) Array.Clear(arr);
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_base is null) return;
+        NativeMemory.AlignedFree(_base);
+        _base = null;
+    }
+}
+
+internal sealed class ArchetypeTransition(
+    Archetype target,
+    (int FromSlot, int ToSlot)[] kept,
+    int[] gainedSlots,
+    ComponentDefinition[] gainedComponents,
+    ComponentDefinition[] gainedTracked)
+{
+    public Archetype Target { get; } = target;
+    public (int FromSlot, int ToSlot)[] Kept { get; } = kept;
+    public int[] GainedSlots { get; } = gainedSlots;
+    public ComponentDefinition[] GainedComponents { get; } = gainedComponents;
+    public ComponentDefinition[] GainedTracked { get; } = gainedTracked;
+}
+
+/// <summary>Normalized set of Components ordered by ascending dense registration index.</summary>
+public sealed class Archetype
+{
+    private readonly Dictionary<ComponentDefinition, int> _slots;
+    private readonly List<Chunk> _chunks = [];
+    internal readonly Dictionary<ComponentDefinition, ArchetypeTransition> InsertTransitions = new(ReferenceEqualityComparer.Instance);
+    internal readonly Dictionary<ComponentDefinition, ArchetypeTransition> RemoveTransitions = new(ReferenceEqualityComparer.Instance);
+    internal readonly int TicksOffset;
+    internal readonly int[] ColumnOffsets;
+    internal readonly int[] Strides;
+    internal readonly int ChunkTotalBytes;
+    internal readonly int ChunkRows;
+    internal Chunk? Spare;
+
+    internal Archetype(int id, ComponentDefinition[] components, int[] denseIds, int chunkRows)
+    {
+        Id = id;
+        Components = components;
+        DenseIds = denseIds;
+        ChunkRows = chunkRows;
+        _slots = new Dictionary<ComponentDefinition, int>(components.Length, ReferenceEqualityComparer.Instance);
+        ColumnOffsets = new int[components.Length];
+        Strides = new int[components.Length];
+        var tracked = new List<ComponentDefinition>();
+        var hasSceneInstance = false;
+
+        TicksOffset = chunkRows * 8;
+        var offset = TicksOffset + components.Length * 4;
+        for (var i = 0; i < components.Length; i++)
+        {
+            var c = components[i];
+            _slots[c] = i;
+            if (c.Track) tracked.Add(c);
+            if (c.IsSceneInstance) hasSceneInstance = true;
+            if (!c.IsTag && !c.IsObject)
+            {
+                offset = FieldSchema.RoundUp(16, offset);
+                ColumnOffsets[i] = offset;
+                var stride = c.Schema.StrideWords;
+                Strides[i] = stride;
+                offset += chunkRows * stride * 4;
+            }
+            else
+            {
+                ColumnOffsets[i] = -1;
+                Strides[i] = 0;
+            }
+        }
+        ChunkTotalBytes = Math.Max(16, FieldSchema.RoundUp(16, offset));
+        Tracked = [.. tracked];
+        HasSceneInstance = hasSceneInstance;
+        ChildOfSlot = _slots.TryGetValue(CoreComponents.ChildOf, out var cs) ? cs : -1;
+        TransformSlot = _slots.TryGetValue(CoreComponents.Transform, out var ts) ? ts : -1;
+        GlobalTransformSlot = _slots.TryGetValue(CoreComponents.GlobalTransform, out var gs) ? gs : -1;
+    }
+
+    public int Id { get; }
+    public IReadOnlyList<ComponentDefinition> Components { get; }
+    internal ComponentDefinition[] ComponentArray => (ComponentDefinition[])Components;
+    internal int[] DenseIds { get; }
+    internal ComponentDefinition[] Tracked { get; }
+    public bool HasSceneInstance { get; }
+    public IReadOnlyList<Chunk> Chunks => _chunks;
+    internal List<Chunk> ChunkList => _chunks;
+    internal int ChildOfSlot { get; }
+    internal int TransformSlot { get; }
+    internal int GlobalTransformSlot { get; }
+
+    public bool Has(ComponentDefinition component) => _slots.ContainsKey(component);
+
+    public bool TryGetSlot(ComponentDefinition component, out int slot) => _slots.TryGetValue(component, out slot);
+
+    public int GetSlot(ComponentDefinition component) => _slots[component];
+}
+
+/// <summary>Live storage of Entities, aligned SoA Chunks, Hierarchy links, Resources, and Messages.</summary>
+public sealed unsafe class World : IHierarchy, IDisposable
+{
+    private struct EntityLocation
+    {
+        public uint Generation;
+        public int ArchetypeIndex; // -1 when dead
+        public int ChunkIndex;
+        public int Row;
+        public uint ParentLink; // 0 = unlinked, 1 = root list, parentIndex + 2 = child list of parentIndex
+        public uint FirstChild; // index + 1 (0 = empty)
+        public uint LastChild;  // index + 1 (0 = empty)
+        public uint PrevSibling; // index + 1 (0 = empty)
+        public uint NextSibling; // index + 1 (0 = empty)
+    }
+
+    private readonly int _chunkRows;
+    private readonly Dictionary<ComponentDefinition, int> _componentDense = new(ReferenceEqualityComparer.Instance);
+    private readonly ComponentDefinition[] _componentsByDense;
+    private readonly int[] _stamps;
+
+    private readonly Dictionary<ResourceDefinition, int> _resourceDense = new(ReferenceEqualityComparer.Instance);
+    private readonly int[] _resourceByteOffsets;
+    private readonly int[] _resourceStrides;
+    private byte* _resourceBuffer;
+    private readonly object?[] _objectResources;
+
+    private readonly List<Archetype> _archetypes = [];
+    private readonly Dictionary<string, Archetype> _archetypesByKey = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, Stack<Chunk>> _chunkFreelist = [];
+
+    private EntityLocation[] _locations = new EntityLocation[64];
+    private uint _nextIndex;
+    private uint[] _freeIndices = new uint[64];
+    private uint _freeHead;
+    private uint _freeTail;
+
+    private uint _firstRoot; // index + 1 (0 = empty)
+    private uint _lastRoot;  // index + 1 (0 = empty)
+
+    private readonly Dictionary<string, List<Entity>> _sceneIdIndex = new(StringComparer.Ordinal);
+    private bool _disposed;
+
+    public World(IRegistry registry, WorldOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        var opts = options ?? new WorldOptions();
+        opts.Validate();
+        _chunkRows = opts.ChunkRows;
+        Registry = registry;
+
+        var compEntries = registry.GetEntries(ComponentDefinition.Kind);
+        _componentsByDense = new ComponentDefinition[compEntries.Count];
+        _stamps = new int[compEntries.Count];
+        for (var i = 0; i < compEntries.Count; i++)
+        {
+            var c = compEntries[i].Value;
+            _componentsByDense[i] = c;
+            _componentDense[c] = i;
+        }
+
+        // Validate all Required Components are registered.
+        var missing = new List<BuildIssue>();
+        foreach (var entry in compEntries)
+        {
+            foreach (var req in entry.Value.Requires)
+            {
+                if (!_componentDense.ContainsKey(req))
+                {
+                    missing.Add(new BuildIssue(
+                        "component/unregistered-required",
+                        $"Component \"{entry.Id}\" requires \"{req.Id}\", which is not registered.",
+                        entry.Plugin,
+                        req.Id,
+                        ComponentDefinition.Kind.Id,
+                        [entry.Plugin]));
+                }
+            }
+        }
+        if (missing.Count > 0) throw new AppBuildError(missing);
+
+        // Allocate single 16B-aligned unmanaged buffer for all POD resources.
+        var resEntries = registry.GetEntries(ResourceDefinition.Kind);
+        _resourceByteOffsets = new int[resEntries.Count];
+        _resourceStrides = new int[resEntries.Count];
+        _objectResources = new object?[resEntries.Count];
+        var resBytes = 0;
+        for (var i = 0; i < resEntries.Count; i++)
+        {
+            var r = resEntries[i].Value;
+            _resourceDense[r] = i;
+            if (!r.IsObject)
+            {
+                resBytes = FieldSchema.RoundUp(16, resBytes);
+                _resourceByteOffsets[i] = resBytes;
+                _resourceStrides[i] = Math.Max(1, r.Schema.StrideWords);
+                resBytes += _resourceStrides[i] * 4;
+            }
+            else
+            {
+                _resourceByteOffsets[i] = -1;
+            }
+        }
+        if (resBytes > 0)
+        {
+            var aligned = (nuint)FieldSchema.RoundUp(16, resBytes);
+            _resourceBuffer = (byte*)NativeMemory.AlignedAlloc(aligned, 16);
+            NativeMemory.Clear(_resourceBuffer, aligned);
+        }
+
+        // Register declared Messages and Lifecycle Messages for tracked Components.
+        var msgs = new List<MessageDefinition>();
+        foreach (var entry in registry.GetEntries(MessageDefinition.Kind)) msgs.Add(entry.Value);
+        foreach (var c in _componentsByDense)
+        {
+            if (c.Track)
+            {
+                msgs.Add(LifecycleMessage.Added(c));
+                msgs.Add(LifecycleMessage.Removed(c));
+            }
+        }
+        Messages = new MessageStore(msgs);
+    }
+
+    public IRegistry Registry { get; }
+    public MessageStore Messages { get; }
+    public IReadOnlyList<Archetype> Archetypes => _archetypes;
+    public int AliveEntityCount { get; private set; }
+    public uint Tick { get; set; }
+    public int Revision { get; private set; }
+    public int Structure { get; private set; }
+
+    /// <summary>Optional hook notified on every structural mutation (for change feeds / tooling).</summary>
+    public Action<StructuralChangeKind, Entity, IReadOnlyList<ComponentDefinition>>? Observe { get; set; }
+
+    internal int GetStampCount(ComponentDefinition component) =>
+        _componentDense.TryGetValue(component, out var dense) ? Volatile.Read(ref _stamps[dense]) : 0;
+
+    internal void BumpStamp(ComponentDefinition component)
+    {
+        if (_componentDense.TryGetValue(component, out var dense))
+        {
+            Interlocked.Increment(ref _stamps[dense]);
+        }
+    }
+
+    private int DenseOf(ComponentDefinition c) =>
+        _componentDense.TryGetValue(c, out var id)
+            ? id
+            : throw new KeyNotFoundException($"Component \"{c.Id}\" is not registered.");
+
+    private int DenseOf(ResourceDefinition r) =>
+        _resourceDense.TryGetValue(r, out var id)
+            ? id
+            : throw new KeyNotFoundException($"Resource \"{r.Id}\" is not registered.");
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool Alive(Entity entity)
+    {
+        if (entity.IsNone || entity.IsTemporary) return false;
+        var idx = entity.Index;
+        if (idx >= _nextIndex) return false;
+        ref readonly var loc = ref _locations[idx];
+        return loc.ArchetypeIndex >= 0 && loc.Generation == entity.Generation;
+    }
+
+    internal bool TryLocate(Entity entity, out Archetype archetype, out Chunk chunk, out int row)
+    {
+        if (!entity.IsNone && !entity.IsTemporary)
+        {
+            var idx = entity.Index;
+            if (idx < _nextIndex)
+            {
+                ref readonly var loc = ref _locations[idx];
+                if (loc.ArchetypeIndex >= 0 && loc.Generation == entity.Generation)
+                {
+                    archetype = _archetypes[loc.ArchetypeIndex];
+                    chunk = archetype.ChunkList[loc.ChunkIndex];
+                    row = loc.Row;
+                    return true;
+                }
+            }
+        }
+        archetype = null!;
+        chunk = null!;
+        row = 0;
+        return false;
+    }
+
+    internal (Archetype Archetype, Chunk Chunk, int Row) LocateOrThrow(Entity entity)
+    {
+        if (!TryLocate(entity, out var a, out var c, out var r))
+            throw new InvalidOperationException($"Entity {entity} is not alive.");
+        return (a, c, r);
+    }
+
+    private Archetype GetOrCreateArchetype(IEnumerable<ComponentDefinition> rawComponents)
+    {
+        var expanded = new HashSet<int>();
+        var stack = new Stack<ComponentDefinition>();
+        foreach (var c in rawComponents) stack.Push(c);
+        while (stack.Count > 0)
+        {
+            var c = stack.Pop();
+            var dense = DenseOf(c);
+            if (!expanded.Add(dense)) continue;
+            foreach (var req in c.Requires) stack.Push(req);
+        }
+
+        var sortedIds = expanded.ToArray();
+        Array.Sort(sortedIds);
+        var key = sortedIds.Length == 0 ? string.Empty : string.Join(',', sortedIds);
+        if (_archetypesByKey.TryGetValue(key, out var existing)) return existing;
+
+        var comps = new ComponentDefinition[sortedIds.Length];
+        for (var i = 0; i < sortedIds.Length; i++) comps[i] = _componentsByDense[sortedIds[i]];
+
+        var created = new Archetype(_archetypes.Count, comps, sortedIds, _chunkRows);
+        _archetypes.Add(created);
+        _archetypesByKey[key] = created;
+        Structure++;
+        return created;
+    }
+
+    private ArchetypeTransition GetInsertTransition(Archetype from, ComponentDefinition adding)
+    {
+        if (from.InsertTransitions.TryGetValue(adding, out var cached)) return cached;
+        DenseOf(adding);
+        var to = from.Has(adding)
+            ? from
+            : GetOrCreateArchetype(from.ComponentArray.Append(adding));
+        var transition = BuildTransition(from, to);
+        from.InsertTransitions[adding] = transition;
+        return transition;
+    }
+
+    private ArchetypeTransition GetRemoveTransition(Archetype from, ComponentDefinition removing)
+    {
+        if (from.RemoveTransitions.TryGetValue(removing, out var cached)) return cached;
+        var to = GetOrCreateArchetype(from.ComponentArray.Where(c => !ReferenceEquals(c, removing)));
+        var transition = BuildTransition(from, to);
+        from.RemoveTransitions[removing] = transition;
+        return transition;
+    }
+
+    private static ArchetypeTransition BuildTransition(Archetype from, Archetype to)
+    {
+        var kept = new List<(int, int)>();
+        var gainedSlots = new List<int>();
+        var gainedComps = new List<ComponentDefinition>();
+        var gainedTracked = new List<ComponentDefinition>();
+        for (var toSlot = 0; toSlot < to.Components.Count; toSlot++)
+        {
+            var c = to.Components[toSlot];
+            if (from.TryGetSlot(c, out var fromSlot))
+            {
+                kept.Add((fromSlot, toSlot));
+            }
+            else
+            {
+                gainedSlots.Add(toSlot);
+                gainedComps.Add(c);
+                if (c.Track) gainedTracked.Add(c);
+            }
+        }
+        return new ArchetypeTransition(to, [.. kept], [.. gainedSlots], [.. gainedComps], [.. gainedTracked]);
+    }
+
+    private (Chunk Chunk, int ChunkIndex, int Row) AllocateRow(Archetype archetype, Entity entity)
+    {
+        var chunks = archetype.ChunkList;
+        Chunk tail;
+        int chunkIdx;
+        if (chunks.Count > 0 && chunks[^1].Length < _chunkRows)
+        {
+            chunkIdx = chunks.Count - 1;
+            tail = chunks[chunkIdx];
+        }
+        else
+        {
+            tail = AcquireChunk(archetype);
+            chunkIdx = chunks.Count;
+            chunks.Add(tail);
+            Structure++;
+        }
+        var row = tail.Length++;
+        tail.AllEntities[row] = entity;
+        return (tail, chunkIdx, row);
+    }
+
+    private Chunk AcquireChunk(Archetype archetype)
+    {
+        if (archetype.Spare is { } spare)
+        {
+            archetype.Spare = null;
+            spare.ResetForReuse();
+            return spare;
+        }
+        if (_chunkFreelist.TryGetValue(archetype.ChunkTotalBytes, out var pool) && pool.Count > 0)
+        {
+            var reused = pool.Pop();
+            // Freelist matches byte size; only reuse directly if same archetype layout, otherwise replace.
+            if (ReferenceEquals(reused.Archetype, archetype))
+            {
+                reused.ResetForReuse();
+                return reused;
+            }
+            reused.Dispose();
+        }
+        return new Chunk(
+            archetype,
+            _chunkRows,
+            archetype.ChunkTotalBytes,
+            archetype.TicksOffset,
+            archetype.ColumnOffsets,
+            archetype.Strides);
+    }
+
+    private void ReleaseTailChunk(Archetype archetype)
+    {
+        var chunks = archetype.ChunkList;
+        var empty = chunks[^1];
+        chunks.RemoveAt(chunks.Count - 1);
+        Structure++;
+        if (archetype.Spare is null)
+        {
+            archetype.Spare = empty;
+            return;
+        }
+        if (!_chunkFreelist.TryGetValue(empty.TotalBytes, out var pool))
+        {
+            pool = new Stack<Chunk>();
+            _chunkFreelist[empty.TotalBytes] = pool;
+        }
+        pool.Push(empty);
+    }
+
+    private Entity AllocateEntityHandle()
+    {
+        uint idx;
+        if (_freeHead != _freeTail)
+        {
+            idx = _freeIndices[_freeHead & (uint)(_freeIndices.Length - 1)];
+            _freeHead++;
+            var gen = _locations[idx].Generation;
+            return Entity.FromParts(idx, gen);
+        }
+        idx = _nextIndex++;
+        if (idx >= _locations.Length)
+        {
+            var oldLen = _locations.Length;
+            Array.Resize(ref _locations, oldLen * 2);
+            for (var i = oldLen; i < _locations.Length; i++) _locations[i].ArchetypeIndex = -1;
+        }
+        _locations[idx] = new EntityLocation { ArchetypeIndex = -1 };
+        return Entity.FromParts(idx, 0);
+    }
+
+    private void EnqueueFreeIndex(uint idx)
+    {
+        var count = _freeTail - _freeHead;
+        if (count >= (uint)_freeIndices.Length)
+        {
+            var next = new uint[_freeIndices.Length * 2];
+            for (uint i = 0; i < count; i++)
+            {
+                next[i] = _freeIndices[(_freeHead + i) & (uint)(_freeIndices.Length - 1)];
+            }
+            _freeIndices = next;
+            _freeHead = 0;
+            _freeTail = count;
+        }
+        _freeIndices[_freeTail & (uint)(_freeIndices.Length - 1)] = idx;
+        _freeTail++;
+    }
+
+    private void Unplace(Archetype archetype, int chunkIndex, int row)
+    {
+        var chunks = archetype.ChunkList;
+        var dstChunk = chunks[chunkIndex];
+        var lastChunkIdx = chunks.Count - 1;
+        var lastChunk = chunks[lastChunkIdx];
+        var lastRow = lastChunk.Length - 1;
+
+        if (!(chunkIndex == lastChunkIdx && row == lastRow))
+        {
+            dstChunk.SwapMoveRow(row, lastChunk, lastRow);
+            var moved = dstChunk.AllEntities[row];
+            ref var movedLoc = ref _locations[moved.Index];
+            movedLoc.ChunkIndex = chunkIndex;
+            movedLoc.Row = row;
+        }
+        else
+        {
+            for (var s = 0; s < archetype.Components.Count; s++)
+            {
+                if (lastChunk.GetObjectsBySlot(s) is { } arr) arr[lastRow] = null;
+            }
+        }
+        lastChunk.Length--;
+        if (lastChunk.Length == 0) ReleaseTailChunk(archetype);
+    }
+
+    private void WriteComponentValue(Archetype archetype, Chunk chunk, int row, ComponentDefinition c, object? value)
+    {
+        var slot = archetype.GetSlot(c);
+        if (c.IsObject)
+        {
+            var arr = chunk.GetObjectsBySlot(slot)!;
+            var prev = arr[row];
+            arr[row] = value;
+            if (ReferenceEquals(c, CoreComponents.SceneId))
+            {
+                UpdateSceneId(chunk.AllEntities[row], prev as string, value as string);
+            }
+        }
+        else if (!c.IsTag && value is not null)
+        {
+            var map = value as IReadOnlyDictionary<string, object?>
+                ?? throw new ArgumentException($"Component \"{c.Id}\" expects field dictionary value.");
+            var col = chunk.GetColumn(slot);
+            c.Schema.WriteRecord(col.Words, row * col.StrideWords, map);
+        }
+        chunk.Ticks[slot] = Tick;
+        BumpStamp(c);
+        Revision++;
+    }
+
+    private void UpdateSceneId(Entity entity, string? oldId, string? newId)
+    {
+        if (string.Equals(oldId, newId, StringComparison.Ordinal)) return;
+        if (oldId is not null && _sceneIdIndex.TryGetValue(oldId, out var oldList))
+        {
+            oldList.Remove(entity);
+            if (oldList.Count == 0) _sceneIdIndex.Remove(oldId);
+        }
+        if (newId is not null)
+        {
+            if (!_sceneIdIndex.TryGetValue(newId, out var list))
+            {
+                list = [];
+                _sceneIdIndex[newId] = list;
+            }
+            list.Add(entity);
+        }
+    }
+
+    public Entity? FindBySceneId(string sceneId) =>
+        _sceneIdIndex.TryGetValue(sceneId, out var list) && list.Count > 0 ? list[^1] : null;
+
+    public IEnumerable<string> SceneIdKeys => _sceneIdIndex.Keys;
+
+    private Entity ReadParent(Archetype archetype, Chunk chunk, int row)
+    {
+        var slot = archetype.ChildOfSlot;
+        var ptr = chunk.ColumnWordPtr(slot) + row * 2;
+        return new Entity(ptr[0] | ((ulong)ptr[1] << 32));
+    }
+
+    private void Link(uint index, uint list, uint beforeLink)
+    {
+        var self = index + 1;
+        ref var loc = ref _locations[index];
+        loc.ParentLink = list;
+
+        ref var first = ref (list == 1 ? ref _firstRoot : ref _locations[list - 2].FirstChild);
+        ref var last = ref (list == 1 ? ref _lastRoot : ref _locations[list - 2].LastChild);
+
+        if (beforeLink == 0)
+        {
+            loc.PrevSibling = last;
+            loc.NextSibling = 0;
+            if (last != 0) _locations[last - 1].NextSibling = self;
+            else first = self;
+            last = self;
+        }
+        else
+        {
+            ref var beforeLoc = ref _locations[beforeLink - 1];
+            var prev = beforeLoc.PrevSibling;
+            loc.PrevSibling = prev;
+            loc.NextSibling = beforeLink;
+            beforeLoc.PrevSibling = self;
+            if (prev != 0) _locations[prev - 1].NextSibling = self;
+            else first = self;
+        }
+    }
+
+    private void Detach(uint index)
+    {
+        ref var loc = ref _locations[index];
+        var list = loc.ParentLink;
+        if (list == 0) return;
+
+        ref var first = ref (list == 1 ? ref _firstRoot : ref _locations[list - 2].FirstChild);
+        ref var last = ref (list == 1 ? ref _lastRoot : ref _locations[list - 2].LastChild);
+
+        var prev = loc.PrevSibling;
+        var next = loc.NextSibling;
+        if (prev != 0) _locations[prev - 1].NextSibling = next;
+        else first = next;
+        if (next != 0) _locations[next - 1].PrevSibling = prev;
+        else last = prev;
+
+        loc.ParentLink = 0;
+        loc.PrevSibling = 0;
+        loc.NextSibling = 0;
+    }
+
+    private void Vacate(Entity entity)
+    {
+        ref var loc = ref _locations[entity.Index];
+        var archetype = _archetypes[loc.ArchetypeIndex];
+        var chunk = archetype.ChunkList[loc.ChunkIndex];
+        var row = loc.Row;
+        if (archetype.TryGetSlot(CoreComponents.SceneId, out var sidSlot))
+        {
+            var oldSid = chunk.GetObjectsBySlot(sidSlot)?[row] as string;
+            UpdateSceneId(entity, oldSid, null);
+        }
+        Unplace(archetype, loc.ChunkIndex, row);
+        AliveEntityCount--;
+        Revision++;
+
+        loc.ArchetypeIndex = -1;
+        loc.ChunkIndex = 0;
+        loc.Row = 0;
+        loc.ParentLink = 0;
+        loc.FirstChild = 0;
+        loc.LastChild = 0;
+        loc.PrevSibling = 0;
+        loc.NextSibling = 0;
+        loc.Generation++;
+
+        // Once generation reaches 2^21 the index retires permanently.
+        if (loc.Generation < Entity.RetiredGeneration)
+        {
+            EnqueueFreeIndex(entity.Index);
+        }
+    }
+
+    private void EmitLifecycle(bool isAdded, Entity entity, ReadOnlySpan<ComponentDefinition> tracked)
+    {
+        foreach (var c in tracked)
+        {
+            var msg = isAdded ? LifecycleMessage.Added(c) : LifecycleMessage.Removed(c);
+            Messages.WriteEntity(msg, entity);
+        }
+    }
+
+    public Entity Spawn(params ComponentInit[] components)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var archetype = GetOrCreateArchetype(components.Select(ci => ci.Component));
+        var entity = AllocateEntityHandle();
+        var (chunk, chunkIdx, row) = AllocateRow(archetype, entity);
+        ref var loc = ref _locations[entity.Index];
+        loc.ArchetypeIndex = archetype.Id;
+        loc.ChunkIndex = chunkIdx;
+        loc.Row = row;
+        AliveEntityCount++;
+
+        try
+        {
+            for (var s = 0; s < archetype.Components.Count; s++)
+            {
+                chunk.ClearSlotRow(s, row);
+                chunk.Ticks[s] = Tick;
+                BumpStamp(archetype.Components[s]);
+            }
+            foreach (var init in components)
+            {
+                WriteComponentValue(archetype, chunk, row, init.Component, init.Value);
+            }
+        }
+        catch
+        {
+            Vacate(entity);
+            throw;
+        }
+
+        Revision++;
+        EmitLifecycle(true, entity, archetype.Tracked);
+        Observe?.Invoke(StructuralChangeKind.Spawn, entity, archetype.Components);
+
+        if (archetype.ChildOfSlot >= 0)
+        {
+            var parent = ReadParent(archetype, chunk, row);
+            if (parent == entity || !Alive(parent))
+            {
+                Despawn(entity);
+            }
+            else
+            {
+                Link(entity.Index, parent.Index + 2, 0);
+            }
+        }
+        else
+        {
+            Link(entity.Index, 1, 0);
+        }
+        return entity;
+    }
+
+    public void Insert(Entity entity, ComponentInit init) => Insert(entity, init.Component, init.Value);
+
+    public void Insert(Entity entity, ComponentDefinition component, object? value = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var (from, chunk, row) = LocateOrThrow(entity);
+        var isChildOf = ReferenceEquals(component, CoreComponents.ChildOf);
+        Entity newParent = default;
+        var moves = false;
+
+        if (isChildOf)
+        {
+            if (value is IReadOnlyDictionary<string, object?> dict && dict.TryGetValue("parent", out var rawParent) && rawParent is not null)
+            {
+                newParent = rawParent is Entity pe ? pe : new Entity(Convert.ToUInt64(rawParent, System.Globalization.CultureInfo.InvariantCulture));
+            }
+            var hadSameParent = from.ChildOfSlot >= 0 &&
+                                ReadParent(from, chunk, row) == newParent &&
+                                _locations[entity.Index].ParentLink != 0;
+            moves = !hadSameParent;
+            if (moves)
+            {
+                var cur = newParent;
+                while (Alive(cur))
+                {
+                    if (cur == entity)
+                    {
+                        throw new InvalidOperationException(
+                            $"Entity {entity} cannot be a child of {newParent}, which is itself or its descendant.");
+                    }
+                    var (ca, cc, cr) = LocateOrThrow(cur);
+                    if (ca.ChildOfSlot < 0) break;
+                    cur = ReadParent(ca, cc, cr);
+                }
+            }
+        }
+
+        var transition = GetInsertTransition(from, component);
+        var to = transition.Target;
+        if (!ReferenceEquals(to, from))
+        {
+            var oldChunkIdx = _locations[entity.Index].ChunkIndex;
+            var (dstChunk, dstChunkIdx, dstRow) = AllocateRow(to, entity);
+            foreach (var (fromSlot, toSlot) in transition.Kept)
+            {
+                dstChunk.CopySlotRow(toSlot, dstRow, chunk, fromSlot, row);
+                dstChunk.Ticks[toSlot] = Tick;
+            }
+            foreach (var gainedSlot in transition.GainedSlots)
+            {
+                dstChunk.ClearSlotRow(gainedSlot, dstRow);
+                dstChunk.Ticks[gainedSlot] = Tick;
+                BumpStamp(to.Components[gainedSlot]);
+            }
+            Unplace(from, oldChunkIdx, row);
+            ref var loc = ref _locations[entity.Index];
+            loc.ArchetypeIndex = to.Id;
+            loc.ChunkIndex = dstChunkIdx;
+            loc.Row = dstRow;
+            chunk = dstChunk;
+            row = dstRow;
+        }
+
+        WriteComponentValue(to, chunk, row, component, value);
+        EmitLifecycle(true, entity, transition.GainedTracked);
+        if (transition.GainedComponents.Length > 0)
+        {
+            Observe?.Invoke(StructuralChangeKind.Insert, entity, transition.GainedComponents);
+        }
+
+        if (moves)
+        {
+            Detach(entity.Index);
+            if (!Alive(newParent))
+            {
+                Despawn(entity);
+            }
+            else
+            {
+                Link(entity.Index, newParent.Index + 2, 0);
+            }
+        }
+    }
+
+    public void Remove(Entity entity, ComponentDefinition component)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var (from, chunk, row) = LocateOrThrow(entity);
+        if (!from.Has(component)) return;
+
+        var isChildOf = ReferenceEquals(component, CoreComponents.ChildOf);
+        if (ReferenceEquals(component, CoreComponents.SceneId))
+        {
+            var sidSlot = from.GetSlot(component);
+            UpdateSceneId(entity, chunk.GetObjectsBySlot(sidSlot)?[row] as string, null);
+        }
+
+        var transition = GetRemoveTransition(from, component);
+        var to = transition.Target;
+        var oldChunkIdx = _locations[entity.Index].ChunkIndex;
+        var (dstChunk, dstChunkIdx, dstRow) = AllocateRow(to, entity);
+        foreach (var (fromSlot, toSlot) in transition.Kept)
+        {
+            dstChunk.CopySlotRow(toSlot, dstRow, chunk, fromSlot, row);
+            dstChunk.Ticks[toSlot] = Tick;
+        }
+        Unplace(from, oldChunkIdx, row);
+        ref var loc = ref _locations[entity.Index];
+        loc.ArchetypeIndex = to.Id;
+        loc.ChunkIndex = dstChunkIdx;
+        loc.Row = dstRow;
+        Revision++;
+
+        if (component.Track)
+        {
+            Messages.WriteEntity(LifecycleMessage.Removed(component), entity);
+        }
+        Observe?.Invoke(StructuralChangeKind.Remove, entity, [component]);
+
+        if (isChildOf)
+        {
+            Detach(entity.Index);
+            Link(entity.Index, 1, 0);
+        }
+    }
+
+    public void Despawn(Entity entity)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        LocateOrThrow(entity);
+        var doomed = new List<Entity> { entity };
+        for (var i = 0; i < doomed.Count; i++)
+        {
+            var cur = doomed[i];
+            for (var link = _locations[cur.Index].FirstChild; link != 0; link = _locations[link - 1].NextSibling)
+            {
+                var childIdx = link - 1;
+                doomed.Add(Entity.FromParts(childIdx, _locations[childIdx].Generation));
+            }
+        }
+        Detach(entity.Index);
+        foreach (var d in doomed)
+        {
+            if (!TryLocate(d, out var arch, out _, out _)) continue;
+            EmitLifecycle(false, d, arch.Tracked);
+            Observe?.Invoke(StructuralChangeKind.Despawn, d, arch.Components);
+            Vacate(d);
+        }
+    }
+
+    public void Reorder(Entity entity, Entity? before = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        LocateOrThrow(entity);
+        var list = _locations[entity.Index].ParentLink;
+        if (before.HasValue)
+        {
+            var b = before.Value;
+            if (b == entity || !Alive(b) || list == 0 || _locations[b.Index].ParentLink != list)
+            {
+                throw new InvalidOperationException(
+                    $"Entity {b} is not a sibling of Entity {entity}, so it cannot go before it.");
+            }
+        }
+        var targetLink = before.HasValue ? before.Value.Index + 1 : 0u;
+        if (list == 0 || _locations[entity.Index].NextSibling == targetLink) return;
+        Detach(entity.Index);
+        Link(entity.Index, list, targetLink);
+        Observe?.Invoke(StructuralChangeKind.Reorder, entity, [CoreComponents.ChildOf]);
+    }
+
+    public Entity? NextSibling(Entity entity)
+    {
+        LocateOrThrow(entity);
+        var next = _locations[entity.Index].NextSibling;
+        return next == 0 ? null : Entity.FromParts(next - 1, _locations[next - 1].Generation);
+    }
+
+    public IReadOnlyList<Entity> Roots()
+    {
+        var result = new List<Entity>();
+        for (var link = _firstRoot; link != 0; link = _locations[link - 1].NextSibling)
+        {
+            var idx = link - 1;
+            result.Add(Entity.FromParts(idx, _locations[idx].Generation));
+        }
+        return result;
+    }
+
+    public IReadOnlyList<Entity> Children(Entity parent)
+    {
+        if (!Alive(parent)) return [];
+        var result = new List<Entity>();
+        for (var link = _locations[parent.Index].FirstChild; link != 0; link = _locations[link - 1].NextSibling)
+        {
+            var idx = link - 1;
+            result.Add(Entity.FromParts(idx, _locations[idx].Generation));
+        }
+        return result;
+    }
+
+    public bool HasChildren(Entity parent) => Alive(parent) && _locations[parent.Index].FirstChild != 0;
+
+    public void ForEachChild(Entity parent, Action<Entity> visitor)
+    {
+        ArgumentNullException.ThrowIfNull(visitor);
+        if (!Alive(parent)) return;
+        for (var link = _locations[parent.Index].FirstChild; link != 0; link = _locations[link - 1].NextSibling)
+        {
+            var idx = link - 1;
+            visitor(Entity.FromParts(idx, _locations[idx].Generation));
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint FirstChildLink(uint entityIndex) => _locations[entityIndex].FirstChild;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint NextSiblingLink(uint entityIndex) => _locations[entityIndex].NextSibling;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryGetLocationByIndex(uint entityIndex, out uint generation, out Archetype? archetype, out Chunk? chunk, out int row)
+    {
+        if (entityIndex < _nextIndex)
+        {
+            ref readonly var loc = ref _locations[entityIndex];
+            generation = loc.Generation;
+            if (loc.ArchetypeIndex >= 0)
+            {
+                archetype = _archetypes[loc.ArchetypeIndex];
+                chunk = archetype.ChunkList[loc.ChunkIndex];
+                row = loc.Row;
+                return true;
+            }
+        }
+        generation = 0;
+        archetype = null;
+        chunk = null;
+        row = 0;
+        return false;
+    }
+
+    public Dictionary<string, object?>? Get(Entity entity, ComponentDefinition component)
+    {
+        if (component.IsObject)
+            throw new InvalidOperationException($"Use GetObject<T> for Object Component \"{component.Id}\".");
+        var (archetype, chunk, row) = LocateOrThrow(entity);
+        if (!archetype.TryGetSlot(component, out var slot)) return null;
+        if (component.IsTag) return new Dictionary<string, object?>(StringComparer.Ordinal);
+        var col = chunk.GetColumn(slot);
+        return component.Schema.ReadRecord(col.Words, row * col.StrideWords);
+    }
+
+    public T? GetObject<T>(Entity entity, ComponentDefinition component)
+    {
+        if (!component.IsObject)
+            throw new InvalidOperationException($"Component \"{component.Id}\" is not an Object Component.");
+        var (archetype, chunk, row) = LocateOrThrow(entity);
+        if (!archetype.TryGetSlot(component, out var slot)) return default;
+        return (T?)chunk.GetObjectsBySlot(slot)?[row];
+    }
+
+    internal object? GetRaw(Entity entity, ComponentDefinition component)
+    {
+        var (archetype, chunk, row) = LocateOrThrow(entity);
+        if (!archetype.TryGetSlot(component, out var slot)) return null;
+        if (component.IsObject) return chunk.GetObjectsBySlot(slot)?[row];
+        if (component.IsTag) return new Dictionary<string, object?>(StringComparer.Ordinal);
+        var col = chunk.GetColumn(slot);
+        return component.Schema.ReadRecord(col.Words, row * col.StrideWords);
+    }
+
+    public void InsertResource(ResourceDefinition resource, IReadOnlyDictionary<string, object?>? values = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (resource.IsObject)
+            throw new InvalidOperationException($"Use InsertObjectResource for Object Resource \"{resource.Id}\".");
+        var dense = DenseOf(resource);
+        var words = new Span<uint>(_resourceBuffer + _resourceByteOffsets[dense], _resourceStrides[dense]);
+        words.Clear();
+        resource.Schema.WriteRecord(words, 0, values);
+        Revision++;
+    }
+
+    public void InsertResource(ResourceDefinition resource, params (string Name, object? Value)[] fields)
+    {
+        var map = new Dictionary<string, object?>(fields.Length, StringComparer.Ordinal);
+        foreach (var (k, v) in fields) map[k] = v;
+        InsertResource(resource, map);
+    }
+
+    public void InsertObjectResource<T>(ResourceDefinition resource, T value)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!resource.IsObject)
+            throw new InvalidOperationException($"Resource \"{resource.Id}\" is not an Object Resource.");
+        var dense = DenseOf(resource);
+        _objectResources[dense] = value;
+        Revision++;
+    }
+
+    public Dictionary<string, object?> GetResource(ResourceDefinition resource)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (resource.IsObject)
+            throw new InvalidOperationException($"Use GetObjectResource<T> for Object Resource \"{resource.Id}\".");
+        var dense = DenseOf(resource);
+        var words = new ReadOnlySpan<uint>(_resourceBuffer + _resourceByteOffsets[dense], _resourceStrides[dense]);
+        return resource.Schema.ReadRecord(words, 0);
+    }
+
+    public T? GetObjectResource<T>(ResourceDefinition resource)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!resource.IsObject)
+            throw new InvalidOperationException($"Resource \"{resource.Id}\" is not an Object Resource.");
+        var dense = DenseOf(resource);
+        return (T?)_objectResources[dense];
+    }
+
+    internal object? GetRawResource(ResourceDefinition resource) =>
+        resource.IsObject ? _objectResources[DenseOf(resource)] : GetResource(resource);
+
+    public Span<uint> GetResourceWords(ResourceDefinition resource)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (resource.IsObject)
+            throw new InvalidOperationException($"Object Resource \"{resource.Id}\" has no unmanaged words.");
+        var dense = DenseOf(resource);
+        return new Span<uint>(_resourceBuffer + _resourceByteOffsets[dense], _resourceStrides[dense]);
+    }
+
+    public Query Query(QuerySpec spec) => new(this, spec);
+
+    /// <summary>Clamps chunk change ticks older than <see cref="Core.Query.MaxTickAge"/> relative to <paramref name="tick"/>.</summary>
+    internal void ClampTicks(uint tick)
+    {
+        var oldest = unchecked(tick - Core.Query.MaxTickAge);
+        foreach (var archetype in _archetypes)
+        {
+            foreach (var chunk in archetype.ChunkList)
+            {
+                var ticks = chunk.Ticks;
+                for (var s = 0; s < ticks.Length; s++)
+                {
+                    if (unchecked(tick - ticks[s]) > Core.Query.MaxTickAge)
+                    {
+                        ticks[s] = oldest;
+                    }
+                }
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        foreach (var archetype in _archetypes)
+        {
+            foreach (var chunk in archetype.ChunkList) chunk.Dispose();
+            archetype.ChunkList.Clear();
+            archetype.Spare?.Dispose();
+            archetype.Spare = null;
+        }
+        foreach (var pool in _chunkFreelist.Values)
+        {
+            while (pool.Count > 0) pool.Pop().Dispose();
+        }
+        _chunkFreelist.Clear();
+        if (_resourceBuffer is not null)
+        {
+            NativeMemory.AlignedFree(_resourceBuffer);
+            _resourceBuffer = null;
+        }
+        Messages.Dispose();
+    }
+}

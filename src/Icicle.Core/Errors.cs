@@ -1,0 +1,129 @@
+using System.Text.Json.Nodes;
+
+namespace Icicle.Core;
+
+/// <summary>Standard engine and inspection protocol error codes.</summary>
+public static class IcicleErrorCodes
+{
+    public const string BadState = "icicle.bad_state";
+    public const string InvalidInput = "icicle.invalid_input";
+    public const string UnknownName = "icicle.unknown_name";
+    public const string Forbidden = "icicle.forbidden";
+    public const string Disconnected = "icicle.disconnected";
+    public const string Gpu = "icicle.gpu";
+    public const string MethodNotFound = "icicle.method_not_found";
+    public const string InvalidParams = "icicle.invalid_params";
+    public const string MethodFailed = "icicle.method_failed";
+    public const string Timeout = "icicle.timeout";
+    public const string InvalidScene = "icicle.invalid_scene";
+    public const string InvalidScript = "icicle.invalid_script";
+    public const string NotFound = "icicle.not_found";
+    public const string ParseError = "icicle.parse_error";
+    public const string InvalidRequest = "icicle.invalid_request";
+    public const string Busy = "icicle.busy";
+    public const string NoEntity = "icicle.no_entity";
+    public const string Conflict = "icicle.conflict";
+
+    public static int GetJsonRpcCode(string code) => code switch
+    {
+        ParseError => -32700,
+        InvalidRequest => -32600,
+        MethodNotFound => -32601,
+        InvalidParams => -32602,
+        Busy => -32000,
+        UnknownName => -32001,
+        NoEntity => -32002,
+        Forbidden => -32003,
+        BadState => -32004,
+        Gpu => -32005,
+        Conflict => -32006,
+        _ => -32010,
+    };
+}
+
+/// <summary>Structured engine error carrying a stable <see cref="Code"/> and optional JSON metadata.</summary>
+public sealed class IcicleError : Exception
+{
+    public string Code { get; }
+    public int JsonRpcCode { get; }
+    public new JsonObject? Data { get; }
+    public string? Hint { get; }
+    public string? Path { get; }
+    public IReadOnlyList<string>? Candidates { get; }
+
+    public IcicleError(
+        string code,
+        string message,
+        JsonObject? data = null,
+        string? hint = null,
+        string? path = null,
+        IReadOnlyList<string>? candidates = null,
+        int? jsonRpcCode = null,
+        Exception? innerException = null)
+        : base(message, innerException)
+    {
+        Code = code;
+        JsonRpcCode = jsonRpcCode ?? IcicleErrorCodes.GetJsonRpcCode(code);
+        Data = data;
+        Hint = hint;
+        Path = path;
+        Candidates = candidates;
+    }
+
+    public static IcicleError InvalidParams(string path, string why, string? hint = null)
+    {
+        var label = string.IsNullOrEmpty(path) ? "params" : $"\"{path}\"";
+        var trimmed = why.EndsWith('.') ? why[..^1] : why;
+        return new IcicleError(
+            IcicleErrorCodes.InvalidParams,
+            $"Invalid params: {label} {trimmed}.",
+            new JsonObject { ["path"] = path },
+            hint: hint,
+            path: path);
+    }
+
+    public static IcicleError Conflict(string path, string why) =>
+        new(
+            IcicleErrorCodes.Conflict,
+            $"\"{path}\" {why}.",
+            new JsonObject { ["path"] = path },
+            path: path);
+
+    public static IcicleError UnknownName(
+        string what,
+        string name,
+        IEnumerable<string> known,
+        string path,
+        string? hint = null)
+    {
+        var candidates = RegistryRules.Closest(name, known);
+        var arr = JsonUtil.StringArray(candidates);
+        return new IcicleError(
+            IcicleErrorCodes.UnknownName,
+            $"There is no {what} \"{name}\".",
+            new JsonObject { ["path"] = path, ["candidates"] = arr },
+            hint: hint,
+            path: path,
+            candidates: candidates);
+    }
+
+    public static IcicleError UnknownMethod(string method, IEnumerable<string> known)
+    {
+        var candidates = RegistryRules.Closest(method, known);
+        var arr = JsonUtil.StringArray(candidates);
+        return new IcicleError(
+            IcicleErrorCodes.MethodNotFound,
+            $"Method \"{method}\" is not registered.",
+            new JsonObject { ["candidates"] = arr },
+            hint: "Call rpc.discover to list every method.",
+            candidates: candidates);
+    }
+}
+
+/// <summary>Thrown when a requested asset, file, or resource does not exist.</summary>
+public sealed class NotFoundError : Exception
+{
+    public NotFoundError(string message) : base(message) { }
+
+    public NotFoundError(string message, Exception innerException) : base(message, innerException) { }
+}

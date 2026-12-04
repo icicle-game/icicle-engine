@@ -1,0 +1,306 @@
+namespace Icicle.Core;
+
+[Flags]
+public enum GamepadButton
+{
+    None = 0,
+    A = 1,
+    B = 2,
+    X = 4,
+    Y = 8,
+    LeftBumper = 16,
+    RightBumper = 32,
+    Back = 64,
+    Start = 128,
+    Guide = 256,
+    LeftStick = 512,
+    RightStick = 1024,
+    DpadUp = 2048,
+    DpadRight = 4096,
+    DpadDown = 8192,
+    DpadLeft = 16384,
+}
+
+public enum GamepadAxis
+{
+    LeftX = 0,
+    LeftY = 1,
+    RightX = 2,
+    RightY = 3,
+    LeftTrigger = 4,
+    RightTrigger = 5,
+}
+
+[Flags]
+public enum InputModifier
+{
+    None = 0,
+    Shift = 1,
+    Control = 2,
+    Alt = 4,
+    Meta = 8,
+}
+
+public enum PointerPhase
+{
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+public enum KeyPhase
+{
+    Down,
+    Up,
+}
+
+public enum ImePhase
+{
+    Start,
+    Update,
+    Commit,
+    Cancel,
+}
+
+public enum TouchPhase
+{
+    Start,
+    Move,
+    End,
+    Cancel,
+}
+
+public sealed record HostImeState(
+    (float X, float Y, float Width, float Height) Rect,
+    string? Text = null,
+    (int Start, int End)? Selection = null);
+
+/// <summary>Normalized input event delivered from a Host (9 variants).</summary>
+public abstract record HostInputEvent(string Window);
+
+public sealed record PointerInputEvent(
+    string Window,
+    PointerPhase Phase,
+    int PointerId,
+    double X,
+    double Y,
+    int Button,
+    int Buttons,
+    InputModifier Modifiers = InputModifier.None,
+    double? Dx = null,
+    double? Dy = null) : HostInputEvent(Window);
+
+public sealed record WheelInputEvent(
+    string Window,
+    double X,
+    double Y,
+    double Dx,
+    double Dy,
+    InputModifier Modifiers = InputModifier.None) : HostInputEvent(Window);
+
+public sealed record KeyInputEvent(
+    string Window,
+    KeyPhase Phase,
+    string Code,
+    string Key,
+    bool Repeat = false,
+    InputModifier Modifiers = InputModifier.None) : HostInputEvent(Window);
+
+public sealed record TextInputEvent(string Window, string Text) : HostInputEvent(Window);
+
+public sealed record ImeInputEvent(
+    string Window,
+    ImePhase Phase,
+    string Text,
+    int? Cursor = null) : HostInputEvent(Window);
+
+public sealed record DropInputEvent(
+    string Window,
+    double X,
+    double Y,
+    IReadOnlyList<string> Paths) : HostInputEvent(Window);
+
+public sealed record FocusInputEvent(string Window, bool Focused) : HostInputEvent(Window);
+
+public sealed record GamepadInputEvent(
+    string Window,
+    int GamepadId,
+    bool Connected,
+    GamepadButton Buttons,
+    float[] Axes) : HostInputEvent(Window);
+
+public sealed record TouchInputEvent(
+    string Window,
+    TouchPhase Phase,
+    int TouchId,
+    double X,
+    double Y) : HostInputEvent(Window);
+
+/// <summary>Pull-based Host input and IME bridge drained once per Step.</summary>
+public interface IHostInput
+{
+    IReadOnlyList<HostInputEvent> Drain();
+    void SetImeState(string window, HostImeState? state) { }
+    void SetCursor(string window, string cursor) { }
+    void SetPointerLock(string window, bool locked) { }
+    Task<string> ReadClipboardAsync(CancellationToken cancellationToken = default) => Task.FromResult(string.Empty);
+    Task WriteClipboardAsync(string text, CancellationToken cancellationToken = default) => Task.CompletedTask;
+}
+
+/// <summary>Tracks held keys and pointers per window so focus loss lifts them cleanly.</summary>
+public sealed class HeldInputTracker
+{
+    private readonly Dictionary<string, KeyInputEvent> _keys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, PointerInputEvent> _pointers = new(StringComparer.Ordinal);
+
+    /// <summary>Returns <see langword="false"/> for key/pointer releases of something not currently held.</summary>
+    public bool Track(HostInputEvent ev)
+    {
+        if (ev is KeyInputEvent ke)
+        {
+            var id = $"{ke.Window}\0{ke.Code}";
+            if (ke.Phase == KeyPhase.Down)
+            {
+                _keys[id] = ke;
+                return true;
+            }
+            return _keys.Remove(id);
+        }
+        if (ev is PointerInputEvent pe)
+        {
+            var id = $"{pe.Window}\0{pe.PointerId}";
+            switch (pe.Phase)
+            {
+                case PointerPhase.Move:
+                    if (_pointers.ContainsKey(id)) _pointers[id] = pe;
+                    return true;
+                case PointerPhase.Down:
+                    _pointers[id] = pe;
+                    return true;
+                case PointerPhase.Cancel:
+                    _pointers.Remove(id);
+                    return true;
+                case PointerPhase.Up:
+                    if (!_pointers.ContainsKey(id)) return false;
+                    if (pe.Buttons != 0) _pointers[id] = pe;
+                    else _pointers.Remove(id);
+                    return true;
+            }
+        }
+        return true;
+    }
+
+    public IReadOnlyList<HostInputEvent> Release(string window, bool keysOnly = false)
+    {
+        var released = new List<HostInputEvent>();
+        foreach (var (id, ke) in _keys.Where(kv => string.Equals(kv.Value.Window, window, StringComparison.Ordinal)).ToArray())
+        {
+            _keys.Remove(id);
+            released.Add(ke with { Phase = KeyPhase.Up, Repeat = false, Modifiers = InputModifier.None });
+        }
+        if (!keysOnly)
+        {
+            foreach (var (id, pe) in _pointers.Where(kv => string.Equals(kv.Value.Window, window, StringComparison.Ordinal)).ToArray())
+            {
+                _pointers.Remove(id);
+                released.Add(new PointerInputEvent(
+                    window, PointerPhase.Cancel, pe.PointerId, pe.X, pe.Y, pe.Button, 0, InputModifier.None));
+            }
+        }
+        return released;
+    }
+}
+
+public sealed record GamepadPollState(int GamepadId, GamepadButton Buttons, float[] Axes);
+
+/// <summary>Diffs polled gamepad snapshots across frames using an axis dead-change epsilon.</summary>
+public sealed class GamepadTracker(float axisEpsilon = 1e-4f)
+{
+    private readonly Dictionary<int, (GamepadButton Buttons, float[] Axes)> _previous = [];
+
+    public bool HasConnected => _previous.Count > 0;
+
+    public IReadOnlyList<HostInputEvent> Diff(string window, IReadOnlyList<GamepadPollState> snapshots)
+    {
+        var events = new List<HostInputEvent>();
+        var seen = new HashSet<int>();
+        foreach (var snap in snapshots)
+        {
+            seen.Add(snap.GamepadId);
+            var axes = NormalizeAxes(snap.Axes);
+            var changed = !_previous.TryGetValue(snap.GamepadId, out var prev) ||
+                          prev.Buttons != snap.Buttons ||
+                          AxesDiffer(prev.Axes, axes, axisEpsilon);
+            if (changed)
+            {
+                _previous[snap.GamepadId] = (snap.Buttons, axes);
+                events.Add(new GamepadInputEvent(window, snap.GamepadId, true, snap.Buttons, (float[])axes.Clone()));
+            }
+        }
+        foreach (var oldId in _previous.Keys.Where(id => !seen.Contains(id)).ToArray())
+        {
+            _previous.Remove(oldId);
+            events.Add(new GamepadInputEvent(window, oldId, false, GamepadButton.None, new float[6]));
+        }
+        return events;
+    }
+
+    public IReadOnlyList<HostInputEvent> Release(string window)
+    {
+        var events = new List<HostInputEvent>(_previous.Count);
+        foreach (var oldId in _previous.Keys.ToArray())
+        {
+            _previous.Remove(oldId);
+            events.Add(new GamepadInputEvent(window, oldId, false, GamepadButton.None, new float[6]));
+        }
+        return events;
+    }
+
+    internal static float[] NormalizeAxes(float[]? raw)
+    {
+        var axes = new float[6];
+        if (raw is not null)
+        {
+            var len = Math.Min(6, raw.Length);
+            Array.Copy(raw, axes, len);
+        }
+        return axes;
+    }
+
+    private static bool AxesDiffer(float[] a, float[] b, float eps)
+    {
+        for (var i = 0; i < 6; i++)
+        {
+            if (MathF.Abs(a[i] - b[i]) > eps) return true;
+        }
+        return false;
+    }
+}
+
+/// <summary>Deterministic in-memory <see cref="IHostInput"/> queue for tests, replay, and headless hosts.</summary>
+public sealed class HostInputQueue : IHostInput
+{
+    private readonly List<HostInputEvent> _queue = [];
+    private readonly Dictionary<string, HostImeState?> _imeStates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _cursors = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, bool> _pointerLocks = new(StringComparer.Ordinal);
+
+    public IReadOnlyDictionary<string, HostImeState?> ImeStates => _imeStates;
+    public IReadOnlyDictionary<string, string> Cursors => _cursors;
+    public IReadOnlyDictionary<string, bool> PointerLocks => _pointerLocks;
+
+    public void Push(params HostInputEvent[] events) => _queue.AddRange(events);
+
+    public IReadOnlyList<HostInputEvent> Drain()
+    {
+        if (_queue.Count == 0) return [];
+        var result = _queue.ToArray();
+        _queue.Clear();
+        return result;
+    }
+
+    public void SetImeState(string window, HostImeState? state) => _imeStates[window] = state;
+    public void SetCursor(string window, string cursor) => _cursors[window] = cursor;
+    public void SetPointerLock(string window, bool locked) => _pointerLocks[window] = locked;
+}

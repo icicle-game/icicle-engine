@@ -1,0 +1,741 @@
+using System.Collections;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace Icicle.Core;
+
+public enum FieldKind
+{
+    F32,
+    I32,
+    U32,
+    Entity,
+    Asset,
+    Enum,
+    FixedString,
+    Vector,
+    Matrix,
+    Array,
+}
+
+/// <summary>
+/// WGSL host-shareable field layout descriptor with XOR-masked defaults and immutable JSON Schema 2020-12 hints.
+/// All read and write operations are thread-safe (no shared scratch buffers).
+/// </summary>
+public sealed class FieldSchema
+{
+    private const uint CanonicalNanBits = 0x7fc00000u;
+
+    public delegate void WriteDelegate(Span<uint> words, int wordOffset, object value);
+    public delegate object ReadDelegate(ReadOnlySpan<uint> words, int wordOffset);
+
+    private readonly WriteDelegate _write;
+    private readonly ReadDelegate _read;
+    private readonly Func<int, int>? _itemWordOffset;
+    private readonly JsonObject _json;
+
+    private FieldSchema(
+        FieldKind kind,
+        int align,
+        int size,
+        JsonObject json,
+        WriteDelegate write,
+        ReadDelegate read,
+        uint[]? mask = null,
+        FieldSchema? element = null,
+        int elementCount = 0,
+        Func<int, int>? itemWordOffset = null,
+        string? assetKind = null,
+        string? animateMode = null,
+        string[]? enumNames = null)
+    {
+        Kind = kind;
+        Align = align;
+        Size = size;
+        _json = json;
+        _write = write;
+        _read = read;
+        Mask = mask;
+        Element = element;
+        ElementCount = elementCount;
+        _itemWordOffset = itemWordOffset;
+        AssetKind = assetKind;
+        AnimateMode = animateMode;
+        EnumNames = enumNames;
+    }
+
+    public FieldKind Kind { get; }
+    public int Align { get; }
+    public int Size { get; }
+    public int WordCount => Size / 4;
+    public uint[]? Mask { get; }
+    public FieldSchema? Element { get; }
+    public int ElementCount { get; }
+    public string? AssetKind { get; }
+    public string? AnimateMode { get; }
+    public IReadOnlyList<string>? EnumNames { get; }
+    public bool IsEntity => Kind == FieldKind.Entity;
+    public bool IsAsset => AssetKind is not null;
+    public JsonObject JsonSchema => (JsonObject)_json.DeepClone();
+
+    public int ItemWordOffset(int index) =>
+        _itemWordOffset is not null
+            ? _itemWordOffset(index)
+            : throw new InvalidOperationException("Field has no indexed elements.");
+
+    public void Write(Span<uint> words, int wordOffset, object value) =>
+        _write(words, wordOffset, value);
+
+    public object Read(ReadOnlySpan<uint> words, int wordOffset) =>
+        _read(words, wordOffset);
+
+    /// <summary>Encodes <paramref name="fallback"/> via XOR mask so all-zero memory reads as <paramref name="fallback"/>.</summary>
+    public FieldSchema Default(object fallback)
+    {
+        ArgumentNullException.ThrowIfNull(fallback);
+        var n = WordCount;
+        var stepMask = new uint[n];
+        _write(stepMask, 0, fallback);
+
+        var combinedMask = new uint[n];
+        for (var i = 0; i < n; i++)
+        {
+            combinedMask[i] = stepMask[i] ^ (Mask is not null ? Mask[i] : 0u);
+        }
+
+        var innerWrite = _write;
+        var innerRead = _read;
+        var json = (JsonObject)_json.DeepClone();
+        json["default"] = ValueToJson(this, fallback);
+
+        return new FieldSchema(
+            Kind,
+            Align,
+            Size,
+            json,
+            (words, at, value) =>
+            {
+                innerWrite(words, at, value);
+                for (var i = 0; i < n; i++) words[at + i] ^= stepMask[i];
+            },
+            (words, at) =>
+            {
+                if (n <= 64)
+                {
+                    Span<uint> scratch = stackalloc uint[n];
+                    for (var i = 0; i < n; i++) scratch[i] = words[at + i] ^ stepMask[i];
+                    return innerRead(scratch, 0);
+                }
+                var heap = new uint[n];
+                for (var i = 0; i < n; i++) heap[i] = words[at + i] ^ stepMask[i];
+                return innerRead(heap, 0);
+            },
+            combinedMask,
+            Element,
+            ElementCount,
+            _itemWordOffset,
+            AssetKind,
+            AnimateMode,
+            EnumNames as string[]);
+    }
+
+    /// <summary>Marks this field as drivable by animation clips (<paramref name="asRotation"/> requires a 4-float quaternion).</summary>
+    public FieldSchema Animatable(bool asRotation = false)
+    {
+        if (asRotation && (Kind != FieldKind.Vector || Element?.Kind != FieldKind.F32 || ElementCount != 4))
+        {
+            throw new ArgumentOutOfRangeException(nameof(asRotation), "A rotation is 4 f32: a quaternion field.");
+        }
+        var mode = asRotation ? "rotation" : "value";
+        var meta = new JsonObject { ["animatable"] = true };
+        if (asRotation) meta["rotation"] = true;
+        return WithJson(WithMeta(_json, meta), animateMode: mode);
+    }
+
+    public FieldSchema Bounds(double? min = null, double? max = null) =>
+        EachItem(json =>
+        {
+            var next = (JsonObject)json.DeepClone();
+            if (min.HasValue) next["minimum"] = min.Value;
+            if (max.HasValue) next["maximum"] = max.Value;
+            return next;
+        });
+
+    public FieldSchema Slider(double min, double max, double? step = null) =>
+        EachItem(json =>
+        {
+            var slider = new JsonObject { ["min"] = min, ["max"] = max };
+            if (step.HasValue) slider["step"] = step.Value;
+            return WithMeta(json, new JsonObject { ["slider"] = slider });
+        });
+
+    public FieldSchema Color(string space = "linear", bool premultiplied = false)
+    {
+        if (Element?.Kind != FieldKind.F32 || Element.Element is not null || (ElementCount is not (3 or 4)))
+        {
+            throw new ArgumentOutOfRangeException(nameof(space), "A color is 3 or 4 f32: an RGB or RGBA field.");
+        }
+        var color = new JsonObject { ["space"] = space, ["premultiplied"] = premultiplied };
+        return WithJson(WithMeta(_json, new JsonObject { ["color"] = color }));
+    }
+
+    public FieldSchema Unit(string symbol) =>
+        WithJson(WithMeta(_json, new JsonObject { ["unit"] = symbol }));
+
+    public FieldSchema Label(string text)
+    {
+        var next = (JsonObject)_json.DeepClone();
+        next["title"] = text;
+        return WithJson(next);
+    }
+
+    private FieldSchema EachItem(Func<JsonObject, JsonObject> transform)
+    {
+        if (Element is null) return WithJson(transform(_json));
+        var nextElem = Element.EachItem(transform);
+        var nextJson = (JsonObject)_json.DeepClone();
+        nextJson["items"] = nextElem.JsonSchema;
+        return new FieldSchema(
+            Kind, Align, Size, nextJson, _write, _read, Mask,
+            nextElem, ElementCount, _itemWordOffset, AssetKind, AnimateMode, EnumNames as string[]);
+    }
+
+    private FieldSchema WithJson(JsonObject json, string? animateMode = null) =>
+        new(Kind, Align, Size, json, _write, _read, Mask,
+            Element, ElementCount, _itemWordOffset, AssetKind, animateMode ?? AnimateMode, EnumNames as string[]);
+
+    private static JsonObject WithMeta(JsonObject source, JsonObject extra)
+    {
+        var next = (JsonObject)source.DeepClone();
+        var meta = next["x-icicle"] is JsonObject existing ? (JsonObject)existing.DeepClone() : new JsonObject();
+        foreach (var (k, v) in extra) meta[k] = v?.DeepClone();
+        next["x-icicle"] = meta;
+        return next;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int RoundUp(int align, int n) => ((n + align - 1) / align) * align;
+
+    private static float ToFloat(object v) => v switch
+    {
+        float f => f,
+        double d => (float)d,
+        int i => i,
+        uint u => u,
+        long l => l,
+        _ => Convert.ToSingle(v, System.Globalization.CultureInfo.InvariantCulture),
+    };
+
+    private static int ToInt(object v) => v switch
+    {
+        int i => i,
+        uint u => unchecked((int)u),
+        long l => unchecked((int)l),
+        double d => (int)d,
+        float f => (int)f,
+        _ => Convert.ToInt32(v, System.Globalization.CultureInfo.InvariantCulture),
+    };
+
+    private static uint ToUInt(object v) => v switch
+    {
+        uint u => u,
+        int i => unchecked((uint)i),
+        long l => unchecked((uint)l),
+        ulong ul => unchecked((uint)ul),
+        double d => (uint)d,
+        float f => (uint)f,
+        _ => Convert.ToUInt32(v, System.Globalization.CultureInfo.InvariantCulture),
+    };
+
+    private static Entity ToEntity(object v) => v switch
+    {
+        Entity e => e,
+        ulong raw => new Entity(raw),
+        long signed => Entity.FromSigned(signed),
+        int signed => Entity.FromSigned(signed),
+        _ => throw new ArgumentException($"Expected Entity, got {v.GetType().Name}."),
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static uint FloatToCanonicalBits(float f) =>
+        float.IsNaN(f) ? CanonicalNanBits : BitConverter.SingleToUInt32Bits(f);
+
+    public static FieldSchema F32 { get; } = new(
+        FieldKind.F32,
+        4,
+        4,
+        new JsonObject { ["type"] = "number" },
+        (words, at, value) => words[at] = FloatToCanonicalBits(ToFloat(value)),
+        (words, at) => BitConverter.UInt32BitsToSingle(words[at]));
+
+    public static FieldSchema I32 { get; } = new(
+        FieldKind.I32,
+        4,
+        4,
+        new JsonObject { ["type"] = "integer", ["minimum"] = int.MinValue, ["maximum"] = int.MaxValue },
+        (words, at, value) => words[at] = unchecked((uint)ToInt(value)),
+        (words, at) => unchecked((int)words[at]));
+
+    public static FieldSchema U32 { get; } = new(
+        FieldKind.U32,
+        4,
+        4,
+        new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = (long)uint.MaxValue },
+        (words, at, value) => words[at] = ToUInt(value),
+        (words, at) => words[at]);
+
+    private static FieldSchema MakeFloatComposite(FieldKind kind, int count, int align, int size, Func<int, int> wordAt)
+    {
+        var json = new JsonObject
+        {
+            ["type"] = "array",
+            ["items"] = F32.JsonSchema,
+            ["minItems"] = count,
+            ["maxItems"] = count,
+        };
+        return new FieldSchema(
+            kind,
+            align,
+            size,
+            json,
+            (words, at, value) =>
+            {
+                if (value is float[] fa)
+                {
+                    if (fa.Length < count) throw new ArgumentException($"Expected {count} floats, got {fa.Length}.");
+                    for (var i = 0; i < count; i++) words[at + wordAt(i)] = FloatToCanonicalBits(fa[i]);
+                    return;
+                }
+                if (value is IList list)
+                {
+                    if (list.Count < count) throw new ArgumentException($"Expected {count} items, got {list.Count}.");
+                    for (var i = 0; i < count; i++) words[at + wordAt(i)] = FloatToCanonicalBits(ToFloat(list[i]!));
+                    return;
+                }
+                throw new ArgumentException($"Expected float sequence of length {count}.");
+            },
+            (words, at) =>
+            {
+                var result = new float[count];
+                for (var i = 0; i < count; i++) result[i] = BitConverter.UInt32BitsToSingle(words[at + wordAt(i)]);
+                return result;
+            },
+            element: F32,
+            elementCount: count,
+            itemWordOffset: wordAt);
+    }
+
+    private static FieldSchema MakeIntVector(int count)
+    {
+        var align = count == 2 ? 8 : 16;
+        var json = new JsonObject
+        {
+            ["type"] = "array",
+            ["items"] = I32.JsonSchema,
+            ["minItems"] = count,
+            ["maxItems"] = count,
+        };
+        return new FieldSchema(
+            FieldKind.Vector,
+            align,
+            count * 4,
+            json,
+            (words, at, value) =>
+            {
+                if (value is int[] ia)
+                {
+                    for (var i = 0; i < count; i++) words[at + i] = unchecked((uint)ia[i]);
+                    return;
+                }
+                if (value is IList list)
+                {
+                    for (var i = 0; i < count; i++) words[at + i] = unchecked((uint)ToInt(list[i]!));
+                    return;
+                }
+                throw new ArgumentException($"Expected int sequence of length {count}.");
+            },
+            (words, at) =>
+            {
+                var result = new int[count];
+                for (var i = 0; i < count; i++) result[i] = unchecked((int)words[at + i]);
+                return result;
+            },
+            element: I32,
+            elementCount: count,
+            itemWordOffset: static i => i);
+    }
+
+    private static FieldSchema MakeUIntVector(int count)
+    {
+        var align = count == 2 ? 8 : 16;
+        var json = new JsonObject
+        {
+            ["type"] = "array",
+            ["items"] = U32.JsonSchema,
+            ["minItems"] = count,
+            ["maxItems"] = count,
+        };
+        return new FieldSchema(
+            FieldKind.Vector,
+            align,
+            count * 4,
+            json,
+            (words, at, value) =>
+            {
+                if (value is uint[] ua)
+                {
+                    for (var i = 0; i < count; i++) words[at + i] = ua[i];
+                    return;
+                }
+                if (value is IList list)
+                {
+                    for (var i = 0; i < count; i++) words[at + i] = ToUInt(list[i]!);
+                    return;
+                }
+                throw new ArgumentException($"Expected uint sequence of length {count}.");
+            },
+            (words, at) =>
+            {
+                var result = new uint[count];
+                for (var i = 0; i < count; i++) result[i] = words[at + i];
+                return result;
+            },
+            element: U32,
+            elementCount: count,
+            itemWordOffset: static i => i);
+    }
+
+    private static FieldSchema MakeMatrix(int columns, int rows)
+    {
+        var colAlign = rows == 2 ? 8 : 16;
+        var colWords = RoundUp(colAlign, rows * 4) / 4;
+        return MakeFloatComposite(
+            FieldKind.Matrix,
+            columns * rows,
+            colAlign,
+            columns * colWords * 4,
+            i => (i / rows) * colWords + (i % rows));
+    }
+
+    public static FieldSchema Vec2f { get; } = MakeFloatComposite(FieldKind.Vector, 2, 8, 8, static i => i);
+    public static FieldSchema Vec3f { get; } = MakeFloatComposite(FieldKind.Vector, 3, 16, 12, static i => i);
+    public static FieldSchema Vec4f { get; } = MakeFloatComposite(FieldKind.Vector, 4, 16, 16, static i => i);
+    public static FieldSchema Vec2i { get; } = MakeIntVector(2);
+    public static FieldSchema Vec3i { get; } = MakeIntVector(3);
+    public static FieldSchema Vec4i { get; } = MakeIntVector(4);
+    public static FieldSchema Vec2u { get; } = MakeUIntVector(2);
+    public static FieldSchema Vec3u { get; } = MakeUIntVector(3);
+    public static FieldSchema Vec4u { get; } = MakeUIntVector(4);
+
+    public static FieldSchema Mat2x2f { get; } = MakeMatrix(2, 2);
+    public static FieldSchema Mat2x3f { get; } = MakeMatrix(2, 3);
+    public static FieldSchema Mat2x4f { get; } = MakeMatrix(2, 4);
+    public static FieldSchema Mat3x2f { get; } = MakeMatrix(3, 2);
+    public static FieldSchema Mat3x3f { get; } = MakeMatrix(3, 3);
+    public static FieldSchema Mat3x4f { get; } = MakeMatrix(3, 4);
+    public static FieldSchema Mat4x2f { get; } = MakeMatrix(4, 2);
+    public static FieldSchema Mat4x3f { get; } = MakeMatrix(4, 3);
+    public static FieldSchema Mat4x4f { get; } = MakeMatrix(4, 4);
+
+    public static FieldSchema EntityRef { get; } = new(
+        FieldKind.Entity,
+        8,
+        8,
+        new JsonObject
+        {
+            ["type"] = "integer",
+            ["minimum"] = 0,
+            ["maximum"] = 9007199254740991L,
+            ["x-icicle"] = new JsonObject { ["entity"] = true },
+        },
+        (words, at, value) =>
+        {
+            var e = ToEntity(value);
+            words[at] = (uint)(e.Raw & 0xFFFF_FFFFUL);
+            words[at + 1] = (uint)(e.Raw >> 32);
+        },
+        (words, at) => new Entity(words[at] | ((ulong)words[at + 1] << 32)));
+
+    public static FieldSchema AssetRef(string kind)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(kind);
+        var typeArr = new JsonArray();
+        typeArr.Add((JsonNode?)JsonValue.Create("string"));
+        typeArr.Add((JsonNode?)JsonValue.Create("null"));
+        var json = new JsonObject
+        {
+            ["type"] = typeArr,
+            ["pattern"] = $"^({Regex.Escape(kind)}:|$)",
+            ["x-icicle"] = new JsonObject { ["asset"] = kind },
+        };
+        return new FieldSchema(
+            FieldKind.Asset,
+            4,
+            4,
+            json,
+            (words, at, value) => words[at] = ToUInt(value),
+            (words, at) => words[at],
+            assetKind: kind);
+    }
+
+    public static FieldSchema Array(FieldSchema of, int length)
+    {
+        ArgumentNullException.ThrowIfNull(of);
+        ArgumentOutOfRangeException.ThrowIfNegative(length);
+        var stepWords = RoundUp(of.Align, of.Size) / 4;
+        var totalBytes = length * stepWords * 4;
+        uint[]? mask = null;
+        if (of.Mask is not null)
+        {
+            mask = new uint[totalBytes / 4];
+            for (var i = 0; i < length; i++)
+            {
+                of.Mask.CopyTo(mask, i * stepWords);
+            }
+        }
+        var json = new JsonObject
+        {
+            ["type"] = "array",
+            ["items"] = of.JsonSchema,
+            ["minItems"] = length,
+            ["maxItems"] = length,
+        };
+        return new FieldSchema(
+            FieldKind.Array,
+            of.Align,
+            totalBytes,
+            json,
+            (words, at, value) =>
+            {
+                if (value is not IList list || list.Count < length)
+                    throw new ArgumentException($"Expected sequence of length {length}.");
+                for (var i = 0; i < length; i++) of.Write(words, at + i * stepWords, list[i]!);
+            },
+            (words, at) =>
+            {
+                var result = new object[length];
+                for (var i = 0; i < length; i++) result[i] = of.Read(words, at + i * stepWords);
+                return result;
+            },
+            mask,
+            of,
+            length,
+            i => i * stepWords);
+    }
+
+    public static FieldSchema EnumOf(params string[] names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        if (names.Length == 0) throw new ArgumentException("Enum requires at least one name.", nameof(names));
+        var copy = (string[])names.Clone();
+        var json = new JsonObject { ["enum"] = JsonUtil.StringArray(copy) };
+        return new FieldSchema(
+            FieldKind.Enum,
+            4,
+            4,
+            json,
+            (words, at, value) =>
+            {
+                var name = value as string ?? throw new ArgumentOutOfRangeException(nameof(value), $"Expected enum name string.");
+                var idx = System.Array.IndexOf(copy, name);
+                if (idx < 0) throw new ArgumentOutOfRangeException(nameof(value), $"\"{name}\" is not one of {string.Join(", ", copy)}.");
+                words[at] = (uint)idx;
+            },
+            (words, at) =>
+            {
+                var idx = words[at];
+                return idx < (uint)copy.Length ? copy[idx] : copy[0];
+            },
+            enumNames: copy);
+    }
+
+    public static FieldSchema FixedString(int bytes)
+    {
+        if (bytes <= 0 || (bytes & 3) != 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(bytes),
+                bytes,
+                $"A fixed-length string takes a positive multiple of 4 bytes, not {bytes}.");
+        }
+        var wordCount = bytes / 4;
+        var json = new JsonObject
+        {
+            ["type"] = "string",
+            ["maxLength"] = bytes,
+            ["x-icicle"] = new JsonObject { ["maxBytes"] = bytes },
+        };
+        return new FieldSchema(
+            FieldKind.FixedString,
+            4,
+            bytes,
+            json,
+            (words, at, value) =>
+            {
+                var text = value as string ?? throw new ArgumentException("Expected string.");
+                var byteLen = Encoding.UTF8.GetByteCount(text);
+                if (byteLen > bytes)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), $"\"{text}\" is longer than {bytes} UTF-8 bytes.");
+                }
+                var dst = System.Runtime.InteropServices.MemoryMarshal.AsBytes(words.Slice(at, wordCount));
+                dst.Clear();
+                Encoding.UTF8.GetBytes(text, dst);
+            },
+            (words, at) =>
+            {
+                var src = System.Runtime.InteropServices.MemoryMarshal.AsBytes(words.Slice(at, wordCount));
+                var nul = src.IndexOf((byte)0);
+                return Encoding.UTF8.GetString(nul < 0 ? src : src[..nul]);
+            });
+    }
+
+    /// <summary>Recursively transforms scalar leaves of a field's managed value.</summary>
+    public static object MapLeaves(FieldSchema field, object value, Func<FieldSchema, object, object> leaf)
+    {
+        if (field.Element is null) return leaf(field, value);
+        var elem = field.Element;
+        if (value is float[] fa)
+        {
+            var outF = new float[fa.Length];
+            for (var i = 0; i < fa.Length; i++) outF[i] = ToFloat(MapLeaves(elem, fa[i], leaf));
+            return outF;
+        }
+        if (value is int[] ia)
+        {
+            var outI = new int[ia.Length];
+            for (var i = 0; i < ia.Length; i++) outI[i] = ToInt(MapLeaves(elem, ia[i], leaf));
+            return outI;
+        }
+        if (value is uint[] ua)
+        {
+            var outU = new uint[ua.Length];
+            for (var i = 0; i < ua.Length; i++) outU[i] = ToUInt(MapLeaves(elem, ua[i], leaf));
+            return outU;
+        }
+        var list = (IList)value;
+        var mapped = new object[list.Count];
+        for (var i = 0; i < list.Count; i++) mapped[i] = MapLeaves(elem, list[i]!, leaf);
+        return mapped;
+    }
+
+    internal static JsonNode? ValueToJson(FieldSchema field, object value)
+    {
+        if (field.Element is not null)
+        {
+            var arr = new JsonArray();
+            var list = (IList)value;
+            for (var i = 0; i < list.Count; i++) arr.Add(ValueToJson(field.Element, list[i]!));
+            return arr;
+        }
+        if (field.IsAsset) return null;
+        return value switch
+        {
+            float f => JsonValue.Create((double)f),
+            double d => JsonValue.Create(d),
+            int i => JsonValue.Create(i),
+            uint u => JsonValue.Create(u),
+            long l => JsonValue.Create(l),
+            ulong ul => JsonValue.Create(ul),
+            string s => JsonValue.Create(s),
+            bool b => JsonValue.Create(b),
+            Entity e => JsonValue.Create(e.Raw),
+            _ => null,
+        };
+    }
+}
+
+public sealed record SchemaField(string Name, FieldSchema Field, int ByteOffset, int WordOffset);
+
+/// <summary>WGSL host-shareable struct layout for a Component, Resource, or Message.</summary>
+public sealed class ComponentSchema
+{
+    public static ComponentSchema Empty { get; } = new([], 0, 4);
+
+    private readonly Dictionary<string, SchemaField> _byName;
+
+    private ComponentSchema(SchemaField[] fields, int size, int align)
+    {
+        Fields = fields;
+        Size = size;
+        Align = align;
+        _byName = new Dictionary<string, SchemaField>(fields.Length, StringComparer.Ordinal);
+        foreach (var f in fields) _byName[f.Name] = f;
+    }
+
+    public IReadOnlyList<SchemaField> Fields { get; }
+    public int Size { get; }
+    public int Align { get; }
+    public int StrideWords => Size / 4;
+    public bool IsEmpty => Fields.Count == 0;
+
+    public bool TryGetField(string name, out SchemaField field) => _byName.TryGetValue(name, out field!);
+
+    public SchemaField GetField(string name) =>
+        _byName.TryGetValue(name, out var field)
+            ? field
+            : throw new KeyNotFoundException($"Field \"{name}\" is not defined on this schema.");
+
+    public static ComponentSchema Create(params (string Name, FieldSchema Field)[] fields)
+    {
+        if (fields.Length == 0) return Empty;
+        var list = new SchemaField[fields.Length];
+        var align = 4;
+        var end = 0;
+        for (var i = 0; i < fields.Length; i++)
+        {
+            var (name, field) = fields[i];
+            var offset = FieldSchema.RoundUp(field.Align, end);
+            list[i] = new SchemaField(name, field, offset, offset / 4);
+            end = offset + field.Size;
+            align = Math.Max(align, field.Align);
+        }
+        return new ComponentSchema(list, FieldSchema.RoundUp(align, end), align);
+    }
+
+    public Dictionary<string, object?> ReadRecord(ReadOnlySpan<uint> words, int baseWord)
+    {
+        var result = new Dictionary<string, object?>(Fields.Count, StringComparer.Ordinal);
+        foreach (var f in Fields)
+        {
+            result[f.Name] = f.Field.Read(words, baseWord + f.WordOffset);
+        }
+        return result;
+    }
+
+    public void WriteRecord(Span<uint> words, int baseWord, IReadOnlyDictionary<string, object?>? values)
+    {
+        if (values is null) return;
+        foreach (var (name, val) in values)
+        {
+            if (val is not null && _byName.TryGetValue(name, out var f))
+            {
+                f.Field.Write(words, baseWord + f.WordOffset, val);
+            }
+        }
+    }
+
+    /// <summary>Produces a JSON Schema 2020-12 object with all-zero defaults computed for every field.</summary>
+    public JsonObject ToJsonSchema(string id)
+    {
+        var props = new JsonObject();
+        foreach (var f in Fields)
+        {
+            var zero = new uint[Math.Max(1, f.Field.WordCount)];
+            var defVal = f.Field.Read(zero, 0);
+            var fieldSchema = f.Field.JsonSchema;
+            fieldSchema["default"] = FieldSchema.ValueToJson(f.Field, defVal);
+            props[f.Name] = fieldSchema;
+        }
+        return new JsonObject
+        {
+            ["$schema"] = "https://json-schema.org/draft/2020-12/schema",
+            ["title"] = id,
+            ["type"] = "object",
+            ["properties"] = props,
+            ["additionalProperties"] = false,
+        };
+    }
+}

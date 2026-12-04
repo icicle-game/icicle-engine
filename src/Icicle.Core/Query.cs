@@ -1,0 +1,505 @@
+using System.Runtime.CompilerServices;
+
+namespace Icicle.Core;
+
+public enum QueryAccess
+{
+    Read,
+    Write,
+    Optional,
+}
+
+public sealed record QueryTerm(ComponentDefinition Component, QueryAccess Access)
+{
+    public static QueryTerm Read(ComponentDefinition component) => new(component, QueryAccess.Read);
+    public static QueryTerm Write(ComponentDefinition component) => new(component, QueryAccess.Write);
+    public static QueryTerm Opt(ComponentDefinition component) => new(component, QueryAccess.Optional);
+}
+
+public sealed record QueryFilter(
+    IReadOnlyList<ComponentDefinition>? With = null,
+    IReadOnlyList<ComponentDefinition>? Without = null,
+    IReadOnlyList<ComponentDefinition>? Changed = null);
+
+public sealed record QuerySpec(
+    IReadOnlyList<QueryTerm> Terms,
+    QueryFilter? Filter = null,
+    bool IsParallel = false,
+    int? SlicePartitions = null);
+
+public readonly record struct QuerySlice(Archetype Archetype, Chunk Chunk, int From, int To);
+
+public struct RowLocation
+{
+    public Chunk? Chunk;
+    public int Row;
+}
+
+/// <summary>Reusable row accessor passed to <see cref="Query.ForEach"/> or returned by <see cref="Query.Get"/>.</summary>
+public sealed class RowCursor
+{
+    private readonly HashSet<ComponentDefinition> _writable;
+
+    internal RowCursor(HashSet<ComponentDefinition> writable) => _writable = writable;
+
+    public Chunk Chunk { get; internal set; } = null!;
+    public int Row { get; internal set; }
+
+    public bool Has(ComponentDefinition component) => Chunk.Archetype.Has(component);
+
+    public ColumnView GetColumn(ComponentDefinition component) =>
+        Chunk.TryGetColumn(component, out var view)
+            ? view
+            : throw new InvalidOperationException($"Chunk does not contain POD component \"{component.Id}\".");
+
+    public Dictionary<string, object?>? Read(ComponentDefinition component)
+    {
+        if (!Chunk.Archetype.TryGetSlot(component, out var slot)) return null;
+        if (component.IsTag) return new Dictionary<string, object?>(StringComparer.Ordinal);
+        var col = Chunk.GetColumn(slot);
+        return component.Schema.ReadRecord(col.Words, Row * col.StrideWords);
+    }
+
+    public object GetField(ComponentDefinition component, string fieldName)
+    {
+        var slot = Chunk.Archetype.GetSlot(component);
+        var col = Chunk.GetColumn(slot);
+        var field = component.Schema.GetField(fieldName);
+        return field.Field.Read(col.Words, Row * col.StrideWords + field.WordOffset);
+    }
+
+    public T GetField<T>(ComponentDefinition component, string fieldName) => (T)GetField(component, fieldName);
+
+    public void SetField(ComponentDefinition component, string fieldName, object value)
+    {
+        if (!_writable.Contains(component))
+            throw new InvalidOperationException($"Component \"{component.Id}\" is not writable in this Query.");
+        var slot = Chunk.Archetype.GetSlot(component);
+        var col = Chunk.GetColumn(slot);
+        var field = component.Schema.GetField(fieldName);
+        field.Field.Write(col.Words, Row * col.StrideWords + field.WordOffset, value);
+    }
+
+    public T? GetObject<T>(ComponentDefinition component)
+    {
+        var arr = Chunk.GetObjects(component);
+        return arr is null ? default : (T?)arr[Row];
+    }
+
+    public void SetObject<T>(ComponentDefinition component, T? value)
+    {
+        if (!_writable.Contains(component))
+            throw new InvalidOperationException($"Component \"{component.Id}\" is not writable in this Query.");
+        var arr = Chunk.GetObjects(component)
+            ?? throw new InvalidOperationException($"Chunk does not contain Object component \"{component.Id}\".");
+        arr[Row] = value;
+    }
+}
+
+/// <summary>
+/// Stateful Archetype/Chunk Query with chunk-granularity 32-bit wrap-safe <c>Changed</c> filtering
+/// and deterministic interleaved round-robin slicing.
+/// </summary>
+public sealed class Query
+{
+    /// <summary>Ticks older than this are clamped so 32-bit signed difference never wraps falsely.</summary>
+    public const uint MaxTickAge = 1u << 30;
+
+    /// <summary>Target slice count beyond which Chunks are not split further.</summary>
+    public const int EnoughSlices = 512;
+
+    private sealed record ArchetypeMatch(
+        Archetype Archetype,
+        int[] WriteSlots,
+        ComponentDefinition[] WriteComponents,
+        int[] ChangedSlots);
+
+    private readonly World _world;
+    private readonly QuerySpec _spec;
+    private readonly HashSet<ComponentDefinition> _writable = new(ReferenceEqualityComparer.Instance);
+    private readonly ComponentDefinition[] _required;
+    private readonly ComponentDefinition[] _excluded;
+    private readonly ComponentDefinition[] _changed;
+    private readonly RowCursor _sharedCursor;
+
+    private int _matchedArchetypeCount;
+    private readonly List<ArchetypeMatch> _matches = [];
+    private readonly Dictionary<Archetype, ArchetypeMatch?> _matchCache = new(ReferenceEqualityComparer.Instance);
+
+    private bool _hasRun;
+    private uint _tick;
+    private uint? _lastRun;
+
+    // Cached Any() state.
+    private bool _anyCached;
+    private uint _anyTick;
+    private uint? _anyLastRun;
+    private int _anyRevision = -1;
+    private int _anyStamps = -1;
+
+    // Cached slice list.
+    private int _sliceStructure = -1;
+    private int _slicePartitions;
+    private IReadOnlyList<QuerySlice> _slices = [];
+
+    internal Query(World world, QuerySpec spec)
+    {
+        _world = world;
+        _spec = spec;
+        var req = new List<ComponentDefinition>();
+        foreach (var term in spec.Terms)
+        {
+            if (term.Access == QueryAccess.Write) _writable.Add(term.Component);
+            if (term.Access != QueryAccess.Optional) req.Add(term.Component);
+        }
+        if (spec.Filter?.With is not null) req.AddRange(spec.Filter.With);
+        if (spec.Filter?.Changed is not null) req.AddRange(spec.Filter.Changed);
+        _required = req.Distinct(ReferenceEqualityComparer.Instance).Cast<ComponentDefinition>().ToArray();
+        _excluded = spec.Filter?.Without is null ? [] : [.. spec.Filter.Without];
+        _changed = spec.Filter?.Changed is null ? [] : [.. spec.Filter.Changed];
+        _sharedCursor = new RowCursor(_writable);
+    }
+
+    internal World World => _world;
+    public QuerySpec Spec => _spec;
+    public uint? LastRun => _lastRun;
+    internal QuerySlice? Only { get; set; }
+
+    /// <summary>Creates an independent thread-local view over the same <see cref="World"/> and <see cref="QuerySpec"/>.</summary>
+    internal Query Fork(uint tick, uint? lastRun, QuerySlice? only = null)
+    {
+        var copy = new Query(_world, _spec)
+        {
+            _hasRun = true,
+            _tick = tick,
+            _lastRun = lastRun,
+            Only = only,
+        };
+        return copy;
+    }
+
+    public void Begin()
+    {
+        var current = _world.Tick;
+        if (!_hasRun)
+        {
+            _hasRun = true;
+            _lastRun = null;
+            _tick = current;
+        }
+        else if (_tick != current)
+        {
+            _lastRun = _tick;
+            _tick = current;
+        }
+    }
+
+    public void Resume(uint? previousLastRun, uint? tickOverride = null)
+    {
+        _hasRun = true;
+        _tick = tickOverride ?? _world.Tick;
+        _lastRun = previousLastRun;
+    }
+
+    private void SyncMatches()
+    {
+        var all = _world.Archetypes;
+        while (_matchedArchetypeCount < all.Count)
+        {
+            var a = all[_matchedArchetypeCount++];
+            var m = TryMatch(a);
+            _matchCache[a] = m;
+            if (m is not null) _matches.Add(m);
+        }
+    }
+
+    private ArchetypeMatch? MatchOf(Archetype a)
+    {
+        SyncMatches();
+        return _matchCache.TryGetValue(a, out var m) ? m : null;
+    }
+
+    private ArchetypeMatch? TryMatch(Archetype a)
+    {
+        foreach (var r in _required)
+        {
+            if (!a.Has(r)) return null;
+        }
+        foreach (var ex in _excluded)
+        {
+            if (a.Has(ex)) return null;
+        }
+        var writeSlots = new List<int>();
+        var writeComps = new List<ComponentDefinition>();
+        foreach (var w in _writable)
+        {
+            if (a.TryGetSlot(w, out var slot))
+            {
+                writeSlots.Add(slot);
+                writeComps.Add(w);
+            }
+        }
+        var changedSlots = new int[_changed.Length];
+        for (var i = 0; i < _changed.Length; i++)
+        {
+            changedSlots[i] = a.GetSlot(_changed[i]);
+        }
+        return new ArchetypeMatch(a, [.. writeSlots], [.. writeComps], changedSlots);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool IsTickChanged(uint chunkTick, uint? lastRun) =>
+        !lastRun.HasValue || unchecked((int)(chunkTick - lastRun.Value)) > 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool PassesChanged(Chunk chunk, ArchetypeMatch match)
+    {
+        if (match.ChangedSlots.Length == 0 || !_lastRun.HasValue) return true;
+        var last = _lastRun.Value;
+        var ticks = chunk.Ticks;
+        foreach (var slot in match.ChangedSlots)
+        {
+            if (unchecked((int)(ticks[slot] - last)) <= 0) return false;
+        }
+        return true;
+    }
+
+    private bool ReachAndStamp(Chunk chunk, ArchetypeMatch match)
+    {
+        if (chunk.Length == 0 || !PassesChanged(chunk, match)) return false;
+        if (match.WriteSlots.Length > 0)
+        {
+            var ticks = chunk.Ticks;
+            var stamped = false;
+            for (var i = 0; i < match.WriteSlots.Length; i++)
+            {
+                var slot = match.WriteSlots[i];
+                if (ticks[slot] != _tick)
+                {
+                    ticks[slot] = _tick;
+                    _world.BumpStamp(match.WriteComponents[i]);
+                    stamped = true;
+                }
+            }
+            _ = stamped;
+        }
+        return true;
+    }
+
+    public void ForEachChunk(Action<Chunk, int, int> visitor)
+    {
+        ArgumentNullException.ThrowIfNull(visitor);
+        if (!_hasRun) Begin();
+        if (Only is { } only)
+        {
+            var match = MatchOf(only.Archetype);
+            if (match is not null && only.From < only.To && ReachAndStamp(only.Chunk, match))
+            {
+                visitor(only.Chunk, only.From, only.To);
+            }
+            return;
+        }
+        SyncMatches();
+        foreach (var match in _matches)
+        {
+            foreach (var chunk in match.Archetype.ChunkList)
+            {
+                if (ReachAndStamp(chunk, match))
+                {
+                    visitor(chunk, 0, chunk.Length);
+                }
+            }
+        }
+    }
+
+    public void ForEach(Action<Entity, RowCursor> visitor)
+    {
+        ArgumentNullException.ThrowIfNull(visitor);
+        ForEachChunk((chunk, from, to) =>
+        {
+            _sharedCursor.Chunk = chunk;
+            for (var row = from; row < to; row++)
+            {
+                _sharedCursor.Row = row;
+                visitor(chunk.AllEntities[row], _sharedCursor);
+            }
+        });
+    }
+
+    public bool Has(Entity entity)
+    {
+        if (!_hasRun) Begin();
+        if (!_world.TryLocate(entity, out var arch, out var chunk, out var row)) return false;
+        if (Only is { } only && (!ReferenceEquals(only.Chunk, chunk) || row < only.From || row >= only.To))
+            return false;
+        var match = MatchOf(arch);
+        return match is not null && PassesChanged(chunk, match);
+    }
+
+    public RowCursor? Get(Entity entity)
+    {
+        if (!_hasRun) Begin();
+        if (!_world.TryLocate(entity, out var arch, out var chunk, out var row)) return null;
+        if (Only is { } only && (!ReferenceEquals(only.Chunk, chunk) || row < only.From || row >= only.To))
+            return null;
+        var match = MatchOf(arch);
+        if (match is null || !ReachAndStamp(chunk, match)) return null;
+        return new RowCursor(_writable) { Chunk = chunk, Row = row };
+    }
+
+    public bool Locate(Entity entity, ref RowLocation location)
+    {
+        if (!_hasRun) Begin();
+        if (!_world.TryLocate(entity, out var arch, out var chunk, out var row)) return false;
+        if (Only is { } only && (!ReferenceEquals(only.Chunk, chunk) || row < only.From || row >= only.To))
+            return false;
+        var match = MatchOf(arch);
+        if (match is null || !ReachAndStamp(chunk, match)) return false;
+        location.Chunk = chunk;
+        location.Row = row;
+        return true;
+    }
+
+    public bool Any()
+    {
+        if (!_hasRun) Begin();
+        var stampSum = 0;
+        foreach (var c in _changed) stampSum = unchecked(stampSum + _world.GetStampCount(c));
+        var rev = _world.Revision;
+        if (Only is null &&
+            _anyRevision == rev &&
+            _anyTick == _tick &&
+            _anyLastRun == _lastRun &&
+            _anyStamps == stampSum)
+        {
+            return _anyCached;
+        }
+        var found = false;
+        if (Only is { } only)
+        {
+            var match = MatchOf(only.Archetype);
+            found = match is not null && only.From < only.To && PassesChanged(only.Chunk, match);
+            return found;
+        }
+        SyncMatches();
+        foreach (var match in _matches)
+        {
+            foreach (var chunk in match.Archetype.ChunkList)
+            {
+                if (chunk.Length > 0 && PassesChanged(chunk, match))
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (found) break;
+        }
+        _anyCached = found;
+        _anyTick = _tick;
+        _anyLastRun = _lastRun;
+        _anyRevision = rev;
+        _anyStamps = stampSum;
+        return found;
+    }
+
+    /// <summary>
+    /// Splits matched chunks into deterministic interleaved round-robin row-range Slices,
+    /// matching the <see cref="EnoughSlices"/> cap so hot adjacent rows spread across worker tasks.
+    /// </summary>
+    public IReadOnlyList<QuerySlice> Slices(int partitions = 1)
+    {
+        var parts = Math.Max(1, partitions);
+        var structure = _world.Structure;
+        if (_sliceStructure == structure && _slicePartitions == parts) return _slices;
+
+        SyncMatches();
+        var nonEmpty = new List<Archetype>();
+        var totalChunks = 0;
+        foreach (var match in _matches)
+        {
+            var count = match.Archetype.ChunkList.Count;
+            if (count > 0)
+            {
+                nonEmpty.Add(match.Archetype);
+                totalChunks += count;
+            }
+        }
+
+        if (totalChunks == 0)
+        {
+            _sliceStructure = structure;
+            _slicePartitions = parts;
+            _slices = [];
+            return _slices;
+        }
+
+        if (parts == 1 || nonEmpty.Count >= EnoughSlices)
+        {
+            var whole = new List<QuerySlice>(totalChunks);
+            foreach (var arch in nonEmpty)
+            {
+                foreach (var chunk in arch.ChunkList)
+                {
+                    if (chunk.Length > 0) whole.Add(new QuerySlice(arch, chunk, 0, chunk.Length));
+                }
+            }
+            _sliceStructure = structure;
+            _slicePartitions = parts;
+            _slices = whole;
+            return _slices;
+        }
+
+        var archParts = new int[nonEmpty.Count];
+        var maxRounds = 1;
+        for (var i = 0; i < nonEmpty.Count; i++)
+        {
+            var arch = nonEmpty[i];
+            var chunkCount = arch.ChunkList.Count;
+            var ceilShare = (EnoughSlices + nonEmpty.Count * chunkCount - 1) / (nonEmpty.Count * chunkCount);
+            var n = Math.Min(parts, Math.Min(arch.ChunkRows, ceilShare));
+            n = Math.Max(1, n);
+            archParts[i] = n;
+            if (n > maxRounds) maxRounds = n;
+        }
+
+        var rounds = new List<QuerySlice>[maxRounds];
+        for (var r = 0; r < maxRounds; r++) rounds[r] = [];
+
+        var turn = 0;
+        for (var a = 0; a < nonEmpty.Count; a++)
+        {
+            var arch = nonEmpty[a];
+            var n = archParts[a];
+            foreach (var chunk in arch.ChunkList)
+            {
+                var first = n < maxRounds ? turn++ : 0;
+                for (var part = 0; part < n; part++)
+                {
+                    var from = (part * chunk.Length) / n;
+                    var to = ((part + 1) * chunk.Length) / n;
+                    var round = (first + (part * maxRounds) / n) % maxRounds;
+                    if (to > from) rounds[round].Add(new QuerySlice(arch, chunk, from, to));
+                }
+            }
+        }
+
+        var flat = new List<QuerySlice>();
+        foreach (var r in rounds) flat.AddRange(r);
+        _sliceStructure = structure;
+        _slicePartitions = parts;
+        _slices = flat;
+        return _slices;
+    }
+
+    public int SliceCount(int partitions = 1) => Slices(partitions).Count;
+
+    public IReadOnlyList<QuerySlice> SlicesIn(int from, int to, int partitions = 1)
+    {
+        var all = Slices(partitions);
+        if (from >= to) return [];
+        var count = to - from;
+        var result = new QuerySlice[count];
+        for (var i = 0; i < count; i++) result[i] = all[from + i];
+        return result;
+    }
+}
