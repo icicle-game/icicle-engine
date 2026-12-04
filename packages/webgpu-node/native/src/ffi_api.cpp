@@ -274,7 +274,12 @@ ICICLE_API const char* icicle_wgpu_last_error() {
 }
 
 ICICLE_API uint64_t icicle_wgpu_create_instance() {
+  WGPUInstanceExtras extras = {};
+  extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
+  extras.backends = WGPUInstanceBackend_Vulkan;
+  extras.flags = WGPUInstanceFlag_ValidationIndirectCall | WGPUInstanceFlag_DiscardHalLabels;
   WGPUInstanceDescriptor desc = WGPU_INSTANCE_DESCRIPTOR_INIT;
+  desc.nextInChain = &extras.chain;
   WGPUInstance inst = wgpuCreateInstance(&desc);
   return toHandle(inst);
 }
@@ -975,7 +980,10 @@ ICICLE_API uint64_t icicle_wgpu_device_create_shader_module(
   WGPUShaderModuleDescriptor desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
   desc.nextInChain = &wgsl.chain;
   desc.label = sv(lbl);
-  return toHandle(wgpuDeviceCreateShaderModule(asHandle<WGPUDevice>(deviceHandle), &desc));
+  // Skip Naga software bounds checks and loop bounding on local native shaders; Naga still runs
+  // full WGSL parse, type and layout validation, and Vulkan devices enforce buffer robustness.
+  return toHandle(wgpuDeviceCreateShaderModuleTrusted(
+      asHandle<WGPUDevice>(deviceHandle), &desc, WGPUShaderRuntimeChecks_None));
 }
 
 ICICLE_API void icicle_wgpu_shader_module_release(uint64_t sm) {
