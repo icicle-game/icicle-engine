@@ -28,4 +28,5 @@ export const categories = {
   timeline: "时间轴",
   "vfx-graph": "VFX 节点图",
   profiler: "性能分析器",
+  lightmap: "光照贴图",
 };

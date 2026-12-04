@@ -199,4 +199,6 @@ export const descriptions: Messages["descriptions"] = {
   "viewport.focus-cell": "把视口工具栏焦点切换到另一个分格视图",
   "timeline.seek": "把时间轴播放头定位到指定秒数",
   "settings.close": "关闭设置窗口",
+  "lightmap.bake": "为场景烘焙静态光照贴图图集与光探针",
+  "lightmap.clear": "清除场景中已烘焙的光照贴图与光探针",
 };

@@ -54,6 +54,11 @@ export const commands = {
   settingsClose: "关闭设置",
   keymapOpen: "打开键位映射",
   viewportUpscaling: "设置超分辨率",
+  lightmapBake: "烘焙光照贴图",
+  lightmapClear: "清除光照贴图",
+  lightmapBaked: ({ entities, probes }: { entities: number; probes: number }): string =>
+    `已烘焙 ${entities} 个实体与 ${probes} 个探针。`,
+  lightmapCleared: "已清除光照贴图。",
   keymapSet: "设置快捷键",
   keymapReset: "重置键位映射",
   consoleFilter: "筛选消息",

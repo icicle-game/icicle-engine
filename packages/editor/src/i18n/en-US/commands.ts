@@ -55,6 +55,11 @@ export const commands = {
   settingsClose: "Close Settings",
   keymapOpen: "Open Keymap",
   viewportUpscaling: "Set Upscaling",
+  lightmapBake: "Bake Lightmaps",
+  lightmapClear: "Clear Lightmaps",
+  lightmapBaked: ({ entities, probes }: { entities: number; probes: number }): string =>
+    `Baked ${entities} entities and ${probes} probes.`,
+  lightmapCleared: "Cleared lightmaps.",
   keymapSet: "Set Shortcut",
   keymapReset: "Reset Keymap",
   consoleFilter: "Filter Messages",

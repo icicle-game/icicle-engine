@@ -28,4 +28,5 @@ export const categories = {
   timeline: "Timeline",
   "vfx-graph": "VFX Graph",
   profiler: "Profiler",
+  lightmap: "Lightmap",
 };

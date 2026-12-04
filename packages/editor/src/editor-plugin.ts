@@ -1160,6 +1160,40 @@ export function editorPlugin({
       }
     },
   });
+  const lightmapBakeArgs = schema.object({
+    bounces: schema.optional(schema.integer()),
+    samples: schema.optional(schema.integer()),
+    texelsPerUnit: schema.optional(schema.number()),
+    atlasSize: schema.optional(schema.integer()),
+    bakeDirect: schema.optional(schema.boolean()),
+    intensity: schema.optional(schema.number()),
+    probeSpacing: schema.optional(schema.number()),
+    denoise: schema.optional(schema.boolean()),
+    includeAllStatic: schema.optional(schema.boolean()),
+  });
+  registry.register({
+    id: "lightmap.bake",
+    title: (m) => m.commands.lightmapBake,
+    icon: "light-point",
+    params: lightmapBakeArgs,
+    async run(ctx, args: SchemaValue<typeof lightmapBakeArgs>) {
+      const res = await ctx.call(edited, "lightmap.bake", args);
+      ctx.status((m) =>
+        m.commands.lightmapBaked({ entities: res.bakedEntities, probes: res.probeCount }),
+      );
+      return { ...res };
+    },
+  });
+  registry.register({
+    id: "lightmap.clear",
+    title: (m) => m.commands.lightmapClear,
+    icon: "delete",
+    async run(ctx) {
+      const res = await ctx.call(edited, "lightmap.clear", {});
+      ctx.status((m) => m.commands.lightmapCleared);
+      return { ...res };
+    },
+  });
   registry.register({
     id: "settings.open",
     title: (m) => m.commands.settingsOpen,

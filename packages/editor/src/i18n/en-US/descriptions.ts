@@ -198,4 +198,6 @@ export const descriptions = {
   "viewport.focus-cell": "Move the Viewport toolbar focus to another split cell",
   "timeline.seek": "Move the Timeline playhead to a specific time in seconds",
   "settings.close": "Dismiss the Settings window",
+  "lightmap.bake": "Bake static lightmap atlases and light probes for the Scene",
+  "lightmap.clear": "Remove baked lightmaps and light probes from the Scene",
 };

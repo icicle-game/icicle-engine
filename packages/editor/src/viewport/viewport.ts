@@ -67,6 +67,7 @@ import {
   startDrag,
   type Target,
 } from "./gizmo.ts";
+import { volumeGizmoShapes } from "./volume-gizmo.ts";
 
 /** The Windows of the edited App that the Viewport's cells show, in order. */
 export const WINDOWS = ["main", "viewport-2", "viewport-3", "viewport-4"] as const;
@@ -285,6 +286,13 @@ export function createViewport(options: ViewportOptions) {
   const snap = { enabled: false, step: 0.5 };
   const angleSnap = { enabled: false, step: 15 };
   const show: Record<ShowFlag, boolean> = { grid: true, gizmos: true, outline: true, stats: true };
+  let cachedVolumes: readonly import("@icicle-engine/core").VolumeInfo[] = [];
+  let cachedEntityIndex: Optional<import("../selection/entities.ts").EntityIndex>;
+  let volumesAvailable = true;
+  let readingVolumes = false;
+  let volumesDrawn = false;
+  let volumesFrame = -1;
+  let frameTick = 0;
   /** The View Mode a new cell takes and the speed a camera read from main flies at. */
   let defaultMode: ViewMode = "lit";
   let defaultSpeed = DEFAULT_SPEED;
@@ -390,6 +398,11 @@ export function createViewport(options: ViewportOptions) {
     lastHover = "";
     click = undefined;
     drilled = undefined;
+    cachedVolumes = [];
+    cachedEntityIndex = undefined;
+    volumesAvailable = true;
+    readingVolumes = false;
+    volumesFrame = -1;
   }
   for (const shown of [main, game]) {
     shown.onReplaced(() => {
@@ -948,6 +961,53 @@ export function createViewport(options: ViewportOptions) {
         windows: [window],
       });
     });
+    // Refresh and render Volume wireframes via protocol only when the App provides `volume.list`.
+    frameTick++;
+    if (show.gizmos && volumesAvailable && !readingVolumes && frameTick - volumesFrame >= 4) {
+      readingVolumes = true;
+      volumesFrame = frameTick;
+      const targetApp = app;
+      void Promise.all([
+        targetApp.call("volume.list", {}),
+        targetApp.index().catch(() => undefined),
+      ])
+        .then(([res, idx]) => {
+          if (targetApp !== app) return;
+          const prev = cachedVolumes.length;
+          cachedVolumes = res.volumes;
+          cachedEntityIndex = idx;
+          if (res.volumes.length > 0 || prev > 0) options.requestFrame();
+        })
+        .catch(() => {
+          if (targetApp === app) {
+            volumesAvailable = false;
+            cachedVolumes = [];
+            cachedEntityIndex = undefined;
+          }
+        })
+        .finally(() => {
+          readingVolumes = false;
+        });
+    }
+    if ((show.gizmos && cachedVolumes.length > 0) || volumesDrawn) {
+      const selectedIds = options.selection().ids;
+      const selectedSet = new Set<number>();
+      for (const id of selectedIds) {
+        const num = cachedEntityIndex?.entityOf(id);
+        if (num !== undefined) selectedSet.add(num);
+      }
+      const shapes = show.gizmos ? volumeGizmoShapes(cachedVolumes, selectedSet) : [];
+      const activeShapes = shapes.length > 0 ? shapes : null;
+      volumesDrawn = activeShapes !== null;
+      appWindows().forEach((window) => {
+        if (!has(app, window)) return;
+        app.sync(`volumes:${window}`, "render.debug_draw", {
+          layer: `editor.volumes:${window}`,
+          shapes: activeShapes,
+          windows: [window],
+        });
+      });
+    }
     // Tokens are sRGB; main writes outline colors into its linear target as they come.
     const color = t.color.viewport;
     const { ids, active } = options.selection();

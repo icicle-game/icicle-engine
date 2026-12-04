@@ -67,6 +67,39 @@ const KINDS: Readonly<
     value: {},
   },
   "icicle.ParticleSystem": { label: (m) => m.hierarchy.particles, stem: "particles", value: {} },
+  "icicle.Volume": { label: (m) => m.hierarchy.volume, stem: "volume", value: {} },
+  "icicle.TriggerVolume": {
+    label: (m) => m.hierarchy.triggerVolume,
+    stem: "trigger-volume",
+    value: {},
+  },
+  "icicle.KillVolume": { label: (m) => m.hierarchy.killVolume, stem: "kill-volume", value: {} },
+  "icicle.PhysicsVolume": {
+    label: (m) => m.hierarchy.physicsVolume,
+    stem: "physics-volume",
+    value: {},
+  },
+  "icicle.BlockingVolume": {
+    label: (m) => m.hierarchy.blockingVolume,
+    stem: "blocking-volume",
+    value: {},
+  },
+  "icicle.NavBoundsVolume": {
+    label: (m) => m.hierarchy.navBoundsVolume,
+    stem: "nav-bounds-volume",
+    value: {},
+  },
+  "icicle.NavModifierVolume": {
+    label: (m) => m.hierarchy.navModifierVolume,
+    stem: "nav-modifier-volume",
+    value: {},
+  },
+  "icicle.AudioVolume": { label: (m) => m.hierarchy.audioVolume, stem: "audio-volume", value: {} },
+  "icicle.LightmapImportanceVolume": {
+    label: (m) => m.hierarchy.lightmapImportanceVolume,
+    stem: "lightmap-importance-volume",
+    value: {},
+  },
 };
 
 const point = schema.optional(schema.array(schema.number()));
