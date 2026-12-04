@@ -221,6 +221,10 @@ export interface AudioStepInputs {
   ) => void;
   readonly forEachSource: (visit: (src: AudioSourceValue, e: Entity) => void) => void;
   readonly onFinished: (value: AudioFinishedValue) => void;
+  /** Optional runtime per-bus multipliers (for example from active `AudioVolume` Entities). */
+  readonly resolveBusMultipliers?: Optional<
+    (listenerPosition: readonly [number, number, number]) => Readonly<Record<AudioBusName, number>>
+  >;
 }
 
 export interface TransientPlayOptions {
@@ -327,6 +331,16 @@ export class AudioRuntimeStore {
       });
     }
 
+    const listenerPos: readonly [number, number, number] = listener
+      ? [listener.matrix[3] ?? 0, listener.matrix[7] ?? 0, listener.matrix[11] ?? 0]
+      : [0, 0, 0];
+    const busMult = inputs.resolveBusMultipliers?.(listenerPos);
+    const effectiveBusGain = (bus: AudioBusName): number => {
+      const base = busGainOf(mixer, bus);
+      if (!busMult) return base;
+      return base * busMult.master * (bus === "master" ? 1 : busMult[bus]);
+    };
+
     const positions = new Map<number, readonly [number, number, number]>();
     inputs.forEachSourceTransform((gt, e) => {
       positions.set(e, [gt.matrix[3] ?? 0, gt.matrix[7] ?? 0, gt.matrix[11] ?? 0]);
@@ -375,7 +389,7 @@ export class AudioRuntimeStore {
 
       if (!clip) return;
       this.#uploadClip(src.clip, clip, store.info(src.clip).generation);
-      const voiceGain = muted ? 0 : src.gain * busGainOf(mixer, src.bus);
+      const voiceGain = muted ? 0 : src.gain * effectiveBusGain(src.bus);
       const pos = spatial ? positions.get(e) : undefined;
 
       const rec = this.#ensureEntityVoice(e);
@@ -414,7 +428,7 @@ export class AudioRuntimeStore {
       v.time += dt * v.pitch;
       if (clip) {
         this.#uploadClip(v.clipHandle, clip, store.info(v.clipHandle).generation);
-        const voiceGain = v.gain * busGainOf(mixer, v.bus);
+        const voiceGain = v.gain * effectiveBusGain(v.bus);
         if (!v.startedOnBackend) {
           v.startedOnBackend = true;
           this.#backend.playVoice(id, {

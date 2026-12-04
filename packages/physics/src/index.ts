@@ -32,6 +32,7 @@ import {
   TransformPlugin,
   type Tuple,
   u32,
+  VolumePlugin,
   vec2f,
   vec3f,
   write,
@@ -59,6 +60,16 @@ import { PhysicsJoint } from "./joints.ts";
 import { physicsMethods } from "./methods.ts";
 import { PhysicsQueries } from "./queries.ts";
 import { StepPoses } from "./step-poses.ts";
+import {
+  BlockingVolume,
+  createApplyPhysicsVolumesSystem,
+  NavBoundsVolume,
+  NavModifierVolume,
+  PhysicsVolume,
+  PhysicsVolumeFlag,
+  PhysicsVolumeSet,
+  syncBlockingVolumes,
+} from "./volumes.ts";
 
 export {
   Collider,
@@ -117,6 +128,14 @@ export {
   type QueryShape,
   type QueryShape2D,
 } from "./queries.ts";
+export {
+  BlockingVolume,
+  NavBoundsVolume,
+  NavModifierVolume,
+  PhysicsVolume,
+  PhysicsVolumeFlag,
+  PhysicsVolumeSet,
+};
 
 /** Applied at every Physics Step until changed: force in N, torque in N·m, in world space. */
 export interface ExternalForce {
@@ -447,7 +466,7 @@ const interpolate = defineSystem({
 /** The backend-neutral physics contract; an App also needs a Backend that provides `icicle.physics`. */
 export const PhysicsPlugin: Plugin = definePlugin({
   name: "icicle.physics",
-  requires: ["icicle.physics", TransformPlugin],
+  requires: ["icicle.physics", TransformPlugin, VolumePlugin],
   register: [
     StepPoses,
     PhysicsHandle,
@@ -468,6 +487,8 @@ export const PhysicsPlugin: Plugin = definePlugin({
     CharacterState2D,
     CharacterController2D,
     PhysicsJoint,
+    PhysicsVolume,
+    BlockingVolume,
     physicsMethods,
     Gravity,
     PhysicsSettings,
@@ -475,6 +496,9 @@ export const PhysicsPlugin: Plugin = definePlugin({
     CollisionStarted,
     CollisionEnded,
     PhysicsSet,
+    PhysicsVolumeSet,
+    syncBlockingVolumes,
+    createApplyPhysicsVolumesSystem(Gravity),
     prepare,
     step,
     writeback,

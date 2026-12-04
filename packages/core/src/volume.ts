@@ -17,10 +17,11 @@ import { defineMessage, type MessageOf } from "./message.ts";
 import { definePlugin, type Plugin } from "./plugin.ts";
 import { resolveEntity } from "./prepared-write.ts";
 import { invalidParams } from "./protocol-error.ts";
+import { query, read } from "./query.ts";
 import { defineObjectResource, type ObjectResource, ResourceKind } from "./resource.ts";
 import { PostUpdate } from "./schedule.ts";
 import { type Schema, schema } from "./schema.ts";
-import { defineSystem, defineSystemSet, type SystemSet, world, writeMessages } from "./system.ts";
+import { defineSystem, defineSystemSet, res, type SystemSet, writeMessages } from "./system.ts";
 import { Time } from "./time.ts";
 import { GlobalTransform, globalMatrix, Transform, TransformPlugin } from "./transform.ts";
 import type { World, WorldData } from "./world.ts";
@@ -395,10 +396,13 @@ export function volumeMatrixOf(w: World, e: Entity): Tuple<number, 12> {
   return t ? globalMatrix(t) : ([...IDENTITY_MATRIX] as Tuple<number, 12>);
 }
 
-/** Reads a `VolumeTarget` or generic Entity's world translation `[x, y, z]`. */
-function worldPositionOf(w: World, e: Entity): Tuple<number, 3> {
-  const m = volumeMatrixOf(w, e);
-  return [m[3], m[7], m[11]];
+/** Returns a world-space 3x4 matrix from component refs before/after the transform pass. */
+function matrixFromComponents(gt: GlobalTransform, tf: Transform): Tuple<number, 12> {
+  const m = gt.matrix;
+  for (let i = 0; i < 12; i++) {
+    if ((m[i] ?? 0) !== 0) return [...m] as Tuple<number, 12>;
+  }
+  return globalMatrix(tf);
 }
 
 /** Collects all enabled `Volume` Entities with `weight > 0` at `point`, sorted by `(priority asc, entity asc)`. */
@@ -486,19 +490,35 @@ const updateVolumes = defineSystem({
   in: [VolumeSet],
   edit: "skip",
   params: {
-    w: world(),
+    time: res(Time),
+    overlapState: res(VolumeOverlapState),
+    targetQuery: query([read(VolumeTarget), read(GlobalTransform), read(Transform)]),
+    triggerQuery: query([
+      read(TriggerVolume),
+      read(Volume),
+      read(GlobalTransform),
+      read(Transform),
+    ]),
+    killQuery: query([read(KillVolume), read(Volume), read(GlobalTransform), read(Transform)]),
     entered: writeMessages(VolumeEntered),
     stayed: writeMessages(VolumeStayed),
     exited: writeMessages(VolumeExited),
     hazard: writeMessages(VolumeHazard),
   },
-  run({ w, entered, stayed, exited, hazard }) {
-    const dt = w.resource(Time).dt;
-    let state = w.resource(VolumeOverlapState);
-    if (!state) {
-      state = createOverlapStore();
-      w.insertResource(VolumeOverlapState, state);
-    }
+  run({
+    time,
+    overlapState,
+    targetQuery,
+    triggerQuery,
+    killQuery,
+    entered,
+    stayed,
+    exited,
+    hazard,
+  }) {
+    if (!overlapState) return;
+    const state = overlapState;
+    const dt = time.dt;
     state.elapsed += dt;
 
     const targets: Array<{
@@ -506,18 +526,39 @@ const updateVolumes = defineSystem({
       readonly mask: number;
       readonly pos: Tuple<number, 3>;
     }> = [];
-    for (const te of sortedEntitiesWith(w, VolumeTarget)) {
-      const vt = w.get(te, VolumeTarget);
-      if (!vt) continue;
-      targets.push({
-        entity: te,
-        mask: vt.mask,
-        pos: worldPositionOf(w, te),
-      });
-    }
+    targetQuery.forEach((vt, gt, tf, te) => {
+      const m = matrixFromComponents(gt, tf);
+      targets.push({ entity: te, mask: vt.mask, pos: [m[3], m[7], m[11]] });
+    });
+    targets.sort((a, b) => a.entity - b.entity);
 
-    const triggerEntities = sortedEntitiesWith(w, TriggerVolume);
-    const liveTriggers = new Set(triggerEntities);
+    const triggerRows: Array<{
+      readonly entity: Entity;
+      readonly trig: TriggerVolume;
+      readonly vol: Volume;
+      readonly mat: Tuple<number, 12>;
+    }> = [];
+    triggerQuery.forEach((trig, vol, gt, tf, ve) => {
+      triggerRows.push({
+        entity: ve,
+        trig: { filterMask: trig.filterMask, flags: trig.flags, cooldown: trig.cooldown },
+        vol: {
+          shape: vol.shape,
+          halfExtents: [vol.halfExtents[0], vol.halfExtents[1], vol.halfExtents[2]],
+          radius: vol.radius,
+          halfHeight: vol.halfHeight,
+          priority: vol.priority,
+          blendRadius: vol.blendRadius,
+          weight: vol.weight,
+          channel: vol.channel,
+          flags: vol.flags,
+        },
+        mat: matrixFromComponents(gt, tf),
+      });
+    });
+    triggerRows.sort((a, b) => a.entity - b.entity);
+
+    const liveTriggers = new Set(triggerRows.map((r) => r.entity));
     for (const fired of state.firedOnce) {
       if (!liveTriggers.has(fired)) state.firedOnce.delete(fired);
     }
@@ -526,12 +567,9 @@ const updateVolumes = defineSystem({
     const enters: VolumeOverlapMessage[] = [];
     const stays: VolumeOverlapMessage[] = [];
 
-    for (const ve of triggerEntities) {
-      const vol = w.get(ve, Volume);
-      const trig = w.get(ve, TriggerVolume);
-      if (!vol || !trig || !isVolumeEnabled(vol)) continue;
+    for (const { entity: ve, trig, vol, mat } of triggerRows) {
+      if (!isVolumeEnabled(vol)) continue;
       const unbound = isVolumeUnbound(vol);
-      const mat = volumeMatrixOf(w, ve);
       const once = (trig.flags & TriggerVolumeFlag.Once) !== 0;
 
       for (const t of targets) {
@@ -583,12 +621,34 @@ const updateVolumes = defineSystem({
     for (const m of stays) stayed.write(m);
     for (const m of exits) exited.write(m);
 
-    for (const ke of sortedEntitiesWith(w, KillVolume)) {
-      const vol = w.get(ke, Volume);
-      const kill = w.get(ke, KillVolume);
-      if (!vol || !kill || !isVolumeEnabled(vol)) continue;
+    const killRows: Array<{
+      readonly entity: Entity;
+      readonly kill: KillVolume;
+      readonly vol: Volume;
+      readonly mat: Tuple<number, 12>;
+    }> = [];
+    killQuery.forEach((kill, vol, gt, tf, ke) => {
+      killRows.push({
+        entity: ke,
+        kill: { filterMask: kill.filterMask, damagePerSecond: kill.damagePerSecond },
+        vol: {
+          shape: vol.shape,
+          halfExtents: [vol.halfExtents[0], vol.halfExtents[1], vol.halfExtents[2]],
+          radius: vol.radius,
+          halfHeight: vol.halfHeight,
+          priority: vol.priority,
+          blendRadius: vol.blendRadius,
+          weight: vol.weight,
+          channel: vol.channel,
+          flags: vol.flags,
+        },
+        mat: matrixFromComponents(gt, tf),
+      });
+    });
+    killRows.sort((a, b) => a.entity - b.entity);
+    for (const { entity: ke, kill, vol, mat } of killRows) {
+      if (!isVolumeEnabled(vol)) continue;
       const unbound = isVolumeUnbound(vol);
-      const mat = volumeMatrixOf(w, ke);
       const lethal = kill.damagePerSecond <= 0 ? 1 : 0;
       const damage = lethal === 1 ? 0 : kill.damagePerSecond * dt;
       for (const t of targets) {

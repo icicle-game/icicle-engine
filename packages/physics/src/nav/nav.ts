@@ -24,12 +24,19 @@ import {
   TransformPlugin,
   type Tuple,
   u32,
+  VolumePlugin,
   vec3f,
   type World,
   write,
 } from "@icicle-engine/core";
 import { Collider, ColliderFlags, PhysicsSet, RigidBody } from "../bodies.ts";
 import { CharacterMove } from "../character.ts";
+import {
+  filterNavTrianglesByVolumes,
+  NavBoundsVolume,
+  NavModifierVolume,
+  PhysicsVolumeSet,
+} from "../volumes.ts";
 import {
   type BakedNavMesh,
   bakeNavMesh,
@@ -203,7 +210,7 @@ export function collectStaticColliderTriangles(world: World): Float32Array {
       // -Z back
       pushQuad(tris, v000, v010, v110, v100);
     });
-  return new Float32Array(tris);
+  return filterNavTrianglesByVolumes(world, tris);
 }
 
 /** Bakes the world's static `Collider` geometry into `NavMesh` using the native Rust/Wasm baker. */
@@ -225,7 +232,7 @@ export function bakeNavMeshFromWorld(
 export const stepNavAgents: PlacedSystem = defineSystem({
   id: "icicle.nav.step",
   on: FixedUpdate,
-  before: [PhysicsSet],
+  before: [PhysicsVolumeSet, PhysicsSet],
   edit: "skip",
   pinned: true,
   params: {
@@ -517,11 +524,13 @@ export const navClearMethod: MethodOf<"nav.clear"> = defineMethod({
 /** Registers native Rust/Wasm `NavMesh`, `NavAgent`, `NavAgentState`, steering, and `nav.*` methods. */
 export const NavPlugin: Plugin = definePlugin({
   name: "icicle.nav",
-  requires: [TransformPlugin],
+  requires: [TransformPlugin, VolumePlugin],
   register: [
     NavMesh,
     NavAgentState,
     NavAgent,
+    NavBoundsVolume,
+    NavModifierVolume,
     stepNavAgents,
     navBakeMethod,
     navFindPathMethod,

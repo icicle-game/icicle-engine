@@ -17,6 +17,8 @@ import {
   type SystemSet,
   Time,
   TransformPlugin,
+  Volume,
+  VolumePlugin,
   write,
   writeMessages,
 } from "@icicle-engine/core";
@@ -38,6 +40,7 @@ import {
   AudioRuntimeStore,
   AudioSource,
 } from "./runtime.ts";
+import { AudioVolume, evaluateAudioVolumeEntries } from "./volumes.ts";
 
 export { AudioAssetKind, type AudioClip, audioImporter, parseAudioClip } from "./assets.ts";
 export { createNullAudioBackend } from "./null-backend.ts";
@@ -64,6 +67,7 @@ export {
   busGainOf,
   type TransientPlayOptions,
 } from "./runtime.ts";
+export { AudioVolume, evaluateAudioVolumeMultipliers } from "./volumes.ts";
 
 export const AudioSet: SystemSet = defineSystemSet("icicle.audio");
 
@@ -85,6 +89,7 @@ const audioStep = defineSystem({
     sources: query([write(AudioSource)]),
     sourceTransforms: query([read(AudioSource), read(GlobalTransform)]),
     listeners: query([read(AudioListener), read(GlobalTransform)]),
+    audioVolumes: query([read(AudioVolume), read(Volume), read(GlobalTransform)]),
     finished: writeMessages(AudioFinished),
   },
   run({
@@ -98,6 +103,7 @@ const audioStep = defineSystem({
     sources,
     sourceTransforms,
     listeners,
+    audioVolumes,
     finished,
   }) {
     runtime?.syncStep({
@@ -114,18 +120,21 @@ const audioStep = defineSystem({
         }),
       forEachSource: (visit) => sources.forEach(visit),
       onFinished: (value) => finished.write(value),
+      resolveBusMultipliers: (pos) =>
+        evaluateAudioVolumeEntries(pos, (visit) => audioVolumes.forEach(visit)),
     });
   },
 });
 
 export const AudioPlugin: Plugin = definePlugin({
   name: "icicle.audio",
-  requires: [TransformPlugin],
+  requires: [TransformPlugin, VolumePlugin],
   register: [
     AudioAssetKind,
     audioImporter,
     AudioSource,
     AudioListener,
+    AudioVolume,
     AudioMixer,
     AudioRuntime,
     AudioFinished,

@@ -5,8 +5,10 @@ import {
   defineComponent,
   definePlugin,
   defineSystem,
+  type Entity,
   Extract,
   enumOf,
+  evaluateVolumeWeight,
   type Field,
   f32,
   GlobalTransform,
@@ -18,10 +20,14 @@ import {
   Transform,
   TransformPlugin,
   type Tuple,
+  Volume,
+  VolumePlugin,
   vec3f,
+  volumeMatrixOf,
   type World,
   world as worldParam,
 } from "@icicle-engine/core";
+import { Camera } from "./camera.ts";
 import { RenderPlugin } from "./render-plugin.ts";
 import {
   defaultLighting,
@@ -36,6 +42,7 @@ import {
   type SkySettings,
   type TonemapOperator,
 } from "./scene-lighting.ts";
+import { RenderViews } from "./views.ts";
 import { drawn, InheritedVisibility, RenderHidden, VisibilityPlugin } from "./visibility.ts";
 
 const boolField = (fallback: boolean): Field<boolean> =>
@@ -239,13 +246,153 @@ function buffersEqual(a: ArrayBuffer, b: ArrayBuffer): boolean {
   return true;
 }
 
+const defaultSkySettings: SkySettings = {
+  mode: "procedural",
+  zenithColor: [0.16, 0.34, 0.72],
+  horizonColor: [0.62, 0.76, 0.92],
+  groundColor: [0.14, 0.12, 0.1],
+  sunDiscSize: 0.02,
+  sunDiscIntensity: 20,
+  ambientIntensity: 1,
+};
+
+const defaultPostProcessSettings: PostProcessSettings = {
+  tonemap: "pbrNeutral",
+  exposure: 0,
+  bloomEnabled: false,
+  bloomThreshold: 1.0,
+  bloomIntensity: 0.35,
+  bloomKnee: 0.5,
+  fogMode: "none",
+  fogColor: [0.62, 0.74, 0.88],
+  fogStart: 20,
+  fogEnd: 120,
+  fogDensity: 0.015,
+  vignetteIntensity: 0,
+  vignetteSmoothness: 0.5,
+};
+
+const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+const lerpRgb = (a: Rgb, b: Rgb, t: number): Rgb => [
+  lerp(a[0], b[0], t),
+  lerp(a[1], b[1], t),
+  lerp(a[2], b[2], t),
+];
+
+function toSkySettings(s: SkyEnvironment): SkySettings {
+  return {
+    mode: s.mode,
+    zenithColor: [s.zenithColor[0], s.zenithColor[1], s.zenithColor[2]],
+    horizonColor: [s.horizonColor[0], s.horizonColor[1], s.horizonColor[2]],
+    groundColor: [s.groundColor[0], s.groundColor[1], s.groundColor[2]],
+    sunDiscSize: s.sunDiscSize,
+    sunDiscIntensity: s.sunDiscIntensity,
+    ambientIntensity: s.ambientIntensity,
+  };
+}
+
+function blendSkySettings(a: SkySettings, b: SkySettings, w: number): SkySettings {
+  if (w >= 1) return b;
+  if (w <= 0) return a;
+  return {
+    mode: w >= 0.5 ? b.mode : a.mode,
+    zenithColor: lerpRgb(a.zenithColor, b.zenithColor, w),
+    horizonColor: lerpRgb(a.horizonColor, b.horizonColor, w),
+    groundColor: lerpRgb(a.groundColor, b.groundColor, w),
+    sunDiscSize: lerp(a.sunDiscSize, b.sunDiscSize, w),
+    sunDiscIntensity: lerp(a.sunDiscIntensity, b.sunDiscIntensity, w),
+    ambientIntensity: lerp(a.ambientIntensity, b.ambientIntensity, w),
+  };
+}
+
+function toPostProcessSettings(p: PostProcess): PostProcessSettings {
+  return {
+    tonemap: p.tonemap,
+    exposure: p.exposure,
+    bloomEnabled: p.bloomEnabled,
+    bloomThreshold: p.bloomThreshold,
+    bloomIntensity: p.bloomIntensity,
+    bloomKnee: p.bloomKnee,
+    fogMode: p.fogMode,
+    fogColor: [p.fogColor[0], p.fogColor[1], p.fogColor[2]],
+    fogStart: p.fogStart,
+    fogEnd: p.fogEnd,
+    fogDensity: p.fogDensity,
+    vignetteIntensity: p.vignetteIntensity,
+    vignetteSmoothness: p.vignetteSmoothness,
+  };
+}
+
+function blendPostProcessSettings(
+  a: PostProcessSettings,
+  b: PostProcessSettings,
+  w: number,
+): PostProcessSettings {
+  if (w >= 1) return b;
+  if (w <= 0) return a;
+  return {
+    tonemap: w >= 0.5 ? b.tonemap : a.tonemap,
+    exposure: lerp(a.exposure, b.exposure, w),
+    bloomEnabled: w >= 0.5 ? b.bloomEnabled : a.bloomEnabled,
+    bloomThreshold: lerp(a.bloomThreshold, b.bloomThreshold, w),
+    bloomIntensity: lerp(a.bloomIntensity, b.bloomIntensity, w),
+    bloomKnee: lerp(a.bloomKnee, b.bloomKnee, w),
+    fogMode: w >= 0.5 ? b.fogMode : a.fogMode,
+    fogColor: lerpRgb(a.fogColor, b.fogColor, w),
+    fogStart: lerp(a.fogStart, b.fogStart, w),
+    fogEnd: lerp(a.fogEnd, b.fogEnd, w),
+    fogDensity: lerp(a.fogDensity, b.fogDensity, w),
+    vignetteIntensity: lerp(a.vignetteIntensity, b.vignetteIntensity, w),
+    vignetteSmoothness: lerp(a.vignetteSmoothness, b.vignetteSmoothness, w),
+  };
+}
+
+function resolveVolumeSamplePosition(
+  world: World,
+  hidden: Optional<RenderHidden>,
+): readonly [number, number, number] {
+  try {
+    const rv = world.resource(RenderViews);
+    const view = rv?.views.find((v) => v.window === "main") ?? rv?.views[0];
+    if (view?.transform) {
+      return [view.transform[3] ?? 0, view.transform[7] ?? 0, view.transform[11] ?? 0];
+    }
+  } catch {
+    // RenderViews resource may be absent in minimal lighting-only tests.
+  }
+  let bestEntity = Number.POSITIVE_INFINITY;
+  let bestPos: readonly [number, number, number] = [0, 0, 0];
+  for (const arch of world.archetypes) {
+    if (!arch.has(Camera)) continue;
+    for (const chunk of arch.chunks) {
+      for (let i = 0; i < chunk.length; i++) {
+        const e = chunk.entities[i] as Entity;
+        const vis = world.get(e, InheritedVisibility);
+        if (vis && !drawn(vis, hidden, e)) continue;
+        if (e < bestEntity) {
+          bestEntity = e;
+          const m = volumeMatrixOf(world, e);
+          bestPos = [m[3], m[7], m[11]];
+        }
+      }
+    }
+  }
+  return bestPos;
+}
+
 /** Extracts scene lights, sky, and post-processing into `ExtractedLighting` deterministically. */
 export function extractLightingFromWorld(
   world: World,
   previous?: Optional<ExtractedLightingData>,
+  cameraPosition?: Optional<readonly [number, number, number]>,
 ): ExtractedLightingData {
   const base: Lighting = world.resource(SceneLighting) ?? defaultLighting;
   const hidden = world.resource(RenderHidden);
+  let samplePos: Optional<readonly [number, number, number]> = cameraPosition;
+  const getSamplePos = (): readonly [number, number, number] => {
+    samplePos ??= resolveVolumeSamplePosition(world, hidden);
+    return samplePos;
+  };
 
   // 1. Directional lights (sorted by ascending entity id for determinism).
   const dirEntries: Array<{
@@ -274,51 +421,78 @@ export function extractLightingFromWorld(
     });
   dirEntries.sort((a, b) => a.entity - b.entity);
 
-  // 2. Sky environment (first visible entity in ascending entity id order).
+  // 2. Sky environment: lowest-entity non-Volume global base, blended with active Volume overrides.
   let skyEntity = Number.POSITIVE_INFINITY;
   let sky: Optional<SkySettings>;
+  const skyVolumes: Array<{
+    readonly entity: number;
+    readonly priority: number;
+    readonly weight: number;
+    readonly settings: SkySettings;
+  }> = [];
   world
     .query(query([read(SkyEnvironment), read(InheritedVisibility)]))
     .forEach((s, vis, entity) => {
       if (!drawn(vis, hidden, entity)) return;
+      const vol = world.get(entity, Volume);
+      if (vol) {
+        const weight = evaluateVolumeWeight(getSamplePos(), volumeMatrixOf(world, entity), vol);
+        if (weight > 0) {
+          skyVolumes.push({ entity, priority: vol.priority, weight, settings: toSkySettings(s) });
+        }
+        return;
+      }
       if (entity < skyEntity) {
         skyEntity = entity;
-        sky = {
-          mode: s.mode,
-          zenithColor: [s.zenithColor[0], s.zenithColor[1], s.zenithColor[2]],
-          horizonColor: [s.horizonColor[0], s.horizonColor[1], s.horizonColor[2]],
-          groundColor: [s.groundColor[0], s.groundColor[1], s.groundColor[2]],
-          sunDiscSize: s.sunDiscSize,
-          sunDiscIntensity: s.sunDiscIntensity,
-          ambientIntensity: s.ambientIntensity,
-        };
+        sky = toSkySettings(s);
       }
     });
+  if (skyVolumes.length > 0) {
+    skyVolumes.sort((a, b) => a.priority - b.priority || a.entity - b.entity);
+    let current = sky ?? defaultSkySettings;
+    for (const v of skyVolumes) {
+      current = blendSkySettings(current, v.settings, v.weight);
+    }
+    sky = current;
+  }
 
-  // 3. Post-process settings (first visible entity in ascending entity id order).
+  // 3. Post-process settings: lowest-entity non-Volume global base, blended with active Volume overrides.
   let postEntity = Number.POSITIVE_INFINITY;
   let postProcess: Optional<PostProcessSettings>;
+  const postVolumes: Array<{
+    readonly entity: number;
+    readonly priority: number;
+    readonly weight: number;
+    readonly settings: PostProcessSettings;
+  }> = [];
   world.query(query([read(PostProcess), read(InheritedVisibility)])).forEach((p, vis, entity) => {
     if (!drawn(vis, hidden, entity)) return;
+    const vol = world.get(entity, Volume);
+    if (vol) {
+      const weight = evaluateVolumeWeight(getSamplePos(), volumeMatrixOf(world, entity), vol);
+      if (weight > 0) {
+        postVolumes.push({
+          entity,
+          priority: vol.priority,
+          weight,
+          settings: toPostProcessSettings(p),
+        });
+      }
+      return;
+    }
     if (entity < postEntity) {
       postEntity = entity;
-      postProcess = {
-        tonemap: p.tonemap,
-        exposure: p.exposure,
-        bloomEnabled: p.bloomEnabled,
-        bloomThreshold: p.bloomThreshold,
-        bloomIntensity: p.bloomIntensity,
-        bloomKnee: p.bloomKnee,
-        fogMode: p.fogMode,
-        fogColor: [p.fogColor[0], p.fogColor[1], p.fogColor[2]],
-        fogStart: p.fogStart,
-        fogEnd: p.fogEnd,
-        fogDensity: p.fogDensity,
-        vignetteIntensity: p.vignetteIntensity,
-        vignetteSmoothness: p.vignetteSmoothness,
-      };
+      postProcess = toPostProcessSettings(p);
     }
   });
+  if (postVolumes.length > 0) {
+    postVolumes.sort((a, b) => a.priority - b.priority || a.entity - b.entity);
+    let current = postProcess ?? defaultPostProcessSettings;
+    for (const v of postVolumes) {
+      current = blendPostProcessSettings(current, v.settings, v.weight);
+    }
+    postProcess = current;
+  }
 
   // 4. Primary sun & hemisphere lighting.
   let sunDirection: Rgb = base.sunDirection;
@@ -443,6 +617,7 @@ export function extractLightingFromWorld(
 export const extractLighting: PlacedSystem = defineSystem({
   id: "icicle.lighting.extract",
   on: Extract,
+  after: ["icicle.views.extract"],
   pinned: true,
   params: { world: worldParam() },
   run({ world }) {
@@ -457,7 +632,7 @@ export const extractLighting: PlacedSystem = defineSystem({
  */
 export const LightingPlugin: Plugin = definePlugin({
   name: "icicle.lighting",
-  requires: [TransformPlugin, VisibilityPlugin, RenderPlugin],
+  requires: [TransformPlugin, VisibilityPlugin, VolumePlugin, RenderPlugin],
   register: [DirectionalLight, PointLight, SpotLight, SkyEnvironment, PostProcess, extractLighting],
   async start({ world }) {
     world.insertResource(ExtractedLighting, extractLightingFromWorld(world));
