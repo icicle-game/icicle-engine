@@ -1,0 +1,708 @@
+using System.Runtime.InteropServices.JavaScript;
+using System.Runtime.Versioning;
+using System.Text.Json;
+
+namespace Icicle.Host.Browser;
+
+/// <summary>
+/// Source-generated <c>[JSImport]</c> bindings for <c>icicle-browser.js</c>.
+/// All members require the browser platform and compile cleanly with zero warnings on non-browser hosts.
+/// </summary>
+[SupportedOSPlatform("browser")]
+public static partial class BrowserInterop
+{
+    public const string ModuleName = "icicle-browser";
+
+    private static Task? s_importTask;
+    private static string? s_importedUrl;
+
+    /// <summary>Loads <c>icicle-browser.js</c> once via <see cref="JSHost.ImportAsync"/>.</summary>
+    public static Task ImportAsync(string moduleUrl = "../icicle-browser.js")
+    {
+        if (s_importTask is { IsFaulted: false, IsCanceled: false } &&
+            string.Equals(s_importedUrl, moduleUrl, StringComparison.Ordinal))
+        {
+            return s_importTask;
+        }
+        s_importedUrl = moduleUrl;
+        s_importTask = JSHost.ImportAsync(ModuleName, moduleUrl);
+        return s_importTask;
+    }
+
+    /// <summary>Imports the JS module if needed and returns the live <see cref="IBrowserBridge"/>.</summary>
+    public static async Task<IBrowserBridge> CreateBridgeAsync(string moduleUrl = "../icicle-browser.js")
+    {
+        await ImportAsync(moduleUrl).ConfigureAwait(false);
+        return DefaultBrowserBridge.Instance;
+    }
+
+    /// <summary>Returns the live <see cref="IBrowserBridge"/> after <see cref="ImportAsync"/> has completed.</summary>
+    public static IBrowserBridge CreateBridge() => DefaultBrowserBridge.Instance;
+
+    // Environment / Clock / Frame / PNG
+    [JSImport("envInfo", ModuleName)]
+    public static partial string EnvInfo();
+
+    [JSImport("perfNow", ModuleName)]
+    public static partial double PerfNow();
+
+    [JSImport("requestFrame", ModuleName)]
+    public static partial int RequestFrame([JSMarshalAs<JSType.Function<JSType.Number>>] Action<double> callback);
+
+    [JSImport("cancelFrame", ModuleName)]
+    public static partial void CancelFrame(int token);
+
+    [JSImport("encodePngBegin", ModuleName)]
+    public static partial Task<int> EncodePngBeginAsync(int width, int height, byte[] rgbaBytes);
+
+    // WebGPU
+    [JSImport("gpuHasNavigator", ModuleName)]
+    public static partial bool GpuHasNavigator();
+
+    [JSImport("gpuGetPreferredCanvasFormat", ModuleName)]
+    public static partial string GpuGetPreferredCanvasFormat();
+
+    [JSImport("gpuRequestAdapter", ModuleName)]
+    public static partial Task<string> GpuRequestAdapterAsync(bool forceFallback, string powerPreference);
+
+    [JSImport("gpuAdapterRequestDevice", ModuleName)]
+    public static partial Task<string> GpuAdapterRequestDeviceAsync(int adapterHandle, string descriptorJson);
+
+    [JSImport("gpuDeviceAwaitLost", ModuleName)]
+    public static partial Task<string> GpuDeviceAwaitLostAsync(int deviceHandle);
+
+    [JSImport("gpuDeviceDrainErrors", ModuleName)]
+    public static partial string GpuDeviceDrainErrors(int deviceHandle);
+
+    [JSImport("gpuDevicePushErrorScope", ModuleName)]
+    public static partial void GpuDevicePushErrorScope(int deviceHandle, string filter);
+
+    [JSImport("gpuDevicePopErrorScope", ModuleName)]
+    public static partial Task<string> GpuDevicePopErrorScopeAsync(int deviceHandle);
+
+    [JSImport("gpuDeviceDestroy", ModuleName)]
+    public static partial void GpuDeviceDestroy(int deviceHandle);
+
+    [JSImport("gpuSetLabel", ModuleName)]
+    public static partial void GpuSetLabel(int handle, string label);
+
+    [JSImport("gpuRelease", ModuleName)]
+    public static partial void GpuRelease(int handle);
+
+    [JSImport("gpuDeviceCreateBuffer", ModuleName)]
+    public static partial int GpuDeviceCreateBuffer(int deviceHandle, double size, double usage, bool mappedAtCreation, string label);
+
+    [JSImport("gpuBufferMapAsync", ModuleName)]
+    public static partial Task GpuBufferMapAsync(int bufferHandle, double mode, double offset, double size);
+
+    [JSImport("gpuBufferReadMappedRange", ModuleName)]
+    public static partial byte[] GpuBufferReadMappedRange(int bufferHandle, double offset, double size);
+
+    [JSImport("gpuBufferWriteMappedRange", ModuleName)]
+    public static partial void GpuBufferWriteMappedRange(int bufferHandle, double offset, byte[] data);
+
+    [JSImport("gpuBufferUnmap", ModuleName)]
+    public static partial void GpuBufferUnmap(int bufferHandle);
+
+    [JSImport("gpuBufferDestroy", ModuleName)]
+    public static partial void GpuBufferDestroy(int bufferHandle);
+
+    [JSImport("gpuDeviceCreateTexture", ModuleName)]
+    public static partial int GpuDeviceCreateTexture(int deviceHandle, string descriptorJson);
+
+    [JSImport("gpuTextureCreateView", ModuleName)]
+    public static partial int GpuTextureCreateView(int textureHandle, string descriptorJson);
+
+    [JSImport("gpuTextureDestroy", ModuleName)]
+    public static partial void GpuTextureDestroy(int textureHandle);
+
+    [JSImport("gpuDeviceCreateSampler", ModuleName)]
+    public static partial int GpuDeviceCreateSampler(int deviceHandle, string descriptorJson);
+
+    [JSImport("gpuDeviceCreateBindGroupLayout", ModuleName)]
+    public static partial int GpuDeviceCreateBindGroupLayout(int deviceHandle, string descriptorJson);
+
+    [JSImport("gpuDeviceCreatePipelineLayout", ModuleName)]
+    public static partial int GpuDeviceCreatePipelineLayout(int deviceHandle, int[] layoutHandles, string label);
+
+    [JSImport("gpuDeviceCreateBindGroup", ModuleName)]
+    public static partial int GpuDeviceCreateBindGroup(int deviceHandle, string descriptorJson);
+
+    [JSImport("gpuDeviceCreateShaderModule", ModuleName)]
+    public static partial int GpuDeviceCreateShaderModule(int deviceHandle, string code, string label);
+
+    [JSImport("gpuShaderGetCompilationInfo", ModuleName)]
+    public static partial Task<string> GpuShaderGetCompilationInfoAsync(int moduleHandle);
+
+    [JSImport("gpuDeviceCreateComputePipeline", ModuleName)]
+    public static partial int GpuDeviceCreateComputePipeline(int deviceHandle, string descriptorJson);
+
+    [JSImport("gpuDeviceCreateComputePipelineAsync", ModuleName)]
+    public static partial Task<int> GpuDeviceCreateComputePipelineAsync(int deviceHandle, string descriptorJson);
+
+    [JSImport("gpuDeviceCreateRenderPipeline", ModuleName)]
+    public static partial int GpuDeviceCreateRenderPipeline(int deviceHandle, string descriptorJson);
+
+    [JSImport("gpuDeviceCreateRenderPipelineAsync", ModuleName)]
+    public static partial Task<int> GpuDeviceCreateRenderPipelineAsync(int deviceHandle, string descriptorJson);
+
+    [JSImport("gpuPipelineGetBindGroupLayout", ModuleName)]
+    public static partial int GpuPipelineGetBindGroupLayout(int pipelineHandle, int index);
+
+    [JSImport("gpuDeviceCreateQuerySet", ModuleName)]
+    public static partial int GpuDeviceCreateQuerySet(int deviceHandle, string type, int count, string label);
+
+    [JSImport("gpuQuerySetDestroy", ModuleName)]
+    public static partial void GpuQuerySetDestroy(int querySetHandle);
+
+    [JSImport("gpuDeviceCreateRenderBundleEncoder", ModuleName)]
+    public static partial int GpuDeviceCreateRenderBundleEncoder(int deviceHandle, string descriptorJson);
+
+    [JSImport("gpuRbeFinish", ModuleName)]
+    public static partial int GpuRbeFinish(int rbeHandle, string label);
+
+    [JSImport("gpuDeviceCreateCommandEncoder", ModuleName)]
+    public static partial int GpuDeviceCreateCommandEncoder(int deviceHandle, string label);
+
+    [JSImport("gpuEncoderBeginRenderPass", ModuleName)]
+    public static partial int GpuEncoderBeginRenderPass(int encoderHandle, string descriptorJson);
+
+    [JSImport("gpuEncoderBeginComputePass", ModuleName)]
+    public static partial int GpuEncoderBeginComputePass(int encoderHandle, string descriptorJson);
+
+    [JSImport("gpuEncoderCopyBufferToBuffer", ModuleName)]
+    public static partial void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size);
+
+    [JSImport("gpuEncoderCopyBufferToTexture", ModuleName)]
+    public static partial void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson);
+
+    [JSImport("gpuEncoderCopyTextureToBuffer", ModuleName)]
+    public static partial void GpuEncoderCopyTextureToBuffer(int encoderHandle, string descriptorJson);
+
+    [JSImport("gpuEncoderCopyTextureToTexture", ModuleName)]
+    public static partial void GpuEncoderCopyTextureToTexture(int encoderHandle, string descriptorJson);
+
+    [JSImport("gpuEncoderClearBuffer", ModuleName)]
+    public static partial void GpuEncoderClearBuffer(int encoderHandle, int bufferHandle, double offset, double size);
+
+    [JSImport("gpuEncoderResolveQuerySet", ModuleName)]
+    public static partial void GpuEncoderResolveQuerySet(int encoderHandle, int querySetHandle, int firstQuery, int queryCount, int destination, double destinationOffset);
+
+    [JSImport("gpuEncoderPushDebugGroup", ModuleName)]
+    public static partial void GpuEncoderPushDebugGroup(int encoderHandle, string label);
+
+    [JSImport("gpuEncoderPopDebugGroup", ModuleName)]
+    public static partial void GpuEncoderPopDebugGroup(int encoderHandle);
+
+    [JSImport("gpuEncoderInsertDebugMarker", ModuleName)]
+    public static partial void GpuEncoderInsertDebugMarker(int encoderHandle, string label);
+
+    [JSImport("gpuEncoderFinish", ModuleName)]
+    public static partial int GpuEncoderFinish(int encoderHandle, string label);
+
+    [JSImport("gpuPassSetPipeline", ModuleName)]
+    public static partial void GpuPassSetPipeline(int passHandle, int pipelineHandle);
+
+    [JSImport("gpuPassSetBindGroup", ModuleName)]
+    public static partial void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, int[] dynamicOffsets);
+
+    [JSImport("gpuPassSetVertexBuffer", ModuleName)]
+    public static partial void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size);
+
+    [JSImport("gpuPassSetIndexBuffer", ModuleName)]
+    public static partial void GpuPassSetIndexBuffer(int passHandle, int bufferHandle, string format, double offset, double size);
+
+    [JSImport("gpuRpSetViewport", ModuleName)]
+    public static partial void GpuRpSetViewport(int passHandle, float x, float y, float width, float height, float minDepth, float maxDepth);
+
+    [JSImport("gpuRpSetScissorRect", ModuleName)]
+    public static partial void GpuRpSetScissorRect(int passHandle, int x, int y, int width, int height);
+
+    [JSImport("gpuRpSetBlendConstant", ModuleName)]
+    public static partial void GpuRpSetBlendConstant(int passHandle, double r, double g, double b, double a);
+
+    [JSImport("gpuRpSetStencilReference", ModuleName)]
+    public static partial void GpuRpSetStencilReference(int passHandle, int reference);
+
+    [JSImport("gpuPassDraw", ModuleName)]
+    public static partial void GpuPassDraw(int passHandle, int vertexCount, int instanceCount, int firstVertex, int firstInstance);
+
+    [JSImport("gpuPassDrawIndexed", ModuleName)]
+    public static partial void GpuPassDrawIndexed(int passHandle, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance);
+
+    [JSImport("gpuRpDrawIndirect", ModuleName)]
+    public static partial void GpuRpDrawIndirect(int passHandle, int bufferHandle, double offset);
+
+    [JSImport("gpuRpDrawIndexedIndirect", ModuleName)]
+    public static partial void GpuRpDrawIndexedIndirect(int passHandle, int bufferHandle, double offset);
+
+    [JSImport("gpuRpMultiDrawIndirect", ModuleName)]
+    public static partial void GpuRpMultiDrawIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset);
+
+    [JSImport("gpuRpMultiDrawIndexedIndirect", ModuleName)]
+    public static partial void GpuRpMultiDrawIndexedIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset);
+
+    [JSImport("gpuRpExecuteBundles", ModuleName)]
+    public static partial void GpuRpExecuteBundles(int passHandle, int[] bundleHandles);
+
+    [JSImport("gpuRpBeginOcclusionQuery", ModuleName)]
+    public static partial void GpuRpBeginOcclusionQuery(int passHandle, int queryIndex);
+
+    [JSImport("gpuRpEndOcclusionQuery", ModuleName)]
+    public static partial void GpuRpEndOcclusionQuery(int passHandle);
+
+    [JSImport("gpuCpDispatch", ModuleName)]
+    public static partial void GpuCpDispatch(int passHandle, int x, int y, int z);
+
+    [JSImport("gpuCpDispatchIndirect", ModuleName)]
+    public static partial void GpuCpDispatchIndirect(int passHandle, int bufferHandle, double offset);
+
+    [JSImport("gpuPassEnd", ModuleName)]
+    public static partial void GpuPassEnd(int passHandle);
+
+    [JSImport("gpuQueueSubmit", ModuleName)]
+    public static partial void GpuQueueSubmit(int queueHandle, int[] commandBufferHandles);
+
+    [JSImport("gpuQueueWriteBuffer", ModuleName)]
+    public static partial void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, byte[] data);
+
+    [JSImport("gpuQueueWriteTexture", ModuleName)]
+    public static partial void GpuQueueWriteTexture(int queueHandle, string descriptorJson, byte[] data);
+
+    [JSImport("gpuQueueOnSubmittedWorkDone", ModuleName)]
+    public static partial Task GpuQueueOnSubmittedWorkDoneAsync(int queueHandle);
+
+    // Canvas
+    [JSImport("canvasAttach", ModuleName)]
+    public static partial string CanvasAttach(string windowId, string selectorOrId, bool syncDpr);
+
+    [JSImport("canvasGetMetrics", ModuleName)]
+    public static partial string CanvasGetMetrics(string windowId);
+
+    [JSImport("canvasSetSize", ModuleName)]
+    public static partial void CanvasSetSize(string windowId, int width, int height);
+
+    [JSImport("canvasDetach", ModuleName)]
+    public static partial void CanvasDetach(string windowId);
+
+    [JSImport("gpuCanvasConfigure", ModuleName)]
+    public static partial void GpuCanvasConfigure(int contextHandle, string descriptorJson);
+
+    [JSImport("gpuCanvasUnconfigure", ModuleName)]
+    public static partial void GpuCanvasUnconfigure(int contextHandle);
+
+    [JSImport("gpuCanvasGetCurrentTexture", ModuleName)]
+    public static partial string GpuCanvasGetCurrentTexture(int contextHandle);
+
+    // Input / Clipboard
+    [JSImport("inputAttach", ModuleName)]
+    public static partial void InputAttach(string windowId, string selectorOrId);
+
+    [JSImport("inputDetach", ModuleName)]
+    public static partial void InputDetach(string windowId);
+
+    [JSImport("inputDrainJson", ModuleName)]
+    public static partial string InputDrainJson();
+
+    [JSImport("inputSetImeState", ModuleName)]
+    public static partial void InputSetImeState(string windowId, bool active, float x, float y, float width, float height);
+
+    [JSImport("inputSetCursor", ModuleName)]
+    public static partial void InputSetCursor(string windowId, string cursor);
+
+    [JSImport("inputSetPointerLock", ModuleName)]
+    public static partial void InputSetPointerLock(string windowId, bool locked);
+
+    [JSImport("inputTakeRecentPaste", ModuleName)]
+    public static partial string? InputTakeRecentPaste(double maxAgeMs);
+
+    [JSImport("clipboardReadText", ModuleName)]
+    public static partial Task<string> ClipboardReadTextAsync();
+
+    [JSImport("clipboardWriteText", ModuleName)]
+    public static partial Task ClipboardWriteTextAsync(string text);
+
+    // Web Audio
+    [JSImport("audioCreate", ModuleName)]
+    public static partial int AudioCreate();
+
+    [JSImport("audioGetState", ModuleName)]
+    public static partial string AudioGetState(int audioId);
+
+    [JSImport("audioGetSampleRate", ModuleName)]
+    public static partial int AudioGetSampleRate(int audioId);
+
+    [JSImport("audioLoadClip", ModuleName)]
+    public static partial void AudioLoadClip(int audioId, int clipId, byte[] bytes);
+
+    [JSImport("audioUnloadClip", ModuleName)]
+    public static partial void AudioUnloadClip(int audioId, int clipId);
+
+    [JSImport("audioPlayVoice", ModuleName)]
+    public static partial void AudioPlayVoice(int audioId, int voiceId, string paramsJson);
+
+    [JSImport("audioUpdateVoice", ModuleName)]
+    public static partial void AudioUpdateVoice(int audioId, int voiceId, string updateJson);
+
+    [JSImport("audioStopVoice", ModuleName)]
+    public static partial void AudioStopVoice(int audioId, int voiceId);
+
+    [JSImport("audioSetListener", ModuleName)]
+    public static partial void AudioSetListener(int audioId, string poseJson);
+
+    [JSImport("audioResume", ModuleName)]
+    public static partial void AudioResume(int audioId);
+
+    [JSImport("audioDispose", ModuleName)]
+    public static partial void AudioDispose(int audioId);
+
+    // Storage
+    [JSImport("storageGet", ModuleName)]
+    public static partial string? StorageGet(string key);
+
+    [JSImport("storageSet", ModuleName)]
+    public static partial void StorageSet(string key, string value);
+
+    [JSImport("storageRemove", ModuleName)]
+    public static partial void StorageRemove(string key);
+
+    [JSImport("storageKeys", ModuleName)]
+    public static partial string StorageKeys(string prefix);
+
+    // HTTP Fetch
+    [JSImport("fetchBegin", ModuleName)]
+    public static partial Task<string> FetchBeginAsync(string url, bool noStore);
+
+    [JSImport("fetchTakeBytes", ModuleName)]
+    public static partial byte[] FetchTakeBytes(int token);
+
+    // Text WASM Sandbox
+    [JSImport("textInit", ModuleName)]
+    public static partial Task<string> TextInitAsync(string wasmUrl);
+
+    [JSImport("textInitBytes", ModuleName)]
+    public static partial Task<string> TextInitBytesAsync(byte[] wasmBytes);
+
+    [JSImport("textVersion", ModuleName)]
+    public static partial string TextVersion();
+
+    [JSImport("textLoadFace", ModuleName)]
+    public static partial int TextLoadFace(byte[] bytes, int index, int hinting);
+
+    [JSImport("textGetInstance", ModuleName)]
+    public static partial int TextGetInstance(int face, float wght, float opsz);
+
+    [JSImport("textShape", ModuleName)]
+    public static partial int[] TextShape(int inst, string text, string features, int script, string lang);
+
+    [JSImport("textGlyphFor", ModuleName)]
+    public static partial int TextGlyphFor(int inst, int codePoint);
+
+    [JSImport("textScriptFor", ModuleName)]
+    public static partial int TextScriptFor(int codePoint);
+
+    [JSImport("textMetrics", ModuleName)]
+    public static partial int[] TextMetrics(int inst);
+
+    [JSImport("textRasterize", ModuleName)]
+    public static partial byte[] TextRasterize(int inst, int glyphId, int size26_6, int bin);
+
+    [JSImport("textProbeFace", ModuleName)]
+    public static partial int TextProbeFace(byte[] bytes, int index, int hinting, int testCodePoint);
+
+    [JSImport("textRebuild", ModuleName)]
+    public static partial void TextRebuild(bool replay);
+
+    // WebSocket Relay
+    [JSImport("relayConnect", ModuleName)]
+    public static partial int RelayConnect(
+        string url,
+        [JSMarshalAs<JSType.Function<JSType.String>>] Action<string> onMessage,
+        [JSMarshalAs<JSType.Function<JSType.String>>] Action<string> onState);
+
+    [JSImport("relaySend", ModuleName)]
+    public static partial bool RelaySend(int relayId, string json);
+
+    [JSImport("relayClose", ModuleName)]
+    public static partial void RelayClose(int relayId);
+
+    internal static BrowserEnvironmentInfo ParseEnvInfo(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var r = doc.RootElement;
+        return new BrowserEnvironmentInfo(
+            CrossOriginIsolated: r.TryGetProperty("crossOriginIsolated", out var coi) && coi.ValueKind == JsonValueKind.True,
+            HardwareConcurrency: r.TryGetProperty("hardwareConcurrency", out var hc) && hc.TryGetInt32(out var hcv) ? hcv : 1,
+            HasWorker: r.TryGetProperty("hasWorker", out var hw) && hw.ValueKind == JsonValueKind.True,
+            HasGpu: r.TryGetProperty("hasGpu", out var hg) && hg.ValueKind == JsonValueKind.True,
+            TimeOrigin: r.TryGetProperty("timeOrigin", out var to) && to.TryGetDouble(out var tov) ? tov : 0,
+            DevicePixelRatio: r.TryGetProperty("devicePixelRatio", out var dpr) && dpr.TryGetDouble(out var dprv) ? dprv : 1);
+    }
+
+    internal static BrowserCanvasMetrics ParseCanvasMetrics(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var r = doc.RootElement;
+        return new BrowserCanvasMetrics(
+            ContextHandle: r.TryGetProperty("contextHandle", out var ch) && ch.TryGetInt32(out var chv) ? chv : 0,
+            Width: r.TryGetProperty("width", out var w) && w.TryGetUInt32(out var wv) ? wv : 0,
+            Height: r.TryGetProperty("height", out var h) && h.TryGetUInt32(out var hv) ? hv : 0,
+            ShownWidth: r.TryGetProperty("shownWidth", out var sw) && sw.TryGetDouble(out var swv) ? swv : 0,
+            ScaleFactor: r.TryGetProperty("scaleFactor", out var sf) && sf.TryGetSingle(out var sfv) ? sfv : 1f,
+            DevicePixelRatio: r.TryGetProperty("devicePixelRatio", out var dpr) && dpr.TryGetDouble(out var dprv) ? dprv : 1);
+    }
+
+    internal static BrowserTextInitResult ParseTextInit(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var r = doc.RootElement;
+        var version = r.TryGetProperty("version", out var v) ? v.GetString() ?? string.Empty : string.Empty;
+        var sha = r.TryGetProperty("sha256", out var s) ? s.GetString() ?? string.Empty : string.Empty;
+        return new BrowserTextInitResult(version, sha);
+    }
+
+    private sealed class DefaultBrowserBridge : IBrowserBridge
+    {
+        public static readonly DefaultBrowserBridge Instance = new();
+
+        public BrowserEnvironmentInfo GetEnvironmentInfo() => ParseEnvInfo(EnvInfo());
+        public double PerfNow() => BrowserInterop.PerfNow();
+        public int RequestAnimationFrame(Action<double> callback) => RequestFrame(callback);
+        public void CancelAnimationFrame(int token) => CancelFrame(token);
+        public async Task<byte[]> EncodePngAsync(int width, int height, byte[] rgbaBytes)
+        {
+            var token = await EncodePngBeginAsync(width, height, rgbaBytes).ConfigureAwait(false);
+            return token != 0 ? FetchTakeBytes(token) : [];
+        }
+
+        public bool GpuHasNavigator() => BrowserInterop.GpuHasNavigator();
+        public string GpuGetPreferredCanvasFormat() => BrowserInterop.GpuGetPreferredCanvasFormat();
+        public Task<string> GpuRequestAdapterAsync(bool forceFallback, string powerPreference) =>
+            BrowserInterop.GpuRequestAdapterAsync(forceFallback, powerPreference);
+        public Task<string> GpuAdapterRequestDeviceAsync(int adapterHandle, string descriptorJson) =>
+            BrowserInterop.GpuAdapterRequestDeviceAsync(adapterHandle, descriptorJson);
+        public Task<string> GpuDeviceAwaitLostAsync(int deviceHandle) =>
+            BrowserInterop.GpuDeviceAwaitLostAsync(deviceHandle);
+        public string GpuDeviceDrainErrors(int deviceHandle) => BrowserInterop.GpuDeviceDrainErrors(deviceHandle);
+        public void GpuDevicePushErrorScope(int deviceHandle, string filter) =>
+            BrowserInterop.GpuDevicePushErrorScope(deviceHandle, filter);
+        public Task<string> GpuDevicePopErrorScopeAsync(int deviceHandle) =>
+            BrowserInterop.GpuDevicePopErrorScopeAsync(deviceHandle);
+        public void GpuDeviceDestroy(int deviceHandle) => BrowserInterop.GpuDeviceDestroy(deviceHandle);
+        public void GpuSetLabel(int handle, string label) => BrowserInterop.GpuSetLabel(handle, label);
+        public void GpuRelease(int handle) => BrowserInterop.GpuRelease(handle);
+
+        public int GpuDeviceCreateBuffer(int deviceHandle, double size, double usage, bool mappedAtCreation, string label) =>
+            BrowserInterop.GpuDeviceCreateBuffer(deviceHandle, size, usage, mappedAtCreation, label);
+        public Task GpuBufferMapAsync(int bufferHandle, double mode, double offset, double size) =>
+            BrowserInterop.GpuBufferMapAsync(bufferHandle, mode, offset, size);
+        public byte[] GpuBufferReadMappedRange(int bufferHandle, double offset, double size) =>
+            BrowserInterop.GpuBufferReadMappedRange(bufferHandle, offset, size);
+        public void GpuBufferWriteMappedRange(int bufferHandle, double offset, byte[] data) =>
+            BrowserInterop.GpuBufferWriteMappedRange(bufferHandle, offset, data);
+        public void GpuBufferUnmap(int bufferHandle) => BrowserInterop.GpuBufferUnmap(bufferHandle);
+        public void GpuBufferDestroy(int bufferHandle) => BrowserInterop.GpuBufferDestroy(bufferHandle);
+
+        public int GpuDeviceCreateTexture(int deviceHandle, string descriptorJson) =>
+            BrowserInterop.GpuDeviceCreateTexture(deviceHandle, descriptorJson);
+        public int GpuTextureCreateView(int textureHandle, string descriptorJson) =>
+            BrowserInterop.GpuTextureCreateView(textureHandle, descriptorJson);
+        public void GpuTextureDestroy(int textureHandle) => BrowserInterop.GpuTextureDestroy(textureHandle);
+        public int GpuDeviceCreateSampler(int deviceHandle, string descriptorJson) =>
+            BrowserInterop.GpuDeviceCreateSampler(deviceHandle, descriptorJson);
+
+        public int GpuDeviceCreateBindGroupLayout(int deviceHandle, string descriptorJson) =>
+            BrowserInterop.GpuDeviceCreateBindGroupLayout(deviceHandle, descriptorJson);
+        public int GpuDeviceCreatePipelineLayout(int deviceHandle, int[] layoutHandles, string label) =>
+            BrowserInterop.GpuDeviceCreatePipelineLayout(deviceHandle, layoutHandles, label);
+        public int GpuDeviceCreateBindGroup(int deviceHandle, string descriptorJson) =>
+            BrowserInterop.GpuDeviceCreateBindGroup(deviceHandle, descriptorJson);
+        public int GpuDeviceCreateShaderModule(int deviceHandle, string code, string label) =>
+            BrowserInterop.GpuDeviceCreateShaderModule(deviceHandle, code, label);
+        public Task<string> GpuShaderGetCompilationInfoAsync(int moduleHandle) =>
+            BrowserInterop.GpuShaderGetCompilationInfoAsync(moduleHandle);
+        public int GpuDeviceCreateComputePipeline(int deviceHandle, string descriptorJson) =>
+            BrowserInterop.GpuDeviceCreateComputePipeline(deviceHandle, descriptorJson);
+        public Task<int> GpuDeviceCreateComputePipelineAsync(int deviceHandle, string descriptorJson) =>
+            BrowserInterop.GpuDeviceCreateComputePipelineAsync(deviceHandle, descriptorJson);
+        public int GpuDeviceCreateRenderPipeline(int deviceHandle, string descriptorJson) =>
+            BrowserInterop.GpuDeviceCreateRenderPipeline(deviceHandle, descriptorJson);
+        public Task<int> GpuDeviceCreateRenderPipelineAsync(int deviceHandle, string descriptorJson) =>
+            BrowserInterop.GpuDeviceCreateRenderPipelineAsync(deviceHandle, descriptorJson);
+        public int GpuPipelineGetBindGroupLayout(int pipelineHandle, int index) =>
+            BrowserInterop.GpuPipelineGetBindGroupLayout(pipelineHandle, index);
+        public int GpuDeviceCreateQuerySet(int deviceHandle, string type, int count, string label) =>
+            BrowserInterop.GpuDeviceCreateQuerySet(deviceHandle, type, count, label);
+        public void GpuQuerySetDestroy(int querySetHandle) => BrowserInterop.GpuQuerySetDestroy(querySetHandle);
+        public int GpuDeviceCreateRenderBundleEncoder(int deviceHandle, string descriptorJson) =>
+            BrowserInterop.GpuDeviceCreateRenderBundleEncoder(deviceHandle, descriptorJson);
+        public int GpuRbeFinish(int rbeHandle, string label) => BrowserInterop.GpuRbeFinish(rbeHandle, label);
+
+        public int GpuDeviceCreateCommandEncoder(int deviceHandle, string label) =>
+            BrowserInterop.GpuDeviceCreateCommandEncoder(deviceHandle, label);
+        public int GpuEncoderBeginRenderPass(int encoderHandle, string descriptorJson) =>
+            BrowserInterop.GpuEncoderBeginRenderPass(encoderHandle, descriptorJson);
+        public int GpuEncoderBeginComputePass(int encoderHandle, string descriptorJson) =>
+            BrowserInterop.GpuEncoderBeginComputePass(encoderHandle, descriptorJson);
+        public void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size) =>
+            BrowserInterop.GpuEncoderCopyBufferToBuffer(encoderHandle, src, srcOffset, dst, dstOffset, size);
+        public void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson) =>
+            BrowserInterop.GpuEncoderCopyBufferToTexture(encoderHandle, descriptorJson);
+        public void GpuEncoderCopyTextureToBuffer(int encoderHandle, string descriptorJson) =>
+            BrowserInterop.GpuEncoderCopyTextureToBuffer(encoderHandle, descriptorJson);
+        public void GpuEncoderCopyTextureToTexture(int encoderHandle, string descriptorJson) =>
+            BrowserInterop.GpuEncoderCopyTextureToTexture(encoderHandle, descriptorJson);
+        public void GpuEncoderClearBuffer(int encoderHandle, int bufferHandle, double offset, double size) =>
+            BrowserInterop.GpuEncoderClearBuffer(encoderHandle, bufferHandle, offset, size);
+        public void GpuEncoderResolveQuerySet(int encoderHandle, int querySetHandle, int firstQuery, int queryCount, int destination, double destinationOffset) =>
+            BrowserInterop.GpuEncoderResolveQuerySet(encoderHandle, querySetHandle, firstQuery, queryCount, destination, destinationOffset);
+        public void GpuEncoderPushDebugGroup(int encoderHandle, string label) =>
+            BrowserInterop.GpuEncoderPushDebugGroup(encoderHandle, label);
+        public void GpuEncoderPopDebugGroup(int encoderHandle) => BrowserInterop.GpuEncoderPopDebugGroup(encoderHandle);
+        public void GpuEncoderInsertDebugMarker(int encoderHandle, string label) =>
+            BrowserInterop.GpuEncoderInsertDebugMarker(encoderHandle, label);
+        public int GpuEncoderFinish(int encoderHandle, string label) =>
+            BrowserInterop.GpuEncoderFinish(encoderHandle, label);
+
+        public void GpuPassSetPipeline(int passHandle, int pipelineHandle) =>
+            BrowserInterop.GpuPassSetPipeline(passHandle, pipelineHandle);
+        public void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, int[] dynamicOffsets) =>
+            BrowserInterop.GpuPassSetBindGroup(passHandle, index, bindGroupHandle, dynamicOffsets);
+        public void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size) =>
+            BrowserInterop.GpuPassSetVertexBuffer(passHandle, slot, bufferHandle, offset, size);
+        public void GpuPassSetIndexBuffer(int passHandle, int bufferHandle, string format, double offset, double size) =>
+            BrowserInterop.GpuPassSetIndexBuffer(passHandle, bufferHandle, format, offset, size);
+        public void GpuRpSetViewport(int passHandle, float x, float y, float width, float height, float minDepth, float maxDepth) =>
+            BrowserInterop.GpuRpSetViewport(passHandle, x, y, width, height, minDepth, maxDepth);
+        public void GpuRpSetScissorRect(int passHandle, int x, int y, int width, int height) =>
+            BrowserInterop.GpuRpSetScissorRect(passHandle, x, y, width, height);
+        public void GpuRpSetBlendConstant(int passHandle, double r, double g, double b, double a) =>
+            BrowserInterop.GpuRpSetBlendConstant(passHandle, r, g, b, a);
+        public void GpuRpSetStencilReference(int passHandle, int reference) =>
+            BrowserInterop.GpuRpSetStencilReference(passHandle, reference);
+        public void GpuPassDraw(int passHandle, int vertexCount, int instanceCount, int firstVertex, int firstInstance) =>
+            BrowserInterop.GpuPassDraw(passHandle, vertexCount, instanceCount, firstVertex, firstInstance);
+        public void GpuPassDrawIndexed(int passHandle, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance) =>
+            BrowserInterop.GpuPassDrawIndexed(passHandle, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+        public void GpuRpDrawIndirect(int passHandle, int bufferHandle, double offset) =>
+            BrowserInterop.GpuRpDrawIndirect(passHandle, bufferHandle, offset);
+        public void GpuRpDrawIndexedIndirect(int passHandle, int bufferHandle, double offset) =>
+            BrowserInterop.GpuRpDrawIndexedIndirect(passHandle, bufferHandle, offset);
+        public void GpuRpMultiDrawIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset) =>
+            BrowserInterop.GpuRpMultiDrawIndirect(passHandle, bufferHandle, offset, maxCount, countBufferHandle, countOffset);
+        public void GpuRpMultiDrawIndexedIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset) =>
+            BrowserInterop.GpuRpMultiDrawIndexedIndirect(passHandle, bufferHandle, offset, maxCount, countBufferHandle, countOffset);
+        public void GpuRpExecuteBundles(int passHandle, int[] bundleHandles) =>
+            BrowserInterop.GpuRpExecuteBundles(passHandle, bundleHandles);
+        public void GpuRpBeginOcclusionQuery(int passHandle, int queryIndex) =>
+            BrowserInterop.GpuRpBeginOcclusionQuery(passHandle, queryIndex);
+        public void GpuRpEndOcclusionQuery(int passHandle) => BrowserInterop.GpuRpEndOcclusionQuery(passHandle);
+        public void GpuCpDispatch(int passHandle, int x, int y, int z) =>
+            BrowserInterop.GpuCpDispatch(passHandle, x, y, z);
+        public void GpuCpDispatchIndirect(int passHandle, int bufferHandle, double offset) =>
+            BrowserInterop.GpuCpDispatchIndirect(passHandle, bufferHandle, offset);
+        public void GpuPassEnd(int passHandle) => BrowserInterop.GpuPassEnd(passHandle);
+
+        public void GpuQueueSubmit(int queueHandle, int[] commandBufferHandles) =>
+            BrowserInterop.GpuQueueSubmit(queueHandle, commandBufferHandles);
+        public void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, byte[] data) =>
+            BrowserInterop.GpuQueueWriteBuffer(queueHandle, bufferHandle, bufferOffset, data);
+        public void GpuQueueWriteTexture(int queueHandle, string descriptorJson, byte[] data) =>
+            BrowserInterop.GpuQueueWriteTexture(queueHandle, descriptorJson, data);
+        public Task GpuQueueOnSubmittedWorkDoneAsync(int queueHandle) =>
+            BrowserInterop.GpuQueueOnSubmittedWorkDoneAsync(queueHandle);
+
+        public BrowserCanvasMetrics CanvasAttach(string windowId, string selectorOrId, bool syncDpr) =>
+            ParseCanvasMetrics(BrowserInterop.CanvasAttach(windowId, selectorOrId, syncDpr));
+        public BrowserCanvasMetrics CanvasGetMetrics(string windowId) =>
+            ParseCanvasMetrics(BrowserInterop.CanvasGetMetrics(windowId));
+        public void CanvasSetSize(string windowId, int width, int height) =>
+            BrowserInterop.CanvasSetSize(windowId, width, height);
+        public void CanvasDetach(string windowId) => BrowserInterop.CanvasDetach(windowId);
+        public void GpuCanvasConfigure(int contextHandle, string descriptorJson) =>
+            BrowserInterop.GpuCanvasConfigure(contextHandle, descriptorJson);
+        public void GpuCanvasUnconfigure(int contextHandle) => BrowserInterop.GpuCanvasUnconfigure(contextHandle);
+        public string GpuCanvasGetCurrentTexture(int contextHandle) =>
+            BrowserInterop.GpuCanvasGetCurrentTexture(contextHandle);
+
+        public void InputAttach(string windowId, string selectorOrId) =>
+            BrowserInterop.InputAttach(windowId, selectorOrId);
+        public void InputDetach(string windowId) => BrowserInterop.InputDetach(windowId);
+        public string InputDrainJson() => BrowserInterop.InputDrainJson();
+        public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) =>
+            BrowserInterop.InputSetImeState(windowId, active, x, y, width, height);
+        public void InputSetCursor(string windowId, string cursor) => BrowserInterop.InputSetCursor(windowId, cursor);
+        public void InputSetPointerLock(string windowId, bool locked) =>
+            BrowserInterop.InputSetPointerLock(windowId, locked);
+        public string? InputTakeRecentPaste(double maxAgeMs) => BrowserInterop.InputTakeRecentPaste(maxAgeMs);
+        public Task<string> ClipboardReadTextAsync() => BrowserInterop.ClipboardReadTextAsync();
+        public Task ClipboardWriteTextAsync(string text) => BrowserInterop.ClipboardWriteTextAsync(text);
+
+        public int AudioCreate() => BrowserInterop.AudioCreate();
+        public string AudioGetState(int audioId) => BrowserInterop.AudioGetState(audioId);
+        public int AudioGetSampleRate(int audioId) => BrowserInterop.AudioGetSampleRate(audioId);
+        public void AudioLoadClip(int audioId, int clipId, byte[] bytes) =>
+            BrowserInterop.AudioLoadClip(audioId, clipId, bytes);
+        public void AudioUnloadClip(int audioId, int clipId) => BrowserInterop.AudioUnloadClip(audioId, clipId);
+        public void AudioPlayVoice(int audioId, int voiceId, string paramsJson) =>
+            BrowserInterop.AudioPlayVoice(audioId, voiceId, paramsJson);
+        public void AudioUpdateVoice(int audioId, int voiceId, string updateJson) =>
+            BrowserInterop.AudioUpdateVoice(audioId, voiceId, updateJson);
+        public void AudioStopVoice(int audioId, int voiceId) => BrowserInterop.AudioStopVoice(audioId, voiceId);
+        public void AudioSetListener(int audioId, string poseJson) =>
+            BrowserInterop.AudioSetListener(audioId, poseJson);
+        public void AudioResume(int audioId) => BrowserInterop.AudioResume(audioId);
+        public void AudioDispose(int audioId) => BrowserInterop.AudioDispose(audioId);
+
+        public string? StorageGet(string key) => BrowserInterop.StorageGet(key);
+        public void StorageSet(string key, string value) => BrowserInterop.StorageSet(key, value);
+        public void StorageRemove(string key) => BrowserInterop.StorageRemove(key);
+        public string StorageKeysJson(string prefix) => BrowserInterop.StorageKeys(prefix);
+
+        public async Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var metaJson = await FetchBeginAsync(url, noStore).ConfigureAwait(false);
+            int status;
+            string statusText;
+            string contentType;
+            int token;
+            using (var doc = JsonDocument.Parse(metaJson))
+            {
+                var r = doc.RootElement;
+                status = r.GetProperty("status").GetInt32();
+                statusText = r.TryGetProperty("statusText", out var st) ? st.GetString() ?? string.Empty : string.Empty;
+                contentType = r.TryGetProperty("contentType", out var ct) ? ct.GetString() ?? string.Empty : string.Empty;
+                token = r.TryGetProperty("token", out var tk) ? tk.GetInt32() : 0;
+            }
+            var bytes = token != 0 ? FetchTakeBytes(token) : [];
+            cancellationToken.ThrowIfCancellationRequested();
+            return new BrowserFetchResult(status, statusText, contentType, bytes);
+        }
+
+        public async Task<BrowserTextInitResult> TextInitAsync(string wasmUrl) =>
+            ParseTextInit(await BrowserInterop.TextInitAsync(wasmUrl).ConfigureAwait(false));
+        public async Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes) =>
+            ParseTextInit(await BrowserInterop.TextInitBytesAsync(wasmBytes).ConfigureAwait(false));
+        public string TextVersion() => BrowserInterop.TextVersion();
+        public int TextLoadFace(byte[] bytes, int index, int hinting) =>
+            BrowserInterop.TextLoadFace(bytes, index, hinting);
+        public int TextGetInstance(int face, float wght, float opsz) =>
+            BrowserInterop.TextGetInstance(face, wght, opsz);
+        public int[] TextShape(int inst, string text, string features, int script, string lang) =>
+            BrowserInterop.TextShape(inst, text, features, script, lang);
+        public int TextGlyphFor(int inst, int codePoint) => BrowserInterop.TextGlyphFor(inst, codePoint);
+        public int TextScriptFor(int codePoint) => BrowserInterop.TextScriptFor(codePoint);
+        public int[] TextMetrics(int inst) => BrowserInterop.TextMetrics(inst);
+        public byte[] TextRasterize(int inst, int glyphId, int size26_6, int bin) =>
+            BrowserInterop.TextRasterize(inst, glyphId, size26_6, bin);
+        public int TextProbeFace(byte[] bytes, int index, int hinting, int testCodePoint) =>
+            BrowserInterop.TextProbeFace(bytes, index, hinting, testCodePoint);
+        public void TextRebuild(bool replay) => BrowserInterop.TextRebuild(replay);
+
+        public int RelayConnect(string url, Action<string> onMessage, Action<string> onState) =>
+            BrowserInterop.RelayConnect(url, onMessage, onState);
+        public bool RelaySend(int relayId, string json) => BrowserInterop.RelaySend(relayId, json);
+        public void RelayClose(int relayId) => BrowserInterop.RelayClose(relayId);
+    }
+}

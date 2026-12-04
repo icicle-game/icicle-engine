@@ -3,6 +3,10 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
+    <Content Include="wwwroot/icicle-browser.js" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="wwwroot/icicle-browser.js" LogicalName="Icicle.Host.Browser.icicle-browser.js" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
     <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
     <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />
