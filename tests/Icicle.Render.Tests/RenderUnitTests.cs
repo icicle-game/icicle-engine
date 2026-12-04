@@ -462,6 +462,39 @@ public sealed class RenderUnitTests
         Assert.Equal(1, mat.Params["baseColorTextureTexCoord"]!.GetValue<int>());
     }
 
+    [Fact]
+    public async Task MaterialAssetStripsAssetIdAndSortingLayersAcceptsIntegerAxis()
+    {
+        Assert.Equal(AssetSuffixes.Material, RenderAssets.MaterialSuffix);
+        var mem = new MemoryAssetSource(
+            "test.mem",
+            new Dictionary<string, byte[]>
+            {
+                ["assets/red.material"] = System.Text.Encoding.UTF8.GetBytes("id = \"bsascx8eye\"\nshadingModel = \"icicle.pbr@2\"\n[params]\nroughnessFactor = 0.5\n"),
+            });
+
+        await using var app = App.Create(new AppOptions(
+            Plugins: [new PluginDefinition("test.mat", register: [mem]), RenderAssetsPlugin.Plugin],
+            Host: new MinimalCpuHost()));
+        await app.StartAsync();
+
+        var handle = app.Assets.Load("icicle.material:assets/red.material");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        var loaded = app.Assets.GetData<MaterialData>(handle);
+        Assert.NotNull(loaded);
+        Assert.Equal("icicle.pbr", loaded.ShadingModel);
+
+        var loadedLayers = (IReadOnlyList<SortingLayer>)SpriteComponents.SortingLayers.Serializer!.Load(
+            new JsonArray(new JsonObject
+            {
+                ["name"] = "default",
+                ["axis"] = new JsonArray(JsonValue.Create(0L), JsonValue.Create(0L), JsonValue.Create(1L)),
+            }));
+        Assert.Single(loadedLayers);
+        Assert.Equal([0f, 0f, 1f], loadedLayers[0].Axis);
+    }
+
     private sealed class MinimalCpuHost : IHost
     {
         public string Name => "test-cpu";

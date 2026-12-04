@@ -188,6 +188,17 @@ public sealed class MeshOptimizerTests
     }
 
     [Fact]
+    public void BuildMeshletsFlexContinuesPastDisconnectedPocketsBelowMinTriangles()
+    {
+        (float[] pos, uint[] idx) = BuildSphere(16, 32);
+        int vCount = pos.Length / 3;
+        MeshletBuildResult res = MeshOptimizer.BuildMeshletsFlex(idx, pos, vCount, 128, 64, 128, 0.25f, 2.0f);
+        Assert.InRange(res.Meshlets.Length, 8, 9);
+        int undersized = res.Meshlets.Count(m => m.TriangleCount < 64);
+        Assert.True(undersized <= 1, $"Expected at most one trailing undersized meshlet, got {undersized} across {res.Meshlets.Length} meshlets.");
+    }
+
+    [Fact]
     public void ComputeSphereBoundsEnclosesEveryInputSphereTightly()
     {
         var next = TestHelpers.CreateRng(4242);

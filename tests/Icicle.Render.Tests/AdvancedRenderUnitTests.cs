@@ -168,6 +168,52 @@ public sealed class AdvancedRenderUnitTests
         Assert.Equal(1, streamer.Stats().Pages.Pinned);
     }
 
+    [Fact]
+    public async Task GeometryStreamerDropsDependentRequestsWhenAncestorLoadFails()
+    {
+        var store = new FakePageStore(maxVertices: 40);
+        var attempts = 0;
+        using var streamer = new GeometryStreamer(
+            session: null,
+            store,
+            (_, _) =>
+            {
+                attempts++;
+                return Task.FromException<byte[]>(new IOException("missing chunk"));
+            },
+            maxConcurrentLoads: 4,
+            maxMountsPerFrame: 4,
+            evictGraceFrames: 1,
+            onWorkReady: null,
+            waitForGpuWork: () => Task.CompletedTask);
+
+        var mesh = new GeometryMesh
+        {
+            VertexBase = 0,
+            StaticVertexBase = 0,
+            VertexCount = 3,
+            Bounds = [0, 0, 0, 1],
+            Aabb = [-1, -1, -1, 1, 1, 1],
+            Sections = [new GeometryMeshSection(0, 3, 1)],
+            FirstCluster = 0,
+            PageBase = 0,
+            PageCount = 3,
+            Streaming = new BakedMeshStreaming(
+            [
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 0, ClusterCount = 1, VertexCount = 3, Deps = [], ChunkId = "" },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 1, ClusterCount = 1, VertexCount = 10, Deps = [0], ChunkId = "p1" },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 2, ClusterCount = 1, VertexCount = 10, Deps = [1], ChunkId = "p2" },
+            ]),
+        };
+
+        streamer.RegisterMesh(1, mesh);
+        streamer.ProcessFeedback([0x80000000u, 0u, 100u], submittedFrame: 1);
+        await Task.Delay(30);
+        Assert.Equal(1, attempts);
+        Assert.Equal(0, streamer.Stats().Pages.Requested);
+        Assert.Equal(0, streamer.Stats().Pages.Loading);
+    }
+
     private sealed class StubNativeUpscaler(UpscaleKind kind, bool supported) : INativeUpscaler
     {
         public UpscaleKind Kind { get; } = kind;

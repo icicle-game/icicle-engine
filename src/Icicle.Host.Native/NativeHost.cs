@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using Icicle.Core;
 using Icicle.Gpu;
+using Icicle.IO;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Host.Native;
@@ -42,6 +43,8 @@ public sealed class NativeHost : IHost
 {
     private readonly long _startTicks = Stopwatch.GetTimestamp();
     private readonly Func<double>? _clock;
+    private readonly string? _root;
+    private readonly bool _customFiles;
 
     public NativeHost(NativeHostOptions? options = null)
     {
@@ -52,6 +55,8 @@ public sealed class NativeHost : IHost
         CanBlock = opts.CanBlock;
         CoreBudget = opts.CoreBudget ?? Math.Max(1, Environment.ProcessorCount);
         GpuBackend = opts.GpuBackend;
+        _root = opts.Root is not null ? Path.GetFullPath(opts.Root) : null;
+        _customFiles = opts.Files is not null;
         Files = opts.Files ?? (opts.Root is not null ? AssetMounts.CreateNativeFiles(opts.Root) : null);
         AssignIds = opts.AssignIds;
         Input = opts.Input;
@@ -89,9 +94,14 @@ public sealed class NativeHost : IHost
             ? _clock()
             : Stopwatch.GetElapsedTime(_startTicks).TotalMilliseconds;
 
-    /// <summary>Encodes <paramref name="image"/> as PNG and writes it through <see cref="Files"/>.</summary>
+    /// <summary>Encodes <paramref name="image"/> as PNG and writes it atomically (local host allows external output paths like <c>--out</c>).</summary>
     public Task WriteImageAsync(string path, RgbaImage image, CancellationToken cancellationToken = default)
     {
+        if (!_customFiles && _root is not null)
+        {
+            var target = Path.GetFullPath(path, _root);
+            return AtomicFile.WriteWholeAsync(target, NativePng.Encode(image), cancellationToken);
+        }
         if (Files is null)
             throw new IcicleError(IcicleErrorCodes.BadState, "The Native Host has no Files root configured.");
         return Files.WriteAsync(path, NativePng.Encode(image), cancellationToken);

@@ -491,10 +491,22 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
                 target.State = PageState.Unloaded;
                 target.Priority = 0u;
                 _requested.Remove(target);
+                _requested.RemoveWhere(req => DependsOn(req, target));
                 nextLoads = CollectLoadsToStartLocked();
             }
             LaunchLoads(nextLoads);
         }
+    }
+
+    private static bool DependsOn(StreamedPageEntry page, StreamedPageEntry candidate)
+    {
+        if (ReferenceEquals(page, candidate)) return true;
+        foreach (var depIdx in page.Meta.Deps)
+        {
+            if ((uint)depIdx < (uint)page.Owner.Pages.Count && DependsOn(page.Owner.Pages[depIdx], candidate))
+                return true;
+        }
+        return false;
     }
 
     private static bool DepsResident(StreamedPageEntry page)

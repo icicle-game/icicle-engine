@@ -1849,7 +1849,10 @@ public sealed partial class AssetStore : IDisposable
 
     public async Task<byte[]?> ReadChunkAsync(string sourcePath, string chunkId, CancellationToken cancellationToken = default)
     {
-        var norm = AssetPath.Normalize(sourcePath);
+        var (file, _) = AssetReference.SplitName(sourcePath);
+        if (AssetId.IsValid(file))
+            file = Index.PathOf(file) ?? file;
+        var norm = AssetPath.Normalize(file);
         var found = FindSource(norm);
         if (found is { Source: { IsBaked: true } bakedSrc, RelativePath: var rel })
             return await bakedSrc.ReadChunkAsync($"{rel}#{chunkId}", cancellationToken).ConfigureAwait(false);

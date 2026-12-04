@@ -504,4 +504,40 @@ public sealed class InspectionProtocolTests
         await client.ApplyWorldOpsAsync(toMid["inverse"]!.AsArray().DeepClone().AsArray());
         Assert.Equal(new[] { r1, r2, r3 }, app.World.Roots().Select(static e => e.Raw).ToArray());
     }
+
+    [Fact]
+    public async Task WriteMessagesAcceptsValuesFieldAndBoolFieldSchemaRoundTrips()
+    {
+        var ping = MessageDefinition.Define(
+            "test.Ping",
+            ComponentSchema.Create(("active", FieldSchema.Bool.Default(false)), ("count", FieldSchema.U32.Default(0u))));
+        var cfg = ResourceDefinition.Define(
+            "test.Toggle",
+            ComponentSchema.Create(("enabled", FieldSchema.Bool.Default(false))));
+        var extra = new PluginDefinition("test.msg", register: [ping, cfg]);
+
+        await using var app = CreateApp(extra: extra);
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var res = (await client.CallAsync("world.write_messages", new JsonObject
+        {
+            ["message"] = "test.Ping",
+            ["values"] = new JsonArray(new JsonObject { ["active"] = true, ["count"] = 3 }),
+        }))!.AsObject();
+        Assert.Equal(1, res["written"]!.GetValue<int>());
+
+        var readRes = (await client.CallAsync("world.read_messages", new JsonObject
+        {
+            ["message"] = "test.Ping",
+        }))!.AsObject();
+        var msgs = readRes["messages"]!.AsArray();
+        Assert.Single(msgs);
+        Assert.True(msgs[0]!["active"]!.GetValue<bool>());
+        Assert.Equal(3, msgs[0]!["count"]!.GetValue<int>());
+
+        app.World.InsertResource(cfg, ("enabled", 1u));
+        Assert.Equal(true, app.World.GetResource(cfg)["enabled"]);
+        Assert.Equal("boolean", FieldSchema.Bool.JsonSchema["type"]!.GetValue<string>());
+    }
 }

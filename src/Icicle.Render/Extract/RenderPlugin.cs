@@ -176,7 +176,7 @@ public static partial class RenderPlugin
                 ["dispatches"] = p.Dispatches,
                 ["accesses"] = accArr,
             };
-            if (p.Culled is not null) po["culled"] = p.Culled;
+            po["culled"] = p.Culled;
             if (bucketsObj.Count > 0) po["drawBuckets"] = bucketsObj;
             passesArr.Add((JsonNode?)po);
         }

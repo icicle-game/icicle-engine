@@ -89,14 +89,14 @@ public static class GiResources
     public static ResourceDefinition GlobalIllumination { get; } = ResourceDefinition.Define(
         "icicle.GlobalIllumination",
         ComponentSchema.Create(
-            ("enabled", FieldSchema.U32.Default(0u)),
+            ("enabled", FieldSchema.Bool.Default(false)),
             ("preset", FieldSchema.EnumOf("medium", "test", "low", "high")),
             ("giIntensity", FieldSchema.F32.Default(1f).Bounds(0, 16)),
             ("hysteresis", FieldSchema.F32.Default(0.98f).Bounds(0, 0.99)),
             ("normalBias", FieldSchema.F32.Default(0.2f).Bounds(0, 2)),
             ("viewBias", FieldSchema.F32.Default(0.1f).Bounds(0, 2)),
             ("bounceIntensity", FieldSchema.F32.Default(1f).Bounds(0, 2)),
-            ("relocationEnabled", FieldSchema.U32.Default(1u)),
+            ("relocationEnabled", FieldSchema.Bool.Default(true)),
             ("cascadeRadii", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 0f, 0f })),
             ("debugProbeRadius", FieldSchema.F32.Default(0.15f).Bounds(0.01, 2))));
 

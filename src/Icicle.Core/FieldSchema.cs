@@ -11,6 +11,7 @@ public enum FieldKind
     F32,
     I32,
     U32,
+    Bool,
     Entity,
     Asset,
     Enum,
@@ -285,6 +286,18 @@ public sealed class FieldSchema
         new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = (long)uint.MaxValue },
         (words, at, value) => words[at] = ToUInt(value),
         (words, at) => words[at]);
+
+    public static FieldSchema Bool { get; } = new(
+        FieldKind.Bool,
+        4,
+        4,
+        new JsonObject { ["type"] = "boolean" },
+        (words, at, value) => words[at] = value switch
+        {
+            bool b => b ? 1u : 0u,
+            _ => ToUInt(value) != 0u ? 1u : 0u,
+        },
+        (words, at) => words[at] != 0u);
 
     private static FieldSchema MakeFloatComposite(FieldKind kind, int count, int align, int size, Func<int, int> wordAt)
     {

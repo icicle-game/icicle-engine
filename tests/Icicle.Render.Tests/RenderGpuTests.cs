@@ -366,7 +366,9 @@ public sealed class RenderGpuTests
         Assert.InRange(bounds["max"]!.AsArray()[0]!.GetValue<double>(), 0.49, 0.51);
 
         var snap = (await CallRpcAsync(app, "render.graph_snapshot"))!.AsObject();
-        Assert.True(snap["passes"]!.AsArray().Count >= 4);
+        var snapPasses = snap["passes"]!.AsArray();
+        Assert.True(snapPasses.Count >= 4);
+        Assert.All(snapPasses, p => Assert.True(p!.AsObject().ContainsKey("culled")));
         var dev = (await CallRpcAsync(app, "render.device_info"))!.AsObject();
         Assert.Equal("vulkan-llvmpipe", dev["backend"]!.GetValue<string>());
         Assert.NotNull(await CallRpcAsync(app, "render.frame_stats"));

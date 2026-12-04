@@ -11,7 +11,7 @@ namespace Icicle.Render.Extract;
 /// <summary>Core render asset kinds: <c>icicle.mesh</c> (v4), <c>icicle.texture</c>, and <c>icicle.material</c>.</summary>
 public static class RenderAssets
 {
-    public const string MaterialSuffix = ".mat";
+    public const string MaterialSuffix = AssetSuffixes.Material;
 
     public static IReadOnlyList<ShadingModelDefinition> ShadingModelsOf(IRegistry registry)
     {
@@ -62,7 +62,7 @@ public static class RenderAssets
         decode: static (bytes, ctx) =>
         {
             var models = ShadingModelsOf(ctx.Registry);
-            var text = Encoding.UTF8.GetString(bytes);
+            var text = AssetId.WithoutAssetId(Encoding.UTF8.GetString(bytes));
             JsonNode? parsed = text.TrimStart().StartsWith('{')
                 ? JsonNode.Parse(text)
                 : TomlCodec.Parse(text);

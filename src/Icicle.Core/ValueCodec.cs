@@ -147,6 +147,7 @@ public static partial class ValueCodec
             FieldKind.F32 => JsonValue.Create(ShortestF32((float)value)),
             FieldKind.I32 => JsonValue.Create((int)value),
             FieldKind.U32 => JsonValue.Create((uint)value),
+            FieldKind.Bool => JsonValue.Create((bool)value),
             FieldKind.Enum or FieldKind.FixedString => JsonValue.Create((string)value),
             _ => FieldSchema.ValueToJson(field, value),
         };
@@ -417,6 +418,13 @@ public static partial class ValueCodec
             if (!JsonSchemaValidator.TryGetString(raw, out var str) || Encoding.UTF8.GetByteCount(str) > field.Size)
                 throw new SceneError(at, $"must be a string of at most {field.Size} UTF-8 bytes");
             return str;
+        }
+
+        if (field.Kind == FieldKind.Bool)
+        {
+            if (raw is JsonValue bv && bv.TryGetValue<bool>(out var b))
+                return b;
+            throw new SceneError(at, "must be a boolean");
         }
 
         var schema = field.JsonSchema;

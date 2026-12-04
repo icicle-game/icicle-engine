@@ -244,6 +244,9 @@ public sealed class AssetAndSceneTests
             Assert.Equal("box:8:s=1", app.Assets.GetData<string>(hm));
             var chunk = await app.Assets.ReadChunkAsync("assets/cube.glb", "lod0");
             Assert.Equal([1, 2, 3, 4], chunk);
+            var cubeId = app.Assets.Index.IdOf("assets/cube.glb");
+            Assert.NotNull(cubeId);
+            Assert.Equal([1, 2, 3, 4], await app.Assets.ReadChunkAsync($"{cubeId}#mesh/Box", "lod0"));
 
             // Reload hits ImportCache without re-running importer!
             app.Assets.Reload("game.mesh:assets/cube.glb#mesh/Box");

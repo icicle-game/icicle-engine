@@ -114,6 +114,24 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeHost_WriteImageAsync_WritesOutsideProjectRoot()
+    {
+        var projRoot = MakeDir("proj-root");
+        var outDir = MakeDir("external-out");
+        var outPath = Path.Combine(outDir, "shot.png");
+        var host = new NativeHost(new NativeHostOptions { Root = projRoot });
+        var img = new RgbaImage(1, 1, [255, 128, 64, 255]);
+
+        await host.WriteImageAsync(outPath, img);
+
+        Assert.True(File.Exists(outPath));
+        var decoded = NativePng.Decode(await File.ReadAllBytesAsync(outPath));
+        Assert.Equal(1, decoded.Width);
+        Assert.Equal(1, decoded.Height);
+        Assert.Equal(img.Data, decoded.Data);
+    }
+
+    [Fact]
     public async Task FileAssetSource_AndBakedDirectoryPlugin_ReadWriteAndScanIds()
     {
         var root = MakeDir("proj-src");

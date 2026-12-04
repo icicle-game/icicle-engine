@@ -479,6 +479,28 @@ public static class MeshOptimizer
                     }
                 }
 
+                if (bestTri < 0 && remaining > 0 && vCount + 3 <= maxVertices)
+                {
+                    while (seedCursor < triCount && emitted[seedOrder[seedCursor]])
+                        seedCursor++;
+                    double bestFallbackSq = checkSplit ? splitDistSq : double.PositiveInfinity;
+                    for (int si = seedCursor; si < triCount; si++)
+                    {
+                        int t = seedOrder[si];
+                        if (emitted[t])
+                            continue;
+                        double dx = triCenter[t * 3] - avgCx;
+                        double dy = triCenter[t * 3 + 1] - avgCy;
+                        double dz = triCenter[t * 3 + 2] - avgCz;
+                        double d = dx * dx + dy * dy + dz * dz;
+                        if (d < bestFallbackSq || (d == bestFallbackSq && !double.IsInfinity(d) && (bestTri < 0 || t < bestTri)))
+                        {
+                            bestFallbackSq = d;
+                            bestTri = t;
+                        }
+                    }
+                }
+
                 if (bestTri < 0)
                     break;
                 EmitTriangle(bestTri, indices);

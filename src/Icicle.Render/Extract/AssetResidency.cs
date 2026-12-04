@@ -506,7 +506,7 @@ public static class AssetResidencyPlugin
                 assetsArr.Add((JsonNode?)aObj);
             }
 
-            return new JsonObject
+            var result = new JsonObject
             {
                 ["geometry"] = new JsonObject
                 {
@@ -522,6 +522,31 @@ public static class AssetResidencyPlugin
                 ["texturePages"] = pagesArr,
                 ["assets"] = assetsArr,
             };
+            var streaming = residency.Streamer.Stats();
+            if (streaming.Pages.Total > 0)
+            {
+                var stBytes = new JsonObject { ["resident"] = streaming.Bytes.Resident };
+                if (streaming.Bytes.Budget is ulong sb) stBytes["budget"] = sb;
+                result["streaming"] = new JsonObject
+                {
+                    ["pages"] = new JsonObject
+                    {
+                        ["total"] = streaming.Pages.Total,
+                        ["resident"] = streaming.Pages.Resident,
+                        ["pinned"] = streaming.Pages.Pinned,
+                        ["loading"] = streaming.Pages.Loading,
+                        ["requested"] = streaming.Pages.Requested,
+                    },
+                    ["bytes"] = stBytes,
+                    ["counters"] = new JsonObject
+                    {
+                        ["loads"] = streaming.Counters.Loads,
+                        ["evictions"] = streaming.Counters.Evictions,
+                        ["hits"] = streaming.Counters.Hits,
+                    },
+                };
+            }
+            return result;
         });
 
     public static PluginDefinition Plugin { get; } = new(

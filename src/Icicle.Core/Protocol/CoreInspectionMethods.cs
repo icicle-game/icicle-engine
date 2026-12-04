@@ -827,16 +827,16 @@ public static class CoreInspectionMethods
             new Dictionary<string, JsonObject>
             {
                 ["message"] = Str,
-                ["messages"] = new JsonObject { ["type"] = "array", ["items"] = Open },
+                ["values"] = new JsonObject { ["type"] = "array", ["items"] = Open },
             },
-            required: ["message", "messages"]),
+            required: ["message", "values"]),
         Open,
         static (p, ctx) =>
         {
             var w = ctx.App.World;
             var msgId = p["message"]!.GetValue<string>();
             var msg = ResolveMessage(w, msgId, "message");
-            var list = (JsonArray)p["messages"]!;
+            var list = (JsonArray)p["values"]!;
             var decoded = new List<Dictionary<string, object?>>(list.Count);
             try
             {
@@ -845,7 +845,7 @@ public static class CoreInspectionMethods
                     var d = ValueCodec.DecodeFields(
                         msg.Schema,
                         list[i],
-                        $"messages[{i}]",
+                        $"values[{i}]",
                         (raw, at) => raw is null ? Entity.None : ValueCodec.ResolveEntity(w, raw, at),
                         (aNode, at, kind) => ValueCodec.ResolveAssetLeaf(w, aNode, at, kind, allowInline: false));
                     decoded.Add(d);

@@ -297,14 +297,7 @@ public static class SpriteComponents
             {
                 if (item is not JsonObject obj) continue;
                 var name = obj["name"]?.GetValue<string>() ?? "default";
-                var axis = obj["axis"] is JsonArray aa && aa.Count >= 3
-                    ? new[]
-                    {
-                        Convert.ToSingle(aa[0]!.GetValue<double>(), CultureInfo.InvariantCulture),
-                        Convert.ToSingle(aa[1]!.GetValue<double>(), CultureInfo.InvariantCulture),
-                        Convert.ToSingle(aa[2]!.GetValue<double>(), CultureInfo.InvariantCulture),
-                    }
-                    : [0f, 0f, 1f];
+                var axis = RenderJson.OptFloatArray(obj, "axis", 3) ?? [0f, 0f, 1f];
                 result.Add(new SortingLayer(name, axis));
             }
             return result.Count > 0 ? result.ToArray() : new[] { new SortingLayer("default", [0f, 0f, 1f]) };
