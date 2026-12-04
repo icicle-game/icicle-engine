@@ -437,6 +437,31 @@ public sealed class RenderUnitTests
         Assert.Equal("icicle.sceneColor", PublishedResources.SceneColor);
     }
 
+    [Fact]
+    public void MaterialCodecAcceptsInMemoryNumericJsonValuePrimitives()
+    {
+        var mat = MaterialCodec.Read(
+            new JsonObject
+            {
+                ["shadingModel"] = "icicle.pbr@2",
+                ["params"] = new JsonObject
+                {
+                    ["baseColorFactor"] = new JsonArray
+                    {
+                        (JsonNode?)JsonValue.Create(1),
+                        (JsonNode?)JsonValue.Create(0.5f),
+                        (JsonNode?)JsonValue.Create(0L),
+                        (JsonNode?)JsonValue.Create(1.0),
+                    },
+                    ["roughnessFactor"] = JsonValue.Create(1),
+                    ["baseColorTextureTexCoord"] = JsonValue.Create(1),
+                },
+            },
+            BuiltInShadingModels.All);
+        Assert.Equal("icicle.pbr", mat.ShadingModel);
+        Assert.Equal(1, mat.Params["baseColorTextureTexCoord"]!.GetValue<int>());
+    }
+
     private sealed class MinimalCpuHost : IHost
     {
         public string Name => "test-cpu";

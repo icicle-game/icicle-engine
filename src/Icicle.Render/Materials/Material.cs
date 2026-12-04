@@ -320,8 +320,16 @@ public static partial class MaterialCodec
 
     private static bool TryGetNumber(JsonValue v, out double number)
     {
-        if (v.GetValueKind() == JsonValueKind.Number && v.TryGetValue<double>(out number))
-            return double.IsFinite(number);
+        if (v.GetValueKind() == JsonValueKind.Number)
+        {
+            if (v.TryGetValue<double>(out number)) return double.IsFinite(number);
+            if (v.TryGetValue<float>(out var f)) { number = f; return double.IsFinite(number); }
+            if (v.TryGetValue<int>(out var i)) { number = i; return true; }
+            if (v.TryGetValue<long>(out var l)) { number = l; return true; }
+            if (v.TryGetValue<uint>(out var ui)) { number = ui; return true; }
+            if (v.TryGetValue<ulong>(out var ul)) { number = ul; return true; }
+            if (v.TryGetValue<decimal>(out var m)) { number = (double)m; return double.IsFinite(number); }
+        }
         number = 0;
         return false;
     }
