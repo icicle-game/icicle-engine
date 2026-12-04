@@ -28,6 +28,9 @@ import {
   StepNumber,
   schema,
   type Tuple,
+  UPSCALE_KINDS,
+  UPSCALE_PREFERENCES,
+  UPSCALE_QUALITIES,
   type UpscaleQuality,
   type UpscalerKind,
   type UpscalingOptions,
@@ -210,7 +213,7 @@ function availableUpscalersOf(
 ): UpscalerKind[] {
   const list: UpscalerKind[] = [];
   if (nativeUpscaler?.isSupported(adapterInfo)) list.push(nativeUpscaler.kind);
-  list.push("wgsl-fsr", "wgsl-fsr1");
+  list.push("tsr", "wgsl-fsr", "wgsl-fsr1");
   return list;
 }
 
@@ -220,10 +223,12 @@ function resolveRequestedBackend(
   adapterInfo: Optional<GPUAdapterInfo>,
 ): Optional<UpscalerKind> {
   if (requested === "none") return undefined;
-  if (requested === "wgsl-fsr" || requested === "wgsl-fsr1") return requested;
+  if (requested === "tsr" || requested === "wgsl-fsr" || requested === "wgsl-fsr1") {
+    return requested;
+  }
   const nativeReady = Boolean(nativeUpscaler?.isSupported(adapterInfo));
   if (requested === "auto") {
-    return nativeReady && nativeUpscaler ? nativeUpscaler.kind : "wgsl-fsr";
+    return nativeReady && nativeUpscaler ? nativeUpscaler.kind : "tsr";
   }
   return nativeReady && nativeUpscaler && nativeUpscaler.kind === requested
     ? nativeUpscaler.kind
@@ -658,27 +663,9 @@ const gridSchema: Schema<Nullable<GridSettings>> = schema.raw(
   (v, path) => (v === null ? undefined : gridObject.check(v, path)),
 );
 
-const upscaleBackends = [
-  "auto",
-  "none",
-  "wgsl-fsr1",
-  "wgsl-fsr",
-  "dlss",
-  "fsr3",
-  "fsr4",
-  "xess",
-  "directsr",
-  "metalfx",
-] as const;
+const upscaleBackends = UPSCALE_PREFERENCES;
 
-const upscaleQualities = [
-  "nativeAA",
-  "ultraQuality",
-  "quality",
-  "balanced",
-  "performance",
-  "ultraPerformance",
-] as const;
+const upscaleQualities = UPSCALE_QUALITIES;
 
 /** A Window's requested upscaling, its defaults filled in; off when none was requested. */
 function requestedUpscaling(options: Optional<UpscalingOptions>): WindowUpscaling {
@@ -714,17 +701,7 @@ const viewInfo = defineMethod({
         renderSize: schema.optional(numbers),
         upscaler: schema.optional(
           schema.object({
-            backend: schema.enum(
-              "none",
-              "wgsl-fsr1",
-              "wgsl-fsr",
-              "dlss",
-              "fsr3",
-              "fsr4",
-              "xess",
-              "directsr",
-              "metalfx",
-            ),
+            backend: schema.enum(...UPSCALE_KINDS),
             requestedBackend: schema.optional(schema.enum(...upscaleBackends)),
             quality: schema.enum(...upscaleQualities),
             renderScale: schema.number(),

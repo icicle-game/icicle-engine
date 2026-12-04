@@ -296,12 +296,68 @@ describe("desktop native upscaler adapter", () => {
     const okAuto = diagnoseDesktopUpscaler("auto", probe);
     expect(okAuto).toMatchObject({ requested: "auto", available: true, resolved: "xess" });
 
-    // Software adapter cannot run hardware native upscalers; auto resolves to wgsl-fsr and explicit native rejects.
+    // Software adapter cannot run hardware native upscalers; auto resolves to tsr and explicit native rejects.
     const swXess = diagnoseDesktopUpscaler("xess", probe, { adapter: "software" });
     expect(swXess.available).toBe(false);
     expect(swXess.reason).toContain("software");
     const swAuto = diagnoseDesktopUpscaler("auto", probe, { adapter: "software" });
-    expect(swAuto).toMatchObject({ requested: "auto", available: true, resolved: "wgsl-fsr" });
+    expect(swAuto).toMatchObject({ requested: "auto", available: true, resolved: "tsr" });
+    expect(swAuto.availableBackends).toContain("tsr");
+
+    // Hardware Vulkan with only builtin-vulkan-compute defaults to tsr in auto mode, while explicit fsr3 stays available.
+    const builtinAddon = fakeAddon({
+      probeVulkan: () => ({
+        available: true,
+        loaderPath: "libvulkan.so.1",
+        error: "",
+        devices: [],
+      }),
+      probeUpscalers: () => ({
+        platform: "linux",
+        preferredNative: "fsr3",
+        backends: [
+          {
+            kind: "fsr3",
+            displayName: "AMD FSR 3.1 (Vulkan Compute)",
+            available: true,
+            reason: "Ready",
+            libraryName: "builtin-vulkan-compute",
+            libraryPath: "vulkan-compute-spirv",
+            hardwareMatch: true,
+            jitterSign: 1,
+            mipBiasOffset: -1,
+            mvScaleMode: "pixels",
+            temporal: true,
+            supportsDynamicResolution: true,
+            supportsReactiveMask: true,
+            supportsExposureTexture: false,
+            supportsAutoExposure: false,
+            supportsSharpness: true,
+            preservesAlpha: false,
+            requiresCameraParams: true,
+            hardwareDetails: "Mock GPU",
+          },
+        ],
+      }),
+    });
+    const builtinProbe = probeDesktopUpscalers(builtinAddon);
+    expect(diagnoseDesktopUpscaler("auto", builtinProbe)).toMatchObject({
+      requested: "auto",
+      available: true,
+      resolved: "tsr",
+    });
+    expect(diagnoseDesktopUpscaler("fsr3", builtinProbe)).toMatchObject({
+      requested: "fsr3",
+      available: true,
+      resolved: "fsr3",
+    });
+    expect(
+      createDesktopNativeUpscaler({ preference: "auto", addon: builtinAddon }).isSupported(),
+    ).toBe(false);
+    expect(
+      createDesktopNativeUpscaler({ preference: "fsr3", addon: builtinAddon }).isSupported(),
+    ).toBe(true);
+    expect(createDesktopNativeUpscaler({ preference: "tsr", addon }).isSupported()).toBe(false);
 
     // Live host probe: metalfx is never available on Linux/Windows; wgsl-fsr is always available.
     const liveProbe = probeDesktopUpscalers();

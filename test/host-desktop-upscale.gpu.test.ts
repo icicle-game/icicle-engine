@@ -57,12 +57,16 @@ const DesktopSceneAssets = definePlugin({
   ],
 });
 
-test("the desktop App Host drives RenderPlugins with upscaling enabled, dispatching native Vulkan Compute on hardware or WGSL FSR on software", async () => {
+test("the desktop App Host drives RenderPlugins with upscaling enabled, selecting an external vendor SDK or WGSL TSR in auto mode", async () => {
   const probe = probeDesktopUpscalers();
-  const expectedBackend =
-    activeAdapter === "hardware" && probe.upscalers.preferredNative
-      ? probe.upscalers.preferredNative
-      : "wgsl-fsr";
+  const preferred = probe.upscalers.backends.find(
+    (b) =>
+      b.kind === probe.upscalers.preferredNative &&
+      b.available &&
+      b.hardwareMatch &&
+      b.libraryName !== "builtin-vulkan-compute",
+  );
+  const expectedBackend = activeAdapter === "hardware" && preferred ? preferred.kind : "tsr";
 
   let game: Optional<PluginContext>;
   const desktop = await createDesktopAppHost({

@@ -63,6 +63,7 @@ export interface SettingsHost {
 /** The upscalers `viewport.upscaling` asks for; main refuses one it does not have. */
 export const UPSCALER_CHOICES = [
   "auto",
+  "tsr",
   "wgsl-fsr",
   "wgsl-fsr1",
   "fsr3",

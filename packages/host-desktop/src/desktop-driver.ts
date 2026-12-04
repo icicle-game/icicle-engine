@@ -111,7 +111,10 @@ export async function createDesktopAppHost(
   };
   const { upscaler: preference = "auto", editor } = options;
   const upscaler =
-    preference === "none" || preference === "wgsl-fsr" || preference === "wgsl-fsr1"
+    preference === "none" ||
+    preference === "tsr" ||
+    preference === "wgsl-fsr" ||
+    preference === "wgsl-fsr1"
       ? undefined
       : createDesktopNativeUpscaler({ preference, addon });
   const window = createNativeWindow(addon, {

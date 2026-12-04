@@ -7,6 +7,8 @@ import {
   jitterPhaseCount,
   queryDefaultUpscaleResolution,
   recommendedMipBias,
+  UPSCALE_KINDS,
+  UPSCALE_PREFERENCES,
 } from "./upscale.ts";
 
 describe("upscale math contract", () => {
@@ -96,6 +98,12 @@ describe("upscale math contract", () => {
     expect(res.renderHeight).toBe(540);
     expect(res.jitterPhaseCount).toBe(32);
     expect(res.recommendedMipBias).toBeCloseTo(-2.0, 5);
+
+    expect(UPSCALE_KINDS).toContain("tsr");
+    expect(UPSCALE_PREFERENCES).toContain("tsr");
+    expect(defaultScaleDivisor("quality")).toBe(1.5);
+    expect(recommendedMipBias(960, 1920)).toBeCloseTo(-2.0, 5);
+    expect(recommendedMipBias(960, 1920, "tsr")).toBeCloseTo(-2.0, 5);
   });
 });
 

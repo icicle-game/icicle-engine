@@ -378,7 +378,7 @@ describe("upscaling pipeline", () => {
     );
     await app.dispose();
 
-    // Unsupported native upscaler must fall back to wgsl-fsr without calling createContext.
+    // Unsupported native upscaler must fall back to tsr without calling createContext.
     supported = false;
     const prevCreated = createdConfigs.length;
     const fallbackScene = await startScene({ width: 64, height: 64, upscaler: mockNative });
@@ -392,7 +392,7 @@ describe("upscaling pipeline", () => {
     fallbackScene.app.step(1 / 60);
     expect(createdConfigs.length).toBe(prevCreated);
     const fbSnap = await fallbackScene.client.call("render.graph_snapshot", {});
-    expect(fbSnap.passes.some((p) => p.id.includes("upscale.fsr.accumulate"))).toBe(true);
+    expect(fbSnap.passes.some((p) => p.id.includes("upscale.tsr.accumulate"))).toBe(true);
     await fallbackScene.app.dispose();
   });
 
@@ -674,12 +674,12 @@ describe("upscaling pipeline", () => {
     expect(shotFirst.likelyBlank).toBe(false);
     expect(shotFirst.meanColor[2] as number).toBeGreaterThan(20);
 
-    // Next step switches cleanly to WGSL FSR without retrying the failed native context.
+    // Next step switches cleanly to WGSL TSR without retrying the failed native context.
     const callsAfterFallback = evalCalls.value;
     app.step(1 / 60);
     expect(evalCalls.value).toBe(callsAfterFallback);
     const snap = await client.call("render.graph_snapshot", {});
-    expect(snap.passes.some((p) => p.id.includes("upscale.fsr.accumulate"))).toBe(true);
+    expect(snap.passes.some((p) => p.id.includes("upscale.tsr.accumulate"))).toBe(true);
     const shotNext = await client.call("render.screenshot", { path: "native-false-next.png" });
     expect(shotNext.likelyBlank).toBe(false);
 
@@ -803,6 +803,55 @@ describe("upscaling pipeline", () => {
       Math.abs((a[onFloorAxis + 1] as number) - (off[onFloorAxis + 1] as number)) +
       Math.abs((a[onFloorAxis + 2] as number) - (off[onFloorAxis + 2] as number));
     expect(axisBoost).toBeGreaterThan(80);
+    await app.dispose();
+  });
+
+  test("wgsl tsr accumulates steadily across jitter phases, preserves alpha, handles RCAS and disocclusion, and is the auto default", async () => {
+    const { app, client, images, red } = await startScene({ width: 96, height: 64 });
+    await client.call("render.set_upscaling", {
+      enabled: true,
+      backend: "auto",
+      quality: "performance",
+      sharpness: 0.25,
+    });
+    const info = await client.call("render.view_info", {});
+    expect(info.views[0]?.upscaler?.backend).toBe("tsr");
+
+    app.step(1 / 60);
+    await client.call("render.ready", {});
+    for (let i = 0; i < 6; i++) app.step(1 / 60);
+
+    const snap = await client.call("render.graph_snapshot", {});
+    expect(snap.passes.some((p) => p.id.includes("upscale.tsr.accumulate"))).toBe(true);
+    expect(snap.passes.some((p) => p.id.includes("rcas"))).toBe(true);
+
+    await client.call("render.screenshot", { path: "tsr-a.png" });
+    app.step(1 / 60);
+    await client.call("render.screenshot", { path: "tsr-b.png" });
+    const a = images.get("tsr-a.png")?.data;
+    const b = images.get("tsr-b.png")?.data;
+    expect(a).toBeDefined();
+    expect(b).toBeDefined();
+    if (a && b) {
+      expect(a[3]).toBe(255);
+      expect(meanAbsDiff(a, b)).toBeLessThan(1.5);
+    }
+
+    // Disocclusion: move the left quad away so its former region recovers the background promptly.
+    app.world.insert(red, Transform, { translation: [12, 0, 0] });
+    app.step(1 / 60);
+    const moved = await client.call("render.screenshot", { path: "tsr-moved.png" });
+    expect(moved.failedPipelines).toBeUndefined();
+    const m = images.get("tsr-moved.png")?.data;
+    if (a && m) {
+      const sample = (32 * 96 + 34) * 4;
+      const bg = (2 * 96 + 2) * 4;
+      expect(Math.abs((a[sample + 2] as number) - (a[bg + 2] as number))).toBeGreaterThan(40);
+      expect(Math.abs((m[sample] as number) - (m[bg] as number))).toBeLessThan(15);
+      expect(Math.abs((m[sample + 1] as number) - (m[bg + 1] as number))).toBeLessThan(15);
+      expect(Math.abs((m[sample + 2] as number) - (m[bg + 2] as number))).toBeLessThan(15);
+    }
+
     await app.dispose();
   });
 });

@@ -3,6 +3,7 @@ import type { Access, GpuSession, ViewFeature } from "@icicle-engine/gpu";
 import { cameraView, type NativeUpscaler, type NativeUpscalerContext } from "../extract/camera.ts";
 import { createWgslFsr } from "./wgsl-fsr.ts";
 import { createWgslFsr1, createWgslRcas } from "./wgsl-fsr1.ts";
+import { createWgslTsr } from "./wgsl-tsr.ts";
 
 /** Options for constructing the `icicle.upscale` Render Feature directly. */
 export interface UpscaleFeatureOptions {
@@ -47,9 +48,9 @@ const nativeUpscaling = (): NativeUpscaling => ({
  * particles, and before `icicle.tonemap`.
  *
  * - Zero overhead when upscaling is disabled on a View (adds no passes and publishes nothing).
- * - Uses `Host.upscaler` via `graph.externalPass` when supported and selected. A redraw runs `wgsl-fsr`
+ * - Uses `Host.upscaler` via `graph.externalPass` when supported and selected. A redraw runs `tsr`
  *   from no history in its place: a native context keeps its own, which every evaluation advances.
- * - Falls back seamlessly to `wgsl-fsr` (or runs `wgsl-fsr1` when requested) on pure WebGPU Hosts.
+ * - Defaults to pure WGSL `tsr` (or runs `wgsl-fsr` / `wgsl-fsr1` when requested) on pure WebGPU Hosts.
  */
 export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeature {
   const { session, upscaler } = options;
@@ -58,6 +59,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
   const rcas = createWgslRcas(session);
   const fsr1 = createWgslFsr1(session, rcas);
   const fsr = createWgslFsr(session, rcas);
+  const tsr = createWgslTsr(session, rcas);
 
   return {
     id: "icicle.upscale",
@@ -110,7 +112,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
           } catch {
             // Without a context for its key, the View falls back below until the key changes.
           }
-          fsr.warmUp();
+          tsr.warmUp();
         }
 
         const activeCtx = native.context;
@@ -166,7 +168,7 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
               }
               if (!executed) {
                 native.destroy();
-                fsr.warmUp();
+                tsr.warmUp();
                 fsr1.dispatchFallback(
                   r.texture(sceneColor),
                   r.texture(output),
@@ -188,7 +190,8 @@ export function createUpscaleFeature(options: UpscaleFeatureOptions): ViewFeatur
         return;
       }
 
-      const out = fsr.encode(graph, {
+      const temporal = cfg.backend === "wgsl-fsr" ? fsr : tsr;
+      const out = temporal.encode(graph, {
         color: sceneColor,
         depth: sceneDepth,
         motionVectors,

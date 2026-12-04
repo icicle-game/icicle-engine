@@ -431,6 +431,7 @@ export {
   type WgslFsr1,
   type WgslRcas,
 } from "./upscale/wgsl-fsr1.ts";
+export { createWgslTsr, type WgslTsr, type WgslTsrDispatch } from "./upscale/wgsl-tsr.ts";
 export { barycentricsLibrary } from "./visibility-buffer/barycentrics.wesl.ts";
 export {
   createVisibilityBuffer,

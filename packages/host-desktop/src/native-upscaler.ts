@@ -44,6 +44,26 @@ export interface DesktopNativeUpscalerOptions {
   readonly addon?: Optional<DesktopNativeAddon>;
 }
 
+const BUILTIN_VULKAN_COMPUTE_LIB = "builtin-vulkan-compute";
+
+function isWgslOrNone(
+  preference: "auto" | UpscalerKind,
+): preference is "none" | "tsr" | "wgsl-fsr" | "wgsl-fsr1" {
+  return (
+    preference === "none" ||
+    preference === "tsr" ||
+    preference === "wgsl-fsr" ||
+    preference === "wgsl-fsr1"
+  );
+}
+
+/** True when a native entry is backed by an external vendor SDK rather than the built-in Vulkan compute fallback. */
+function isExternalVendorSdk(entry: Optional<NativeUpscalerProbeEntry>): boolean {
+  return Boolean(
+    entry?.available && entry.hardwareMatch && entry.libraryName !== BUILTIN_VULKAN_COMPUTE_LIB,
+  );
+}
+
 const autoPriority: readonly UpscalerKind[] = [
   "dlss",
   "xess",
@@ -117,7 +137,7 @@ function summarizeHardware(vulkan: VulkanProbeResult): Optional<string> {
 
 /**
  * Evaluates whether `preference` can run on the current desktop host without silent fallback.
- * `"auto"` always succeeds by selecting the preferred available native backend or `"wgsl-fsr"`.
+ * `"auto"` always succeeds by selecting an available external vendor SDK or defaulting to `"tsr"`.
  * Explicit native backends (`xess`, `dlss`, `fsr4`, `fsr3`, `directsr`, `metalfx`) fail with
  * hardware and library diagnostics when unavailable so callers can report the error and re-select.
  */
@@ -133,10 +153,10 @@ export function diagnoseDesktopUpscaler(
       if (backend.available && backend.hardwareMatch) availableBackends.push(backend.kind);
     }
   }
-  availableBackends.push("wgsl-fsr", "wgsl-fsr1");
+  availableBackends.push("tsr", "wgsl-fsr", "wgsl-fsr1");
   const hardwareSummary = summarizeHardware(probe.vulkan);
 
-  if (preference === "none" || preference === "wgsl-fsr" || preference === "wgsl-fsr1") {
+  if (isWgslOrNone(preference)) {
     return {
       requested: preference,
       available: true,
@@ -146,13 +166,19 @@ export function diagnoseDesktopUpscaler(
     };
   }
   if (preference === "auto") {
-    const preferred = isSoftwareAdapter
+    const byKind = new Map(probe.upscalers.backends.map((b) => [b.kind, b]));
+    const preferredEntry = isSoftwareAdapter
       ? undefined
-      : availableBackends.find((k) => k === probe.upscalers.preferredNative);
+      : ((probe.upscalers.preferredNative
+          ? (() => {
+              const candidate = byKind.get(probe.upscalers.preferredNative);
+              return isExternalVendorSdk(candidate) ? candidate : undefined;
+            })()
+          : undefined) ?? autoPriority.map((k) => byKind.get(k)).find(isExternalVendorSdk));
     return {
       requested: "auto",
       available: true,
-      resolved: preferred ?? "wgsl-fsr",
+      resolved: preferredEntry?.kind ?? "tsr",
       availableBackends,
       ...(hardwareSummary ? { hardwareSummary } : {}),
     };
@@ -220,9 +246,7 @@ export function createDesktopNativeUpscaler(
 
   let selected: Optional<NativeUpscalerProbeEntry>;
   if (preference === "auto") {
-    selected =
-      autoPriority.map((k) => byKind.get(k)).find((entry) => entry?.available === true) ??
-      autoPriority.map((k) => byKind.get(k)).find((entry) => entry !== undefined);
+    selected = autoPriority.map((k) => byKind.get(k)).find(isExternalVendorSdk);
   } else {
     selected = byKind.get(preference);
   }
@@ -237,7 +261,7 @@ export function createDesktopNativeUpscaler(
     capabilities,
     isSupported(adapterInfo?: GPUAdapterInfo): boolean {
       if (!selected?.available) return false;
-      if (preference === "none" || preference === "wgsl-fsr" || preference === "wgsl-fsr1") {
+      if (isWgslOrNone(preference)) {
         return false;
       }
       return adapterMatchesVendor(selected.kind, adapterInfo);

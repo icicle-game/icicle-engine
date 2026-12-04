@@ -175,7 +175,7 @@ test("auto backend selects a supported native upscaler and falls back to wgsl-fs
 
   supported = false;
   views.setUpscaling("main", { enabled: true, backend: "auto", quality: "quality" });
-  expect(views.views[0]?.upscaling?.backend).toBe("wgsl-fsr");
+  expect(views.views[0]?.upscaling?.backend).toBe("tsr");
   expect(views.views[0]?.renderSize).toEqual([1133, 567]);
 
   await app.dispose();
@@ -318,9 +318,20 @@ test("explicit unavailable backend rejects without fallback and preserves previo
   });
   const autoInfo = await client.call("render.view_info", {});
   expect(autoInfo.views[0]?.upscaler).toMatchObject({
-    backend: "wgsl-fsr",
+    backend: "tsr",
     requestedBackend: "auto",
     quality: "quality",
+  });
+
+  await client.call("render.set_upscaling", {
+    enabled: true,
+    backend: "tsr",
+    quality: "balanced",
+  });
+  const tsrInfo = await client.call("render.view_info", {});
+  expect(tsrInfo.views[0]?.upscaler).toMatchObject({
+    backend: "tsr",
+    quality: "balanced",
   });
 
   await app.dispose();

@@ -63,6 +63,7 @@ export interface StatusBarFit {
 
 /** The upscaler backends by product name. */
 export const UPSCALERS: Readonly<Record<string, string>> = {
+  tsr: "TSR",
   "wgsl-fsr1": "FSR1",
   "wgsl-fsr": "FSR",
   dlss: "DLSS",

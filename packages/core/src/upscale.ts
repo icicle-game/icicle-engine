@@ -3,6 +3,7 @@ import type { Optional } from "@icicle-engine/types";
 /** Canonical upscaler backend identifiers shared across WGSL and native desktop backends. */
 export const UPSCALE_KINDS: readonly [
   "none",
+  "tsr",
   "wgsl-fsr1",
   "wgsl-fsr",
   "dlss",
@@ -13,6 +14,7 @@ export const UPSCALE_KINDS: readonly [
   "metalfx",
 ] = [
   "none",
+  "tsr",
   "wgsl-fsr1",
   "wgsl-fsr",
   "dlss",
@@ -171,10 +173,7 @@ const xessRatios: Record<UpscaleQuality, number> = {
 };
 
 /** Returns the per-axis downscale divisor (`output / render >= 1`) for a quality preset. */
-export function defaultScaleDivisor(
-  quality: UpscaleQuality,
-  kind: UpscalerKind = "wgsl-fsr",
-): number {
+export function defaultScaleDivisor(quality: UpscaleQuality, kind: UpscalerKind = "tsr"): number {
   return kind === "xess" ? xessRatios[quality] : defaultRatios[quality];
 }
 
@@ -191,7 +190,7 @@ export function jitterPhaseCount(renderWidth: number, outputWidth: number): numb
 export function recommendedMipBias(
   renderWidth: number,
   outputWidth: number,
-  kind: UpscalerKind = "wgsl-fsr",
+  kind: UpscalerKind = "tsr",
 ): number {
   const scale = Math.max(1, outputWidth / Math.max(1, renderWidth));
   if (scale <= 1) return 0;
@@ -204,7 +203,7 @@ export function recommendedMipBias(
  */
 export function queryDefaultUpscaleResolution(
   query: UpscaleResolutionQuery,
-  kind: UpscalerKind = "wgsl-fsr",
+  kind: UpscalerKind = "tsr",
 ): UpscaleResolutionResult {
   const divisor = defaultScaleDivisor(query.quality, kind);
   const clampDim = (v: number, max: number) => Math.max(1, Math.min(max, Math.round(v)));
