@@ -1,0 +1,446 @@
+using System.Numerics;
+using Icicle.Core;
+
+namespace Icicle.Physics;
+
+/// <summary>Stable contract identifiers shared between <c>Icicle.Physics</c> and physics backends.</summary>
+public static class PhysicsContracts
+{
+    /// <summary>Backend capability id that concrete physics plugins provide and <see cref="PhysicsPlugin"/> requires.</summary>
+    public const string BackendContractId = "icicle.physics.backend";
+}
+
+/// <summary>Shared physics sentinel values and planar defaults.</summary>
+public static class PhysicsConstants
+{
+    public const uint AllLayers = 0xFFFF_FFFFu;
+    public const uint NoBodyHandle = 0xFFFF_FFFFu;
+    /// <summary>Half-thickness along Z when extruding 2D shapes into a 3D solver.</summary>
+    public const float PlanarHalfDepth = 0.5f;
+    public const float MinShapeDimension = 1e-4f;
+    public const int MaxPolygon2DVertices = 8;
+}
+
+/// <summary>Motion category of a rigid body.</summary>
+public enum RigidBodyKind : uint
+{
+    Static = 0,
+    Dynamic = 1,
+    Kinematic = 2,
+}
+
+public static class RigidBodyKindExtensions
+{
+    public static string ToWireName(this RigidBodyKind kind) => kind switch
+    {
+        RigidBodyKind.Static => "static",
+        RigidBodyKind.Dynamic => "dynamic",
+        RigidBodyKind.Kinematic => "kinematic",
+        _ => "static",
+    };
+
+    public static RigidBodyKind Parse(string? name) => name switch
+    {
+        "dynamic" => RigidBodyKind.Dynamic,
+        "kinematic" => RigidBodyKind.Kinematic,
+        _ => RigidBodyKind.Static,
+    };
+}
+
+/// <summary>Bit flags stored on <c>icicle.RigidBody.flags</c> and <c>icicle.RigidBody2D.flags</c>.</summary>
+[Flags]
+public enum RigidBodyFlags : uint
+{
+    None = 0,
+    CanSleep = 1,
+    Ccd = 2,
+}
+
+/// <summary>Bit flags stored on <c>icicle.Collider.flags</c> and <c>icicle.Collider2D.flags</c>.</summary>
+[Flags]
+public enum ColliderFlags : uint
+{
+    None = 0,
+    Sensor = 1,
+    Events = 2,
+}
+
+/// <summary>Convex collider shape families supported across 3D and 2D.</summary>
+public enum ColliderShapeKind : uint
+{
+    Box = 0,
+    Sphere = 1,
+    Capsule = 2,
+    Cylinder = 3,
+    ConvexHull = 4,
+}
+
+/// <summary>2D convex collider shape families in the XY plane.</summary>
+public enum ColliderShape2DKind : uint
+{
+    Circle = 0,
+    Box = 1,
+    Capsule = 2,
+    Polygon = 3,
+}
+
+/// <summary>
+/// Bidirectional 32-bit collision layer pair: two colliders interact only when
+/// each collider's <see cref="Membership"/> intersects the other's <see cref="Filter"/>.
+/// </summary>
+public readonly record struct CollisionLayers(uint Membership = 1u, uint Filter = PhysicsConstants.AllLayers)
+{
+    public static CollisionLayers Default => new(1u, PhysicsConstants.AllLayers);
+
+    public bool InteractsWith(in CollisionLayers other) =>
+        (Membership & other.Filter) != 0u && (other.Membership & Filter) != 0u;
+
+    public bool MatchesMask(uint mask) => (Membership & mask) != 0u;
+}
+
+/// <summary>Surface friction, restitution, density, collision layers, and sensor/event flags.</summary>
+public readonly record struct SurfaceMaterial(
+    float Friction = 0.2f,
+    float Restitution = 0f,
+    float Density = 1000f,
+    CollisionLayers Layers = default,
+    ColliderFlags Flags = ColliderFlags.None)
+{
+    public bool IsSensor => (Flags & ColliderFlags.Sensor) != 0;
+    public bool ReportsEvents => (Flags & ColliderFlags.Events) != 0;
+
+    public static SurfaceMaterial Default => new(0.2f, 0f, 1000f, CollisionLayers.Default, ColliderFlags.None);
+}
+
+/// <summary>Per-body dynamic integration parameters updatable in-place without rebuilding body handles.</summary>
+public readonly record struct BodyDynamicProperties(
+    float GravityScale = 1f,
+    float LinearDamping = 0.05f,
+    float AngularDamping = 0.05f,
+    bool OverrideGravity = false,
+    Vector3 CustomGravity = default,
+    Vector3 ExtraAcceleration = default)
+{
+    public static BodyDynamicProperties Default => new(1f, 0.05f, 0.05f);
+}
+
+/// <summary>3D convex shape descriptor used for body creation and narrow-phase queries.</summary>
+public readonly record struct QueryShape(
+    ColliderShapeKind Kind,
+    Vector3 HalfExtents = default,
+    float Radius = 0.5f,
+    float HalfHeight = 0.5f,
+    Vector3[]? Vertices = null)
+{
+    public static QueryShape Box(Vector3 halfExtents) =>
+        new(ColliderShapeKind.Box, HalfExtents: halfExtents);
+
+    public static QueryShape Box(float hx, float hy, float hz) =>
+        Box(new Vector3(hx, hy, hz));
+
+    public static QueryShape Sphere(float radius) =>
+        new(ColliderShapeKind.Sphere, Radius: radius);
+
+    public static QueryShape Capsule(float radius, float halfHeight) =>
+        new(ColliderShapeKind.Capsule, Radius: radius, HalfHeight: halfHeight);
+
+    public static QueryShape Cylinder(float radius, float halfHeight) =>
+        new(ColliderShapeKind.Cylinder, Radius: radius, HalfHeight: halfHeight);
+
+    public static QueryShape ConvexHull(Vector3[] vertices) =>
+        new(ColliderShapeKind.ConvexHull, Vertices: vertices);
+}
+
+/// <summary>2D convex shape descriptor in the XY plane used for 2D bodies and queries.</summary>
+public readonly record struct QueryShape2D(
+    ColliderShape2DKind Kind,
+    Vector2 HalfExtents = default,
+    float Radius = 0.5f,
+    float HalfHeight = 0.5f,
+    Vector2[]? Vertices = null)
+{
+    public static QueryShape2D Circle(float radius) =>
+        new(ColliderShape2DKind.Circle, Radius: radius);
+
+    public static QueryShape2D Box(Vector2 halfExtents) =>
+        new(ColliderShape2DKind.Box, HalfExtents: halfExtents);
+
+    public static QueryShape2D Box(float hx, float hy) =>
+        Box(new Vector2(hx, hy));
+
+    public static QueryShape2D Rect(float hx, float hy) =>
+        Box(hx, hy);
+
+    public static QueryShape2D Capsule(float radius, float halfHeight) =>
+        new(ColliderShape2DKind.Capsule, Radius: radius, HalfHeight: halfHeight);
+
+    public static QueryShape2D Polygon(Vector2[] vertices) =>
+        new(ColliderShape2DKind.Polygon, Vertices: vertices);
+}
+
+/// <summary>Full descriptor passed to <see cref="IPhysicsWorld.CreateBody"/>.</summary>
+public readonly record struct RigidBodyDesc(
+    RigidBodyKind Kind,
+    bool IsPlanar,
+    Vector3 Position,
+    Quaternion Rotation,
+    Vector3 LinearVelocity,
+    Vector3 AngularVelocity,
+    float Mass,
+    RigidBodyFlags Flags,
+    BodyDynamicProperties Dynamic,
+    SurfaceMaterial Surface,
+    QueryShape Shape3D,
+    QueryShape2D Shape2D = default)
+{
+    public bool AllowSleeping => (Flags & RigidBodyFlags.CanSleep) != 0;
+    public bool ContinuousCollisionDetection => (Flags & RigidBodyFlags.Ccd) != 0;
+}
+
+/// <summary>Post-step snapshot of a rigid body returned by <see cref="IPhysicsWorld.CopyActiveBodyStates"/>.</summary>
+public readonly record struct BodyStateSnapshot(
+    Entity Entity,
+    uint Handle,
+    bool IsPlanar,
+    RigidBodyKind Kind,
+    bool Sleeping,
+    Vector3 Position,
+    Quaternion Rotation,
+    Vector3 LinearVelocity,
+    Vector3 AngularVelocity);
+
+/// <summary>Canonical pair contact/sensor start event (<c>A.Raw &lt; B.Raw</c>, <c>Normal</c> points from <c>A</c> to <c>B</c>).</summary>
+public readonly record struct ContactEvent(
+    Entity A,
+    Entity B,
+    Entity Sensor,
+    Entity Other,
+    Vector3 Point,
+    Vector3 Normal,
+    ColliderFlags Flags)
+{
+    public bool IsSensor => (Flags & ColliderFlags.Sensor) != 0;
+}
+
+/// <summary>Canonical pair contact/sensor end event (<c>A.Raw &lt; B.Raw</c>).</summary>
+public readonly record struct ContactEndEvent(
+    Entity A,
+    Entity B,
+    Entity Sensor,
+    Entity Other,
+    ColliderFlags Flags)
+{
+    public bool IsSensor => (Flags & ColliderFlags.Sensor) != 0;
+}
+
+/// <summary>Constraint kinds supported by <c>icicle.PhysicsJoint</c>.</summary>
+public enum PhysicsJointKind : uint
+{
+    Fixed = 0,
+    Point = 1,
+    Distance = 2,
+    Hinge = 3,
+    Slider = 4,
+}
+
+public static class PhysicsJointKindExtensions
+{
+    public static string ToWireName(this PhysicsJointKind kind) => kind switch
+    {
+        PhysicsJointKind.Fixed => "fixed",
+        PhysicsJointKind.Point => "point",
+        PhysicsJointKind.Distance => "distance",
+        PhysicsJointKind.Hinge => "hinge",
+        PhysicsJointKind.Slider => "slider",
+        _ => "fixed",
+    };
+
+    public static PhysicsJointKind Parse(string? name) => name switch
+    {
+        "point" => PhysicsJointKind.Point,
+        "distance" => PhysicsJointKind.Distance,
+        "hinge" => PhysicsJointKind.Hinge,
+        "slider" => PhysicsJointKind.Slider,
+        _ => PhysicsJointKind.Fixed,
+    };
+}
+
+/// <summary>Bit flags stored on <c>icicle.PhysicsJoint.flags</c>.</summary>
+[Flags]
+public enum PhysicsJointFlags : uint
+{
+    None = 0,
+    /// <summary>Drive motor toward a target angle/position instead of velocity.</summary>
+    MotorPosition = 1,
+    /// <summary>Attach <c>BodyB</c> to the fixed world (ignoring <c>BodyA</c>; <c>AnchorA</c> is in world space).</summary>
+    FixedToWorld = 2,
+}
+
+/// <summary>Descriptor passed to <see cref="IPhysicsWorld.UpsertJoint"/>.</summary>
+public readonly record struct JointDesc(
+    PhysicsJointKind Kind,
+    Entity BodyA,
+    Entity BodyB,
+    Vector3 AnchorA,
+    Vector3 AnchorB,
+    Vector3 AxisA,
+    Vector3 AxisB,
+    float MinLimit,
+    float MaxLimit,
+    float MotorTarget,
+    float MotorMaxForce,
+    float SpringFrequency,
+    float SpringDamping,
+    PhysicsJointFlags Flags)
+{
+    public bool HasLimits => MinLimit <= MaxLimit;
+    public bool MotorPositionMode => (Flags & PhysicsJointFlags.MotorPosition) != 0;
+    public bool FixedToWorld => (Flags & PhysicsJointFlags.FixedToWorld) != 0;
+}
+
+/// <summary>Ground contact classification reported by <c>CharacterController</c> and <c>CharacterController2D</c>.</summary>
+public enum CharacterGroundState : uint
+{
+    InAir = 0,
+    OnGround = 1,
+    OnSteepGround = 2,
+    NotSupported = 3,
+}
+
+public static class CharacterGroundStateExtensions
+{
+    public static string ToWireName(this CharacterGroundState state) => state switch
+    {
+        CharacterGroundState.InAir => "inAir",
+        CharacterGroundState.OnGround => "onGround",
+        CharacterGroundState.OnSteepGround => "onSteepGround",
+        CharacterGroundState.NotSupported => "notSupported",
+        _ => "inAir",
+    };
+}
+
+/// <summary>Bit flags stored on <c>icicle.CharacterMove.flags</c> and <c>icicle.CharacterMove2D.flags</c>.</summary>
+[Flags]
+public enum CharacterMoveFlags : uint
+{
+    None = 0,
+    Jump = 1,
+    Teleport = 2,
+}
+
+/// <summary>Structural configuration for a virtual capsule character controller.</summary>
+public readonly record struct CharacterDesc(
+    bool IsPlanar,
+    float Radius = 0.35f,
+    float HalfHeight = 0.55f,
+    float MaxSlopeAngle = 0.7853982f,
+    float StepUpHeight = 0.4f,
+    float StickToFloorDistance = 0.5f,
+    float Mass = 70f,
+    float MaxStrength = 100f,
+    float GravityScale = 1f,
+    CollisionLayers Layers = default)
+{
+    public static CharacterDesc Default(bool planar = false) =>
+        new(planar, 0.35f, 0.55f, 0.7853982f, 0.4f, 0.5f, 70f, 100f, 1f, CollisionLayers.Default);
+}
+
+/// <summary>Per-step input latched for a virtual capsule character controller.</summary>
+public readonly record struct CharacterStepInput(
+    Vector3 Position,
+    Vector3 DesiredVelocity,
+    CharacterMoveFlags Flags,
+    float StepUpHeight,
+    float StickToFloorDistance,
+    float GravityScale);
+
+/// <summary>Post-step output written back to ECS for a character controller.</summary>
+public readonly record struct CharacterStepResult(
+    Entity Entity,
+    bool IsPlanar,
+    Vector3 Position,
+    Vector3 Velocity,
+    CharacterGroundState GroundState,
+    Vector3 GroundNormal,
+    Vector3 GroundVelocity);
+
+/// <summary>3D pose for narrow-phase queries.</summary>
+public readonly record struct QueryPose(Vector3 Translation, Quaternion Rotation)
+{
+    public static QueryPose Identity => new(Vector3.Zero, Quaternion.Identity);
+    public static QueryPose At(Vector3 translation) => new(translation, Quaternion.Identity);
+}
+
+/// <summary>2D pose in the XY plane for narrow-phase queries.</summary>
+public readonly record struct QueryPose2D(Vector2 Translation, float Angle = 0f)
+{
+    public static QueryPose2D Identity => new(Vector2.Zero, 0f);
+    public static QueryPose2D At(float x, float y, float angle = 0f) => new(new Vector2(x, y), angle);
+}
+
+/// <summary>Layer mask and optional entity exclusion list for narrow-phase queries.</summary>
+public readonly record struct PhysicsQueryFilter(
+    uint Mask = PhysicsConstants.AllLayers,
+    IReadOnlyList<Entity>? Exclude = null)
+{
+    public static PhysicsQueryFilter All => new(PhysicsConstants.AllLayers, null);
+
+    public bool IsExcluded(Entity entity)
+    {
+        if (Exclude is null) return false;
+        for (var i = 0; i < Exclude.Count; i++)
+        {
+            if (Exclude[i] == entity) return true;
+        }
+        return false;
+    }
+}
+
+/// <summary>Deterministic 3D raycast or shape-cast hit.</summary>
+public readonly record struct QueryHit(
+    Entity Entity,
+    float Distance,
+    Vector3 Point,
+    Vector3 Normal);
+
+/// <summary>Deterministic 2D raycast or shape-cast hit in the XY plane.</summary>
+public readonly record struct QueryHit2D(
+    Entity Entity,
+    float Distance,
+    Vector2 Point,
+    Vector2 Normal);
+
+/// <summary>Diagnostic description of a rigid body inside the physics world.</summary>
+public readonly record struct PhysicsBodyInfo(
+    Entity Entity,
+    uint Handle,
+    bool Sleeping,
+    float Mass,
+    Vector3 Translation,
+    Quaternion Rotation,
+    Vector3 Linear,
+    Vector3 Angular,
+    bool IsPlanar = false,
+    RigidBodyKind Kind = RigidBodyKind.Static);
+
+/// <summary>Runtime counters and build metadata reported by a physics world.</summary>
+public readonly record struct PhysicsStats(
+    int Bodies,
+    int ActiveBodies,
+    int Contacts,
+    int DroppedEvents,
+    long HeapBytes,
+    string Build,
+    int WorkerThreads,
+    int Characters,
+    int Joints);
+
+/// <summary>Bit flags stored on <c>icicle.PhysicsVolume.flags</c>.</summary>
+[Flags]
+public enum PhysicsVolumeFlags : uint
+{
+    None = 0,
+    OverrideGravity = 1,
+    Fluid = 2,
+    AffectCharacters = 4,
+}
