@@ -62,7 +62,8 @@ public sealed record SceneSessionOptions(
     ISelectionStore Selection,
     Action<EditorToast> Toast,
     Action Rebuild,
-    Func<string?>? StartedFrom = null);
+    Func<string?>? StartedFrom = null,
+    Func<string?>? GetProject = null);
 
 /// <summary>
 /// Tracks the active project and scene in <c>main</c>, dirty detection against <see cref="UndoStack.Position"/>,
@@ -98,12 +99,14 @@ public sealed partial class SceneSession
         });
     }
 
+    private string? CurrentProject => _options.GetProject is not null ? _options.GetProject() : _options.Project;
+
     public bool IsDirty => _scene is not null && _options.Undo.Position != _scene.SavedPosition;
     public bool RecoveryPending => _pendingRecovery is not null;
 
     public (EditorProjectState? Project, EditorSceneState? Scene) State() => (
-        _options.Project is not null && _assetsDir is not null
-            ? new EditorProjectState(_options.Project, Paths.BaseName(_options.Project))
+        CurrentProject is { } project && _assetsDir is not null
+            ? new EditorProjectState(project, Paths.BaseName(project))
             : null,
         _assetsDir is not null && _scene is not null
             ? new EditorSceneState(_scene.Path, IsDirty)
@@ -111,7 +114,7 @@ public sealed partial class SceneSession
 
     public SceneHeaderSummary? View()
     {
-        if (_options.Project is null || _assetsDir is null) return null;
+        if (CurrentProject is not { } project || _assetsDir is null) return null;
         var data = new List<string>(2);
         if (_scene?.Path is { } p)
         {
@@ -119,7 +122,7 @@ public sealed partial class SceneSession
             if (_options.Assets.IdOf(p) is { } id) data.Add(id);
         }
         return new SceneHeaderSummary(
-            Project: Paths.BaseName(_options.Project),
+            Project: Paths.BaseName(project),
             Scene: msg =>
             {
                 var folder = _scene?.Ref is not null ? _options.Assets.Shown(_scene.Ref).Folder?.Invoke(msg) : null;
@@ -131,7 +134,7 @@ public sealed partial class SceneSession
     }
 
     public string? Name(MessageCatalog msg) =>
-        _options.Project is not null && _assetsDir is not null ? ShownName(msg) : null;
+        CurrentProject is not null && _assetsDir is not null ? ShownName(msg) : null;
 
     public (bool ProjectOpen, bool SceneOpen, bool SceneDirty) ContextKeys() =>
         (_assetsDir is not null, true, IsDirty);
@@ -144,7 +147,7 @@ public sealed partial class SceneSession
         _scene = null;
         _pendingRecovery = null;
         _recoveredPosition = null;
-        if (_options.Project is null)
+        if (CurrentProject is not { } project)
         {
             _options.Rebuild();
             return;
@@ -158,7 +161,7 @@ public sealed partial class SceneSession
             try { await _options.Assets.PullAsync(); }
             catch { /* continue even if catalogue pull fails */ }
             var startScene = JsonNodeHelpers.TryGetString(manifest["startScenePath"], out var sp) ? sp : null;
-            var initial = ProjectPathOf(_options.StartedFrom?.Invoke(), _options.Project) ?? startScene;
+            var initial = ProjectPathOf(_options.StartedFrom?.Invoke(), project) ?? startScene;
             _scene = MakeScene(initial, _options.Undo.Position);
         }
         catch

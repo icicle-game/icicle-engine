@@ -323,6 +323,8 @@ public sealed class ViewportPanel : IEditorPanel
         _extraWindowsOpen.Clear();
         _hasSavedEditCameras = false;
         _savedEditCameras = new EditorCamera?[4];
+        _requestedUpscaling = null;
+        _upscalingError = null;
         MarkStale();
     }
 

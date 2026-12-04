@@ -700,17 +700,7 @@ public static class EditorInputEvent
         var mods = ParseModifiers(obj["modifiers"]);
         return kind switch
         {
-            "pointer" => new PointerInputEvent(
-                Window: window,
-                Phase: ParsePointerPhase(obj["phase"]),
-                PointerId: (int)GetLong(obj["pointerId"], 0),
-                X: GetDouble(obj["x"], 0.0),
-                Y: GetDouble(obj["y"], 0.0),
-                Button: (int)GetLong(obj["button"], 0),
-                Buttons: (int)GetLong(obj["buttons"], 0),
-                Modifiers: mods,
-                Dx: JsonNodeHelpers.TryGetDouble(obj["dx"], out var dx) ? dx : null,
-                Dy: JsonNodeHelpers.TryGetDouble(obj["dy"], out var dy) ? dy : null),
+            "pointer" => ParsePointer(window, obj, mods),
             "wheel" => new WheelInputEvent(
                 Window: window,
                 X: GetDouble(obj["x"], 0.0),
@@ -757,6 +747,32 @@ public static class EditorInputEvent
         };
     }
 
+    private static PointerInputEvent ParsePointer(string window, JsonObject obj, InputModifier mods)
+    {
+        var phase = ParsePointerPhase(obj["phase"]);
+        var button = (int)GetLong(obj["button"], phase == PointerPhase.Move ? -1 : 0);
+        var defaultButtons = phase == PointerPhase.Down
+            ? button switch
+            {
+                0 => 1,
+                1 => 4,
+                2 => 2,
+                _ => 1,
+            }
+            : 0;
+        return new PointerInputEvent(
+            Window: window,
+            Phase: phase,
+            PointerId: (int)GetLong(obj["pointerId"], 0),
+            X: GetDouble(obj["x"], 0.0),
+            Y: GetDouble(obj["y"], 0.0),
+            Button: button,
+            Buttons: (int)GetLong(obj["buttons"], defaultButtons),
+            Modifiers: mods,
+            Dx: JsonNodeHelpers.TryGetDouble(obj["dx"], out var dx) ? dx : null,
+            Dy: JsonNodeHelpers.TryGetDouble(obj["dy"], out var dy) ? dy : null);
+    }
+
     private static PointerPhase ParsePointerPhase(JsonNode? node) =>
         JsonNodeHelpers.TryGetString(node, out var s)
             ? s switch
@@ -793,6 +809,8 @@ public static class EditorInputEvent
     private static InputModifier ParseModifiers(JsonNode? node)
     {
         var result = InputModifier.None;
+        if (JsonNodeHelpers.TryGetInt64(node, out var mask))
+            return (InputModifier)(mask & 0xF);
         if (node is JsonArray arr)
         {
             foreach (var item in arr)
