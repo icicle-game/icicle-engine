@@ -1,0 +1,796 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index ba92673..a613576 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -189,7 +189,7 @@ impl Drop for WGPUDeviceImpl {
+             // pre v27 this would wait for 60 seconds instead of waiting indefinitely
+             match context.device_poll(self.id, wgt::PollType::wait_indefinitely()) {
+                 Ok(_) => (),
+-                Err(err) => handle_error_fatal(err, "WGPUDeviceImpl::drop"),
++                Err(err) => log::warn!("WGPUDeviceImpl::drop: {err}"),
+             }
+ 
+             context.device_drop(self.id);
+@@ -374,7 +374,7 @@ impl Drop for WGPUTextureImpl {
+             if !self.has_surface_presented.load(atomic::Ordering::SeqCst) {
+                 match self.context.surface_texture_discard(surface_id) {
+                     Ok(_) => (),
+-                    Err(cause) => handle_error_fatal(cause, "wgpuTextureRelease"),
++                    Err(cause) => log::warn!("wgpuTextureRelease: {cause}"),
+                 }
+             }
+         }
+@@ -418,8 +418,7 @@ unsafe extern "C" fn default_uncaptured_error_handler(
+     _userdata2: *mut ::std::os::raw::c_void,
+ ) {
+     let message = string_view_into_str(message).unwrap_or("");
+-    log::warn!("Handling wgpu uncaptured errors as fatal by default");
+-    panic!("wgpu uncaptured error:\n{message}\n");
++    log::error!("wgpu uncaptured error:\n{message}\n");
+ }
+ const DEFAULT_UNCAPTURED_ERROR_HANDLER: UncapturedErrorCallback = UncapturedErrorCallback {
+     callback: Some(default_uncaptured_error_handler),
+@@ -482,10 +481,43 @@ pub enum ErrorFilter {
+     OutOfMemory,
+     /// Catch only validation errors.
+     Validation,
++    /// Catch only internal errors.
++    Internal,
+ }
+ 
+ type ErrorSink = Arc<Mutex<ErrorSinkRaw>>;
+ 
++enum SinkCallback {
++    None,
++    DeviceLost {
++        callback: unsafe extern "C" fn(
++            *const native::WGPUDevice,
++            native::WGPUDeviceLostReason,
++            native::WGPUStringView,
++            *mut ::std::os::raw::c_void,
++            *mut ::std::os::raw::c_void,
++        ),
++        device: *const WGPUDeviceImpl,
++        msg: String,
++        userdata1: *mut ::std::os::raw::c_void,
++        userdata2: *mut ::std::os::raw::c_void,
++    },
++    Uncaptured {
++        callback: unsafe extern "C" fn(
++            *const native::WGPUDevice,
++            native::WGPUErrorType,
++            native::WGPUStringView,
++            *mut ::std::os::raw::c_void,
++            *mut ::std::os::raw::c_void,
++        ),
++        device: *const WGPUDeviceImpl,
++        typ: native::WGPUErrorType,
++        msg: String,
++        userdata1: *mut ::std::os::raw::c_void,
++        userdata2: *mut ::std::os::raw::c_void,
++    },
++}
++
+ struct ErrorScope {
+     error: Option<crate::Error>,
+     filter: crate::ErrorFilter,
+@@ -508,25 +540,21 @@ impl ErrorSinkRaw {
+         }
+     }
+ 
+-    fn handle_error(&mut self, err: crate::Error) {
++    fn handle_error(&mut self, err: crate::Error) -> SinkCallback {
+         let (typ, filter) = match err {
+             crate::Error::DeviceLost { .. } => {
+-                // handle device lost error early
+-                if let Some(callback) = self.device_lost_handler.callback {
++                // handle device lost error early, and only once
++                if let Some(callback) = self.device_lost_handler.callback.take() {
+                     let userdata = &self.device_lost_handler.userdata;
+-                    let msg = err.to_string();
+-                    let device = self.device.as_ptr();
+-                    unsafe {
+-                        callback(
+-                            &device,
+-                            native::WGPUDeviceLostReason_Destroyed,
+-                            str_into_string_view(&msg),
+-                            userdata.get_1(),
+-                            userdata.get_2(),
+-                        );
++                    return SinkCallback::DeviceLost {
++                        callback,
++                        device: self.device.as_ptr(),
++                        msg: err.to_string(),
++                        userdata1: userdata.get_1(),
++                        userdata2: userdata.get_2(),
+                     };
+                 }
+-                return;
++                return SinkCallback::None;
+             }
+             crate::Error::OutOfMemory { .. } => (
+                 native::WGPUErrorType_OutOfMemory,
+@@ -548,22 +576,21 @@ impl ErrorSinkRaw {
+                 if scope.error.is_none() {
+                     scope.error = Some(err);
+                 }
++                SinkCallback::None
+             }
+             None => {
+                 if let Some(callback) = self.uncaptured_handler.callback {
+                     let userdata = &self.uncaptured_handler.userdata;
+-                    let msg = err.to_string();
+-                    let device = self.device.as_ptr();
+-                    unsafe {
+-                        callback(
+-                            &device,
+-                            typ,
+-                            str_into_string_view(&msg),
+-                            userdata.get_1(),
+-                            userdata.get_2(),
+-                        )
++                    return SinkCallback::Uncaptured {
++                        callback,
++                        device: self.device.as_ptr(),
++                        typ,
++                        msg: err.to_string(),
++                        userdata1: userdata.get_1(),
++                        userdata2: userdata.get_2(),
+                     };
+                 }
++                SinkCallback::None
+             }
+         }
+     }
+@@ -616,30 +643,71 @@ fn handle_error(
+         source: Box::new(source),
+         label: label.unwrap_or_default().to_string(),
+     };
+-    let mut sink = sink_mutex.lock();
+-    let mut source_opt: Option<&(dyn error::Error + 'static)> = Some(&error);
+-    while let Some(source) = source_opt {
+-        match source.downcast_ref::<wgc::device::DeviceError>() {
+-            Some(wgc::device::DeviceError::Lost) => {
+-                return sink.handle_error(crate::Error::DeviceLost {
+-                    source: Box::new(error),
+-                });
+-            }
+-            Some(wgc::device::DeviceError::OutOfMemory) => {
+-                return sink.handle_error(crate::Error::OutOfMemory {
+-                    source: Box::new(error),
+-                });
++    let action = {
++        let mut sink = sink_mutex.lock();
++        let mut classified = None;
++        let mut source_opt: Option<&(dyn error::Error + 'static)> = Some(&error);
++        while let Some(source) = source_opt {
++            match source.downcast_ref::<wgc::device::DeviceError>() {
++                Some(wgc::device::DeviceError::Lost) => {
++                    classified = Some(true);
++                    break;
++                }
++                Some(wgc::device::DeviceError::OutOfMemory) => {
++                    classified = Some(false);
++                    break;
++                }
++                _ => (),
+             }
+-            _ => (),
++            source_opt = source.source();
+         }
+-        source_opt = source.source();
++        match classified {
++            Some(true) => sink.handle_error(crate::Error::DeviceLost {
++                source: Box::new(error),
++            }),
++            Some(false) => sink.handle_error(crate::Error::OutOfMemory {
++                source: Box::new(error),
++            }),
++            None => sink.handle_error(crate::Error::Validation {
++                description: format_error(&error),
++                source: Box::new(error),
++            }),
++        }
++    };
++    match action {
++        SinkCallback::None => {}
++        SinkCallback::DeviceLost {
++            callback,
++            device,
++            msg,
++            userdata1,
++            userdata2,
++        } => unsafe {
++            callback(
++                &device,
++                native::WGPUDeviceLostReason_Destroyed,
++                str_into_string_view(&msg),
++                userdata1,
++                userdata2,
++            );
++        },
++        SinkCallback::Uncaptured {
++            callback,
++            device,
++            typ,
++            msg,
++            userdata1,
++            userdata2,
++        } => unsafe {
++            callback(
++                &device,
++                typ,
++                str_into_string_view(&msg),
++                userdata1,
++                userdata2,
++            );
++        },
+     }
+-
+-    // Otherwise, it is a validation error
+-    sink.handle_error(crate::Error::Validation {
+-        description: format_error(&error),
+-        source: Box::new(error),
+-    });
+ }
+ 
+ // webgpu.h functions
+@@ -972,7 +1040,11 @@ pub unsafe extern "C" fn wgpuBufferGetConstMappedRange(
+         },
+     ) {
+         Ok((ptr, _)) => ptr,
+-        Err(err) => handle_error_fatal(err, "wgpuBufferGetConstMappedRange"),
++        Err(err) => {
++            // NULL, as webgpu.h specifies, rather than an abort.
++            log::warn!("wgpuBufferGetConstMappedRange: {err}");
++            return std::ptr::null_mut();
++        }
+     };
+ 
+     buf.as_ptr()
+@@ -998,7 +1070,11 @@ pub unsafe extern "C" fn wgpuBufferGetMappedRange(
+         },
+     ) {
+         Ok((ptr, _)) => ptr,
+-        Err(err) => handle_error_fatal(err, "wgpuBufferGetMappedRange"),
++        Err(err) => {
++            // NULL, as webgpu.h specifies, rather than an abort.
++            log::warn!("wgpuBufferGetMappedRange: {err}");
++            return std::ptr::null_mut();
++        }
+     };
+ 
+     buf.as_ptr()
+@@ -1031,12 +1107,21 @@ pub unsafe extern "C" fn wgpuBufferMapAsync(
+     let callback = callback_info.callback.expect("invalid callback");
+     let userdata = new_userdata!(callback_info);
+ 
++    let host = match mode as native::WGPUMapMode {
++        native::WGPUMapMode_Write => wgc::device::HostMap::Write,
++        native::WGPUMapMode_Read => wgc::device::HostMap::Read,
++        _ => {
++            callback(
++                native::WGPUMapAsyncStatus_Error,
++                str_into_string_view("invalid map mode"),
++                userdata.get_1(),
++                userdata.get_2(),
++            );
++            return NULL_FUTURE;
++        }
++    };
+     let operation = wgc::resource::BufferMapOperation {
+-        host: match mode as native::WGPUMapMode {
+-            native::WGPUMapMode_Write => wgc::device::HostMap::Write,
+-            native::WGPUMapMode_Read => wgc::device::HostMap::Read,
+-            _ => panic!("invalid map mode"),
+-        },
++        host,
+         callback: Some(Box::new(move |result: resource::BufferAccessResult| {
+             let (status, message) = match result {
+                 Ok(()) => (native::WGPUMapAsyncStatus_Success, String::default()),
+@@ -2712,8 +2797,20 @@ pub unsafe extern "C" fn wgpuDevicePopErrorScope(
+ ) -> native::WGPUFuture {
+     let device = device.as_ref().expect("invalid device");
+     let callback = callback_info.callback.expect("invalid callback");
+-    let mut error_sink = device.error_sink.lock();
+-    let scope = error_sink.scopes.pop().unwrap();
++    let popped = device.error_sink.lock().scopes.pop();
++    let Some(scope) = popped else {
++        let msg = "popErrorScope on an empty error scope stack";
++        unsafe {
++            callback(
++                native::WGPUPopErrorScopeStatus_Error,
++                native::WGPUErrorType_NoError,
++                str_into_string_view(msg),
++                callback_info.userdata1,
++                callback_info.userdata2,
++            );
++        };
++        return NULL_FUTURE;
++    };
+ 
+     match scope.error {
+         Some(error) => {
+@@ -2759,13 +2856,18 @@ pub unsafe extern "C" fn wgpuDevicePushErrorScope(
+ ) {
+     let device = device.as_ref().expect("invalid device");
+     let mut error_sink = device.error_sink.lock();
++    let filter = match filter {
++        native::WGPUErrorFilter_Validation => ErrorFilter::Validation,
++        native::WGPUErrorFilter_OutOfMemory => ErrorFilter::OutOfMemory,
++        native::WGPUErrorFilter_Internal => ErrorFilter::Internal,
++        other => {
++            log::warn!("wgpuDevicePushErrorScope: invalid error filter {other}");
++            return;
++        }
++    };
+     error_sink.scopes.push(ErrorScope {
+         error: None,
+-        filter: match filter {
+-            native::WGPUErrorFilter_Validation => ErrorFilter::Validation,
+-            native::WGPUErrorFilter_OutOfMemory => ErrorFilter::OutOfMemory,
+-            _ => panic!("invalid error filter"),
+-        },
++        filter,
+     });
+ }
+ 
+@@ -2805,21 +2907,30 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
+         CreateSurfaceParams::Raw((rdh, rwh)) => {
+             match context.instance_create_surface(Some(rdh), rwh, None) {
+                 Ok(surface_id) => surface_id,
+-                Err(cause) => handle_error_fatal(cause, "wgpuInstanceCreateSurface"),
++                Err(cause) => {
++                    log::warn!("wgpuInstanceCreateSurface: {cause}");
++                    return std::ptr::null_mut();
++                }
+             }
+         }
+         #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "metal"))]
+         CreateSurfaceParams::Metal(layer) => {
+             match context.instance_create_surface_metal(layer, None) {
+                 Ok(surface_id) => surface_id,
+-                Err(cause) => handle_error_fatal(cause, "wgpuInstanceCreateSurface"),
++                Err(cause) => {
++                    log::warn!("wgpuInstanceCreateSurface: {cause}");
++                    return std::ptr::null_mut();
++                }
+             }
+         }
+         #[cfg(all(target_os = "windows", feature = "dx12"))]
+         CreateSurfaceParams::SwapChainPanel(panel) => {
+             match context.instance_create_surface_from_swap_chain_panel(panel, None) {
+                 Ok(surface_id) => surface_id,
+-                Err(cause) => handle_error_fatal(cause, "wgpuInstanceCreateSurface"),
++                Err(cause) => {
++                    log::warn!("wgpuInstanceCreateSurface: {cause}");
++                    return std::ptr::null_mut();
++                }
+             }
+         }
+     };
+@@ -2840,7 +2951,7 @@ pub unsafe extern "C" fn wgpuInstanceProcessEvents(instance: native::WGPUInstanc
+     match context.poll_all_devices(false) {
+         Ok(_queue_empty) => (),
+         Err(cause) => {
+-            handle_error_fatal(cause, "wgpuInstanceProcessEvents");
++            log::warn!("wgpuInstanceProcessEvents: {cause}");
+         }
+     }
+ }
+@@ -2999,13 +3110,8 @@ pub unsafe extern "C" fn wgpuPipelineLayoutRelease(pipeline_layout: native::WGPU
+ 
+ #[no_mangle]
+ pub unsafe extern "C" fn wgpuQuerySetDestroy(query_set: native::WGPUQuerySet) {
+-    let (query_set_id, context) = {
+-        let query_set = query_set.as_ref().expect("query set");
+-        (query_set.id, &query_set.context)
+-    };
+-
+-    // FIXME: we shouldn't be using drop to implement this!
+-    context.query_set_drop(query_set_id);
++    // wgpu-core has no query set destroy; dropping here as well as on release removed the id twice.
++    query_set.as_ref().expect("query set");
+ }
+ 
+ #[no_mangle]
+@@ -3072,10 +3178,8 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+     command_count: usize,
+     commands: *const native::WGPUCommandBuffer,
+ ) {
+-    let (queue_id, context) = {
+-        let queue = queue.as_ref().expect("invalid queue");
+-        (queue.queue.id, &queue.queue.context)
+-    };
++    let queue = queue.as_ref().expect("invalid queue");
++    let (queue_id, context) = (queue.queue.id, &queue.queue.context);
+ 
+     let command_buffers = make_slice(commands, command_count)
+         .iter()
+@@ -3087,7 +3191,7 @@ pub unsafe extern "C" fn wgpuQueueSubmit(
+         .collect::<SmallVec<[_; 4]>>();
+ 
+     if let Err(cause) = context.queue_submit(queue_id, &command_buffers) {
+-        handle_error_fatal(cause.1, "wgpuQueueSubmit");
++        handle_error(&queue.error_sink, cause.1, None, "wgpuQueueSubmit");
+     }
+ }
+ 
+@@ -4051,7 +4155,7 @@ pub unsafe extern "C" fn wgpuSurfaceConfigure(
+     ));
+ 
+     match context.surface_configure(surface.id, device.id, &surface_config) {
+-        Some(cause) => handle_error_fatal(cause, "wgpuSurfaceConfigure"),
++        Some(cause) => handle_error(&device.error_sink, cause, None, "wgpuSurfaceConfigure"),
+         None => {
+             let mut surface_data_guard = surface.data.lock();
+             *surface_data_guard = Some(SurfaceData {
+@@ -4169,10 +4273,11 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+     let surface_data_guard = surface.data.lock();
+     let surface_data = match surface_data_guard.as_ref() {
+         Some(surface_data) => surface_data,
+-        None => handle_error_fatal(
+-            wgc::present::SurfaceError::NotConfigured,
+-            "wgpuSurfaceGetCurrentTexture",
+-        ),
++        None => {
++            surface_texture.status = native::WGPUSurfaceGetCurrentTextureStatus_Error;
++            surface_texture.texture = std::ptr::null_mut();
++            return;
++        }
+     };
+ 
+     match context.surface_get_current_texture(surface.id, None) {
+@@ -4208,7 +4313,11 @@ pub unsafe extern "C" fn wgpuSurfaceGetCurrentTexture(
+                 None => std::ptr::null_mut(),
+             };
+         }
+-        Err(cause) => handle_error_fatal(cause, "wgpuSurfaceGetCurrentTexture"),
++        Err(cause) => {
++            log::warn!("wgpuSurfaceGetCurrentTexture: {cause}");
++            surface_texture.status = native::WGPUSurfaceGetCurrentTextureStatus_Lost;
++            surface_texture.texture = std::ptr::null_mut();
++        }
+     };
+ }
+ 
+@@ -4870,3 +4979,170 @@ pub unsafe extern "C" fn wgpuRenderPassEncoderWriteTimestamp(
+         ),
+     }
+ }
++
++
++#[repr(C)]
++pub struct WGPUNativeVulkanHandles {
++    pub instance: u64,
++    pub physical_device: u64,
++    pub device: u64,
++    pub queue: u64,
++    pub queue_family_index: u32,
++    pub _pad: u32,
++    pub get_instance_proc_addr: u64,
++    pub get_device_proc_addr: u64,
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuDeviceGetNativeVulkanHandles(
++    device: native::WGPUDevice,
++    out: Option<&mut WGPUNativeVulkanHandles>,
++) -> u32 {
++    let Some(out) = out else {
++        return 0;
++    };
++    #[cfg(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    ))]
++    {
++        let Some(device) = device.as_ref() else {
++            return 0;
++        };
++        let Some(hal_dev) = device.context.device_as_hal::<hal::api::Vulkan>(device.id) else {
++            return 0;
++        };
++        let shared = hal_dev.shared_instance();
++        let raw_instance = shared.raw_instance();
++        let entry = shared.entry();
++        out.instance = std::mem::transmute::<_, *mut u8>(raw_instance.handle()) as usize as u64;
++        out.physical_device =
++            std::mem::transmute::<_, *mut u8>(hal_dev.raw_physical_device()) as usize as u64;
++        out.device =
++            std::mem::transmute::<_, *mut u8>(hal_dev.raw_device().handle()) as usize as u64;
++        out.queue = std::mem::transmute::<_, *mut u8>(hal_dev.raw_queue()) as usize as u64;
++        out.queue_family_index = hal_dev.queue_family_index();
++        out._pad = 0;
++        out.get_instance_proc_addr = entry.static_fn().get_instance_proc_addr as usize as u64;
++        out.get_device_proc_addr = raw_instance.fp_v1_0().get_device_proc_addr as usize as u64;
++        1
++    }
++    #[cfg(not(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    )))]
++    {
++        let _ = (device, out);
++        0
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuTextureGetNativeVulkanImage(texture: native::WGPUTexture) -> u64 {
++    #[cfg(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    ))]
++    {
++        let Some(texture) = texture.as_ref() else {
++            return 0;
++        };
++        let Some(hal_tex) = texture
++            .context
++            .texture_as_hal::<hal::api::Vulkan>(texture.id)
++        else {
++            return 0;
++        };
++        std::mem::transmute::<_, u64>(hal_tex.raw_handle())
++    }
++    #[cfg(not(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    )))]
++    {
++        let _ = texture;
++        0
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuTextureViewGetNativeVulkanImageView(
++    view: native::WGPUTextureView,
++) -> u64 {
++    #[cfg(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    ))]
++    {
++        let Some(view) = view.as_ref() else {
++            return 0;
++        };
++        let Some(hal_view) = view
++            .context
++            .texture_view_as_hal::<hal::api::Vulkan>(view.id)
++        else {
++            return 0;
++        };
++        std::mem::transmute::<_, u64>(hal_view.raw_handle())
++    }
++    #[cfg(not(all(
++        feature = "vulkan",
++        any(target_os = "linux", target_os = "windows", target_os = "android", target_os = "freebsd")
++    )))]
++    {
++        let _ = view;
++        0
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpuCommandEncoderTransitionTextures(
++    encoder: native::WGPUCommandEncoder,
++    read_count: usize,
++    read_textures: *const native::WGPUTexture,
++    write_count: usize,
++    write_textures: *const native::WGPUTexture,
++) {
++    let Some(encoder) = encoder.as_ref() else {
++        return;
++    };
++    let mut transitions = Vec::with_capacity(read_count + write_count);
++    if read_count > 0 && !read_textures.is_null() {
++        for &tex_ptr in std::slice::from_raw_parts(read_textures, read_count) {
++            if let Some(tex) = tex_ptr.as_ref() {
++                transitions.push(wgt::TextureTransition {
++                    texture: tex.id,
++                    selector: None,
++                    state: wgt::TextureUses::RESOURCE,
++                });
++            }
++        }
++    }
++    if write_count > 0 && !write_textures.is_null() {
++        for &tex_ptr in std::slice::from_raw_parts(write_textures, write_count) {
++            if let Some(tex) = tex_ptr.as_ref() {
++                transitions.push(wgt::TextureTransition {
++                    texture: tex.id,
++                    selector: None,
++                    state: wgt::TextureUses::STORAGE_WRITE_ONLY,
++                });
++            }
++        }
++    }
++    if transitions.is_empty() {
++        return;
++    }
++    match encoder.context.command_encoder_transition_resources(
++        encoder.id,
++        std::iter::empty(),
++        transitions.into_iter(),
++    ) {
++        Ok(()) => (),
++        Err(cause) => handle_error(
++            &encoder.error_sink,
++            cause,
++            None,
++            "wgpuCommandEncoderTransitionTextures",
++        ),
++    }
++}
+diff --git a/src/unimplemented.rs b/src/unimplemented.rs
+index 33bf84c..ef0bd20 100644
+--- a/src/unimplemented.rs
++++ b/src/unimplemented.rs
+@@ -10,7 +10,6 @@ pub extern "C" fn wgpuBindGroupSetLabel(
+     _bind_group: native::WGPUBindGroup,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -18,7 +17,6 @@ pub extern "C" fn wgpuBindGroupLayoutSetLabel(
+     _bind_group_layout: native::WGPUBindGroupLayout,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -28,7 +26,6 @@ pub extern "C" fn wgpuBufferGetMapState(_buffer: native::WGPUBuffer) -> native::
+ 
+ #[no_mangle]
+ pub extern "C" fn wgpuBufferSetLabel(_buffer: native::WGPUBuffer, _label: native::WGPUStringView) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -36,7 +33,6 @@ pub extern "C" fn wgpuCommandBufferSetLabel(
+     _command_buffer: native::WGPUCommandBuffer,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -44,7 +40,6 @@ pub extern "C" fn wgpuCommandEncoderSetLabel(
+     _command_encoder: native::WGPUCommandEncoder,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -52,7 +47,6 @@ pub extern "C" fn wgpuComputePassEncoderSetLabel(
+     _compute_pass_encoder: native::WGPUComputePassEncoder,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -60,7 +54,6 @@ pub extern "C" fn wgpuComputePipelineSetLabel(
+     _compute_pipeline: native::WGPUComputePipeline,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -96,7 +89,6 @@ pub extern "C" fn wgpuDeviceGetLostFuture(_device: native::WGPUDevice) -> native
+ 
+ #[no_mangle]
+ pub extern "C" fn wgpuDeviceSetLabel(_device: native::WGPUDevice, _label: native::WGPUStringView) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -120,7 +112,6 @@ pub extern "C" fn wgpuPipelineLayoutSetLabel(
+     _pipeline_layout: native::WGPUPipelineLayout,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -128,12 +119,10 @@ pub extern "C" fn wgpuQuerySetSetLabel(
+     _query_set: native::WGPUQuerySet,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+ pub extern "C" fn wgpuQueueSetLabel(_queue: native::WGPUQueue, _label: native::WGPUStringView) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -141,7 +130,6 @@ pub extern "C" fn wgpuRenderBundleSetLabel(
+     _render_bundle: native::WGPURenderBundle,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -149,7 +137,6 @@ pub extern "C" fn wgpuRenderBundleEncoderSetLabel(
+     _render_bundle_encoder: native::WGPURenderBundleEncoder,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -157,7 +144,6 @@ pub extern "C" fn wgpuRenderPassEncoderSetLabel(
+     _render_pass_encoder: native::WGPURenderPassEncoder,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -165,7 +151,6 @@ pub extern "C" fn wgpuRenderPipelineSetLabel(
+     _render_pipeline: native::WGPURenderPipeline,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -173,7 +158,6 @@ pub extern "C" fn wgpuSamplerSetLabel(
+     _sampler: native::WGPUSampler,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -189,7 +173,6 @@ pub extern "C" fn wgpuShaderModuleSetLabel(
+     _shader_module: native::WGPUShaderModule,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -204,7 +187,6 @@ pub extern "C" fn wgpuSurfaceSetLabel(
+     _surface: native::WGPUSurface,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -212,7 +194,6 @@ pub extern "C" fn wgpuTextureSetLabel(
+     _texture: native::WGPUTexture,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -220,7 +201,6 @@ pub extern "C" fn wgpuTextureViewSetLabel(
+     _texture_view: native::WGPUTextureView,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]
+@@ -238,7 +218,6 @@ pub extern "C" fn wgpuExternalTextureSetLabel(
+     _external_texture: native::WGPUExternalTexture,
+     _label: native::WGPUStringView,
+ ) {
+-    unimplemented!();
+ }
+ 
+ #[no_mangle]

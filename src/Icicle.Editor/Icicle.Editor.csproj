@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../Icicle.UI/Icicle.UI.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,634 @@
+#include "audio_miniaudio.h"
+#include "upscaler_common.h"
+#include "vulkan_probe.h"
+#include "window_glfw.h"
+
+#include <clocale>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iomanip>
+#include <sstream>
+#include <string>
+
+#if defined(_WIN32)
+#define ICICLE_API __declspec(dllexport)
+#else
+#define ICICLE_API __attribute__((visibility("default")))
+#endif
+
+namespace {
+
+using namespace icicle::desktop;
+
+thread_local std::string g_jsonBuf;
+thread_local std::string g_errBuf;
+thread_local std::string g_reasonBuf;
+
+const char* retJson(std::string s) {
+  g_jsonBuf = std::move(s);
+  return g_jsonBuf.c_str();
+}
+
+void setErr(const std::string& e) {
+  g_errBuf = e;
+}
+
+std::string jsonEscape(const std::string& s) {
+  std::string out;
+  out.reserve(s.size() + 2);
+  out.push_back('"');
+  for (unsigned char c : s) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+          out += buf;
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+        break;
+    }
+  }
+  out.push_back('"');
+  return out;
+}
+
+std::string jsonDouble(double v) {
+  if (!std::isfinite(v)) return "0";
+  std::ostringstream os;
+  os << std::setprecision(15) << v;
+  return os.str();
+}
+
+const char* platformName() {
+#if defined(_WIN32)
+  return "win32";
+#elif defined(__APPLE__)
+  return "darwin";
+#else
+  return "linux";
+#endif
+}
+
+const char* archName() {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  return "arm64";
+#elif defined(__x86_64__) || defined(_M_X64)
+  return "x64";
+#else
+  return "unknown";
+#endif
+}
+
+std::string safeStr(const char* p, const char* fallback = "") {
+  return p ? std::string(p) : std::string(fallback);
+}
+
+}  // namespace
+
+extern "C" {
+
+
+ICICLE_API void icicle_desktop_set_env(const char* name, const char* value) {
+  if (!name || name[0] == '\0') return;
+#if defined(_WIN32)
+  _putenv_s(name, value ? value : "");
+#else
+  if (!value) {
+    unsetenv(name);
+  } else {
+    setenv(name, value, 1);
+  }
+#endif
+}
+
+ICICLE_API const char* icicle_desktop_last_error() {
+  return g_errBuf.c_str();
+}
+
+ICICLE_API const char* icicle_desktop_last_reason() {
+  return g_reasonBuf.c_str();
+}
+
+ICICLE_API const char* icicle_desktop_get_version() {
+  std::string glfwVer;
+  std::string glfwPlat;
+  std::string glfwErr;
+  bool glfwOk = ensureGlfwReady(true, glfwVer, glfwPlat, glfwErr);
+  const char* ctype = std::setlocale(LC_CTYPE, nullptr);
+
+  std::ostringstream os;
+  os << "{"
+     << "\"addonVersion\":\"0.3.0\","
+     << "\"ffiAbiVersion\":1,"
+     << "\"platform\":" << jsonEscape(platformName()) << ","
+     << "\"arch\":" << jsonEscape(archName()) << ","
+     << "\"glfwLoaded\":" << (glfwOk ? "true" : "false") << ","
+     << "\"glfwVersion\":" << jsonEscape(glfwOk ? glfwVer : "") << ","
+     << "\"glfwPlatform\":" << jsonEscape(glfwOk ? glfwPlat : "") << ","
+     << "\"textLocale\":" << jsonEscape(ctype ? ctype : "")
+     << "}";
+  return retJson(os.str());
+}
+
+ICICLE_API const char* icicle_desktop_probe_vulkan() {
+  VulkanProbeReport report = probeVulkanDevices();
+  std::ostringstream os;
+  os << "{"
+     << "\"available\":" << (report.available ? "true" : "false") << ","
+     << "\"loaderPath\":" << jsonEscape(report.loaderPath) << ","
+     << "\"error\":" << jsonEscape(report.error) << ","
+     << "\"devices\":[";
+  for (size_t i = 0; i < report.devices.size(); ++i) {
+    if (i > 0) os << ",";
+    const auto& d = report.devices[i];
+    os << "{"
+       << "\"index\":" << d.index << ","
+       << "\"vendorId\":" << d.vendorId << ","
+       << "\"deviceId\":" << d.deviceId << ","
+       << "\"deviceName\":" << jsonEscape(d.deviceName) << ","
+       << "\"deviceType\":" << jsonEscape(d.deviceType) << ","
+       << "\"apiVersion\":" << jsonEscape(d.apiVersion) << ","
+       << "\"apiVersionRaw\":" << d.apiVersionRaw << ","
+       << "\"driverName\":" << jsonEscape(d.driverName) << ","
+       << "\"driverInfo\":" << jsonEscape(d.driverInfo) << ","
+       << "\"extensionCount\":" << d.extensionCount << ","
+       << "\"cooperativeMatrix\":" << (d.cooperativeMatrix ? "true" : "false") << ","
+       << "\"cooperativeMatrixConfigs\":[";
+    for (size_t j = 0; j < d.cooperativeMatrixConfigs.size(); ++j) {
+      if (j > 0) os << ",";
+      const auto& c = d.cooperativeMatrixConfigs[j];
+      os << "{"
+         << "\"m\":" << c.m << ","
+         << "\"n\":" << c.n << ","
+         << "\"k\":" << c.k << ","
+         << "\"aType\":" << jsonEscape(c.aType) << ","
+         << "\"bType\":" << jsonEscape(c.bType) << ","
+         << "\"cType\":" << jsonEscape(c.cType) << ","
+         << "\"resultType\":" << jsonEscape(c.resultType) << ","
+         << "\"scope\":" << jsonEscape(c.scope)
+         << "}";
+    }
+    os << "],"
+       << "\"dp4a\":" << (d.dp4a ? "true" : "false") << ","
+       << "\"externalMemoryFd\":" << (d.externalMemoryFd ? "true" : "false") << ","
+       << "\"externalMemoryDmaBuf\":" << (d.externalMemoryDmaBuf ? "true" : "false") << ","
+       << "\"externalSemaphoreFd\":" << (d.externalSemaphoreFd ? "true" : "false") << ","
+       << "\"nvxBinaryImport\":" << (d.nvxBinaryImport ? "true" : "false") << ","
+       << "\"mutableDescriptorType\":" << (d.mutableDescriptorType ? "true" : "false") << ","
+       << "\"shaderFloat16Int8\":" << (d.shaderFloat16Int8 ? "true" : "false")
+       << "}";
+  }
+  os << "]}";
+  return retJson(os.str());
+}
+
+ICICLE_API const char* icicle_desktop_probe_upscalers() {
+  UpscalerProbeReport report = probeAllUpscalers();
+  std::ostringstream os;
+  os << "{"
+     << "\"platform\":" << jsonEscape(report.platform) << ","
+     << "\"preferredNative\":"
+     << (report.preferredNative.empty() ? "null" : jsonEscape(report.preferredNative)) << ","
+     << "\"backends\":[";
+  for (size_t i = 0; i < report.backends.size(); ++i) {
+    if (i > 0) os << ",";
+    const auto& b = report.backends[i];
+    os << "{"
+       << "\"kind\":" << jsonEscape(b.kind) << ","
+       << "\"displayName\":" << jsonEscape(b.displayName) << ","
+       << "\"available\":" << (b.available ? "true" : "false") << ","
+       << "\"reason\":" << jsonEscape(b.reason) << ","
+       << "\"libraryName\":" << jsonEscape(b.libraryName) << ","
+       << "\"libraryPath\":" << jsonEscape(b.libraryPath) << ","
+       << "\"hardwareMatch\":" << (b.hardwareMatch ? "true" : "false") << ","
+       << "\"jitterSign\":" << b.jitterSign << ","
+       << "\"mipBiasOffset\":" << jsonDouble(b.mipBiasOffset) << ","
+       << "\"mvScaleMode\":" << jsonEscape(b.mvScaleMode) << ","
+       << "\"temporal\":" << (b.temporal ? "true" : "false") << ","
+       << "\"supportsDynamicResolution\":" << (b.supportsDynamicResolution ? "true" : "false") << ","
+       << "\"supportsReactiveMask\":" << (b.supportsReactiveMask ? "true" : "false") << ","
+       << "\"supportsExposureTexture\":" << (b.supportsExposureTexture ? "true" : "false") << ","
+       << "\"supportsAutoExposure\":" << (b.supportsAutoExposure ? "true" : "false") << ","
+       << "\"supportsSharpness\":" << (b.supportsSharpness ? "true" : "false") << ","
+       << "\"preservesAlpha\":" << (b.preservesAlpha ? "true" : "false") << ","
+       << "\"requiresCameraParams\":" << (b.requiresCameraParams ? "true" : "false") << ","
+       << "\"hardwareDetails\":" << jsonEscape(b.hardwareDetails)
+       << "}";
+  }
+  os << "]}";
+  return retJson(os.str());
+}
+
+ICICLE_API const char* icicle_desktop_create_window(
+    const char* id,
+    const char* title,
+    int32_t width,
+    int32_t height,
+    int32_t decorated,
+    int32_t hidden) {
+  WindowCreateOptions opts{};
+  opts.id = safeStr(id, "main");
+  opts.title = safeStr(title, "Icicle Desktop");
+  if (width > 0) opts.width = width;
+  if (height > 0) opts.height = height;
+  opts.decorated = decorated != 0;
+  opts.hidden = hidden != 0;
+
+  WindowInfo created{};
+  std::string err;
+  if (!createDesktopWindow(opts, created, err)) {
+    setErr(err);
+    return nullptr;
+  }
+  std::ostringstream os;
+  os << "{"
+     << "\"id\":" << jsonEscape(created.id) << ","
+     << "\"windowId\":" << created.windowId << ","
+     << "\"width\":" << created.width << ","
+     << "\"height\":" << created.height << ","
+     << "\"pixelWidth\":" << created.pixelWidth << ","
+     << "\"pixelHeight\":" << created.pixelHeight << ","
+     << "\"scaleFactor\":" << jsonDouble(created.scaleFactor) << ","
+     << "\"nativeHandle\":{"
+     << "\"kind\":" << jsonEscape(created.nativeHandle.kind) << ","
+     << "\"displayHandle\":" << jsonEscape(created.nativeHandle.displayHandle) << ","
+     << "\"windowHandle\":" << jsonEscape(created.nativeHandle.windowHandle) << ","
+     << "\"metalLayerHandle\":" << jsonEscape(created.nativeHandle.metalLayerHandle)
+     << "}}";
+  return retJson(os.str());
+}
+
+ICICLE_API int32_t icicle_desktop_destroy_window(const char* windowId) {
+  return destroyDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+}
+
+ICICLE_API const char* icicle_desktop_get_window_metrics(const char* windowId) {
+  WindowMetrics m{};
+  std::string err;
+  if (!getDesktopWindowMetrics(safeStr(windowId, "main"), m, err)) {
+    setErr(err);
+    return nullptr;
+  }
+  std::ostringstream os;
+  os << "{"
+     << "\"width\":" << m.width << ","
+     << "\"height\":" << m.height << ","
+     << "\"pixelWidth\":" << m.pixelWidth << ","
+     << "\"pixelHeight\":" << m.pixelHeight << ","
+     << "\"scaleFactor\":" << jsonDouble(m.scaleFactor)
+     << "}";
+  return retJson(os.str());
+}
+
+ICICLE_API int32_t icicle_desktop_set_window_size(
+    const char* windowId, int32_t width, int32_t height) {
+  return setDesktopWindowSize(safeStr(windowId, "main"), width, height) ? 1 : 0;
+}
+
+ICICLE_API int32_t icicle_desktop_minimize_window(const char* windowId) {
+  return minimizeDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+}
+
+ICICLE_API int32_t icicle_desktop_toggle_maximize_window(const char* windowId) {
+  return toggleMaximizeDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+}
+
+ICICLE_API int32_t icicle_desktop_restore_window(const char* windowId) {
+  return restoreDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+}
+
+ICICLE_API int32_t icicle_desktop_set_window_fullscreen(const char* windowId, int32_t fullscreen) {
+  return setDesktopWindowFullscreen(safeStr(windowId, "main"), fullscreen != 0) ? 1 : 0;
+}
+
+ICICLE_API const char* icicle_desktop_get_window_state(const char* windowId) {
+  std::string id = safeStr(windowId, "main");
+  WindowState st{};
+  if (!getDesktopWindowState(id, st)) {
+    setErr("Unknown window id: " + id);
+    return nullptr;
+  }
+  std::ostringstream os;
+  os << "{"
+     << "\"maximized\":" << (st.maximized ? "true" : "false") << ","
+     << "\"minimized\":" << (st.minimized ? "true" : "false") << ","
+     << "\"fullscreen\":" << (st.fullscreen ? "true" : "false") << ","
+     << "\"focused\":" << (st.focused ? "true" : "false")
+     << "}";
+  return retJson(os.str());
+}
+
+ICICLE_API int32_t icicle_desktop_start_window_drag(const char* windowId, const char* mode) {
+  return startDesktopWindowDrag(safeStr(windowId, "main"), safeStr(mode, "move")) ? 1 : 0;
+}
+
+ICICLE_API const char* icicle_desktop_get_clipboard_text(const char* windowId) {
+  return retJson(getDesktopClipboardText(safeStr(windowId, "main")));
+}
+
+ICICLE_API int32_t icicle_desktop_set_clipboard_text(const char* windowId, const char* text) {
+  return setDesktopClipboardText(safeStr(windowId, "main"), safeStr(text)) ? 1 : 0;
+}
+
+ICICLE_API const char* icicle_desktop_poll_events() {
+  PollEventsResult res = pollDesktopEvents();
+  std::ostringstream os;
+  os << "{\"events\":[";
+  for (size_t i = 0; i < res.events.size(); ++i) {
+    if (i > 0) os << ",";
+    const auto& e = res.events[i];
+    os << "{\"kind\":" << jsonEscape(e.kind) << ",\"window\":" << jsonEscape(e.window);
+    if (e.kind == "pointer") {
+      os << ",\"phase\":" << jsonEscape(e.phase)
+         << ",\"pointerId\":" << e.pointerId
+         << ",\"x\":" << jsonDouble(e.x)
+         << ",\"y\":" << jsonDouble(e.y)
+         << ",\"button\":" << e.button
+         << ",\"buttons\":" << e.buttons
+         << ",\"modifiers\":" << e.modifiers;
+      if (e.hasDelta) {
+        os << ",\"dx\":" << jsonDouble(e.dx) << ",\"dy\":" << jsonDouble(e.dy);
+      }
+    } else if (e.kind == "wheel") {
+      os << ",\"x\":" << jsonDouble(e.x)
+         << ",\"y\":" << jsonDouble(e.y)
+         << ",\"dx\":" << jsonDouble(e.dx)
+         << ",\"dy\":" << jsonDouble(e.dy)
+         << ",\"modifiers\":" << e.modifiers;
+    } else if (e.kind == "key") {
+      os << ",\"phase\":" << jsonEscape(e.phase)
+         << ",\"code\":" << jsonEscape(e.code)
+         << ",\"key\":" << jsonEscape(e.key)
+         << ",\"repeat\":" << (e.repeat ? "true" : "false")
+         << ",\"modifiers\":" << e.modifiers;
+    } else if (e.kind == "text") {
+      os << ",\"text\":" << jsonEscape(e.text);
+    } else if (e.kind == "ime") {
+      os << ",\"phase\":" << jsonEscape(e.phase) << ",\"text\":" << jsonEscape(e.text);
+      if (e.hasCursor) os << ",\"cursor\":" << e.cursor;
+    } else if (e.kind == "focus") {
+      os << ",\"focused\":" << (e.focused ? "true" : "false");
+    }
+    os << "}";
+  }
+  os << "],\"resized\":[";
+  for (size_t i = 0; i < res.resized.size(); ++i) {
+    if (i > 0) os << ",";
+    const auto& r = res.resized[i];
+    os << "{\"window\":" << jsonEscape(r.window)
+       << ",\"width\":" << r.width
+       << ",\"height\":" << r.height
+       << ",\"pixelWidth\":" << r.pixelWidth
+       << ",\"pixelHeight\":" << r.pixelHeight
+       << ",\"scaleFactor\":" << jsonDouble(r.scaleFactor)
+       << "}";
+  }
+  os << "],\"droppedFiles\":[";
+  for (size_t i = 0; i < res.droppedFiles.size(); ++i) {
+    if (i > 0) os << ",";
+    const auto& d = res.droppedFiles[i];
+    os << "{\"window\":" << jsonEscape(d.window) << ",\"paths\":[";
+    for (size_t j = 0; j < d.paths.size(); ++j) {
+      if (j > 0) os << ",";
+      os << jsonEscape(d.paths[j]);
+    }
+    os << "]}";
+  }
+  os << "],\"closeRequested\":[";
+  for (size_t i = 0; i < res.closeRequested.size(); ++i) {
+    if (i > 0) os << ",";
+    os << jsonEscape(res.closeRequested[i]);
+  }
+  os << "]}";
+  return retJson(os.str());
+}
+
+ICICLE_API int32_t icicle_desktop_set_ime_state(
+    const char* windowId,
+    int32_t active,
+    int32_t x,
+    int32_t y,
+    int32_t w,
+    int32_t h,
+    int32_t cursor) {
+  ImeStateInput state{};
+  state.active = active != 0;
+  state.x = x;
+  state.y = y;
+  state.w = w;
+  state.h = h;
+  state.cursor = cursor;
+  return setDesktopImeState(safeStr(windowId, "main"), state) ? 1 : 0;
+}
+
+ICICLE_API int32_t icicle_desktop_set_cursor(const char* windowId, const char* cursor) {
+  return setDesktopCursor(safeStr(windowId, "main"), safeStr(cursor, "default")) ? 1 : 0;
+}
+
+ICICLE_API int32_t icicle_desktop_set_pointer_lock(const char* windowId, int32_t locked) {
+  return setDesktopPointerLock(safeStr(windowId, "main"), locked != 0) ? 1 : 0;
+}
+
+ICICLE_API uint64_t icicle_desktop_create_upscaler_context(
+    const char* kind,
+    uint32_t renderWidth,
+    uint32_t renderHeight,
+    uint32_t displayWidth,
+    uint32_t displayHeight,
+    const char* quality,
+    int32_t hdr,
+    int32_t depthInverted,
+    uint64_t vkInstance,
+    uint64_t vkPhysicalDevice,
+    uint64_t vkDevice,
+    uint64_t vkQueue,
+    uint32_t vkQueueFamilyIndex,
+    uint64_t vkGetInstanceProcAddr,
+    uint64_t vkGetDeviceProcAddr) {
+  UpscalerCreateParams params{};
+  params.kind = safeStr(kind);
+  params.renderWidth = renderWidth;
+  params.renderHeight = renderHeight;
+  params.displayWidth = displayWidth;
+  params.displayHeight = displayHeight;
+  params.quality = safeStr(quality, "quality");
+  params.hdr = hdr != 0;
+  params.depthInverted = depthInverted != 0;
+  params.vulkan.instance = vkInstance;
+  params.vulkan.physicalDevice = vkPhysicalDevice;
+  params.vulkan.device = vkDevice;
+  params.vulkan.queue = vkQueue;
+  params.vulkan.queueFamilyIndex = vkQueueFamilyIndex;
+  params.vulkan.getInstanceProcAddr = vkGetInstanceProcAddr;
+  params.vulkan.getDeviceProcAddr = vkGetDeviceProcAddr;
+
+  std::string err;
+  uint64_t id = createNativeUpscalerContext(params, err);
+  if (id == 0) {
+    setErr(err);
+  }
+  return id;
+}
+
+ICICLE_API int32_t icicle_desktop_evaluate_upscaler(
+    uint64_t contextId,
+    uint32_t renderWidth,
+    uint32_t renderHeight,
+    uint32_t displayWidth,
+    uint32_t displayHeight,
+    float jitterX,
+    float jitterY,
+    float motionScaleX,
+    float motionScaleY,
+    float deltaTimeMs,
+    float preExposure,
+    float exposureScale,
+    int32_t resetHistory,
+    float cameraNear,
+    float cameraFar,
+    float cameraFovY,
+    float sharpness,
+    uint64_t colorImage,
+    uint64_t colorView,
+    uint64_t depthImage,
+    uint64_t depthView,
+    uint64_t motionImage,
+    uint64_t motionView,
+    uint64_t reactiveImage,
+    uint64_t reactiveView,
+    uint64_t outputImage,
+    uint64_t outputView) {
+  UpscalerEvaluateParams params{};
+  params.renderWidth = renderWidth;
+  params.renderHeight = renderHeight;
+  params.displayWidth = displayWidth;
+  params.displayHeight = displayHeight;
+  params.jitterX = jitterX;
+  params.jitterY = jitterY;
+  params.motionScaleX = motionScaleX;
+  params.motionScaleY = motionScaleY;
+  params.deltaTimeMs = deltaTimeMs;
+  params.preExposure = preExposure;
+  params.exposureScale = exposureScale;
+  params.resetHistory = resetHistory != 0;
+  params.cameraNear = cameraNear;
+  params.cameraFar = cameraFar;
+  params.cameraFovY = cameraFovY;
+  params.sharpness = sharpness;
+  params.vulkan.colorImage = colorImage;
+  params.vulkan.colorView = colorView;
+  params.vulkan.depthImage = depthImage;
+  params.vulkan.depthView = depthView;
+  params.vulkan.motionImage = motionImage;
+  params.vulkan.motionView = motionView;
+  params.vulkan.reactiveImage = reactiveImage;
+  params.vulkan.reactiveView = reactiveView;
+  params.vulkan.outputImage = outputImage;
+  params.vulkan.outputView = outputView;
+
+  auto res = evaluateNativeUpscalerContext(contextId, params);
+  g_reasonBuf = res.reason;
+  if (!res.ok) return -1;
+  return res.executed ? 1 : 0;
+}
+
+ICICLE_API int32_t icicle_desktop_destroy_upscaler_context(uint64_t contextId) {
+  return destroyNativeUpscalerContext(contextId) ? 1 : 0;
+}
+
+ICICLE_API uint64_t icicle_desktop_audio_create(int32_t headlessNull) {
+  return createNativeAudioEngine(headlessNull);
+}
+
+ICICLE_API void icicle_desktop_audio_destroy(uint64_t handle) {
+  destroyNativeAudioEngine(handle);
+}
+
+ICICLE_API int32_t icicle_desktop_audio_get_state(uint64_t handle) {
+  return nativeAudioGetState(handle);
+}
+
+ICICLE_API uint32_t icicle_desktop_audio_get_sample_rate(uint64_t handle) {
+  return nativeAudioGetSampleRate(handle);
+}
+
+ICICLE_API int32_t icicle_desktop_audio_load_clip(
+    uint64_t handle, uint32_t clipId, const uint8_t* data, uint32_t size) {
+  return nativeAudioLoadClip(handle, clipId, data, static_cast<size_t>(size));
+}
+
+ICICLE_API void icicle_desktop_audio_unload_clip(uint64_t handle, uint32_t clipId) {
+  nativeAudioUnloadClip(handle, clipId);
+}
+
+ICICLE_API int32_t icicle_desktop_audio_play_voice(
+    uint64_t handle,
+    uint32_t voiceId,
+    uint32_t clipId,
+    float gain,
+    float pitch,
+    int32_t loop,
+    float offsetSeconds,
+    int32_t spatial,
+    float posX,
+    float posY,
+    float posZ,
+    float refDistance,
+    float maxDistance,
+    float rolloff) {
+  NativeAudioVoiceParams p{
+      clipId, gain, pitch, loop, offsetSeconds, spatial,
+      posX, posY, posZ, refDistance, maxDistance, rolloff};
+  return nativeAudioPlayVoice(handle, voiceId, p);
+}
+
+ICICLE_API void icicle_desktop_audio_update_voice(
+    uint64_t handle,
+    uint32_t voiceId,
+    float gain,
+    float pitch,
+    int32_t loop,
+    int32_t spatial,
+    float posX,
+    float posY,
+    float posZ,
+    float refDistance,
+    float maxDistance,
+    float rolloff) {
+  NativeAudioVoiceParams p{
+      0, gain, pitch, loop, 0.0f, spatial,
+      posX, posY, posZ, refDistance, maxDistance, rolloff};
+  nativeAudioUpdateVoice(handle, voiceId, p);
+}
+
+ICICLE_API void icicle_desktop_audio_stop_voice(uint64_t handle, uint32_t voiceId) {
+  nativeAudioStopVoice(handle, voiceId);
+}
+
+ICICLE_API void icicle_desktop_audio_set_listener(
+    uint64_t handle,
+    float px, float py, float pz,
+    float fx, float fy, float fz,
+    float ux, float uy, float uz,
+    float gain) {
+  nativeAudioSetListener(handle, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
+}
+
+ICICLE_API uint32_t icicle_desktop_poll_gamepads(
+    int32_t* outIds, uint32_t* outButtons, float* outAxes, uint32_t maxSlots) {
+  return pollDesktopGamepads(outIds, outButtons, outAxes, maxSlots);
+}
+
+}  // extern "C"

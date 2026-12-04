@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>icicle-mcp</AssemblyName>
+    <RootNamespace>Icicle.Mcp</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../Icicle.Host.Native/Icicle.Host.Native.csproj" />
+  </ItemGroup>
+</Project>

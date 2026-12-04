@@ -1,0 +1,239 @@
+using System.Text.RegularExpressions;
+using System.Xml.Linq;
+
+namespace Icicle.Architecture.Tests;
+
+public sealed class PackageGraphTests
+{
+    private static readonly Dictionary<string, string[]> AllowedEdges = new(StringComparer.Ordinal)
+    {
+        ["Icicle.Types"] = [],
+        ["Icicle.Core"] = ["Icicle.Types"],
+        ["Icicle.Audio"] = ["Icicle.Core"],
+        ["Icicle.Gpu"] = ["Icicle.Types"],
+        ["Icicle.Text"] = ["Icicle.Core"],
+        ["Icicle.Render"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Text"],
+        ["Icicle.UI"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text"],
+        ["Icicle.Editor"] = ["Icicle.Core", "Icicle.UI"],
+        ["Icicle.Physics"] = ["Icicle.Core"],
+        ["Icicle.Physics.Bepu"] = ["Icicle.Core", "Icicle.Physics"],
+        ["Icicle.Importers"] = ["Icicle.Core", "Icicle.Render"],
+        ["Icicle.WebGpu.Native"] = ["Icicle.Gpu"],
+        ["Icicle.IO"] = ["Icicle.Core"],
+        ["Icicle.Host.Native"] = ["Icicle.Core", "Icicle.IO", "Icicle.Gpu", "Icicle.WebGpu.Native"],
+        ["Icicle.Host.Desktop"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Host.Native", "Icicle.Text", "Icicle.WebGpu.Native"],
+        ["Icicle.Host.Browser"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Text"],
+        ["Icicle.Mcp"] = ["Icicle.Core", "Icicle.Host.Native"],
+        ["Icicle.Cli"] =
+        [
+            "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Audio",
+            "Icicle.Physics", "Icicle.Physics.Bepu", "Icicle.Importers", "Icicle.Text",
+            "Icicle.UI", "Icicle.Editor", "Icicle.IO", "Icicle.Host.Native", "Icicle.Host.Desktop",
+        ],
+        ["Icicle.WebRunner"] =
+        [
+            "Icicle.Core", "Icicle.Gpu", "Icicle.Text", "Icicle.Render",
+            "Icicle.Importers", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Bepu", "Icicle.UI", "Icicle.Host.Browser",
+        ],
+    };
+
+    private static readonly Regex EditorModuleFileRegex = new(
+        @"(^|[/\\])(Editor[A-Z]|Dock\.|PieSession\.|EditorWidgets\.)",
+        RegexOptions.Compiled);
+
+    private static readonly Regex DocRefInCommentRegex = new(
+        @"\b(ADR-\d{4}|Fixes\s+#\d+|issue_\d+_|See\s+docs/)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static string FindRepoRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "IcicleEngine.slnx")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        throw new InvalidOperationException("Could not locate IcicleEngine.slnx from test output directory.");
+    }
+
+    private static (string[] ProjectRefs, string[] PackageRefs) ReadRefs(string csprojPath)
+    {
+        var doc = XDocument.Load(csprojPath);
+        var projectRefs = doc.Descendants("ProjectReference")
+            .Select(e => e.Attribute("Include")?.Value)
+            .Where(v => !string.IsNullOrEmpty(v))
+            .Select(v => Path.GetFileNameWithoutExtension(v!))
+            .OrderBy(v => v, StringComparer.Ordinal)
+            .ToArray();
+        var packageRefs = doc.Descendants("PackageReference")
+            .Select(e => e.Attribute("Include")?.Value)
+            .Where(v => !string.IsNullOrEmpty(v))
+            .Select(v => v!)
+            .OrderBy(v => v, StringComparer.Ordinal)
+            .ToArray();
+        return (projectRefs, packageRefs);
+    }
+
+    [Fact]
+    public void EverySrcProjectHasMatchingDirectoryNameAndAllowedEdgeRow()
+    {
+        var srcDir = Path.Combine(FindRepoRoot(), "src");
+        var dirs = Directory.GetDirectories(srcDir).Select(Path.GetFileName).OrderBy(x => x).ToArray();
+        var problems = new List<string>();
+
+        foreach (var dir in dirs)
+        {
+            if (dir is null) continue;
+            var expectedCsproj = Path.Combine(srcDir, dir, $"{dir}.csproj");
+            if (!File.Exists(expectedCsproj))
+                problems.Add($"src/{dir} is missing {dir}.csproj");
+            if (!AllowedEdges.ContainsKey(dir))
+                problems.Add($"src/{dir} has no row in AllowedEdges");
+        }
+
+        Assert.Empty(problems);
+    }
+
+    [Fact]
+    public void ProjectsReferenceOnlyAllowedInternalProjects()
+    {
+        var srcDir = Path.Combine(FindRepoRoot(), "src");
+        var problems = new List<string>();
+
+        foreach (var (project, allowed) in AllowedEdges)
+        {
+            var csproj = Path.Combine(srcDir, project, $"{project}.csproj");
+            if (!File.Exists(csproj))
+            {
+                problems.Add($"Missing expected project {project}");
+                continue;
+            }
+            var (projRefs, _) = ReadRefs(csproj);
+            foreach (var dep in projRefs)
+            {
+                if (!allowed.Contains(dep, StringComparer.Ordinal))
+                    problems.Add($"{project} -> {dep} is not allowed");
+            }
+        }
+
+        Assert.Empty(problems);
+    }
+
+    [Theory]
+    [InlineData("Icicle.Types")]
+    [InlineData("Icicle.Core")]
+    [InlineData("Icicle.Gpu")]
+    [InlineData("Icicle.Audio")]
+    [InlineData("Icicle.Text")]
+    [InlineData("Icicle.Render")]
+    [InlineData("Icicle.UI")]
+    [InlineData("Icicle.Editor")]
+    [InlineData("Icicle.Physics")]
+    [InlineData("Icicle.Importers")]
+    [InlineData("Icicle.WebGpu.Native")]
+    [InlineData("Icicle.IO")]
+    [InlineData("Icicle.Host.Desktop")]
+    [InlineData("Icicle.Host.Browser")]
+    [InlineData("Icicle.Mcp")]
+    public void CoreAndEnginePackagesHaveZeroThirdPartyPackageDependencies(string project)
+    {
+        var csproj = Path.Combine(FindRepoRoot(), "src", project, $"{project}.csproj");
+        var (_, pkgRefs) = ReadRefs(csproj);
+        Assert.Empty(pkgRefs);
+    }
+
+    [Fact]
+    public void UiProjectContainsNoEditorModulesOrReferences()
+    {
+        var uiDir = Path.Combine(FindRepoRoot(), "src", "Icicle.UI");
+        var problems = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(uiDir, "*.cs", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(uiDir, file);
+            if (rel.StartsWith("bin", StringComparison.Ordinal) || rel.StartsWith("obj", StringComparison.Ordinal))
+                continue;
+            if (EditorModuleFileRegex.IsMatch(rel))
+                problems.Add($"src/Icicle.UI/{rel} appears to be an Editor module");
+            var text = File.ReadAllText(file);
+            if (text.Contains("Icicle.Editor", StringComparison.Ordinal))
+                problems.Add($"src/Icicle.UI/{rel} references Icicle.Editor");
+        }
+        Assert.Empty(problems);
+    }
+
+    [Fact]
+    public void EditorProjectDoesNotReferenceRenderDirectly()
+    {
+        var csproj = Path.Combine(FindRepoRoot(), "src", "Icicle.Editor", "Icicle.Editor.csproj");
+        var (projRefs, _) = ReadRefs(csproj);
+        Assert.DoesNotContain("Icicle.Render", projRefs);
+    }
+
+    [Fact]
+    public void CSharpSourcesDoNotCiteAdrIssueOrDocNumbers()
+    {
+        var root = FindRepoRoot();
+        var problems = new List<string>();
+        foreach (var top in new[] { "src", "tests" })
+        {
+            var baseDir = Path.Combine(root, top);
+            foreach (var file in Directory.EnumerateFiles(baseDir, "*.cs", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(root, file);
+                if (rel.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
+                    rel.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
+                    rel.EndsWith("PackageGraphTests.cs", StringComparison.Ordinal))
+                    continue;
+                var text = File.ReadAllText(file);
+                var m = DocRefInCommentRegex.Match(text);
+                if (m.Success)
+                    problems.Add($"{rel} contains forbidden reference token '{m.Value}'");
+            }
+        }
+        Assert.Empty(problems);
+    }
+
+    [Fact]
+    public void OnlyAuditedThirdPartyPackagesAreAllowedAcrossSrcProjects()
+    {
+        var approved = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "BepuPhysics",
+            "Microsoft.CodeAnalysis.CSharp",
+        };
+        var srcDir = Path.Combine(FindRepoRoot(), "src");
+        var problems = new List<string>();
+        foreach (var project in AllowedEdges.Keys)
+        {
+            var (_, pkgRefs) = ReadRefs(Path.Combine(srcDir, project, $"{project}.csproj"));
+            foreach (var pkg in pkgRefs)
+            {
+                if (!approved.Contains(pkg))
+                    problems.Add($"{project} references unaudited package '{pkg}'");
+            }
+        }
+        Assert.Empty(problems);
+    }
+
+    [Fact]
+    public void NativeDirectoryContainsOnlyStrictlyNecessarySubsystems()
+    {
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "webgpu", "desktop", "text", "wasm", "build" };
+        var nativeDir = Path.Combine(FindRepoRoot(), "native");
+        var dirs = Directory.GetDirectories(nativeDir).Select(Path.GetFileName).Where(n => n is not null);
+        var unexpected = dirs.Where(d => !allowed.Contains(d!)).ToArray();
+        Assert.Empty(unexpected);
+    }
+
+    [Fact]
+    public void SolutionContainsAllLibraryAndExeProjectsExceptWasmRunner()
+    {
+        var slnx = File.ReadAllText(Path.Combine(FindRepoRoot(), "IcicleEngine.slnx"));
+        foreach (var project in AllowedEdges.Keys)
+        {
+            if (project == "Icicle.WebRunner") continue;
+            Assert.Contains($"src/{project}/{project}.csproj", slnx, StringComparison.Ordinal);
+        }
+    }
+}

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <DefineConstants Condition="'$(PublishAot)' != 'true'">$(DefineConstants);ICICLE_ROSLYN</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../Icicle.IO/Icicle.IO.csproj" />
+    <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
+    <ProjectReference Include="../Icicle.WebGpu.Native/Icicle.WebGpu.Native.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PublishAot)' != 'true'">
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>icicle</AssemblyName>
+    <RootNamespace>Icicle.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
+    <ProjectReference Include="../Icicle.Render/Icicle.Render.csproj" />
+    <ProjectReference Include="../Icicle.Audio/Icicle.Audio.csproj" />
+    <ProjectReference Include="../Icicle.Physics/Icicle.Physics.csproj" />
+    <ProjectReference Include="../Icicle.Physics.Bepu/Icicle.Physics.Bepu.csproj" />
+    <ProjectReference Include="../Icicle.Importers/Icicle.Importers.csproj" />
+    <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />
+    <ProjectReference Include="../Icicle.UI/Icicle.UI.csproj" />
+    <ProjectReference Include="../Icicle.Editor/Icicle.Editor.csproj" />
+    <ProjectReference Include="../Icicle.IO/Icicle.IO.csproj" />
+    <ProjectReference Include="../Icicle.Host.Native/Icicle.Host.Native.csproj" />
+    <ProjectReference Include="../Icicle.Host.Desktop/Icicle.Host.Desktop.csproj" />
+  </ItemGroup>
+</Project>

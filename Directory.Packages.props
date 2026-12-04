@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Pure C# SIMD physics backend: Apache-2.0, github.com/bepu/bepuphysics2 @ 29ed4668, NuGet-signed, 0 native binaries, 0 CVEs -->
+    <PackageVersion Include="BepuPhysics" Version="2.5.0-beta.33" />
+    <!-- Dev-only C# Script compiler (excluded under PublishAot=true): MIT, Microsoft verified, github.com/dotnet/roslyn, 0 CVEs -->
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+    <!-- Test-only packages: all verified owners, MIT/Apache-2.0, 0 CVEs -->
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageVersion Include="Microsoft.Playwright" Version="1.65.2" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
+  </ItemGroup>
+</Project>

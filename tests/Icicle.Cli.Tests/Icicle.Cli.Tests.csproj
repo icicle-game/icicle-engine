@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../../src/Icicle.IO/Icicle.IO.csproj" />
+    <ProjectReference Include="../../src/Icicle.Host.Native/Icicle.Host.Native.csproj" />
+    <ProjectReference Include="../../src/Icicle.Cli/Icicle.Cli.csproj" />
+    <ProjectReference Include="../../src/Icicle.Mcp/Icicle.Mcp.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,64 @@
+{
+  "fonts": [
+    {
+      "file": "Inter.ttf",
+      "family": "Inter",
+      "version": "4.001",
+      "source": "https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/inter/Inter%5Bopsz,wght%5D.ttf",
+      "upstream": "https://github.com/rsms/inter",
+      "processing": "copied unchanged",
+      "sha256": "29160a80ff49ddcab2c97711247e08b1fab27a484a329ce8b813d820dc559031",
+      "bytes": 876576,
+      "axes": {
+        "opsz": { "min": 14, "default": 14, "max": 32 },
+        "wght": { "min": 100, "default": 400, "max": 900 }
+      },
+      "hinting": "light",
+      "license": "../LICENSES/OFL-1.1-Inter.txt"
+    },
+    {
+      "file": "JetBrainsMono.ttf",
+      "family": "JetBrains Mono",
+      "version": "2.211",
+      "source": "https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf",
+      "upstream": "https://github.com/JetBrains/JetBrainsMono",
+      "processing": "copied unchanged",
+      "sha256": "48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda",
+      "bytes": 187208,
+      "axes": {
+        "wght": { "min": 100, "default": 400, "max": 800 }
+      },
+      "hinting": "light",
+      "license": "../LICENSES/OFL-1.1-JetBrainsMono.txt"
+    },
+    {
+      "file": "NotoSansSC-GB2312.ttf",
+      "family": "Noto Sans SC",
+      "version": "2.004",
+      "source": "https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+      "sourceSha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+      "upstream": "https://github.com/notofonts/noto-cjk",
+      "processing": "scripts/build-fonts.sh: subset to GB2312 + U+3000–303F + U+FF00–FFEF, then wght limited to 400–600",
+      "sha256": "e08d72c850de99066807547678660be49a522663b305a1964cfa30715be663e8",
+      "bytes": 4067332,
+      "axes": {
+        "wght": { "min": 400, "default": 400, "max": 600 }
+      },
+      "hinting": "light",
+      "license": "../LICENSES/OFL-1.1-NotoSansSC.txt"
+    },
+    {
+      "file": "icicle-icons.ttf",
+      "family": "Icicle Icons",
+      "version": "lucide 1.73.0 + custom",
+      "source": "https://registry.npmjs.org/lucide-static/-/lucide-static-1.73.0.tgz",
+      "upstream": "https://github.com/lucide-icons/lucide",
+      "processing": "packages/ui/scripts/build-icon-font.py: the SVGs in packages/ui/assets/icons, strokes expanded per size tier and merged into one outline",
+      "sha256": "15267632938481208f594fdd5dcabbed7f92aa7c3967522d068cc858afb7b8dd",
+      "bytes": 127508,
+      "axes": {},
+      "hinting": "none",
+      "license": "../LICENSES/Lucide-ISC.txt"
+    }
+  ]
+}
