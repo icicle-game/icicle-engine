@@ -260,7 +260,12 @@ public sealed class PreviewAndPublishTests : IDisposable
         foreach (var lib in new[] { "wgpu_native", "icicle_webgpu", "icicle_desktop", "icicle_text" })
             Assert.True(File.Exists(Path.Combine(result.OutputDir, Publish.SharedLibFileName(lib))));
         Assert.True(Directory.Exists(Path.Combine(result.OutputDir, "LICENSES")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "GLFW-Zlib.txt")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "FTL.txt")));
         Assert.Contains("-p:PublishAot=true", capturedArgs!);
+        Assert.Contains("-p:UseArtifactsOutput=true", capturedArgs!);
+        Assert.Contains(capturedArgs!, static a => a.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal));
+        Assert.Contains("--help", Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo"));
         Assert.Contains("Link=\"game/SampleGame.cs\"", capturedCsproj);
         Assert.Contains("Icicle.Host.Desktop.csproj", capturedCsproj);
 

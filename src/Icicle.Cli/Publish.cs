@@ -231,8 +231,14 @@ public static partial class Publish
         {
             Path.Combine(repoRoot, "native", "webgpu", "LICENSE.wgpu-native-APACHE"),
             Path.Combine(repoRoot, "native", "webgpu", "LICENSE.wgpu-native-MIT"),
-            Path.Combine(repoRoot, "packages", "host-desktop", "LICENSES", "GLFW-Zlib.txt"),
-            Path.Combine(repoRoot, "packages", "host-desktop", "LICENSES", "miniaudio-MIT-0.txt"),
+            Path.Combine(repoRoot, "native", "desktop", "LICENSES", "GLFW-Zlib.txt"),
+            Path.Combine(repoRoot, "native", "desktop", "LICENSES", "miniaudio-MIT-0.txt"),
+            Path.Combine(repoRoot, "native", "text", "LICENSES", "FTL.txt"),
+            Path.Combine(repoRoot, "native", "text", "LICENSES", "HarfBuzz-MIT.txt"),
+            Path.Combine(repoRoot, "native", "text", "LICENSES", "Lucide-ISC.txt"),
+            Path.Combine(repoRoot, "native", "text", "LICENSES", "OFL-1.1-Inter.txt"),
+            Path.Combine(repoRoot, "native", "text", "LICENSES", "OFL-1.1-JetBrainsMono.txt"),
+            Path.Combine(repoRoot, "native", "text", "LICENSES", "OFL-1.1-NotoSansSC.txt"),
         };
 
         var result = new List<NamedArtifact>();
@@ -450,7 +456,12 @@ public static partial class Publish
                     {
                         switch (args[i])
                         {
+                            case "-h":
+                            case "--help":
+                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path>");
+                                return 0;
                             case "--headless": headless = true; break;
+                            case "--software": software = true; break;
                             case "--adapter" when i + 1 < args.Length:
                                 software = string.Equals(args[++i], "software", StringComparison.Ordinal);
                                 break;
@@ -875,6 +886,7 @@ public static partial class Publish
                         Utf8NoBom,
                         ct).ConfigureAwait(false);
 
+                    var artifactsDir = Path.Combine(tempDir, "artifacts");
                     var pubArgs = new List<string>
                     {
                         "publish",
@@ -882,6 +894,8 @@ public static partial class Publish
                         "-c", "Release",
                         "-r", rid,
                         options.Aot ? "-p:PublishAot=true" : "-p:SelfContained=true",
+                        "-p:UseArtifactsOutput=true",
+                        $"-p:ArtifactsPath={artifactsDir}",
                         "-o", publishOut,
                     };
                     var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
@@ -1026,7 +1040,16 @@ public static partial class Publish
                             ct).ConfigureAwait(false);
                     }
 
-                    var pubArgs = new[] { "publish", csprojPath, "-c", "Release", "-o", publishOut };
+                    var artifactsDir = Path.Combine(tempDir, "artifacts");
+                    var pubArgs = new[]
+                    {
+                        "publish",
+                        csprojPath,
+                        "-c", "Release",
+                        "-p:UseArtifactsOutput=true",
+                        $"-p:ArtifactsPath={artifactsDir}",
+                        "-o", publishOut,
+                    };
                     var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
                     if (proc.ExitCode != 0)
                     {
