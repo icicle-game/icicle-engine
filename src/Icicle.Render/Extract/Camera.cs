@@ -1,0 +1,356 @@
+using System.Runtime.CompilerServices;
+using Icicle.Core;
+using Icicle.Gpu;
+using Icicle.Render.ForwardPlus;
+
+namespace Icicle.Render.Extract;
+
+/// <summary>Snapshot of an <c>icicle.Projection</c> component.</summary>
+public sealed record ProjectionData
+{
+    public string Kind { get; init; } = "perspective";
+    public float FovY { get; init; } = MathF.PI / 4f;
+    public float Near { get; init; } = 0.1f;
+    public float Far { get; init; } = 1000f;
+    public string Scaling { get; init; } = "pixelsPerUnit";
+    public float PixelsPerUnit { get; init; } = 100f;
+    public float Height { get; init; } = 10f;
+    public float[] Matrix { get; init; } = [.. ViewMath.Identity4x4];
+
+    public static ProjectionData FromRecord(IReadOnlyDictionary<string, object?> rec) => new()
+    {
+        Kind = (string)rec["kind"]!,
+        FovY = (float)rec["fovY"]!,
+        Near = (float)rec["near"]!,
+        Far = (float)rec["far"]!,
+        Scaling = (string)rec["scaling"]!,
+        PixelsPerUnit = (float)rec["pixelsPerUnit"]!,
+        Height = (float)rec["height"]!,
+        Matrix = (float[])rec["matrix"]!,
+    };
+}
+
+/// <summary>Resolved upscaling settings attached to a 3D <see cref="CameraView"/>.</summary>
+public sealed record ResolvedUpscaling(
+    UpscaleKind Backend,
+    string? RequestedBackend,
+    UpscaleQuality Quality,
+    float RenderScale,
+    float Sharpness,
+    float MipBias,
+    int JitterPhaseCount,
+    bool Temporal);
+
+/// <summary>Per-frame extracted camera view backed by a <see cref="RenderView"/>.</summary>
+public sealed record CameraView
+{
+    public static readonly Entity NoCamera = Entity.None;
+
+    private static readonly ConditionalWeakTable<RenderView, CameraView> Attachments = new();
+
+    public required string Id { get; init; }
+    public required Entity Camera { get; init; }
+    public string? Window { get; init; }
+    public required RenderPath Path { get; init; }
+    public required IGpuTexture Target { get; init; }
+    public int Order { get; init; }
+    public required (int X, int Y, int Width, int Height) Viewport { get; init; }
+    public float[]? ClearColor { get; init; }
+    public uint Layers { get; init; } = 1u;
+    public required float[] Projection { get; init; }
+    public required float[] Transform { get; init; }
+    public IReadOnlyList<string>? Ties { get; init; }
+    public (uint Width, uint Height)? RenderSize { get; init; }
+    public (float X, float Y)? JitterPx { get; init; }
+    public float[]? JitteredProjection { get; init; }
+    public float[]? PrevTransform { get; init; }
+    public float[]? PrevProjection { get; init; }
+    public bool ResetHistory { get; init; }
+    public ResolvedUpscaling? Upscaling { get; init; }
+
+    /// <summary>Builds a <see cref="RenderView"/> linked to this <see cref="CameraView"/> for <see cref="RenderGraph.Render"/>.</summary>
+    public RenderView ToRenderView(GpuColor? clear = null)
+    {
+        var rv = new RenderView(Id, Path, Target, clear, Ties);
+        Attachments.AddOrUpdate(rv, this);
+        return rv;
+    }
+
+    public static CameraView FromContext(ViewContext ctx) =>
+        Attachments.TryGetValue(ctx.View, out var cv)
+            ? cv
+            : throw new InvalidOperationException($"View \"{ctx.View.Id}\" is not a Camera's.");
+
+    public static bool TryFromContext(ViewContext ctx, out CameraView? cv) =>
+        Attachments.TryGetValue(ctx.View, out cv);
+
+    /// <summary>Links a cloned <see cref="RenderView"/> (e.g. with <c>Clear</c> set) to the same <see cref="CameraView"/>.</summary>
+    public static void Attach(RenderView from, RenderView to)
+    {
+        if (Attachments.TryGetValue(from, out var cv))
+            Attachments.AddOrUpdate(to, cv);
+    }
+}
+
+public sealed record ViewTargets(
+    IReadOnlyDictionary<string, IGpuTexture> Windows,
+    IReadOnlyList<RenderPath> Paths,
+    IReadOnlyDictionary<int, IGpuTexture>? Images = null);
+
+/// <summary><c>icicle.Camera</c>, <c>icicle.Projection</c>, reversed-Z projection math, and view extraction.</summary>
+public static class CameraComponents
+{
+    public static ComponentDefinition Projection { get; } = ComponentDefinition.Define(
+        "icicle.Projection",
+        ComponentSchema.Create(
+            ("kind", FieldSchema.EnumOf("perspective", "orthographic", "custom")),
+            ("fovY", FieldSchema.F32.Default(MathF.PI / 4f)),
+            ("near", FieldSchema.F32.Default(0.1f)),
+            ("far", FieldSchema.F32.Default(1000f)),
+            ("scaling", FieldSchema.EnumOf("pixelsPerUnit", "fixedHeight")),
+            ("pixelsPerUnit", FieldSchema.F32.Default(100f)),
+            ("height", FieldSchema.F32.Default(10f)),
+            ("matrix", FieldSchema.Mat4x4f.Default((float[])ViewMath.Identity4x4.Clone()))));
+
+    public static ComponentDefinition Camera { get; } = ComponentDefinition.Define(
+        "icicle.Camera",
+        ComponentSchema.Create(
+            ("order", FieldSchema.I32),
+            ("target", FieldSchema.EnumOf("window", "image")),
+            ("image", FieldSchema.U32),
+            ("width", FieldSchema.U32),
+            ("height", FieldSchema.U32),
+            ("viewport", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 1f, 1f })),
+            ("clear", FieldSchema.EnumOf("color", "none")),
+            ("clearColor", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 0f, 1f }).Color(premultiplied: true)),
+            ("layers", FieldSchema.U32.Default(1u)),
+            ("path", FieldSchema.FixedString(64))),
+        requires: [Projection, CoreComponents.Transform]);
+
+    /// <summary>Returns <see cref="ComponentInit"/> entries for a perspective 3D camera using <c>icicle.forwardPlus</c>.</summary>
+    public static ComponentInit[] Camera3d(
+        IReadOnlyDictionary<string, object?>? cameraFields = null,
+        IReadOnlyDictionary<string, object?>? projectionFields = null)
+    {
+        var cam = new Dictionary<string, object?>(StringComparer.Ordinal) { ["path"] = "icicle.forwardPlus" };
+        if (cameraFields is not null)
+        {
+            foreach (var (k, v) in cameraFields) cam[k] = v;
+        }
+        var proj = new Dictionary<string, object?>(StringComparer.Ordinal) { ["kind"] = "perspective" };
+        if (projectionFields is not null)
+        {
+            foreach (var (k, v) in projectionFields) proj[k] = v;
+        }
+        return [new ComponentInit(Camera, cam), new ComponentInit(Projection, proj)];
+    }
+
+    /// <summary>Returns <see cref="ComponentInit"/> entries for an orthographic 2D camera using <c>icicle.2d</c>.</summary>
+    public static ComponentInit[] Camera2d(
+        IReadOnlyDictionary<string, object?>? cameraFields = null,
+        IReadOnlyDictionary<string, object?>? projectionFields = null)
+    {
+        var cam = new Dictionary<string, object?>(StringComparer.Ordinal) { ["path"] = "icicle.2d" };
+        if (cameraFields is not null)
+        {
+            foreach (var (k, v) in cameraFields) cam[k] = v;
+        }
+        var proj = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["kind"] = "orthographic",
+            ["near"] = -1000f,
+            ["far"] = 1000f,
+        };
+        if (projectionFields is not null)
+        {
+            foreach (var (k, v) in projectionFields) proj[k] = v;
+        }
+        return [new ComponentInit(Camera, cam), new ComponentInit(Projection, proj)];
+    }
+
+    /// <summary>Reversed-Z clip-from-view matrix (column-major <c>mat4x4f</c>): depth 1 at <c>near</c>, 0 at <c>far</c>.</summary>
+    public static float[] ProjectionMatrix(ProjectionData p, float width, float height)
+    {
+        if (p.Kind == "custom") return [.. p.Matrix];
+        var n = (double)p.Near;
+        var f = (double)p.Far;
+        if (p.Kind == "perspective")
+        {
+            var y = 1.0 / Math.Tan(p.FovY * 0.5);
+            return
+            [
+                (float)(y * height / width), 0f, 0f, 0f,
+                0f, (float)y, 0f, 0f,
+                0f, 0f, (float)(n / (f - n)), -1f,
+                0f, 0f, (float)((n * f) / (f - n)), 0f,
+            ];
+        }
+        var halfHeight = p.Scaling == "pixelsPerUnit" ? height * 0.5 / p.PixelsPerUnit : p.Height * 0.5;
+        var halfWidth = halfHeight * width / height;
+        return
+        [
+            (float)(1.0 / halfWidth), 0f, 0f, 0f,
+            0f, (float)(1.0 / halfHeight), 0f, 0f,
+            0f, 0f, (float)(1.0 / (f - n)), 0f,
+            0f, 0f, (float)(f / (f - n)), 1f,
+        ];
+    }
+
+    /// <summary>Computes column-major <c>projection * inverse(worldFromView)</c>.</summary>
+    public static float[] ClipFromWorld(ReadOnlySpan<float> projection, ReadOnlySpan<float> transform)
+    {
+        double a = transform[0], b = transform[1], c = transform[2], x = transform[3];
+        double d = transform[4], e = transform[5], f = transform[6], y = transform[7];
+        double g = transform[8], h = transform[9], i = transform[10], z = transform[11];
+        var det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+        var invDet = 1.0 / det;
+
+        double r00 = (e * i - f * h) * invDet, r01 = (c * h - b * i) * invDet, r02 = (b * f - c * e) * invDet;
+        double r10 = (f * g - d * i) * invDet, r11 = (a * i - c * g) * invDet, r12 = (c * d - a * f) * invDet;
+        double r20 = (d * h - e * g) * invDet, r21 = (b * g - a * h) * invDet, r22 = (a * e - b * d) * invDet;
+
+        var tx = -(r00 * x + r01 * y + r02 * z);
+        var ty = -(r10 * x + r11 * y + r12 * z);
+        var tz = -(r20 * x + r21 * y + r22 * z);
+
+        Span<double> v =
+        [
+            r00, r10, r20, 0,
+            r01, r11, r21, 0,
+            r02, r12, r22, 0,
+            tx,  ty,  tz,  1,
+        ];
+
+        var outMat = new float[16];
+        for (var col = 0; col < 4; col++)
+        {
+            for (var row = 0; row < 4; row++)
+            {
+                var sum = 0.0;
+                for (var k = 0; k < 4; k++) sum += projection[4 * k + row] * v[4 * col + k];
+                outMat[4 * col + row] = (float)sum;
+            }
+        }
+        return outMat;
+    }
+
+    public static float[] ClipFromWorld(CameraView view, bool jittered = false) =>
+        ClipFromWorld(jittered && view.JitteredProjection is not null ? view.JitteredProjection : view.Projection, view.Transform);
+
+    /// <summary>Returns the view's <c>icicle.sceneDepth</c>, or a 1x1 far-plane (0.0 under reversed-Z) depth texture.</summary>
+    public static GraphTexture DepthOrFar(IGraphBuilder graph) =>
+        graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth)
+        ?? graph.CreateTexture("noDepth", new GraphTextureDescriptor { Format = GpuTextureFormat.Depth32Float, Size = [1, 1] });
+
+    private static readonly QuerySpec CameraQuerySpec = new([
+        QueryTerm.Read(Camera),
+        QueryTerm.Read(Projection),
+        QueryTerm.Read(CoreComponents.GlobalTransform),
+    ]);
+
+    public static List<CameraView> ExtractViews(World world, ViewTargets targets)
+    {
+        var windowOrder = targets.Windows.Keys.ToList();
+        var items = new List<(string Key, CameraView View)>();
+        var q = world.Query(CameraQuerySpec);
+        q.ForEach((e, row) =>
+        {
+            var cam = row.Read(Camera)!;
+            var proj = ProjectionData.FromRecord(row.Read(Projection)!);
+            var gt = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
+            // If GlobalTransform has not been propagated yet (all zero), fall back to Transform.
+            var allZero = true;
+            for (var i = 0; i < 12; i++)
+            {
+                if (gt[i] != 0f) { allZero = false; break; }
+            }
+            if (allZero) gt = VolumeMath.MatrixOf(world, e);
+
+            var pathId = (string)cam["path"]!;
+            RenderPath? path = null;
+            for (var i = 0; i < targets.Paths.Count; i++)
+            {
+                if (targets.Paths[i].Id == pathId) { path = targets.Paths[i]; break; }
+            }
+            if (path is null)
+                throw new InvalidOperationException($"Camera {e.Raw} runs Render Path \"{pathId}\", which is not registered.");
+
+            var isImage = (string)cam["target"]! == "image";
+            var imageId = (int)(uint)cam["image"]!;
+            string? window = isImage ? null : "main";
+            IGpuTexture? target = null;
+            if (isImage)
+            {
+                if (targets.Images is null || !targets.Images.TryGetValue(imageId, out target))
+                    throw new InvalidOperationException($"Camera {e.Raw} renders to image {imageId}, which has no texture.");
+            }
+            else
+            {
+                if (!targets.Windows.TryGetValue("main", out target)) return;
+            }
+
+            var vp = (float[])cam["viewport"]!;
+            var x = (int)MathF.Round(vp[0] * target.Width);
+            var y = (int)MathF.Round(vp[1] * target.Height);
+            var w = (int)MathF.Round((vp[0] + vp[2]) * target.Width) - x;
+            var h = (int)MathF.Round((vp[1] + vp[3]) * target.Height) - y;
+            if (w <= 0 || h <= 0) return;
+
+            var clearMode = (string)cam["clear"]!;
+            var clearColor = clearMode == "color" ? (float[])cam["clearColor"]! : null;
+            var order = (int)cam["order"]!;
+            var layers = (uint)cam["layers"]!;
+
+            items.Add((
+                isImage ? $"image {imageId}" : $"window:{window}",
+                new CameraView
+                {
+                    Id = $"camera-{e.Raw}",
+                    Camera = e,
+                    Window = window,
+                    Path = path,
+                    Target = target,
+                    Order = order,
+                    Viewport = (x, y, w, h),
+                    ClearColor = clearColor,
+                    Layers = layers,
+                    Projection = ProjectionMatrix(proj, w, h),
+                    Transform = (float[])gt.Clone(),
+                }));
+        });
+
+        int Rank(CameraView v) => v.Window is null ? -1 : windowOrder.IndexOf(v.Window);
+        items.Sort((a, b) =>
+        {
+            var r = Rank(a.View).CompareTo(Rank(b.View));
+            if (r != 0) return r;
+            var o = a.View.Order.CompareTo(b.View.Order);
+            return o != 0 ? o : a.View.Camera.Raw.CompareTo(b.View.Camera.Raw);
+        });
+
+        var result = new List<CameraView>(items.Count);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var (key, view) = items[i];
+            List<string>? ties = null;
+            for (var j = 0; j < items.Count; j++)
+            {
+                if (j != i && items[j].Key == key && items[j].View.Order == view.Order)
+                {
+                    ties ??= [];
+                    ties.Add(items[j].View.Id);
+                }
+            }
+            result.Add(ties is not null ? view with { Ties = ties } : view);
+        }
+        return result;
+    }
+}
+
+public static class CameraPlugin
+{
+    public static PluginDefinition Plugin { get; } = new(
+        "icicle.camera",
+        requires: [TransformPlugin.Instance],
+        register: [CameraComponents.Projection, CameraComponents.Camera]);
+}

@@ -1,0 +1,133 @@
+using System.Numerics;
+using System.Runtime.InteropServices;
+using Icicle.Render.Extract;
+using Icicle.Render.ForwardPlus;
+using Icicle.Render.Shaders;
+
+namespace Icicle.Render.OpaqueGeometry;
+
+public sealed record ViewMatrices(
+    float[] ViewFromWorld,
+    float[] ClipFromWorld,
+    float[] CameraPlanes,
+    ShadowCascade Cascade,
+    float[] ShadowPlanes);
+
+/// <summary>320-byte (80 u32 words) per-view uniform block and <c>icicle_view</c> WESL library.</summary>
+public static class ViewUniform
+{
+    public const int Words = 80;
+    public const int Bytes = Words * 4;
+
+    public static readonly ShaderLibrary Library = new(
+        "icicle_view",
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["./lib.wesl"] = """
+struct View {
+  clip_from_world: mat4x4f,
+  view_from_world: mat4x4f,
+  light_clip_from_world: mat4x4f,
+  camera: vec4f,
+  sun_direction: vec4f,
+  sun_color: vec4f,
+  sky: vec4f,
+  ground: vec4f,
+  shadow: vec4f,
+  mode: vec4u,
+  frame: vec4f,
+}
+
+fn cascade_shadow(
+  light_clip_from_world: mat4x4f,
+  shadow: vec4f,
+  map: texture_depth_2d_array,
+  compare: sampler_comparison,
+  world: vec3f,
+  n: vec3f,
+) -> f32 {
+  if (shadow.z > 0.5) { return 1.0; }
+  let p = light_clip_from_world * vec4f(world + n * shadow.x, 1.0);
+  let at = p.xy * vec2f(0.5, -0.5) + 0.5;
+  if (any(at < vec2f(0.0)) || any(at > vec2f(1.0)) || p.z < 0.0 || p.z > 1.0) { return 1.0; }
+  return textureSampleCompareLevel(map, compare, at, 0, p.z + shadow.y);
+}
+""",
+        });
+
+    public static ViewMatrices ComputeMatrices(CameraView view, float[] sunDirection, float distance, int shadowMapSize)
+    {
+        var viewFromWorld = ViewMath.Invert(ViewMath.FromAffine(view.Transform));
+        var unjittered = ViewMath.Multiply(view.Projection, viewFromWorld);
+        var toLight = new Vector3(sunDirection[0], sunDirection[1], sunDirection[2]);
+        var cascade = ViewMath.FitCascade(unjittered, toLight, distance, distance, shadowMapSize);
+        var clipFromWorld = view.JitteredProjection is not null
+            ? ViewMath.Multiply(view.JitteredProjection, viewFromWorld)
+            : unjittered;
+        return new ViewMatrices(
+            viewFromWorld,
+            clipFromWorld,
+            ViewMath.FrustumPlanes(unjittered),
+            cascade,
+            ViewMath.FrustumPlanes(cascade.ClipFromWorld));
+    }
+
+    public static byte[] Pack(
+        CameraView view,
+        ViewMatrices matrices,
+        Lighting lighting,
+        ViewMode mode,
+        float time,
+        bool skipShadow = false)
+    {
+        var bytes = new byte[Bytes];
+        var f32 = MemoryMarshal.Cast<byte, float>(bytes);
+        var u32 = MemoryMarshal.Cast<byte, uint>(bytes);
+
+        matrices.ClipFromWorld.CopyTo(f32);                  // 0..15
+        matrices.ViewFromWorld.CopyTo(f32.Slice(16));        // 16..31
+        matrices.Cascade.ClipFromWorld.CopyTo(f32.Slice(32));// 32..47
+
+        f32[48] = view.Transform[3];
+        f32[49] = view.Transform[7];
+        f32[50] = view.Transform[11];
+        f32[51] = 1f;
+
+        f32[52] = lighting.SunDirection[0];
+        f32[53] = lighting.SunDirection[1];
+        f32[54] = lighting.SunDirection[2];
+        f32[55] = 0f;
+
+        f32[56] = lighting.SunColor[0];
+        f32[57] = lighting.SunColor[1];
+        f32[58] = lighting.SunColor[2];
+        f32[59] = 0f;
+
+        f32[60] = lighting.Sky[0];
+        f32[61] = lighting.Sky[1];
+        f32[62] = lighting.Sky[2];
+        f32[63] = 0f;
+
+        f32[64] = lighting.Ground[0];
+        f32[65] = lighting.Ground[1];
+        f32[66] = lighting.Ground[2];
+        f32[67] = 0f;
+
+        f32[68] = 1.5f * matrices.Cascade.Texel;
+        f32[69] = matrices.Cascade.Texel * matrices.Cascade.DepthPerMeter;
+        f32[70] = skipShadow ? 1f : 0f;
+        f32[71] = 0f;
+
+        u32[72] = (uint)mode;
+        u32[73] = 0u;
+        u32[74] = 0u;
+        u32[75] = 0u;
+
+        f32[76] = time;
+        f32[77] = (float)view.Viewport.Width / Math.Max(1, view.Viewport.Height);
+        f32[78] = view.Upscaling?.RenderScale ?? 1f;
+        f32[79] = 0f;
+
+        return bytes;
+    }
+}

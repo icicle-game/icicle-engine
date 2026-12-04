@@ -1,0 +1,152 @@
+using Icicle.Core;
+
+namespace Icicle.Render.Extract;
+
+/// <summary>Primary directional sun and hemisphere sky/ground ambient lighting.</summary>
+public sealed record Lighting(
+    float[] SunDirection,
+    float[] SunColor,
+    float[] Sky,
+    float[] Ground)
+{
+    public static readonly Lighting Default = new(
+        [0.4f, 1f, 0.3f],
+        [3f, 3f, 3f],
+        [0.3f, 0.35f, 0.4f],
+        [0.1f, 0.08f, 0.06f]);
+}
+
+public enum SkyMode
+{
+    Procedural = 0,
+    Gradient = 1,
+    Solid = 2,
+}
+
+public sealed record SkySettings
+{
+    public static readonly SkySettings Default = new();
+
+    public SkyMode Mode { get; init; } = SkyMode.Procedural;
+    public float[] ZenithColor { get; init; } = [0.16f, 0.34f, 0.72f];
+    public float[] HorizonColor { get; init; } = [0.62f, 0.76f, 0.92f];
+    public float[] GroundColor { get; init; } = [0.14f, 0.12f, 0.10f];
+    public float SunDiscSize { get; init; } = 0.02f;
+    public float SunDiscIntensity { get; init; } = 20f;
+    public float AmbientIntensity { get; init; } = 1f;
+}
+
+public enum TonemapOperator
+{
+    PbrNeutral = 0,
+    Aces = 1,
+    Agx = 2,
+    Reinhard = 3,
+    None = 4,
+}
+
+public enum FogMode
+{
+    None = 0,
+    Linear = 1,
+    Exp2 = 2,
+}
+
+public sealed record PostProcessSettings
+{
+    public static readonly PostProcessSettings Default = new();
+
+    public TonemapOperator Tonemap { get; init; } = TonemapOperator.PbrNeutral;
+    public float Exposure { get; init; }
+    public bool BloomEnabled { get; init; }
+    public float BloomThreshold { get; init; } = 1f;
+    public float BloomIntensity { get; init; } = 0.35f;
+    public float BloomKnee { get; init; } = 0.5f;
+    public FogMode FogMode { get; init; } = FogMode.None;
+    public float[] FogColor { get; init; } = [0.62f, 0.74f, 0.88f];
+    public float FogStart { get; init; } = 20f;
+    public float FogEnd { get; init; } = 120f;
+    public float FogDensity { get; init; } = 0.015f;
+    public float VignetteIntensity { get; init; }
+    public float VignetteSmoothness { get; init; } = 0.5f;
+}
+
+/// <summary>Extracted dynamic light buffer, sky, and post-processing snapshot populated during Extract.</summary>
+public sealed record ExtractedLightingData
+{
+    public required Lighting Lighting { get; init; }
+    public bool OverridesLighting { get; init; }
+    public required byte[] Lights { get; init; }
+    public int LightCount { get; init; }
+    public bool CastShadows { get; init; } = true;
+    public float? ShadowDistance { get; init; }
+    public SkySettings? Sky { get; init; }
+    public PostProcessSettings? PostProcess { get; init; }
+}
+
+/// <summary>Live per-frame lighting and clock accessor passed into Render Features.</summary>
+public interface IFrameInputs
+{
+    Lighting Lighting { get; }
+    float Time { get; }
+    byte[]? Lights { get; }
+    bool CastShadows { get; }
+    float? ShadowDistance { get; }
+    SkySettings? Sky { get; }
+    PostProcessSettings? PostProcess { get; }
+}
+
+/// <summary>Simple immutable <see cref="IFrameInputs"/> for standalone / offscreen studios and tests.</summary>
+public sealed class StaticFrameInputs : IFrameInputs
+{
+    public Lighting Lighting { get; set; } = Lighting.Default;
+    public float Time { get; set; }
+    public byte[]? Lights { get; set; }
+    public bool CastShadows { get; set; } = true;
+    public float? ShadowDistance { get; set; }
+    public SkySettings? Sky { get; set; }
+    public PostProcessSettings? PostProcess { get; set; }
+}
+
+/// <summary>Scene lighting resources surviving GPU device loss (<c>state: false</c>).</summary>
+public static class SceneLightingResources
+{
+    /// <summary>Minimum valid GPU <c>LightBuffer</c>: 16 B header + 1 zeroed 64 B entry = 80 B.</summary>
+    public static readonly byte[] EmptyLightsBuffer = new byte[80];
+
+    public static ResourceDefinition SceneLighting { get; } =
+        ResourceDefinition.DefineObject<Lighting>("icicle.SceneLighting", state: false);
+
+    public static ResourceDefinition ExtractedLighting { get; } =
+        ResourceDefinition.DefineObject<ExtractedLightingData>("icicle.ExtractedLighting", state: false);
+
+    public static IFrameInputs FromWorld(World world) => new WorldFrameInputs(world);
+
+    private sealed class WorldFrameInputs(World world) : IFrameInputs
+    {
+        public Lighting Lighting
+        {
+            get
+            {
+                var ex = world.GetObjectResource<ExtractedLightingData>(ExtractedLighting);
+                if (ex is not null && ex.OverridesLighting) return ex.Lighting;
+                return world.GetObjectResource<Lighting>(SceneLighting) ?? Lighting.Default;
+            }
+        }
+
+        public float Time
+        {
+            get
+            {
+                var words = world.GetResourceWords(CoreResources.Time);
+                return words.Length > 1 ? BitConverter.UInt32BitsToSingle(words[1]) : 0f;
+            }
+        }
+
+        public byte[]? Lights => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.Lights;
+        public bool CastShadows => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.CastShadows ?? true;
+        public float? ShadowDistance => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.ShadowDistance;
+        public SkySettings? Sky => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.Sky;
+        public PostProcessSettings? PostProcess => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.PostProcess;
+    }
+}

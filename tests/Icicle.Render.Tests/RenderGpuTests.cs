@@ -1,0 +1,586 @@
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Gpu;
+using Icicle.Render.Deform;
+using Icicle.Render.Extract;
+using Icicle.Render.Features;
+using Icicle.Render.ForwardPlus;
+using Icicle.Render.Materials;
+using Icicle.Render.OpaqueGeometry;
+using Icicle.Render.Pools;
+using Icicle.Render.Textures;
+using Icicle.WebGpu.Native;
+
+namespace Icicle.Render.Tests;
+
+[Collection("RenderLlvmpipeGpu")]
+public sealed class RenderGpuTests
+{
+    private sealed class TestGpuHost(IGpu gpu) : IRenderHost
+    {
+        public string Name => "test-gpu";
+        public bool SharedMemory => false;
+        public bool Threads => false;
+        public bool CanBlock => true;
+        public int CoreBudget => 2;
+        public IGpu Gpu { get; } = gpu;
+        public string GpuBackend => "vulkan-llvmpipe";
+        public Dictionary<string, RgbaImage> Images { get; } = new(StringComparer.Ordinal);
+        public Dictionary<string, byte[]> PngBytes { get; } = new(StringComparer.Ordinal);
+
+        public Func<string, RgbaImage, Task> WriteImageAsync => (path, image) =>
+        {
+            Images[path] = image;
+            PngBytes[path] = PngEncoder.Encode(image);
+            return Task.CompletedTask;
+        };
+    }
+
+    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
+    {
+        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
+            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
+        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
+    }
+
+    private static async Task<App> StartRenderAppAsync(TestGpuHost host, int width = 96, int height = 96)
+    {
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = width, ["height"] = height });
+        return app;
+    }
+
+    private static byte[] ReadPixel(RgbaImage img, int x, int y)
+    {
+        var i = (y * img.Width + x) * 4;
+        return [img.Pixels[i], img.Pixels[i + 1], img.Pixels[i + 2], img.Pixels[i + 3]];
+    }
+
+    [Fact]
+    public async Task AllBuiltInShadingModelsLinkAndCompileZeroErrorsOnNaga()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1);
+        using var textures = new TextureTable(pages.White);
+        using var geometry = new GeometryPool(session);
+        using var instances = new InstancePool(session);
+        var views = new RenderViews();
+        var frame = new StaticFrameInputs();
+
+        using var fp = new ForwardPlusRenderer(new OpaqueGeometryOptions
+        {
+            Session = session,
+            Models = BuiltInShadingModels.All,
+            Geometry = geometry,
+            Instances = instances,
+            Textures = textures,
+            Pages = pages,
+            Views = views,
+            Frame = frame,
+            ShadowMapSize = 256,
+        });
+
+        // Add opaque + mask materials for every built-in ShadingModel so every bucket pipeline compiles.
+        foreach (var model in BuiltInShadingModels.All)
+        {
+            fp.Materials.Add(MaterialData.Create(model));
+            if (model.Id != BuiltInShadingModels.PositionOnly.Id)
+            {
+                fp.Materials.Add(MaterialData.Create(
+                    model,
+                    renderState: new RenderState { AlphaMode = AlphaMode.Mask, AlphaCutoff = 0.5f, DoubleSided = true }));
+            }
+        }
+
+        // Also request Path2d transparent2d pipelines for all built-in models.
+        using var spritePool = new SpritePool();
+        using var path2d = new Path2dRenderer(new Path2dOptions
+        {
+            Session = session,
+            Pool = spritePool,
+            Views = views,
+            Pages = pages,
+            Textures = textures,
+            Models = BuiltInShadingModels.All,
+        });
+        foreach (var model in BuiltInShadingModels.All)
+        {
+            var mSlot = path2d.Materials.Add(MaterialData.Create(model));
+            var bucket = path2d.Materials.DrawBucketOf(mSlot, 0);
+            if (bucket is int b) path2d.PipelineOf(b);
+        }
+
+        // Trigger compilation of every Forward+ bucket & culler kernel.
+        await fp.ReadyAsync();
+        await path2d.ReadyAsync();
+        await session.Pipelines.ReadyAsync();
+
+        var failures = new List<string>();
+        foreach (var (key, info) in session.Pipelines.Entries())
+        {
+            if (info.Status != PipelineStatus.Ready)
+            {
+                var msgs = string.Join("; ", info.Diagnostics.Select(d => $"{d.Module}:{d.Line}:{d.Column} {d.Message}"));
+                failures.Add($"{key} => {info.Status}: {msgs}");
+            }
+        }
+        Assert.Empty(failures);
+    }
+
+    [Fact]
+    public async Task GeometryPoolGrowAndInstancePool128ByteSlotLifecycle()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var geometry = new GeometryPool(session);
+        var boxA = geometry.Add(Primitives.CreateBox(0.5f, 0.5f, 0.5f));
+        // Force growth with several spheres.
+        var spheres = new List<GeometryMesh>();
+        for (var i = 0; i < 6; i++)
+            spheres.Add(geometry.Add(Primitives.CreateSphere(1f, 20, 12)));
+
+        // Verify boxA's position data survived CopyBufferToBuffer grow.
+        var headerBytes = await session.ReadBufferAsync(geometry.Buffer, 0, 48);
+        var header = MemoryMarshal.Cast<byte, uint>(headerBytes.AsSpan());
+        Assert.Equal(12u, header[0]);
+        var posBytes = await session.ReadBufferAsync(geometry.Buffer, (ulong)(header[0] + boxA.VertexBase * 3) * 4ul, 12);
+        var pos = MemoryMarshal.Cast<byte, float>(posBytes.AsSpan());
+        Assert.True(MathF.Abs(pos[0]) is > 0.49f and < 0.51f);
+
+        // Verify InstancePool 128 B slot layout, 64-bit Entity.Raw key, prevWorlds, and Free clearing cluster_count.
+        using var instances = new InstancePool(session);
+        var entityRaw = (7ul << 32) | 42ul;
+        var slot = instances.Allocate(entityRaw, 1);
+        Assert.Equal(entityRaw, instances.EntityOf(slot));
+        var world = (float[])ViewMath.Identity3x4.Clone();
+        world[3] = 3.5f;
+        instances.Write(slot, new InstanceRecord
+        {
+            World = world,
+            Bounds = [0f, 0f, 0f, 1f],
+            FirstCluster = 2u,
+            ClusterCount = 5u,
+            Material = 1u,
+            Flags = 0u,
+            DeformVertexBase = 0u,
+            StaticVertexBase = 0u,
+            InstanceData = 0u,
+            SdfId = 9u,
+            PageBase = 4u,
+        });
+        var buf = instances.Upload(session);
+        var slotBytes = await session.ReadBufferAsync(buf, (ulong)(slot * InstancePool.RecordBytes), (ulong)InstancePool.RecordBytes);
+        var slotU32 = MemoryMarshal.Cast<byte, uint>(slotBytes.AsSpan());
+        var slotF32 = MemoryMarshal.Cast<byte, float>(slotBytes.AsSpan());
+        Assert.Equal(3.5f, slotF32[3]);
+        Assert.Equal(2u, slotU32[16]); // first_cluster
+        Assert.Equal(5u, slotU32[17]); // cluster_count
+        Assert.Equal(5u, slotU32[23]); // leaf_cluster_count
+        Assert.Equal(9u, slotU32[24]); // sdf_id
+        Assert.Equal(4u, slotU32[25]); // page_base
+
+        instances.AdvancePrevWorlds();
+        var prevBuf = instances.UploadPrevWorlds(session);
+        var prevBytes = await session.ReadBufferAsync(prevBuf, (ulong)(slot * InstancePool.PrevWorldBytes), 48);
+        Assert.Equal(3.5f, MemoryMarshal.Cast<byte, float>(prevBytes.AsSpan())[3]);
+
+        instances.Free(entityRaw);
+        buf = instances.Upload(session);
+        var freedBytes = await session.ReadBufferAsync(buf, (ulong)(slot * InstancePool.RecordBytes), (ulong)InstancePool.RecordBytes);
+        Assert.Equal(0u, MemoryMarshal.Cast<byte, uint>(freedBytes.AsSpan())[17]); // cluster_count zeroed
+    }
+
+    [Fact]
+    public async Task ForwardPlusRendersPbrCubeAndSupportsPickAndRpcSuite()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        await using var app = await StartRenderAppAsync(host, 96, 96);
+
+        var meshHandle = app.Assets.Create("icicle.mesh:test/cube.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+        var matData = MaterialData.Create(
+            BuiltInShadingModels.Pbr,
+            new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+            {
+                ["baseColorFactor"] = new JsonArray
+                {
+                    (JsonNode?)JsonValue.Create(0.95),
+                    (JsonNode?)JsonValue.Create(0.15),
+                    (JsonNode?)JsonValue.Create(0.1),
+                    (JsonNode?)JsonValue.Create(1.0),
+                },
+                ["roughnessFactor"] = JsonValue.Create(0.5),
+            });
+        var matHandle = app.Assets.Create("icicle.material:test/red.mat", matData);
+
+        var cube = app.World.Spawn();
+        app.World.Insert(cube, CoreComponents.SceneId, "hero-cube");
+        app.World.Insert(cube, CoreComponents.Transform.Init());
+        app.World.Insert(cube, MeshRendererComponents.MeshRenderer.Init(("mesh", meshHandle), ("material", matHandle)));
+
+        var cam = app.World.Spawn();
+        app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })));
+        app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+        app.World.Insert(cam, CameraComponents.Camera.Init(("path", "icicle.forwardPlus"), ("clearColor", new[] { 0.05f, 0.08f, 0.16f, 1.0f })));
+
+        // Step once to ingest assets, compile pipelines, and render.
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+
+        // 1. Screenshot + inline preview + PNG validity + foreground vs background contrast.
+        var shotJson = (await CallRpcAsync(app, "render.screenshot", new JsonObject
+        {
+            ["path"] = "shot/pbr.png",
+            ["inline"] = "preview",
+        }))!.AsObject();
+        Assert.False(shotJson["likelyBlank"]!.GetValue<bool>());
+        Assert.Null(shotJson["failedPipelines"]);
+        Assert.Equal(96, shotJson["width"]!.GetValue<int>());
+        Assert.Equal(96, shotJson["height"]!.GetValue<int>());
+        Assert.NotNull(shotJson["preview"]?["base64"]?.GetValue<string>());
+
+        var png = host.PngBytes["shot/pbr.png"];
+        Assert.Equal(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }, png[..8]);
+
+        var img = host.Images["shot/pbr.png"];
+        var bg = ReadPixel(img, 2, 2);
+        var center = ReadPixel(img, 48, 48);
+        // Center of red cube must be clearly red-dominant and distinct from dark blue background.
+        Assert.True(center[0] > center[2] + 60, $"Expected red cube center, got RGBA=({center[0]},{center[1]},{center[2]},{center[3]})");
+        Assert.True(Math.Abs(center[0] - bg[0]) > 60, $"Expected foreground != background, center={center[0]}, bg={bg[0]}");
+
+        // 2. render.pick center hit + world point + corner miss.
+        var hit = (await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 48, ["y"] = 48 }))!.AsObject();
+        Assert.Equal(cube.Raw, hit["entity"]!.GetValue<ulong>());
+        Assert.Equal("hero-cube", hit["sceneId"]!.GetValue<string>());
+        var pt = hit["point"]!.AsArray();
+        Assert.InRange(pt[2]!.GetValue<double>(), 0.45, 0.55);
+
+        var miss = await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 2, ["y"] = 2 });
+        Assert.Null(miss);
+
+        // 3. render.pick_rect finds cube.
+        var rectRes = (await CallRpcAsync(app, "render.pick_rect", new JsonObject
+        {
+            ["x"] = 24,
+            ["y"] = 24,
+            ["width"] = 48,
+            ["height"] = 48,
+        }))!.AsObject();
+        Assert.Single(rectRes["entities"]!.AsArray());
+        Assert.Equal(cube.Raw, rectRes["entities"]!.AsArray()[0]!["entity"]!.GetValue<ulong>());
+
+        // 4. View modes (normals, depth, instances, unlit, wireframe, lit).
+        foreach (var mode in new[] { "normals", "depth", "instances", "unlit", "wireframe" })
+        {
+            await CallRpcAsync(app, "render.set_view_mode", new JsonObject { ["mode"] = mode });
+            var mShot = (await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = $"shot/{mode}.png" }))!.AsObject();
+            Assert.False(mShot["likelyBlank"]!.GetValue<bool>());
+            Assert.Null(mShot["failedPipelines"]);
+        }
+        await CallRpcAsync(app, "render.set_view_mode", new JsonObject { ["mode"] = "lit" });
+
+        // 5. Highlight, DebugDraw, Grid, and RenderHiding.
+        await CallRpcAsync(app, "render.set_highlight", new JsonObject
+        {
+            ["entities"] = new JsonArray { (JsonNode?)JsonValue.Create("hero-cube") },
+            ["color"] = new JsonArray { (JsonNode?)JsonValue.Create(0.0), (JsonNode?)JsonValue.Create(1.0), (JsonNode?)JsonValue.Create(0.0), (JsonNode?)JsonValue.Create(1.0) },
+        });
+        await CallRpcAsync(app, "render.debug_draw", new JsonObject
+        {
+            ["layer"] = "gizmo",
+            ["shapes"] = new JsonArray
+            {
+                (JsonNode?)new JsonObject
+                {
+                    ["kind"] = "polyline",
+                    ["points"] = new JsonArray
+                    {
+                        (JsonNode?)new JsonArray { (JsonNode?)JsonValue.Create(-1.0), (JsonNode?)JsonValue.Create(0.0), (JsonNode?)JsonValue.Create(0.0) },
+                        (JsonNode?)new JsonArray { (JsonNode?)JsonValue.Create(1.0), (JsonNode?)JsonValue.Create(0.0), (JsonNode?)JsonValue.Create(0.0) },
+                    },
+                    ["width"] = 3.0,
+                    ["color"] = new JsonArray { (JsonNode?)JsonValue.Create(1.0), (JsonNode?)JsonValue.Create(1.0), (JsonNode?)JsonValue.Create(0.0), (JsonNode?)JsonValue.Create(1.0) },
+                },
+            },
+        });
+        await CallRpcAsync(app, "render.set_grid", new JsonObject { ["plane"] = "xz" });
+        var overlayShot = (await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "shot/overlay.png" }))!.AsObject();
+        Assert.NotEqual(shotJson["pixelHash"]!.GetValue<string>(), overlayShot["pixelHash"]!.GetValue<string>());
+        Assert.Null(overlayShot["failedPipelines"]);
+
+        await CallRpcAsync(app, "render.set_hidden", new JsonObject
+        {
+            ["entities"] = new JsonArray { (JsonNode?)JsonValue.Create(cube.Raw) },
+        });
+        app.Step(1.0 / 60.0);
+        Assert.Null(await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 48, ["y"] = 48 }));
+        await CallRpcAsync(app, "render.set_hidden", new JsonObject
+        {
+            ["entities"] = new JsonArray(),
+        });
+        app.Step(1.0 / 60.0);
+
+        // 6. Thumbnails (texture cached, mesh, material).
+        var texData = new byte[4 * 4 * 4];
+        for (var i = 0; i < texData.Length; i += 4) { texData[i] = 40; texData[i + 1] = 200; texData[i + 2] = 90; texData[i + 3] = 255; }
+        app.Assets.Create("icicle.texture:test/green.tex", new BakedTexture
+        {
+            ColorSpace = TextureColorSpace.Srgb,
+            Usage = TextureUsage.Atlas,
+            Sampler = SamplerKind.LinearClamp,
+            SourceSize = (4, 4),
+            Width = 4,
+            Height = 4,
+            Levels = [texData],
+        });
+        app.Step(1.0 / 60.0);
+
+        var t1 = (await CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.texture:test/green.tex", ["size"] = 32, ["inline"] = "preview", ["file"] = false }))!.AsObject();
+        Assert.Null(t1["cached"]);
+        var t2 = (await CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.texture:test/green.tex", ["size"] = 32, ["inline"] = "preview", ["file"] = false }))!.AsObject();
+        Assert.True(t2["cached"]!.GetValue<bool>());
+
+        var meshThumb = (await CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.mesh:test/cube.mesh", ["size"] = 48, ["inline"] = "preview", ["file"] = false }))!.AsObject();
+        Assert.Equal(48, meshThumb["width"]!.GetValue<int>());
+        var matThumb = (await CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.material:test/red.mat", ["size"] = 48, ["inline"] = "preview", ["file"] = false }))!.AsObject();
+        Assert.Equal(48, matThumb["width"]!.GetValue<int>());
+
+        // 7. Window management & remaining render.* RPCs.
+        await CallRpcAsync(app, "render.add_window", new JsonObject { ["window"] = "aux", ["width"] = 64, ["height"] = 64 });
+        await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["window"] = "aux", ["width"] = 48, ["height"] = 48 });
+        await CallRpcAsync(app, "render.set_screen_layout", new JsonObject { ["window"] = "aux", ["scale"] = 1.5 });
+        var vInfo = (await CallRpcAsync(app, "render.view_info"))!.AsObject();
+        Assert.Equal(2, vInfo["windows"]!.AsArray().Count);
+        await CallRpcAsync(app, "render.remove_window", new JsonObject { ["window"] = "aux" });
+
+        var bounds = (await CallRpcAsync(app, "render.bounds", new JsonObject { ["entities"] = new JsonArray { (JsonNode?)JsonValue.Create(cube.Raw) } }))!.AsObject();
+        Assert.InRange(bounds["min"]!.AsArray()[0]!.GetValue<double>(), -0.51, -0.49);
+        Assert.InRange(bounds["max"]!.AsArray()[0]!.GetValue<double>(), 0.49, 0.51);
+
+        var snap = (await CallRpcAsync(app, "render.graph_snapshot"))!.AsObject();
+        Assert.True(snap["passes"]!.AsArray().Count >= 4);
+        var dev = (await CallRpcAsync(app, "render.device_info"))!.AsObject();
+        Assert.Equal("vulkan-llvmpipe", dev["backend"]!.GetValue<string>());
+        Assert.NotNull(await CallRpcAsync(app, "render.frame_stats"));
+        await CallRpcAsync(app, "render.set_pass_timing", new JsonObject { ["enabled"] = true });
+        Assert.True((await CallRpcAsync(app, "render.gpu_profiles"))!.AsObject()["passTiming"]!.GetValue<bool>());
+        var paths = (await CallRpcAsync(app, "render.paths"))!.AsObject();
+        Assert.True(paths["paths"]!.AsArray().Count >= 2);
+        var fpPath = (await CallRpcAsync(app, "render.get_path", new JsonObject { ["id"] = "icicle.forwardPlus" }))!.AsObject();
+        Assert.Equal("icicle.forwardPlus", fpPath["id"]!.GetValue<string>());
+        var models = (await CallRpcAsync(app, "render.shading_models"))!.AsObject();
+        Assert.StartsWith("icicle.pbr@", models["default"]!.GetValue<string>());
+        Assert.NotNull(await CallRpcAsync(app, "render.lighting_info"));
+        var res = (await CallRpcAsync(app, "render.residency"))!.AsObject();
+        Assert.True(res["assets"]!.AsArray().Count >= 3);
+        var cStats = (await CallRpcAsync(app, "render.cluster_stats"))!.AsObject();
+        Assert.True(cStats["candidateClusters"]!.GetValue<uint>() >= 1u);
+    }
+
+    [Fact]
+    public async Task ToonHullOutlineProducesDistinctSilhouettePixels()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        await using var app = await StartRenderAppAsync(host, 96, 96);
+
+        var meshHandle = app.Assets.Create("icicle.mesh:test/toon_box.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+        var toonMat = MaterialData.Create(
+            BuiltInShadingModels.Toon,
+            new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+            {
+                ["baseColorFactor"] = new JsonArray { (JsonNode?)JsonValue.Create(0.9), (JsonNode?)JsonValue.Create(0.1), (JsonNode?)JsonValue.Create(0.1), (JsonNode?)JsonValue.Create(1.0) },
+                ["shadeColorFactor"] = new JsonArray { (JsonNode?)JsonValue.Create(0.7), (JsonNode?)JsonValue.Create(0.05), (JsonNode?)JsonValue.Create(0.05) },
+                ["outlineWidthMode"] = JsonValue.Create("worldCoordinates"),
+                ["outlineWidthFactor"] = JsonValue.Create(0.14),
+                ["outlineColorFactor"] = new JsonArray { (JsonNode?)JsonValue.Create(0.0), (JsonNode?)JsonValue.Create(0.95), (JsonNode?)JsonValue.Create(1.0) },
+                ["outlineLightingMixFactor"] = JsonValue.Create(0.0),
+            });
+        var matHandle = app.Assets.Create("icicle.material:test/toon.mat", toonMat);
+
+        var entity = app.World.Spawn();
+        app.World.Insert(entity, CoreComponents.Transform.Init());
+        app.World.Insert(entity, MeshRendererComponents.MeshRenderer.Init(("mesh", meshHandle), ("material", matHandle)));
+
+        var cam = app.World.Spawn();
+        app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.2f })));
+        app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+        app.World.Insert(cam, CameraComponents.Camera.Init(("path", "icicle.forwardPlus"), ("clearColor", new[] { 0.0f, 0.0f, 0.0f, 1.0f })));
+
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+
+        var shot = (await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "shot/toon.png" }))!.AsObject();
+        Assert.Null(shot["failedPipelines"]);
+        var img = host.Images["shot/toon.png"];
+        var bodyPixels = 0;
+        var outlinePixels = 0;
+        for (var i = 0; i < img.Pixels.Length; i += 4)
+        {
+            byte r = img.Pixels[i], g = img.Pixels[i + 1], b = img.Pixels[i + 2];
+            if (r > 180 && r > g + 60 && r > b + 60) bodyPixels++;
+            if (r < 90 && g > 140 && b > 140) outlinePixels++;
+        }
+        var tc = ReadPixel(img, 48, 48);
+        var te = ReadPixel(img, 32, 48);
+        Assert.True(bodyPixels > 100, $"Expected >100 red toon body pixels, got {bodyPixels} (outline={outlinePixels}, center=({tc[0]},{tc[1]},{tc[2]},{tc[3]}), edge=({te[0]},{te[1]},{te[2]},{te[3]}), mean={shot["meanColor"]})");
+        Assert.True(outlinePixels > 40, $"Expected >40 cyan hull outline pixels, got {outlinePixels} (body={bodyPixels}, center=({tc[0]},{tc[1]},{tc[2]},{tc[3]}), edge=({te[0]},{te[1]},{te[2]},{te[3]}))");
+    }
+
+    [Fact]
+    public async Task Path2dDrawsOverlappingSpritesInSortKeyOrderAndDecodesHighBitPickIds()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        await using var app = await StartRenderAppAsync(host, 100, 100);
+
+        // Orthographic 2D camera: height = 10m -> 10 px/m, centered at (0,0,5).
+        var cam = app.World.Spawn();
+        app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })));
+        app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "orthographic"), ("scaling", "fixedHeight"), ("height", 10f), ("near", 0.1f), ("far", 20f)));
+        app.World.Insert(cam, CameraComponents.Camera.Init(("path", "icicle.2d"), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+        // Back sprite (red, order = 0) centered at (-1, 0), size 4x4 -> spans [-3..+1, -2..+2].
+        var back = app.World.Spawn();
+        app.World.Insert(back, CoreComponents.Transform.Init(("translation", new[] { -1f, 0f, 0f })));
+        app.World.Insert(back, SpriteComponents.Sorting.Init(("layer", 0u), ("order", 0)));
+        app.World.Insert(back, SpriteComponents.Sprite.Init(
+            ("size", new[] { 4f, 4f }),
+            ("color", new[] { 1f, 0f, 0f, 1f })));
+
+        // Front sprite (blue, order = 1) centered at (+1, 0), size 4x4 -> spans [-1..+3, -2..+2].
+        // Overlap region is x in [-1..+1] (screen pixel x = 40..60), center x = 50, y = 50.
+        var front = app.World.Spawn();
+        app.World.Insert(front, CoreComponents.Transform.Init(("translation", new[] { 1f, 0f, 0f })));
+        app.World.Insert(front, SpriteComponents.Sorting.Init(("layer", 0u), ("order", 1)));
+        app.World.Insert(front, SpriteComponents.Sprite.Init(
+            ("size", new[] { 4f, 4f }),
+            ("color", new[] { 0f, 0f, 1f, 1f })));
+
+        app.Step(1.0 / 60.0);
+        await CallRpcAsync(app, "render.ready");
+        app.Step(1.0 / 60.0);
+
+        var shot = (await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "shot/2d.png" }))!.AsObject();
+        Assert.Null(shot["failedPipelines"]);
+        var img = host.Images["shot/2d.png"];
+
+        var leftOnly = ReadPixel(img, 30, 50); // x = -2 -> red back sprite
+        var overlap = ReadPixel(img, 50, 50);  // x =  0 -> blue front sprite wins!
+        var rightOnly = ReadPixel(img, 70, 50); // x = +2 -> blue front sprite
+        Assert.True(leftOnly[0] > 200 && leftOnly[2] < 30, $"Expected red at left, got ({leftOnly[0]},{leftOnly[1]},{leftOnly[2]})");
+        Assert.True(overlap[2] > 200 && overlap[0] < 30, $"Expected blue on top in overlap, got ({overlap[0]},{overlap[1]},{overlap[2]})");
+        Assert.True(rightOnly[2] > 200 && rightOnly[0] < 30, $"Expected blue at right, got ({rightOnly[0]},{rightOnly[1]},{rightOnly[2]})");
+
+        // Verify Pick decodes high-bit sprite ID (0x80000000 | (slot + 1)) back to exact Entities.
+        var pickOverlap = (await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 50, ["y"] = 50 }))!.AsObject();
+        Assert.Equal(front.Raw, pickOverlap["entity"]!.GetValue<ulong>());
+        var pickLeft = (await CallRpcAsync(app, "render.pick", new JsonObject { ["x"] = 30, ["y"] = 50 }))!.AsObject();
+        Assert.Equal(back.Raw, pickLeft["entity"]!.GetValue<ulong>());
+        var pickRect = (await CallRpcAsync(app, "render.pick_rect", new JsonObject { ["x"] = 0, ["y"] = 0, ["width"] = 100, ["height"] = 100 }))!.AsObject();
+        var rectEntities = pickRect["entities"]!.AsArray().Select(n => n!["entity"]!.GetValue<ulong>()).ToArray();
+        Assert.Equal([front.Raw, back.Raw], rectEntities);
+    }
+
+    [Fact]
+    public async Task DeformerComputePassAppliesMorphAndSkinningAndUpdatesInstanceBounds()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var geometry = new GeometryPool(session);
+        using var instances = new InstancePool(session);
+
+        var quad = Primitives.CreateQuad(1f, 1f);
+        var vCount = quad.Positions.Length / 3;
+        var ibm = new float[16];
+        ibm[0] = ibm[5] = ibm[10] = ibm[15] = 1f;
+        var joints = new ushort[vCount * 4];
+        var weights = new ushort[vCount * 4];
+        for (var v = 0; v < vCount; v++) weights[v * 4] = 65535;
+        var offsets = new uint[vCount + 1];
+        for (var v = 0; v <= vCount; v++) offsets[v] = (uint)v;
+        var morphTargets = new byte[vCount];
+        var morphPos = new float[vCount * 3];
+        var morphNorm = new float[vCount * 3];
+        for (var v = 0; v < vCount; v++)
+            morphPos[v * 3 + 1] = 2.0f; // +2Y morph delta on every vertex
+
+        var baked = BakedMesh.FromMeshData(quad) with
+        {
+            Skin = new BakedSkin { Joints = ["j0"], InverseBindMatrices = ibm, SkeletonIndices = [0u] },
+            Joints = joints,
+            Weights = weights,
+            MorphDeltas = new BakedMorphDeltas
+            {
+                Offsets = offsets,
+                Targets = morphTargets,
+                Positions = morphPos,
+                Normals = morphNorm,
+            },
+        };
+        var deformWords = Deformer.BuildDeformData(baked)!;
+        var geomMesh = geometry.Add(baked with { Deform = deformWords });
+
+        using var deformer = new Deformer(session, geometry, instances);
+        var entity = new Entity(101ul);
+        var regionBase = deformer.Place(entity, geomMesh);
+        Assert.NotNull(regionBase);
+
+        var slot = instances.Allocate(entity.Raw, 1);
+        instances.Write(slot, new InstanceRecord
+        {
+            World = ViewMath.Identity3x4,
+            Bounds = [0f, 0f, 0f, 0.5f],
+            FirstCluster = 0u,
+            ClusterCount = 1u,
+            Material = 0u,
+            Flags = InstancePool.FlagDeformed,
+            DeformVertexBase = regionBase.Value,
+            StaticVertexBase = (uint)geomMesh.StaticVertexBase,
+            InstanceData = 0u,
+        });
+
+        // Joint 0 translates +5 on X; morph target 0 has weight 0.5 -> +1 on Y.
+        float[] jointWorld = [1, 0, 0, 5, 0, 1, 0, 0, 0, 0, 1, 0];
+        deformer.Pose(new DeformFrame(
+            jointWorld,
+            [0.5f],
+            new Dictionary<Entity, DeformPose>
+            {
+                [entity] = new DeformPose(ViewMath.Identity3x4, Joints: 0u, Weights: 0u),
+            }));
+
+        await deformer.ReadyAsync();
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [.. deformer.Features] });
+        graph.Render([]);
+
+        var headerBytes = await session.ReadBufferAsync(geometry.Buffer, 0, 48);
+        var posStreamBase = MemoryMarshal.Cast<byte, uint>(headerBytes.AsSpan())[0];
+        var dstOffsetBytes = (ulong)(posStreamBase + regionBase.Value * 3u) * 4ul;
+        var deformedBytes = await session.ReadBufferAsync(geometry.Buffer, dstOffsetBytes, (ulong)(vCount * 12));
+        var deformed = MemoryMarshal.Cast<byte, float>(deformedBytes.AsSpan());
+        for (var v = 0; v < vCount; v++)
+        {
+            Assert.InRange(deformed[v * 3 + 0], quad.Positions[v * 3 + 0] + 4.99f, quad.Positions[v * 3 + 0] + 5.01f);
+            Assert.InRange(deformed[v * 3 + 1], quad.Positions[v * 3 + 1] + 0.99f, quad.Positions[v * 3 + 1] + 1.01f);
+            Assert.InRange(deformed[v * 3 + 2], quad.Positions[v * 3 + 2] - 0.01f, quad.Positions[v * 3 + 2] + 0.01f);
+        }
+
+        // Verify bounds pass updated InstancePool.bounds (words 12..15 = sphere center xyz + radius).
+        var instBuf = instances.Upload(session);
+        var instBytes = await session.ReadBufferAsync(instBuf, (ulong)(slot * InstancePool.RecordBytes + 48), 16);
+        var bounds = MemoryMarshal.Cast<byte, float>(instBytes.AsSpan());
+        Assert.InRange(bounds[0], 4.99f, 5.01f);
+        Assert.InRange(bounds[1], 0.99f, 1.01f);
+        Assert.True(bounds[3] > 0.6f);
+    }
+}

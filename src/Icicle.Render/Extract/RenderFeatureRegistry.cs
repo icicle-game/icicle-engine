@@ -1,0 +1,101 @@
+using Icicle.Core;
+using Icicle.Gpu;
+
+namespace Icicle.Render.Extract;
+
+/// <summary>Context passed to a <see cref="RenderFeatureEntry"/> factory when building a <see cref="RenderGraph"/>.</summary>
+public sealed record RenderFeatureContext(GpuSession Session, World World, IHost? Host = null);
+
+/// <summary>Registry entry for <c>icicle.renderFeature</c>, wrapping either a ready <see cref="IRenderFeature"/> or a lazy factory.</summary>
+public sealed class RenderFeatureEntry : IDefinedEntry
+{
+    public static readonly RegistryKind<RenderFeatureEntry> RegistryKind = new(
+        "icicle.renderFeature",
+        [Verb.Add, Verb.Replace, Verb.Disable, Verb.Order]);
+
+    private readonly IRenderFeature? _instance;
+    private readonly Func<RenderFeatureContext, IRenderFeature>? _factory;
+    private readonly Anchors? _anchors;
+
+    public string Id { get; }
+    public IRegistryKind Kind => RegistryKind;
+
+    public RenderFeatureEntry(IRenderFeature instance, Anchors? anchors = null)
+    {
+        ArgumentNullException.ThrowIfNull(instance);
+        Id = instance.Id;
+        _instance = instance;
+        _anchors = anchors;
+    }
+
+    public RenderFeatureEntry(string id, Func<RenderFeatureContext, IRenderFeature> factory, Anchors? anchors = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        ArgumentNullException.ThrowIfNull(factory);
+        Id = id;
+        _factory = factory;
+        _anchors = anchors;
+    }
+
+    public IRenderFeature Resolve(RenderFeatureContext ctx) =>
+        _instance ?? _factory!(ctx);
+
+    public void Apply(IAppBuilder app)
+    {
+        app.Add(RegistryKind, this);
+        if (_anchors is { HasAny: true }) app.Order(RegistryKind, Id, _anchors);
+    }
+
+    public static RenderFeatureEntry Define(IRenderFeature feature, Anchors? anchors = null) =>
+        new(feature, anchors);
+
+    public static RenderFeatureEntry Define(string id, Func<RenderFeatureContext, IRenderFeature> factory, Anchors? anchors = null) =>
+        new(id, factory, anchors);
+
+    /// <summary>Creates lazy <see cref="RenderFeatureEntry"/> definitions looking up each id from an object resource's feature list.</summary>
+    public static RenderFeatureEntry[] FromResource<T>(
+        ResourceDefinition resource,
+        Func<T, IReadOnlyList<IRenderFeature>> getFeatures,
+        params string[] ids) where T : class
+    {
+        var result = new RenderFeatureEntry[ids.Length];
+        for (var i = 0; i < ids.Length; i++)
+        {
+            var id = ids[i];
+            result[i] = new RenderFeatureEntry(id, ctx =>
+            {
+                var holder = ctx.World.GetObjectResource<T>(resource)
+                    ?? throw new InvalidOperationException($"Resource \"{resource.Id}\" is missing while creating Render Feature \"{id}\".");
+                foreach (var f in getFeatures(holder))
+                {
+                    if (f.Id == id) return f;
+                }
+                throw new InvalidOperationException($"Resource \"{resource.Id}\" does not provide Render Feature \"{id}\".");
+            });
+        }
+        return result;
+    }
+}
+
+/// <summary>Registry entry for <c>icicle.renderPath</c> (<see cref="Verb.Add"/> and <see cref="Verb.Replace"/>).</summary>
+public sealed class RenderPathEntry(RenderPath path) : IDefinedEntry
+{
+    public static readonly RegistryKind<RenderPathEntry> RegistryKind = new(
+        "icicle.renderPath",
+        [Verb.Add, Verb.Replace]);
+
+    public RenderPath Path { get; } = path;
+    public string Id => Path.Id;
+    public IRegistryKind Kind => RegistryKind;
+
+    public void Apply(IAppBuilder app) => app.Add(RegistryKind, this);
+}
+
+/// <summary>Lightweight no-op view feature placeholder so optional downstream path features remain replaceable.</summary>
+internal sealed class NoOpViewFeature(string id) : IViewFeature
+{
+    public string Id { get; } = id;
+    public IReadOnlyList<string>? Before => null;
+    public IReadOnlyList<string>? After => null;
+    public void Setup(IGraphBuilder graph, ViewContext view) { }
+}

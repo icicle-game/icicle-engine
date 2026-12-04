@@ -1,0 +1,621 @@
+using System.Globalization;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Gpu;
+using Icicle.Render.Features;
+using Icicle.Render.ForwardPlus;
+using Icicle.Render.OpaqueGeometry;
+
+namespace Icicle.Render.Extract;
+
+/// <summary>
+/// Offscreen capture, PNG screenshot encoding, single-pixel <c>render.pick</c> (with Reversed-Z world unprojection),
+/// and box <c>render.pick_rect</c> sorted by descending pixel coverage.
+/// </summary>
+public static class CaptureService
+{
+    public const int PreviewMaxSide = 256;
+    private const uint SpriteBit = Path2dRenderer.SpritePickBit;
+
+    private sealed record PickRequest((int X, int Y, int Width, int Height) Rect, IReadOnlyList<CameraView> Views);
+
+    private static readonly ShaderSource PickShader = ShaderSource.RawShader(
+        "icicle.pick",
+        """
+struct Region { offset: vec2i, size: vec2u, view: u32 }
+
+@group(0) @binding(0) var<uniform> region: Region;
+@group(0) @binding(1) var scene_id: texture_2d<u32>;
+@group(0) @binding(2) var scene_depth: texture_depth_2d;
+
+fn texel(position: vec4f, size: vec2u) -> vec2u {
+  let pixel = vec2u(vec2i(position.xy) + region.offset);
+  return (2u * pixel + 1u) * size / (2u * region.size);
+}
+
+fn picked(position: vec4f) -> u32 {
+  let id = textureLoad(scene_id, texel(position, textureDimensions(scene_id)), 0).r;
+  if (id == 0u) { discard; }
+  return id;
+}
+
+@fragment fn flat_ids(@builtin(position) position: vec4f) -> @location(0) vec4u {
+  return vec4u(picked(position), region.view, 0u, 0u);
+}
+
+@fragment fn deep_ids(@builtin(position) position: vec4f) -> @location(0) vec4u {
+  let id = picked(position);
+  let depth = textureLoad(scene_depth, texel(position, textureDimensions(scene_depth)), 0);
+  return vec4u(id, region.view, bitcast<u32>(depth), 0u);
+}
+""" + FullscreenPass.VertexShader);
+
+    /// <summary>Creates the internal <c>icicle.pick</c> View Feature used by <c>render.pick</c> and <c>render.pick_rect</c>.</summary>
+    public static IViewFeature CreatePickFeature(GpuSession session) =>
+        new DelegateViewFeature(
+            "icicle.pick",
+            setup: (graph, ctx) =>
+            {
+                if (!ctx.Options.TryGetValue("pick", out var raw) || raw is not PickRequest req) return;
+                var (x, y, width, height) = req.Rect;
+                var format = ctx.View.Target.Format;
+                for (var i = 0; i < req.Views.Count; i++)
+                {
+                    var view = req.Views[i];
+                    var (vx, vy, vw, vh) = view.Viewport;
+                    var x0 = Math.Max(x, vx);
+                    var y0 = Math.Max(y, vy);
+                    var x1 = Math.Min(x + width, vx + vw);
+                    var y1 = Math.Min(y + height, vy + vh);
+                    var sceneId = graph.TryPublished<GraphTexture>(PublishedResources.SceneId, view.Id);
+                    if (x1 <= x0 || y1 <= y0 || sceneId is null) continue;
+
+                    GraphTexture? depth = format == GpuTextureFormat.Rgba32Uint
+                        ? graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth, view.Id)
+                        : null;
+                    var entryPoint = depth.HasValue ? "deep_ids" : "flat_ids";
+                    int[] regionData = [x - vx, y - vy, vw, vh, i, 0];
+                    var regBuf = graph.UploadBuffer($"region {view.Id}", MemoryMarshal.AsBytes(regionData.AsSpan()).ToArray());
+                    var bindings = new Dictionary<uint, FullscreenBinding>
+                    {
+                        [0] = GraphAccess.Read(regBuf, GraphBufferUsage.Uniform),
+                        [1] = GraphAccess.Read(sceneId.Value, GraphTextureUsage.Sampled),
+                    };
+                    if (depth.HasValue)
+                        bindings[2] = GraphAccess.Read(depth.Value, GraphTextureUsage.Sampled);
+
+                    FullscreenPass.Add(graph, session, new FullscreenPassSpec
+                    {
+                        Name = $"pick {view.Id}",
+                        Key = $"icicle.pick/{entryPoint}/{format}",
+                        Shader = static () => PickShader,
+                        Fragment = new FragmentStageState
+                        {
+                            EntryPoint = entryPoint,
+                            Targets = [new GpuColorTargetState { Format = format }],
+                        },
+                        Color = [ctx.Target],
+                        Scissor = (x0 - x, y0 - y, x1 - x0, y1 - y0),
+                        Bindings = bindings,
+                    });
+                }
+            });
+
+    /// <summary>Runs <paramref name="draw"/> up to 3 times until every pipeline it uses was settled before the draw began.</summary>
+    public static async Task RenderSettledAsync(GpuSession session, Action draw)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var settledBefore = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var kv in session.Pipelines.Entries())
+            {
+                if (kv.Value.Status != PipelineStatus.Pending)
+                    settledBefore.Add(kv.Key);
+            }
+            draw();
+            var needsRetry = false;
+            foreach (var kv in session.Pipelines.Entries())
+            {
+                if (kv.Value.Status == PipelineStatus.Pending || !settledBefore.Contains(kv.Key))
+                {
+                    needsRetry = true;
+                    break;
+                }
+            }
+            if (!needsRetry || attempt == 2) return;
+            await session.Pipelines.ReadyAsync().ConfigureAwait(false);
+        }
+    }
+
+    internal static string OwnedPath(string root, string name, string param)
+    {
+        if (string.IsNullOrEmpty(name) || name.StartsWith('/') || name.StartsWith('\\') || name.Contains("..", StringComparison.Ordinal))
+            throw IcicleError.InvalidParams(param, "must be a safe relative path segment");
+        return $"{root}/{name}.png";
+    }
+
+    private static IGpuTexture LastTarget(RendererState state, RenderWindow window)
+    {
+        if (state.IsDown) throw state.LostError();
+        if (!state.Enabled)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                "Rendering is disabled.",
+                hint: "Call render.set_enabled {\"enabled\": true}, then app.step.");
+        }
+        if (!window.Enabled)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                $"Window \"{window.Id}\" is disabled.",
+                hint: $"Call render.set_enabled {{\"window\": \"{window.Id}\", \"enabled\": true}}, then app.step.");
+        }
+        if (window.LastTarget is { } t) return t;
+        if (window.Id == "main") throw Renderer.NoFrameYet();
+        throw new IcicleError(
+            IcicleErrorCodes.BadState,
+            $"Window \"{window.Id}\" had no View in the last frame.",
+            hint: $"Set a View Override on it with render.set_view_override {{\"window\": \"{window.Id}\", ...}}, then call app.step.");
+    }
+
+    private static async Task<T> CapturedAsync<T>(
+        App app,
+        RendererState state,
+        RenderWindow window,
+        Func<IGpuTexture, Task<T>> read,
+        (IGpuTexture Into, Func<PickRequest> Pick)? picking = null,
+        bool messages = false)
+    {
+        IGpuTexture? texture = null;
+        if (messages && state.ScreenOverlay is not null)
+            await state.ScreenOverlay.ReadyAsync().ConfigureAwait(false);
+
+        try
+        {
+            await RenderSettledAsync(state.Session, () =>
+            {
+                texture?.Destroy();
+                var target = LastTarget(state, window);
+                var rv = app.World.GetObjectResource<RenderViews>(RenderViews.Resource);
+                var views = rv?.Views ?? [];
+                if (state.HasGraph) state.Snapshot ??= state.Graph.Snapshot();
+
+                var copy = state.Session.CreateTexture(new GpuTextureDescriptor
+                {
+                    Label = "capture",
+                    Size = new GpuExtent3D(target.Width, target.Height, 1),
+                    Format = GpuTextureFormat.Rgba8Unorm,
+                    Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+                });
+                texture = copy;
+
+                var again = new List<RenderView>();
+                var rendered = false;
+                foreach (var v in views)
+                {
+                    if (v.Window is not null && !string.Equals(v.Window, window.Id, StringComparison.Ordinal))
+                        continue;
+                    if (ReferenceEquals(v.Target, target))
+                    {
+                        again.Add((v with { Target = copy }).ToRenderView());
+                        rendered = true;
+                    }
+                    else
+                    {
+                        again.Add(v.ToRenderView());
+                    }
+                }
+
+                var toRender = new List<RenderView>(ImageTargets.WithImageCopies(again, state.Images));
+                if (picking is { } pk)
+                {
+                    var pickPath = new RenderPath(
+                        "icicle.pick",
+                        ["icicle.pick"],
+                        new Dictionary<string, object?>(StringComparer.Ordinal) { ["pick"] = pk.Pick() });
+                    toRender.Add(new RenderView("pick", pickPath, pk.Into, new GpuColor(0, 0, 0, 0)));
+                }
+
+                state.Graph.Render(toRender, new RenderFrameOptions { Advances = false });
+                if (messages)
+                    state.ScreenOverlay?.Draw([(window, copy, rendered)]);
+            }).ConfigureAwait(false);
+
+            return await read(texture!).ConfigureAwait(false);
+        }
+        finally
+        {
+            texture?.Destroy();
+        }
+    }
+
+    private static async Task<(byte[] Bytes, IReadOnlyList<CameraView> Views)> PickTexelsAsync(
+        App app,
+        RendererState state,
+        RenderWindow window,
+        (int X, int Y, int Width, int Height) rect,
+        GpuTextureFormat format,
+        string? onlyView = null)
+    {
+        var into = state.Session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "pick",
+            Size = new GpuExtent3D((uint)rect.Width, (uint)rect.Height, 1),
+            Format = format,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+        });
+        IReadOnlyList<CameraView> pickedViews = [];
+        PickRequest BuildPick()
+        {
+            var all = app.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.Views ?? [];
+            var filtered = new List<CameraView>();
+            foreach (var v in all)
+            {
+                if (onlyView is null
+                    ? string.Equals(v.Window, window.Id, StringComparison.Ordinal)
+                    : string.Equals(v.Id, onlyView, StringComparison.Ordinal))
+                {
+                    filtered.Add(v);
+                }
+            }
+            pickedViews = filtered;
+            return new PickRequest(rect, filtered);
+        }
+
+        try
+        {
+            var bytes = await CapturedAsync(
+                app,
+                state,
+                window,
+                _ => state.Session.ReadTextureAsync(into),
+                picking: (into, BuildPick)).ConfigureAwait(false);
+            return (bytes, pickedViews);
+        }
+        finally
+        {
+            into.Destroy();
+        }
+    }
+
+    private static CameraView ViewOf(App app, RendererState state, string id)
+    {
+        if (state.IsDown) throw state.LostError();
+        if (!state.Enabled)
+            throw new IcicleError(IcicleErrorCodes.BadState, "Rendering is disabled.");
+        var views = app.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.Views ?? [];
+        foreach (var v in views)
+        {
+            if (string.Equals(v.Id, id, StringComparison.Ordinal)) return v;
+        }
+        throw IcicleError.UnknownName("View in the last frame", id, views.Select(static v => v.Id), "view", "render.view_info lists the Views.");
+    }
+
+    private static RenderWindow WindowFor(RendererState state, CameraView? view, string? windowId)
+    {
+        if (view?.Window is not null && windowId is not null && !string.Equals(view.Window, windowId, StringComparison.Ordinal))
+            throw IcicleError.InvalidParams("view", $"renders to Window \"{view.Window}\", not \"{windowId}\"");
+        return state.Windows.GetOrThrow(view?.Window ?? windowId ?? "main");
+    }
+
+    private static long CurrentFrame(World world)
+    {
+        var rec = world.GetResource(CoreResources.Time);
+        if (rec is not null && rec.TryGetValue("frame", out var fv) && fv is not null)
+            return Convert.ToInt64(fv, CultureInfo.InvariantCulture);
+        return 0;
+    }
+
+    private static void AddStaleIfNeeded(JsonObject obj, App app, RendererState state)
+    {
+        if (state.IsStale is null || !state.IsStale()) return;
+        var frame = CurrentFrame(app.World);
+        var hasDriver = app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest) is not null;
+        var next = hasDriver ? "the Driver renders it at the next frame" : "call app.step to render it";
+        obj["stale"] = true;
+        obj["hint"] = $"World changed since frame {frame}; {next}.";
+    }
+
+    private static (Entity Entity, string? SceneId)? DecodePickId(World world, uint id)
+    {
+        if (id == 0u) return null;
+        var slot = (int)((id & ~SpriteBit) - 1u);
+        Entity? entity;
+        if ((id & SpriteBit) != 0u)
+        {
+            entity = world.GetObjectResource<SpritePool>(SpritePool.Resource)?.EntityOf(slot);
+        }
+        else
+        {
+            var raw = world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract)?.Instances.EntityOf(slot);
+            entity = raw is ulong r ? new Entity(r) : null;
+        }
+        if (entity is null || !world.Alive(entity.Value)) return null;
+        var sceneId = world.GetObject<string>(entity.Value, CoreComponents.SceneId);
+        return (entity.Value, sceneId);
+    }
+
+    private static float[] Unproject(CameraView view, int x, int y, float depth)
+    {
+        var (vx, vy, vw, vh) = view.Viewport;
+        float ndcX = ((x - vx + 0.5f) / vw) * 2f - 1f;
+        float ndcY = 1f - ((y - vy + 0.5f) / vh) * 2f;
+        var worldFromClip = ViewMath.Multiply(ViewMath.FromAffine(view.Transform), ViewMath.Invert(view.Projection));
+        var pt = ViewMath.Project(worldFromClip, new Vector3(ndcX, ndcY, depth));
+        return [pt.X, pt.Y, pt.Z];
+    }
+
+    public static async Task WritePngAsync(IHost host, string path, RgbaImage image)
+    {
+        if (host is IRenderHost rh && rh.WriteImageAsync is not null)
+        {
+            await rh.WriteImageAsync(path, image).ConfigureAwait(false);
+            return;
+        }
+        var png = PngEncoder.Encode(image);
+        var full = Path.GetFullPath(path);
+        var dir = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        await File.WriteAllBytesAsync(full, png).ConfigureAwait(false);
+    }
+
+    public static InspectionMethodDefinition ScreenshotMethod { get; } = InspectionMethodDefinition.DefineAsync(
+        "render.screenshot",
+        "Captures the last frame as a PNG file and returns its path, dimensions, pixelHash, meanColor, and optional base64 preview.",
+        InspectionEffect.Read,
+        new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["name"] = new JsonObject { ["type"] = "string" },
+                ["path"] = new JsonObject { ["type"] = "string" },
+                ["view"] = new JsonObject { ["type"] = "string" },
+                ["window"] = new JsonObject { ["type"] = "string" },
+                ["inline"] = new JsonObject { ["const"] = "preview" },
+                ["messages"] = new JsonObject { ["type"] = "boolean" },
+            },
+            ["additionalProperties"] = false,
+        },
+        new JsonObject { ["type"] = "object" },
+        async (args, ctx) =>
+        {
+            var app = ctx.App;
+            var state = Renderer.StateOf(app);
+            var frame = CurrentFrame(app.World);
+            var viewId = RenderJson.OptString(args, "view");
+            var windowId = RenderJson.OptString(args, "window");
+            var view = viewId is null ? null : ViewOf(app, state, viewId);
+            var window = WindowFor(state, view, windowId);
+            var name = RenderJson.OptString(args, "name") ?? (view is not null
+                ? $"frame-{frame}-{view.Id}"
+                : window.Id == "main"
+                    ? $"frame-{frame}"
+                    : $"frame-{frame}-{window.Id}");
+            var path = RenderJson.OptString(args, "path") ?? OwnedPath(".icicle/out", name, "name");
+            var inline = RenderJson.OptString(args, "inline");
+            var messages = RenderJson.OptBool(args, "messages") ?? false;
+
+            var image = await CapturedAsync(
+                app,
+                state,
+                window,
+                async capture =>
+                {
+                    var tex = view is not null && view.Window is null ? view.Target : capture;
+                    var vp = view?.Viewport ?? (0, 0, (int)capture.Width, (int)capture.Height);
+                    var region = new GpuTextureRegion((uint)vp.X, (uint)vp.Y, (uint)vp.Width, (uint)vp.Height);
+                    var data = await state.Session.ReadTextureAsync(tex, region).ConfigureAwait(false);
+                    return new RgbaImage(vp.Width, vp.Height, data);
+                },
+                messages: messages).ConfigureAwait(false);
+
+            await WritePngAsync(app.Host, path, image).ConfigureAwait(false);
+
+            var data = image.Pixels;
+            var pixels = Math.Max(1, image.Width * image.Height);
+            var mean = new JsonArray();
+            for (var c = 0; c < 4; c++)
+            {
+                long sum = 0;
+                for (var i = c; i < data.Length; i += 4) sum += data[i];
+                mean.Add((JsonNode?)JsonValue.Create((int)Math.Round((double)sum / pixels)));
+            }
+
+            var likelyBlank = true;
+            for (var i = 4; i < data.Length; i++)
+            {
+                if (data[i] != data[i & 3]) { likelyBlank = false; break; }
+            }
+
+            var result = new JsonObject
+            {
+                ["name"] = name,
+                ["frame"] = frame,
+                ["view"] = view?.Id ?? "window",
+                ["window"] = view is not null ? (view.Window is null ? null : JsonValue.Create(view.Window)) : JsonValue.Create(window.Id),
+                ["path"] = path,
+                ["width"] = image.Width,
+                ["height"] = image.Height,
+                ["pixelHash"] = PngEncoder.Fnv1aHex(data),
+                ["likelyBlank"] = likelyBlank,
+                ["meanColor"] = mean,
+            };
+
+            JsonObject? failed = null;
+            foreach (var (key, info) in state.Session.Pipelines.Entries())
+            {
+                if (info.Status != PipelineStatus.Failed) continue;
+                failed ??= new JsonObject();
+                var diagArr = new JsonArray();
+                foreach (var d in info.Diagnostics)
+                {
+                    var diagObj = new JsonObject
+                    {
+                        ["message"] = d.Message,
+                    };
+                    if (d.Module is not null) diagObj["module"] = d.Module;
+                    if (d.Line is int dl) diagObj["line"] = dl;
+                    if (d.Column is int dc) diagObj["column"] = dc;
+                    diagArr.Add((JsonNode?)diagObj);
+                }
+                failed[key] = diagArr;
+            }
+            if (failed is not null) result["failedPipelines"] = failed;
+
+            AddStaleIfNeeded(result, app, state);
+            if (string.Equals(inline, "preview", StringComparison.Ordinal))
+            {
+                var small = PngEncoder.Shrink(image, PreviewMaxSide);
+                var b64 = Convert.ToBase64String(PngEncoder.Encode(small));
+                result["preview"] = new JsonObject
+                {
+                    ["width"] = small.Width,
+                    ["height"] = small.Height,
+                    ["base64"] = b64,
+                };
+            }
+            return result;
+        },
+        writeParams: ["path"]);
+
+    public static InspectionMethodDefinition PickMethod { get; } = InspectionMethodDefinition.DefineAsync(
+        "render.pick",
+        "Returns the Entity drawn at pixel (x, y) of a Window (`main` by default) and world-space point if depth is present; null if none.",
+        InspectionEffect.Read,
+        new JsonObject
+        {
+            ["type"] = "object",
+            ["required"] = RenderJson.Strings("x", "y"),
+            ["properties"] = new JsonObject
+            {
+                ["x"] = new JsonObject { ["type"] = "integer" },
+                ["y"] = new JsonObject { ["type"] = "integer" },
+                ["window"] = new JsonObject { ["type"] = "string" },
+                ["view"] = new JsonObject { ["type"] = "string" },
+            },
+            ["additionalProperties"] = false,
+        },
+        new JsonObject { ["type"] = RenderJson.Strings("object", "null") },
+        async (args, ctx) =>
+        {
+            var app = ctx.App;
+            var state = Renderer.StateOf(app);
+            var x = RenderJson.OptInt(args, "x") ?? throw IcicleError.InvalidParams("x", "must be an integer");
+            var y = RenderJson.OptInt(args, "y") ?? throw IcicleError.InvalidParams("y", "must be an integer");
+            var viewId = RenderJson.OptString(args, "view");
+            var windowId = RenderJson.OptString(args, "window");
+            var only = viewId is null ? null : ViewOf(app, state, viewId);
+            var window = WindowFor(state, only, windowId);
+            var target = only?.Target ?? LastTarget(state, window);
+
+            if (x < 0 || x >= (int)target.Width)
+                throw IcicleError.InvalidParams("x", $"must be in [0, {target.Width})");
+            if (y < 0 || y >= (int)target.Height)
+                throw IcicleError.InvalidParams("y", $"must be in [0, {target.Height})");
+
+            var (bytes, views) = await PickTexelsAsync(app, state, window, (x, y, 1, 1), GpuTextureFormat.Rgba32Uint, only?.Id).ConfigureAwait(false);
+            var u32 = MemoryMarshal.Cast<byte, uint>(bytes.AsSpan());
+            var f32 = MemoryMarshal.Cast<byte, float>(bytes.AsSpan());
+            var id = u32.Length > 0 ? u32[0] : 0u;
+            var viewIdx = u32.Length > 1 ? (int)u32[1] : 0;
+            var depth = f32.Length > 2 ? f32[2] : 0f;
+
+            var hit = DecodePickId(app.World, id);
+            var isStale = state.IsStale is not null && state.IsStale();
+            if (hit is null)
+            {
+                if (!isStale) return null;
+                var empty = new JsonObject { ["entity"] = null };
+                AddStaleIfNeeded(empty, app, state);
+                return empty;
+            }
+
+            var res = new JsonObject { ["entity"] = hit.Value.Entity.Raw };
+            if (hit.Value.SceneId is not null) res["sceneId"] = hit.Value.SceneId;
+            if (depth > 0f && viewIdx >= 0 && viewIdx < views.Count)
+                res["point"] = RenderJson.Floats(Unproject(views[viewIdx], x, y, depth));
+            AddStaleIfNeeded(res, app, state);
+            return res;
+        });
+
+    public static InspectionMethodDefinition PickRectMethod { get; } = InspectionMethodDefinition.DefineAsync(
+        "render.pick_rect",
+        "Returns all Entities visible inside the rectangle (x, y, width, height) of a Window, ordered by descending pixel count.",
+        InspectionEffect.Read,
+        new JsonObject
+        {
+            ["type"] = "object",
+            ["required"] = RenderJson.Strings("x", "y", "width", "height"),
+            ["properties"] = new JsonObject
+            {
+                ["window"] = new JsonObject { ["type"] = "string" },
+                ["x"] = new JsonObject { ["type"] = "integer" },
+                ["y"] = new JsonObject { ["type"] = "integer" },
+                ["width"] = new JsonObject { ["type"] = "integer" },
+                ["height"] = new JsonObject { ["type"] = "integer" },
+            },
+            ["additionalProperties"] = false,
+        },
+        new JsonObject { ["type"] = "object" },
+        async (args, ctx) =>
+        {
+            var app = ctx.App;
+            var state = Renderer.StateOf(app);
+            var x = RenderJson.OptInt(args, "x") ?? throw IcicleError.InvalidParams("x", "must be an integer");
+            var y = RenderJson.OptInt(args, "y") ?? throw IcicleError.InvalidParams("y", "must be an integer");
+            var width = RenderJson.OptInt(args, "width") ?? throw IcicleError.InvalidParams("width", "must be an integer");
+            var height = RenderJson.OptInt(args, "height") ?? throw IcicleError.InvalidParams("height", "must be an integer");
+            var window = state.Windows.GetOrThrow(RenderJson.OptString(args, "window") ?? "main");
+            var target = LastTarget(state, window);
+
+            if (x < 0 || x >= (int)target.Width)
+                throw IcicleError.InvalidParams("x", $"must be in [0, {target.Width - 1}]");
+            if (y < 0 || y >= (int)target.Height)
+                throw IcicleError.InvalidParams("y", $"must be in [0, {target.Height - 1}]");
+            if (width < 1 || width > (int)target.Width - x)
+                throw IcicleError.InvalidParams("width", $"must be in [1, {target.Width - x}]");
+            if (height < 1 || height > (int)target.Height - y)
+                throw IcicleError.InvalidParams("height", $"must be in [1, {target.Height - y}]");
+
+            var (bytes, _) = await PickTexelsAsync(app, state, window, (x, y, width, height), GpuTextureFormat.R32Uint).ConfigureAwait(false);
+            var counts = new Dictionary<uint, int>();
+            var order = new List<uint>();
+            foreach (var id in MemoryMarshal.Cast<byte, uint>(bytes.AsSpan()))
+            {
+                if (id == 0u) continue;
+                if (counts.TryGetValue(id, out var c)) counts[id] = c + 1;
+                else { counts[id] = 1; order.Add(id); }
+            }
+
+            var byEntity = new Dictionary<ulong, (Entity Entity, string? SceneId, int Pixels, int FirstSeen)>();
+            var seen = 0;
+            foreach (var id in order)
+            {
+                var hit = DecodePickId(app.World, id);
+                if (hit is null) continue;
+                var px = counts[id];
+                var key = hit.Value.Entity.Raw;
+                if (byEntity.TryGetValue(key, out var cur))
+                    byEntity[key] = (cur.Entity, cur.SceneId, cur.Pixels + px, cur.FirstSeen);
+                else
+                    byEntity[key] = (hit.Value.Entity, hit.Value.SceneId, px, seen++);
+            }
+
+            var arr = new JsonArray();
+            foreach (var entry in byEntity.Values.OrderByDescending(static e => e.Pixels).ThenBy(static e => e.FirstSeen))
+            {
+                var item = new JsonObject { ["entity"] = entry.Entity.Raw };
+                if (entry.SceneId is not null) item["sceneId"] = entry.SceneId;
+                arr.Add((JsonNode?)item);
+            }
+
+            var res = new JsonObject { ["entities"] = arr };
+            AddStaleIfNeeded(res, app, state);
+            return res;
+        });
+}
