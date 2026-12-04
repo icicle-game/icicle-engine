@@ -12,7 +12,16 @@
 #include <hb.h>
 #include <hb-ot.h>
 
+#if defined(__wasm__)
+#define ITX_API
 #define EXPORT(name) __attribute__((export_name(#name))) name
+#elif defined(_WIN32)
+#define ITX_API __declspec(dllexport)
+#define EXPORT(name) name
+#else
+#define ITX_API __attribute__((visibility("default")))
+#define EXPORT(name) name
+#endif
 
 #define ITX_STR2(x) #x
 #define ITX_STR(x) ITX_STR2(x)
@@ -58,16 +67,16 @@ static void* grow(void* buffer, uint32_t* cap, uint32_t need) {
   return realloc(buffer, next);
 }
 
-void* EXPORT(itx_alloc)(uint32_t n) { return malloc(n); }
-void EXPORT(itx_free)(void* p) { free(p); }
+ITX_API void* EXPORT(itx_alloc)(uint32_t n) { return malloc(n); }
+ITX_API void EXPORT(itx_free)(void* p) { free(p); }
 
-const char* EXPORT(itx_version)(void) {
+ITX_API const char* EXPORT(itx_version)(void) {
   return "freetype " ITX_STR(FREETYPE_MAJOR) "." ITX_STR(FREETYPE_MINOR) "." ITX_STR(
       FREETYPE_PATCH) "; harfbuzz " HB_VERSION_STRING;
 }
 
 // Takes ownership of `bytes` (from itx_alloc); they live as long as the module. -1 if unreadable.
-int EXPORT(itx_face_load)(const uint8_t* bytes, uint32_t len, uint32_t index, uint32_t hinting) {
+ITX_API int EXPORT(itx_face_load)(const uint8_t* bytes, uint32_t len, uint32_t index, uint32_t hinting) {
   if (!library && FT_Init_FreeType(&library)) return -1;
   FT_Face probe;
   if (FT_New_Memory_Face(library, bytes, (FT_Long)len, (FT_Long)index, &probe)) return -1;
@@ -98,7 +107,7 @@ static float clamp_to(Range r, float v) {
 
 // The instance of `face` at wght and opsz, each clamped to the font's axis range; an axis the font
 // lacks is ignored. Instances are cached, so arguments that clamp alike return the same id.
-int EXPORT(itx_instance)(int face, float wght, float opsz) {
+ITX_API int EXPORT(itx_instance)(int face, float wght, float opsz) {
   if (face < 0 || face >= face_count) return -1;
   Face* f = &faces[face];
   wght = clamp_to(f->wght, wght);
@@ -138,7 +147,7 @@ int EXPORT(itx_instance)(int face, float wght, float opsz) {
 // The glyphs go to itx_shape_buffer(): per glyph {glyphId, cluster, xAdvance, xOffset, yOffset} as
 // int32 font units. `features` is comma separated ("tnum,-calt"); `script` is an ISO 15924 tag
 // (0 guesses it from the text); clusters are UTF-16 indices into `utf16`.
-int EXPORT(itx_shape)(int inst, const uint16_t* utf16, uint32_t len, const char* features,
+ITX_API int EXPORT(itx_shape)(int inst, const uint16_t* utf16, uint32_t len, const char* features,
                       uint32_t script, const char* lang) {
   if (inst < 0 || inst >= instance_count) return -1;
   hb_buffer_t* buffer = hb_buffer_create();
@@ -173,10 +182,10 @@ int EXPORT(itx_shape)(int inst, const uint16_t* utf16, uint32_t len, const char*
   return (int)glyphs;
 }
 
-const int32_t* EXPORT(itx_shape_buffer)(void) { return shape_out; }
+ITX_API const int32_t* EXPORT(itx_shape_buffer)(void) { return shape_out; }
 
 // The nominal glyph of the code point, 0 when the font has none.
-int EXPORT(itx_glyph_for)(int inst, uint32_t code_point) {
+ITX_API int EXPORT(itx_glyph_for)(int inst, uint32_t code_point) {
   hb_codepoint_t glyph = 0;
   if (inst < 0 || inst >= instance_count) return 0;
   hb_font_get_nominal_glyph(instances[inst].hb, code_point, &glyph);
@@ -184,12 +193,12 @@ int EXPORT(itx_glyph_for)(int inst, uint32_t code_point) {
 }
 
 // The Unicode Script of the code point as an ISO 15924 tag (Zyyy Common, Zinh Inherited).
-uint32_t EXPORT(itx_script)(uint32_t code_point) {
+ITX_API uint32_t EXPORT(itx_script)(uint32_t code_point) {
   return (uint32_t)hb_unicode_script(hb_unicode_funcs_get_default(), code_point);
 }
 
 // upem, ascender, descender (negative below the baseline), lineGap, xHeight, capHeight.
-void EXPORT(itx_metrics)(int inst, int32_t* out) {
+ITX_API void EXPORT(itx_metrics)(int inst, int32_t* out) {
   if (inst < 0 || inst >= instance_count) return;
   hb_font_t* hb = instances[inst].hb;
   static const hb_ot_metrics_tag_t tags[] = {
@@ -206,7 +215,7 @@ void EXPORT(itx_metrics)(int inst, int32_t* out) {
 
 // {width, height, left, top} as int32, then width * height bytes of 8-bit coverage, rows from the
 // top. `bin` shifts the outline right by bin / 4 px before rendering. NULL on failure.
-const uint8_t* EXPORT(itx_raster)(int inst, uint32_t glyph_id, uint32_t size26_6, uint32_t bin) {
+ITX_API const uint8_t* EXPORT(itx_raster)(int inst, uint32_t glyph_id, uint32_t size26_6, uint32_t bin) {
   if (inst < 0 || inst >= instance_count) return NULL;
   Instance* it = &instances[inst];
   if (it->size26_6 != size26_6) {
