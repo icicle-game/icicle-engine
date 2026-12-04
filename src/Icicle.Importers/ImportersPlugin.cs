@@ -1,0 +1,26 @@
+using Icicle.Core;
+using Icicle.Render.Extract;
+
+namespace Icicle.Importers;
+
+/// <summary>
+/// Registers the engine's built-in pure managed importers (<c>icicle.image</c>, <c>icicle.gltf</c>)
+/// and default material mappers (<c>icicle.gltf.pbr</c>, <c>icicle.gltf.unlit</c>, <c>icicle.vrm.mtoon</c>)
+/// for development-time <see cref="AssetStore"/> loading and offline baking.
+/// </summary>
+public static class ImportersPlugin
+{
+    public const string PluginName = "icicle.importers";
+
+    public static PluginDefinition Instance { get; } = new(
+        PluginName,
+        requires: [RenderPlugin.Plugin],
+        register:
+        [
+            ImageImporter.Definition,
+            GltfImporter.Definition,
+            MaterialMappers.PbrMaterialMapper,
+            MaterialMappers.UnlitMaterialMapper,
+            MaterialMappers.MToonMaterialMapper,
+        ]);
+}
