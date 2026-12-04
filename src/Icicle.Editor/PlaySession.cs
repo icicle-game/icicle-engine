@@ -1,0 +1,242 @@
+using System.Text.Json.Nodes;
+using Icicle.Core.Protocol;
+using Icicle.Editor.Commands;
+using Icicle.Editor.I18n;
+using Icicle.UI.Icons;
+
+namespace Icicle.Editor;
+
+public enum PlayState
+{
+    Stopped,
+    Running,
+    Paused,
+}
+
+public static class PlayStateExtensions
+{
+    public static string ToProtocolString(this PlayState state) => state switch
+    {
+        PlayState.Running => "running",
+        PlayState.Paused => "paused",
+        _ => "stopped",
+    };
+}
+
+public readonly record struct PlayClock(double Time, long Frame);
+
+public sealed record PlaySessionOptions(
+    AppSession Main,
+    AppSession Game,
+    Func<string, string, JsonNode?, PreferenceFile, Task<bool>> Save,
+    Action Changed,
+    Func<Task> Leaving,
+    Action? Started = null,
+    Action? Stopped = null);
+
+/// <summary>
+/// Manages the Play session (<see cref="PlayApp"/>): spawns via <c>host.create_app</c>, pauses/resumes/steps,
+/// polls simulated time at 100 ms, and tears down via <c>host.dispose_app</c>.
+/// </summary>
+public sealed class PlaySession
+{
+    public const string PlayApp = "play";
+    private const double ClockMs = 100.0;
+
+    private readonly PlaySessionOptions _options;
+    private bool _focusGameView = true;
+    private PlayState _state = PlayState.Stopped;
+    private PlayClock _clock;
+    private bool _busy;
+    private double _polled = double.NegativeInfinity;
+    private bool _polling;
+
+    public PlayState State => _state;
+    public bool FocusGameView => _focusGameView;
+    public PlayClock Clock => _clock;
+
+    public PlaySession(PlaySessionOptions options)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+    }
+
+    public void Configure(JsonObject settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (settings["play"] is JsonObject table &&
+            JsonNodeHelpers.TryGetBool(table["focusGameView"], out var fgv))
+        {
+            _focusGameView = fgv;
+        }
+        else
+        {
+            _focusGameView = true;
+        }
+    }
+
+    public void Frame(double now)
+    {
+        if (_state == PlayState.Stopped || _busy || _polling || now - _polled < ClockMs) return;
+        _polled = now;
+        _polling = true;
+        var asked = _state;
+        _ = PollClockAsync(asked);
+    }
+
+    public void Register(EditorCommandRegistry registry)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        Func<MessageCatalog, string>? WhilePlaying(CommandContext _) =>
+            _state == PlayState.Stopped ? static m => m.Get("commands", "availableWhilePlaying") : null;
+
+        registry.Register(new EditorCommand(
+            Id: "play.toggle",
+            Title: m => _state == PlayState.Stopped ? m.Get("commands", "playToggle") : m.Get("commands", "playStop"),
+            Run: async (_, _) =>
+            {
+                if (_busy) return null;
+                if (_state != PlayState.Stopped)
+                {
+                    await StopAsync();
+                    return null;
+                }
+                _busy = true;
+                try
+                {
+                    await _options.Leaving();
+                    await _options.Main.CallAsync("host.create_app", new JsonObject
+                    {
+                        ["appId"] = _options.Game.Id,
+                        ["mode"] = "play",
+                        ["sceneFrom"] = _options.Main.Id,
+                    });
+                }
+                finally
+                {
+                    _busy = false;
+                }
+                _clock = default;
+                _polled = double.NegativeInfinity;
+                SetState(PlayState.Running);
+                return null;
+            })
+        {
+            Description = m => _state == PlayState.Stopped ? null : m.Get("commands", "playStopDescription"),
+            Icon = IconName.Play,
+        });
+
+        registry.Register(new EditorCommand(
+            Id: "play.pause",
+            Title: static m => m.Get("commands", "playPause"),
+            Run: async (_, _) =>
+            {
+                var pausing = _state == PlayState.Running;
+                await _options.Game.CallAsync(pausing ? "app.pause" : "app.resume", new JsonObject());
+                SetState(pausing ? PlayState.Paused : PlayState.Running);
+                return null;
+            })
+        {
+            Icon = IconName.Pause,
+            Enabled = WhilePlaying,
+            Checked = _ => _state == PlayState.Paused,
+        });
+
+        registry.Register(new EditorCommand(
+            Id: "play.step",
+            Title: static m => m.Get("commands", "playStep"),
+            Run: async (_, _) =>
+            {
+                if (_state == PlayState.Running)
+                {
+                    await _options.Game.CallAsync("app.pause", new JsonObject());
+                    SetState(PlayState.Paused);
+                }
+                var stepped = await _options.Game.CallAsync("app.step", new JsonObject()) as JsonObject;
+                if (stepped is not null)
+                {
+                    var time = JsonNodeHelpers.TryGetDouble(stepped["time"], out var tm) ? tm : _clock.Time;
+                    var frame = JsonNodeHelpers.TryGetInt64(stepped["frame"], out var fr) ? fr : _clock.Frame;
+                    _clock = new PlayClock(time, frame);
+                }
+                _options.Changed();
+                return null;
+            })
+        {
+            Icon = IconName.Step,
+            Enabled = WhilePlaying,
+        });
+
+        registry.Register(new EditorCommand(
+            Id: "play.toggle-focus-game-view",
+            Title: static m => m.Get("commands", "playFocusGameView"),
+            Run: (ctx, args) =>
+            {
+                _ = ctx;
+                _focusGameView = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["enabled"], out var en)
+                    ? en
+                    : !_focusGameView;
+                _ = _options.Save("play", "focusGameView", JsonValue.Create(_focusGameView), PreferenceFile.Settings);
+                _options.Changed();
+                return Task.FromResult<JsonNode?>(null);
+            })
+        {
+            ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+            {
+                ["enabled"] = JsonSchemaValidator.BoolSchema(),
+            }),
+            Checked = _ => _focusGameView,
+        });
+    }
+
+    private async Task StopAsync()
+    {
+        _busy = true;
+        _ = _options.Leaving();
+        try
+        {
+            await _options.Main.CallAsync("host.dispose_app", new JsonObject { ["appId"] = _options.Game.Id });
+        }
+        finally
+        {
+            _busy = false;
+            SetState(PlayState.Stopped);
+        }
+    }
+
+    private async Task PollClockAsync(PlayState asked)
+    {
+        try
+        {
+            var info = await _options.Game.CallAsync("app.info", new JsonObject()) as JsonObject;
+            if (_state != asked || _busy || info is null) return;
+            var paused = JsonNodeHelpers.TryGetBool(info["paused"], out var p) && p;
+            SetState(paused ? PlayState.Paused : PlayState.Running);
+            var time = JsonNodeHelpers.TryGetDouble(info["time"], out var tm) ? tm : _clock.Time;
+            var frame = JsonNodeHelpers.TryGetInt64(info["frame"], out var fr) ? fr : _clock.Frame;
+            var next = new PlayClock(time, frame);
+            if (next != _clock)
+            {
+                _clock = next;
+                _options.Changed();
+            }
+        }
+        catch
+        {
+            if (!_busy) SetState(PlayState.Stopped);
+        }
+        finally
+        {
+            _polling = false;
+        }
+    }
+
+    private void SetState(PlayState next)
+    {
+        if (next == _state) return;
+        var prev = _state;
+        _state = next;
+        if (prev == PlayState.Stopped) _options.Started?.Invoke();
+        if (next == PlayState.Stopped) _options.Stopped?.Invoke();
+        _options.Changed();
+    }
+}

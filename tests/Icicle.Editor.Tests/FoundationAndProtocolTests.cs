@@ -1,0 +1,222 @@
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Editor.Commands;
+using Icicle.Editor.I18n;
+using Icicle.Editor.Protocol;
+using Icicle.Editor.Selection;
+using Icicle.Editor.Themes;
+using Icicle.Editor.Undo;
+using Icicle.UI;
+using Icicle.UI.Icons;
+using Icicle.UI.Tokens;
+using UiThemes = Icicle.UI.Tokens.Themes;
+
+namespace Icicle.Editor.Tests;
+
+public sealed class FoundationAndProtocolTests
+{
+    [Theory]
+    [InlineData("scenes/main.scene", "main.scene")]
+    [InlineData("C:\\proj\\assets\\hero.gltf", "hero.gltf")]
+    [InlineData("assets/models/", "models")]
+    [InlineData("solo", "solo")]
+    public void BaseNameHandlesSlashBackslashAndTrailingSeparators(string input, string expected)
+    {
+        Assert.Equal(expected, Paths.BaseName(input));
+    }
+
+    [Fact]
+    public void FolderFileAndRefPathFollowAssetPathContract()
+    {
+        Assert.Equal("assets/models", Paths.FolderOf("assets/models/hero.gltf"));
+        Assert.Equal("", Paths.FolderOf("main.scene"));
+        Assert.Equal("models/hero.gltf", Paths.FileOf("models/hero.gltf#body"));
+        Assert.Equal("models/hero.gltf", Paths.FileOf("models/hero.gltf"));
+        Assert.Equal("materials/steel.mat", Paths.RefPath("icicle.material:materials/steel.mat"));
+        Assert.Equal("plain/path", Paths.RefPath("plain/path"));
+        Assert.Equal("assets/sub/hero.gltf", Paths.Join("assets/", "/sub\\hero.gltf"));
+        Assert.Equal("assets/hero.gltf", Paths.Normalize("assets\\sub\\..\\hero.gltf"));
+    }
+
+    [Fact]
+    public void EntityAndComponentIconsFollowPriorityOrder()
+    {
+        Assert.Equal(IconName.Camera, Icons.EntityIcon(["icicle.MeshRenderer", "icicle.Camera"]));
+        Assert.Equal(IconName.Mesh, Icons.EntityIcon(["icicle.Transform", "icicle.MeshRenderer"]));
+        Assert.Equal(IconName.Entity, Icons.EntityIcon(["icicle.Transform"]));
+        Assert.Equal(IconName.Transform, Icons.ComponentIcon("icicle.Transform"));
+        Assert.Equal(IconName.LightPoint, Icons.ComponentIcon("icicle.PointLight"));
+        Assert.Equal(IconName.Component, Icons.ComponentIcon("game.Health"));
+    }
+
+    [Fact]
+    public void ThemesProjectAvailableInfoAndDiagnosticsWithoutReflection()
+    {
+        var catalog = UserThemeCodec.ResolveThemeCatalog(
+        [
+            new UserThemeFile("broken-one", "accent = \"not-a-color\"\n", "/tmp/broken-one.toml"),
+        ]);
+
+        var glacier = catalog.First(e => e.Id == "glacier");
+        var avail = EditorThemes.AvailableTheme(glacier);
+        Assert.Equal("glacier", avail.Id);
+        Assert.Equal("dark", avail.Mode);
+        Assert.Equal("builtin", avail.Source);
+        Assert.Equal("ok", avail.Status);
+
+        var info = EditorThemes.ThemeInfo(glacier);
+        Assert.NotNull(info.Seeds);
+        Assert.NotNull(info.Tokens);
+        Assert.Equal(55, info.Tokens!.Count);
+        Assert.All(info.Tokens.Values, v => Assert.Matches("^#[0-9a-f]{8}$", v));
+        Assert.NotNull(info.Contrast);
+        Assert.Equal(34, info.Contrast.Value.Length);
+
+        var json = info.ToJson();
+        Assert.Equal("glacier", json["id"]!.GetValue<string>());
+        Assert.Equal(55, ((JsonObject)json["tokens"]!).Count);
+
+        var broken = catalog.First(e => e.Id == "broken-one");
+        var brokenAvail = EditorThemes.AvailableTheme(broken);
+        Assert.Null(brokenAvail.Mode);
+        Assert.Equal("broken", brokenAvail.Status);
+        var brokenInfo = EditorThemes.ThemeInfo(broken);
+        Assert.Null(brokenInfo.Seeds);
+        Assert.Null(brokenInfo.Tokens);
+
+        var missingToast = EditorThemes.ThemeToast("ghost", null, kept: false);
+        Assert.Equal(ToastKind.Error, missingToast.Kind);
+        Assert.Contains("ghost", missingToast.Text(MessageCatalog.EnUs), StringComparison.Ordinal);
+
+        var keptToast = EditorThemes.ThemeToast("broken-one", broken, kept: true);
+        Assert.Equal(ToastKind.Error, keptToast.Kind);
+        Assert.NotNull(keptToast.LocalizedDetail);
+    }
+
+    [Fact]
+    public void ProtocolTypesSerializeAndDefaultInputWindowToMain()
+    {
+        var cmdInfo = new EditorCommandInfo(
+            Id: "scene.save",
+            Title: "Save Scene",
+            Category: "file",
+            Keys: ["Ctrl+S"],
+            Enabled: true,
+            Description: "Save the open Scene.",
+            When: "sceneOpen",
+            Checked: false);
+        var cmdJson = cmdInfo.ToJson();
+        Assert.Equal("scene.save", cmdJson["id"]!.GetValue<string>());
+        Assert.Equal("Ctrl+S", cmdJson["keys"]![0]!.GetValue<string>());
+        Assert.False(cmdJson["checked"]!.GetValue<bool>());
+
+        var uiNode = new EditorUiNode(
+            Id: "shell/header",
+            Role: "toolbar",
+            Rect: new LayoutRect(0, 0, 1280, 48),
+            States: ["focused"],
+            Layer: "base",
+            Name: "Header");
+        var uiTree = new EditorUiTree(Scale: 2.0, Nodes: [uiNode]);
+        var treeJson = uiTree.ToJson();
+        Assert.Equal(2.0, treeJson["scale"]!.GetValue<double>());
+        Assert.Equal("shell/header", treeJson["nodes"]![0]!["id"]!.GetValue<string>());
+
+        var inputObj = new JsonObject
+        {
+            ["kind"] = "key",
+            ["phase"] = "down",
+            ["code"] = "KeyS",
+            ["key"] = "s",
+            ["modifiers"] = new JsonArray("ctrl"),
+        };
+        var parsed = EditorInputEvent.Parse(inputObj);
+        var keyEv = Assert.IsType<KeyInputEvent>(parsed);
+        Assert.Equal("main", keyEv.Window);
+        Assert.Equal(KeyPhase.Down, keyEv.Phase);
+        Assert.Equal(InputModifier.Control, keyEv.Modifiers);
+    }
+
+    [Fact]
+    public async Task CommandArgsShortcutsAndUndoCommandsIntegrateWithRegistry()
+    {
+        var mismatch = CommandArgs.CheckedId(id => id == "ok" ? null : "bad id")(JsonValue.Create("nope"), "args.id");
+        Assert.NotNull(mismatch);
+        Assert.Equal("args.id", mismatch!.Path);
+        Assert.Equal("bad id", mismatch.Message);
+        Assert.Null(CommandArgs.CheckedId(id => id == "ok" ? null : "bad id")(JsonValue.Create("ok"), "args.id"));
+
+        var sel = new SelectionModel();
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), sel);
+        var ran = false;
+        var services = new StubServices(sel);
+        var registry = new EditorCommandRegistry(() => services, () => undo);
+        UndoCommands.Register(registry, undo, () => false, () => { });
+        Assert.NotNull(registry.Get("edit.undo"));
+        Assert.NotNull(registry.Get("edit.redo"));
+        Assert.NotNull(registry.Get("edit.force-undo"));
+        Assert.NotNull(registry.Get("edit.force-redo"));
+        Assert.NotNull(registry.Get("edit.cancel-force"));
+
+        registry.Register(new EditorCommand(
+            "view.zoom-reset",
+            static _ => "Reset Zoom",
+            (_, _) =>
+            {
+                ran = true;
+                return Task.FromResult<JsonNode?>(null);
+            }));
+
+        string? savedKey = null;
+        var shortcuts = new Shortcuts(new ShortcutsOptions(
+            Registry: registry,
+            ContextKeys: static () => new EditorContextSnapshot().ToDictionary(),
+            Save: (_, key, _, _) =>
+            {
+                savedKey = key;
+                return Task.FromResult(true);
+            }));
+        shortcuts.Register();
+        Assert.True(shortcuts.Run("Ctrl+0", panelStage: false, repeat: false));
+        Assert.True(ran);
+
+        var outcome = await registry.RunAsync(
+            "keymap.set",
+            new JsonObject
+            {
+                ["command"] = "view.zoom-reset",
+                ["keys"] = new JsonArray("ctrl+alt+0"),
+            });
+        Assert.True(outcome.Ok);
+        Assert.Equal("view.zoom-reset", savedKey);
+        Assert.True(shortcuts.IsRebound("view.zoom-reset"));
+        Assert.Equal("Ctrl+Alt+0", Assert.Single(shortcuts.KeysOf(registry.Get("view.zoom-reset")!)));
+    }
+
+    [Fact]
+    public void BuildContextExposesTokensCatalogFormattersAndCommandTooltip()
+    {
+        var tokens = DesignTokens.Resolve(UiThemes.BuiltinTheme("glacier")!);
+        var ctx = new BuildContext(
+            Tokens: tokens,
+            Messages: MessageCatalog.EnUs,
+            CommandTooltip: id => new UiTooltip(id));
+        Assert.Equal("en-US", ctx.Locale);
+        Assert.Same(MessageCatalog.EnUs.Formatters, ctx.Formatters);
+        Assert.Equal("scene.save", ctx.CommandTooltip("scene.save").Title);
+    }
+
+    private sealed class StubServices(ISelectionStore selection) : IEditorServices
+    {
+        public ISelectionStore Selection { get; } = selection;
+        public string World => PanelCatalog.EditedApp;
+        public Task<JsonNode?> CallAsync(string appId, string method, JsonObject? parameters = null) =>
+            Task.FromResult<JsonNode?>(null);
+        public Task<(bool Picked, T? Value)> QuickPickAsync<T>(QuickPickSpec<T> spec) =>
+            Task.FromResult((false, default(T)));
+        public Task<string?> InputBoxAsync(InputBoxSpec spec) => Task.FromResult<string?>(null);
+        public void Status(Func<MessageCatalog, string> receipt) { }
+        public void Toast(EditorToast toast) { }
+    }
+}

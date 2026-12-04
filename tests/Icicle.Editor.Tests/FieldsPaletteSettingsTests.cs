@@ -1,0 +1,425 @@
+using System.Collections.Immutable;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Editor.Commands;
+using Icicle.Editor.Dnd;
+using Icicle.Editor.Fields;
+using Icicle.Editor.I18n;
+using Icicle.Editor.Menus;
+using Icicle.Editor.Palette;
+using Icicle.Editor.Protocol;
+using Icicle.Editor.Selection;
+using Icicle.Editor.Settings;
+using Icicle.Editor.Undo;
+using Icicle.UI;
+using Icicle.UI.Icons;
+using Icicle.UI.Tokens;
+using Xunit;
+using UiThemes = Icicle.UI.Tokens.Themes;
+
+namespace Icicle.Editor.Tests;
+
+public sealed class FieldsPaletteSettingsTests
+{
+    private sealed class StubServices(ISelectionStore selection) : IEditorServices
+    {
+        public ISelectionStore Selection => selection;
+        public string World => "default";
+        public Task<JsonNode?> CallAsync(string appId, string method, JsonObject? parameters = null) =>
+            Task.FromResult<JsonNode?>(new JsonObject());
+        public Task<(bool Picked, T? Value)> QuickPickAsync<T>(QuickPickSpec<T> spec) =>
+            Task.FromResult((false, default(T)));
+        public Task<string?> InputBoxAsync(InputBoxSpec spec) => Task.FromResult<string?>(null);
+        public void Status(Func<MessageCatalog, string> receipt) { }
+        public void Toast(EditorToast toast) { }
+    }
+
+    private sealed class DoubleTarget(UndoStack undo) : IFieldTarget<double, double, double>
+    {
+        public double Current { get; set; } = 10.0;
+        public int Previews { get; private set; }
+        public int Writes { get; private set; }
+        public int Reverts { get; private set; }
+
+        public string Key => "pos.x";
+        public UndoLabel Label => _ => "Move X";
+        public UndoStack Undo => undo;
+        public double Start() => Current;
+        public double Next(double from, Func<double, double> apply) => apply(from);
+        public void Preview(double next, IUndoRecorder group)
+        {
+            Previews++;
+            var before = Current;
+            Current = next;
+            group.Record(UndoWrite.FromInverse([new JsonObject { ["v"] = before }]));
+        }
+        public Task WriteAsync(double next, IUndoRecorder group)
+        {
+            Writes++;
+            var before = Current;
+            Current = next;
+            group.Record(UndoWrite.FromInverse([new JsonObject { ["v"] = before }]));
+            return Task.CompletedTask;
+        }
+        public Task RevertAsync() { Reverts++; return Task.CompletedTask; }
+    }
+
+    private sealed class StubPaletteHost(EditorCommandRegistry registry) : IPaletteHost
+    {
+        public List<string> Ran { get; } = [];
+        public int Rebuilds { get; private set; }
+        public List<QuickPickItem<Action>> AssetItems { get; } = [];
+        public List<QuickPickItem<Action>> EntityItems { get; } = [];
+
+        public EditorCommandRegistry Registry => registry;
+        public ImmutableArray<string> KeysOf(EditorCommand command) => command.Keys;
+        public IReadOnlyList<string> Recent() => [];
+        public void Run(string commandId) => Ran.Add(commandId);
+        public void Rebuild() => Rebuilds++;
+        public void Reveal(int index) { }
+        public double? WidthOf(string nodeId) => 360.0;
+        public void Focus(string nodeId) { }
+        public IReadOnlyList<QuickPickItem<Action>> Prefixed(PalettePrefix prefix) =>
+            prefix == PalettePrefix.Asset ? AssetItems : EntityItems;
+    }
+
+    private sealed class StubMenuController : IMenuController
+    {
+        public string? Popup => null;
+        public void Open(MenuSpec spec) { }
+        public void Close() { }
+        public void Context(IReadOnlyList<MenuEntry> entries, double x, double y, bool keyboard = false) { }
+        public MenuButtonHandlers Button(Func<IReadOnlyList<MenuEntry>> entries) =>
+            new(_ => { }, _ => { }, _ => { }, _ => { });
+        public void Frame() { }
+        public IReadOnlyList<UiNode> Nodes(BuildContext ctx) => [];
+    }
+
+    private sealed class StubFeed : IStatusFeedSnapshot
+    {
+        public int Errors => 0;
+        public int Warnings => 0;
+        public string? Problem => null;
+        public JobProgress? Jobs => null;
+        public double? Fps => 60.0;
+        public GpuStatusInfo? Gpu => new("RTX 4080", "high", false);
+        public ActiveUpscalerInfo? Upscaler => new("tsr", 0.75);
+        public WindowUpscalingInfo? Upscaling => new(true, "tsr", "quality", 0.75);
+        public string? MissingUpscaler => null;
+    }
+
+    private sealed class StubSettingsHost(
+        EditorCommandRegistry registry,
+        AppearanceController appearance,
+        Dictionary<string, ImmutableArray<string>> bindings) : ISettingsHost
+    {
+        public int Rebuilds { get; private set; }
+        public string? LastError { get; set; }
+        public EditorCommandRegistry Registry => registry;
+        public IMenuController Menus { get; } = new StubMenuController();
+        public AppearanceController Appearance => appearance;
+        public UiSurface? Surface() => null;
+        public ImmutableArray<string> KeysOf(EditorCommand command) =>
+            bindings.TryGetValue(command.Id, out var k) ? k : [];
+        public bool Rebound(string id) => bindings.ContainsKey(id);
+        public ViewportSettingsSnapshot Viewport() => new(
+            Viewports: [new EditorViewportState("main", "main", "lit", new EditorCameraState([0, 0, 5], [0, 0, 0, 1], new EditorCameraProjectionState("perspective", 0.1, 1000, FovY: 60), null, 5, 4))],
+            FocusedCell: 0,
+            Snap: new EditorSnapState(new EditorSnapAxisState(true, 0.5), new EditorSnapAxisState(false, 15.0)),
+            Show: new EditorShowState(true, true, true, false));
+        public bool FocusGameView() => true;
+        public IStatusFeedSnapshot Feed { get; } = new StubFeed();
+        public string? UpscalingError() => LastError;
+        public void Rebuild() => Rebuilds++;
+    }
+
+    private static BuildContext MakeCtx()
+    {
+        var tokens = DesignTokens.Resolve(UiThemes.BuiltinTheme(UiThemes.DefaultThemeId)!, Density.Default);
+        return new BuildContext(tokens, MessageCatalog.EnUs, id => new UiTooltip(id));
+    }
+
+    private static UiNode? FindByKey(UiNode root, string key)
+    {
+        if (root.Key == key) return root;
+        if (root.Children is null) return null;
+        foreach (var child in root.Children)
+        {
+            var found = FindByKey(child, key);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    [Fact]
+    public void NumberFieldMathEvaluatesExpressionsScrubsClampsAndFormats()
+    {
+        Assert.Equal(7.0, NumberFieldMath.Evaluate("1 + 2 * 3").Value, 6);
+        Assert.Equal(Math.PI, NumberFieldMath.Evaluate("pi").Value, 6);
+        Assert.Equal(90.0, NumberFieldMath.Evaluate("(pi / 2) rad", unit: "°").Value, 3);
+        Assert.Equal(15.0, NumberFieldMath.Evaluate("+= 5", current: 10.0).Value, 6);
+        Assert.NotNull(NumberFieldMath.Evaluate("1 +").Error);
+
+        var softSpec = new NumberSpec(Min: -100, Max: 100, SoftMin: 0, SoftMax: 10);
+        Assert.Equal(10.0, NumberFieldMath.ScrubValue(softSpec, 8.0, 50.0, 0.1));
+        Assert.Equal(42.0, NumberFieldMath.TypedValue(softSpec, 42.0));
+        Assert.Equal(100.0, NumberFieldMath.TypedValue(softSpec, 250.0));
+
+        Assert.Equal(10.0, NumberFieldMath.ModifierFactor(InputModifier.Shift));
+        Assert.Equal(0.1, NumberFieldMath.ModifierFactor(InputModifier.Control), 6);
+        Assert.Equal("5", NumberFieldMath.FormatNumber(5.2, new NumberSpec(Integer: true)));
+        Assert.Equal("0", NumberFieldMath.FormatNumber(-0.0, new NumberSpec(Integer: true)));
+    }
+
+    [Fact]
+    public async Task FieldGesturesMergesBurstStepsAndHandlesDragCancel()
+    {
+        var now = 0.0;
+        var selection = new SelectionModel();
+        double? lastUndoValue = null;
+        var undo = new UndoStack(ops =>
+        {
+            lastUndoValue = ops[^1]["v"]?.GetValue<double>();
+            return Task.FromResult<IReadOnlyList<JsonObject>>([]);
+        }, selection);
+        var target = new DoubleTarget(undo);
+        var gestures = new FieldGestures(() => now, () => 400.0);
+
+        // Two rapid steps within 400ms merge into one Undo entry
+        await gestures.EditAsync(target, new FieldEdit<double>(FieldPhase.Step, v => v + 1));
+        now = 100.0;
+        await gestures.EditAsync(target, new FieldEdit<double>(FieldPhase.Step, v => v + 1));
+        Assert.Equal(12.0, target.Current);
+        Assert.Equal(1, undo.Depth);
+
+        // Drag preview + cancel restores before value
+        await gestures.EditAsync(target, new FieldEdit<double>(FieldPhase.Drag, v => v + 5));
+        Assert.True(gestures.Active);
+        Assert.Equal(17.0, target.Current);
+        await gestures.EditAsync(target, new FieldEdit<double>(FieldPhase.Cancel, v => v));
+        Assert.False(gestures.Active);
+        Assert.Equal(1, target.Reverts);
+        Assert.Equal(12.0, lastUndoValue);
+    }
+
+    [Fact]
+    public void EditorFieldsRendersAllWidgetsHandlesQuatRoundTripAndRatioLock()
+    {
+        var ctx = MakeCtx();
+        var fields = new EditorFields(new FieldsOptions(() => { }, () => null));
+
+        // Quaternion <-> Euler round-trip
+        var q = EditorFields.EulerDegToQuat([30.0, -45.0, 60.0]);
+        var euler = EditorFields.QuatToEulerDeg(q);
+        Assert.Equal(30.0, euler[0], 2);
+        Assert.Equal(-45.0, euler[1], 2);
+        Assert.Equal(60.0, euler[2], 2);
+
+        // Vec3 with ratio lock scales other axes proportionally
+        double[]? updated = null;
+        var vecNode = fields.Vec3(ctx, new VectorFieldSpec(
+            "scale", "Scale", [2.0, 4.0, 6.0],
+            e => updated = e.Apply([2.0, 4.0, 6.0]),
+            DefaultValue: [1.0, 1.0, 1.0],
+            Lock: new VectorLockSpec(true, () => { })));
+        Assert.NotNull(FindByKey(vecNode, "lock"));
+        Assert.NotNull(FindByKey(vecNode, "reset"));
+        var xCell = FindByKey(vecNode, "scale.0")!;
+        xCell.OnKeyDown!(new UiKeyEvent("c", "ArrowUp", "ArrowUp", InputModifier.None, false, "Up", () => { }));
+        Assert.NotNull(updated);
+        Assert.True(updated![0] > 2.0);
+        Assert.Equal(2.0, updated[1] / updated[0], 2);
+        Assert.Equal(3.0, updated[2] / updated[0], 2);
+
+        // Render every remaining widget variant (verifies zero missing i18n keys)
+        Assert.NotNull(fields.Text(ctx, new TextFieldSpec("name", "Name", "Hero", _ => { }, DefaultValue: "Default")));
+        Assert.NotNull(fields.Int(ctx, new NumberFieldSpec("count", "Count", FieldValue<double>.Mixed, _ => { })));
+        Assert.NotNull(fields.Float(ctx, new NumberFieldSpec("mass", "Mass", 1.5, _ => { }, DefaultValue: 1.0)));
+        Assert.NotNull(fields.Quat(ctx, "rot", "Rotation", q, _ => { }));
+        Assert.NotNull(fields.Checkbox(ctx, new FieldSpec<bool>("vis", "Visible", true, _ => { }, HasDefault: true, DefaultValue: false)));
+        Assert.NotNull(fields.Toggle(ctx, new FieldSpec<bool>("cast", "Cast Shadows", false, _ => { })));
+        Assert.NotNull(fields.Dropdown(ctx, new DropdownFieldSpec("mode", "Mode", "a", [new("a", "Alpha"), new("b", "Beta")], _ => { })));
+        Assert.NotNull(fields.Slider(ctx, new SliderFieldSpec("rough", "Roughness", 0.5, 0, 1, _ => { })));
+        Assert.NotNull(fields.Color(ctx, new ColorFieldSpec("albedo", "Albedo", new UiColor(0.2, 0.5, 0.8, 1.0), _ => { }, ColorFormat.Hex)));
+        Assert.NotNull(fields.Color(ctx, new ColorFieldSpec("tint", "Tint", new UiColor(0.2, 0.5, 0.8, 1.0), _ => { }, ColorFormat.Oklch)));
+
+        string? droppedAsset = null;
+        var assetNode = fields.Asset(ctx, new AssetFieldSpec(
+            "mesh", "Mesh", "icicle.mesh:a.glb", "icicle.mesh",
+            new AssetKindLook(IconName.Mesh, UiColor.White, "Mesh"),
+            new ShownAsset("a.glb"), _ => { },
+            e => droppedAsset = e.Apply(null),
+            HasDefault: true));
+        var assetBtn = FindByKey(assetNode, "asset")!;
+        var meshPayload = DragPayloads.Assets(["hero.glb"], ["icicle.mesh"], "hero.glb");
+        Assert.Equal(UiDropEffect.Link, assetBtn.Drop!.Accept(meshPayload, (0, 0))?.Effect);
+        assetBtn.Drop.OnDrop(meshPayload, (0, 0), UiDropEffect.Link);
+        Assert.Equal("icicle.mesh:hero.glb", droppedAsset);
+
+        string? droppedEntity = null;
+        var entityNode = fields.EntityRef(ctx, new EntityFieldSpec(
+            "target", "Target", FieldValue<string?>.Of(null), _ => { },
+            e => droppedEntity = e.Apply(null)));
+        var entityBtn = FindByKey(entityNode, "entity")!;
+        var entPayload = DragPayloads.Entities(["hero"], "hero");
+        Assert.Equal(UiDropEffect.Link, entityBtn.Drop!.Accept(entPayload, (0, 0))?.Effect);
+        entityBtn.Drop.OnDrop(entPayload, (0, 0), UiDropEffect.Link);
+        Assert.Equal("hero", droppedEntity);
+
+        Assert.NotNull(fields.Flags(ctx, new FlagsFieldSpec("layers", "Layers", 0b01, [new("Default", 1), new("UI", 2)], _ => { })));
+        var curveNode = fields.Curve(ctx, new CurveFieldSpec("size", "Size", new CurvePoint[] { new(0, 0), new(1, 1) }, _ => { }));
+        var canvas = FindByKey(curveNode, "curve")!;
+        Assert.Single(canvas.VectorPaths!);
+    }
+
+    [Fact]
+    public async Task CommandPaletteSupportsRankingPrefixesQuickPickAndInputBox()
+    {
+        var selection = new SelectionModel();
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
+        var services = new StubServices(selection);
+        var registry = new EditorCommandRegistry(() => services, () => undo);
+        registry.Register(new EditorCommand("scene.save", _ => "Save Scene", (_, _) => Task.FromResult<JsonNode?>(null)));
+        registry.Register(new EditorCommand("edit.undo", _ => "Undo", (_, _) => Task.FromResult<JsonNode?>(null)));
+
+        var host = new StubPaletteHost(registry);
+        var assetPicked = false;
+        host.AssetItems.Add(new QuickPickItem<Action>("assets/hero.glb", () => assetPicked = true, _ => "hero.glb", IconName.Mesh));
+
+        var palette = new CommandPalette(host);
+        Assert.Equal("shell/palette/box/list", CommandPalette.PaletteList);
+        Assert.Null(palette.Popup);
+
+        var ctx = MakeCtx();
+        palette.Open("save", new Dictionary<string, ContextValue>(StringComparer.Ordinal));
+        palette.Node(ctx);
+        Assert.Null(palette.Highlight);
+
+        palette.Open("save", new Dictionary<string, ContextValue>(StringComparer.Ordinal) { ["sceneOpen"] = ContextValue.FromBool(true) });
+        Assert.Equal("palette", palette.Popup);
+        var ui = palette.Node(ctx);
+        Assert.NotNull(ui);
+        Assert.Equal("scene.save", palette.Highlight);
+
+        // '#' prefix lists assets
+        palette.Open("#hero", new Dictionary<string, ContextValue>());
+        var assetUi = palette.Node(ctx)!;
+        var inputField = FindByKey(assetUi, "field")!;
+        inputField.TextInput!.OnSubmit!("#hero");
+        Assert.True(assetPicked);
+        Assert.Null(palette.Popup);
+
+        // QuickPick resolves with active selection and cancel reverts
+        var cancelled = false;
+        var qpTask = palette.QuickPickAsync(new QuickPickSpec<string>(
+            Placeholder: _ => "Pick",
+            Items: [new("a", "valA", _ => "Alpha"), new("b", "valB", _ => "Beta")],
+            ActiveId: "b",
+            OnCancel: () => cancelled = true));
+        Assert.Equal("quick-pick", palette.Popup);
+        palette.Node(ctx);
+        Assert.Equal("b", palette.Highlight);
+        palette.Dismiss();
+        var (picked, _) = await qpTask;
+        Assert.False(picked);
+        Assert.True(cancelled);
+
+        // InputBox rejects invalid value and submits valid value
+        var inputTask = palette.InputBoxAsync(new InputBoxSpec(
+            Placeholder: _ => "Name",
+            Value: "",
+            Validate: s => s.Length >= 3 ? null : _ => "Too short"));
+        var inputNode = palette.Node(ctx)!;
+        var field = FindByKey(inputNode, "field")!;
+        field.TextInput!.OnSubmit!("ab");
+        Assert.False(inputTask.IsCompleted);
+        field.TextInput.OnChange!("valid");
+        palette.Node(ctx);
+        field.TextInput.OnSubmit!("valid");
+        Assert.Equal("valid", await inputTask);
+    }
+
+    [Fact]
+    public async Task SettingsModalBuildsFourPagesHandlesKeymapConflictAndEscapePriority()
+    {
+        Assert.Equal(["appearance", "keymap", "viewport", "upscaling"], SettingsModal.SettingsPages.ToArray());
+        Assert.Contains("tsr", SettingsModal.UpscalerChoices);
+        Assert.Contains("quality", SettingsModal.UpscaleQualities);
+
+        var selection = new SelectionModel();
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection);
+        var services = new StubServices(selection);
+        var registry = new EditorCommandRegistry(() => services, () => undo);
+        var bindings = new Dictionary<string, ImmutableArray<string>>(StringComparer.Ordinal)
+        {
+            ["scene.save"] = ["Ctrl+S"],
+            ["edit.undo"] = ["Ctrl+Z"],
+        };
+        var setCalls = new List<(string Id, string[] Keys)>();
+        registry.Register(new EditorCommand("scene.save", _ => "Save Scene", (_, _) => Task.FromResult<JsonNode?>(null)));
+        registry.Register(new EditorCommand("edit.undo", _ => "Undo", (_, _) => Task.FromResult<JsonNode?>(null)));
+        registry.Register(new EditorCommand("keymap.set", _ => "Set Key", (_, args) =>
+        {
+            var obj = (JsonObject)args!;
+            var id = obj["command"]!.GetValue<string>();
+            var keys = obj["keys"]!.AsArray().Select(k => k!.GetValue<string>()).ToArray();
+            bindings[id] = [.. keys];
+            setCalls.Add((id, keys));
+            return Task.FromResult<JsonNode?>(null);
+        })
+        { Palette = false });
+
+        var appearance = new AppearanceController(new AppearanceOptions(
+            Save: (_, _, _, _) => Task.FromResult(true),
+            Toast: _ => { },
+            Changed: () => { }));
+        appearance.Register(registry);
+
+        var host = new StubSettingsHost(registry, appearance, bindings) { LastError = "FSR3 unavailable" };
+        var modal = new SettingsModal(host);
+        modal.Register(registry);
+
+        var ctx = MakeCtx();
+        Assert.Null(modal.Node(ctx));
+
+        foreach (var page in SettingsModal.SettingsPages)
+        {
+            var outcome = await registry.RunAsync("settings.open", new JsonObject { ["page"] = page });
+            Assert.True(outcome.Ok);
+            Assert.True(modal.IsOpen);
+            Assert.Equal(page, modal.ActivePage);
+            var ui = modal.Node(ctx);
+            Assert.NotNull(ui);
+            Assert.NotNull(FindByKey(ui!, page));
+        }
+
+        // Start recording on edit.undo and press conflicting Ctrl+S
+        modal.Open("keymap");
+        var keymapUi = modal.Node(ctx)!;
+        var undoRow = FindByKey(keymapUi, "edit.undo")!;
+        undoRow.OnClick!(new UiPointerEvent("r", "r", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
+        Assert.Equal("edit.undo", modal.RecordingCommandId);
+
+        // Esc cancels recording without closing modal
+        modal.Cancel();
+        Assert.Null(modal.RecordingCommandId);
+        Assert.True(modal.IsOpen);
+
+        // Record Ctrl+S -> pending conflict -> Bind and Remove steals from scene.save
+        undoRow = FindByKey(modal.Node(ctx)!, "edit.undo")!;
+        undoRow.OnClick!(new UiPointerEvent("r", "r", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
+        undoRow = FindByKey(modal.Node(ctx)!, "edit.undo")!;
+        undoRow.OnKeyDown!(new UiKeyEvent("r", "r", "s", InputModifier.Control, false, "Ctrl+S", () => { }));
+        Assert.Equal("Ctrl+S", modal.PendingConflictChord);
+
+        var stealBtn = FindByKey(modal.Node(ctx)!, "bind-and-remove")!;
+        stealBtn.OnClick!(new UiPointerEvent("b", "b", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
+        Assert.Null(modal.PendingConflictChord);
+        Assert.Empty(bindings["scene.save"]);
+        Assert.Equal(["Ctrl+S"], bindings["edit.undo"].ToArray());
+
+        // Final Esc closes modal
+        modal.Cancel();
+        Assert.False(modal.IsOpen);
+    }
+}

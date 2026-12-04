@@ -1,0 +1,1368 @@
+using System.Globalization;
+using Icicle.Core;
+using Icicle.Editor.Controls;
+using Icicle.Editor.Dnd;
+using Icicle.Editor.Menus;
+using Icicle.UI;
+using Icicle.UI.Icons;
+using Icicle.UI.Tokens;
+
+namespace Icicle.Editor.Fields;
+
+public enum FieldPhase
+{
+    Set,
+    Step,
+    Drag,
+    End,
+    Cancel,
+}
+
+/// <summary>An edit emitted by an Inspector field widget.</summary>
+public sealed record FieldEdit<T>(FieldPhase Phase, Func<T, T> Apply);
+
+/// <summary>Either a uniform value <typeparamref name="T"/> or <see cref="Mixed"/> across a multi-selection.</summary>
+public readonly record struct FieldValue<T>
+{
+    public bool IsMixed { get; }
+    public T Value { get; }
+
+    private FieldValue(bool isMixed, T value)
+    {
+        IsMixed = isMixed;
+        Value = value;
+    }
+
+    public static FieldValue<T> Mixed => new(true, default!);
+    public static FieldValue<T> Of(T value) => new(false, value);
+    public static implicit operator FieldValue<T>(T value) => Of(value);
+}
+
+public enum ColorFormat
+{
+    Hex,
+    Oklch,
+}
+
+public sealed record FieldSpec<T>(
+    string Key,
+    string Label,
+    FieldValue<T> Value,
+    Action<FieldEdit<T>> OnEdit,
+    bool HasDefault = false,
+    T DefaultValue = default!,
+    string? Disabled = null);
+
+public sealed record NumberFieldSpec(
+    string Key,
+    string Label,
+    FieldValue<double> Value,
+    Action<FieldEdit<double>> OnEdit,
+    NumberSpec? Number = null,
+    double? DefaultValue = null,
+    string? Disabled = null);
+
+public sealed record VectorLockSpec(bool On, Action OnToggle);
+
+public sealed record VectorFieldSpec(
+    string Key,
+    string Label,
+    IReadOnlyList<FieldValue<double>> Values,
+    Action<FieldEdit<double[]>> OnEdit,
+    NumberSpec? Number = null,
+    double[]? DefaultValue = null,
+    string? Disabled = null,
+    VectorLockSpec? Lock = null,
+    IReadOnlyList<string>? Axes = null);
+
+public sealed record TextFieldSpec(
+    string Key,
+    string Label,
+    FieldValue<string> Value,
+    Action<FieldEdit<string>> OnEdit,
+    string? Placeholder = null,
+    string? DefaultValue = null,
+    string? Disabled = null);
+
+public sealed record DropdownOption(string Value, string Label);
+
+public sealed record DropdownFieldSpec(
+    string Key,
+    string Label,
+    FieldValue<string> Value,
+    IReadOnlyList<DropdownOption> Options,
+    Action<FieldEdit<string>> OnEdit,
+    string? DefaultValue = null,
+    string? Disabled = null);
+
+public sealed record ColorFieldSpec(
+    string Key,
+    string Label,
+    FieldValue<UiColor> Value,
+    Action<FieldEdit<UiColor>> OnEdit,
+    ColorFormat Format = ColorFormat.Hex,
+    UiColor? DefaultValue = null,
+    string? Disabled = null);
+
+public sealed record SliderFieldSpec(
+    string Key,
+    string Label,
+    FieldValue<double> Value,
+    double Min,
+    double Max,
+    Action<FieldEdit<double>> OnEdit,
+    NumberSpec? Number = null,
+    double? DefaultValue = null,
+    string? Disabled = null);
+
+public sealed record AssetFieldSpec(
+    string Key,
+    string Label,
+    FieldValue<string?> Value,
+    string AssetKind,
+    AssetKindLook Look,
+    ShownAsset? Asset,
+    Action<string> OnPick,
+    Action<FieldEdit<string?>> OnEdit,
+    UiImageSource? Thumbnail = null,
+    Action<string>? OnPaste = null,
+    string? DefaultValue = null,
+    bool HasDefault = false,
+    string? Disabled = null);
+
+public sealed record EntityFieldSpec(
+    string Key,
+    string Label,
+    FieldValue<string?> Value,
+    Action<string> OnPick,
+    Action<FieldEdit<string?>> OnEdit,
+    string? DefaultValue = null,
+    bool HasDefault = false,
+    string? Disabled = null);
+
+public sealed record FlagOption(string Label, long Mask);
+
+public sealed record FlagsFieldSpec(
+    string Key,
+    string Label,
+    FieldValue<long> Value,
+    IReadOnlyList<FlagOption> Options,
+    Action<FieldEdit<long>> OnEdit,
+    long? DefaultValue = null,
+    string? Disabled = null);
+
+public readonly record struct CurvePoint(double Time, double Value);
+
+public sealed record CurveFieldSpec(
+    string Key,
+    string Label,
+    FieldValue<IReadOnlyList<CurvePoint>> Value,
+    Action<FieldEdit<IReadOnlyList<CurvePoint>>> OnEdit,
+    double Height = 48.0,
+    string? Disabled = null);
+
+public sealed record FieldsOptions(
+    Action Rebuild,
+    Func<UiSurface?> Surface,
+    double LabelWidth = 100.0,
+    Action<string>? Reverted = null,
+    Action<string, UiAnchorTarget, Action<UiColor>, UiColor>? OpenColorPicker = null);
+
+/// <summary>
+/// Full suite of Inspector property field widgets (Bool/Checkbox/Toggle, Int, Float/Number, String/Text,
+/// Vec2/Vec3/Vec4, Quat, Color Hex/Oklch, Enum/Dropdown, Slider, AssetRef, EntityRef, Flags, Curve),
+/// managing inline expression drafts, pointer scrubs, dropdown/color popovers, and reset slots.
+/// </summary>
+public sealed class EditorFields
+{
+    private const string Dash = "—";
+    private const double ResetSlot = 16.0;
+    private const double StripeWidth = 3.0;
+    private static readonly string[] DefaultAxes = ["X", "Y", "Z", "W"];
+
+    private sealed class NumberEditState(string text, string initial)
+    {
+        public string Text { get; set; } = text;
+        public string Initial { get; } = initial;
+        public bool Typed { get; set; }
+        public NumberExpressionError? Error { get; set; }
+    }
+
+    private sealed class ScrubState(double start, double width, double speed)
+    {
+        public double Start { get; } = start;
+        public double Width { get; } = width;
+        public double Speed { get; set; } = speed;
+        public bool Active { get; set; }
+        public double Delta { get; set; }
+    }
+
+    private readonly FieldsOptions _options;
+    private readonly Dictionary<string, NumberEditState> _editing = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ScrubState> _scrubs = new(StringComparer.Ordinal);
+    private string? _openDropdown;
+    private string? _openColor;
+    private UiColor _colorBefore;
+
+    public EditorFields(FieldsOptions options)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+    }
+
+    public UiNode Text(BuildContext ctx, TextFieldSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var t = ctx.Tokens;
+        var disabled = spec.Disabled is not null;
+        var modified = !spec.Value.IsMixed && spec.DefaultValue is not null &&
+            !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
+        var box = new UiNode
+        {
+            Key = "input",
+            Role = UiRole.Textbox,
+            Name = spec.Label,
+            Tooltip = disabled ? new UiTooltip(spec.Label, Reason: spec.Disabled) : null,
+            States = disabled ? new UiStates { Disabled = true } : null,
+            TextInput = disabled ? null : new UiTextInput
+            {
+                Value = spec.Value.IsMixed ? string.Empty : spec.Value.Value,
+                Placeholder = spec.Value.IsMixed ? Dash : spec.Placeholder,
+                Style = EditorControls.TextStyleOf(t.Type.Body),
+                SelectionColor = t.Color.Selection.Focused,
+                OnSubmit = text => spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => text)),
+            },
+            Style = InputBoxStyle(t, disabled, error: false) with
+            {
+                FlexGrow = 1,
+                MinWidth = 0,
+                Padding = Edges.Symmetric(0, 6),
+                Color = disabled ? t.Color.Text.Disabled : t.Color.Text.Primary,
+            },
+            Variants = disabled ? new UiVariants() : InputVariants(t, error: false),
+        };
+        return FieldRow(ctx, spec.Key, spec.Label, box, modified && !disabled,
+            spec.DefaultValue is not null ? () => spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
+            spec.Disabled);
+    }
+
+    public UiNode Int(BuildContext ctx, NumberFieldSpec spec) =>
+        Number(ctx, spec with { Number = (spec.Number ?? NumberSpec.Default) with { Integer = true } });
+
+    public UiNode Float(BuildContext ctx, NumberFieldSpec spec) => Number(ctx, spec);
+
+    public UiNode Number(BuildContext ctx, NumberFieldSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var nspec = spec.Number ?? NumberSpec.Default;
+        var disabled = spec.Disabled is not null;
+        var modified = !spec.Value.IsMixed && spec.DefaultValue.HasValue &&
+            Math.Abs(spec.Value.Value - spec.DefaultValue.Value) > 1e-6;
+        var control = BuildNumberCell(ctx, spec.Key, spec.Label, spec.Value, nspec, disabled, spec.Disabled, axisLabel: null, axisColor: null, spec.OnEdit);
+        return FieldRow(ctx, spec.Key, spec.Label, control, modified && !disabled,
+            spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double>(FieldPhase.Set, _ => d)) : null,
+            spec.Disabled);
+    }
+
+    public UiNode Vec2(BuildContext ctx, VectorFieldSpec spec) => Vector(ctx, spec);
+    public UiNode Vec3(BuildContext ctx, VectorFieldSpec spec) => Vector(ctx, spec);
+    public UiNode Vec4(BuildContext ctx, VectorFieldSpec spec) => Vector(ctx, spec);
+
+    public UiNode Vector(BuildContext ctx, VectorFieldSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var t = ctx.Tokens;
+        var nspec = spec.Number ?? NumberSpec.Default;
+        var disabled = spec.Disabled is not null;
+        var count = spec.Values.Count;
+        var axes = spec.Axes ?? DefaultAxes;
+        UiColor? AxisColor(int i) => i switch
+        {
+            0 => t.Color.Axis.X,
+            1 => t.Color.Axis.Y,
+            2 => t.Color.Axis.Z,
+            _ => t.Color.Text.Tertiary,
+        };
+
+        var cells = new UiNode[count];
+        var modified = false;
+        for (var i = 0; i < count; i++)
+        {
+            var idx = i;
+            var val = spec.Values[i];
+            if (!val.IsMixed && spec.DefaultValue is { } def && i < def.Length && Math.Abs(val.Value - def[i]) > 1e-6)
+                modified = true;
+            var axName = i < axes.Count ? axes[i] : string.Create(CultureInfo.InvariantCulture, $"{i}");
+            cells[i] = BuildNumberCell(
+                ctx,
+                $"{spec.Key}.{idx}",
+                $"{spec.Label} {axName}",
+                val,
+                nspec,
+                disabled,
+                spec.Disabled,
+                axName,
+                AxisColor(i),
+                compEdit =>
+                {
+                    var locked = spec.Lock?.On == true;
+                    spec.OnEdit(new FieldEdit<double[]>(compEdit.Phase, start =>
+                    {
+                        var copy = (double[])start.Clone();
+                        if (idx >= copy.Length) return copy;
+                        var prev = copy[idx];
+                        var nextVal = compEdit.Apply(prev);
+                        copy[idx] = nextVal;
+                        if (locked && Math.Abs(prev) > 1e-9)
+                        {
+                            var ratio = nextVal / prev;
+                            for (var j = 0; j < copy.Length; j++)
+                            {
+                                if (j != idx) copy[j] = NumberFieldMath.TypedValue(nspec, copy[j] * ratio);
+                            }
+                        }
+                        return copy;
+                    }));
+                });
+        }
+
+        UiNode? labelExtra = spec.Lock is { } lk
+            ? EditorControls.IconButton(t, new IconButtonSpec(
+                Key: "lock",
+                Icon: lk.On ? IconName.Link : IconName.Unlink,
+                Tooltip: new UiTooltip(ctx.Messages.Get("fields", "lockProportions")),
+                On: lk.On,
+                Size: 16,
+                Glyph: t.Size.IconXs,
+                OnClick: _ => lk.OnToggle()))
+            : null;
+
+        var rowControl = new UiNode
+        {
+            Key = "vec",
+            Style = new UiStyle { FlexDirection = FlexDirection.Row, FlexGrow = 1, MinWidth = 0, Gap = 4.0 },
+            Children = cells,
+        };
+        return FieldRow(ctx, spec.Key, spec.Label, rowControl, modified && !disabled,
+            spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double[]>(FieldPhase.Set, _ => (double[])d.Clone())) : null,
+            spec.Disabled, labelExtra);
+    }
+
+    /// <summary>Edits a unit quaternion <c>[x, y, z, w]</c> via XYZ Euler angles in degrees.</summary>
+    public UiNode Quat(
+        BuildContext ctx,
+        string key,
+        string label,
+        FieldValue<double[]> value,
+        Action<FieldEdit<double[]>> onEdit,
+        double[]? defaultValue = null,
+        string? disabled = null)
+    {
+        FieldValue<double>[] eulerVals;
+        if (value.IsMixed || value.Value.Length < 4)
+        {
+            eulerVals = [FieldValue<double>.Mixed, FieldValue<double>.Mixed, FieldValue<double>.Mixed];
+        }
+        else
+        {
+            var e = QuatToEulerDeg(value.Value);
+            eulerVals = [e[0], e[1], e[2]];
+        }
+        var defEuler = defaultValue is { Length: >= 4 } ? QuatToEulerDeg(defaultValue) : [0.0, 0.0, 0.0];
+        return Vector(ctx, new VectorFieldSpec(
+            Key: key,
+            Label: label,
+            Values: eulerVals,
+            OnEdit: edit => onEdit(new FieldEdit<double[]>(edit.Phase, q =>
+            {
+                var startEuler = q.Length >= 4 ? QuatToEulerDeg(q) : [0.0, 0.0, 0.0];
+                return EulerDegToQuat(edit.Apply(startEuler));
+            })),
+            Number: new NumberSpec(Unit: "°"),
+            DefaultValue: defEuler,
+            Disabled: disabled));
+    }
+
+    public UiNode Checkbox(BuildContext ctx, FieldSpec<bool> spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var t = ctx.Tokens;
+        var disabled = spec.Disabled is not null;
+        var checkedState = spec.Value.IsMixed
+            ? UiCheckedState.Mixed
+            : spec.Value.Value ? UiCheckedState.Checked : UiCheckedState.Unchecked;
+        var modified = spec.HasDefault && !spec.Value.IsMixed && spec.Value.Value != spec.DefaultValue;
+
+        var box = new UiNode
+        {
+            Key = "check",
+            Role = UiRole.Checkbox,
+            Name = spec.Label,
+            Tooltip = disabled ? new UiTooltip(spec.Label, Reason: spec.Disabled) : null,
+            States = new UiStates { Checked = checkedState, Disabled = disabled ? true : null },
+            Style = new UiStyle
+            {
+                Width = t.Size.Checkbox,
+                Height = t.Size.Checkbox,
+                FlexShrink = 0,
+                AlignItems = AlignItems.Center,
+                JustifyContent = JustifyContent.Center,
+                Radius = t.Radius.Xs,
+                Background = checkedState != UiCheckedState.Unchecked
+                    ? (disabled ? t.Color.Surface.Control : t.Color.Accent.Solid)
+                    : t.Color.Surface.Input,
+                Border = checkedState == UiCheckedState.Unchecked
+                    ? new UiBorder(t.Stroke.Hairline, t.Color.Border.Default)
+                    : null,
+            },
+            Variants = disabled ? new UiVariants() : new UiVariants { FocusVisible = EditorControls.FocusRing(t) },
+            OnClick = disabled ? null : _ =>
+            {
+                var next = spec.Value.IsMixed || !spec.Value.Value;
+                spec.OnEdit(new FieldEdit<bool>(FieldPhase.Set, _ => next));
+            },
+            Children = checkedState switch
+            {
+                UiCheckedState.Checked => [EditorControls.IconNode("glyph", IconName.Check, t.Size.IconXs, new UiStyle { Color = disabled ? t.Color.Text.Disabled : t.Color.Text.OnAccent })],
+                UiCheckedState.Mixed => [new UiNode { Key = "mixed", Style = new UiStyle { Width = 8, Height = 2, Background = t.Color.Text.OnAccent } }],
+                _ => [],
+            },
+        };
+        return FieldRow(ctx, spec.Key, spec.Label, box, modified && !disabled,
+            spec.HasDefault ? () => spec.OnEdit(new FieldEdit<bool>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
+            spec.Disabled);
+    }
+
+    public UiNode Toggle(BuildContext ctx, FieldSpec<bool> spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var disabled = spec.Disabled is not null;
+        var isOn = !spec.Value.IsMixed && spec.Value.Value;
+        var modified = spec.HasDefault && !spec.Value.IsMixed && spec.Value.Value != spec.DefaultValue;
+        var sw = EditorControls.Switch(ctx.Tokens, new ToggleSpec(
+            "switch", spec.Label, isOn,
+            next => spec.OnEdit(new FieldEdit<bool>(FieldPhase.Set, _ => next)),
+            disabled,
+            disabled ? new UiTooltip(spec.Label, Reason: spec.Disabled) : null));
+        return FieldRow(ctx, spec.Key, spec.Label, sw, modified && !disabled,
+            spec.HasDefault ? () => spec.OnEdit(new FieldEdit<bool>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
+            spec.Disabled);
+    }
+
+    public UiNode Dropdown(BuildContext ctx, DropdownFieldSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var t = ctx.Tokens;
+        var disabled = spec.Disabled is not null;
+        var shown = spec.Value.IsMixed
+            ? Dash
+            : spec.Options.FirstOrDefault(o => string.Equals(o.Value, spec.Value.Value, StringComparison.Ordinal))?.Label ?? spec.Value.Value;
+        var modified = !spec.Value.IsMixed && spec.DefaultValue is not null &&
+            !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
+        var isOpen = string.Equals(_openDropdown, spec.Key, StringComparison.Ordinal);
+
+        var children = new List<UiNode>(3)
+        {
+            new()
+            {
+                Key = "value",
+                Text = new UiText(shown, EditorControls.TextStyleOf(t.Type.Body)),
+                Style = new UiStyle
+                {
+                    FlexGrow = 1,
+                    MinWidth = 0,
+                    Color = disabled ? t.Color.Text.Disabled : spec.Value.IsMixed ? t.Color.Text.Tertiary : t.Color.Text.Primary,
+                },
+            },
+            EditorControls.IconNode("chevron", IconName.ChevronDown, t.Size.IconSm, new UiStyle { Color = t.Color.Text.Tertiary }),
+        };
+
+        if (isOpen && !disabled)
+        {
+            var optNodes = new UiNode[spec.Options.Count];
+            for (var i = 0; i < spec.Options.Count; i++)
+            {
+                var opt = spec.Options[i];
+                var selected = !spec.Value.IsMixed && string.Equals(opt.Value, spec.Value.Value, StringComparison.Ordinal);
+                optNodes[i] = new UiNode
+                {
+                    Key = opt.Value,
+                    Role = UiRole.MenuItem,
+                    Name = opt.Label,
+                    States = new UiStates { Selected = selected, Checked = selected ? UiCheckedState.Checked : null },
+                    Style = new UiStyle
+                    {
+                        Height = t.Size.Row,
+                        Padding = Edges.Symmetric(0, t.Space[2]),
+                        AlignItems = AlignItems.Center,
+                        FlexDirection = FlexDirection.Row,
+                        Radius = t.Radius.Sm,
+                        Background = selected ? t.Color.State.Press : null,
+                        Color = t.Color.Text.Primary,
+                    },
+                    Variants = EditorControls.RowHover(t),
+                    Text = new UiText(opt.Label, EditorControls.TextStyleOf(t.Type.Body)),
+                    OnClick = _ =>
+                    {
+                        _openDropdown = null;
+                        spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => opt.Value));
+                        _options.Rebuild();
+                    },
+                };
+            }
+            children.Add(Overlays.Popover(t, new PopoverSpec(
+                Key: "menu",
+                Anchor: $"{spec.Key}/select",
+                OnClose: _ =>
+                {
+                    _openDropdown = null;
+                    _options.Rebuild();
+                },
+                Children: optNodes)));
+        }
+
+        var trigger = new UiNode
+        {
+            Key = "select",
+            Role = UiRole.Button,
+            Name = spec.Label,
+            Tooltip = disabled ? new UiTooltip(spec.Label, Reason: spec.Disabled) : null,
+            States = new UiStates { Expanded = isOpen, Disabled = disabled ? true : null },
+            Style = InputBoxStyle(t, disabled, error: false) with
+            {
+                FlexDirection = FlexDirection.Row,
+                AlignItems = AlignItems.Center,
+                FlexGrow = 1,
+                MinWidth = 0,
+                Padding = new Edges(0, 6, 0, 8),
+                Gap = 4.0,
+            },
+            Variants = disabled ? new UiVariants() : InputVariants(t, error: false),
+            OnClick = disabled ? null : _ =>
+            {
+                _openDropdown = isOpen ? null : spec.Key;
+                _options.Rebuild();
+            },
+            Children = children,
+        };
+        return FieldRow(ctx, spec.Key, spec.Label, trigger, modified && !disabled,
+            spec.DefaultValue is not null ? () => spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
+            spec.Disabled);
+    }
+
+    public UiNode Slider(BuildContext ctx, SliderFieldSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var t = ctx.Tokens;
+        var disabled = spec.Disabled is not null;
+        var nspec = (spec.Number ?? NumberSpec.Default) with { Min = spec.Min, Max = spec.Max, SoftMin = spec.Min, SoftMax = spec.Max };
+        var span = Math.Max(1e-9, spec.Max - spec.Min);
+        var frac = spec.Value.IsMixed ? 0.0 : Math.Clamp((spec.Value.Value - spec.Min) / span, 0.0, 1.0);
+        var modified = !spec.Value.IsMixed && spec.DefaultValue.HasValue &&
+            Math.Abs(spec.Value.Value - spec.DefaultValue.Value) > 1e-6;
+
+        double ValueAt(string nodeId, double x)
+        {
+            var box = _options.Surface()?.Tree.FindLayout(nodeId);
+            var w = box is { Width: > 0 } ? box.Width : 120.0;
+            var left = box?.X ?? 0.0;
+            var ratio = Math.Clamp((x - left) / w, 0.0, 1.0);
+            return NumberFieldMath.TypedValue(nspec, spec.Min + ratio * span);
+        }
+
+        var track = new UiNode
+        {
+            Key = "track",
+            Role = UiRole.Slider,
+            Name = spec.Label,
+            States = disabled ? new UiStates { Disabled = true } : null,
+            Style = new UiStyle
+            {
+                FlexGrow = 1,
+                MinWidth = 40,
+                Height = t.Size.Control,
+                JustifyContent = JustifyContent.Center,
+                Position = PositionMode.Relative,
+                Cursor = disabled ? "default" : "ew-resize",
+            },
+            OnPointerDown = disabled ? null : e =>
+            {
+                if (e.Button != 0) return;
+                e.Capture();
+                var v = ValueAt(e.NodeId, e.X);
+                spec.OnEdit(new FieldEdit<double>(FieldPhase.Drag, _ => v));
+            },
+            OnDrag = disabled ? null : e =>
+            {
+                var v = ValueAt(e.NodeId, e.X);
+                spec.OnEdit(new FieldEdit<double>(FieldPhase.Drag, _ => v));
+            },
+            OnPointerUp = disabled ? null : e =>
+            {
+                var v = ValueAt(e.NodeId, e.X);
+                spec.OnEdit(new FieldEdit<double>(FieldPhase.End, _ => v));
+            },
+            OnPointerCancel = disabled ? null : () => spec.OnEdit(new FieldEdit<double>(FieldPhase.Cancel, static s => s)),
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "rail",
+                    Style = new UiStyle
+                    {
+                        Height = 4,
+                        Radius = 2,
+                        Background = t.Color.Surface.Input,
+                        Overflow = OverflowMode.Clip,
+                    },
+                    Children = spec.Value.IsMixed
+                        ? []
+                        :
+                        [
+                            new UiNode
+                            {
+                                Key = "fill",
+                                Style = new UiStyle
+                                {
+                                    Width = DimensionValue.Percent(frac * 100.0),
+                                    Height = DimensionValue.Percent(100),
+                                    Background = disabled ? t.Color.Text.Disabled : t.Color.Accent.Solid,
+                                },
+                            },
+                        ],
+                },
+            ],
+        };
+
+        var numCell = BuildNumberCell(ctx, $"{spec.Key}.num", spec.Label, spec.Value, nspec, disabled, spec.Disabled, null, null, spec.OnEdit) with
+        {
+            Style = new UiStyle { Width = 56, FlexShrink = 0 },
+        };
+        var rowControl = new UiNode
+        {
+            Key = "slider",
+            Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, FlexGrow = 1, MinWidth = 0, Gap = 6.0 },
+            Children = [track, numCell],
+        };
+        return FieldRow(ctx, spec.Key, spec.Label, rowControl, modified && !disabled,
+            spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double>(FieldPhase.Set, _ => d)) : null,
+            spec.Disabled);
+    }
+
+    public UiNode Color(BuildContext ctx, ColorFieldSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var t = ctx.Tokens;
+        var disabled = spec.Disabled is not null;
+        var formatted = spec.Value.IsMixed
+            ? string.Empty
+            : spec.Format == ColorFormat.Oklch
+                ? ColorMath.OklchText(spec.Value.Value)
+                : ColorMath.ColorText(spec.Value.Value);
+        var modified = !spec.Value.IsMixed && spec.DefaultValue is { } def &&
+            !string.Equals(ColorMath.ColorText(spec.Value.Value), ColorMath.ColorText(def), StringComparison.Ordinal);
+        var isOpen = string.Equals(_openColor, spec.Key, StringComparison.Ordinal);
+
+        var kids = new List<UiNode>(3)
+        {
+            new()
+            {
+                Key = "swatch",
+                Role = UiRole.Button,
+                Name = spec.Label,
+                States = disabled ? new UiStates { Disabled = true } : null,
+                Style = new UiStyle
+                {
+                    Width = t.Size.Control - 4,
+                    Height = t.Size.Control - 4,
+                    FlexShrink = 0,
+                    Radius = t.Radius.Xs,
+                    Background = spec.Value.IsMixed ? t.Color.Surface.Control : spec.Value.Value,
+                    Border = new UiBorder(t.Stroke.Hairline, t.Color.Border.Strong),
+                },
+                OnClick = disabled ? null : e =>
+                {
+                    var current = spec.Value.IsMixed ? UiColor.White : spec.Value.Value;
+                    if (_options.OpenColorPicker is not null)
+                    {
+                        _options.OpenColorPicker(spec.Key, e.NodeId, next => spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Set, _ => next)), current);
+                        return;
+                    }
+                    _colorBefore = current;
+                    _openColor = isOpen ? null : spec.Key;
+                    _options.Rebuild();
+                },
+            },
+            new()
+            {
+                Key = "text",
+                Role = UiRole.Textbox,
+                Name = spec.Label,
+                States = disabled ? new UiStates { Disabled = true } : null,
+                TextInput = disabled ? null : new UiTextInput
+                {
+                    Value = formatted,
+                    Placeholder = spec.Value.IsMixed ? Dash : (spec.Format == ColorFormat.Oklch ? "oklch(0.7 0.14 235)" : "#rrggbbaa"),
+                    Style = EditorControls.TextStyleOf(t.Type.Mono),
+                    SelectionColor = t.Color.Selection.Focused,
+                    OnSubmit = text =>
+                    {
+                        var parsed = ColorMath.ParseColor(text);
+                        if (parsed is { } c)
+                            spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Set, _ => c));
+                        else
+                            _options.Reverted?.Invoke(spec.Label);
+                    },
+                },
+                Style = InputBoxStyle(t, disabled, error: false) with
+                {
+                    FlexGrow = 1,
+                    MinWidth = 0,
+                    Padding = Edges.Symmetric(0, 6),
+                    Color = disabled ? t.Color.Text.Disabled : t.Color.Text.Primary,
+                },
+            },
+        };
+
+        if (isOpen && !disabled)
+        {
+            var oklch = ColorMath.ToOklch(spec.Value.IsMixed ? _colorBefore : spec.Value.Value);
+            kids.Add(Overlays.Popover(t, new PopoverSpec(
+                Key: "picker",
+                Anchor: $"{spec.Key}/color/swatch",
+                OnClose: revert =>
+                {
+                    _openColor = null;
+                    if (revert) spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Cancel, _ => _colorBefore));
+                    else spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.End, static c => c));
+                    _options.Rebuild();
+                },
+                Children:
+                [
+                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.l", "L", oklch.L, 0, 1,
+                        e => spec.OnEdit(new FieldEdit<UiColor>(e.Phase, _ => ColorMath.FromOklch(e.Apply(oklch.L), oklch.C, oklch.H, oklch.A))))),
+                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.c", "C", oklch.C, 0, 0.4,
+                        e => spec.OnEdit(new FieldEdit<UiColor>(e.Phase, _ => ColorMath.FromOklch(oklch.L, e.Apply(oklch.C), oklch.H, oklch.A))))),
+                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.h", "H", oklch.H, 0, 360,
+                        e => spec.OnEdit(new FieldEdit<UiColor>(e.Phase, _ => ColorMath.FromOklch(oklch.L, oklch.C, e.Apply(oklch.H), oklch.A))))),
+                    Slider(ctx, new SliderFieldSpec($"{spec.Key}.a", "A", oklch.A, 0, 1,
+                        e => spec.OnEdit(new FieldEdit<UiColor>(e.Phase, _ => ColorMath.FromOklch(oklch.L, oklch.C, oklch.H, e.Apply(oklch.A)))))),
+                ])));
+        }
+
+        var control = new UiNode
+        {
+            Key = "color",
+            Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, FlexGrow = 1, MinWidth = 0, Gap = 6.0 },
+            Children = kids,
+        };
+        return FieldRow(ctx, spec.Key, spec.Label, control, modified && !disabled,
+            spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Set, _ => d)) : null,
+            spec.Disabled);
+    }
+
+    public UiNode Asset(BuildContext ctx, AssetFieldSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var t = ctx.Tokens;
+        var disabled = spec.Disabled is not null;
+        var modified = spec.HasDefault && !spec.Value.IsMixed &&
+            !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
+        var labelText = spec.Value.IsMixed
+            ? Dash
+            : spec.Asset?.Name ?? ctx.Messages.Get("inspector", "none");
+        var missing = spec.Asset?.Missing == true;
+
+        var kids = new List<UiNode>(4)
+        {
+            new()
+            {
+                Key = "stripe",
+                Style = new UiStyle
+                {
+                    Width = StripeWidth,
+                    Height = DimensionValue.Percent(100),
+                    FlexShrink = 0,
+                    Background = missing ? t.Color.Status.Danger : spec.Look.Color,
+                },
+            },
+        };
+        if (spec.Thumbnail is not null)
+        {
+            kids.Add(new UiNode
+            {
+                Key = "thumb",
+                Image = new UiImage(spec.Thumbnail),
+                Style = new UiStyle { Width = 16, Height = 16, FlexShrink = 0, Radius = t.Radius.Xs },
+            });
+        }
+        else
+        {
+            kids.Add(EditorControls.IconNode("icon", missing ? IconName.Missing : spec.Look.Icon, t.Size.IconSm,
+                new UiStyle { FlexShrink = 0, Color = missing ? t.Color.Status.Danger : t.Color.Text.Secondary }));
+        }
+        kids.Add(new UiNode
+        {
+            Key = "name",
+            Text = new UiText(labelText, EditorControls.TextStyleOf(t.Type.Body), Verbatim: spec.Asset is not null),
+            Style = new UiStyle
+            {
+                FlexGrow = 1,
+                MinWidth = 0,
+                Color = disabled ? t.Color.Text.Disabled
+                    : missing ? t.Color.Status.Danger
+                    : spec.Asset is null ? t.Color.Text.Tertiary
+                    : t.Color.Text.Primary,
+            },
+        });
+        if (!disabled && !spec.Value.IsMixed && spec.Value.Value is not null)
+        {
+            kids.Add(EditorControls.IconButton(t, new IconButtonSpec(
+                "clear", IconName.Close, new UiTooltip(ctx.Messages.Get("fields", "resetToDefault")),
+                Size: 16, Glyph: t.Size.IconXs,
+                OnClick: e =>
+                {
+                    e.Stop();
+                    spec.OnEdit(new FieldEdit<string?>(FieldPhase.Set, _ => null));
+                })));
+        }
+
+        var btn = new UiNode
+        {
+            Key = "asset",
+            Role = UiRole.Button,
+            Name = spec.Label,
+            Tooltip = disabled ? new UiTooltip(spec.Label, Reason: spec.Disabled) : null,
+            States = disabled ? new UiStates { Disabled = true } : null,
+            Style = InputBoxStyle(t, disabled, error: missing) with
+            {
+                FlexDirection = FlexDirection.Row,
+                AlignItems = AlignItems.Center,
+                FlexGrow = 1,
+                MinWidth = 0,
+                Overflow = OverflowMode.Clip,
+                Gap = 6.0,
+                Padding = new Edges(0, 4, 0, 0),
+            },
+            Variants = disabled ? new UiVariants() : InputVariants(t, error: missing) with
+            {
+                DropTarget = new UiPaintStyle { Border = new UiBorder(t.Stroke.Focus, t.Color.Accent.Base) },
+            },
+            Drop = disabled ? null : new UiDrop(
+                Accept: (payload, _) =>
+                {
+                    var assets = DragPayloads.AssetsOf(payload);
+                    if (assets is null) return null;
+                    for (var i = 0; i < assets.Kinds.Length; i++)
+                    {
+                        if (string.Equals(assets.Kinds[i], spec.AssetKind, StringComparison.Ordinal))
+                            return UiDropEffect.Link;
+                    }
+                    return null;
+                },
+                OnDrop: (payload, _, _) =>
+                {
+                    var assets = DragPayloads.AssetsOf(payload);
+                    if (assets is null) return;
+                    for (var i = 0; i < assets.Kinds.Length; i++)
+                    {
+                        if (string.Equals(assets.Kinds[i], spec.AssetKind, StringComparison.Ordinal))
+                        {
+                            var chosen = $"{spec.AssetKind}:{assets.Paths[i]}";
+                            spec.OnEdit(new FieldEdit<string?>(FieldPhase.Set, _ => chosen));
+                            return;
+                        }
+                    }
+                }),
+            OnClick = disabled ? null : e => spec.OnPick(e.NodeId),
+            Children = kids,
+        };
+        return FieldRow(ctx, spec.Key, spec.Label, btn, modified && !disabled,
+            spec.HasDefault ? () => spec.OnEdit(new FieldEdit<string?>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
+            spec.Disabled);
+    }
+
+    public UiNode EntityRef(BuildContext ctx, EntityFieldSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var t = ctx.Tokens;
+        var disabled = spec.Disabled is not null;
+        var modified = spec.HasDefault && !spec.Value.IsMixed &&
+            !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
+        var hasVal = !spec.Value.IsMixed && !string.IsNullOrEmpty(spec.Value.Value);
+        var text = spec.Value.IsMixed ? Dash : hasVal ? spec.Value.Value! : ctx.Messages.Get("inspector", "none");
+
+        var btn = new UiNode
+        {
+            Key = "entity",
+            Role = UiRole.Button,
+            Name = spec.Label,
+            States = disabled ? new UiStates { Disabled = true } : null,
+            Style = InputBoxStyle(t, disabled, error: false) with
+            {
+                FlexDirection = FlexDirection.Row,
+                AlignItems = AlignItems.Center,
+                FlexGrow = 1,
+                MinWidth = 0,
+                Gap = 6.0,
+                Padding = Edges.Symmetric(0, 6),
+            },
+            Variants = disabled ? new UiVariants() : InputVariants(t, error: false) with
+            {
+                DropTarget = new UiPaintStyle { Border = new UiBorder(t.Stroke.Focus, t.Color.Accent.Base) },
+            },
+            Drop = disabled ? null : new UiDrop(
+                Accept: (payload, _) => DragPayloads.EntitiesOf(payload)?.SceneIds.Length > 0 ? UiDropEffect.Link : null,
+                OnDrop: (payload, _, _) =>
+                {
+                    var entities = DragPayloads.EntitiesOf(payload);
+                    if (entities is { SceneIds.Length: > 0 })
+                    {
+                        var first = entities.SceneIds[0];
+                        spec.OnEdit(new FieldEdit<string?>(FieldPhase.Set, _ => first));
+                    }
+                }),
+            OnClick = disabled ? null : e => spec.OnPick(e.NodeId),
+            Children =
+            [
+                EditorControls.IconNode("icon", hasVal ? IconName.Entity : IconName.PickEntity, t.Size.IconSm,
+                    new UiStyle { Color = t.Color.Text.Secondary }),
+                new UiNode
+                {
+                    Key = "name",
+                    Text = new UiText(text, EditorControls.TextStyleOf(t.Type.Body), Verbatim: hasVal),
+                    Style = new UiStyle { FlexGrow = 1, MinWidth = 0, Color = hasVal ? t.Color.Text.Primary : t.Color.Text.Tertiary },
+                },
+            ],
+        };
+        return FieldRow(ctx, spec.Key, spec.Label, btn, modified && !disabled,
+            spec.HasDefault ? () => spec.OnEdit(new FieldEdit<string?>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
+            spec.Disabled);
+    }
+
+    public UiNode Flags(BuildContext ctx, FlagsFieldSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var t = ctx.Tokens;
+        var disabled = spec.Disabled is not null;
+        var current = spec.Value.IsMixed ? 0L : spec.Value.Value;
+        var modified = !spec.Value.IsMixed && spec.DefaultValue.HasValue && spec.Value.Value != spec.DefaultValue.Value;
+
+        var chips = new UiNode[spec.Options.Count];
+        for (var i = 0; i < spec.Options.Count; i++)
+        {
+            var opt = spec.Options[i];
+            var on = !spec.Value.IsMixed && (current & opt.Mask) == opt.Mask;
+            chips[i] = new UiNode
+            {
+                Key = opt.Label,
+                Role = UiRole.Checkbox,
+                Name = opt.Label,
+                States = new UiStates
+                {
+                    Checked = spec.Value.IsMixed ? UiCheckedState.Mixed : on ? UiCheckedState.Checked : UiCheckedState.Unchecked,
+                    Disabled = disabled ? true : null,
+                },
+                Style = new UiStyle
+                {
+                    Height = t.Size.ControlSm,
+                    Padding = Edges.Symmetric(0, 6),
+                    AlignItems = AlignItems.Center,
+                    JustifyContent = JustifyContent.Center,
+                    Radius = t.Radius.Xs,
+                    Background = on ? t.Color.Accent.Muted : t.Color.Surface.Input,
+                    Border = new UiBorder(t.Stroke.Hairline, on ? t.Color.Accent.Base : t.Color.Border.Default),
+                    Color = disabled ? t.Color.Text.Disabled : on ? t.Color.Accent.Text : t.Color.Text.Secondary,
+                },
+                Text = new UiText(opt.Label, EditorControls.TextStyleOf(t.Type.Caption)),
+                OnClick = disabled ? null : _ => spec.OnEdit(new FieldEdit<long>(FieldPhase.Set, v => (v & opt.Mask) == opt.Mask ? v & ~opt.Mask : v | opt.Mask)),
+            };
+        }
+
+        var wrap = new UiNode
+        {
+            Key = "flags",
+            Style = new UiStyle { FlexDirection = FlexDirection.Row, FlexWrap = FlexWrap.Wrap, FlexGrow = 1, MinWidth = 0, Gap = 4.0 },
+            Children = chips,
+        };
+        return FieldRow(ctx, spec.Key, spec.Label, wrap, modified && !disabled,
+            spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<long>(FieldPhase.Set, _ => d)) : null,
+            spec.Disabled);
+    }
+
+    public UiNode Curve(BuildContext ctx, CurveFieldSpec spec)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        ArgumentNullException.ThrowIfNull(spec);
+        var t = ctx.Tokens;
+        var disabled = spec.Disabled is not null;
+        const double previewW = 160.0;
+        var previewH = spec.Height;
+        var strokes = new List<UiVectorStroke>(1);
+        if (!spec.Value.IsMixed && spec.Value.Value.Count >= 2)
+        {
+            var pts = spec.Value.Value;
+            var minT = pts.Min(static p => p.Time);
+            var maxT = Math.Max(minT + 1e-6, pts.Max(static p => p.Time));
+            var minV = pts.Min(static p => p.Value);
+            var maxV = Math.Max(minV + 1e-6, pts.Max(static p => p.Value));
+            var coords = new (double X, double Y)[pts.Count];
+            for (var i = 0; i < pts.Count; i++)
+            {
+                var nx = (pts[i].Time - minT) / (maxT - minT);
+                var ny = 1.0 - (pts[i].Value - minV) / (maxV - minV);
+                coords[i] = (4.0 + nx * (previewW - 8.0), 4.0 + ny * (previewH - 8.0));
+            }
+            strokes.Add(new UiVectorStroke(coords, Width: 1.5, Color: disabled ? t.Color.Text.Disabled : t.Color.Accent.Base));
+        }
+
+        var canvas = new UiNode
+        {
+            Key = "curve",
+            Role = UiRole.Image,
+            Name = spec.Label,
+            VectorPaths = strokes,
+            Style = InputBoxStyle(t, disabled, error: false) with
+            {
+                FlexGrow = 1,
+                MinWidth = 60,
+                Height = previewH,
+                Overflow = OverflowMode.Clip,
+            },
+        };
+        return FieldRow(ctx, spec.Key, spec.Label, canvas, modified: false, onReset: null, spec.Disabled);
+    }
+
+    /// <summary>Converts unit quaternion <c>[x, y, z, w]</c> to XYZ Euler angles in degrees.</summary>
+    public static double[] QuatToEulerDeg(double[] q)
+    {
+        var (x, y, z, w) = (q[0], q[1], q[2], q[3]);
+        var sinr = 2.0 * (w * x + y * z);
+        var cosr = 1.0 - 2.0 * (x * x + y * y);
+        var roll = Math.Atan2(sinr, cosr);
+
+        var sinp = Math.Clamp(2.0 * (w * y - z * x), -1.0, 1.0);
+        var pitch = Math.Asin(sinp);
+
+        var siny = 2.0 * (w * z + x * y);
+        var cosy = 1.0 - 2.0 * (y * y + z * z);
+        var yaw = Math.Atan2(siny, cosy);
+
+        const double rad2Deg = 180.0 / Math.PI;
+        return [roll * rad2Deg, pitch * rad2Deg, yaw * rad2Deg];
+    }
+
+    /// <summary>Converts XYZ Euler angles in degrees to unit quaternion <c>[x, y, z, w]</c>.</summary>
+    public static double[] EulerDegToQuat(double[] deg)
+    {
+        const double halfDeg2Rad = Math.PI / 360.0;
+        var rx = deg[0] * halfDeg2Rad;
+        var ry = deg[1] * halfDeg2Rad;
+        var rz = deg[2] * halfDeg2Rad;
+        var (sx, cx) = (Math.Sin(rx), Math.Cos(rx));
+        var (sy, cy) = (Math.Sin(ry), Math.Cos(ry));
+        var (sz, cz) = (Math.Sin(rz), Math.Cos(rz));
+        return
+        [
+            sx * cy * cz - cx * sy * sz,
+            cx * sy * cz + sx * cy * sz,
+            cx * cy * sz - sx * sy * cz,
+            cx * cy * cz + sx * sy * sz,
+        ];
+    }
+
+    private UiNode BuildNumberCell(
+        BuildContext ctx,
+        string cellKey,
+        string name,
+        FieldValue<double> value,
+        NumberSpec spec,
+        bool disabled,
+        string? disabledReason,
+        string? axisLabel,
+        UiColor? axisColor,
+        Action<FieldEdit<double>> onEdit)
+    {
+        var t = ctx.Tokens;
+        var isEditing = _editing.TryGetValue(cellKey, out var draft);
+        var hasError = draft?.Error is not null;
+
+        void Commit(string raw, bool fromBlur)
+        {
+            _editing.Remove(cellKey);
+            var trimmed = raw.Trim();
+            if (trimmed.Length == 0)
+            {
+                _options.Rebuild();
+                return;
+            }
+            var res = NumberFieldMath.Evaluate(trimmed, value.IsMixed ? null : value.Value, spec.Unit);
+            if (!res.IsSuccess)
+            {
+                if (fromBlur) _options.Reverted?.Invoke(name);
+                else
+                {
+                    _editing[cellKey] = new NumberEditState(raw, draft?.Initial ?? raw) { Typed = true, Error = res.Error };
+                }
+                _options.Rebuild();
+                return;
+            }
+            var settled = NumberFieldMath.TypedValue(spec, res.Value);
+            onEdit(new FieldEdit<double>(FieldPhase.Set, _ => settled));
+            _options.Rebuild();
+        }
+
+        if (isEditing && !disabled)
+        {
+            return new UiNode
+            {
+                Key = cellKey,
+                Role = UiRole.Textbox,
+                Name = name,
+                AutoFocus = true,
+                TextInput = new UiTextInput
+                {
+                    Value = draft!.Text,
+                    Style = EditorControls.TextStyleOf(t.Type.Mono),
+                    SelectOnFocus = true,
+                    SelectionColor = t.Color.Selection.Focused,
+                    OnChange = text =>
+                    {
+                        draft.Text = text;
+                        draft.Typed = true;
+                        var check = NumberFieldMath.Evaluate(text, value.IsMixed ? null : value.Value, spec.Unit);
+                        draft.Error = check.Error;
+                        _options.Rebuild();
+                    },
+                    OnSubmit = text => Commit(text, fromBlur: false),
+                    OnEscape = () =>
+                    {
+                        _editing.Remove(cellKey);
+                        _options.Rebuild();
+                    },
+                },
+                OnBlur = () =>
+                {
+                    if (_editing.TryGetValue(cellKey, out var cur) && cur.Typed)
+                        Commit(cur.Text, fromBlur: true);
+                    else
+                    {
+                        _editing.Remove(cellKey);
+                        _options.Rebuild();
+                    }
+                },
+                Style = InputBoxStyle(t, disabled: false, error: hasError) with
+                {
+                    FlexGrow = 1,
+                    MinWidth = 0,
+                    Padding = Edges.Symmetric(0, 6),
+                    Color = t.Color.Text.Primary,
+                },
+            };
+        }
+
+        var shown = value.IsMixed
+            ? Dash
+            : spec.Unit is not null
+                ? $"{NumberFieldMath.FormatNumber(value.Value, spec)}{(spec.Unit is "°" or "%" ? string.Empty : " ")}{spec.Unit}"
+                : NumberFieldMath.FormatNumber(value.Value, spec);
+
+        var kids = new List<UiNode>(2);
+        if (axisLabel is not null)
+        {
+            kids.Add(new UiNode
+            {
+                Key = "axis",
+                Text = new UiText(axisLabel, EditorControls.TextStyleOf(t.Type.Caption), Verbatim: true),
+                Style = new UiStyle
+                {
+                    Width = 14,
+                    FlexShrink = 0,
+                    AlignItems = AlignItems.Center,
+                    JustifyContent = JustifyContent.Center,
+                    Color = disabled ? t.Color.Text.Disabled : axisColor ?? t.Color.Text.Tertiary,
+                },
+            });
+        }
+        kids.Add(new UiNode
+        {
+            Key = "value",
+            Text = new UiText(shown, EditorControls.TextStyleOf(t.Type.Body, ["tnum"]), Verbatim: true),
+            Style = new UiStyle
+            {
+                FlexGrow = 1,
+                MinWidth = 0,
+                Color = disabled ? t.Color.Text.Disabled : value.IsMixed ? t.Color.Text.Tertiary : t.Color.Text.Primary,
+            },
+        });
+
+        return new UiNode
+        {
+            Key = cellKey,
+            Role = UiRole.Textbox,
+            Name = name,
+            Focusable = !disabled,
+            Tooltip = disabled ? new UiTooltip(name, Reason: disabledReason) : null,
+            States = disabled ? new UiStates { Disabled = true } : null,
+            Style = InputBoxStyle(t, disabled, error: false) with
+            {
+                FlexDirection = FlexDirection.Row,
+                AlignItems = AlignItems.Center,
+                FlexGrow = 1,
+                MinWidth = 0,
+                Gap = 2.0,
+                Padding = new Edges(0, 6, 0, axisLabel is not null ? 2 : 6),
+                Cursor = disabled ? "default" : "ew-resize",
+            },
+            Variants = disabled ? new UiVariants() : InputVariants(t, error: false),
+            OnPointerDown = disabled ? null : e =>
+            {
+                if (e.Button != 0) return;
+                var startVal = value.IsMixed ? 0.0 : value.Value;
+                var w = _options.Surface()?.Tree.FindLayout(e.NodeId)?.Width ?? 120.0;
+                _scrubs[cellKey] = new ScrubState(startVal, w, NumberFieldMath.ScrubSpeed(spec, w, startVal));
+                e.Capture();
+            },
+            OnDrag = disabled ? null : e =>
+            {
+                if (!_scrubs.TryGetValue(cellKey, out var scrub)) return;
+                if (!scrub.Active && Math.Abs(e.X - e.StartX) < t.Motion.Drag.ScrubThreshold) return;
+                scrub.Active = true;
+                var speed = NumberFieldMath.ScrubSpeed(spec, scrub.Width, scrub.Start) * NumberFieldMath.ModifierFactor(e.Modifiers);
+                scrub.Speed = speed;
+                scrub.Delta += e.Dx * speed;
+                var d = scrub.Delta;
+                onEdit(new FieldEdit<double>(FieldPhase.Drag, s => NumberFieldMath.ScrubValue(spec, s, d, speed)));
+            },
+            OnPointerUp = disabled ? null : _ =>
+            {
+                if (!_scrubs.Remove(cellKey, out var scrub)) return;
+                if (scrub.Active)
+                {
+                    var d = scrub.Delta;
+                    var sp = scrub.Speed;
+                    onEdit(new FieldEdit<double>(FieldPhase.End, s => NumberFieldMath.ScrubValue(spec, s, d, sp)));
+                }
+                else
+                {
+                    var initial = value.IsMixed ? string.Empty : NumberFieldMath.EditText(value.Value, spec);
+                    _editing[cellKey] = new NumberEditState(initial, initial);
+                    _options.Rebuild();
+                }
+            },
+            OnPointerCancel = disabled ? null : () =>
+            {
+                if (_scrubs.Remove(cellKey, out var scrub) && scrub.Active)
+                    onEdit(new FieldEdit<double>(FieldPhase.Cancel, static s => s));
+            },
+            OnKeyDown = disabled ? null : e =>
+            {
+                if (e.Key is "ArrowUp" or "ArrowDown")
+                {
+                    var dir = e.Key == "ArrowUp" ? 1 : -1;
+                    e.Stop();
+                    onEdit(new FieldEdit<double>(FieldPhase.Step, s => NumberFieldMath.StepValue(spec, s, dir, e.Modifiers)));
+                }
+                else if (e.Key is "Enter" or "F2")
+                {
+                    e.Stop();
+                    var initial = value.IsMixed ? string.Empty : NumberFieldMath.EditText(value.Value, spec);
+                    _editing[cellKey] = new NumberEditState(initial, initial);
+                    _options.Rebuild();
+                }
+            },
+            Children = kids,
+        };
+    }
+
+    private UiNode FieldRow(
+        BuildContext ctx,
+        string key,
+        string label,
+        UiNode control,
+        bool modified,
+        Action? onReset,
+        string? disabledReason,
+        UiNode? labelExtra = null)
+    {
+        var t = ctx.Tokens;
+        var labelKids = new List<UiNode>(2)
+        {
+            new()
+            {
+                Key = "text",
+                Text = new UiText(label, EditorControls.TextStyleOf(modified ? t.Type.BodyStrong : t.Type.Body)),
+                Style = new UiStyle
+                {
+                    FlexGrow = 1,
+                    MinWidth = 0,
+                    Color = disabledReason is not null
+                        ? t.Color.Text.Disabled
+                        : modified ? t.Color.Text.Primary : t.Color.Text.Secondary,
+                },
+            },
+        };
+        if (labelExtra is not null) labelKids.Add(labelExtra);
+
+        var resetNode = modified && onReset is not null
+            ? EditorControls.IconButton(t, new IconButtonSpec(
+                "reset", IconName.Reset, new UiTooltip(ctx.Messages.Get("fields", "resetToDefault")),
+                Size: ResetSlot, Glyph: t.Size.IconXs, OnClick: _ => onReset()))
+            : new UiNode { Key = "reset-space", Style = new UiStyle { Width = ResetSlot, FlexShrink = 0 } };
+
+        return new UiNode
+        {
+            Key = key,
+            Style = new UiStyle
+            {
+                FlexDirection = FlexDirection.Row,
+                AlignItems = AlignItems.Center,
+                MinHeight = t.Size.FieldRow,
+                Gap = t.Size.Gap.Inline,
+            },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "label",
+                    Style = new UiStyle
+                    {
+                        Width = _options.LabelWidth,
+                        FlexShrink = 0,
+                        FlexDirection = FlexDirection.Row,
+                        AlignItems = AlignItems.Center,
+                        Gap = 4.0,
+                    },
+                    Children = labelKids,
+                },
+                control,
+                resetNode,
+            ],
+        };
+    }
+
+    private static UiStyle InputBoxStyle(DesignTokens t, bool disabled, bool error) => new()
+    {
+        Height = t.Component.Input.Height,
+        Radius = t.Component.Input.Radius,
+        Background = disabled ? t.Color.Surface.Control : t.Component.Input.Fill,
+        Border = new UiBorder(t.Stroke.Hairline, error ? t.Color.Status.Danger : t.Component.Input.Border),
+        AlignItems = AlignItems.Center,
+    };
+
+    private static UiVariants InputVariants(DesignTokens t, bool error) => new()
+    {
+        Hover = new UiPaintStyle { Border = new UiBorder(t.Stroke.Hairline, error ? t.Color.Status.Danger : t.Component.Input.BorderHover) },
+        FocusVisible = EditorControls.FocusRing(t),
+    };
+}
