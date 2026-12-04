@@ -1,6 +1,6 @@
 # icicle-engine
 
-基于 WebGPU 的 TypeScript 游戏引擎，面向 AI agent 操作与开发；ECS 承载 gameplay，同时支持 2D 与 3D。
+基于 WebGPU 的 .NET 11（C#）双端（Native + WebAssembly）游戏引擎，面向 AI agent 操作与开发；ECS 承载 gameplay，同时支持 2D 与 3D。
 
 ## Language
 
@@ -319,7 +319,7 @@ _Avoid_: Config, Project settings file, package.json
 _Avoid_: Starter, Boilerplate, Scaffold
 
 **Bundled Engine**:
-Editor 随附的那份引擎包源码；Editor 打开的 Project 里对 `@icicle-engine/*` 的 import 总是解析到它，与 Project 自己的依赖无关。
+Editor 随附的那份引擎程序集与源码；Editor 打开的 Project 里对 `Icicle.*` 的引用总是解析到它，与 Project 自己的依赖无关。
 _Avoid_: Runtime, SDK, Embedded engine
 
 **Edit Mode**:
@@ -824,7 +824,7 @@ _Avoid_: Batch breaker, Custom draw, Render item
 
 **Physics World**:
 物理 Backend 根据 Rigid Body 和 Collider 建出的模拟状态，只在 App Thread 上；它是派生数据，不属于 World，不进 World Hash 和 Scene。
-_Avoid_: Physics scene, Space, PhysicsSystem（Jolt 里的同名类）
+_Avoid_: Physics scene, Space, Simulation（BepuPhysics 里的同名类）, PhysicsSystem
 
 **Rigid Body**:
 由物理 Backend 模拟的 Entity，种类是 static（不动）、dynamic（由模拟驱动）或 kinematic（由 gameplay 驱动，会推开别人但自己不受力）之一；2D 和 3D 各有一套组件。
@@ -881,7 +881,7 @@ _Avoid_: File name, Display name, 把名字当身份
 _Avoid_: Native asset, Engine file, Resource file, Prefab
 
 **Script**:
-Project 代码目录里的一个 TypeScript 或 JavaScript 文件，是 Asset；Game 是其中一个。组件与 System 以注册名为身份，不以它为身份。
+Project 代码目录里的一个 C#（`.cs`）源文件，是 Asset；Game 是其中一个。组件与 System 以注册名为身份，不以它为身份。
 _Avoid_: Code file, Module, Behaviour, 把挂在 Entity 上的东西叫 Script
 
 **Shader**:

@@ -1,26 +1,22 @@
 # Icicle Engine
 
-**A deterministic, WebGPU-native, AI-inspectable 3D & 2D game engine built for TypeScript, Bun, Desktop (Vulkan/wgpu-native), and Web.**
+**A deterministic, WebGPU-native, AI-inspectable 3D & 2D game engine built on .NET 11 (C#) for both Native Desktop (Vulkan / `wgpu-native`, NativeAOT) and Web (`.NET 11 browser-wasm` + `navigator.gpu`).**
 
-Icicle Engine combines a data-oriented ECS core, hardware-accelerated WebGPU Forward+ and Visibility Buffer rendering, Jolt Physics, native Rust/Wasm navigation, cross-platform spatial audio, a self-hosted GPU Editor, and a first-class JSON-RPC Inspection Protocol & MCP server so both humans and AI agents can build, inspect, profile, and publish games deterministically.
+Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU Forward+ and Visibility Buffer rendering, pure C# SIMD physics (`BepuPhysics`) and 2.5D NavMesh, pure C# glTF/GLB/VRM & image/SDF/ClusterDAG importers, cross-platform spatial audio, a self-hosted GPU Editor (`200` commands, `11` dockable panels, `en-US` / `zh-CN`), and a first-class JSON-RPC 2.0 Inspection Protocol & zero-dependency MCP server.
 
 ---
 
-## Key Capabilities
+## Minimal Native Boundary
 
-- **Deterministic Data-Oriented ECS (`@icicle-engine/core`)**
-  - SoA chunked storage, parallel task-pool execution, deterministic `world.hash` verification, scene serialization/instancing, and runtime `InputPlugin` (keyboard, mouse, native GLFW/W3C gamepad, multi-touch, rebindable action maps) + `StoragePlugin` (versioned save slots with schema migration).
-- **Modern WebGPU Rendering (`@icicle-engine/gpu`, `@icicle-engine/render`)**
-  - Dual 3D render paths (**Forward+** and **Visibility Buffer**) + 2D sprite path (`icicle.2d`), GPU cluster culling & two-pass HZB occlusion, real-time DDGI global illumination, GPU particles, VRM/MToon + glTF PBR shading, multi-light (`DirectionalLight`, `PointLight`, `SpotLight`), procedural `SkyEnvironment`, HDR `PostProcess` (Bloom, Distance Fog, Exposure, ACES/AgX/Reinhard/PBR Neutral tonemapping, Vignette), and built-in primitive mesh generators (`Box`, `Sphere`, `Plane`, `Capsule`).
-- **Native Physics & Rust/Wasm Navigation (`@icicle-engine/physics`, `@icicle-engine/physics-jolt`)**
-  - Powered by native Jolt Physics (3D & 2D rigid bodies, convex queries, `CharacterController` / `CharacterController2D` via `CharacterVirtual`, `PhysicsJoint` Fixed/Point/Distance/Hinge/Slider constraints with limits, motors, and springs).
-  - Native **Rust → WebAssembly** 2.5D heightfield NavMesh baker, greedy convex quad merging, deterministic A* + Simple Stupid Funnel pathfinding, `NavAgent` steering, and `nav.*` inspection methods.
-- **Cross-Platform Spatial Audio (`@icicle-engine/audio`)**
-  - Native C++ **miniaudio** backend on Desktop (`libicicle_desktop`), Web Audio API bridge on Browser, and deterministic headless null backend — WAV/OGG/MP3 header parsing, mixer buses (`master`/`sfx`/`music`/`voice`/`ui`), and 3D spatialization.
-- **Self-Hosted GPU Editor (`@icicle-engine/editor`)**
-  - Native GLFW + WebGPU window with Hierarchy, Viewport, Game View, Inspector, Asset Browser, Console, Timeline, VFX Graph, **CPU/GPU Profiler**, Theme Editor, en-US / zh-CN localization, and one-click Desktop & Web Project Publishing.
-- **AI-Native Inspection Protocol & MCP (`@icicle-engine/mcp`)**
-  - Inspect entities, mutate worlds, bake NavMeshes, capture screenshots, profile CPU/GPU frames, and drive Editor commands over JSON-RPC or Model Context Protocol (MCP).
+All CPU algorithms live in memory-safe, pure managed `.NET 11` C# shared identically between Native and Web. Only **three** strictly necessary native subsystems sit in `native/`:
+
+| Subsystem | Desktop (`native/build/`) | Web (`browser-wasm`) |
+| --- | --- | --- |
+| **WebGPU** | `libwgpu_native` + `libicicle_webgpu` (112 C exports via `[LibraryImport]`) | Browser `navigator.gpu` via `icicle-browser.js` (`[JSImport]`) |
+| **Window / Audio / Upscaler SDK** | `libicicle_desktop` (GLFW 3.4 + miniaudio 0.11.26 + Vulkan upscaler probe, 36 exports) | DOM / Web Audio API / WGSL TSR & FSR |
+| **Text Shaping & Rasterization** | `libicicle_text` (FreeType 2.15.0 + HarfBuzz 15.1.0, 11 `itx_*` exports) | Sandboxed `native/wasm/icicle-text.wasm` |
+
+Everything else — ECS, TOML 1.0, WESL shader linker, Forward+/VisBuffer/VFX/DDGI/Lightmap/TSR/FSR, `BepuPhysics` SIMD rigid-body physics, 2.5D NavMesh + SSFA, PNG/JPEG/Mipmap/Mesh SDF/MikkTSpace/Meshoptimizer/glTF/VRM importers, GPU UI, Editor, IO, CLI, and MCP — is **100% pure C#**.
 
 ---
 
@@ -28,80 +24,79 @@ Icicle Engine combines a data-oriented ECS core, hardware-accelerated WebGPU For
 
 ### Prerequisites
 
-- **Bun 1.4+** (`engines.bun`)
-- For native desktop & GPU tests on Linux/macOS/Windows: CMake, C++20 compiler, Rust toolchain (`cargo` + `wasm32-unknown-unknown` for rebuilding Wasm kernels), and Vulkan drivers (or `mesa-vulkan-drivers` lavapipe for headless software Vulkan).
+- **.NET 11 SDK** (`11.0.100`, pinned in `global.json`)
+- WebAssembly workloads (for `--target web` / `Icicle.WebRunner`): `dotnet workload install wasm-tools wasm-experimental`
+- For building native libraries on Linux/macOS/Windows: CMake, C++20 compiler, git, Rust toolchain (`cargo`), and Vulkan drivers (`mesa-vulkan-drivers` for headless software `llvmpipe`).
 
-### Install & Build Native Libraries
+### Build Native Libraries & Verify Solution
 
 ```bash
-bun install
-bun run --cwd packages/webgpu-node build:native
-bun run --cwd packages/host-desktop build:native
+./scripts/build-native.sh
+dotnet build IcicleEngine.slnx -c Release
+ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine.slnx -v minimal
+dotnet list IcicleEngine.slnx package --vulnerable --include-transitive
 ```
 
-### Create, Run, and Publish a Project
+### Create, Run, Edit, and Publish a Project
 
 ```bash
 # Create a new 3D project from a built-in template
-bun packages/cli/src/bin.ts new my-game --template 3d
+dotnet run --project src/Icicle.Cli -- new my-game --template 3d
 
-# Open the self-hosted GPU Editor
-bun packages/cli/src/bin.ts editor my-game
+# Open the self-hosted GPU Editor (omit dir for the Start Screen)
+dotnet run --project src/Icicle.Cli -- editor my-game
+
+# Headless Editor over HTTP JSON-RPC (/__icicle/rpc/editor)
+dotnet run --project src/Icicle.Cli -- editor my-game --serve --http 127.0.0.1:0
 
 # Run a project directly in a native desktop window
-bun packages/cli/src/bin.ts desktop my-game
+dotnet run --project src/Icicle.Cli -- desktop my-game
 
-# Publish a standalone Desktop bundle (single compiled executable + native libs + Baked Data) or static Web bundle
-bun packages/cli/src/bin.ts publish my-game --target desktop
-bun packages/cli/src/bin.ts publish my-game --target web
+# Run a headless deterministic script with GPU screenshots
+dotnet run --project src/Icicle.Cli -- run examples/showcase --script examples/showcase/checks.run
 
-# Preview a published Web bundle locally with COOP/COEP headers (for SharedArrayBuffer)
-bun packages/cli/src/bin.ts preview my-game/release/my-game-web
+# Publish a standalone NativeAOT Desktop executable or static Mono browser-wasm Web bundle
+dotnet run --project src/Icicle.Cli -- publish my-game --target desktop
+dotnet run --project src/Icicle.Cli -- publish my-game --target web
+
+# Preview a published Web bundle with COOP/COEP headers & Brotli/Gzip negotiation
+dotnet run --project src/Icicle.Cli -- preview my-game/release/my-game-web
 ```
 
 ### Connect an AI Agent via MCP
 
 ```bash
 # Launch a project directly under MCP (stdio)
-bun packages/mcp/src/bin.ts my-game
+dotnet run --project src/Icicle.Mcp -- my-game
 
 # Or attach to a running Editor / Desktop App
-bun packages/mcp/src/bin.ts --url auto my-game
+dotnet run --project src/Icicle.Mcp -- --url auto my-game
 ```
 
 ---
 
-## Workspace Packages
+## Solution Projects (`IcicleEngine.slnx`)
 
-| Package | Role |
+| Project | Role |
 | --- | --- |
-| `@icicle-engine/core` | ECS World, Schedules, Plugins, Assets, Scenes, Input Actions, Save Storage, Inspection Protocol |
-| `@icicle-engine/gpu` | WebGPU Session, Render Graph, Pipeline Cache, Frame/Pass Profiler |
-| `@icicle-engine/render` | Forward+, Visibility Buffer, 2D Path, Multi-Light, Sky, PostProcess, GI, Particles, Primitives |
-| `@icicle-engine/audio` | Cross-platform AudioClip importer, AudioSource/AudioListener/AudioMixer, `audio.*` protocol |
-| `@icicle-engine/physics` | Backend-neutral 3D/2D RigidBody, CharacterController, PhysicsJoint, Native Rust/Wasm NavMesh |
-| `@icicle-engine/physics-jolt` | Native Jolt Physics Wasm backend (bodies, queries, `CharacterVirtual`, constraints) |
-| `@icicle-engine/animation` | Skeletal animation, state machines, blending, clip assets |
-| `@icicle-engine/vrm` | VRM 1.0 avatars, spring bones, expressions, MToon integration |
-| `@icicle-engine/ui` | Retained GPU UI engine, Flexbox layout, text shaping, theming, design tokens |
-| `@icicle-engine/editor` | Self-hosted GPU Editor (Viewport, Hierarchy, Inspector, VFX Graph, Timeline, Profiler) |
-| `@icicle-engine/host-desktop` | Native GLFW window, `miniaudio` audio, GLFW gamepad polling, vendor upscalers, desktop packager |
-| `@icicle-engine/host-browser` | OffscreenCanvas App Worker, Web Audio bridge, DOM/Touch input, `localStorage` bridge |
-| `@icicle-engine/host-node` | Headless runner, HTTP/stdio Inspection server, atomic disk storage, asset baker |
-| `@icicle-engine/cli` | `icicle` CLI (`new`, `editor`, `desktop`, `run`, `serve`, `publish`, `preview`, `bake`, `ids`, `rpc`) |
-| `@icicle-engine/mcp` | Model Context Protocol server for AI-driven inspection and editing |
+| `Icicle.Types` | Shared option/nullable value types (`Optional<T>`, `NullableValue<T>`) |
+| `Icicle.Core` | 16B-aligned SoA ECS (`World`/`Archetype`/`Chunk`), Schedules, SIMD `Transform`, TOML 1.0, Assets, Scenes, Volumes, Animation/VRM, WL `WorldHash`, JSON-RPC 2.0 Inspection Protocol |
+| `Icicle.Gpu` | Platform-neutral WebGPU abstractions, `PipelineCache`, `RenderGraph` |
+| `Icicle.WebGpu.Native` | Zero-overhead `[LibraryImport]` P/Invoke backend for `libicicle_webgpu` / `wgpu-native` |
+| `Icicle.Text` | Embedded fonts (`Inter`, `JetBrainsMono`, `NotoSansSC`, `icicle-icons`), `SfntInspector`, line breaking, layout, FreeType/HarfBuzz shaping |
+| `Icicle.Audio` | Pure C# WAV/OGG/MP3 header parser, mixer buses, spatial attenuation, `AudioVolume`, `audio.*` RPCs |
+| `Icicle.Physics` | 2D/3D bodies, shapes, joints, character controller, deterministic queries, Volumes, pure C# 2.5D NavMesh, `physics.*` & `nav.*` RPCs |
+| `Icicle.Physics.Bepu` | Pure C# SIMD physics backend (`BepuPhysics 2.5`, Apache-2.0, zero native binaries) |
+| `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, 2D path, Deformer, Toon/VRM, GPU Particles/VFX, Global SDF + DDGI, Lightmap GI, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
+| `Icicle.Importers` | 100% pure C# PNG/JPEG codecs, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
+| `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
+| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`11` panels, `200` commands, `1,039` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
+| `Icicle.IO` | Anti-symlink-escape `RootFs`, atomic file writes, `AssetIdScanner`, preference store, loopback HTTP server, template copier |
+| `Icicle.Host.Native` | Headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
+| `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
+| `Icicle.Host.Browser` | `.NET 11 browser-wasm` host + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text WASM bridge |
+| `Icicle.Cli` | `icicle` CLI (`run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `publish`, `preview`, `theme`) |
+| `Icicle.Mcp` | Zero-dependency AOT-safe Model Context Protocol stdio server |
+| `Icicle.WebRunner` | Standalone `Microsoft.NET.Sdk.WebAssembly` browser smoke/runner app (default Mono runtime) |
 
----
-
-## Development & Verification
-
-```bash
-bun run check        # Biome lint & formatting check
-bun run typecheck    # Incremental TypeScript build (tsc -b)
-bun run test:unit    # Unit test suite (per-file process isolation)
-bun run test:gpu     # Headless WebGPU tests via wgpu-native + Vulkan (lavapipe)
-bun run test:browser # Headless Chromium browser tests
-bun run verify       # Full check + typecheck + unit + gpu + browser verification
-```
-
-See [GLOSSARY.md](GLOSSARY.md) for canonical engine terminology and [docs/conventions.md](docs/conventions.md) for contributor conventions.
+See [GLOSSARY.md](GLOSSARY.md) for canonical engine terminology, [docs/conventions.md](docs/conventions.md) for coding conventions, and [docs/adr/0076-dotnet11-dual-target-migration.md](docs/adr/0076-dotnet11-dual-target-migration.md) for the `.NET 11` dual-target architecture and supply-chain audit.

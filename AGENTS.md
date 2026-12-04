@@ -14,29 +14,31 @@ All coding tasks follow TDD.
 
 ## Commands
 
-Bun 1.4+ is required (`engines.bun`). Install dependencies with `bun install` (`bun.lock`). Inside the repo run tools with `bun run` / `bunx`; `npx` and `pnpm` are not used.
+**.NET 11 SDK** (`global.json`, `11.0.100`, `net11.0` / C# latest) is required. For WebAssembly builds install the `wasm-tools` and `wasm-experimental` workloads (`dotnet workload install wasm-tools wasm-experimental`). Native shared libraries (`libwgpu_native`, `libicicle_webgpu`, `libicicle_desktop`, `libicicle_text`) are built once into `native/build/` with `./scripts/build-native.sh` (CMake, C++20 compiler, git, Rust `cargo`, and `mesa-vulkan-drivers` for headless software Vulkan `llvmpipe`).
 
-- TDD loop: `bun test` (`bun run test` runs unit + gpu-node with per-file process isolation, no browser). Unit only: `bun run test:unit`. GPU-node only: `bun run test:gpu`. One file: `bun run scripts/test-bun.ts --unit <file>` or `bun run scripts/test-bun.ts --gpu <file>`.
-- `bun run typecheck` (incremental `tsc -b`), `bun run check --reporter=concise` (Biome), `bun run fix` (apply Biome fixes and formatting).
-- Before committing: `bun run verify` (check + typecheck + test + test:browser).
-- Every `icicle` command takes `--help`, which lists its flags (`bun packages/cli/src/bin.ts --help` lists the commands). `--scene` is an Asset Path, relative to the Project root like every other, in all of them.
-- New Project: `bun packages/cli/src/bin.ts new <dir> [--template 3d|2d|virtual-geometry|realtime-gi|particles|showcase|crowd|orrery|swarm|physics-pile]` copies a Project Template from `templates/` or `examples/` (an example is stripped to a standalone Project; no `package.json`; the Bundled Engine resolves `@icicle-engine/*`).
-- Publish Project: `bun packages/cli/src/bin.ts publish [projectDir] [--target desktop|web] [--out <dir>] [--name <name>] [--no-bake]` publishes a Project as a standalone Desktop bundle (a single compiled executable via `bun build --compile` beside its native shared libraries and Baked Data, with no external `runtime/`, `engine/`, or `node_modules/`) or a static Web bundle with Baked Data (also available in the Editor via `File > Publish Project…`, the Project menu, or `editor.run_command` `project.publish`).
-- Preview Web Bundle: `bun packages/cli/src/bin.ts preview [dir] [--port <port>] [--host <host>]` serves a published Web bundle over HTTP with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
-- Asset Ids: `bun packages/cli/src/bin.ts ids <projectDir> [--list|--check|--fix]` gives a Project's files their ids and refers to them by id (`--check` writes nothing). Run it after adding or copying Assets outside the Editor; a test checks every example, template and test Project.
-- Run the self-hosted GPU Editor (the Editor App in `packages/editor`; native GLFW + WebGPU): `bun packages/cli/src/bin.ts editor [projectDir] [--adapter hardware|software] [--upscaler auto|none|tsr|wgsl-fsr|fsr3] [--theme glacier|glacier-light|basalt|glacier-contrast]` (or `bun run editor [projectDir]`); without `projectDir` it opens on the Start Screen. Without a window: `editor [projectDir] --serve [--http [host:]port] [--adapter …] [--theme …]` serves `main` (Edit Mode) and the Editor App `editor` over HTTP; agents drive it with `editor.state`, `editor.commands` and `editor.run_command` at `/__icicle/rpc/editor`.
-- Editor screenshots: `bun packages/cli/src/bin.ts editor-shot <projectDir> | --demo --out <dir> [--theme all] [--state default,selected]` writes `<out>/<theme>-<state>.png` from a headless App Host (`--help` lists every state).
-- MCP server for a Project: `bun packages/mcp/src/bin.ts <projectDir> [--read-only] [icicle serve's App flags]` (stdio), or for a running App (page, Editor, `icicle serve --http`): `bun packages/mcp/src/bin.ts --url <endpoint> [projectDir]`, where `--url auto[/<appId>] <projectDir>` reads the endpoint from the Project's `.icicle/endpoint.json` (also `icicle rpc --url auto --project <dir>`); hooking it into Claude Code and other clients is in `packages/mcp/README.md`.
+- Solution: `IcicleEngine.slnx` (18 `src/Icicle.*` projects + 12 `tests/Icicle.*.Tests` projects) plus standalone `src/Icicle.WebRunner` (`Microsoft.NET.Sdk.WebAssembly`, default Mono runtime `UseMonoRuntime=true`).
+- Build (Release, AOT/Trim analyzers, `NuGetAudit` error gate): `dotnet build IcicleEngine.slnx -c Release` and `dotnet build src/Icicle.WebRunner -c Release`.
+- Test (all unit + real `llvmpipe` Vulkan GPU tests with UI boundary staleness check): `ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine.slnx -v minimal`. Single suite: `ICICLE_CHECK_BOUNDARIES=1 dotnet test tests/Icicle.Core.Tests -v minimal`.
+- Vulnerability audit: `dotnet list IcicleEngine.slnx package --vulnerable --include-transitive`.
+- Every `icicle` command takes `--help`, which lists its flags (`dotnet run --project src/Icicle.Cli -- --help`). `--scene` is an Asset Path, relative to the Project root like every other, in all of them.
+- New Project: `dotnet run --project src/Icicle.Cli -- new <dir> [--template 3d|2d|virtual-geometry|realtime-gi|particles|showcase|crowd|orrery|swarm|physics-pile]` copies a Project Template from `templates/` or `examples/` into a standalone Project (`project.icicle` + `src/game.cs` + `assets/`).
+- Publish Project: `dotnet run --project src/Icicle.Cli -- publish [projectDir] [--target desktop|web] [--out <dir>] [--name <name>] [--no-bake] [--no-aot]` publishes either a standalone Desktop bundle (single `PublishAot=true` native executable beside the 4 native shared libraries, `LICENSES/`, and `baked/`) or a static Web bundle (`.NET 11` Mono `browser-wasm` + `icicle-browser.js` + `icicle-text.wasm` + `baked/`, pre-compressed `.br`/`.gz`, also callable via Editor `project.publish`).
+- Preview Web Bundle: `dotnet run --project src/Icicle.Cli -- preview [dir] [--port <port>] [--host <host>]` serves a published Web bundle over HTTP with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+- Asset Ids: `dotnet run --project src/Icicle.Cli -- ids <projectDir> [--list|--check|--fix]` assigns and validates 10-char `Asset Id`s (`--check` writes nothing). `ExamplesAndTemplatesTests` verifies every template and example.
+- Run the self-hosted GPU Editor (`src/Icicle.Editor`; pure JSON-RPC client, zero dependency on `Icicle.Render`): `dotnet run --project src/Icicle.Cli -- editor [projectDir] [--adapter hardware|software] [--upscaler auto|none|tsr|wgsl-fsr|fsr3] [--theme glacier|glacier-light|basalt|glacier-contrast]`. Without `projectDir` it opens on the Start Screen. Headless HTTP mode: `editor [projectDir] --serve [--http [host:]port] [--adapter …] [--theme …]` serves `main` and `editor` at `/__icicle/rpc/editor`.
+- Editor screenshots: `dotnet run --project src/Icicle.Cli -- editor-shot <projectDir> | --demo --out <dir> [--theme all] [--state default,selected]` writes `<out>/<theme>-<state>.png` from a headless App Host (`--help` lists all 33 states).
+- MCP server (stdio, zero-dep AOT-safe): `dotnet run --project src/Icicle.Mcp -- <projectDir> [--read-only]`, or attach to a running App: `dotnet run --project src/Icicle.Mcp -- --url auto[/<appId>] <projectDir>`.
 
-Test layers, chosen by file suffix:
+## Architecture & Supply-Chain Guards
 
-- `*.test.ts`: unit, Bun, no GPU.
-- `*.gpu.test.ts`: gpu-node, Bun + wgpu-native on Vulkan (`@icicle-engine/webgpu-node` via `bun:ffi`). `navigator.gpu` is preinstalled and selects lavapipe (`llvmpipe`); `ICICLE_GPU=hardware` switches to the real GPU. Needs `mesa-vulkan-drivers` (for lavapipe) and the native FFI libraries, built once with `bun run --cwd packages/webgpu-node build:native` (CMake, a C++20 compiler, git, and a Rust toolchain / `cargo`) and `bun run --cwd packages/host-desktop build:native` (for Desktop Host tests).
-- Unit and gpu-node tests run with `ICICLE_CHECK_BOUNDARIES` set: an Editor Panel whose reused Build Boundary differs from what it would build now throws `Build Boundary "panel:..." is stale at ...`; what it names changed without that Panel's `rebuild`.
-- `os.tmpdir()` in a unit or gpu-node test file is the file's own directory, removed after its last hook, so a test removes nothing it makes there. It is inside the run's own, removed when the run ends; a run that leaves an `icicle-*` in it, such as from a browser command that does not remove what it makes, fails with `The test run left temporary directories behind: ...`.
-- `*.browser.test.ts`: browser, headless Chromium (`bun run test:browser`), cross-origin isolated. Real GPU by default; `WEBGPU_ADAPTER=swiftshader` for the CPU fallback CI uses.
-
-A new package needs a row in the allowed-edge table in `test/package-graph.test.ts`, a `tsconfig.json` whose `references` match its `@icicle-engine/*` dependencies, and an entry in the root `tsconfig.json`.
+- Enforced by `tests/Icicle.Architecture.Tests`:
+  - Package dependency graph allowlist (add a new row when adding a project, plus add to `IcicleEngine.slnx`).
+  - Zero third-party dependencies in core/engine libraries; approved NuGet allowlist centralized in `Directory.Packages.props` (`NuGetAudit=true`, `NU1901–NU1904` as errors).
+  - Minimal native boundary: only `native/{webgpu,desktop,text}` (plus `native/wasm/icicle-text.wasm` for browser text shaping). All CPU algorithms (ECS, NavMesh, `BepuPhysics`, WESL linker, TOML, glTF/VRM, PNG/JPEG/Mipmap/Mesh SDF/MikkTSpace/Meshoptimizer) are pure managed C# shared across Native and Web.
+  - `Icicle.UI` never depends on `Icicle.Editor`; `Icicle.Editor` never depends on `Icicle.Render`.
+  - No `ADR-xxxx`, `Fixes #`, `issue_xx_`, or `See docs/` tokens in `.cs` sources, comments, logs, or test names.
+  - `[LibraryImport]` only (no `[DllImport]`), zero-reflection JSON (`Utf8JsonWriter`/`JsonDocument`/`JsonNode`), `IsAotCompatible` & `IsTrimmable` 0 warnings.
+  - `ICICLE_CHECK_BOUNDARIES=1`: an Editor Panel whose reused `BuildBoundary` differs from what it would build now throws `Build Boundary "panel:..." is stale at ...`.
 
 ## Conventions
 

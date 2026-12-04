@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Reruns on demand, e.g. to check a branch for flaky tests.
   workflow_dispatch:
 
 concurrency:
@@ -20,27 +19,45 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Reads pnpm and Node versions from devEngines, then runs pnpm install --frozen-lockfile.
-      - uses: pnpm/setup@v3
+      - uses: actions/setup-dotnet@v4
         with:
-          cache: true
-          require-lockfile: true
+          global-json-file: global.json
 
-      # lavapipe: the software Vulkan driver the gpu-node tests run on.
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers ninja-build
+      - name: Install system packages (lavapipe software Vulkan & native build tools)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers cmake ninja-build build-essential \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+            libwayland-dev libxkbcommon-dev pkg-config
 
-      # The WebGPU addon, with wgpu-native built from source by cargo.
-      - run: pnpm -C packages/webgpu-node build:native
+      - name: Install Rust toolchain (for wgpu-native)
+        uses: dtolnay/rust-toolchain@stable
 
-      - run: pnpm exec playwright install --with-deps --only-shell chromium
+      - name: Install .NET WebAssembly workloads
+        run: dotnet workload install wasm-tools wasm-experimental
 
-      - run: pnpm check --reporter=github
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm test:browser
+      - name: Build native libraries (webgpu, desktop, text)
+        run: ./scripts/build-native.sh
+
+      - name: Restore & audit NuGet packages for CVEs
+        run: |
+          dotnet restore IcicleEngine.slnx
+          dotnet list IcicleEngine.slnx package --vulnerable --include-transitive
+
+      - name: Build solution (Release, AOT/Trim analyzers)
+        run: dotnet build IcicleEngine.slnx -c Release --no-restore -v minimal
+
+      - name: Build browser-wasm WebRunner (Release, Mono)
+        run: dotnet build src/Icicle.WebRunner -c Release -v minimal
+
+      - name: Run full test suite (unit + llvmpipe Vulkan GPU + boundary check)
         env:
-          WEBGPU_ADAPTER: swiftshader
-      - run: pnpm --filter "./examples/*" build
+          ICICLE_CHECK_BOUNDARIES: "1"
+        run: dotnet test IcicleEngine.slnx --no-restore -v minimal
+
+      - name: Verify PublishAot build of Icicle.Host.Native (no Roslyn)
+        run: dotnet build src/Icicle.Host.Native -c Release -p:PublishAot=true -p:UseArtifactsOutput=true -p:ArtifactsPath=${{ runner.temp }}/aot-check -v minimal
 
       - if: failure()
         uses: actions/upload-artifact@v7
@@ -49,5 +66,5 @@ jobs:
           path: |
             **/__golden__/*.actual.png
             **/__golden__/*.diff.png
-            .vitest/attachments/
+            **/TestResults/
           if-no-files-found: ignore
