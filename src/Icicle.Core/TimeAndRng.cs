@@ -30,6 +30,7 @@ public static class CoreResources
         state: true);
 
     public static ResourceDefinition StepNumber => Core.StepNumber.Resource;
+    public static ResourceDefinition Assets => AssetStore.Resource;
     public static ResourceDefinition ScreenMessages => ScreenState.Resource;
     public static ResourceDefinition Storage => StoragePlugin.Resource;
     public static ResourceDefinition InputFrame => HostInputPlugin.InputFrame;

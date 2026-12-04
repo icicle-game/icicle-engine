@@ -1,0 +1,479 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+
+namespace Icicle.Core.Tests;
+
+public sealed class AssetAndSceneTests
+{
+    private sealed class InMemoryHostFiles : IHostFiles
+    {
+        public Dictionary<string, byte[]> Files { get; } = new(StringComparer.Ordinal);
+
+        public Task<byte[]> ReadAsync(string path, CancellationToken cancellationToken = default) =>
+            Files.TryGetValue(path, out var bytes)
+                ? Task.FromResult((byte[])bytes.Clone())
+                : Task.FromException<byte[]>(new NotFoundError($"No host file \"{path}\"."));
+
+        public Task WriteAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default)
+        {
+            Files[path] = bytes.ToArray();
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<string>> ListAsync(string directory, CancellationToken cancellationToken = default)
+        {
+            var prefix = directory.Length == 0 || directory.EndsWith('/') ? directory : directory + "/";
+            var list = Files.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).OrderBy(k => k, StringComparer.Ordinal).ToArray();
+            return Task.FromResult<IReadOnlyList<string>>(list);
+        }
+    }
+
+    private sealed class TestMaterial(string color, uint texHandle)
+    {
+        public string Color { get; } = color;
+        public uint TexHandle { get; } = texHandle;
+    }
+
+    private static AssetKindDefinition MakeTextureKind() => AssetKindDefinition.DefineSync(
+        "game.texture",
+        static (bytes, _) => Encoding.UTF8.GetString(bytes),
+        extensions: [".tex"]);
+
+    private static AssetKindDefinition MakeMaterialKind() => AssetKindDefinition.DefineSync(
+        "game.material",
+        static (bytes, ctx) =>
+        {
+            var text = Encoding.UTF8.GetString(bytes).TrimStart();
+            var obj = text.StartsWith('{')
+                ? (JsonObject)JsonNode.Parse(text)!
+                : TomlParser.Parse(AssetId.WithoutAssetId(text));
+            var color = obj["color"]?.GetValue<string>() ?? "white";
+            var texRef = obj["texture"]?.GetValue<string>();
+            var handle = !string.IsNullOrEmpty(texRef) ? ctx.Load(texRef) : 0u;
+            return new TestMaterial(color, handle);
+        },
+        extensions: [".mat"],
+        inline: static (m, _) => new JsonObject { ["color"] = m.Color },
+        author: static (json, _) => Encoding.UTF8.GetBytes(TomlEmitter.Emit(json as JsonObject ?? new JsonObject())));
+
+    [Fact]
+    public void AssetIdValidationRandomDerivationAndHeaderRewritingWorkCorrectly()
+    {
+        Assert.True(AssetId.IsValid("hac6k7xyb3"));
+        Assert.False(AssetId.IsValid("0ac6k7xyb3")); // cannot start with digit
+        Assert.False(AssetId.IsValid("abcdefghjk")); // must include at least one digit
+        Assert.False(AssetId.IsValid("aic6k7xyb3")); // 'i' excluded from Crockford base32
+        Assert.False(AssetId.IsValid("Hac6k7xyb3")); // uppercase excluded
+        Assert.False(AssetId.IsValid("hac6k7xyb"));  // wrong length
+
+        var rnd = AssetId.CreateRandom();
+        Assert.True(AssetId.IsValid(rnd));
+
+        // Deterministic derivation ignores path case and CRLF vs LF for text.
+        var lf = Encoding.UTF8.GetBytes("format = \"icicle.scene@1\"\n");
+        var crlf = Encoding.UTF8.GetBytes("format = \"icicle.scene@1\"\r\n");
+        var id1 = AssetId.Derive("Assets/Scenes/Main.scene", lf);
+        var id2 = AssetId.Derive("assets/scenes/main.scene", crlf);
+        Assert.Equal(id1, id2);
+        Assert.True(AssetId.IsValid(id1));
+
+        // Header parsing & line-number-preserving removal.
+        var raw = "\uFEFF# comment\n\nid = \"hac6k7xyb3\" # trailing\nformat = \"icicle.scene@1\"\n";
+        Assert.Equal("hac6k7xyb3", AssetId.AssetIdOf(raw));
+        var stripped = AssetId.WithoutAssetId(raw);
+        Assert.Null(AssetId.AssetIdOf(stripped));
+        Assert.Equal(raw.Count(c => c == '\n'), stripped.Count(c => c == '\n'));
+
+        var inserted = AssetId.WithAssetId("format = \"icicle.scene@1\"\n", "w1a4hyxtyj");
+        Assert.StartsWith("id = \"w1a4hyxtyj\"\n", inserted, StringComparison.Ordinal);
+
+        Assert.True(AssetId.EndsInComment("\uFEFF# just comments\n  # more\n"));
+        Assert.False(AssetId.EndsInComment("# comment\nformat = \"x\"\n"));
+        Assert.True(AssetId.MayHoldAssetId("a/b.ts.uid", [".scene"]));
+        Assert.True(AssetId.MayHoldAssetId("a/b.glb.import", [".scene"]));
+        Assert.True(AssetId.MayHoldAssetId("a/b.scene", [".scene"]));
+        Assert.False(AssetId.MayHoldAssetId("a/b.bin", [".scene"]));
+    }
+
+    [Fact]
+    public void AssetPathAndReferenceCanonicalizeAndRewriteInPlacePreservingComments()
+    {
+        Assert.Equal("assets/hero.scene#root", AssetPath.Normalize("./assets//hero.scene#root"));
+        Assert.Equal("@icicle/default.mat", AssetPath.Normalize("@icicle/default.mat"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AssetPath.Normalize("../escape.scene"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AssetPath.Normalize("/abs.scene"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AssetPath.Normalize("a\\b.scene"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AssetPath.Normalize("a.scene#"));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AssetPath.Normalize("a.scene#x#y"));
+
+        var (kind, path) = AssetReference.Parse("icicle.mesh:#inline/0123456789abcdef");
+        Assert.Equal("icicle.mesh", kind);
+        Assert.Equal("#inline/0123456789abcdef", path);
+        Assert.True(AssetReference.IsAnonymous("icicle.mesh:#temp"));
+        Assert.True(AssetReference.IsInline("icicle.mesh:#inline/0123456789abcdef"));
+
+        const string toml = "# Keep me\nmesh = \"icicle.mesh:assets/a.glb#Box\"\n";
+        var rewritten = AssetReference.RewriteStrings(toml, s => s == "icicle.mesh:assets/a.glb#Box" ? "icicle.mesh:hac6k7xyb3#Box" : null);
+        Assert.Equal("# Keep me\nmesh = \"icicle.mesh:hac6k7xyb3#Box\"\n", rewritten);
+    }
+
+    [Fact]
+    public async Task AssetStoreLoadsPreviewsReleasesAndCascadeReleasesWithoutTouchingExternallyReferencedDeps()
+    {
+        var texKind = MakeTextureKind();
+        var matKind = MakeMaterialKind();
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/shared.tex"] = "id = \"t111111111\"\nshared-pixels",
+            ["assets/unique.tex"] = "id = \"t222222222\"\nunique-pixels",
+            ["assets/a.mat"] = "id = \"m111111111\"\ncolor = \"red\"\ntexture = \"game.texture:t222222222\"\n",
+            ["assets/b.mat"] = "id = \"m222222222\"\ncolor = \"blue\"\ntexture = \"game.texture:t111111111\"\n",
+            ["assets/c.mat"] = "id = \"m333333333\"\ncolor = \"green\"\ntexture = \"game.texture:t111111111\"\n",
+        });
+
+        var holder = ComponentDefinition.Define("game.Holder", ComponentSchema.Create(("mat", FieldSchema.AssetRef("game.material"))));
+        var plugin = new PluginDefinition("game.assets", register: [texKind, matKind, src, holder]);
+        var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await using (app)
+        {
+            await app.StartAsync();
+
+            var ha = app.Assets.Load("game.material:assets/a.mat");
+            var hb = app.Assets.Load("game.material:m222222222");
+            var hc = app.Assets.Load("game.material:m333333333");
+            await app.Assets.SettledAsync();
+
+            // Loads do not take effect until the next Step's icicle.applyAssetLoads.
+            Assert.Equal(AssetState.Loading, app.Assets.GetInfo(ha)!.State);
+
+            app.Step(1.0 / 60.0);
+            Assert.Equal(AssetState.Ready, app.Assets.GetInfo(ha)!.State);
+            Assert.Equal("red", app.Assets.GetData<TestMaterial>(ha)!.Color);
+
+            // Preview updates data in memory without writing to disk; Reload restores disk value.
+            app.Assets.PreviewJson("game.material:m111111111", new JsonObject { ["color"] = "gold" });
+            await app.Assets.SettledAsync();
+            app.Step(1.0 / 60.0);
+            Assert.Equal("gold", app.Assets.GetData<TestMaterial>(ha)!.Color);
+            Assert.True(app.Assets.GetInfo(ha)!.Previewed);
+            Assert.True(src.TryGetText("assets/a.mat", out var diskText));
+            Assert.Contains("red", diskText, StringComparison.Ordinal);
+
+            app.Assets.Reload("game.material:m111111111");
+            await app.Assets.SettledAsync();
+            app.Step(1.0 / 60.0);
+            Assert.Equal("red", app.Assets.GetData<TestMaterial>(ha)!.Color);
+            Assert.False(app.Assets.GetInfo(ha)!.Previewed);
+
+            // Deferred release revoked by Load before Step.
+            Assert.True(app.Assets.Release("game.material:m111111111"));
+            var ha2 = app.Assets.Load("game.material:m111111111");
+            Assert.Equal(ha, ha2);
+            app.Step(1.0 / 60.0);
+            Assert.Equal(AssetState.Ready, app.Assets.GetInfo(ha)!.State);
+
+            // CascadeRelease on 'a' releases 'unique.tex' too (only referenced by 'a').
+            var releasedA = AssetReferrers.CascadeRelease(app.World, "game.material:m111111111");
+            Assert.Equal(["game.material:m111111111", "game.texture:t222222222"], releasedA);
+            app.Step(1.0 / 60.0);
+            Assert.Equal(AssetState.Released, app.Assets.GetInfo(ha)!.State);
+            Assert.Equal(AssetState.Released, app.Assets.GetInfo("game.texture:t222222222")!.State);
+
+            // CascadeRelease on 'b' must NOT release 'shared.tex' because 'c' still depends on it.
+            app.World.Spawn(holder.Init(("mat", hc)));
+            var releasedB = AssetReferrers.CascadeRelease(app.World, "game.material:m222222222");
+            Assert.Equal(["game.material:m222222222"], releasedB);
+            app.Step(1.0 / 60.0);
+            Assert.Equal(AssetState.Ready, app.Assets.GetInfo("game.texture:t111111111")!.State);
+        }
+    }
+
+    [Fact]
+    public async Task ImportCacheBakedSourceAndAssetAssignerAndExtractWorkEndToEnd()
+    {
+        var importCalls = 0;
+        var hostFiles = new InMemoryHostFiles();
+        var meshKind = AssetKindDefinition.DefineSync("game.mesh", static (b, _) => Encoding.UTF8.GetString(b));
+        var matKind = MakeMaterialKind();
+        var glbImporter = new ImporterDefinition(
+            id: "game.glb",
+            version: 1,
+            extensions: [".glb"],
+            produces: ["game.mesh", "game.material"],
+            defaults: new JsonObject { ["scale"] = 1.0 },
+            remap: static (sub, newRef) => new JsonObject { ["remap"] = new JsonObject { [sub] = newRef } },
+            importAsync: async ctx =>
+            {
+                importCalls++;
+                var srcBytes = await ctx.ReadAsync(ctx.Path);
+                var scale = ctx.Settings["scale"]!.GetValue<double>();
+                ctx.EmitChunk("lod0", [1, 2, 3, 4]);
+                return new Dictionary<string, byte[]>(StringComparer.Ordinal)
+                {
+                    ["mesh/Box"] = Encoding.UTF8.GetBytes($"box:{srcBytes.Length}:s={scale}"),
+                    ["mat/Body"] = Encoding.UTF8.GetBytes("{\"color\":\"amber\"}"),
+                };
+            });
+
+        var src = MemoryAssetSource.FromText("game.src", new Dictionary<string, string>
+        {
+            ["assets/cube.glb"] = "GLB-DATA",
+            ["src/Game.cs"] = "class Game {}",
+            ["assets/orphan.uid"] = "id = \"a123456789\"\n",
+        });
+
+        var plugin = new PluginDefinition("game.imp", register: [meshKind, matKind, glbImporter, src]);
+        var app = App.Create(new AppOptions(Plugins: [plugin], Host: new MultithreadedHost(files: hostFiles)));
+        await using (app)
+        {
+            await app.StartAsync();
+
+            // Assign missing IDs for .glb (.import sidecar) and .cs (.uid sidecar) and report orphan.
+            var assigned = await AssetAssigner.AssignIdsAsync(app.Assets);
+            Assert.Equal(2, assigned.Assigned.Count);
+            Assert.Contains(assigned.Problems, p => p.Path == "assets/orphan.uid");
+            Assert.True(src.ContainsFile("assets/cube.glb.import"));
+            Assert.True(src.ContainsFile("src/Game.cs.uid"));
+
+            // First import misses cache and populates .icicle/cache/imports/*.bin + chunks.
+            var hm = app.Assets.Load("game.mesh:assets/cube.glb#mesh/Box");
+            await app.Assets.SettledAsync();
+            app.Step(1.0 / 60.0);
+            Assert.Equal(1, importCalls);
+            Assert.Equal("box:8:s=1", app.Assets.GetData<string>(hm));
+            var chunk = await app.Assets.ReadChunkAsync("assets/cube.glb", "lod0");
+            Assert.Equal([1, 2, 3, 4], chunk);
+
+            // Reload hits ImportCache without re-running importer!
+            app.Assets.Reload("game.mesh:assets/cube.glb#mesh/Box");
+            await app.Assets.SettledAsync();
+            app.Step(1.0 / 60.0);
+            Assert.Equal(1, importCalls);
+
+            // Modifying .import settings changes ImportKey and invalidates cache.
+            await AssetAuthoring.ConfigureAsync(app.Assets, "assets/cube.glb", new JsonObject { ["scale"] = 2.5 });
+            app.Assets.Reload("game.mesh:assets/cube.glb#mesh/Box");
+            await app.Assets.SettledAsync();
+            app.Step(1.0 / 60.0);
+            Assert.Equal(2, importCalls);
+            Assert.Equal("box:8:s=2.5", app.Assets.GetData<string>(hm));
+
+            // Extract imported sub-asset material into standalone .mat and remap .import.
+            var (destPath, newRef, newId) = await AssetAuthoring.ExtractAsync(
+                app.Assets,
+                "game.material:assets/cube.glb#mat/Body",
+                "assets/body.mat");
+            Assert.Equal("assets/body.mat", destPath);
+            Assert.True(AssetId.IsValid(newId));
+            Assert.Equal($"game.material:{newId}", newRef);
+            Assert.True(src.TryGetText("assets/cube.glb.import", out var impText));
+            Assert.Contains(newRef, impText, StringComparison.Ordinal);
+        }
+
+        // BakedAssetSource reads manifest.json + <hash>.bin.
+        var payload = Encoding.UTF8.GetBytes("baked-mesh-bytes");
+        var hash = ImportPipeline.Sha256Hex(payload) + ".bin";
+        var manifest = AssetManifest.Parse(new AssetManifest(
+            AssetManifest.CurrentFormat,
+            new Dictionary<string, string> { ["assets/cube.glb#mesh/Box"] = hash },
+            new Dictionary<string, string> { ["assets/cube.glb"] = "qjpqr58zgk" }).ToJsonString());
+        var baked = new BakedAssetSource(
+            "game.baked",
+            "assets/",
+            f => f == hash ? Task.FromResult(payload) : Task.FromException<byte[]>(new NotFoundError(f)),
+            () => manifest);
+        var readBaked = await baked.ReadAsync("cube.glb#mesh/Box");
+        Assert.Equal(payload, readBaked);
+    }
+
+    [Fact]
+    public void ParsesAllRealExampleProjectManifestsAndSupportsCSharpGameEntry()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "IcicleEngine.slnx")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+
+        var manifests = Directory.EnumerateFiles(Path.Combine(dir!.FullName, "examples"), "project.icicle", SearchOption.AllDirectories).ToArray();
+        Assert.True(manifests.Length >= 8);
+        foreach (var file in manifests)
+        {
+            var m = ProjectManifestCodec.FromToml(File.ReadAllText(file));
+            Assert.Equal("icicle.project@2", m.Format);
+            var roundTrip = ProjectManifestCodec.FromToml(ProjectManifestCodec.ToToml(m));
+            Assert.Equal(m.Game, roundTrip.Game);
+            Assert.Equal(m.Assets, roundTrip.Assets);
+            Assert.Equal(m.Code, roundTrip.Code);
+        }
+
+        // C# entry point is accepted.
+        var csManifest = ProjectManifestCodec.FromToml("""
+            format = "icicle.project@2"
+            game = "icicle.script:src/Game.cs"
+            assets = "assets"
+            code = "src"
+            """);
+        Assert.Equal("icicle.script:src/Game.cs", csManifest.Game);
+
+        // Overlapping assets/code directories are rejected.
+        var err = Assert.Throws<IcicleError>(() => ProjectManifestCodec.FromToml("""
+            format = "icicle.project@2"
+            game = "icicle.script:src/Game.cs"
+            assets = "assets"
+            code = "assets/src"
+            """));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, err.Code);
+    }
+
+    [Fact]
+    public async Task SceneRoundTripVersionMigrationSceneInstanceAndComponentSnippetWork()
+    {
+        var matKind = MakeMaterialKind();
+        var reqBase = ComponentDefinition.Define("game.Base", ComponentSchema.Create(("flag", FieldSchema.U32)));
+        var health = ComponentDefinition.Define(
+            "game.Health",
+            ComponentSchema.Create(
+                ("hp", FieldSchema.F32.Default(100f).Bounds(0, 1000)),
+                ("maxHp", FieldSchema.F32.Default(100f).Bounds(1, 1000))),
+            version: 3,
+            requires: [reqBase],
+            migrations: new Dictionary<int, Func<JsonNode?, JsonNode?>>
+            {
+                [1] = static old => new JsonObject { ["hp"] = ((JsonObject)old!)["value"]!.GetValue<double>() * 2.0 },
+                [2] = static old =>
+                {
+                    var o = (JsonObject)old!.DeepClone();
+                    o["maxHp"] = 200.0;
+                    return o;
+                },
+            });
+        var render = ComponentDefinition.Define("game.Render", ComponentSchema.Create(("mat", FieldSchema.AssetRef("game.material"))));
+        var link = ComponentDefinition.Define("game.Link", ComponentSchema.Create(("target", FieldSchema.EntityRef)));
+
+        var prefabToml = """
+            id = "p123456789"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 3
+
+            [[entities]]
+            id = "inner"
+
+            [entities.components."game.Health"]
+            hp = 55.0
+            """;
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/prefab.scene"] = prefabToml,
+        });
+
+        var plugin = new PluginDefinition(
+            "game.scene",
+            requires: [TransformPlugin.Instance, HostInputPlugin.Instance],
+            register: [matKind, reqBase, health, render, link, src]);
+
+        var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await using (app)
+        {
+            await app.StartAsync();
+
+            // Verify icicle.spawnSceneInstances runs before icicle.input.drain in First.
+            var firstSched = app.GetScheduleReport().Schedules.Single(s => s.Id == CoreSchedules.First);
+            var ids = firstSched.Systems.Select(s => s.Id).ToList();
+            Assert.True(ids.IndexOf(AssetStore.ApplySystemId) < ids.IndexOf(SceneCodec.SpawnSceneInstancesSystemId));
+            Assert.True(ids.IndexOf(SceneCodec.SpawnSceneInstancesSystemId) < ids.IndexOf(HostInputPlugin.DrainSystemId));
+
+            // Anonymous inline asset round-trip & WorldHasher auto-resolution.
+            var inlineMat = app.Assets.LoadInline("game.material", new JsonObject { ["color"] = "cyan" });
+            var prefabHandle = app.Assets.Load("icicle.scene:assets/prefab.scene");
+            await app.Assets.SettledAsync();
+            app.Step(1.0 / 60.0);
+
+            var hero = app.World.Spawn(
+                CoreComponents.SceneId.Init("hero"),
+                health.Init(("hp", 80f)),
+                render.Init(("mat", inlineMat)));
+            var buddy = app.World.Spawn(
+                CoreComponents.SceneId.Init("buddy"),
+                link.Init(("target", hero)),
+                CoreComponents.ChildOf.Init(("parent", hero)));
+            var inst = app.World.Spawn(
+                CoreComponents.SceneId.Init("prop"),
+                SceneComponents.SceneInstance.Init(("scene", prefabHandle)));
+
+            // Step spawns the SceneInstance's derived subtree with prefixed SceneId "prop/inner".
+            app.Step(1.0 / 60.0);
+            var inner = app.World.FindBySceneId("prop/inner");
+            Assert.True(inner.HasValue);
+            Assert.True(ValueCodec.IsInsideSceneInstance(app.World, inner!.Value));
+            Assert.Equal("ready", SceneCodec.GetSceneInstanceState(app.World, inst)!.State);
+
+            // SaveScene omits all-default required component game.Base AND derived SceneInstance subtree!
+            var hashBefore = WorldHasher.Compute(app.World).Hash;
+            var saved = SceneCodec.SaveScene(app.World);
+            var toml = SceneCodec.SceneText(saved.Scene, app.Registry);
+            Assert.DoesNotContain("game.Base", toml, StringComparison.Ordinal);
+            Assert.DoesNotContain("prop/inner", toml, StringComparison.Ordinal);
+
+            // Parse TOML and reload in Replace mode -> identical WorldHash!
+            var parsed = SceneCodec.ParseScene(toml);
+            SceneCodec.LoadScene(app.World, parsed, SceneLoadMode.Replace);
+            await app.Assets.SettledAsync();
+            app.Step(1.0 / 60.0);
+            // Adjust Time/frame isn't equal after step, so compare reload directly before stepping.
+            SceneCodec.LoadScene(app.World, parsed, SceneLoadMode.Replace);
+            app.Assets.ApplyPending();
+            Assert.Equal(hashBefore, WorldHasher.Compute(app.World).Hash);
+
+            // Chained v1 -> v2 -> v3 component migration on LoadScene.
+            var oldScene = new JsonObject
+            {
+                ["format"] = "icicle.scene@1",
+                ["components"] = new JsonObject { ["game.Health"] = 1 },
+                ["entities"] = new JsonArray(new JsonObject
+                {
+                    ["id"] = "migrated",
+                    ["components"] = new JsonObject
+                    {
+                        ["game.Health"] = new JsonObject { ["value"] = 30.0 },
+                    },
+                }),
+            };
+            var spawned = SceneCodec.LoadScene(app.World, oldScene, SceneLoadMode.Merge);
+            var hRec = app.World.Get(spawned[0], health)!;
+            Assert.Equal(60f, (float)hRec["hp"]!);
+            Assert.Equal(200f, (float)hRec["maxHp"]!);
+
+            // Bounds violation throws SceneError without mutating World.
+            var aliveBefore = app.World.AliveEntityCount;
+            var badScene = new JsonObject
+            {
+                ["format"] = "icicle.scene@1",
+                ["components"] = new JsonObject { ["game.Health"] = 3 },
+                ["entities"] = new JsonArray(new JsonObject
+                {
+                    ["id"] = "oob",
+                    ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 5000.0 } },
+                }),
+            };
+            Assert.Throws<SceneError>(() => SceneCodec.LoadScene(app.World, badScene, SceneLoadMode.Merge));
+            Assert.Equal(aliveBefore, app.World.AliveEntityCount);
+
+            // ComponentSnippet copy/paste round-trip.
+            var copy = ComponentSnippet.Copy(app.World, spawned[0], ["game.Health"]);
+            var blank = app.World.Spawn(CoreComponents.SceneId.Init("blank"));
+            var pasted = ComponentSnippet.Paste(app.World, [blank], copy.Text);
+            Assert.Equal(["game.Health"], pasted.Components);
+            Assert.Equal(60f, (float)app.World.Get(blank, health)!["hp"]!);
+
+            // WorldDetail & DiffWorlds report field-level delta.
+            var d1 = SceneCodec.GetWorldDetail(app.World);
+            app.World.Insert(blank, health.Init(("hp", 12f), ("maxHp", 200f)));
+            var d2 = SceneCodec.GetWorldDetail(app.World);
+            var diffs = SceneCodec.DiffWorlds(d1, d2);
+            Assert.Contains(diffs, d => d.Path == "entities.blank.components.game.Health.hp");
+        }
+    }
+}

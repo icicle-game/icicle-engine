@@ -1,0 +1,676 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Icicle.Core.Protocol;
+
+namespace Icicle.Core;
+
+/// <summary>Thrown when a Scene, Component, or Resource JSON payload cannot be encoded, validated, or migrated.</summary>
+public sealed class SceneError : Exception
+{
+    public string Path { get; }
+    public string Reason { get; }
+    public IReadOnlyList<string>? Candidates { get; }
+    public string? Hint { get; }
+
+    public SceneError(
+        string path,
+        string reason,
+        IReadOnlyList<string>? candidates = null,
+        string? hint = null)
+        : base(string.IsNullOrEmpty(path) ? reason : $"{path} {reason}")
+    {
+        Path = path;
+        Reason = reason;
+        Candidates = candidates;
+        Hint = hint;
+    }
+
+    public IcicleError ToInvalidParams(string? prefix = null)
+    {
+        var fullPath = string.IsNullOrEmpty(prefix) ? Path : $"{prefix}.{Path}";
+        var data = new JsonObject { ["path"] = fullPath };
+        if (Candidates is { Count: > 0 }) data["candidates"] = JsonUtil.StringArray(Candidates);
+        var label = string.IsNullOrEmpty(fullPath) ? "params" : $"\"{fullPath}\"";
+        var trimmed = Reason.EndsWith('.') ? Reason[..^1] : Reason;
+        return new IcicleError(
+            IcicleErrorCodes.InvalidParams,
+            $"Invalid params: {label} {trimmed}.",
+            data,
+            hint: Hint,
+            path: fullPath,
+            candidates: Candidates);
+    }
+
+    public IcicleError ToInvalidScene()
+    {
+        var data = new JsonObject { ["path"] = Path };
+        if (Candidates is { Count: > 0 }) data["candidates"] = JsonUtil.StringArray(Candidates);
+        return new IcicleError(
+            IcicleErrorCodes.InvalidScene,
+            Message,
+            data,
+            hint: Hint,
+            path: Path,
+            candidates: Candidates);
+    }
+}
+
+/// <summary>
+/// Bidirectional Component/Resource &lt;-&gt; JSON codec handling <see cref="Entity"/> &lt;-&gt; <c>SceneId</c>,
+/// <see cref="AssetHandle"/> &lt;-&gt; <see cref="AssetReference"/> or inline JSON objects, field bounds
+/// validation, shortest round-trip <c>f32</c> formatting, and chained <c>v -&gt; v+1</c> migrations.
+/// </summary>
+public static partial class ValueCodec
+{
+    [GeneratedRegex(@"^[A-Za-z0-9_.:/-]+$")]
+    public static partial Regex SceneIdRegex();
+
+    [GeneratedRegex(@"^~\d+$")]
+    public static partial Regex TempSceneIdRegex();
+
+    public static bool IsValidSceneId(string? id) =>
+        id is not null && id.Length > 0 && SceneIdRegex().IsMatch(id);
+
+    public static bool IsRestorable(ComponentDefinition c) =>
+        !c.IsDerived && (!c.IsObject || c.Serializer is not null);
+
+    public static bool RefersToEntities(FieldSchema f) =>
+        f.IsEntity || (f.Element is not null && RefersToEntities(f.Element));
+
+    public static bool ComponentRefersToEntities(ComponentDefinition c) =>
+        !c.IsObject && c.Schema.Fields.Any(static sf => RefersToEntities(sf.Field));
+
+    public static string? SceneIdOf(World world, Entity entity) =>
+        world.Alive(entity) ? world.GetObject<string>(entity, CoreComponents.SceneId) : null;
+
+    public static string? RefOf(World world, uint handle)
+    {
+        if (handle == 0u) return null;
+        var assets = AssetStore.Of(world)
+            ?? throw new InvalidOperationException("This World has no Assets, so it cannot resolve Asset Handles.");
+        return assets.GetInfo(handle)?.Ref;
+    }
+
+    public static HashSet<string> InlineKindIds(IRegistry registry)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in registry.GetEntries(AssetKindDefinition.Kind))
+        {
+            if (entry.Enabled && entry.Value.Inline is not null) set.Add(entry.Id);
+        }
+        return set;
+    }
+
+    /// <summary>Returns the shortest decimal <see cref="double"/> that rounds back to the same IEEE-754 <see cref="float"/>.</summary>
+    public static double ShortestF32(float value)
+    {
+        if (!float.IsFinite(value)) return value;
+        if (value == 0f) return value; // preserves -0.0
+        var text = value.ToString(CultureInfo.InvariantCulture);
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && (float)parsed == value)
+            return parsed;
+        return value;
+    }
+
+    /// <summary>Encodes a POD field value to <see cref="JsonNode"/>.</summary>
+    public static JsonNode? EncodeField(
+        World world,
+        FieldSchema field,
+        object value,
+        Func<Entity, string, JsonNode?> entityRef,
+        Func<uint, string, JsonNode?>? assetRef = null,
+        string indexPath = "")
+    {
+        if (field.Element is not null)
+        {
+            var arr = new JsonArray();
+            var list = (System.Collections.IList)value;
+            for (var i = 0; i < list.Count; i++)
+            {
+                arr.Add(EncodeField(world, field.Element, list[i]!, entityRef, assetRef, $"{indexPath}[{i}]"));
+            }
+            return arr;
+        }
+        if (field.IsEntity) return entityRef((Entity)value, indexPath);
+        if (field.IsAsset)
+        {
+            var handle = (uint)value;
+            if (handle == 0u) return null;
+            return assetRef is not null
+                ? assetRef(handle, indexPath)
+                : JsonValue.Create(RefOf(world, handle));
+        }
+        return field.Kind switch
+        {
+            FieldKind.F32 => JsonValue.Create(ShortestF32((float)value)),
+            FieldKind.I32 => JsonValue.Create((int)value),
+            FieldKind.U32 => JsonValue.Create((uint)value),
+            FieldKind.Enum or FieldKind.FixedString => JsonValue.Create((string)value),
+            _ => FieldSchema.ValueToJson(field, value),
+        };
+    }
+
+    /// <summary>Encodes a full Component, Resource, or Message value to JSON (including default fields).</summary>
+    public static JsonNode? EncodeComponent(World world, ComponentDefinition component, object? value, Func<Entity, JsonNode?> entityRef)
+    {
+        if (component.IsObject)
+            return value is null ? null : component.Serializer?.Save(value);
+        if (component.IsTag)
+            return new JsonObject();
+        var record = value as IReadOnlyDictionary<string, object?> ?? new Dictionary<string, object?>();
+        var obj = new JsonObject();
+        foreach (var sf in component.Schema.Fields)
+        {
+            if (record.TryGetValue(sf.Name, out var fieldVal) && fieldVal is not null)
+                obj[sf.Name] = EncodeField(world, sf.Field, fieldVal, (e, _) => entityRef(e));
+        }
+        return obj;
+    }
+
+    public static JsonNode? EncodeResource(World world, ResourceDefinition resource, object? value, Func<Entity, JsonNode?> entityRef)
+    {
+        if (resource.IsObject)
+            return value is null ? null : resource.Serializer?.Save(value);
+        var record = value as IReadOnlyDictionary<string, object?> ?? new Dictionary<string, object?>();
+        var obj = new JsonObject();
+        foreach (var sf in resource.Schema.Fields)
+        {
+            if (record.TryGetValue(sf.Name, out var fieldVal) && fieldVal is not null)
+                obj[sf.Name] = EncodeField(world, sf.Field, fieldVal, (e, _) => entityRef(e));
+        }
+        return obj;
+    }
+
+    public static JsonObject EncodeMessage(World world, MessageDefinition message, IReadOnlyDictionary<string, object?> record, Func<Entity, JsonNode?> entityRef)
+    {
+        var obj = new JsonObject();
+        foreach (var sf in message.Schema.Fields)
+        {
+            if (record.TryGetValue(sf.Name, out var fieldVal) && fieldVal is not null)
+                obj[sf.Name] = EncodeField(world, sf.Field, fieldVal, (e, _) => entityRef(e));
+        }
+        return obj;
+    }
+
+    /// <summary>
+    /// Encodes a Component or Resource for Scene persistence: omits non-entity fields holding their XOR-zero default,
+    /// encodes entities via <paramref name="idOf"/>, and encodes anonymous assets via <c>kind.Inline</c>.
+    /// </summary>
+    public static JsonNode? EncodeSceneComponent(
+        World world,
+        ComponentDefinition component,
+        object? value,
+        string path,
+        Func<Entity, string, JsonNode?> idOf)
+    {
+        if (component.IsObject)
+            return value is null ? null : component.Serializer?.Save(value);
+        return EncodeScenePod(world, component.Schema, value as IReadOnlyDictionary<string, object?>, path, idOf);
+    }
+
+    public static JsonNode? EncodeSceneResource(
+        World world,
+        ResourceDefinition resource,
+        object? value,
+        string path,
+        Func<Entity, string, JsonNode?> idOf)
+    {
+        if (resource.IsObject)
+            return value is null ? null : resource.Serializer?.Save(value);
+        return EncodeScenePod(world, resource.Schema, value as IReadOnlyDictionary<string, object?>, path, idOf);
+    }
+
+    private static JsonObject EncodeScenePod(
+        World world,
+        ComponentSchema schema,
+        IReadOnlyDictionary<string, object?>? record,
+        string path,
+        Func<Entity, string, JsonNode?> idOf)
+    {
+        JsonNode? AssetJson(uint handle, string at)
+        {
+            var assets = AssetStore.Of(world)
+                ?? throw new InvalidOperationException("This World has no Assets, so it cannot resolve Asset Handles.");
+            var info = assets.GetInfo(handle)
+                ?? throw new SceneError(at, $"refers to unknown Asset handle {handle}");
+            if (!info.Path.StartsWith('#')) return JsonValue.Create(info.Ref);
+            var kind = assets.FindKind(info.Kind);
+            var data = assets.GetData(handle);
+            if (kind?.Inline is not null && data is not null)
+                return kind.Inline(data, world.Registry);
+            throw new SceneError(at, $"refers to the anonymous Asset \"{info.Ref}\", which a Scene cannot hold inline");
+        }
+
+        var obj = new JsonObject();
+        if (record is null) return obj;
+        foreach (var sf in schema.Fields)
+        {
+            if (!record.TryGetValue(sf.Name, out var fieldVal) || fieldVal is null) continue;
+            var words = new uint[Math.Max(1, sf.Field.WordCount)];
+            sf.Field.Write(words, 0, fieldVal);
+            if (!RefersToEntities(sf.Field) && IsAllZero(words)) continue;
+            var at = $"{path}.{sf.Name}";
+            obj[sf.Name] = EncodeField(
+                world,
+                sf.Field,
+                fieldVal,
+                (e, idx) => idOf(e, at + idx),
+                (h, idx) => AssetJson(h, at + idx));
+        }
+        return obj;
+    }
+
+    private static bool IsAllZero(uint[] words)
+    {
+        foreach (var w in words)
+        {
+            if (w != 0u) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Produces a Scene JSON Schema for a Component or Resource (entities as string|null, inlineable assets allow object).</summary>
+    public static JsonObject SceneValueSchema(ComponentSchema schema, bool isObject, IReadOnlySet<string> inlineKinds)
+    {
+        if (isObject) return new JsonObject();
+        var props = new JsonObject();
+        foreach (var sf in schema.Fields)
+            props[sf.Name] = SceneFieldSchema(sf.Field, inlineKinds);
+        return new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = props,
+            ["additionalProperties"] = false,
+        };
+    }
+
+    private static JsonObject SceneFieldSchema(FieldSchema field, IReadOnlySet<string> inlineKinds)
+    {
+        if (field.IsEntity)
+        {
+            var t = new JsonArray();
+            t.Add((JsonNode?)JsonValue.Create("string"));
+            t.Add((JsonNode?)JsonValue.Create("null"));
+            return new JsonObject { ["type"] = t };
+        }
+        if (field.Element is not null)
+        {
+            var copy = field.JsonSchema;
+            copy["items"] = SceneFieldSchema(field.Element, inlineKinds);
+            return copy;
+        }
+        if (field.AssetKind is not null && inlineKinds.Contains(field.AssetKind))
+        {
+            var branches = new JsonArray();
+            branches.Add((JsonNode?)field.JsonSchema);
+            branches.Add((JsonNode?)new JsonObject { ["type"] = "object" });
+            return new JsonObject { ["anyOf"] = branches };
+        }
+        return field.JsonSchema;
+    }
+
+    /// <summary>
+    /// Validates and decodes a JSON object against <paramref name="schema"/> (enforcing field names, enum members,
+    /// array lengths, UTF-8 byte lengths, and <c>Bounds</c> minimum/maximum). Missing fields stay omitted.
+    /// </summary>
+    public static Dictionary<string, object?> DecodeFields(
+        ComponentSchema schema,
+        JsonNode? json,
+        string path,
+        Func<JsonNode?, string, object> entityOf,
+        Func<JsonNode?, string, string, object>? assetOf = null)
+    {
+        if (json is not JsonObject obj)
+            throw new SceneError(path, "must be an object");
+
+        var fieldNames = schema.Fields.Select(static f => f.Name).ToArray();
+        var result = new Dictionary<string, object?>(obj.Count, StringComparer.Ordinal);
+        foreach (var (name, raw) in obj)
+        {
+            var fieldPath = $"{path}.{name}";
+            if (!schema.TryGetField(name, out var sf))
+            {
+                throw new SceneError(
+                    fieldPath,
+                    "is not a field",
+                    RegistryRules.Closest(name, fieldNames),
+                    fieldNames.Length > 0 ? $"Its fields are {string.Join(", ", fieldNames)}." : null);
+            }
+            result[name] = DecodeFieldValue(sf.Field, raw, fieldPath, entityOf, assetOf);
+        }
+        return result;
+    }
+
+    private static object DecodeFieldValue(
+        FieldSchema field,
+        JsonNode? raw,
+        string at,
+        Func<JsonNode?, string, object> entityOf,
+        Func<JsonNode?, string, string, object>? assetOf)
+    {
+        if (field.Element is not null)
+        {
+            if (raw is not JsonArray arr || arr.Count != field.ElementCount)
+                throw new SceneError(at, $"must be an array of {field.ElementCount}");
+            var elem = field.Element;
+            if (field.Kind is FieldKind.Vector or FieldKind.Matrix && elem.Kind == FieldKind.F32)
+            {
+                var fa = new float[arr.Count];
+                for (var i = 0; i < arr.Count; i++)
+                    fa[i] = Convert.ToSingle(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf), CultureInfo.InvariantCulture);
+                return fa;
+            }
+            if (field.Kind == FieldKind.Vector && elem.Kind == FieldKind.I32)
+            {
+                var ia = new int[arr.Count];
+                for (var i = 0; i < arr.Count; i++)
+                    ia[i] = Convert.ToInt32(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf), CultureInfo.InvariantCulture);
+                return ia;
+            }
+            if (field.Kind == FieldKind.Vector && elem.Kind == FieldKind.U32)
+            {
+                var ua = new uint[arr.Count];
+                for (var i = 0; i < arr.Count; i++)
+                    ua[i] = Convert.ToUInt32(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf), CultureInfo.InvariantCulture);
+                return ua;
+            }
+            var items = new object[arr.Count];
+            for (var i = 0; i < arr.Count; i++)
+                items[i] = DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf);
+            return items;
+        }
+
+        if (field.IsEntity) return entityOf(raw, at);
+
+        if (field.AssetKind is { } assetKind && assetOf is not null)
+        {
+            if (raw is null || (JsonSchemaValidator.TryGetString(raw, out var emptyStr) && emptyStr.Length == 0))
+                return assetOf(null, at, assetKind);
+            if (JsonSchemaValidator.TryGetString(raw, out var refStr))
+            {
+                var colon = refStr.IndexOf(':');
+                if (colon <= 0 || !string.Equals(refStr[..colon], assetKind, StringComparison.Ordinal))
+                    throw new SceneError(at, $"must be a \"{assetKind}\" reference, not {JsonUtil.ToCompactJson(raw)}");
+                return assetOf(raw, at, assetKind);
+            }
+            if (raw is JsonObject)
+                return assetOf(raw, at, assetKind);
+            throw new SceneError(at, $"must be a \"{assetKind}\" reference, not {JsonUtil.ToCompactJson(raw)}");
+        }
+
+        if (field.EnumNames is { } enumNames)
+        {
+            if (JsonSchemaValidator.TryGetString(raw, out var ev) && enumNames.Contains(ev, StringComparer.Ordinal))
+                return ev;
+            var actual = raw is null ? "null" : JsonUtil.ToCompactJson(raw);
+            throw new SceneError(
+                at,
+                $"must be one of {string.Join(", ", enumNames)}",
+                RegistryRules.Closest(actual.Trim('"'), enumNames),
+                $"Its values are {string.Join(", ", enumNames)}.");
+        }
+
+        if (field.Kind == FieldKind.FixedString)
+        {
+            if (!JsonSchemaValidator.TryGetString(raw, out var str) || Encoding.UTF8.GetByteCount(str) > field.Size)
+                throw new SceneError(at, $"must be a string of at most {field.Size} UTF-8 bytes");
+            return str;
+        }
+
+        var schema = field.JsonSchema;
+        var hasMin = JsonSchemaValidator.TryGetDouble(schema["minimum"], out var min);
+        var hasMax = JsonSchemaValidator.TryGetDouble(schema["maximum"], out var max);
+
+        if (field.Kind is FieldKind.I32 or FieldKind.U32 or FieldKind.Asset)
+        {
+            if (!JsonSchemaValidator.IsInteger(raw) || !JsonSchemaValidator.TryGetDouble(raw, out var iv) ||
+                (hasMin && iv < min) || (hasMax && iv > max))
+            {
+                throw new SceneError(
+                    at,
+                    "must be an integer in range",
+                    hint: hasMin && hasMax ? $"It is an integer from {(long)min} to {(long)max}." : null);
+            }
+            return field.Kind == FieldKind.I32 ? (object)(int)(long)iv : (uint)(long)iv;
+        }
+
+        // F32
+        if (!JsonSchemaValidator.TryGetDouble(raw, out var fv))
+            throw new SceneError(at, "must be a number");
+        if ((hasMin && fv < min) || (hasMax && fv > max))
+        {
+            if (!hasMin)
+                throw new SceneError(at, $"must be at most {max.ToString(CultureInfo.InvariantCulture)}");
+            if (!hasMax)
+                throw new SceneError(at, $"must be at least {min.ToString(CultureInfo.InvariantCulture)}");
+            throw new SceneError(
+                at,
+                $"must be a number from {min.ToString(CultureInfo.InvariantCulture)} to {max.ToString(CultureInfo.InvariantCulture)}");
+        }
+        return (float)fv;
+    }
+
+    /// <summary>Validates a version map against known state Components, ensuring every chained <c>v -&gt; v+1</c> migration exists.</summary>
+    public static Dictionary<string, (ComponentDefinition Component, int Version)> ValidateComponentVersions(
+        JsonNode? table,
+        string path,
+        IReadOnlyList<ComponentDefinition> known)
+    {
+        var found = new Dictionary<string, (ComponentDefinition, int)>(StringComparer.Ordinal);
+        if (table is not JsonObject obj) return found;
+        var byId = known.Where(static c => !ReferenceEquals(c, CoreComponents.SceneId))
+            .ToDictionary(static c => c.Id, StringComparer.Ordinal);
+        foreach (var (id, verNode) in obj)
+        {
+            if (!byId.TryGetValue(id, out var c))
+                throw new SceneError($"{path}.{id}", "is not saved state of this App", RegistryRules.Closest(id, byId.Keys));
+            if (!JsonSchemaValidator.TryGetInt64(verNode, out var ver) || ver < 1 || ver > c.Version)
+                throw new SceneError($"{path}.{id}", $"must be a version from 1 to {c.Version}");
+            for (var v = (int)ver; v < c.Version; v++)
+            {
+                if (!c.Migrations.ContainsKey(v))
+                    throw new SceneError($"{path}.{id}", $"has no migration from version {v}");
+            }
+            found[id] = (c, (int)ver);
+        }
+        return found;
+    }
+
+    public static Dictionary<string, (ResourceDefinition Resource, int Version)> ValidateResourceVersions(
+        JsonNode? table,
+        string path,
+        IReadOnlyList<ResourceDefinition> known)
+    {
+        var found = new Dictionary<string, (ResourceDefinition, int)>(StringComparer.Ordinal);
+        if (table is not JsonObject obj) return found;
+        var byId = known.ToDictionary(static r => r.Id, StringComparer.Ordinal);
+        foreach (var (id, verNode) in obj)
+        {
+            if (!byId.TryGetValue(id, out var r))
+                throw new SceneError($"{path}.{id}", "is not saved state of this App", RegistryRules.Closest(id, byId.Keys));
+            if (!JsonSchemaValidator.TryGetInt64(verNode, out var ver) || ver < 1 || ver > r.Version)
+                throw new SceneError($"{path}.{id}", $"must be a version from 1 to {r.Version}");
+            for (var v = (int)ver; v < r.Version; v++)
+            {
+                if (!r.Migrations.ContainsKey(v))
+                    throw new SceneError($"{path}.{id}", $"has no migration from version {v}");
+            }
+            found[id] = (r, (int)ver);
+        }
+        return found;
+    }
+
+    public static JsonNode? Migrate(int fromVersion, int toVersion, IReadOnlyDictionary<int, Func<JsonNode?, JsonNode?>> migrations, JsonNode? json)
+    {
+        var cur = json?.DeepClone();
+        for (var v = fromVersion; v < toVersion; v++)
+        {
+            cur = migrations[v](cur);
+        }
+        return cur;
+    }
+
+    public static HashSet<ComponentDefinition> RequiredBy(ComponentDefinition component)
+    {
+        var result = new HashSet<ComponentDefinition>(ReferenceEqualityComparer.Instance);
+        var stack = new Stack<ComponentDefinition>(component.Requires);
+        while (stack.Count > 0)
+        {
+            var r = stack.Pop();
+            if (result.Add(r))
+            {
+                foreach (var next in r.Requires) stack.Push(next);
+            }
+        }
+        return result;
+    }
+
+    public static bool IsSceneInstance(World world, Entity entity) =>
+        world.TryLocate(entity, out var arch, out _, out _) && arch.HasSceneInstance;
+
+    /// <summary>Whether <paramref name="entity"/> is a descendant of an entity carrying a <c>sceneInstance</c> component.</summary>
+    public static bool IsInsideSceneInstance(World world, Entity entity)
+    {
+        var parent = TryGetParent(world, entity);
+        while (parent.HasValue && world.Alive(parent.Value))
+        {
+            if (IsSceneInstance(world, parent.Value)) return true;
+            parent = TryGetParent(world, parent.Value);
+        }
+        return false;
+    }
+
+    internal static Entity? TryGetParent(World world, Entity entity)
+    {
+        if (!world.Alive(entity)) return null;
+        var rec = world.Get(entity, CoreComponents.ChildOf);
+        return rec is not null && rec.TryGetValue("parent", out var raw) && raw is Entity p ? p : null;
+    }
+
+    /// <summary>Collects <paramref name="root"/> and its owned descendants in BFS order, stopping at Scene Instance subtrees.</summary>
+    public static List<Entity> CollectOwnedSubtree(World world, Entity root)
+    {
+        var list = new List<Entity> { root };
+        for (var i = 0; i < list.Count; i++)
+        {
+            var e = list[i];
+            if (!IsSceneInstance(world, e))
+            {
+                foreach (var child in world.Children(e)) list.Add(child);
+            }
+        }
+        return list;
+    }
+
+    /// <summary>Resolves an Entity reference (numeric raw handle or SceneId string) against <paramref name="world"/>.</summary>
+    public static Entity ResolveEntity(World world, JsonNode? raw, string path)
+    {
+        if (JsonSchemaValidator.TryGetString(raw, out var sid))
+        {
+            var found = world.FindBySceneId(sid);
+            if (!found.HasValue || !world.Alive(found.Value))
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.NoEntity,
+                    $"There is no Entity with Scene Id \"{sid}\".",
+                    new JsonObject { ["path"] = path, ["candidates"] = JsonUtil.StringArray(RegistryRules.Closest(sid, world.SceneIdKeys)) },
+                    path: path);
+            }
+            return found.Value;
+        }
+        if (JsonSchemaValidator.TryGetInt64(raw, out var id) && id >= 0)
+        {
+            var e = new Entity((ulong)id);
+            if (!world.Alive(e))
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.NoEntity,
+                    $"Entity {id} is not alive.",
+                    new JsonObject { ["path"] = path },
+                    path: path);
+            }
+            return e;
+        }
+        throw IcicleError.InvalidParams(path, "must be a live Entity id or Scene Id");
+    }
+
+    /// <summary>Resolves a JSON Asset leaf (null/empty, reference string, or inline JSON object) into a runtime handle.</summary>
+    internal static uint ResolveAssetLeaf(World world, JsonNode? raw, string path, string expectedKind, bool allowInline)
+    {
+        if (raw is null) return 0u;
+        if (JsonSchemaValidator.TryGetString(raw, out var s))
+        {
+            if (s.Length == 0) return 0u;
+            var assets = AssetStore.Of(world)
+                ?? throw new SceneError(path, "cannot resolve Asset references without an AssetStore");
+            try
+            {
+                return assets.Load(s);
+            }
+            catch (Exception ex)
+            {
+                throw new SceneError(path, ex.Message);
+            }
+        }
+        if (raw is JsonObject inlineObj)
+        {
+            if (!allowInline)
+                throw new SceneError(path, $"inline Asset object is not allowed here for \"{expectedKind}\"");
+            var assets = AssetStore.Of(world)
+                ?? throw new SceneError(path, "cannot load inline Asset without an AssetStore");
+            try
+            {
+                var pre = SceneCodec.GetPredecodedInlineAsset(inlineObj);
+                return pre ?? assets.LoadInline(expectedKind, inlineObj);
+            }
+            catch (Exception ex)
+            {
+                throw new SceneError(path, ex.Message);
+            }
+        }
+        throw new SceneError(path, $"must be a \"{expectedKind}\" reference");
+    }
+
+    /// <summary>Validates an Asset leaf without mutating <see cref="AssetStore"/> (two-phase load safety).</summary>
+    internal static void ValidateAssetLeaf(World world, JsonNode? raw, string path, string expectedKind, bool allowInline)
+    {
+        if (raw is null) return;
+        if (JsonSchemaValidator.TryGetString(raw, out var s))
+        {
+            if (s.Length == 0) return;
+            try
+            {
+                var (k, _) = AssetReference.Parse(s);
+                if (!string.Equals(k, expectedKind, StringComparison.Ordinal))
+                    throw new SceneError(path, $"must be a \"{expectedKind}\" reference, not \"{s}\"");
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                throw new SceneError(path, ex.Message);
+            }
+            if (AssetStore.Of(world) is null)
+                throw new SceneError(path, "cannot resolve Asset references without an AssetStore");
+            return;
+        }
+        if (raw is JsonObject inlineObj)
+        {
+            if (!allowInline)
+                throw new SceneError(path, $"inline Asset object is not allowed here for \"{expectedKind}\"");
+            var assets = AssetStore.Of(world)
+                ?? throw new SceneError(path, "cannot load inline Asset without an AssetStore");
+            try
+            {
+                if (SceneCodec.GetPredecodedInlineAsset(inlineObj) is null)
+                    _ = assets.DecodeInline(expectedKind, inlineObj);
+            }
+            catch (Exception ex)
+            {
+                throw new SceneError(path, ex.Message);
+            }
+            return;
+        }
+        throw new SceneError(path, $"must be a \"{expectedKind}\" reference");
+    }
+}

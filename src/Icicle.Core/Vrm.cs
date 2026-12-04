@@ -1,0 +1,1285 @@
+using System.Numerics;
+using System.Text;
+using System.Text.Json.Nodes;
+using Icicle.Core.Protocol;
+
+namespace Icicle.Core;
+
+public sealed record VrmMorphTargetBind(uint Node, int Index, float Weight);
+public sealed record VrmMaterialColorBind(string Material, string Type, float[] TargetValue);
+public sealed record VrmTextureTransformBind(string Material, float[] Scale, float[] Offset);
+
+public sealed record VrmExpression(
+    string Name,
+    bool IsBinary,
+    string OverrideMouth,
+    string OverrideBlink,
+    string OverrideLookAt,
+    IReadOnlyList<VrmMorphTargetBind> MorphTargetBinds,
+    IReadOnlyList<VrmMaterialColorBind> MaterialColorBinds,
+    IReadOnlyList<VrmTextureTransformBind> TextureTransformBinds);
+
+public readonly record struct VrmRangeMap(float InputMaxValue, float OutputScale);
+
+public sealed record VrmLookAtConfig(
+    string Type,
+    Vector3 OffsetFromHeadBone,
+    VrmRangeMap HorizontalInner,
+    VrmRangeMap HorizontalOuter,
+    VrmRangeMap VerticalDown,
+    VrmRangeMap VerticalUp);
+
+public sealed record VrmEyeRest(Vector4 Local, Vector4 Parent);
+public sealed record VrmLookAtRest(Vector4 Head, VrmEyeRest? LeftEye = null, VrmEyeRest? RightEye = null);
+
+public sealed record VrmSpringColliderDesc(uint? Node, string Shape, Vector3 Offset, Vector3 Tail, float Radius);
+public sealed record VrmSpringJointDesc(uint? Node, float Stiffness, float GravityPower, Vector3 GravityDir, float DragForce, float HitRadius);
+public sealed record VrmSpringDesc(IReadOnlyList<VrmSpringJointDesc> Joints, IReadOnlyList<int> ColliderGroups, uint? Center);
+
+public sealed record VrmSpringBoneData(
+    IReadOnlyList<VrmSpringColliderDesc> Colliders,
+    IReadOnlyList<IReadOnlyList<int>> ColliderGroups,
+    IReadOnlyList<VrmSpringDesc> Springs);
+
+/// <summary>Decoded <c>icicle.vrm</c> avatar metadata: expressions, humanoid mapping, lookAt, and springBone chains.</summary>
+public sealed record VrmModelData(
+    IReadOnlyList<VrmExpression> Expressions,
+    IReadOnlyDictionary<string, uint> Humanoid,
+    VrmLookAtConfig LookAt,
+    VrmLookAtRest? LookAtRest = null,
+    VrmSpringBoneData? SpringBone = null);
+
+/// <summary>VRM 1.0 components including expressions, lookAt, and SpringBone simulation.</summary>
+public static class VrmComponents
+{
+    public const int MaxExpressions = 128;
+
+    public static IReadOnlyList<string> PresetExpressions { get; } =
+    [
+        "happy", "angry", "sad", "relaxed", "surprised",
+        "aa", "ih", "ou", "ee", "oh",
+        "blink", "blinkLeft", "blinkRight",
+        "lookUp", "lookDown", "lookLeft", "lookRight",
+        "neutral",
+    ];
+
+    public static ComponentDefinition Expressions { get; } = ComponentDefinition.Define(
+        "icicle.vrm.Expressions",
+        ComponentSchema.Create(
+            ("weights", FieldSchema.Array(FieldSchema.F32.Bounds(0, 1).Slider(0, 1), MaxExpressions).Animatable())));
+
+    public static ComponentDefinition Model { get; } = ComponentDefinition.Define(
+        "icicle.vrm.Model",
+        ComponentSchema.Create(("vrm", FieldSchema.AssetRef("icicle.vrm"))),
+        requires: [Expressions]);
+
+    public static ComponentDefinition ExpressionPreview { get; } = ComponentDefinition.Define(
+        "icicle.vrm.ExpressionPreview",
+        ComponentSchema.Create(("weights", FieldSchema.Array(FieldSchema.F32, MaxExpressions))),
+        derived: true);
+
+    public static ComponentDefinition LookAt { get; } = ComponentDefinition.Define(
+        "icicle.vrm.LookAt",
+        ComponentSchema.Create(
+            ("mode", FieldSchema.EnumOf("off", "entity", "point")),
+            ("target", FieldSchema.EntityRef),
+            ("point", FieldSchema.Vec3f)));
+
+    public static ComponentDefinition SpringJoint { get; } = ComponentDefinition.Define(
+        "icicle.vrm.SpringJoint",
+        ComponentSchema.Create(
+            ("next", FieldSchema.EntityRef),
+            ("stiffness", FieldSchema.F32),
+            ("gravityPower", FieldSchema.F32),
+            ("gravityDir", FieldSchema.Vec3f.Default(new[] { 0f, -1f, 0f })),
+            ("dragForce", FieldSchema.F32),
+            ("hitRadius", FieldSchema.F32),
+            ("tail", FieldSchema.Vec3f),
+            ("prevTail", FieldSchema.Vec3f),
+            ("rest", FieldSchema.Vec4f)));
+
+    public static ComponentDefinition SpringChain { get; } = ComponentDefinition.Define(
+        "icicle.vrm.SpringChain",
+        ComponentSchema.Create(
+            ("root", FieldSchema.EntityRef),
+            ("model", FieldSchema.EntityRef),
+            ("space", FieldSchema.EnumOf("world", "center")),
+            ("center", FieldSchema.EntityRef),
+            ("colliderGroups", FieldSchema.U32),
+            ("status", FieldSchema.EnumOf("active", "duplicate", "nested", "invalid"))));
+
+    public static ComponentDefinition SpringColliderWorld { get; } = ComponentDefinition.Define(
+        "icicle.vrm.SpringColliderWorld",
+        ComponentSchema.Create(
+            ("from", FieldSchema.Vec3f),
+            ("to", FieldSchema.Vec3f),
+            ("radius", FieldSchema.F32)),
+        derived: true);
+
+    public static ComponentDefinition SpringCollider { get; } = ComponentDefinition.Define(
+        "icicle.vrm.SpringCollider",
+        ComponentSchema.Create(
+            ("model", FieldSchema.EntityRef),
+            ("groups", FieldSchema.U32),
+            ("shape", FieldSchema.EnumOf("sphere", "capsule")),
+            ("offset", FieldSchema.Vec3f),
+            ("tail", FieldSchema.Vec3f),
+            ("radius", FieldSchema.F32)),
+        requires: [SpringColliderWorld]);
+}
+
+/// <summary>VRM 1.0 asset decoding, expression evaluation, look-at, and Verlet SpringBone solver.</summary>
+public static class VrmPlugin
+{
+    private static readonly HashSet<string> ColorTypes = new(StringComparer.Ordinal)
+    {
+        "color", "emissionColor", "shadeColor", "matcapColor", "rimColor", "outlineColor",
+    };
+
+    private static readonly HashSet<string> MouthPresets = new(StringComparer.Ordinal) { "aa", "ih", "ou", "ee", "oh" };
+    private static readonly HashSet<string> BlinkPresets = new(StringComparer.Ordinal) { "blink", "blinkLeft", "blinkRight" };
+    private static readonly HashSet<string> LookAtPresets = new(StringComparer.Ordinal) { "lookUp", "lookDown", "lookLeft", "lookRight" };
+    private static readonly int LookUpIndex = 13; // index of "lookUp" in PresetExpressions
+
+    public static AssetKindDefinition VrmKind { get; } = AssetKindDefinition.DefineSync(
+        "icicle.vrm",
+        DecodeVrm,
+        look: new AssetLook("VRM", "avatar", "mesh"),
+        describe: static model =>
+        {
+            var hum = new JsonObject();
+            foreach (var (k, v) in model.Humanoid) hum[k] = v;
+            return new JsonObject
+            {
+                ["expressions"] = JsonUtil.StringArray(model.Expressions.Select(static e => e.Name)),
+                ["humanoid"] = hum,
+                ["lookAt"] = new JsonObject { ["type"] = model.LookAt.Type },
+            };
+        });
+
+    private static VrmModelData DecodeVrm(byte[] bytes, AssetContext ctx)
+    {
+        var raw = JsonNode.Parse(Encoding.UTF8.GetString(bytes)) as JsonObject
+            ?? throw new FormatException("VRM asset must be a JSON object.");
+        var nodes = raw["nodes"] as JsonArray ?? new JsonArray();
+        var materials = raw["materials"] as JsonArray ?? new JsonArray();
+
+        uint? TargetOf(JsonNode? nodeIdx)
+        {
+            if (!JsonSchemaValidator.TryGetInt64(nodeIdx, out var i) || i < 0 || i >= nodes.Count) return null;
+            return JsonSchemaValidator.TryGetString(nodes[(int)i], out var s) ? AnimationCodec.TargetId(s) : null;
+        }
+
+        string? MaterialOf(JsonNode? matIdx)
+        {
+            if (!JsonSchemaValidator.TryGetInt64(matIdx, out var i) || i < 0 || i >= materials.Count) return null;
+            return JsonSchemaValidator.TryGetString(materials[(int)i], out var s) ? s : null;
+        }
+
+        var vrmRoot = raw["VRMC_vrm"] as JsonObject;
+        var exprRoot = vrmRoot?["expressions"] as JsonObject;
+        var presetObj = exprRoot?["preset"] as JsonObject;
+        var customObj = exprRoot?["custom"] as JsonObject;
+
+        var presetSet = new HashSet<string>(VrmComponents.PresetExpressions, StringComparer.Ordinal);
+        var names = new List<string>(VrmComponents.PresetExpressions);
+        if (customObj is not null)
+        {
+            foreach (var (k, _) in customObj)
+            {
+                if (!presetSet.Contains(k)) names.Add(k);
+            }
+        }
+        if (names.Count > VrmComponents.MaxExpressions)
+            ctx.Warn($"{names.Count} Expressions; kept the first {VrmComponents.MaxExpressions}.");
+
+        static string ParseOverride(JsonNode? n) =>
+            JsonSchemaValidator.TryGetString(n, out var s) && s is "block" or "blend" ? s : "none";
+
+        var exprCount = Math.Min(names.Count, VrmComponents.MaxExpressions);
+        var expressions = new List<VrmExpression>(exprCount);
+        for (var i = 0; i < exprCount; i++)
+        {
+            var name = names[i];
+            var eObj = (presetSet.Contains(name) ? presetObj?[name] : customObj?[name]) as JsonObject;
+            var isBinary = JsonSchemaValidator.TryGetBool(eObj?["isBinary"], out var b) && b;
+            var morphBinds = new List<VrmMorphTargetBind>();
+            if (eObj?["morphTargetBinds"] is JsonArray mbArr)
+            {
+                foreach (var item in mbArr)
+                {
+                    if (item is not JsonObject bo) continue;
+                    var node = TargetOf(bo["node"]);
+                    var idx = JsonSchemaValidator.TryGetInt64(bo["index"], out var iv) ? (int)iv : -1;
+                    if (!node.HasValue || idx < 0 || idx >= VrmComponents.MaxExpressions)
+                    {
+                        ctx.Warn($"Expression \"{name}\" binds Morph Target {idx}, which is not imported; ignored.");
+                        continue;
+                    }
+                    var w = JsonSchemaValidator.TryGetDouble(bo["weight"], out var wv) ? (float)wv : 0f;
+                    morphBinds.Add(new VrmMorphTargetBind(node.Value, idx, w));
+                }
+            }
+
+            var colorBinds = new List<VrmMaterialColorBind>();
+            if (eObj?["materialColorBinds"] is JsonArray cbArr)
+            {
+                foreach (var item in cbArr)
+                {
+                    if (item is not JsonObject bo) continue;
+                    var mat = MaterialOf(bo["material"]);
+                    var type = JsonSchemaValidator.TryGetString(bo["type"], out var ts) ? ts : string.Empty;
+                    if (mat is null || !ColorTypes.Contains(type))
+                    {
+                        ctx.Warn($"Expression \"{name}\" has invalid materialColorBind; ignored.");
+                        continue;
+                    }
+                    colorBinds.Add(new VrmMaterialColorBind(mat, type, ReadFloatArray(bo["targetValue"], [0f, 0f, 0f, 0f])));
+                }
+            }
+
+            var texBinds = new List<VrmTextureTransformBind>();
+            if (eObj?["textureTransformBinds"] is JsonArray tbArr)
+            {
+                foreach (var item in tbArr)
+                {
+                    if (item is not JsonObject bo) continue;
+                    var mat = MaterialOf(bo["material"]);
+                    if (mat is null)
+                    {
+                        ctx.Warn($"Expression \"{name}\" has invalid textureTransformBind; ignored.");
+                        continue;
+                    }
+                    texBinds.Add(new VrmTextureTransformBind(
+                        mat,
+                        ReadFloatArray(bo["scale"], [1f, 1f]),
+                        ReadFloatArray(bo["offset"], [0f, 0f])));
+                }
+            }
+
+            expressions.Add(new VrmExpression(
+                name,
+                isBinary,
+                ParseOverride(eObj?["overrideMouth"]),
+                ParseOverride(eObj?["overrideBlink"]),
+                ParseOverride(eObj?["overrideLookAt"]),
+                morphBinds,
+                colorBinds,
+                texBinds));
+        }
+
+        var humanoid = new Dictionary<string, uint>(StringComparer.Ordinal);
+        if (vrmRoot?["humanoid"]?["humanBones"] is JsonObject hbObj)
+        {
+            foreach (var (bone, bNode) in hbObj)
+            {
+                var target = TargetOf((bNode as JsonObject)?["node"]);
+                if (target.HasValue) humanoid[bone] = target.Value;
+            }
+        }
+
+        var lookObj = vrmRoot?["lookAt"] as JsonObject;
+        var lookType = JsonSchemaValidator.TryGetString(lookObj?["type"], out var lt) && lt == "expression" ? "expression" : "bone";
+        var defaultScale = lookType == "bone" ? 10f : 1f;
+        VrmRangeMap ParseRange(JsonNode? rn)
+        {
+            var ro = rn as JsonObject;
+            var inMax = JsonSchemaValidator.TryGetDouble(ro?["inputMaxValue"], out var im) ? (float)im : 90f;
+            var outSc = JsonSchemaValidator.TryGetDouble(ro?["outputScale"], out var os) ? (float)os : defaultScale;
+            return new VrmRangeMap(inMax, outSc);
+        }
+        var lookAt = new VrmLookAtConfig(
+            lookType,
+            ReadVec3(lookObj?["offsetFromHeadBone"], Vector3.Zero),
+            ParseRange(lookObj?["rangeMapHorizontalInner"]),
+            ParseRange(lookObj?["rangeMapHorizontalOuter"]),
+            ParseRange(lookObj?["rangeMapVerticalDown"]),
+            ParseRange(lookObj?["rangeMapVerticalUp"]));
+
+        VrmLookAtRest? lookAtRest = null;
+        if (raw["lookAtRest"] is JsonObject lrObj && TryReadVec4(lrObj["head"], out var headRest))
+        {
+            VrmEyeRest? ReadEye(JsonNode? en) =>
+                en is JsonObject eo && TryReadVec4(eo["local"], out var loc) && TryReadVec4(eo["parent"], out var par)
+                    ? new VrmEyeRest(loc, par)
+                    : null;
+            lookAtRest = new VrmLookAtRest(headRest, ReadEye(lrObj["leftEye"]), ReadEye(lrObj["rightEye"]));
+        }
+
+        VrmSpringBoneData? springBone = null;
+        if (raw["VRMC_springBone"] is JsonObject sbObj)
+        {
+            var cgArr = sbObj["colliderGroups"] as JsonArray ?? new JsonArray();
+            if (cgArr.Count > 32)
+                ctx.Warn($"{cgArr.Count} Spring Bone collider groups; springs collide with the first 32 only.");
+
+            var colliders = new List<VrmSpringColliderDesc>();
+            if (sbObj["colliders"] is JsonArray cArr)
+            {
+                foreach (var item in cArr)
+                {
+                    if (item is not JsonObject co) continue;
+                    var shapeObj = co["shape"] as JsonObject;
+                    var cap = shapeObj?["capsule"] as JsonObject;
+                    var sph = shapeObj?["sphere"] as JsonObject;
+                    var active = cap ?? sph;
+                    colliders.Add(new VrmSpringColliderDesc(
+                        TargetOf(co["node"]),
+                        cap is not null ? "capsule" : "sphere",
+                        ReadVec3(active?["offset"], Vector3.Zero),
+                        ReadVec3(cap?["tail"], Vector3.Zero),
+                        JsonSchemaValidator.TryGetDouble(active?["radius"], out var rad) ? (float)rad : 0f));
+                }
+            }
+
+            var groups = new List<IReadOnlyList<int>>(Math.Min(cgArr.Count, 32));
+            for (var gi = 0; gi < Math.Min(cgArr.Count, 32); gi++)
+            {
+                var ids = new List<int>();
+                if ((cgArr[gi] as JsonObject)?["colliders"] is JsonArray ga)
+                {
+                    foreach (var g in ga)
+                    {
+                        if (JsonSchemaValidator.TryGetInt64(g, out var idx)) ids.Add((int)idx);
+                    }
+                }
+                groups.Add(ids);
+            }
+
+            var springs = new List<VrmSpringDesc>();
+            if (sbObj["springs"] is JsonArray sArr)
+            {
+                foreach (var item in sArr)
+                {
+                    if (item is not JsonObject so) continue;
+                    var joints = new List<VrmSpringJointDesc>();
+                    if (so["joints"] is JsonArray jArr)
+                    {
+                        foreach (var ji in jArr)
+                        {
+                            if (ji is not JsonObject jo) continue;
+                            joints.Add(new VrmSpringJointDesc(
+                                TargetOf(jo["node"]),
+                                JsonSchemaValidator.TryGetDouble(jo["stiffness"], out var st) ? (float)st : 1f,
+                                JsonSchemaValidator.TryGetDouble(jo["gravityPower"], out var gp) ? (float)gp : 0f,
+                                ReadVec3(jo["gravityDir"], new Vector3(0f, -1f, 0f)),
+                                JsonSchemaValidator.TryGetDouble(jo["dragForce"], out var df) ? (float)df : 0.5f,
+                                JsonSchemaValidator.TryGetDouble(jo["hitRadius"], out var hr) ? (float)hr : 0f));
+                        }
+                    }
+                    var sg = new List<int>();
+                    if (so["colliderGroups"] is JsonArray sga)
+                    {
+                        foreach (var g in sga)
+                        {
+                            if (JsonSchemaValidator.TryGetInt64(g, out var idx)) sg.Add((int)idx);
+                        }
+                    }
+                    springs.Add(new VrmSpringDesc(joints, sg, TargetOf(so["center"])));
+                }
+            }
+
+            springBone = new VrmSpringBoneData(colliders, groups, springs);
+        }
+
+        return new VrmModelData(expressions, humanoid, lookAt, lookAtRest, springBone);
+    }
+
+    /// <summary>Evaluates VRM 1.0 expression weights applying <c>isBinary</c> and mouth/blink/lookAt override suppression.</summary>
+    public static float[] EvaluateExpressions(VrmModelData model, ReadOnlySpan<float> inputWeights)
+    {
+        var count = model.Expressions.Count;
+        var output = new float[count];
+        for (var i = 0; i < count; i++)
+        {
+            var raw = i < inputWeights.Length ? Math.Clamp(inputWeights[i], 0f, 1f) : 0f;
+            output[i] = model.Expressions[i].IsBinary ? (raw > 0.5f ? 1f : 0f) : raw;
+        }
+
+        static int CategoryOf(string name) =>
+            MouthPresets.Contains(name) ? 0 :
+            BlinkPresets.Contains(name) ? 1 :
+            LookAtPresets.Contains(name) ? 2 : -1;
+
+        var fMouth = 1.0;
+        var fBlink = 1.0;
+        var fLook = 1.0;
+        for (var i = 0; i < count; i++)
+        {
+            var e = model.Expressions[i];
+            var w = output[i];
+            var cat = CategoryOf(e.Name);
+            if (cat != 0) fMouth -= e.OverrideMouth == "block" ? (w > 0f ? 1.0 : 0.0) : e.OverrideMouth == "blend" ? w : 0.0;
+            if (cat != 1) fBlink -= e.OverrideBlink == "block" ? (w > 0f ? 1.0 : 0.0) : e.OverrideBlink == "blend" ? w : 0.0;
+            if (cat != 2) fLook -= e.OverrideLookAt == "block" ? (w > 0f ? 1.0 : 0.0) : e.OverrideLookAt == "blend" ? w : 0.0;
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            var e = model.Expressions[i];
+            var factor = CategoryOf(e.Name) switch
+            {
+                0 => Math.Max(fMouth, 0.0),
+                1 => Math.Max(fBlink, 0.0),
+                2 => Math.Max(fLook, 0.0),
+                _ => 1.0,
+            };
+            var w = (float)(output[i] * factor);
+            output[i] = e.IsBinary && w < 1f ? 0f : w;
+        }
+        return output;
+    }
+
+    public static void SetExpression(World world, Entity root, string presetName, float weight)
+    {
+        var idx = -1;
+        for (var i = 0; i < VrmComponents.PresetExpressions.Count; i++)
+        {
+            if (string.Equals(VrmComponents.PresetExpressions[i], presetName, StringComparison.Ordinal)) { idx = i; break; }
+        }
+        if (idx < 0) throw new ArgumentOutOfRangeException(nameof(presetName), $"Unknown VRM preset expression \"{presetName}\".");
+        var rec = world.Get(root, VrmComponents.Expressions);
+        var weights = rec is not null ? AnimationCodec.ToFloatArray(rec["weights"]!) : new float[VrmComponents.MaxExpressions];
+        weights[idx] = Math.Clamp(weight, 0f, 1f);
+        world.Insert(root, VrmComponents.Expressions.Init(("weights", AnimationCodec.BoxArray(weights))));
+    }
+
+    private static Dictionary<uint, Dictionary<int, float>> ComputeMorphBinds(VrmModelData model, ReadOnlySpan<float> weights)
+    {
+        var eval = EvaluateExpressions(model, weights);
+        var sums = new Dictionary<uint, Dictionary<int, float>>();
+        for (var i = 0; i < model.Expressions.Count; i++)
+        {
+            foreach (var b in model.Expressions[i].MorphTargetBinds)
+            {
+                if (!sums.TryGetValue(b.Node, out var nodeMap))
+                {
+                    nodeMap = [];
+                    sums[b.Node] = nodeMap;
+                }
+                nodeMap[b.Index] = nodeMap.GetValueOrDefault(b.Index) + b.Weight * eval[i];
+            }
+        }
+        return sums;
+    }
+
+    private static uint GroupBits(IEnumerable<int> groups)
+    {
+        var mask = 0u;
+        foreach (var g in groups)
+        {
+            if (g is >= 0 and < 32) mask |= 1u << g;
+        }
+        return mask;
+    }
+
+    private static float MapRange(double angleDeg, VrmRangeMap range)
+    {
+        var max = Math.Max((double)range.InputMaxValue, 0.001);
+        return (float)((Math.Min(Math.Abs(angleDeg), max) / max) * range.OutputScale);
+    }
+
+    private static Vector4 YawPitch(double yawDeg, double pitchDeg)
+    {
+        var y = yawDeg * Math.PI / 360.0;
+        var p = pitchDeg * Math.PI / 360.0;
+        double sy = Math.Sin(y), cy = Math.Cos(y), sp = Math.Sin(p), cp = Math.Cos(p);
+        return new Vector4((float)(cy * sp), (float)(sy * cp), (float)(-sy * sp), (float)(cy * cp));
+    }
+
+    private static Vector4 InverseUnitQuat(Vector4 q) => new(-q.X, -q.Y, -q.Z, q.W);
+
+    private static Vector3 ApplyMatrix(ReadOnlySpan<float> m, Vector3 v) => new(
+        m[0] * v.X + m[1] * v.Y + m[2] * v.Z + m[3],
+        m[4] * v.X + m[5] * v.Y + m[6] * v.Z + m[7],
+        m[8] * v.X + m[9] * v.Y + m[10] * v.Z + m[11]);
+
+    // shortcut: inverting by transpose assumes rotation and uniform scale; non-uniform scale skews swing.
+    private static Vector3 ApplyInverseMatrix(ReadOnlySpan<float> m, Vector3 p)
+    {
+        var dx = p.X - m[3];
+        var dy = p.Y - m[7];
+        var dz = p.Z - m[11];
+        var s = m[0] * m[0] + m[4] * m[4] + m[8] * m[8];
+        if (s <= 1e-12f) s = 1f;
+        return new Vector3(
+            (m[0] * dx + m[4] * dy + m[8] * dz) / s,
+            (m[1] * dx + m[5] * dy + m[9] * dz) / s,
+            (m[2] * dx + m[6] * dy + m[10] * dz) / s);
+    }
+
+    private static Vector3 SafeNormalize(Vector3 v)
+    {
+        var len = v.Length();
+        return len > 1e-12f ? v / len : Vector3.Zero;
+    }
+
+    private static Vector4 FromTo(Vector3 a, Vector3 b)
+    {
+        var d = Vector3.Dot(a, b);
+        if (d < -1f + 1e-6f)
+        {
+            var perp = SafeNormalize(MathF.Abs(a.X) < 0.9f ? new Vector3(0f, a.Z, -a.Y) : new Vector3(a.Z, 0f, -a.X));
+            return new Vector4(perp.X, perp.Y, perp.Z, 0f);
+        }
+        var c = Vector3.Cross(a, b);
+        var q = new Vector4(c.X, c.Y, c.Z, 1f + d);
+        var len = q.Length();
+        return len > 1e-12f ? q / len : new Vector4(0f, 0f, 0f, 1f);
+    }
+
+    private static Entity? ParentOf(Entity e, Query parents)
+    {
+        var r = parents.Get(e);
+        if (r is null) return null;
+        var p = r.GetField<Entity>(CoreComponents.ChildOf, "parent");
+        return p.IsNone ? null : p;
+    }
+
+    private sealed record Segment(Entity Head, Entity Tail, List<Entity> Between);
+
+    private static (List<Segment> Segments, (Entity Joint, Entity Target)? Invalid) CollectSegments(Entity root, Query joints, Query parents)
+    {
+        var segments = new List<Segment>();
+        var visited = new HashSet<Entity>();
+        var head = root;
+        while (visited.Add(head))
+        {
+            var jRow = joints.Get(head);
+            if (jRow is null) return (segments, null);
+            var tail = jRow.GetField<Entity>(VrmComponents.SpringJoint, "next");
+            var between = new List<Entity>();
+            var node = ParentOf(tail, parents);
+            while (node != head)
+            {
+                if (!node.HasValue) return (segments, (head, tail));
+                between.Add(node.Value);
+                node = ParentOf(node.Value, parents);
+            }
+            between.Reverse();
+            segments.Add(new Segment(head, tail, between));
+            head = tail;
+        }
+        return (segments, null);
+    }
+
+    public static SystemDefinition SpawnSpringsSystem { get; } = SystemDefinition.Define(
+        "icicle.vrm.springBone.spawn",
+        on: CoreSchedules.First,
+        after: [SceneCodec.SpawnSceneInstancesSystemId],
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["roots"] = SystemParam.Query([QueryTerm.Read(VrmComponents.Model)]),
+            ["targets"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationTarget)]),
+            ["joints"] = SystemParam.Query([QueryTerm.Read(VrmComponents.SpringJoint)]),
+            ["chains"] = SystemParam.Query([QueryTerm.Read(VrmComponents.SpringChain)]),
+            ["colliders"] = SystemParam.Query([QueryTerm.Read(VrmComponents.SpringCollider)]),
+            ["hierarchy"] = SystemParam.Hierarchy(),
+            ["assets"] = SystemParam.Res(AssetStore.Resource),
+            ["commands"] = SystemParam.Commands(),
+        },
+        run: static ctx =>
+        {
+            var assets = ctx.Resource<AssetStore>("assets");
+            var targets = ctx.Query("targets");
+            var joints = ctx.Query("joints");
+            var chains = ctx.Query("chains");
+            var colliders = ctx.Query("colliders");
+            var hier = ctx.Hierarchy;
+            var cmds = ctx.Commands;
+
+            ctx.Query("roots").ForEach((root, row) =>
+            {
+                var vh = row.GetField<uint>(VrmComponents.Model, "vrm");
+                var sb = assets.GetData<VrmModelData>(vh)?.SpringBone;
+                if (sb is null) return;
+
+                var byId = IndexTargets(root, hier, targets);
+                for (var ci = 0; ci < sb.Colliders.Count; ci++)
+                {
+                    var c = sb.Colliders[ci];
+                    if (!c.Node.HasValue || !byId.TryGetValue(c.Node.Value, out var hostEntity)) continue;
+                    if (hier.Children(hostEntity).Any(colliders.Has)) continue;
+                    var matchingGroups = new List<int>();
+                    for (var gi = 0; gi < sb.ColliderGroups.Count; gi++)
+                    {
+                        if (sb.ColliderGroups[gi].Contains(ci)) matchingGroups.Add(gi);
+                    }
+                    cmds.Spawn(
+                        VrmComponents.SpringCollider.Init(
+                            ("model", root),
+                            ("groups", GroupBits(matchingGroups)),
+                            ("shape", c.Shape),
+                            ("offset", new[] { c.Offset.X, c.Offset.Y, c.Offset.Z }),
+                            ("tail", new[] { c.Tail.X, c.Tail.Y, c.Tail.Z }),
+                            ("radius", c.Radius)),
+                        CoreComponents.Transform.Init(),
+                        CoreComponents.ChildOf.Init(("parent", hostEntity)));
+                }
+
+                foreach (var s in sb.Springs)
+                {
+                    var nodeEntities = s.Joints.Select(j => j.Node.HasValue && byId.TryGetValue(j.Node.Value, out var e) ? (Entity?)e : null).ToArray();
+                    for (var k = 0; k < s.Joints.Count - 1; k++)
+                    {
+                        var cur = nodeEntities[k];
+                        var next = nodeEntities[k + 1];
+                        if (!cur.HasValue || !next.HasValue || joints.Has(cur.Value)) continue;
+                        var j = s.Joints[k];
+                        cmds.Insert(cur.Value, VrmComponents.SpringJoint.Init(
+                            ("next", next.Value),
+                            ("stiffness", j.Stiffness),
+                            ("gravityPower", j.GravityPower),
+                            ("gravityDir", new[] { j.GravityDir.X, j.GravityDir.Y, j.GravityDir.Z }),
+                            ("dragForce", j.DragForce),
+                            ("hitRadius", j.HitRadius)));
+                    }
+                    if (nodeEntities.Length > 0 && nodeEntities[0] is { } first && !chains.Has(first))
+                    {
+                        var center = s.Center.HasValue && byId.TryGetValue(s.Center.Value, out var ce) ? (Entity?)ce : null;
+                        if (center.HasValue)
+                        {
+                            cmds.Insert(first, VrmComponents.SpringChain.Init(
+                                ("root", first),
+                                ("model", root),
+                                ("space", "center"),
+                                ("center", center.Value),
+                                ("colliderGroups", GroupBits(s.ColliderGroups))));
+                        }
+                        else
+                        {
+                            cmds.Insert(first, VrmComponents.SpringChain.Init(
+                                ("root", first),
+                                ("model", root),
+                                ("colliderGroups", GroupBits(s.ColliderGroups))));
+                        }
+                    }
+                }
+            });
+        });
+
+    public static SystemDefinition LookAtSystem { get; } = SystemDefinition.Define(
+        "icicle.vrm.lookAt",
+        on: CoreSchedules.PostUpdate,
+        @in: [TransformPlugin.PoseSetId],
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["roots"] = SystemParam.Query([QueryTerm.Read(VrmComponents.Model), QueryTerm.Read(VrmComponents.LookAt), QueryTerm.Write(VrmComponents.Expressions)]),
+            ["targets"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationTarget)]),
+            ["globals"] = SystemParam.Query([QueryTerm.Read(CoreComponents.GlobalTransform)]),
+            ["nodes"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]),
+            ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
+            ["hierarchy"] = SystemParam.Hierarchy(),
+            ["assets"] = SystemParam.Res(AssetStore.Resource),
+        },
+        run: static ctx =>
+        {
+            var assets = ctx.Resource<AssetStore>("assets");
+            var targets = ctx.Query("targets");
+            var globals = ctx.Query("globals");
+            var nodes = ctx.Query("nodes");
+            var parents = ctx.Query("parents");
+            var hier = ctx.Hierarchy;
+
+            ctx.Query("roots").ForEach((root, row) =>
+            {
+                var vh = row.GetField<uint>(VrmComponents.Model, "vrm");
+                var data = assets.GetData<VrmModelData>(vh);
+                if (data is null) return;
+                var mode = row.GetField<string>(VrmComponents.LookAt, "mode");
+                if (mode == "off") return;
+
+                var byId = IndexTargets(root, hier, targets);
+                if (!data.Humanoid.TryGetValue("head", out var headId) || !byId.TryGetValue(headId, out var headEntity)) return;
+                var headRow = globals.Get(headEntity);
+                if (headRow is null) return;
+                var m = headRow.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
+
+                Vector3 point;
+                if (mode == "point")
+                {
+                    var pt = row.GetField<float[]>(VrmComponents.LookAt, "point");
+                    point = new Vector3(pt[0], pt[1], pt[2]);
+                }
+                else
+                {
+                    var tgt = row.GetField<Entity>(VrmComponents.LookAt, "target");
+                    var tRow = globals.Get(tgt);
+                    if (tRow is null) return;
+                    var tm = tRow.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
+                    point = new Vector3(tm[3], tm[7], tm[11]);
+                }
+
+                var headRest = data.LookAtRest?.Head ?? new Vector4(0f, 0f, 0f, 1f);
+                var eyeFrame = TransformMath.GlobalMatrix(
+                    new TransformData(data.LookAt.OffsetFromHeadBone, InverseUnitQuat(headRest), Vector3.One),
+                    m);
+
+                double a = eyeFrame[0], b = eyeFrame[1], c = eyeFrame[2], tx = eyeFrame[3];
+                double d = eyeFrame[4], e = eyeFrame[5], f = eyeFrame[6], ty = eyeFrame[7];
+                double g = eyeFrame[8], h = eyeFrame[9], i = eyeFrame[10], tz = eyeFrame[11];
+                double dx = point.X - tx, dy = point.Y - ty, dz = point.Z - tz;
+                double ca = e * i - f * h, cb = f * g - d * i, cc = d * h - e * g;
+                var det = a * ca + b * cb + c * cc;
+                if (Math.Abs(det) < 1e-12) return;
+
+                var lx = (ca * dx + (c * h - b * i) * dy + (b * f - c * e) * dz) / det;
+                var ly = (cb * dx + (a * i - c * g) * dy + (c * d - a * f) * dz) / det;
+                var lz = (cc * dx + (b * g - a * h) * dy + (a * e - b * d) * dz) / det;
+                var yaw = Math.Atan2(lx, lz) * 180.0 / Math.PI;
+                var pitch = Math.Atan2(-ly, Math.Sqrt(lx * lx + lz * lz)) * 180.0 / Math.PI;
+
+                if (data.LookAt.Type == "expression")
+                {
+                    var weights = AnimationCodec.ToFloatArray(row.GetField(VrmComponents.Expressions, "weights"));
+                    weights[LookUpIndex] = pitch < 0 ? MapRange(pitch, data.LookAt.VerticalUp) : 0f;
+                    weights[LookUpIndex + 1] = pitch > 0 ? MapRange(pitch, data.LookAt.VerticalDown) : 0f;
+                    weights[LookUpIndex + 2] = yaw > 0 ? MapRange(yaw, data.LookAt.HorizontalOuter) : 0f;
+                    weights[LookUpIndex + 3] = yaw < 0 ? MapRange(yaw, data.LookAt.HorizontalOuter) : 0f;
+                    row.SetField(VrmComponents.Expressions, "weights", AnimationCodec.BoxArray(weights));
+                }
+                else
+                {
+                    var pitchOut = pitch > 0
+                        ? MapRange(pitch, data.LookAt.VerticalDown)
+                        : -MapRange(pitch, data.LookAt.VerticalUp);
+
+                    void AimEye(string bone, bool isLeft, VrmEyeRest? eyeRest)
+                    {
+                        if (!data.Humanoid.TryGetValue(bone, out var eyeId) || !byId.TryGetValue(eyeId, out var eyeEntity)) return;
+                        var eyeRow = nodes.Get(eyeEntity);
+                        if (eyeRow is null) return;
+                        var hRange = (isLeft ? yaw > 0 : yaw < 0) ? data.LookAt.HorizontalOuter : data.LookAt.HorizontalInner;
+                        var yawOut = Math.Sign(yaw) * MapRange(yaw, hRange);
+                        var delta = YawPitch(yawOut, pitchOut);
+                        Vector4 rot;
+                        if (eyeRest is not null)
+                        {
+                            var parentInv = InverseUnitQuat(eyeRest.Parent);
+                            rot = TransformMath.MultiplyRotations(parentInv, TransformMath.MultiplyRotations(delta, TransformMath.MultiplyRotations(eyeRest.Parent, eyeRest.Local)));
+                        }
+                        else
+                        {
+                            rot = delta;
+                        }
+                        eyeRow.SetField(CoreComponents.Transform, "rotation", new[] { rot.X, rot.Y, rot.Z, rot.W });
+                        var pEnt = ParentOf(eyeEntity, parents);
+                        var pMat = pEnt.HasValue ? globals.Get(pEnt.Value)?.GetField<float[]>(CoreComponents.GlobalTransform, "matrix") : null;
+                        TransformMath.PlaceSubtree(eyeEntity, nodes, hier, pMat ?? ReadOnlySpan<float>.Empty);
+                    }
+
+                    AimEye("leftEye", isLeft: true, data.LookAtRest?.LeftEye);
+                    AimEye("rightEye", isLeft: false, data.LookAtRest?.RightEye);
+                }
+            });
+        });
+
+    public static SystemDefinition PrepareSpringBoneSystem { get; } = SystemDefinition.Define(
+        "icicle.vrm.springBone.prepare",
+        on: CoreSchedules.PostUpdate,
+        @in: [TransformPlugin.PoseSetId],
+        after: ["icicle.vrm.lookAt"],
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["colliders"] = SystemParam.Query([QueryTerm.Read(VrmComponents.SpringCollider), QueryTerm.Read(CoreComponents.GlobalTransform), QueryTerm.Write(VrmComponents.SpringColliderWorld)]),
+            ["chains"] = SystemParam.Query([QueryTerm.Write(VrmComponents.SpringChain)]),
+            ["joints"] = SystemParam.Query([QueryTerm.Read(VrmComponents.SpringJoint)]),
+            ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
+            ["log"] = SystemParam.Log(),
+        },
+        run: static ctx =>
+        {
+            ctx.Query("colliders").ForEach((_, row) =>
+            {
+                var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
+                var off = row.GetField<float[]>(VrmComponents.SpringCollider, "offset");
+                var tail = row.GetField<float[]>(VrmComponents.SpringCollider, "tail");
+                var shape = row.GetField<string>(VrmComponents.SpringCollider, "shape");
+                var radius = row.GetField<float>(VrmComponents.SpringCollider, "radius");
+
+                var fromW = ApplyMatrix(m, new Vector3(off[0], off[1], off[2]));
+                var toW = shape == "capsule" ? ApplyMatrix(m, new Vector3(tail[0], tail[1], tail[2])) : fromW;
+                var scale = MathF.Sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
+
+                row.SetField(VrmComponents.SpringColliderWorld, "from", new[] { fromW.X, fromW.Y, fromW.Z });
+                row.SetField(VrmComponents.SpringColliderWorld, "to", new[] { toW.X, toW.Y, toW.Z });
+                row.SetField(VrmComponents.SpringColliderWorld, "radius", radius * scale);
+            });
+
+            var chains = ctx.Query("chains");
+            var joints = ctx.Query("joints");
+            var parents = ctx.Query("parents");
+            var owner = new Dictionary<Entity, Entity>();
+            var found = new List<(Entity Chain, Entity Root, Entity? Joint, Entity? Target, string Status)>();
+
+            chains.ForEach((e, row) =>
+            {
+                var root = row.GetField<Entity>(VrmComponents.SpringChain, "root");
+                var (segments, invalid) = CollectSegments(root, joints, parents);
+                Entity? dup = null;
+                foreach (var seg in segments)
+                {
+                    if (owner.ContainsKey(seg.Head)) { dup = seg.Head; break; }
+                }
+                if (dup.HasValue)
+                {
+                    found.Add((e, root, dup, null, "duplicate"));
+                }
+                else
+                {
+                    foreach (var seg in segments) owner[seg.Head] = e;
+                    found.Add(invalid.HasValue
+                        ? (e, root, invalid.Value.Joint, invalid.Value.Target, "invalid")
+                        : (e, root, null, null, "active"));
+                }
+            });
+
+            for (var i = 0; i < found.Count; i++)
+            {
+                var f = found[i];
+                if (f.Status == "duplicate") continue;
+                var anc = ParentOf(f.Root, parents);
+                while (anc.HasValue)
+                {
+                    if (owner.TryGetValue(anc.Value, out var other) && other != f.Chain)
+                    {
+                        found[i] = f with { Joint = anc.Value, Status = "nested" };
+                        break;
+                    }
+                    anc = ParentOf(anc.Value, parents);
+                }
+            }
+
+            foreach (var f in found)
+            {
+                var row = chains.Get(f.Chain);
+                if (row is null) continue;
+                var prev = row.GetField<string>(VrmComponents.SpringChain, "status");
+                if (prev == f.Status) continue;
+                row.SetField(VrmComponents.SpringChain, "status", f.Status);
+                if (f.Joint.HasValue)
+                {
+                    ctx.Logger.Warn($"Spring chain {f.Chain} marked {f.Status} at joint {f.Joint.Value}.");
+                }
+            }
+        });
+
+    private sealed class JointWork
+    {
+        public required Entity Head;
+        public float Stiffness;
+        public float GravityPower;
+        public Vector3 GravityDir;
+        public float DragForce;
+        public float HitRadius;
+        public Vector3 Translation;
+        public Vector3 Scale;
+        public Vector3 Axis;
+        public required List<TransformData> Intermediates;
+        public Vector4 Rest;
+        public Vector3? Tail;
+        public Vector3? Prev;
+        public Vector4 Rotation;
+    }
+
+    public static SystemDefinition SpringBoneSystem { get; } = SystemDefinition.Define(
+        "icicle.vrm.springBone",
+        on: CoreSchedules.PostUpdate,
+        @in: [TransformPlugin.PoseSetId],
+        after: ["icicle.vrm.springBone.prepare"],
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["chains"] = SystemParam.ParallelQuery([QueryTerm.Read(VrmComponents.SpringChain)]),
+            ["joints"] = SystemParam.Query([QueryTerm.Write(VrmComponents.SpringJoint)]),
+            ["nodes"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]),
+            ["globals"] = SystemParam.Query([QueryTerm.Read(CoreComponents.GlobalTransform)]),
+            ["colliders"] = SystemParam.Query([QueryTerm.Read(VrmComponents.SpringCollider), QueryTerm.Read(VrmComponents.SpringColliderWorld)]),
+            ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
+            ["hierarchy"] = SystemParam.Hierarchy(),
+            ["time"] = SystemParam.Res(CoreResources.Time),
+        },
+        run: static ctx =>
+        {
+            var dt = (float)ctx.ReadResource("time")["dt"]!;
+            var steps = (int)Math.Ceiling(dt * 60.0 - 1e-3);
+            if (steps <= 0) return;
+            var h = dt / steps;
+
+            var byModel = new Dictionary<Entity, List<(uint Groups, Vector3 From, Vector3 To, float Radius)>>();
+            ctx.Query("colliders").ForEach((_, row) =>
+            {
+                var model = row.GetField<Entity>(VrmComponents.SpringCollider, "model");
+                var groups = row.GetField<uint>(VrmComponents.SpringCollider, "groups");
+                var from = row.GetField<float[]>(VrmComponents.SpringColliderWorld, "from");
+                var to = row.GetField<float[]>(VrmComponents.SpringColliderWorld, "to");
+                var rad = row.GetField<float>(VrmComponents.SpringColliderWorld, "radius");
+                if (!byModel.TryGetValue(model, out var list))
+                {
+                    list = [];
+                    byModel[model] = list;
+                }
+                list.Add((groups, new Vector3(from[0], from[1], from[2]), new Vector3(to[0], to[1], to[2]), rad));
+            });
+
+            var joints = ctx.Query("joints");
+            var nodes = ctx.Query("nodes");
+            var globals = ctx.Query("globals");
+            var parents = ctx.Query("parents");
+            var hier = ctx.Hierarchy;
+
+            ctx.Query("chains").ForEach((_, cRow) =>
+            {
+                var status = cRow.GetField<string>(VrmComponents.SpringChain, "status");
+                if (status is "duplicate" or "nested") return;
+                var root = cRow.GetField<Entity>(VrmComponents.SpringChain, "root");
+                var model = cRow.GetField<Entity>(VrmComponents.SpringChain, "model");
+                var space = cRow.GetField<string>(VrmComponents.SpringChain, "space");
+                var centerEnt = cRow.GetField<Entity>(VrmComponents.SpringChain, "center");
+                var groupMask = cRow.GetField<uint>(VrmComponents.SpringChain, "colliderGroups");
+
+                var shapes = byModel.TryGetValue(model, out var ml)
+                    ? ml.Where(s => (s.Groups & groupMask) != 0u).ToArray()
+                    : [];
+                var centerMat = space == "center"
+                    ? globals.Get(centerEnt)?.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")
+                    : null;
+                var rootParent = ParentOf(root, parents);
+                var topMat = rootParent.HasValue
+                    ? globals.Get(rootParent.Value)?.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")
+                    : null;
+
+                var (segments, _) = CollectSegments(root, joints, parents);
+                var work = new List<JointWork>(segments.Count);
+
+                foreach (var seg in segments)
+                {
+                    var jRow = joints.Get(seg.Head);
+                    var hRow = nodes.Get(seg.Head);
+                    var tRow = nodes.Get(seg.Tail);
+                    if (jRow is null || hRow is null || tRow is null) break;
+
+                    var targetTr = tRow.GetField<float[]>(CoreComponents.Transform, "translation");
+                    var target = new Vector3(targetTr[0], targetTr[1], targetTr[2]);
+                    var intermediates = new List<TransformData>(seg.Between.Count);
+                    float[]? tailParent = null;
+                    foreach (var mid in seg.Between)
+                    {
+                        var mRow = nodes.Get(mid);
+                        if (mRow is null) break;
+                        var td = ReadTransform(mRow);
+                        intermediates.Add(td);
+                        tailParent = TransformMath.GlobalMatrix(td, tailParent ?? ReadOnlySpan<float>.Empty);
+                    }
+                    if (intermediates.Count != seg.Between.Count) break;
+
+                    var headTf = ReadTransform(hRow);
+                    var wasRest = jRow.GetField<float[]>(VrmComponents.SpringJoint, "rest");
+                    var fresh = wasRest[0] == 0f && wasRest[1] == 0f && wasRest[2] == 0f && wasRest[3] == 0f;
+                    var rest = fresh ? headTf.Rotation : new Vector4(wasRest[0], wasRest[1], wasRest[2], wasRest[3]);
+
+                    Vector3? ReadState(string field)
+                    {
+                        if (fresh) return null;
+                        var v = jRow.GetField<float[]>(VrmComponents.SpringJoint, field);
+                        var p = new Vector3(v[0], v[1], v[2]);
+                        return centerMat is not null ? ApplyMatrix(centerMat, p) : p;
+                    }
+
+                    var gDir = jRow.GetField<float[]>(VrmComponents.SpringJoint, "gravityDir");
+                    work.Add(new JointWork
+                    {
+                        Head = seg.Head,
+                        Stiffness = jRow.GetField<float>(VrmComponents.SpringJoint, "stiffness"),
+                        GravityPower = jRow.GetField<float>(VrmComponents.SpringJoint, "gravityPower"),
+                        GravityDir = new Vector3(gDir[0], gDir[1], gDir[2]),
+                        DragForce = jRow.GetField<float>(VrmComponents.SpringJoint, "dragForce"),
+                        HitRadius = jRow.GetField<float>(VrmComponents.SpringJoint, "hitRadius"),
+                        Translation = headTf.Translation,
+                        Scale = headTf.Scale,
+                        Axis = tailParent is not null ? ApplyMatrix(tailParent, target) : target,
+                        Intermediates = intermediates,
+                        Rest = rest,
+                        Tail = ReadState("tail"),
+                        Prev = ReadState("prevTail"),
+                        Rotation = rest,
+                    });
+                }
+
+                for (var s = 0; s < steps; s++)
+                {
+                    var above = topMat;
+                    foreach (var x in work)
+                    {
+                        var restMat = TransformMath.GlobalMatrix(new TransformData(x.Translation, x.Rest, x.Scale), above ?? ReadOnlySpan<float>.Empty);
+                        var headPos = new Vector3(restMat[3], restMat[7], restMat[11]);
+                        var restTail = ApplyMatrix(restMat, x.Axis);
+                        var boneLen = (restTail - headPos).Length();
+                        var tail = x.Tail ?? restTail;
+                        var prev = x.Prev ?? restTail;
+                        var inertia = (tail - prev) * (1f - x.DragForce);
+                        var stiff = SafeNormalize(restTail - headPos) * (x.Stiffness * h);
+                        var fall = x.GravityDir * (x.GravityPower * h);
+
+                        Vector3 OnBone(Vector3 p) => headPos + SafeNormalize(p - headPos) * boneLen;
+
+                        var next = OnBone(tail + inertia + stiff + fall);
+                        foreach (var (_, from, to, radius) in shapes)
+                        {
+                            var along = to - from;
+                            var denom = Vector3.Dot(along, along);
+                            var k = denom > 1e-12f ? Math.Clamp(Vector3.Dot(next - from, along) / denom, 0f, 1f) : 0f;
+                            var outVec = next - (from + along * k);
+                            var gap = outVec.Length() - radius - x.HitRadius;
+                            if (gap < 0f) next -= SafeNormalize(outVec) * gap;
+                        }
+                        next = OnBone(next);
+                        x.Prev = tail;
+                        x.Tail = next;
+                        x.Rotation = TransformMath.MultiplyRotations(
+                            x.Rest,
+                            FromTo(SafeNormalize(x.Axis), SafeNormalize(ApplyInverseMatrix(restMat, next))));
+
+                        above = TransformMath.GlobalMatrix(new TransformData(x.Translation, x.Rotation, x.Scale), above ?? ReadOnlySpan<float>.Empty);
+                        foreach (var mid in x.Intermediates)
+                            above = TransformMath.GlobalMatrix(mid, above);
+                    }
+                }
+
+                foreach (var x in work)
+                {
+                    var jRow = joints.Get(x.Head)!;
+                    jRow.SetField(VrmComponents.SpringJoint, "rest", new[] { x.Rest.X, x.Rest.Y, x.Rest.Z, x.Rest.W });
+                    if (x.Tail.HasValue)
+                    {
+                        var t = centerMat is not null ? ApplyInverseMatrix(centerMat, x.Tail.Value) : x.Tail.Value;
+                        jRow.SetField(VrmComponents.SpringJoint, "tail", new[] { t.X, t.Y, t.Z });
+                    }
+                    if (x.Prev.HasValue)
+                    {
+                        var p = centerMat is not null ? ApplyInverseMatrix(centerMat, x.Prev.Value) : x.Prev.Value;
+                        jRow.SetField(VrmComponents.SpringJoint, "prevTail", new[] { p.X, p.Y, p.Z });
+                    }
+                    var nRow = nodes.Get(x.Head)!;
+                    nRow.SetField(CoreComponents.Transform, "rotation", new[] { x.Rotation.X, x.Rotation.Y, x.Rotation.Z, x.Rotation.W });
+                }
+
+                if (work.Count > 0)
+                    TransformMath.PlaceSubtree(root, nodes, hier, topMat ?? ReadOnlySpan<float>.Empty);
+            });
+        });
+
+    public static SystemDefinition ExpressionsSystem { get; } = SystemDefinition.Define(
+        "icicle.vrm.expressions",
+        on: CoreSchedules.PostUpdate,
+        after: [TransformPlugin.PoseSetId],
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["roots"] = SystemParam.Query([QueryTerm.Read(VrmComponents.Model), QueryTerm.Read(VrmComponents.Expressions)]),
+            ["targets"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationTarget)]),
+            ["morphs"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.MorphWeights)]),
+            ["hierarchy"] = SystemParam.Hierarchy(),
+            ["assets"] = SystemParam.Res(AssetStore.Resource),
+        },
+        run: static ctx =>
+        {
+            var assets = ctx.Resource<AssetStore>("assets");
+            var targets = ctx.Query("targets");
+            var morphs = ctx.Query("morphs");
+            var hier = ctx.Hierarchy;
+
+            ctx.Query("roots").ForEach((root, row) =>
+            {
+                var vh = row.GetField<uint>(VrmComponents.Model, "vrm");
+                var data = assets.GetData<VrmModelData>(vh);
+                if (data is null) return;
+                var weights = AnimationCodec.ToFloatArray(row.GetField(VrmComponents.Expressions, "weights"));
+                var byId = IndexTargets(root, hier, targets);
+
+                foreach (var (nodeId, sumMap) in ComputeMorphBinds(data, weights))
+                {
+                    if (!byId.TryGetValue(nodeId, out var te)) continue;
+                    var mRow = morphs.Get(te);
+                    if (mRow is null) continue;
+                    var mw = AnimationCodec.ToFloatArray(mRow.GetField(AnimationComponents.MorphWeights, "weights"));
+                    foreach (var (idx, val) in sumMap) mw[idx] = val;
+                    mRow.SetField(AnimationComponents.MorphWeights, "weights", AnimationCodec.BoxArray(mw));
+                }
+            });
+        });
+
+    private static JsonObject EntityRefSchema => new()
+    {
+        ["anyOf"] = new JsonArray(
+            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
+            new JsonObject { ["type"] = "string" }),
+    };
+
+    public static InspectionMethodDefinition PreviewExpressionsMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "vrm.preview_expressions",
+        "Applies a temporary VRM expression preview layer in Edit Mode.",
+        InspectionEffect.Write,
+        JsonSchemaValidator.ObjectSchema(
+            new Dictionary<string, JsonObject>
+            {
+                ["entity"] = EntityRefSchema,
+                ["weights"] = new JsonObject { ["type"] = "object", ["additionalProperties"] = new JsonObject { ["type"] = "number" } },
+            },
+            required: ["entity", "weights"]),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            if (ctx.App.Mode != AppMode.Edit)
+                throw new IcicleError(IcicleErrorCodes.BadState, "VRM expression preview is available only in Edit Mode.");
+            var e = ValueCodec.ResolveEntity(ctx.App.World, p["entity"], "entity");
+            var mRec = ctx.App.World.Get(e, VrmComponents.Model)
+                ?? throw IcicleError.InvalidParams("entity", "Entity does not have an icicle.vrm.Model Component");
+            var data = ctx.App.Assets.GetData<VrmModelData>((uint)mRec["vrm"]!)
+                ?? throw new IcicleError(IcicleErrorCodes.BadState, "VRM asset is not ready.");
+
+            var weights = new float[VrmComponents.MaxExpressions];
+            var wObj = (JsonObject)p["weights"]!;
+            for (var i = 0; i < data.Expressions.Count; i++)
+            {
+                if (wObj.TryGetPropertyValue(data.Expressions[i].Name, out var vn) && JsonSchemaValidator.TryGetDouble(vn, out var v))
+                    weights[i] = Math.Clamp((float)v, 0f, 1f);
+            }
+
+            var existing = PosePreview.GetLiveFor(ctx.App.World, e);
+            var layer = new ExpressionPreviewLayer(
+                weights,
+                (world, write) =>
+                {
+                    world.Insert(e, VrmComponents.ExpressionPreview.Init(("weights", AnimationCodec.BoxArray(weights))));
+                    var byId = PosePreview.IndexTargets(world, e);
+                    foreach (var (nodeId, sumMap) in ComputeMorphBinds(data, weights))
+                    {
+                        if (!byId.TryGetValue(nodeId, out var te)) continue;
+                        var mRec2 = world.Get(te, AnimationComponents.MorphWeights);
+                        if (mRec2 is null) continue;
+                        var mw = AnimationCodec.ToFloatArray(mRec2["weights"]!);
+                        foreach (var (idx, val) in sumMap) mw[idx] = val;
+                        write(te, AnimationComponents.MorphWeights, new Dictionary<string, object?> { ["weights"] = AnimationCodec.BoxArray(mw) });
+                    }
+                },
+                world =>
+                {
+                    if (world.Alive(e)) world.Remove(e, VrmComponents.ExpressionPreview);
+                });
+
+            PosePreview.Repose(ctx.App.World, e, existing?.Pose, layer);
+            return new JsonObject { ["entity"] = e.Raw, ["active"] = true };
+        });
+
+    public static InspectionMethodDefinition ExpressionStateMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "vrm.expression_state",
+        "Reads the current Edit Mode VRM expression preview state (subscribable via since).",
+        InspectionEffect.Read,
+        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+        {
+            ["since"] = JsonSchemaValidator.IntegerSchema(0),
+        }),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            var cur = PosePreview.GetCurrent(ctx.App.World);
+            var cursor = PosePreview.GetCursor(ctx.App.World);
+            var since = JsonSchemaValidator.TryGetInt64(p["since"], out var s) ? s : -1L;
+            var changes = new JsonArray();
+            if ((since < 0 || cursor > since) && cur?.Expressions is not null)
+            {
+                changes.Add((JsonNode?)new JsonObject { ["entity"] = cur.Entity.Raw });
+            }
+            return new JsonObject
+            {
+                ["active"] = cur?.Expressions is not null,
+                ["entity"] = cur is not null ? JsonValue.Create(cur.Entity.Raw) : null,
+                ["changes"] = changes,
+                ["cursor"] = cursor,
+            };
+        });
+
+    private static Dictionary<uint, Entity> IndexTargets(Entity root, IHierarchy hierarchy, Query targets)
+    {
+        var map = new Dictionary<uint, Entity>();
+        void Visit(Entity e)
+        {
+            var tRow = targets.Get(e);
+            if (tRow is not null) map.TryAdd(tRow.GetField<uint>(AnimationComponents.AnimationTarget, "id"), e);
+            foreach (var child in hierarchy.Children(e)) Visit(child);
+        }
+        Visit(root);
+        return map;
+    }
+
+    private static TransformData ReadTransform(RowCursor row)
+    {
+        var tr = row.GetField<float[]>(CoreComponents.Transform, "translation");
+        var rot = row.GetField<float[]>(CoreComponents.Transform, "rotation");
+        var sc = row.GetField<float[]>(CoreComponents.Transform, "scale");
+        return new TransformData(
+            new Vector3(tr[0], tr[1], tr[2]),
+            new Vector4(rot[0], rot[1], rot[2], rot[3]),
+            new Vector3(sc[0], sc[1], sc[2]));
+    }
+
+    private static Vector3 ReadVec3(JsonNode? node, Vector3 fallback)
+    {
+        if (node is not JsonArray arr || arr.Count < 3) return fallback;
+        return new Vector3(
+            JsonSchemaValidator.TryGetDouble(arr[0], out var x) ? (float)x : fallback.X,
+            JsonSchemaValidator.TryGetDouble(arr[1], out var y) ? (float)y : fallback.Y,
+            JsonSchemaValidator.TryGetDouble(arr[2], out var z) ? (float)z : fallback.Z);
+    }
+
+    private static bool TryReadVec4(JsonNode? node, out Vector4 result)
+    {
+        if (node is JsonArray arr && arr.Count == 4 &&
+            JsonSchemaValidator.TryGetDouble(arr[0], out var x) &&
+            JsonSchemaValidator.TryGetDouble(arr[1], out var y) &&
+            JsonSchemaValidator.TryGetDouble(arr[2], out var z) &&
+            JsonSchemaValidator.TryGetDouble(arr[3], out var w))
+        {
+            result = new Vector4((float)x, (float)y, (float)z, (float)w);
+            return true;
+        }
+        result = default;
+        return false;
+    }
+
+    private static float[] ReadFloatArray(JsonNode? node, float[] fallback)
+    {
+        if (node is not JsonArray arr || arr.Count != fallback.Length) return (float[])fallback.Clone();
+        var res = new float[fallback.Length];
+        for (var i = 0; i < fallback.Length; i++)
+            res[i] = JsonSchemaValidator.TryGetDouble(arr[i], out var d) ? (float)d : fallback[i];
+        return res;
+    }
+
+    public static PluginDefinition Instance { get; } = new(
+        "icicle.vrm",
+        requires: [TransformPlugin.Instance, AnimationPlugin.Instance],
+        register:
+        [
+            VrmKind,
+            VrmComponents.Expressions,
+            VrmComponents.Model,
+            VrmComponents.ExpressionPreview,
+            VrmComponents.LookAt,
+            VrmComponents.SpringJoint,
+            VrmComponents.SpringChain,
+            VrmComponents.SpringColliderWorld,
+            VrmComponents.SpringCollider,
+            SpawnSpringsSystem,
+            LookAtSystem,
+            PrepareSpringBoneSystem,
+            SpringBoneSystem,
+            ExpressionsSystem,
+            PreviewExpressionsMethod,
+            ExpressionStateMethod,
+        ]);
+}

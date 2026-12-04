@@ -1,0 +1,171 @@
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace Icicle.Core.Protocol;
+
+/// <summary>Side-effect classification of an Inspection Protocol method call.</summary>
+public enum InspectionEffect
+{
+    Read,
+    Write,
+    Control,
+}
+
+public static class InspectionEffectExtensions
+{
+    public static string ToWireName(this InspectionEffect effect) => effect switch
+    {
+        InspectionEffect.Read => "read",
+        InspectionEffect.Write => "write",
+        InspectionEffect.Control => "control",
+        _ => throw new ArgumentOutOfRangeException(nameof(effect), effect, null),
+    };
+
+    /// <summary>
+    /// Computes the effective call class: a <see cref="InspectionEffect.Read"/> method promotes to
+    /// <see cref="InspectionEffect.Write"/> when any parameter named in <paramref name="writeParams"/> is supplied.
+    /// </summary>
+    public static InspectionEffect CallEffect(
+        InspectionEffect declared,
+        IReadOnlyList<string>? writeParams,
+        JsonObject? parameters)
+    {
+        if (declared != InspectionEffect.Read || writeParams is null || writeParams.Count == 0 || parameters is null)
+            return declared;
+        foreach (var name in writeParams)
+        {
+            if (parameters.TryGetPropertyValue(name, out var val) && val is not null)
+                return InspectionEffect.Write;
+        }
+        return InspectionEffect.Read;
+    }
+}
+
+/// <summary>Client connection capabilities passed into an Inspection Method handler.</summary>
+public sealed record InspectionConnection(
+    Action<string, JsonObject>? Notify = null,
+    CancellationToken CancellationToken = default)
+{
+    public static InspectionConnection None { get; } = new();
+}
+
+/// <summary>Invocation context supplied to an <see cref="InspectionMethodDefinition"/> handler.</summary>
+public sealed record InspectionContext(
+    App App,
+    InspectionConnection Connection);
+
+/// <summary>
+/// Registered JSON-RPC 2.0 Inspection Method (<c>icicle.inspection_method</c>).
+/// Replacement is contract-locked: <see cref="Effect"/>, <see cref="WriteParams"/>,
+/// <see cref="ParamsSchema"/>, and <see cref="ResultSchema"/> cannot change.
+/// </summary>
+public sealed partial class InspectionMethodDefinition : IDefinedEntry
+{
+    [GeneratedRegex(@"^[a-z][a-z0-9]*\.[a-z][a-z0-9_]*$")]
+    public static partial Regex MethodIdRegex();
+
+    public static RegistryKind<InspectionMethodDefinition> Kind { get; } = new(
+        "icicle.inspection_method",
+        [Verb.Add, Verb.Replace],
+        check: static m =>
+        {
+            if (!MethodIdRegex().IsMatch(m.Id))
+                return "method names look like <Namespace>.<snake_case>, such as world.get_components";
+            if (!JsonSchemaValidator.TryGetString(m.ParamsSchema["type"], out var t) || t != "object")
+                return "its params must be an object Schema";
+            var props = m.ParamsSchema["properties"] as JsonObject;
+            if (m.WriteParams is not null)
+            {
+                foreach (var wp in m.WriteParams)
+                {
+                    if (props is null || !props.ContainsKey(wp))
+                        return $"its write param \"{wp}\" is not one of its params";
+                }
+            }
+            return null;
+        },
+        checkReplace: static (old, next) =>
+        {
+            if (next.Effect != old.Effect)
+                return $"its effect must stay {old.Effect.ToWireName()}";
+            var oldWp = old.WriteParams is null ? string.Empty : string.Join('\0', old.WriteParams);
+            var nextWp = next.WriteParams is null ? string.Empty : string.Join('\0', next.WriteParams);
+            if (!string.Equals(oldWp, nextWp, StringComparison.Ordinal))
+                return $"its write params must stay {(old.WriteParams is { Count: > 0 } ? string.Join(", ", old.WriteParams) : "none")}";
+            if (!string.Equals(JsonUtil.ToCompactJson(old.ParamsSchema), JsonUtil.ToCompactJson(next.ParamsSchema), StringComparison.Ordinal) ||
+                !string.Equals(JsonUtil.ToCompactJson(old.ResultSchema), JsonUtil.ToCompactJson(next.ResultSchema), StringComparison.Ordinal))
+            {
+                return "its params and result Schemas must stay the same";
+            }
+            return null;
+        });
+
+    private readonly Func<JsonObject, InspectionContext, JsonNode?>? _syncHandler;
+    private readonly Func<JsonObject, InspectionContext, ValueTask<JsonNode?>> _asyncHandler;
+
+    private InspectionMethodDefinition(
+        string id,
+        string summary,
+        InspectionEffect effect,
+        JsonObject paramsSchema,
+        JsonObject resultSchema,
+        IReadOnlyList<string>? writeParams,
+        Func<JsonObject, InspectionContext, JsonNode?>? syncHandler,
+        Func<JsonObject, InspectionContext, ValueTask<JsonNode?>> asyncHandler)
+    {
+        Id = id;
+        Summary = summary;
+        Effect = effect;
+        ParamsSchema = (JsonObject)paramsSchema.DeepClone();
+        ResultSchema = (JsonObject)resultSchema.DeepClone();
+        WriteParams = writeParams is null ? null : [.. writeParams];
+        _syncHandler = syncHandler;
+        _asyncHandler = asyncHandler;
+    }
+
+    public string Id { get; }
+    public string Summary { get; }
+    public InspectionEffect Effect { get; }
+    public IReadOnlyList<string>? WriteParams { get; }
+    public JsonObject ParamsSchema { get; }
+    public JsonObject ResultSchema { get; }
+    public bool IsSynchronous => _syncHandler is not null;
+
+    public ValueTask<JsonNode?> InvokeAsync(JsonObject parameters, InspectionContext context) =>
+        _asyncHandler(parameters, context);
+
+    public JsonNode? InvokeSync(JsonObject parameters, InspectionContext context) =>
+        _syncHandler is not null
+            ? _syncHandler(parameters, context)
+            : throw new InvalidOperationException($"Inspection method \"{Id}\" is asynchronous and cannot be polled synchronously.");
+
+    IRegistryKind IDefinedEntry.Kind => Kind;
+    public void Apply(IAppBuilder app) => app.Add(Kind, this);
+
+    public static InspectionMethodDefinition DefineSync(
+        string id,
+        string summary,
+        InspectionEffect effect,
+        JsonObject paramsSchema,
+        JsonObject resultSchema,
+        Func<JsonObject, InspectionContext, JsonNode?> handler,
+        IReadOnlyList<string>? writeParams = null) =>
+        new(id, summary, effect, paramsSchema, resultSchema, writeParams, handler,
+            (p, ctx) => ValueTask.FromResult(handler(p, ctx)));
+
+    public static InspectionMethodDefinition DefineAsync(
+        string id,
+        string summary,
+        InspectionEffect effect,
+        JsonObject paramsSchema,
+        JsonObject resultSchema,
+        Func<JsonObject, InspectionContext, ValueTask<JsonNode?>> handler,
+        IReadOnlyList<string>? writeParams = null) =>
+        new(id, summary, effect, paramsSchema, resultSchema, writeParams, null, handler);
+
+    public InspectionMethodDefinition WithHandler(Func<JsonObject, InspectionContext, JsonNode?> handler) =>
+        DefineSync(Id, Summary, Effect, ParamsSchema, ResultSchema, handler, WriteParams);
+
+    public InspectionMethodDefinition WithAsyncHandler(Func<JsonObject, InspectionContext, ValueTask<JsonNode?>> handler) =>
+        DefineAsync(Id, Summary, Effect, ParamsSchema, ResultSchema, handler, WriteParams);
+}

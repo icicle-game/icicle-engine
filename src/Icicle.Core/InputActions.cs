@@ -53,6 +53,7 @@ public static class HostInputPlugin
     public static SystemDefinition DrainSystem { get; } = SystemDefinition.Define(
         DrainSystemId,
         on: CoreSchedules.First,
+        after: [SceneCodec.SpawnSceneInstancesSystemId],
         edit: EditPolicy.Run,
         pinned: true,
         paramsMap: new() { ["frame"] = SystemParam.Res(InputFrame) },

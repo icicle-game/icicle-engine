@@ -1,0 +1,381 @@
+using System.Text.Json.Nodes;
+
+namespace Icicle.Core.Protocol;
+
+/// <summary>Description of one App hosted by a multi-App Host (reported by <c>host.apps</c> and <c>host.apps_changed</c>).</summary>
+public sealed record HostAppInfo(
+    string AppId,
+    string Mode,
+    string Role,
+    string Game,
+    string Executor,
+    int Generation,
+    string Instance,
+    string Status,
+    string? LastError = null,
+    int? CodeChanges = null)
+{
+    public JsonObject ToJson()
+    {
+        var obj = new JsonObject
+        {
+            ["appId"] = AppId,
+            ["mode"] = Mode,
+            ["role"] = Role,
+            ["game"] = Game,
+            ["executor"] = Executor,
+            ["generation"] = Generation,
+            ["instance"] = Instance,
+            ["status"] = Status,
+        };
+        if (LastError is not null) obj["lastError"] = LastError;
+        if (CodeChanges.HasValue) obj["codeChanges"] = CodeChanges.Value;
+        return obj;
+    }
+}
+
+/// <summary>One Host-level JSON-RPC 2.0 method (<c>host.&lt;snake_case&gt;</c>).</summary>
+public sealed class HostMethodDefinition(
+    string id,
+    string summary,
+    InspectionEffect effect,
+    JsonObject paramsSchema,
+    JsonObject resultSchema,
+    Func<JsonObject, ValueTask<JsonNode?>> handler)
+{
+    public string Id { get; } = id;
+    public string Summary { get; } = summary;
+    public InspectionEffect Effect { get; } = effect;
+    public JsonObject ParamsSchema { get; } = paramsSchema;
+    public JsonObject ResultSchema { get; } = resultSchema;
+    public Func<JsonObject, ValueTask<JsonNode?>> Handler { get; } = handler;
+}
+
+/// <summary>
+/// Callbacks supplied by a Host to build its standard 16 <c>host.*</c> methods.
+/// <see cref="Apps"/> and <see cref="Project"/> are required; the other 14 are omitted when unsupported.
+/// </summary>
+public sealed class HostHandlers
+{
+    public required Func<JsonObject, ValueTask<JsonNode?>> Apps { get; init; }
+    public required Func<JsonObject, ValueTask<JsonNode?>> Project { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? OpenProject { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? CloseProject { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? CreateApp { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? DisposeApp { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? RebuildApp { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? AddWindow { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? RemoveWindow { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? Window { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? WindowControl { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? SetInputFocus { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? ImportFiles { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? Reveal { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? OpenCode { get; init; }
+    public Func<JsonObject, ValueTask<JsonNode?>>? PickFiles { get; init; }
+}
+
+/// <summary>Builds the 16 standard <c>host.*</c> methods, <c>host.apps_changed</c> notifications, and <see cref="ServeHost"/> router.</summary>
+public static class HostMethods
+{
+    public static IReadOnlyList<string> StandardNames { get; } =
+    [
+        "host.apps",
+        "host.project",
+        "host.open_project",
+        "host.close_project",
+        "host.create_app",
+        "host.dispose_app",
+        "host.rebuild_app",
+        "host.add_window",
+        "host.remove_window",
+        "host.window",
+        "host.window_control",
+        "host.set_input_focus",
+        "host.import_files",
+        "host.reveal",
+        "host.open_code",
+        "host.pick_files",
+    ];
+
+    public static IReadOnlyList<HostMethodDefinition> Create(HostHandlers h)
+    {
+        ArgumentNullException.ThrowIfNull(h);
+        var list = new List<HostMethodDefinition>(16)
+        {
+            new("host.apps", "Lists the Host's Apps with mode, role, game, executor, generation, instance, and status.",
+                InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), new JsonObject { ["type"] = "array" }, h.Apps),
+            new("host.project", "Returns the Project Manifest of the currently opened Project.",
+                InspectionEffect.Read, JsonSchemaValidator.EmptyObjectSchema(), JsonSchemaValidator.OpenObjectSchema(), h.Project),
+        };
+
+        var empty = JsonSchemaValidator.EmptyObjectSchema();
+        var open = JsonSchemaValidator.OpenObjectSchema();
+        var str = JsonSchemaValidator.StringSchema();
+        var nullRes = new JsonObject { ["type"] = "null" };
+        var appIdParams = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["appId"] = str }, ["appId"]);
+        var appWinParams = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["appId"] = str, ["window"] = str }, ["appId", "window"]);
+        var execSchema = new JsonObject
+        {
+            ["anyOf"] = new JsonArray(
+                JsonSchemaValidator.EnumSchema("auto", "single", "parallel"),
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["module"] = str, ["export"] = str }, ["module", "export"])),
+        };
+
+        if (h.OpenProject is not null)
+        {
+            list.Add(new("host.open_project", "Opens the Project at path on the Host.",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["path"] = str }, ["path"]),
+                open, h.OpenProject));
+        }
+        if (h.CloseProject is not null)
+        {
+            list.Add(new("host.close_project", "Closes the currently open Project and disposes its Game Apps.",
+                InspectionEffect.Control, empty, nullRes, h.CloseProject));
+        }
+        if (h.CreateApp is not null)
+        {
+            var createHandler = h.CreateApp;
+            list.Add(new("host.create_app", "Builds and starts an App, optionally loading scene or cloning sceneFrom (mutually exclusive).",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["appId"] = str,
+                    ["mode"] = JsonSchemaValidator.EnumSchema("edit", "play"),
+                    ["scene"] = str,
+                    ["sceneFrom"] = str,
+                    ["paused"] = JsonSchemaValidator.BoolSchema(),
+                    ["executor"] = execSchema,
+                }, ["appId", "mode"]),
+                open,
+                p =>
+                {
+                    if (p.ContainsKey("scene") && p["scene"] is not null && p.ContainsKey("sceneFrom") && p["sceneFrom"] is not null)
+                        throw IcicleError.InvalidParams("sceneFrom", "must be left out when scene is given");
+                    return createHandler(p);
+                }));
+        }
+        if (h.DisposeApp is not null)
+        {
+            list.Add(new("host.dispose_app", "Disposes and removes a hosted App.",
+                InspectionEffect.Control, appIdParams, nullRes, h.DisposeApp));
+        }
+        if (h.RebuildApp is not null)
+        {
+            list.Add(new("host.rebuild_app", "Rebuilds a hosted App from current source files.",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["appId"] = str,
+                    ["keepWorld"] = JsonSchemaValidator.BoolSchema(),
+                }, ["appId"]),
+                open, h.RebuildApp));
+        }
+        if (h.AddWindow is not null)
+        {
+            list.Add(new("host.add_window", "Creates a window for an App.",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["appId"] = str,
+                    ["window"] = str,
+                    ["title"] = str,
+                    ["width"] = JsonSchemaValidator.IntegerSchema(1),
+                    ["height"] = JsonSchemaValidator.IntegerSchema(1),
+                }, ["appId", "window"], additionalProperties: true),
+                open, h.AddWindow));
+        }
+        if (h.RemoveWindow is not null)
+        {
+            list.Add(new("host.remove_window", "Closes and removes a window from an App.",
+                InspectionEffect.Control, appWinParams, nullRes, h.RemoveWindow));
+        }
+        if (h.Window is not null)
+        {
+            list.Add(new("host.window", "Reads window state and dimensions.",
+                InspectionEffect.Read, appWinParams, open, h.Window));
+        }
+        if (h.WindowControl is not null)
+        {
+            list.Add(new("host.window_control", "Controls window state (minimize/maximize/fullscreen/restore/close/resize/start_move/start_resize).",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["appId"] = str,
+                    ["window"] = str,
+                    ["action"] = JsonSchemaValidator.EnumSchema("minimize", "maximize", "fullscreen", "restore", "close", "resize", "start_move", "start_resize"),
+                    ["width"] = JsonSchemaValidator.IntegerSchema(1),
+                    ["height"] = JsonSchemaValidator.IntegerSchema(1),
+                    ["edge"] = str,
+                }, ["appId", "window", "action"]),
+                open, h.WindowControl));
+        }
+        if (h.SetInputFocus is not null)
+        {
+            list.Add(new("host.set_input_focus", "Routes input focus to the specified App and window.",
+                InspectionEffect.Control, appWinParams, nullRes, h.SetInputFocus));
+        }
+        if (h.ImportFiles is not null)
+        {
+            list.Add(new("host.import_files", "Imports external source files into the active Project.",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["paths"] = JsonSchemaValidator.ArraySchema(str),
+                    ["destination"] = str,
+                }, ["paths"]),
+                open, h.ImportFiles));
+        }
+        if (h.Reveal is not null)
+        {
+            list.Add(new("host.reveal", "Reveals a Project or theme path in the OS file manager.",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["path"] = str,
+                    ["root"] = JsonSchemaValidator.EnumSchema("project", "themes"),
+                }, ["path"]),
+                nullRes, h.Reveal));
+        }
+        if (h.OpenCode is not null)
+        {
+            list.Add(new("host.open_code", "Opens a code file in the configured external editor.",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["path"] = str,
+                    ["line"] = JsonSchemaValidator.IntegerSchema(1),
+                    ["column"] = JsonSchemaValidator.IntegerSchema(1),
+                }, ["path"]),
+                nullRes, h.OpenCode));
+        }
+        if (h.PickFiles is not null)
+        {
+            list.Add(new("host.pick_files", "Opens a native file/folder picker dialog.",
+                InspectionEffect.Control,
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["folder"] = JsonSchemaValidator.BoolSchema(),
+                    ["multiple"] = JsonSchemaValidator.BoolSchema(),
+                }),
+                JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["paths"] = JsonSchemaValidator.ArraySchema(str) }, ["paths"]),
+                h.PickFiles));
+        }
+
+        return list;
+    }
+
+    /// <summary>Serializes the <c>host.apps_changed</c> JSON-RPC 2.0 notification.</summary>
+    public static string AppsChangedNotification(IEnumerable<HostAppInfo> apps)
+    {
+        var arr = new JsonArray();
+        foreach (var app in apps) arr.Add((JsonNode?)app.ToJson());
+        var notif = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["method"] = "host.apps_changed",
+            ["params"] = new JsonObject { ["apps"] = arr },
+        };
+        return JsonUtil.ToCompactJson(notif);
+    }
+
+    private static bool TargetsHost(string message)
+    {
+        JsonNode? parsed;
+        try { parsed = JsonNode.Parse(message); }
+        catch { return false; }
+
+        static bool OneForHost(JsonNode? n) =>
+            n is JsonObject obj &&
+            JsonSchemaValidator.TryGetString(obj["method"], out var m) &&
+            (m == "rpc.discover" || m.StartsWith("host.", StringComparison.Ordinal));
+
+        if (parsed is JsonArray arr) return arr.Any(OneForHost);
+        return OneForHost(parsed);
+    }
+
+    /// <summary>
+    /// Routes <c>host.*</c> calls and merges <c>rpc.discover</c> (annotating Host methods with
+    /// <c>x-icicle-plugin: "icicle.host"</c>). Pure App messages (including batches) pass through intact.
+    /// </summary>
+    public static ProtocolSend ServeHost(
+        IReadOnlyList<HostMethodDefinition> methods,
+        ProtocolSend? app = null,
+        bool readOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(methods);
+        var byId = methods.ToDictionary(static m => m.Id, StringComparer.Ordinal);
+        var client = app is null ? null : new ProtocolClient(app);
+
+        var router = InspectionServer.WrapJsonRpc(async (method, parameters) =>
+        {
+            if (byId.TryGetValue(method, out var hm))
+            {
+                return await InspectionServer.RunMethodAsync(
+                    hm.Id,
+                    hm.Effect,
+                    null,
+                    hm.ParamsSchema,
+                    parameters,
+                    readOnly,
+                    () => hm.Handler(parameters)).ConfigureAwait(false);
+            }
+
+            if (method == "rpc.discover")
+            {
+                JsonObject doc;
+                if (client is not null)
+                {
+                    doc = await client.CallAsync("rpc.discover", cancellationToken: cancellationToken).ConfigureAwait(false) as JsonObject
+                        ?? new JsonObject { ["openrpc"] = "1.3.2", ["info"] = new JsonObject { ["title"] = "icicle", ["version"] = "0.0.0" }, ["methods"] = new JsonArray() };
+                }
+                else
+                {
+                    doc = new JsonObject
+                    {
+                        ["openrpc"] = "1.3.2",
+                        ["info"] = new JsonObject { ["title"] = "icicle", ["version"] = "0.0.0" },
+                        ["methods"] = new JsonArray(),
+                    };
+                }
+
+                var combined = new List<(string Name, JsonObject Doc)>();
+                if (doc["methods"] is JsonArray existing)
+                {
+                    foreach (var item in existing)
+                    {
+                        if (item is JsonObject io && JsonSchemaValidator.TryGetString(io["name"], out var n))
+                            combined.Add((n, (JsonObject)io.DeepClone()));
+                    }
+                }
+                foreach (var m in methods)
+                {
+                    combined.Add((m.Id, InspectionServer.DescribeMethod(m.Id, m.Summary, m.Effect, null, m.ParamsSchema, m.ResultSchema, "icicle.host")));
+                }
+                combined.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+                var sortedArr = new JsonArray();
+                foreach (var (_, md) in combined) sortedArr.Add((JsonNode?)md);
+                doc["methods"] = sortedArr;
+                return doc;
+            }
+
+            if (client is null)
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.MethodNotFound,
+                    $"Method \"{method}\" is not registered.",
+                    new JsonObject { ["candidates"] = JsonUtil.StringArray(RegistryRules.Closest(method, byId.Keys)) },
+                    hint: "This endpoint has no App: create one with host.create_app, then call it at its appId.");
+            }
+
+            return await client.CallAsync(method, parameters, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+        return (message, ct) =>
+            app is not null && !cancellationToken.IsCancellationRequested && !TargetsHost(message)
+                ? app(message, ct)
+                : router(message, ct);
+    }
+}

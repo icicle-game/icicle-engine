@@ -145,7 +145,7 @@ public static class WorldHasher
         }
     }
 
-    private static (List<Entity> Entities, List<int> Ranks) CollectCovered(World world)
+    internal static (List<Entity> Entities, List<int> Ranks) CollectCovered(World world)
     {
         var entities = new List<Entity>();
         var ranks = new List<int>();
@@ -344,20 +344,28 @@ public static class WorldHasher
         return (order, cls);
     }
 
-    /// <summary>
-    /// Computes the canonical 16-hex-character FNV-1a 64-bit hash of <paramref name="world"/>.
-    /// Pass <paramref name="assetRefResolver"/> to map non-zero Asset handles to their canonical
-    /// reference string or anonymous inline JSON representation.
-    /// </summary>
-    public static WorldHashResult Compute(World world, Func<uint, string>? assetRefResolver = null)
+    internal sealed record CanonicalSnapshot(
+        WorldCoverage Coverage,
+        List<Entity> Entities,
+        Dictionary<Entity, int> EntityIndex,
+        uint[][] Records,
+        int[][] Targets,
+        int[] Order,
+        int[] Position,
+        Func<uint, string>? Resolver);
+
+    internal static CanonicalSnapshot ComputeCanonical(World world, Func<uint, string>? assetRefResolver = null)
     {
-        ArgumentNullException.ThrowIfNull(world);
+        var resolver = assetRefResolver;
+        if (resolver is null && AssetStore.Of(world) is { } store)
+            resolver = store.ResolveCanonicalForHash;
+
         var cov = GetCoverage(world.Registry);
         var (entities, ranks) = CollectCovered(world);
         var entityIndex = new Dictionary<Entity, int>(entities.Count);
         for (var i = 0; i < entities.Count; i++) entityIndex[entities[i]] = i;
 
-        var writer = new WordWriter(assetRefResolver);
+        var writer = new WordWriter(resolver);
         var records = new uint[entities.Count][];
         var targets = new int[entities.Count][];
 
@@ -391,6 +399,26 @@ public static class WorldHasher
         }
 
         var (order, position) = CanonicalOrder(records, targets);
+        return new CanonicalSnapshot(cov, entities, entityIndex, records, targets, order, position, resolver);
+    }
+
+    /// <summary>
+    /// Computes the canonical 16-hex-character FNV-1a 64-bit hash of <paramref name="world"/>.
+    /// Pass <paramref name="assetRefResolver"/> to map non-zero Asset handles to their canonical
+    /// reference string or anonymous inline JSON representation; when omitted, uses the World's <see cref="AssetStore"/> if present.
+    /// </summary>
+    public static WorldHashResult Compute(World world, Func<uint, string>? assetRefResolver = null)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        var snap = ComputeCanonical(world, assetRefResolver);
+        var cov = snap.Coverage;
+        var entities = snap.Entities;
+        var entityIndex = snap.EntityIndex;
+        var records = snap.Records;
+        var targets = snap.Targets;
+        var order = snap.Order;
+        var position = snap.Position;
+        var writer = new WordWriter(snap.Resolver);
         uint RankOf(int t) => t < 0 ? unchecked((uint)Entity.None.Raw) : (uint)position[t];
         Entity ResourceEntityRank(Entity e) =>
             entityIndex.TryGetValue(e, out var idx) ? new Entity((ulong)position[idx]) : Entity.None;

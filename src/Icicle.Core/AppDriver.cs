@@ -53,6 +53,9 @@ public sealed class AppDriver : IRedrawRequest
     public static bool? GetPaused(App app) =>
         ActiveDrivers.TryGetValue(app, out var drv) ? drv._paused : null;
 
+    internal static AppDriver? TryGet(App app) =>
+        ActiveDrivers.TryGetValue(app, out var drv) ? drv : null;
+
     public static AppDriver Start(
         App app,
         Action<Action<double>> requestFrame,

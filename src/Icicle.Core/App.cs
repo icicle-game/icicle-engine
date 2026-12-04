@@ -72,10 +72,19 @@ public sealed class App : IAsyncDisposable
         items.Add(CoreResources.Rng);
         items.Add(CoreResources.FramePacing);
         items.Add(CoreResources.StepNumber);
+        items.Add(CoreResources.Assets);
         items.Add(CoreResources.RedrawRequest);
         items.Add(CoreResources.ScreenMessages);
         items.Add(CoreComponents.ChildOf);
         items.Add(CoreComponents.SceneId);
+        items.Add(SceneComponents.SceneInstance);
+        items.Add(SceneComponents.SpawnedScene);
+        items.Add(CoreMessages.AssetEvent);
+        items.Add(SceneComponents.SceneAssetKind);
+        items.Add(CodeAssetKinds.Script);
+        items.Add(CodeAssetKinds.Shader);
+        items.Add(AssetStore.ApplyLoadsSystem);
+        items.Add(SceneCodec.SpawnSceneInstancesSystem);
         items.Add(CorePerfCounters.EntityCount);
 
         return new PluginDefinition(
@@ -118,6 +127,7 @@ public sealed class App : IAsyncDisposable
         IReadOnlyList<ResolvedPlugin> plugins,
         IRegistry registry,
         World world,
+        AssetStore assets,
         IReadOnlyList<FrozenSchedule> schedules,
         ScheduleReport scheduleReport,
         RegistryReport registryReport,
@@ -135,6 +145,7 @@ public sealed class App : IAsyncDisposable
         Instance = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(8));
         Registry = registry;
         World = world;
+        Assets = assets;
         Log = log;
         Profiles = profiles;
         _plugins = plugins;
@@ -155,7 +166,11 @@ public sealed class App : IAsyncDisposable
     public int Threads { get; }
     public IRegistry Registry { get; }
     public World World { get; }
+    public AssetStore Assets { get; }
+    public Protocol.InspectionServer? Inspection { get; private set; }
     public EngineLog Log { get; }
+    public uint Seed => ReadUInt(_plugins[0].Config, "seed", 0u);
+    public string ExecutorKind => _executor.Kind;
     public StepProfile Profile => _profile;
     public RingFeed<StepProfileEntry> Profiles { get; }
     public bool Stepping => _stepping;
@@ -240,6 +255,8 @@ public sealed class App : IAsyncDisposable
 
             uint ReadFrame() => world.GetResourceWords(CoreResources.Time)[2];
             var log = new EngineLog(ReadFrame);
+            var assets = new AssetStore(assembled.Registry, host.Files, msg => log.Write(LogLevel.Warn, "icicle.asset", msg));
+            world.InsertObjectResource(CoreResources.Assets, assets);
 
             App? created = null;
             var screen = new ScreenState(
@@ -294,8 +311,13 @@ public sealed class App : IAsyncDisposable
             var threads = useParallel ? workers : 1;
             created = new App(
                 mode, host, threads, assembled.Resolution.Plugins,
-                assembled.Registry, world, assembled.Schedules, assembled.ScheduleReport,
+                assembled.Registry, world, assets, assembled.Schedules, assembled.ScheduleReport,
                 registryReport, executor, runs, log, screen, stepNumber, collectProfile, profiles);
+            if (assembled.Registry.GetEntries(Protocol.InspectionMethodDefinition.Kind)
+                .Any(static e => string.Equals(e.Plugin, Protocol.InspectionPlugin.Name, StringComparison.Ordinal)))
+            {
+                created.Inspection = new Protocol.InspectionServer(created);
+            }
             return created;
         }
         catch
@@ -391,6 +413,8 @@ public sealed class App : IAsyncDisposable
 
         AssertStarting();
         await _executor.StartAsync(cancellationToken).ConfigureAwait(false);
+        AssertStarting();
+        await Assets.StartIdsAsync(cancellationToken).ConfigureAwait(false);
         foreach (var rp in _plugins)
         {
             AssertStarting();
@@ -590,6 +614,7 @@ public sealed class App : IAsyncDisposable
         }
 
         SafeDispose(_executor.Dispose);
+        SafeDispose(Assets.Dispose);
         SafeDispose(_screen.Dispose);
         SafeDispose(World.Dispose);
 

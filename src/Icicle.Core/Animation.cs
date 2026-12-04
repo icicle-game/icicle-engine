@@ -1,0 +1,1506 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Icicle.Core.Protocol;
+
+namespace Icicle.Core;
+
+public enum AnimationInterpolation
+{
+    Step,
+    Linear,
+    CubicSpline,
+}
+
+public static class AnimationInterpolationExtensions
+{
+    public static string ToWireName(this AnimationInterpolation interp) => interp switch
+    {
+        AnimationInterpolation.Step => "step",
+        AnimationInterpolation.Linear => "linear",
+        AnimationInterpolation.CubicSpline => "cubicSpline",
+        _ => throw new ArgumentOutOfRangeException(nameof(interp), interp, null),
+    };
+
+    public static AnimationInterpolation Parse(string? text) => text switch
+    {
+        null or "" or "linear" => AnimationInterpolation.Linear,
+        "step" => AnimationInterpolation.Step,
+        "cubicSpline" => AnimationInterpolation.CubicSpline,
+        _ => throw new FormatException($"Unknown animation interpolation \"{text}\"."),
+    };
+}
+
+/// <summary>Raw channel data used when authoring or encoding an <see cref="AnimationClip"/>.</summary>
+public sealed record AnimationChannelData(
+    uint Target,
+    string Path,
+    float[] Times,
+    float[] Values,
+    AnimationInterpolation Interpolation = AnimationInterpolation.Linear);
+
+/// <summary>Authoring model for an <c>.anim</c> TOML or binary clip.</summary>
+public sealed record AnimationClipData(
+    IReadOnlyList<AnimationChannelData> Channels,
+    float? Duration = null,
+    IReadOnlyDictionary<uint, string>? TargetPaths = null);
+
+/// <summary>Resolved channel inside a loaded <see cref="AnimationClip"/>.</summary>
+public sealed record AnimationChannel(
+    uint Target,
+    string Path,
+    AnimationInterpolation Interpolation,
+    float[] Times,
+    float[] Values,
+    string Component,
+    string Field,
+    int Start,
+    int Stride,
+    bool IsRotation,
+    bool IsInteger);
+
+/// <summary>Decoded <c>icicle.animationClip</c> asset sorted by <c>(Target asc, Path asc)</c>.</summary>
+public sealed record AnimationClip(
+    float Duration,
+    IReadOnlyList<AnimationChannel> Channels,
+    IReadOnlyDictionary<uint, string>? TargetPaths = null);
+
+/// <summary>Built-in skeleton, skinning, morph, and animation playback components.</summary>
+public static class AnimationComponents
+{
+    public const int MaxMorphWeights = 128;
+    public const int PlayerSlots = 4;
+
+    public static ComponentDefinition Skeleton { get; } = ComponentDefinition.DefineTag("icicle.Skeleton");
+
+    public static ComponentDefinition Joint { get; } = ComponentDefinition.Define(
+        "icicle.Joint",
+        ComponentSchema.Create(
+            ("skeleton", FieldSchema.EntityRef),
+            ("index", FieldSchema.U32)),
+        requires: [CoreComponents.Transform]);
+
+    public static ComponentDefinition SkinnedMesh { get; } = ComponentDefinition.Define(
+        "icicle.SkinnedMesh",
+        ComponentSchema.Create(("skeleton", FieldSchema.EntityRef)));
+
+    public static ComponentDefinition MorphWeights { get; } = ComponentDefinition.Define(
+        "icicle.MorphWeights",
+        ComponentSchema.Create(
+            ("weights", FieldSchema.Array(FieldSchema.F32, MaxMorphWeights).Animatable())));
+
+    public static ComponentDefinition AnimationTarget { get; } = ComponentDefinition.Define(
+        "icicle.AnimationTarget",
+        ComponentSchema.Create(
+            ("player", FieldSchema.EntityRef.Default(Entity.None)),
+            ("id", FieldSchema.U32)));
+
+    public static ComponentDefinition AnimationPlayer { get; } = ComponentDefinition.Define(
+        "icicle.AnimationPlayer",
+        ComponentSchema.Create(
+            ("clip", FieldSchema.Array(FieldSchema.AssetRef("icicle.animationClip"), PlayerSlots)),
+            ("time", FieldSchema.Array(FieldSchema.F32, PlayerSlots)),
+            ("speed", FieldSchema.Array(FieldSchema.F32, PlayerSlots).Default(new object[] { 1f, 1f, 1f, 1f })),
+            ("weight", FieldSchema.Array(FieldSchema.F32, PlayerSlots)),
+            ("weightRate", FieldSchema.Array(FieldSchema.F32, PlayerSlots)),
+            ("mode", FieldSchema.Array(FieldSchema.EnumOf("loop", "once"), PlayerSlots))));
+
+    public static MessageDefinition AnimationFinished { get; } = MessageDefinition.Define(
+        "icicle.AnimationFinished",
+        ComponentSchema.Create(
+            ("player", FieldSchema.EntityRef),
+            ("slot", FieldSchema.U32)));
+}
+
+/// <summary>Binary &amp; <c>.anim</c> TOML encoding, property path resolution, keyframe sampling, and playback helpers.</summary>
+public static partial class AnimationCodec
+{
+    private static readonly Dictionary<string, string> Aliases = new(StringComparer.Ordinal)
+    {
+        ["translation"] = "icicle.Transform.translation",
+        ["rotation"] = "icicle.Transform.rotation",
+        ["scale"] = "icicle.Transform.scale",
+        ["morphWeights"] = "icicle.MorphWeights.weights",
+    };
+
+    [GeneratedRegex(@"^(.+)\.(\w+)(?:\[(\d+)\])?$")]
+    private static partial Regex PropertyPathRegex();
+
+    private static readonly JsonObject AnimTomlSchema = new()
+    {
+        ["properties"] = new JsonObject
+        {
+            ["duration"] = new JsonObject { ["type"] = "number" },
+            ["targetPaths"] = new JsonObject { ["type"] = "object" },
+            ["channels"] = new JsonObject
+            {
+                ["type"] = "array",
+                ["items"] = new JsonObject
+                {
+                    ["type"] = "object",
+                    ["properties"] = new JsonObject
+                    {
+                        ["target"] = new JsonObject { ["type"] = "integer" },
+                        ["path"] = new JsonObject { ["type"] = "string" },
+                        ["interpolation"] = new JsonObject { ["type"] = "string" },
+                        ["times"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" } },
+                        ["values"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" } },
+                    },
+                },
+            },
+        },
+    };
+
+    /// <summary>Computes the FNV-1a 32-bit Target Id for a node name path.</summary>
+    public static uint TargetId(string namePath) => Fnv1a.Hash32Value(namePath);
+
+    /// <summary>Encodes an <see cref="AnimationClipData"/> into canonical <c>.anim</c> TOML text.</summary>
+    public static string ToToml(AnimationClipData clip)
+    {
+        var duration = clip.Duration ?? ComputeDuration(clip.Channels);
+        var doc = new JsonObject { ["duration"] = ValueCodec.ShortestF32(duration) };
+        if (clip.TargetPaths is { Count: > 0 })
+        {
+            var tp = new JsonObject();
+            foreach (var (k, v) in clip.TargetPaths.OrderBy(static kv => kv.Key))
+                tp[k.ToString(CultureInfo.InvariantCulture)] = v;
+            doc["targetPaths"] = tp;
+        }
+        var chArr = new JsonArray();
+        foreach (var ch in clip.Channels)
+        {
+            var times = new JsonArray();
+            foreach (var t in ch.Times) times.Add((JsonNode?)JsonValue.Create(ValueCodec.ShortestF32(t)));
+            var vals = new JsonArray();
+            foreach (var v in ch.Values) vals.Add((JsonNode?)JsonValue.Create(ValueCodec.ShortestF32(v)));
+            chArr.Add((JsonNode?)new JsonObject
+            {
+                ["target"] = ch.Target,
+                ["path"] = ch.Path,
+                ["interpolation"] = ch.Interpolation.ToWireName(),
+                ["times"] = times,
+                ["values"] = vals,
+            });
+        }
+        doc["channels"] = chArr;
+        return TomlEmitter.Emit(doc, AnimTomlSchema);
+    }
+
+    public static AnimationClipData FromToml(string text, string path = "<anim>")
+    {
+        var doc = TomlParser.Parse(AssetId.WithoutAssetId(text));
+        return FromJson(doc, path);
+    }
+
+    public static AnimationClipData FromJson(JsonObject doc, string path = "<anim>")
+    {
+        if (doc["channels"] is not JsonArray chArr)
+            throw new FormatException($"\"{path}\" must hold channels, each with times and values arrays.");
+        var channels = new List<AnimationChannelData>(chArr.Count);
+        foreach (var item in chArr)
+        {
+            if (item is not JsonObject co || co["times"] is not JsonArray tArr || co["values"] is not JsonArray vArr)
+                throw new FormatException($"\"{path}\" must hold channels, each with times and values arrays.");
+            if (!JsonSchemaValidator.TryGetInt64(co["target"], out var tgt) || tgt < 0 || tgt > uint.MaxValue)
+                throw new FormatException($"\"{path}\" channel target must be a u32.");
+            if (!JsonSchemaValidator.TryGetString(co["path"], out var cPath))
+                throw new FormatException($"\"{path}\" channel path must be a string.");
+            var interpStr = JsonSchemaValidator.TryGetString(co["interpolation"], out var isStr) ? isStr : null;
+            var interp = AnimationInterpolationExtensions.Parse(interpStr);
+            var times = new float[tArr.Count];
+            for (var i = 0; i < tArr.Count; i++)
+                times[i] = JsonSchemaValidator.TryGetDouble(tArr[i], out var td) ? (float)td : float.NaN;
+            var vals = new float[vArr.Count];
+            for (var i = 0; i < vArr.Count; i++)
+                vals[i] = JsonSchemaValidator.TryGetDouble(vArr[i], out var vd) ? (float)vd : float.NaN;
+            channels.Add(new AnimationChannelData((uint)tgt, cPath, times, vals, interp));
+        }
+
+        float? duration = JsonSchemaValidator.TryGetDouble(doc["duration"], out var dur) ? (float)dur : null;
+        Dictionary<uint, string>? targetPaths = null;
+        if (doc["targetPaths"] is JsonObject tpObj)
+        {
+            targetPaths = [];
+            foreach (var (k, v) in tpObj)
+            {
+                if (uint.TryParse(k, CultureInfo.InvariantCulture, out var id) && JsonSchemaValidator.TryGetString(v, out var name))
+                    targetPaths[id] = name;
+            }
+        }
+        return new AnimationClipData(channels, duration, targetPaths);
+    }
+
+    /// <summary>Encodes an <see cref="AnimationClipData"/> into the binary wire format: <c>[u32 headerLen][JSON header padded to 4B][Float32 times+values]</c>.</summary>
+    public static byte[] EncodeBinary(AnimationClipData clip)
+    {
+        var duration = clip.Duration ?? ComputeDuration(clip.Channels);
+        var chArr = new JsonArray();
+        var totalFloats = 0;
+        foreach (var c in clip.Channels)
+        {
+            chArr.Add((JsonNode?)new JsonObject
+            {
+                ["target"] = c.Target,
+                ["path"] = c.Path,
+                ["interpolation"] = c.Interpolation.ToWireName(),
+                ["keys"] = c.Times.Length,
+                ["values"] = c.Values.Length,
+            });
+            totalFloats += c.Times.Length + c.Values.Length;
+        }
+        var header = new JsonObject
+        {
+            ["duration"] = (double)duration,
+            ["channels"] = chArr,
+        };
+        if (clip.TargetPaths is { Count: > 0 })
+        {
+            var tp = new JsonObject();
+            foreach (var (k, v) in clip.TargetPaths.OrderBy(static kv => kv.Key))
+                tp[k.ToString(CultureInfo.InvariantCulture)] = v;
+            header["targetPaths"] = tp;
+        }
+
+        var jsonBytes = Encoding.UTF8.GetBytes(JsonUtil.ToCompactJson(header));
+        var headerWords = (jsonBytes.Length + 3) / 4;
+        var outBytes = new byte[4 * (1 + headerWords + totalFloats)];
+        BinaryPrimitives.WriteUInt32LittleEndian(outBytes.AsSpan(0, 4), (uint)jsonBytes.Length);
+        Buffer.BlockCopy(jsonBytes, 0, outBytes, 4, jsonBytes.Length);
+
+        var floatSpan = MemoryMarshal.Cast<byte, float>(outBytes.AsSpan(4 * (1 + headerWords)));
+        var at = 0;
+        foreach (var c in clip.Channels)
+        {
+            c.Times.CopyTo(floatSpan.Slice(at, c.Times.Length));
+            at += c.Times.Length;
+            c.Values.CopyTo(floatSpan.Slice(at, c.Values.Length));
+            at += c.Values.Length;
+        }
+        return outBytes;
+    }
+
+    public static byte[] EncodeBinary(AnimationClip clip) =>
+        EncodeBinary(new AnimationClipData(
+            clip.Channels.Select(static c => new AnimationChannelData(c.Target, c.Path, c.Times, c.Values, c.Interpolation)).ToArray(),
+            clip.Duration,
+            clip.TargetPaths));
+
+    public static (string Component, string Field, int Start, int Stride, bool IsRotation, bool IsInteger) ResolvePropertyPath(
+        IRegistry registry,
+        string path,
+        int width,
+        AnimationInterpolation interpolation)
+    {
+        FormatException Fail(string why) => new($"Property Path \"{path}\" {why}.");
+        var expanded = Aliases.TryGetValue(path, out var alias) ? alias : path;
+        var m = PropertyPathRegex().Match(expanded);
+        if (!m.Success) throw Fail("is not \"<Component>.<field>\" with an optional \"[index]\"");
+
+        var compId = m.Groups[1].Value;
+        var fieldName = m.Groups[2].Value;
+        var start = m.Groups[3].Success ? int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture) : 0;
+
+        var c = registry.GetEntry(ComponentDefinition.Kind, compId)?.Value
+            ?? throw Fail($"names no registered Component \"{compId}\"");
+        if (c.IsObject || !c.Schema.TryGetField(fieldName, out var sf))
+            throw Fail($"names no field \"{fieldName}\" of \"{compId}\"");
+        var f = sf.Field;
+        if (f.AnimateMode is null)
+            throw Fail("names a field that is not animatable");
+
+        var elem = f.Element ?? f;
+        var isInteger = elem.Kind is FieldKind.I32 or FieldKind.U32 or FieldKind.Enum;
+        var length = f.Element is not null ? f.ElementCount : 1;
+        var isRotation = f.AnimateMode == "rotation";
+        if (isRotation && width != 4)
+            throw Fail($"drives a rotation, which takes 4 numbers per keyframe, not {width}");
+        if (width < 1 || start + width > length)
+            throw Fail($"drives items {start} to {start + width - 1}, but its field has {length}");
+        if (isInteger && interpolation != AnimationInterpolation.Step)
+            throw Fail("drives integers, which only step interpolation can");
+
+        return (c.Id, fieldName, start, width, isRotation, isInteger);
+    }
+
+    public static AnimationClip DecodeBinary(ReadOnlySpan<byte> bytes, IRegistry registry, string path = "<anim>")
+    {
+        if (bytes.Length < 4) throw new FormatException($"\"{path}\" is truncated.");
+        var hdrLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes[..4]);
+        var floatOffset = 4 + ((hdrLen + 3) / 4) * 4;
+        if (hdrLen < 0 || floatOffset > bytes.Length)
+            throw new FormatException($"\"{path}\" header extends past end of file.");
+
+        var header = JsonNode.Parse(Encoding.UTF8.GetString(bytes.Slice(4, hdrLen))) as JsonObject
+            ?? throw new FormatException($"\"{path}\" header is not a JSON object.");
+        var duration = JsonSchemaValidator.TryGetDouble(header["duration"], out var d) ? (float)d : 0f;
+        var chArr = header["channels"] as JsonArray ?? new JsonArray();
+        var floats = MemoryMarshal.Cast<byte, float>(bytes[floatOffset..]);
+
+        var channels = new List<AnimationChannel>(chArr.Count);
+        var at = 0;
+        for (var ci = 0; ci < chArr.Count; ci++)
+        {
+            var co = chArr[ci] as JsonObject ?? throw new FormatException($"\"{path}\" channel {ci} is invalid.");
+            var tgt = (uint)co["target"]!.GetValue<long>();
+            var cPath = co["path"]!.GetValue<string>();
+            var interp = AnimationInterpolationExtensions.Parse(co["interpolation"]?.GetValue<string>());
+            var keys = co["keys"]!.GetValue<int>();
+            var valCount = co["values"]!.GetValue<int>();
+            if (keys <= 0 || valCount <= 0 || at + keys + valCount > floats.Length)
+                throw new FormatException($"The clip ends before Channel \"{cPath}\" does.");
+
+            var times = floats.Slice(at, keys).ToArray();
+            var values = floats.Slice(at + keys, valCount).ToArray();
+            at += keys + valCount;
+
+            var prev = float.NegativeInfinity;
+            foreach (var t in times)
+            {
+                if (!float.IsFinite(t) || t <= prev)
+                    throw new FormatException($"\"{path}\" Channel {ci} (\"{cPath}\") must have finite, strictly increasing keyframe times.");
+                prev = t;
+            }
+
+            var factor = interp == AnimationInterpolation.CubicSpline ? 3 : 1;
+            if (valCount % (keys * factor) != 0)
+                throw new FormatException($"\"{path}\" Channel {ci} (\"{cPath}\") value count {valCount} is not divisible by {keys * factor}.");
+            var width = valCount / (keys * factor);
+            var resolved = ResolvePropertyPath(registry, cPath, width, interp);
+            channels.Add(new AnimationChannel(
+                tgt, cPath, interp, times, values,
+                resolved.Component, resolved.Field, resolved.Start, resolved.Stride,
+                resolved.IsRotation, resolved.IsInteger));
+        }
+
+        channels.Sort(static (a, b) =>
+        {
+            var cmp = a.Target.CompareTo(b.Target);
+            return cmp != 0 ? cmp : string.CompareOrdinal(a.Path, b.Path);
+        });
+
+        Dictionary<uint, string>? targetPaths = null;
+        if (header["targetPaths"] is JsonObject tpObj)
+        {
+            targetPaths = [];
+            foreach (var (k, v) in tpObj)
+            {
+                if (uint.TryParse(k, CultureInfo.InvariantCulture, out var id) && JsonSchemaValidator.TryGetString(v, out var name))
+                    targetPaths[id] = name;
+            }
+        }
+        return new AnimationClip(duration, channels, targetPaths);
+    }
+
+    /// <summary>Samples <paramref name="channel"/> at <paramref name="time"/> into <paramref name="output"/> (length &gt;= <c>Stride</c>).</summary>
+    public static void SampleChannel(AnimationChannel channel, float time, Span<float> output)
+    {
+        var times = channel.Times;
+        var vals = channel.Values;
+        var w = channel.Stride;
+        var n = times.Length;
+        var isCubic = channel.Interpolation == AnimationInterpolation.CubicSpline;
+
+        if (n == 1 || time <= times[0])
+        {
+            var off = isCubic ? w : 0;
+            vals.AsSpan(off, w).CopyTo(output);
+            if (channel.IsRotation) NormalizeQuat(output);
+            return;
+        }
+        if (time >= times[n - 1])
+        {
+            var off = isCubic ? (n - 1) * 3 * w + w : (n - 1) * w;
+            vals.AsSpan(off, w).CopyTo(output);
+            if (channel.IsRotation) NormalizeQuat(output);
+            return;
+        }
+
+        // Binary search for largest index k with times[k] <= time.
+        var lo = 0;
+        var hi = n - 1;
+        while (lo + 1 < hi)
+        {
+            var mid = lo + ((hi - lo) >> 1);
+            if (times[mid] <= time) lo = mid;
+            else hi = mid;
+        }
+
+        if (channel.Interpolation == AnimationInterpolation.Step)
+        {
+            vals.AsSpan(lo * w, w).CopyTo(output);
+            if (channel.IsRotation) NormalizeQuat(output);
+            return;
+        }
+
+        var dt = times[hi] - times[lo];
+        var s = dt > 0f ? (time - times[lo]) / dt : 0f;
+
+        if (channel.Interpolation == AnimationInterpolation.Linear)
+        {
+            var a = vals.AsSpan(lo * w, w);
+            var b = vals.AsSpan(hi * w, w);
+            if (channel.IsRotation)
+            {
+                Slerp(a, b, s, output);
+                return;
+            }
+            for (var i = 0; i < w; i++) output[i] = a[i] + (b[i] - a[i]) * s;
+            return;
+        }
+
+        // Cubic Hermite spline: each keyframe stores [inTangent, value, outTangent].
+        var s2 = s * s;
+        var s3 = s2 * s;
+        var h00 = 2f * s3 - 3f * s2 + 1f;
+        var h10 = s3 - 2f * s2 + s;
+        var h01 = -2f * s3 + 3f * s2;
+        var h11 = s3 - s2;
+        var baseA = lo * 3 * w;
+        var baseB = hi * 3 * w;
+        for (var i = 0; i < w; i++)
+        {
+            var vk = vals[baseA + w + i];
+            var bk = vals[baseA + 2 * w + i];
+            var vk1 = vals[baseB + w + i];
+            var ak1 = vals[baseB + i];
+            output[i] = h00 * vk + h10 * dt * bk + h01 * vk1 + h11 * dt * ak1;
+        }
+        if (channel.IsRotation) NormalizeQuat(output);
+    }
+
+    public static void Slerp(ReadOnlySpan<float> a, ReadOnlySpan<float> b, float t, Span<float> dst)
+    {
+        double ax = a[0], ay = a[1], az = a[2], aw = a[3];
+        double bx = b[0], by = b[1], bz = b[2], bw = b[3];
+        var dot = ax * bx + ay * by + az * bz + aw * bw;
+        if (dot < 0.0)
+        {
+            dot = -dot;
+            bx = -bx; by = -by; bz = -bz; bw = -bw;
+        }
+        if (dot >= 0.9995)
+        {
+            dst[0] = (float)(ax + (bx - ax) * t);
+            dst[1] = (float)(ay + (by - ay) * t);
+            dst[2] = (float)(az + (bz - az) * t);
+            dst[3] = (float)(aw + (bw - aw) * t);
+            NormalizeQuat(dst);
+            return;
+        }
+        var theta = Math.Acos(Math.Clamp(dot, -1.0, 1.0));
+        var sinTheta = Math.Sin(theta);
+        var wa = Math.Sin((1.0 - t) * theta) / sinTheta;
+        var wb = Math.Sin(t * theta) / sinTheta;
+        dst[0] = (float)(wa * ax + wb * bx);
+        dst[1] = (float)(wa * ay + wb * by);
+        dst[2] = (float)(wa * az + wb * bz);
+        dst[3] = (float)(wa * aw + wb * bw);
+        NormalizeQuat(dst);
+    }
+
+    internal static void NormalizeQuat(Span<float> q)
+    {
+        var len = Math.Sqrt((double)q[0] * q[0] + (double)q[1] * q[1] + (double)q[2] * q[2] + (double)q[3] * q[3]);
+        if (len > 1e-12)
+        {
+            q[0] = (float)(q[0] / len);
+            q[1] = (float)(q[1] / len);
+            q[2] = (float)(q[2] / len);
+            q[3] = (float)(q[3] / len);
+        }
+        else
+        {
+            q[0] = 0f; q[1] = 0f; q[2] = 0f; q[3] = 1f;
+        }
+    }
+
+    private static float ComputeDuration(IReadOnlyList<AnimationChannelData> channels)
+    {
+        var max = 0f;
+        foreach (var c in channels)
+        {
+            if (c.Times.Length > 0 && c.Times[^1] > max) max = c.Times[^1];
+        }
+        return max;
+    }
+
+    /// <summary>Asset Kind <c>icicle.animationClip</c> supporting <c>.anim</c> TOML and encoded binary payloads.</summary>
+    public static AssetKindDefinition ClipKind { get; } = AssetKindDefinition.DefineSync(
+        "icicle.animationClip",
+        static (source, ctx) =>
+        {
+            var bytes = AssetId.EndsIn(ctx.Path, AssetSuffixes.Anim)
+                ? EncodeBinary(FromToml(Encoding.UTF8.GetString(source), ctx.Path))
+                : source;
+            return DecodeBinary(bytes, ctx.Registry, ctx.Path);
+        },
+        extensions: [AssetSuffixes.Anim],
+        look: new AssetLook("Animation Clip", "animation", "animation"),
+        author: static (json, _) => Encoding.UTF8.GetBytes(ToToml(FromJson(json as JsonObject ?? new JsonObject()))),
+        encode: EncodeBinary,
+        describe: static clip =>
+        {
+            var chArr = new JsonArray();
+            foreach (var c in clip.Channels)
+            {
+                var co = new JsonObject
+                {
+                    ["target"] = c.Target,
+                    ["path"] = c.Path,
+                    ["interpolation"] = c.Interpolation.ToWireName(),
+                    ["keys"] = c.Times.Length,
+                };
+                if (clip.TargetPaths is not null && clip.TargetPaths.TryGetValue(c.Target, out var tp))
+                    co["targetPath"] = tp;
+                chArr.Add((JsonNode?)co);
+            }
+            var desc = new JsonObject
+            {
+                ["duration"] = (double)clip.Duration,
+                ["channels"] = chArr,
+            };
+            if (clip.TargetPaths is { Count: > 0 })
+            {
+                var tpObj = new JsonObject();
+                foreach (var (k, v) in clip.TargetPaths) tpObj[k.ToString(CultureInfo.InvariantCulture)] = v;
+                desc["targetPaths"] = tpObj;
+            }
+            return desc;
+        });
+
+    /// <summary>Plays <paramref name="clipHandle"/> immediately on <paramref name="slot"/> (clearing other slots' weight only when requested).</summary>
+    public static void Play(World world, Entity player, uint clipHandle, int slot = 0, string mode = "loop", float speed = 1f, float weight = 1f)
+    {
+        var rec = world.Get(player, AnimationComponents.AnimationPlayer) ?? CreateDefaultPlayerRecord();
+        var clips = ToUIntArray(rec["clip"]!);
+        var times = ToFloatArray(rec["time"]!);
+        var speeds = ToFloatArray(rec["speed"]!);
+        var weights = ToFloatArray(rec["weight"]!);
+        var rates = ToFloatArray(rec["weightRate"]!);
+        var modes = ToStringArray(rec["mode"]!);
+        clips[slot] = clipHandle;
+        times[slot] = 0f;
+        speeds[slot] = speed;
+        weights[slot] = weight;
+        rates[slot] = 0f;
+        modes[slot] = mode;
+        world.Insert(player, AnimationComponents.AnimationPlayer.Init(
+            ("clip", BoxArray(clips)),
+            ("time", BoxArray(times)),
+            ("speed", BoxArray(speeds)),
+            ("weight", BoxArray(weights)),
+            ("weightRate", BoxArray(rates)),
+            ("mode", BoxArray(modes))));
+    }
+
+    /// <summary>Crossfades smoothly into <paramref name="clipHandle"/> over <paramref name="duration"/> seconds.</summary>
+    public static int Crossfade(World world, Entity player, uint clipHandle, float duration, string mode = "loop", float speed = 1f)
+    {
+        var rec = world.Get(player, AnimationComponents.AnimationPlayer) ?? CreateDefaultPlayerRecord();
+        var clips = ToUIntArray(rec["clip"]!);
+        var times = ToFloatArray(rec["time"]!);
+        var speeds = ToFloatArray(rec["speed"]!);
+        var weights = ToFloatArray(rec["weight"]!);
+        var rates = ToFloatArray(rec["weightRate"]!);
+        var modes = ToStringArray(rec["mode"]!);
+
+        var chosen = -1;
+        for (var i = 0; i < AnimationComponents.PlayerSlots; i++)
+        {
+            if (clips[i] == 0u) { chosen = i; break; }
+        }
+        if (chosen < 0)
+        {
+            chosen = 0;
+            for (var i = 1; i < AnimationComponents.PlayerSlots; i++)
+            {
+                if (weights[i] < weights[chosen]) chosen = i;
+            }
+        }
+
+        var rate = duration > 0f ? 1f / duration : 0f;
+        for (var i = 0; i < AnimationComponents.PlayerSlots; i++)
+        {
+            if (i == chosen) continue;
+            if (clips[i] != 0u)
+            {
+                if (duration <= 0f) { clips[i] = 0u; weights[i] = 0f; rates[i] = 0f; }
+                else rates[i] = -rate;
+            }
+        }
+
+        clips[chosen] = clipHandle;
+        times[chosen] = 0f;
+        speeds[chosen] = speed;
+        weights[chosen] = duration <= 0f ? 1f : 0f;
+        rates[chosen] = duration <= 0f ? 0f : rate;
+        modes[chosen] = mode;
+
+        world.Insert(player, AnimationComponents.AnimationPlayer.Init(
+            ("clip", BoxArray(clips)),
+            ("time", BoxArray(times)),
+            ("speed", BoxArray(speeds)),
+            ("weight", BoxArray(weights)),
+            ("weightRate", BoxArray(rates)),
+            ("mode", BoxArray(modes))));
+        return chosen;
+    }
+
+    internal static Dictionary<string, object?> CreateDefaultPlayerRecord() => new(StringComparer.Ordinal)
+    {
+        ["clip"] = new object[] { 0u, 0u, 0u, 0u },
+        ["time"] = new object[] { 0f, 0f, 0f, 0f },
+        ["speed"] = new object[] { 1f, 1f, 1f, 1f },
+        ["weight"] = new object[] { 0f, 0f, 0f, 0f },
+        ["weightRate"] = new object[] { 0f, 0f, 0f, 0f },
+        ["mode"] = new object[] { "loop", "loop", "loop", "loop" },
+    };
+
+    internal static uint[] ToUIntArray(object raw)
+    {
+        if (raw is uint[] ua) return (uint[])ua.Clone();
+        var list = (System.Collections.IList)raw;
+        var res = new uint[list.Count];
+        for (var i = 0; i < list.Count; i++) res[i] = (uint)list[i]!;
+        return res;
+    }
+
+    internal static float[] ToFloatArray(object raw)
+    {
+        if (raw is float[] fa) return (float[])fa.Clone();
+        var list = (System.Collections.IList)raw;
+        var res = new float[list.Count];
+        for (var i = 0; i < list.Count; i++) res[i] = Convert.ToSingle(list[i]!, CultureInfo.InvariantCulture);
+        return res;
+    }
+
+    internal static string[] ToStringArray(object raw)
+    {
+        if (raw is string[] sa) return (string[])sa.Clone();
+        var list = (System.Collections.IList)raw;
+        var res = new string[list.Count];
+        for (var i = 0; i < list.Count; i++) res[i] = (string)list[i]!;
+        return res;
+    }
+
+    internal static object[] BoxArray<T>(T[] items)
+    {
+        var boxed = new object[items.Length];
+        for (var i = 0; i < items.Length; i++) boxed[i] = items[i]!;
+        return boxed;
+    }
+}
+
+/// <summary>One field item mutated by an Edit Mode <see cref="PosePreview"/>.</summary>
+public sealed record PreviewWrittenItem(
+    Entity Entity,
+    ComponentDefinition Component,
+    string Field,
+    int Index,
+    object? Before,
+    object? After);
+
+public delegate void PreviewWriteDelegate(Entity entity, ComponentDefinition component, IReadOnlyDictionary<string, object?> values);
+
+/// <summary>One overlay layer inside an Edit Mode <see cref="PosePreview"/>.</summary>
+public interface IPreviewLayer
+{
+    void Apply(World world, PreviewWriteDelegate write);
+    void End(World world) { }
+}
+
+public sealed class PosePreviewLayer(
+    string clipRef,
+    float time,
+    float duration,
+    Action<World, PreviewWriteDelegate> apply) : IPreviewLayer
+{
+    public string Clip { get; } = clipRef;
+    public float Time { get; } = time;
+    public float Duration { get; } = duration;
+    public void Apply(World world, PreviewWriteDelegate write) => apply(world, write);
+    public void End(World world) { }
+}
+
+public sealed class ExpressionPreviewLayer(
+    float[] weights,
+    Action<World, PreviewWriteDelegate> apply,
+    Action<World>? end = null) : IPreviewLayer
+{
+    public float[] Weights { get; } = (float[])weights.Clone();
+    public void Apply(World world, PreviewWriteDelegate write) => apply(world, write);
+    public void End(World world) => end?.Invoke(world);
+}
+
+/// <summary>Active Edit Mode two-layer pose preview snapshot for a single root Entity.</summary>
+public sealed record ActivePosePreview(
+    Entity Entity,
+    bool BoundToSceneInstance,
+    uint Spawn,
+    PosePreviewLayer? Pose,
+    ExpressionPreviewLayer? Expressions,
+    IReadOnlyList<Entity> Targets,
+    IReadOnlyList<PreviewWrittenItem> Written);
+
+/// <summary>
+/// Manages per-World dual-layer Edit Mode pose previews (clip pose + VRM expression).
+/// Restoring writes back entries in reverse order ONLY when the current field element still matches
+/// the previewed value, leaving subsequent manual edits untouched.
+/// </summary>
+public static class PosePreview
+{
+    private sealed class Holder
+    {
+        public ActivePosePreview? Current;
+        public long Cursor;
+    }
+
+    private static readonly ConditionalWeakTable<World, Holder> Store = new();
+
+    public static ActivePosePreview? GetCurrent(World world) =>
+        Store.TryGetValue(world, out var h) ? h.Current : null;
+
+    public static long GetCursor(World world) =>
+        Store.TryGetValue(world, out var h) ? h.Cursor : 0L;
+
+    public static bool IsLive(World world, ActivePosePreview preview)
+    {
+        if (!world.Alive(preview.Entity)) return false;
+        if (preview.BoundToSceneInstance)
+        {
+            if (world.Get(preview.Entity, SceneComponents.SceneInstance) is null) return false;
+            var spawned = world.Get(preview.Entity, SceneComponents.SpawnedScene);
+            if (spawned is null || (uint)spawned["spawn"]! != preview.Spawn) return false;
+        }
+        foreach (var t in preview.Targets)
+        {
+            if (!world.Alive(t)) return false;
+        }
+        return true;
+    }
+
+    public static ActivePosePreview? GetLiveFor(World world, Entity entity)
+    {
+        var cur = GetCurrent(world);
+        if (cur is not null && cur.Entity == entity && IsLive(world, cur)) return cur;
+        Restore(world);
+        return null;
+    }
+
+    public static void RestoreInvalid(World world)
+    {
+        var cur = GetCurrent(world);
+        if (cur is not null && !IsLive(world, cur)) Restore(world);
+    }
+
+    public static void Restore(World world)
+    {
+        if (!Store.TryGetValue(world, out var holder) || holder.Current is null) return;
+        var prev = holder.Current;
+        PutBack(world, prev.Written);
+        prev.Pose?.End(world);
+        prev.Expressions?.End(world);
+        holder.Current = null;
+        holder.Cursor++;
+    }
+
+    public static void Repose(World world, Entity entity, PosePreviewLayer? pose, ExpressionPreviewLayer? expressions)
+    {
+        var holder = Store.GetOrCreateValue(world);
+        if (holder.Current is { } old)
+        {
+            PutBack(world, old.Written);
+            if (!ReferenceEquals(old.Pose, pose)) old.Pose?.End(world);
+            if (!ReferenceEquals(old.Expressions, expressions)) old.Expressions?.End(world);
+            holder.Current = null;
+        }
+        if (pose is null && expressions is null)
+        {
+            holder.Cursor++;
+            return;
+        }
+
+        var written = new List<PreviewWrittenItem>();
+        var targets = new HashSet<Entity>();
+
+        void Write(Entity e, ComponentDefinition component, IReadOnlyDictionary<string, object?> value)
+        {
+            targets.Add(e);
+            var beforeRec = world.Get(e, component);
+            world.Insert(e, component, value);
+            var afterRec = world.Get(e, component);
+            if (beforeRec is null || afterRec is null) return;
+
+            foreach (var (field, afterRaw) in afterRec)
+            {
+                beforeRec.TryGetValue(field, out var beforeRaw);
+                if (afterRaw is System.Collections.IList afterList && beforeRaw is System.Collections.IList beforeList)
+                {
+                    var len = Math.Min(afterList.Count, beforeList.Count);
+                    for (var i = 0; i < len; i++)
+                    {
+                        if (!Equals(beforeList[i], afterList[i]))
+                            written.Add(new PreviewWrittenItem(e, component, field, i, beforeList[i], afterList[i]));
+                    }
+                }
+                else if (!Equals(beforeRaw, afterRaw))
+                {
+                    written.Add(new PreviewWrittenItem(e, component, field, -1, beforeRaw, afterRaw));
+                }
+            }
+        }
+
+        pose?.Apply(world, Write);
+        expressions?.Apply(world, Write);
+
+        var isInstance = world.Get(entity, SceneComponents.SceneInstance) is not null;
+        var spawn = isInstance && world.Get(entity, SceneComponents.SpawnedScene) is { } ss ? (uint)ss["spawn"]! : 0u;
+        holder.Current = new ActivePosePreview(entity, isInstance, spawn, pose, expressions, [.. targets], written);
+        holder.Cursor++;
+    }
+
+    private static void PutBack(World world, IReadOnlyList<PreviewWrittenItem> written)
+    {
+        var snapshots = new Dictionary<(Entity, ComponentDefinition), Dictionary<string, object?>>();
+        for (var i = written.Count - 1; i >= 0; i--)
+        {
+            var w = written[i];
+            if (!world.Alive(w.Entity)) continue;
+            var key = (w.Entity, w.Component);
+            if (!snapshots.TryGetValue(key, out var rec))
+            {
+                var live = world.Get(w.Entity, w.Component);
+                if (live is null) continue;
+                rec = live;
+                snapshots[key] = rec;
+            }
+            if (!rec.TryGetValue(w.Field, out var current)) continue;
+            if (w.Index >= 0 && current is System.Collections.IList list && w.Index < list.Count)
+            {
+                if (Equals(list[w.Index], w.After)) list[w.Index] = w.Before;
+            }
+            else if (w.Index < 0 && Equals(current, w.After))
+            {
+                rec[w.Field] = w.Before;
+            }
+        }
+        foreach (var ((e, c), rec) in snapshots) world.Insert(e, c, rec);
+    }
+
+    /// <summary>Builds a <see cref="PosePreviewLayer"/> sampling <paramref name="clip"/> over <paramref name="root"/>'s subtree.</summary>
+    public static PosePreviewLayer CreateClipLayer(Entity root, string clipRef, AnimationClip clip, float time)
+    {
+        return new PosePreviewLayer(clipRef, time, clip.Duration, (world, write) =>
+        {
+            var targetsById = IndexTargets(world, root);
+            var grouped = new Dictionary<(Entity Entity, string CompId), List<AnimationChannel>>();
+            foreach (var ch in clip.Channels)
+            {
+                if (!targetsById.TryGetValue(ch.Target, out var te)) continue;
+                var key = (te, ch.Component);
+                if (!grouped.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    grouped[key] = list;
+                }
+                list.Add(ch);
+            }
+
+            foreach (var ((te, compId), channels) in grouped)
+            {
+                var comp = world.Registry.GetEntry(ComponentDefinition.Kind, compId)?.Value;
+                if (comp is null) continue;
+                var current = world.Get(te, comp);
+                if (current is null) continue;
+
+                var patch = new Dictionary<string, object?>(StringComparer.Ordinal);
+                foreach (var ch in channels)
+                {
+                    var sample = new float[ch.Stride];
+                    AnimationCodec.SampleChannel(ch, time, sample);
+                    var sf = comp.Schema.GetField(ch.Field);
+                    if (sf.Field.Element is null)
+                    {
+                        patch[ch.Field] = ScalarFromFloat(sf.Field, sample[0]);
+                    }
+                    else
+                    {
+                        var curArr = patch.TryGetValue(ch.Field, out var existing) ? existing! : current[ch.Field]!;
+                        var updated = CopyAndPatchArray(sf.Field, curArr, ch.Start, sample);
+                        patch[ch.Field] = updated;
+                    }
+                }
+                write(te, comp, patch);
+            }
+        });
+    }
+
+    internal static Dictionary<uint, Entity> IndexTargets(World world, Entity root)
+    {
+        var map = new Dictionary<uint, Entity>();
+        void Visit(Entity e)
+        {
+            var t = world.Get(e, AnimationComponents.AnimationTarget);
+            if (t is not null)
+            {
+                var id = (uint)t["id"]!;
+                map.TryAdd(id, e);
+            }
+            foreach (var child in world.Children(e)) Visit(child);
+        }
+        Visit(root);
+        return map;
+    }
+
+    internal static object ScalarFromFloat(FieldSchema field, float v) => field.Kind switch
+    {
+        FieldKind.F32 => v,
+        FieldKind.I32 => (int)MathF.Round(v),
+        FieldKind.U32 => (uint)MathF.Max(0f, MathF.Round(v)),
+        FieldKind.Enum => field.EnumNames![Math.Clamp((int)MathF.Round(v), 0, field.EnumNames!.Count - 1)],
+        _ => v,
+    };
+
+    internal static object CopyAndPatchArray(FieldSchema field, object current, int start, ReadOnlySpan<float> sample)
+    {
+        var elem = field.Element!;
+        if (current is float[] fa)
+        {
+            var copy = (float[])fa.Clone();
+            sample.CopyTo(copy.AsSpan(start, sample.Length));
+            return copy;
+        }
+        if (current is int[] ia)
+        {
+            var copy = (int[])ia.Clone();
+            for (var i = 0; i < sample.Length; i++) copy[start + i] = (int)MathF.Round(sample[i]);
+            return copy;
+        }
+        if (current is uint[] ua)
+        {
+            var copy = (uint[])ua.Clone();
+            for (var i = 0; i < sample.Length; i++) copy[start + i] = (uint)MathF.Max(0f, MathF.Round(sample[i]));
+            return copy;
+        }
+        var list = (System.Collections.IList)current;
+        var arr = new object[list.Count];
+        for (var i = 0; i < list.Count; i++) arr[i] = list[i]!;
+        for (var i = 0; i < sample.Length; i++) arr[start + i] = ScalarFromFloat(elem, sample[i]);
+        return arr;
+    }
+}
+
+/// <summary>
+/// Registers <c>icicle.animationClip</c>, animation/skeleton components, bind/advance systems,
+/// dynamic per-component <c>icicle.animation.apply.&lt;ComponentId&gt;</c> systems during <c>Finish</c>,
+/// Edit Mode preview cleanup, and <c>animation.*</c> RPC methods.
+/// </summary>
+public static class AnimationPlugin
+{
+    public const string AnimationSetId = "icicle.animation";
+    public const string BindSystemId = "icicle.animation.bind";
+    public const string AdvanceSystemId = "icicle.animation.advance";
+    public const string EndInvalidPreviewSystemId = "icicle.animation.endInvalidPreview";
+
+    public static SystemSetDefinition AnimationSet { get; } = new(
+        AnimationSetId,
+        new Anchors(Before: [TransformPlugin.TransformSetId]));
+
+    public static SystemDefinition BindSystem { get; } = SystemDefinition.Define(
+        BindSystemId,
+        on: CoreSchedules.PostUpdate,
+        @in: [AnimationSetId],
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["targets"] = SystemParam.ParallelQuery([QueryTerm.Write(AnimationComponents.AnimationTarget)]),
+            ["players"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationPlayer)]),
+            ["parents"] = SystemParam.Query([QueryTerm.Read(CoreComponents.ChildOf)]),
+        },
+        run: static ctx =>
+        {
+            var players = ctx.Query("players");
+            var parents = ctx.Query("parents");
+            var world = ctx.InternalWorld;
+            ctx.Query("targets").ForEach((e, row) =>
+            {
+                var curPlayer = row.GetField<Entity>(AnimationComponents.AnimationTarget, "player");
+                if (!curPlayer.IsNone && world.Alive(curPlayer) && players.Has(curPlayer)) return;
+                var scan = e;
+                while (true)
+                {
+                    if (players.Has(scan))
+                    {
+                        row.SetField(AnimationComponents.AnimationTarget, "player", scan);
+                        return;
+                    }
+                    var pRow = parents.Get(scan);
+                    if (pRow is null) break;
+                    var next = pRow.GetField<Entity>(CoreComponents.ChildOf, "parent");
+                    if (next.IsNone || !world.Alive(next)) break;
+                    scan = next;
+                }
+            });
+        });
+
+    public static SystemDefinition AdvanceSystem { get; } = SystemDefinition.Define(
+        AdvanceSystemId,
+        on: CoreSchedules.PostUpdate,
+        @in: [AnimationSetId],
+        after: [BindSystemId],
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["players"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.AnimationPlayer)]),
+            ["time"] = SystemParam.Res(CoreResources.Time),
+            ["assets"] = SystemParam.Res(AssetStore.Resource),
+            ["finished"] = SystemParam.WriteMessages(AnimationComponents.AnimationFinished),
+        },
+        run: static ctx =>
+        {
+            var dt = (float)ctx.ReadResource("time")["dt"]!;
+            var assets = ctx.Resource<AssetStore>("assets");
+            var finished = ctx.MessagesWriter("finished");
+
+            ctx.Query("players").ForEach((e, row) =>
+            {
+                var rec = row.Read(AnimationComponents.AnimationPlayer)!;
+                var clips = AnimationCodec.ToUIntArray(rec["clip"]!);
+                var times = AnimationCodec.ToFloatArray(rec["time"]!);
+                var speeds = AnimationCodec.ToFloatArray(rec["speed"]!);
+                var weights = AnimationCodec.ToFloatArray(rec["weight"]!);
+                var rates = AnimationCodec.ToFloatArray(rec["weightRate"]!);
+                var modes = AnimationCodec.ToStringArray(rec["mode"]!);
+                var dirty = false;
+
+                for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
+                {
+                    if (clips[s] == 0u) continue;
+                    if (rates[s] != 0f)
+                    {
+                        var nextW = weights[s] + rates[s] * dt;
+                        if (nextW <= 0f && rates[s] <= 0f)
+                        {
+                            clips[s] = 0u;
+                            times[s] = 0f;
+                            weights[s] = 0f;
+                            rates[s] = 0f;
+                            dirty = true;
+                            continue;
+                        }
+                        if (nextW >= 1f && rates[s] > 0f)
+                        {
+                            weights[s] = 1f;
+                            rates[s] = 0f;
+                        }
+                        else
+                        {
+                            weights[s] = nextW;
+                        }
+                        dirty = true;
+                    }
+
+                    var clip = assets.GetData<AnimationClip>(clips[s]);
+                    if (clip is null) continue;
+                    var dur = clip.Duration;
+                    var nextT = times[s] + speeds[s] * dt;
+                    if (modes[s] == "loop")
+                    {
+                        if (dur > 0f)
+                        {
+                            nextT %= dur;
+                            if (nextT < 0f) nextT += dur;
+                        }
+                        else
+                        {
+                            nextT = 0f;
+                        }
+                    }
+                    else
+                    {
+                        if (speeds[s] >= 0f && times[s] < dur && nextT >= dur)
+                        {
+                            nextT = dur;
+                            finished.Write(("player", e), ("slot", (uint)s));
+                        }
+                        else if (speeds[s] < 0f && times[s] > 0f && nextT <= 0f)
+                        {
+                            nextT = 0f;
+                            finished.Write(("player", e), ("slot", (uint)s));
+                        }
+                        else
+                        {
+                            nextT = Math.Clamp(nextT, 0f, MathF.Max(0f, dur));
+                        }
+                    }
+
+                    if (nextT != times[s])
+                    {
+                        times[s] = nextT;
+                        dirty = true;
+                    }
+                }
+
+                if (dirty)
+                {
+                    row.SetField(AnimationComponents.AnimationPlayer, "clip", AnimationCodec.BoxArray(clips));
+                    row.SetField(AnimationComponents.AnimationPlayer, "time", AnimationCodec.BoxArray(times));
+                    row.SetField(AnimationComponents.AnimationPlayer, "weight", AnimationCodec.BoxArray(weights));
+                    row.SetField(AnimationComponents.AnimationPlayer, "weightRate", AnimationCodec.BoxArray(rates));
+                }
+            });
+        });
+
+    public static SystemDefinition EndInvalidPreviewSystem { get; } = SystemDefinition.Define(
+        EndInvalidPreviewSystemId,
+        on: CoreSchedules.First,
+        after: [SceneCodec.SpawnSceneInstancesSystemId],
+        edit: EditPolicy.Run,
+        paramsMap: new() { ["world"] = SystemParam.World() },
+        run: static ctx => PosePreview.RestoreInvalid(ctx.World));
+
+    private static SystemDefinition CreateApplySystem(ComponentDefinition component)
+    {
+        return SystemDefinition.Define(
+            $"icicle.animation.apply.{component.Id}",
+            on: CoreSchedules.PostUpdate,
+            @in: [AnimationSetId],
+            after: [AdvanceSystemId],
+            edit: EditPolicy.Skip,
+            paramsMap: new()
+            {
+                ["targets"] = SystemParam.ParallelQuery([QueryTerm.Read(AnimationComponents.AnimationTarget), QueryTerm.Write(component)]),
+                ["players"] = SystemParam.Query([QueryTerm.Read(AnimationComponents.AnimationPlayer)]),
+                ["assets"] = SystemParam.Res(AssetStore.Resource),
+            },
+            run: ctx =>
+            {
+                var players = ctx.Query("players");
+                var assets = ctx.Resource<AssetStore>("assets");
+                var world = ctx.InternalWorld;
+
+                ctx.Query("targets").ForEach((_, row) =>
+                {
+                    var playerEntity = row.GetField<Entity>(AnimationComponents.AnimationTarget, "player");
+                    if (playerEntity.IsNone || !world.Alive(playerEntity)) return;
+                    var pRow = players.Get(playerEntity);
+                    if (pRow is null) return;
+                    var targetId = row.GetField<uint>(AnimationComponents.AnimationTarget, "id");
+
+                    var pRec = pRow.Read(AnimationComponents.AnimationPlayer)!;
+                    var clips = AnimationCodec.ToUIntArray(pRec["clip"]!);
+                    var times = AnimationCodec.ToFloatArray(pRec["time"]!);
+                    var weights = AnimationCodec.ToFloatArray(pRec["weight"]!);
+
+                    // Collect active slot contributions targeting this component on this entity.
+                    Dictionary<(string Field, int Start, int Stride, bool IsRot, bool IsInt), (float[] Accum, float WeightSum, float BestWeight)>? blends = null;
+
+                    for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
+                    {
+                        var w = weights[s];
+                        if (clips[s] == 0u || w <= 0f) continue;
+                        var clip = assets.GetData<AnimationClip>(clips[s]);
+                        if (clip is null) continue;
+
+                        foreach (var ch in clip.Channels)
+                        {
+                            if (ch.Target != targetId || !string.Equals(ch.Component, component.Id, StringComparison.Ordinal))
+                                continue;
+                            blends ??= [];
+                            var key = (ch.Field, ch.Start, ch.Stride, ch.IsRotation, ch.IsInteger);
+                            var sample = new float[ch.Stride];
+                            AnimationCodec.SampleChannel(ch, times[s], sample);
+
+                            if (!blends.TryGetValue(key, out var acc))
+                            {
+                                var buf = new float[ch.Stride];
+                                if (ch.IsInteger)
+                                {
+                                    sample.CopyTo(buf, 0);
+                                }
+                                else
+                                {
+                                    for (var i = 0; i < ch.Stride; i++) buf[i] = sample[i] * w;
+                                }
+                                blends[key] = (buf, w, w);
+                            }
+                            else if (ch.IsInteger)
+                            {
+                                // Integers and enums pick the heaviest slot (earliest breaks ties).
+                                if (w > acc.BestWeight)
+                                {
+                                    sample.CopyTo(acc.Accum, 0);
+                                    blends[key] = (acc.Accum, acc.WeightSum + w, w);
+                                }
+                            }
+                            else if (ch.IsRotation)
+                            {
+                                // Align quaternion to the same hemisphere before summing.
+                                var dot = acc.Accum[0] * sample[0] + acc.Accum[1] * sample[1] + acc.Accum[2] * sample[2] + acc.Accum[3] * sample[3];
+                                var sign = dot < 0f ? -w : w;
+                                for (var i = 0; i < 4; i++) acc.Accum[i] += sample[i] * sign;
+                                blends[key] = (acc.Accum, acc.WeightSum + w, acc.BestWeight);
+                            }
+                            else
+                            {
+                                for (var i = 0; i < ch.Stride; i++) acc.Accum[i] += sample[i] * w;
+                                blends[key] = (acc.Accum, acc.WeightSum + w, acc.BestWeight);
+                            }
+                        }
+                    }
+
+                    if (blends is null) return;
+                    foreach (var ((fieldName, start, stride, isRot, isInt), (accum, wSum, _)) in blends)
+                    {
+                        if (!isInt)
+                        {
+                            if (isRot)
+                            {
+                                AnimationCodec.NormalizeQuat(accum);
+                            }
+                            else if (wSum > 0f)
+                            {
+                                var inv = 1f / wSum;
+                                for (var i = 0; i < stride; i++) accum[i] *= inv;
+                            }
+                        }
+                        var sf = component.Schema.GetField(fieldName);
+                        if (sf.Field.Element is null)
+                        {
+                            row.SetField(component, fieldName, PosePreview.ScalarFromFloat(sf.Field, accum[0]));
+                        }
+                        else
+                        {
+                            var cur = row.GetField(component, fieldName);
+                            row.SetField(component, fieldName, PosePreview.CopyAndPatchArray(sf.Field, cur, start, accum));
+                        }
+                    }
+                });
+            });
+    }
+
+    private static JsonObject EntityRefSchema => new()
+    {
+        ["anyOf"] = new JsonArray(
+            new JsonObject { ["type"] = "integer", ["minimum"] = 0 },
+            new JsonObject { ["type"] = "string" }),
+    };
+
+    private static JsonObject ApplyPreviewRequest(JsonObject p, InspectionContext ctx)
+    {
+        if (ctx.App.Mode != AppMode.Edit)
+            throw new IcicleError(IcicleErrorCodes.BadState, "Animation preview is available only in Edit Mode.");
+        var e = ValueCodec.ResolveEntity(ctx.App.World, p["entity"], "entity");
+        var clipRef = p["clip"]!.GetValue<string>();
+        var time = JsonSchemaValidator.TryGetDouble(p["time"], out var t) ? (float)t : 0f;
+        var handle = ctx.App.Assets.Lookup(clipRef)
+            ?? throw IcicleError.InvalidParams("clip", $"Asset \"{clipRef}\" is not loaded");
+        var clip = ctx.App.Assets.GetData<AnimationClip>(handle)
+            ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Animation Clip \"{clipRef}\" is not ready.");
+        var existing = PosePreview.GetLiveFor(ctx.App.World, e);
+        var layer = PosePreview.CreateClipLayer(e, clipRef, clip, time);
+        PosePreview.Repose(ctx.App.World, e, layer, existing?.Expressions);
+        return new JsonObject
+        {
+            ["entity"] = e.Raw,
+            ["clip"] = clipRef,
+            ["time"] = (double)time,
+            ["duration"] = (double)clip.Duration,
+        };
+    }
+
+    public static InspectionMethodDefinition PreviewMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "animation.preview",
+        "Samples an Animation Clip onto a root Entity's subtree in Edit Mode without modifying authored state.",
+        InspectionEffect.Write,
+        JsonSchemaValidator.ObjectSchema(
+            new Dictionary<string, JsonObject>
+            {
+                ["entity"] = EntityRefSchema,
+                ["clip"] = JsonSchemaValidator.StringSchema(),
+                ["time"] = JsonSchemaValidator.NumberSchema(),
+            },
+            required: ["entity", "clip"]),
+        JsonSchemaValidator.OpenObjectSchema(),
+        ApplyPreviewRequest);
+
+    public static InspectionMethodDefinition PosePreviewMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "animation.pose_preview",
+        "Sets or clears an Edit Mode Animation Clip pose preview.",
+        InspectionEffect.Write,
+        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+        {
+            ["entity"] = EntityRefSchema,
+            ["clip"] = JsonSchemaValidator.StringSchema(),
+            ["time"] = JsonSchemaValidator.NumberSchema(),
+            ["clear"] = JsonSchemaValidator.BoolSchema(),
+        }),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            if (ctx.App.Mode != AppMode.Edit)
+                throw new IcicleError(IcicleErrorCodes.BadState, "Animation preview is available only in Edit Mode.");
+            if ((JsonSchemaValidator.TryGetBool(p["clear"], out var clr) && clr) || !p.ContainsKey("clip") || p["clip"] is null)
+            {
+                PosePreview.Restore(ctx.App.World);
+                return new JsonObject { ["active"] = false };
+            }
+            var res = ApplyPreviewRequest(p, ctx);
+            res["active"] = true;
+            return res;
+        });
+
+    public static InspectionMethodDefinition ClearPreviewMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "animation.clear_preview",
+        "Restores untouched fields written by the active Edit Mode pose preview.",
+        InspectionEffect.Write,
+        JsonSchemaValidator.EmptyObjectSchema(),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (_, ctx) =>
+        {
+            if (ctx.App.Mode != AppMode.Edit)
+                throw new IcicleError(IcicleErrorCodes.BadState, "Animation preview is available only in Edit Mode.");
+            PosePreview.Restore(ctx.App.World);
+            return new JsonObject { ["cleared"] = true };
+        });
+
+    public static InspectionMethodDefinition PreviewStateMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "animation.preview_state",
+        "Reads the current Edit Mode pose preview state (subscribable via since).",
+        InspectionEffect.Read,
+        JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+        {
+            ["since"] = JsonSchemaValidator.IntegerSchema(0),
+        }),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            var cur = PosePreview.GetCurrent(ctx.App.World);
+            var cursor = PosePreview.GetCursor(ctx.App.World);
+            var since = JsonSchemaValidator.TryGetInt64(p["since"], out var s) ? s : -1L;
+            var changed = since < 0 || cursor > since;
+            var events = new JsonArray();
+            if (changed && cur?.Pose is { } pose)
+            {
+                events.Add((JsonNode?)new JsonObject
+                {
+                    ["entity"] = cur.Entity.Raw,
+                    ["clip"] = pose.Clip,
+                    ["time"] = (double)pose.Time,
+                    ["duration"] = (double)pose.Duration,
+                });
+            }
+            return new JsonObject
+            {
+                ["active"] = cur?.Pose is not null,
+                ["entity"] = cur is not null ? JsonValue.Create(cur.Entity.Raw) : null,
+                ["clip"] = cur?.Pose is not null ? JsonValue.Create(cur.Pose.Clip) : null,
+                ["time"] = cur?.Pose is not null ? JsonValue.Create((double)cur.Pose.Time) : null,
+                ["duration"] = cur?.Pose is not null ? JsonValue.Create((double)cur.Pose.Duration) : null,
+                ["changes"] = events,
+                ["cursor"] = cursor,
+            };
+        });
+
+    public static InspectionMethodDefinition ClipChannelsMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "animation.clip_channels",
+        "Returns resolved channel metadata for a ready icicle.animationClip Asset.",
+        InspectionEffect.Read,
+        JsonSchemaValidator.ObjectSchema(
+            new Dictionary<string, JsonObject> { ["clip"] = JsonSchemaValidator.StringSchema() },
+            required: ["clip"]),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            var clipRef = p["clip"]!.GetValue<string>();
+            var handle = ctx.App.Assets.Lookup(clipRef)
+                ?? throw IcicleError.InvalidParams("clip", $"Asset \"{clipRef}\" is not loaded");
+            var clip = ctx.App.Assets.GetData<AnimationClip>(handle)
+                ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Animation Clip \"{clipRef}\" is not ready.");
+            var arr = new JsonArray();
+            foreach (var ch in clip.Channels)
+            {
+                var co = new JsonObject
+                {
+                    ["target"] = ch.Target,
+                    ["path"] = ch.Path,
+                    ["component"] = ch.Component,
+                    ["field"] = ch.Field,
+                    ["start"] = ch.Start,
+                    ["stride"] = ch.Stride,
+                    ["interpolation"] = ch.Interpolation.ToWireName(),
+                    ["keys"] = ch.Times.Length,
+                };
+                if (clip.TargetPaths is not null && clip.TargetPaths.TryGetValue(ch.Target, out var tp))
+                    co["targetPath"] = tp;
+                arr.Add((JsonNode?)co);
+            }
+            return new JsonObject { ["duration"] = (double)clip.Duration, ["channels"] = arr };
+        });
+
+    public static InspectionMethodDefinition ClipKeysMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "animation.clip_keys",
+        "Returns sorted unique keyframe times of a ready icicle.animationClip Asset.",
+        InspectionEffect.Read,
+        JsonSchemaValidator.ObjectSchema(
+            new Dictionary<string, JsonObject> { ["clip"] = JsonSchemaValidator.StringSchema() },
+            required: ["clip"]),
+        JsonSchemaValidator.OpenObjectSchema(),
+        static (p, ctx) =>
+        {
+            var clipRef = p["clip"]!.GetValue<string>();
+            var handle = ctx.App.Assets.Lookup(clipRef)
+                ?? throw IcicleError.InvalidParams("clip", $"Asset \"{clipRef}\" is not loaded");
+            var clip = ctx.App.Assets.GetData<AnimationClip>(handle)
+                ?? throw new IcicleError(IcicleErrorCodes.BadState, $"Animation Clip \"{clipRef}\" is not ready.");
+            var set = new SortedSet<float>();
+            foreach (var ch in clip.Channels)
+            {
+                foreach (var t in ch.Times) set.Add(t);
+            }
+            var arr = new JsonArray();
+            foreach (var t in set) arr.Add((JsonNode?)JsonValue.Create((double)t));
+            return new JsonObject { ["duration"] = (double)clip.Duration, ["times"] = arr };
+        });
+
+    public static PluginDefinition Instance { get; } = new(
+        "icicle.animation",
+        requires: [TransformPlugin.Instance],
+        register:
+        [
+            AnimationCodec.ClipKind,
+            AnimationComponents.Skeleton,
+            AnimationComponents.Joint,
+            AnimationComponents.SkinnedMesh,
+            AnimationComponents.MorphWeights,
+            AnimationComponents.AnimationTarget,
+            AnimationComponents.AnimationPlayer,
+            AnimationComponents.AnimationFinished,
+            AnimationSet,
+            BindSystem,
+            AdvanceSystem,
+            EndInvalidPreviewSystem,
+            PreviewMethod,
+            PosePreviewMethod,
+            ClearPreviewMethod,
+            PreviewStateMethod,
+            ClipChannelsMethod,
+            ClipKeysMethod,
+        ],
+        finish: static (app, _) =>
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var comp in app.Added(ComponentDefinition.Kind))
+            {
+                if (comp.IsObject || comp.IsTag || !seen.Add(comp.Id)) continue;
+                if (comp.Schema.Fields.Any(static sf => sf.Field.AnimateMode is not null))
+                {
+                    app.Register(CreateApplySystem(comp));
+                }
+            }
+        });
+}
