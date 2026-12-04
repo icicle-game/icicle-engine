@@ -1,0 +1,362 @@
+using System.Collections.Concurrent;
+using System.Text;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Editor;
+using Icicle.Host.Native;
+using Xunit.Abstractions;
+
+namespace Icicle.Cli.Tests;
+
+public sealed class EditorCliTests : IDisposable
+{
+    private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+
+    private readonly ITestOutputHelper _output;
+    private readonly string _tempRoot;
+
+    public EditorCliTests(ITestOutputHelper output)
+    {
+        _output = output;
+        _tempRoot = Path.Combine(Path.GetTempPath(), $"icicle-editor-cli-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(_tempRoot);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempRoot))
+                Directory.Delete(_tempRoot, recursive: true);
+        }
+        catch
+        {
+            // Best-effort cleanup for test scratch directory.
+        }
+    }
+
+    [Fact]
+    public void EditorShotDefinesAll33LaunchStates()
+    {
+        Assert.Equal(33, Launch.EditorShotStates.Count);
+        foreach (var state in Launch.EditorShotStates)
+            Assert.True(EditorShot.HasState(state), $"Missing editor-shot state handler \"{state}\".");
+    }
+
+    [Fact]
+    public async Task CliProjectSessionRoundTripsEditorFilesAndBrowsesDirectories()
+    {
+        var projectDir = CreateMinimalProject("session-proj");
+        var files = CliProjectSession.ProjectFiles(projectDir);
+        Assert.Equal(projectDir, files.Path);
+        Assert.NotNull(files.Layout);
+        Assert.NotNull(files.Hierarchy);
+        Assert.NotNull(files.VfxGraph);
+        Assert.NotNull(files.Assets);
+        Assert.NotNull(files.Recovery);
+
+        Assert.Null(await files.Layout!.ReadAsync());
+        await files.Layout.WriteAsync("version = 3\n");
+        Assert.Equal("version = 3\n", await files.Layout.ReadAsync());
+
+        await files.Recovery!.WriteAsync("{\"dirty\":true}");
+        Assert.Equal("{\"dirty\":true}", await files.Recovery.ReadAsync());
+        await files.Recovery.RemoveAsync();
+        Assert.Null(await files.Recovery.ReadAsync());
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { Root = projectDir },
+            WatchCode = false,
+            RequestFrame = static _ => { },
+        });
+        var session = new CliProjectSession(host, [], [], home: _tempRoot, allowReveal: false);
+
+        var exists = await session.ExistsAsync([projectDir, Path.Combine(_tempRoot, "missing")]);
+        Assert.Equal([true, false], exists);
+
+        var browse = await session.BrowseAsync(_tempRoot);
+        Assert.Contains(projectDir, browse.Folders);
+
+        var err = await Assert.ThrowsAsync<IcicleError>(() =>
+            session.CreateAsync(new NewProject("no-such-template", "demo", _tempRoot)));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, err.Code);
+    }
+
+    [Fact]
+    public async Task EditorServeExposesEditorAndMainRpcsWith200CommandsAndCleansEndpointOnClose()
+    {
+        var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");
+        Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", "1");
+        try
+        {
+            var projectDir = CreateMinimalProject("serve-proj");
+            var configDir = Path.Combine(_tempRoot, "cfg");
+            Directory.CreateDirectory(configDir);
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            var stdout = new StringWriter();
+            var stderr = new SignalLineWriter();
+            var urlTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            stderr.LineWritten += line =>
+            {
+                try
+                {
+                    if (JsonNode.Parse(line) is JsonObject obj &&
+                        obj["url"] is JsonValue jv &&
+                        jv.TryGetValue<string>(out var url) &&
+                        !string.IsNullOrEmpty(url))
+                    {
+                        urlTcs.TrySetResult(url);
+                    }
+                }
+                catch
+                {
+                    // Ignore non-JSON log lines.
+                }
+            };
+
+            var runTask = CliApp.RunAsync(
+                ["editor", projectDir, "--serve", "--http", "127.0.0.1:0", "--adapter", "software"],
+                new CliIo(stdout, stderr),
+                new CliAppOptions { ConfigDir = configDir },
+                cts.Token);
+
+            var completed = await Task.WhenAny(urlTcs.Task, runTask);
+            if (completed == runTask)
+            {
+                var earlyCode = await runTask;
+                Assert.Fail($"icicle editor --serve exited early ({earlyCode}): stdout={stdout} stderr={stderr.Dump()}");
+            }
+
+            var baseUrl = (await urlTcs.Task).TrimEnd('/');
+            var editorUrl = baseUrl.EndsWith("/__icicle/rpc", StringComparison.Ordinal)
+                ? $"{baseUrl}/editor"
+                : $"{baseUrl}/__icicle/rpc/editor";
+            var mainUrl = baseUrl.EndsWith("/__icicle/rpc", StringComparison.Ordinal)
+                ? $"{baseUrl}/main"
+                : $"{baseUrl}/__icicle/rpc/main";
+
+            var endpointFile = Path.Combine(projectDir, ".icicle", "endpoint.json");
+            Assert.True(File.Exists(endpointFile), $"Expected endpoint file at {endpointFile}.");
+
+            var editorClient = new ProtocolClient(HttpRpcClient.ConnectHttp(editorUrl));
+            var mainClient = new ProtocolClient(HttpRpcClient.ConnectHttp(mainUrl));
+
+            var mainInfo = (await mainClient.CallAsync("app.info", new JsonObject()))!.AsObject();
+            Assert.NotNull(mainInfo);
+
+            var commands = (await editorClient.CallAsync("editor.commands", new JsonObject()))!.AsArray();
+            Assert.Equal(200, commands.Count);
+
+            var state = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
+            Assert.Equal("glacier", state["theme"]!.AsObject()["active"]!.GetValue<string>());
+
+            await editorClient.CallAsync("editor.run_command", new JsonObject
+            {
+                ["id"] = "view.theme",
+                ["args"] = new JsonObject { ["theme"] = "basalt", ["persist"] = false },
+            });
+            var afterTheme = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
+            Assert.Equal("basalt", afterTheme["theme"]!.AsObject()["active"]!.GetValue<string>());
+
+            var uiTree = (await editorClient.CallAsync("editor.ui_tree", new JsonObject { ["depth"] = 2 }))!.AsObject();
+            Assert.NotEmpty(uiTree["nodes"]!.AsArray());
+
+            await cts.CancelAsync();
+            var exitCode = await runTask;
+            Assert.Equal(0, exitCode);
+            Assert.False(File.Exists(endpointFile), "Expected .icicle/endpoint.json to be removed after shutdown.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", prevBoundaries);
+        }
+    }
+
+    [Fact]
+    public async Task EditorShotDemoRendersDefaultAndSelectedPngsWithLlvmpipeAndLeavesNoTempDirs()
+    {
+        var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");
+        Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", "1");
+        var beforeTemp = SnapshotEditorShotTempDirs();
+        try
+        {
+            var outDir = Path.Combine(_tempRoot, "shots");
+            var configDir = Path.Combine(_tempRoot, "shot-cfg");
+            Directory.CreateDirectory(configDir);
+
+            var stdout = new StringWriter();
+            var stderr = new StringWriter();
+            var exitCode = await CliApp.RunAsync(
+                [
+                    "editor-shot", "--demo",
+                    "--out", outDir,
+                    "--theme", "glacier",
+                    "--state", "default,selected",
+                    "--size", "1280x720",
+                    "--adapter", "software",
+                ],
+                new CliIo(stdout, stderr),
+                new CliAppOptions { ConfigDir = configDir });
+
+            Assert.True(exitCode == 0, $"editor-shot failed (exit {exitCode}): stdout={stdout} stderr={stderr}");
+            var payload = JsonNode.Parse(stdout.ToString())!.AsObject();
+            Assert.True(payload["ok"]!.GetValue<bool>());
+            var shots = payload["shots"]!.AsArray();
+            Assert.Equal(2, shots.Count);
+            Assert.Contains("cube", shots[1]!.AsObject()["selection"]!.AsArray().Select(static n => n!.GetValue<string>()));
+
+            var defaultPath = Path.Combine(outDir, "glacier-default.png");
+            var selectedPath = Path.Combine(outDir, "glacier-selected.png");
+            Assert.True(File.Exists(defaultPath));
+            Assert.True(File.Exists(selectedPath));
+
+            var defaultBytes = await File.ReadAllBytesAsync(defaultPath);
+            var selectedBytes = await File.ReadAllBytesAsync(selectedPath);
+            Assert.True(defaultBytes.AsSpan(0, PngSignature.Length).SequenceEqual(PngSignature));
+            Assert.True(selectedBytes.AsSpan(0, PngSignature.Length).SequenceEqual(PngSignature));
+
+            var defImg = NativePng.Decode(defaultBytes);
+            var selImg = NativePng.Decode(selectedBytes);
+            Assert.Equal(1280, defImg.Width);
+            Assert.Equal(720, defImg.Height);
+            Assert.Equal(1280, selImg.Width);
+            Assert.Equal(720, selImg.Height);
+
+            var defStats = AnalyzePixels(defImg);
+            var selStats = AnalyzePixels(selImg);
+            var diffPixels = CountDifferingPixels(defImg, selImg);
+            _output.WriteLine($"glacier-default.png: {defImg.Width}x{defImg.Height}, {defaultBytes.Length} bytes, nonBlack={defStats.NonBlack}, uniqueRgb={defStats.UniqueColors}, meanLuma={defStats.MeanLuma:F1}");
+            _output.WriteLine($"glacier-selected.png: {selImg.Width}x{selImg.Height}, {selectedBytes.Length} bytes, nonBlack={selStats.NonBlack}, uniqueRgb={selStats.UniqueColors}, meanLuma={selStats.MeanLuma:F1}, diffPixels={diffPixels}");
+
+            Assert.True(defStats.NonBlack > 100_000, $"Expected rich non-black pixels, got {defStats.NonBlack}.");
+            Assert.True(defStats.UniqueColors > 128, $"Expected diverse rendered colors, got {defStats.UniqueColors}.");
+            Assert.True(selStats.NonBlack > 100_000, $"Expected rich non-black pixels, got {selStats.NonBlack}.");
+            Assert.True(selStats.UniqueColors > 128, $"Expected diverse rendered colors, got {selStats.UniqueColors}.");
+            Assert.True(diffPixels > 100, $"Expected selected state to differ visually from default, got {diffPixels} differing pixels.");
+
+            var afterTemp = SnapshotEditorShotTempDirs();
+            Assert.Empty(afterTemp.Except(beforeTemp, StringComparer.Ordinal));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", prevBoundaries);
+        }
+    }
+
+    private string CreateMinimalProject(string name)
+    {
+        var root = Path.Combine(_tempRoot, name);
+        Directory.CreateDirectory(Path.Combine(root, "src"));
+        Directory.CreateDirectory(Path.Combine(root, "assets", "scenes"));
+        File.WriteAllText(Path.Combine(root, "project.icicle"), """
+            format = "icicle.project@2"
+            game = "icicle.script:src/Game.cs"
+            startScene = "icicle.scene:assets/scenes/main.scene"
+            assets = "assets"
+            code = "src"
+            """);
+        File.WriteAllText(Path.Combine(root, "src", "Game.cs"), """
+            using Icicle.Core;
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.test");
+            }
+            """);
+        File.WriteAllText(Path.Combine(root, "assets", "scenes", "main.scene"), """
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.Transform" = 1
+
+            [[entities]]
+            id = "cube"
+
+            [entities.components."icicle.Transform"]
+            translation = [0.0, 0.5, 0.0]
+            """);
+        return root;
+    }
+
+    private static HashSet<string> SnapshotEditorShotTempDirs() =>
+        Directory.EnumerateDirectories(Path.GetTempPath(), "icicle-editor-shot-*")
+            .ToHashSet(StringComparer.Ordinal);
+
+    private static (int NonBlack, int UniqueColors, double MeanLuma) AnalyzePixels(RgbaImage image)
+    {
+        var px = image.Data;
+        var nonBlack = 0;
+        var colors = new HashSet<int>();
+        double lumaSum = 0.0;
+        for (var i = 0; i < px.Length; i += 4)
+        {
+            var r = px[i];
+            var g = px[i + 1];
+            var b = px[i + 2];
+            if (r > 2 || g > 2 || b > 2) nonBlack++;
+            if (colors.Count < 4096)
+                colors.Add((r << 16) | (g << 8) | b);
+            lumaSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        }
+        var total = Math.Max(1, image.Width * image.Height);
+        return (nonBlack, colors.Count, lumaSum / total);
+    }
+
+    private static int CountDifferingPixels(RgbaImage a, RgbaImage b)
+    {
+        var pa = a.Data;
+        var pb = b.Data;
+        var diff = 0;
+        for (var i = 0; i < pa.Length; i += 4)
+        {
+            if (pa[i] != pb[i] || pa[i + 1] != pb[i + 1] || pa[i + 2] != pb[i + 2])
+                diff++;
+        }
+        return diff;
+    }
+
+    private sealed class SignalLineWriter : TextWriter
+    {
+        private readonly StringBuilder _current = new();
+        private readonly ConcurrentQueue<string> _lines = new();
+        private readonly Lock _gate = new();
+
+        public event Action<string>? LineWritten;
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void Write(char value)
+        {
+            string? completed = null;
+            lock (_gate)
+            {
+                if (value == '\n')
+                {
+                    completed = _current.ToString().TrimEnd('\r');
+                    _current.Clear();
+                    _lines.Enqueue(completed);
+                }
+                else
+                {
+                    _current.Append(value);
+                }
+            }
+            if (completed is not null) LineWritten?.Invoke(completed);
+        }
+
+        public override void Write(string? value)
+        {
+            if (value is null) return;
+            foreach (var ch in value) Write(ch);
+        }
+
+        public override void WriteLine(string? value)
+        {
+            Write(value);
+            Write('\n');
+        }
+
+        public string Dump() => string.Join('\n', _lines);
+    }
+}

@@ -424,14 +424,13 @@ public sealed class CliCommandsTests : IDisposable
     }
 
     [Fact]
-    public async Task EditorAndEditorShotUseInjectedSeamOrReturnExitCode2()
+    public async Task EditorAndEditorShotAllowInjectedRunnerOverrideAndDefaultToBuiltInRunner()
     {
-        var (unwiredEditor, unwiredOut, _) = await ExecAsync(["editor", "--serve"], options: PureEcsOptions(_tempRoot));
-        Assert.Equal(2, unwiredEditor);
-        Assert.Contains("editor", unwiredOut);
+        var (badShotCode, badShotOut, _) = await ExecAsync(["editor-shot", "--demo"], options: new CliAppOptions { ConfigDir = _tempRoot });
+        Assert.Equal(2, badShotCode);
+        Assert.Contains("--out", badShotOut);
 
-        var (unwiredShot, _, _) = await ExecAsync(["editor-shot", "--demo", "--out", "o"], options: PureEcsOptions(_tempRoot));
-        Assert.Equal(2, unwiredShot);
+        Assert.NotNull(DefaultEditorCommandRunner.Instance);
 
         var stub = new StubEditorRunner();
         var opts = new CliAppOptions { EditorRunner = stub, ConfigDir = _tempRoot };

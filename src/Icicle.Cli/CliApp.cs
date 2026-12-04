@@ -759,14 +759,8 @@ public static class CliApp
         CancellationToken ct)
     {
         var launch = await Launch.ParseEditorAsync(args, opts.ConfigDir, ct).ConfigureAwait(false);
-        if (opts.EditorRunner is null)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                "The \"editor\" command requires the Editor plugin host, which is not yet attached.",
-                hint: "Attach an IEditorCommandRunner via CliAppOptions once EditorPlugin is wired.");
-        }
-        return await opts.EditorRunner.RunEditorAsync(launch, io, ct).ConfigureAwait(false);
+        var runner = DefaultEditorCommandRunner.ForOptions(opts);
+        return await runner.RunEditorAsync(launch, io, ct).ConfigureAwait(false);
     }
 
     private static async Task<int> EditorShotCommandAsync(
@@ -776,14 +770,8 @@ public static class CliApp
         CancellationToken ct)
     {
         var launch = await Launch.ParseEditorShotAsync(args, opts.ConfigDir, ct).ConfigureAwait(false);
-        if (opts.EditorRunner is null)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                "The \"editor-shot\" command requires the Editor plugin host, which is not yet attached.",
-                hint: "Attach an IEditorCommandRunner via CliAppOptions once EditorPlugin is wired.");
-        }
-        return await opts.EditorRunner.RunEditorShotAsync(launch, io, ct).ConfigureAwait(false);
+        var runner = DefaultEditorCommandRunner.ForOptions(opts);
+        return await runner.RunEditorShotAsync(launch, io, ct).ConfigureAwait(false);
     }
 
     private static Task<int> ThemeCommandAsync(
