@@ -1,0 +1,2427 @@
+#include <Jolt/Jolt.h>
+
+#include <Jolt/Core/Factory.h>
+#include <Jolt/Core/JobSystemSingleThreaded.h>
+#if !defined(__wasm__)
+#  include <Jolt/Core/JobSystemThreadPool.h>
+#endif
+#include <Jolt/Core/Memory.h>
+#include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Body/BodyLockInterface.h>
+#include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollidePointResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/CollisionDispatch.h>
+#include <Jolt/Physics/Collision/CollisionGroup.h>
+#include <Jolt/Physics/Collision/ContactListener.h>
+#include <Jolt/Physics/Collision/GroupFilter.h>
+#include <Jolt/Physics/Collision/PhysicsMaterialSimple.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexShape.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Constraints/DistanceConstraint.h>
+#include <Jolt/Physics/Constraints/FixedConstraint.h>
+#include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/PointConstraint.h>
+#include <Jolt/Physics/Constraints/SliderConstraint.h>
+#include <Jolt/Physics/PhysicsSettings.h>
+#include <Jolt/Physics/PhysicsSystem.h>
+
+#include "IcicleJolt.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cfloat>
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#if !defined(__wasm__)
+#  include <mutex>
+#endif
+#include <unordered_map>
+#include <vector>
+
+// Cross-target ABI layout verification (identical on 64-bit native and 32-bit wasm32).
+static_assert(sizeof(IjDynamicProps) == 40, "IjDynamicProps size mismatch");
+static_assert(offsetof(IjDynamicProps, override_gravity) == 12, "IjDynamicProps.override_gravity");
+static_assert(offsetof(IjDynamicProps, custom_gravity) == 16, "IjDynamicProps.custom_gravity");
+static_assert(offsetof(IjDynamicProps, extra_accel) == 28, "IjDynamicProps.extra_accel");
+
+static_assert(sizeof(IjBodyDesc) == 168, "IjBodyDesc size mismatch");
+static_assert(offsetof(IjBodyDesc, entity_raw) == 0, "IjBodyDesc.entity_raw");
+static_assert(offsetof(IjBodyDesc, kind) == 8, "IjBodyDesc.kind");
+static_assert(offsetof(IjBodyDesc, layer_membership) == 24, "IjBodyDesc.layer_membership");
+static_assert(offsetof(IjBodyDesc, mass) == 36, "IjBodyDesc.mass");
+static_assert(offsetof(IjBodyDesc, position) == 52, "IjBodyDesc.position");
+static_assert(offsetof(IjBodyDesc, rotation) == 64, "IjBodyDesc.rotation");
+static_assert(offsetof(IjBodyDesc, half_extents) == 104, "IjBodyDesc.half_extents");
+static_assert(offsetof(IjBodyDesc, dynamic) == 128, "IjBodyDesc.dynamic");
+
+static_assert(sizeof(IjBodyState) == 80, "IjBodyState size mismatch");
+static_assert(offsetof(IjBodyState, handle) == 8, "IjBodyState.handle");
+static_assert(offsetof(IjBodyState, sleeping) == 20, "IjBodyState.sleeping");
+static_assert(offsetof(IjBodyState, mass) == 24, "IjBodyState.mass");
+static_assert(offsetof(IjBodyState, position) == 28, "IjBodyState.position");
+static_assert(offsetof(IjBodyState, rotation) == 40, "IjBodyState.rotation");
+static_assert(offsetof(IjBodyState, linear_velocity) == 56, "IjBodyState.linear_velocity");
+static_assert(offsetof(IjBodyState, angular_velocity) == 68, "IjBodyState.angular_velocity");
+
+static_assert(sizeof(IjJointDesc) == 88, "IjJointDesc size mismatch");
+static_assert(offsetof(IjJointDesc, anchor_a) == 16, "IjJointDesc.anchor_a");
+static_assert(offsetof(IjJointDesc, min_limit) == 64, "IjJointDesc.min_limit");
+static_assert(offsetof(IjJointDesc, spring_damping) == 84, "IjJointDesc.spring_damping");
+
+static_assert(sizeof(IjCharacterDesc) == 56, "IjCharacterDesc size mismatch");
+static_assert(offsetof(IjCharacterDesc, radius) == 20, "IjCharacterDesc.radius");
+static_assert(offsetof(IjCharacterDesc, gravity_scale) == 48, "IjCharacterDesc.gravity_scale");
+
+static_assert(sizeof(IjCharacterInput) == 40, "IjCharacterInput size mismatch");
+static_assert(offsetof(IjCharacterInput, flags) == 24, "IjCharacterInput.flags");
+static_assert(offsetof(IjCharacterInput, gravity_scale) == 36, "IjCharacterInput.gravity_scale");
+
+static_assert(sizeof(IjCharacterResult) == 64, "IjCharacterResult size mismatch");
+static_assert(offsetof(IjCharacterResult, ground_state) == 12, "IjCharacterResult.ground_state");
+static_assert(offsetof(IjCharacterResult, position) == 16, "IjCharacterResult.position");
+static_assert(offsetof(IjCharacterResult, ground_velocity) == 52, "IjCharacterResult.ground_velocity");
+
+static_assert(sizeof(IjContactEvent) == 64, "IjContactEvent size mismatch");
+static_assert(offsetof(IjContactEvent, sensor_raw) == 16, "IjContactEvent.sensor_raw");
+static_assert(offsetof(IjContactEvent, point) == 32, "IjContactEvent.point");
+static_assert(offsetof(IjContactEvent, normal) == 44, "IjContactEvent.normal");
+static_assert(offsetof(IjContactEvent, flags) == 56, "IjContactEvent.flags");
+
+static_assert(sizeof(IjContactEndEvent) == 40, "IjContactEndEvent size mismatch");
+static_assert(offsetof(IjContactEndEvent, flags) == 32, "IjContactEndEvent.flags");
+
+static_assert(sizeof(IjWorldStats) == 40, "IjWorldStats size mismatch");
+static_assert(offsetof(IjWorldStats, bodies) == 8, "IjWorldStats.bodies");
+static_assert(offsetof(IjWorldStats, joints) == 36, "IjWorldStats.joints");
+
+static_assert(sizeof(IjRayQuery) == 40, "IjRayQuery size mismatch");
+static_assert(offsetof(IjRayQuery, nearest_only) == 36, "IjRayQuery.nearest_only");
+
+static_assert(sizeof(IjShapeCastQuery) == 80, "IjShapeCastQuery size mismatch");
+static_assert(offsetof(IjShapeCastQuery, direction) == 60, "IjShapeCastQuery.direction");
+static_assert(offsetof(IjShapeCastQuery, max_distance) == 72, "IjShapeCastQuery.max_distance");
+
+static_assert(sizeof(IjOverlapShapeQuery) == 64, "IjOverlapShapeQuery size mismatch");
+static_assert(offsetof(IjOverlapShapeQuery, rotation) == 44, "IjOverlapShapeQuery.rotation");
+
+static_assert(sizeof(IjQueryHit) == 40, "IjQueryHit size mismatch");
+static_assert(offsetof(IjQueryHit, distance) == 8, "IjQueryHit.distance");
+static_assert(offsetof(IjQueryHit, normal) == 24, "IjQueryHit.normal");
+
+namespace {
+
+using namespace JPH;
+
+constexpr uint32_t kMaxPendingEvents = 65536u;
+
+namespace Layers {
+    constexpr ObjectLayer kNonMoving3D = 0;
+    constexpr ObjectLayer kMoving3D    = 1;
+    constexpr ObjectLayer kNonMoving2D = 2;
+    constexpr ObjectLayer kMoving2D    = 3;
+    constexpr uint        kCount       = 4;
+}
+
+namespace BpLayers {
+    constexpr BroadPhaseLayer kNonMoving3D(0);
+    constexpr BroadPhaseLayer kMoving3D(1);
+    constexpr BroadPhaseLayer kNonMoving2D(2);
+    constexpr BroadPhaseLayer kMoving2D(3);
+    constexpr uint            kCount = 4;
+}
+
+#if !defined(__wasm__)
+using OptionalMutex = std::mutex;
+struct OptionalLock {
+    std::lock_guard<std::mutex> guard;
+    explicit OptionalLock(std::mutex& m) : guard(m) {}
+};
+#else
+struct OptionalMutex {};
+struct OptionalLock {
+    explicit OptionalLock(OptionalMutex&) {}
+};
+#endif
+
+// Tracked Jolt allocator so IjWorldStats.heap_bytes reports live solver memory.
+std::atomic<uint64_t> g_jolt_heap_bytes{0};
+
+void* JoltAlignedAlloc(size_t size, size_t alignment) {
+    if (size == 0) size = 1;
+    if (alignment < 16) alignment = 16;
+    const size_t header = 2 * sizeof(size_t);
+    void* raw = std::malloc(size + alignment + header);
+    if (!raw) return nullptr;
+    uintptr_t start = reinterpret_cast<uintptr_t>(raw) + header;
+    uintptr_t aligned = (start + (alignment - 1)) & ~(alignment - 1);
+    reinterpret_cast<void**>(aligned)[-2] = raw;
+    reinterpret_cast<size_t*>(aligned)[-1] = size;
+    g_jolt_heap_bytes.fetch_add(static_cast<uint64_t>(size), std::memory_order_relaxed);
+    return reinterpret_cast<void*>(aligned);
+}
+
+void JoltFree(void* ptr) {
+    if (!ptr) return;
+    size_t size = reinterpret_cast<size_t*>(ptr)[-1];
+    void* raw = reinterpret_cast<void**>(ptr)[-2];
+    g_jolt_heap_bytes.fetch_sub(static_cast<uint64_t>(size), std::memory_order_relaxed);
+    std::free(raw);
+}
+
+void* JoltAlloc(size_t size) {
+    return JoltAlignedAlloc(size, 16);
+}
+
+void* JoltRealloc(void* ptr, size_t old_size, size_t new_size) {
+    if (!ptr) return JoltAlloc(new_size);
+    size_t stored_size = reinterpret_cast<size_t*>(ptr)[-1];
+    size_t copy_size = std::min(old_size > 0 ? std::min(old_size, stored_size) : stored_size, new_size);
+    void* next = JoltAlloc(new_size);
+    if (!next) return nullptr;
+    if (copy_size > 0) std::memcpy(next, ptr, copy_size);
+    JoltFree(ptr);
+    return next;
+}
+
+void NoopTrace(const char*, ...) {}
+
+class BpLayerInterfaceImpl final : public BroadPhaseLayerInterface {
+public:
+    uint GetNumBroadPhaseLayers() const override { return BpLayers::kCount; }
+    BroadPhaseLayer GetBroadPhaseLayer(ObjectLayer layer) const override {
+        return BroadPhaseLayer(static_cast<BroadPhaseLayer::Type>(layer));
+    }
+#if defined(JPH_EXTERNAL_PROFILE) || defined(JPH_PROFILE_ENABLED)
+    const char* GetBroadPhaseLayerName(BroadPhaseLayer layer) const override {
+        switch (static_cast<BroadPhaseLayer::Type>(layer)) {
+            case 0: return "NON_MOVING_3D";
+            case 1: return "MOVING_3D";
+            case 2: return "NON_MOVING_2D";
+            case 3: return "MOVING_2D";
+            default: return "UNKNOWN";
+        }
+    }
+#endif
+};
+
+class ObjVsBpFilterImpl final : public ObjectVsBroadPhaseLayerFilter {
+public:
+    bool ShouldCollide(ObjectLayer obj, BroadPhaseLayer bp) const override {
+        const auto b = static_cast<uint>(static_cast<BroadPhaseLayer::Type>(bp));
+        switch (obj) {
+            case Layers::kNonMoving3D: return b == 1;
+            case Layers::kMoving3D:    return b == 0 || b == 1;
+            case Layers::kNonMoving2D: return b == 3;
+            case Layers::kMoving2D:    return b == 2 || b == 3;
+            default:                   return false;
+        }
+    }
+};
+
+class ObjPairFilterImpl final : public ObjectLayerPairFilter {
+public:
+    bool ShouldCollide(ObjectLayer a, ObjectLayer b) const override {
+        switch (a) {
+            case Layers::kNonMoving3D: return b == Layers::kMoving3D;
+            case Layers::kMoving3D:    return b == Layers::kNonMoving3D || b == Layers::kMoving3D;
+            case Layers::kNonMoving2D: return b == Layers::kMoving2D;
+            case Layers::kMoving2D:    return b == Layers::kNonMoving2D || b == Layers::kMoving2D;
+            default:                   return false;
+        }
+    }
+};
+
+// Stores membership in GroupID and filter mask in SubGroupID for lock-free 32x32 bidirectional matching.
+class BitmaskGroupFilter final : public GroupFilter {
+public:
+    bool CanCollide(const CollisionGroup& g1, const CollisionGroup& g2) const override {
+        return ((g1.GetGroupID() & g2.GetSubGroupID()) != 0u) &&
+               ((g2.GetGroupID() & g1.GetSubGroupID()) != 0u);
+    }
+};
+
+class PlanarBpFilter final : public BroadPhaseLayerFilter {
+    bool planar_;
+public:
+    explicit PlanarBpFilter(bool planar) : planar_(planar) {}
+    bool ShouldCollide(BroadPhaseLayer layer) const override {
+        const auto v = static_cast<uint>(static_cast<BroadPhaseLayer::Type>(layer));
+        return planar_ ? (v == 2 || v == 3) : (v == 0 || v == 1);
+    }
+};
+
+class PlanarObjFilter final : public ObjectLayerFilter {
+    bool planar_;
+public:
+    explicit PlanarObjFilter(bool planar) : planar_(planar) {}
+    bool ShouldCollide(ObjectLayer layer) const override {
+        return planar_ ? (layer == Layers::kNonMoving2D || layer == Layers::kMoving2D)
+                       : (layer == Layers::kNonMoving3D || layer == Layers::kMoving3D);
+    }
+};
+
+class QueryBodyFilter final : public BodyFilter {
+    uint32_t        mask_;
+    const uint64_t* exclude_;
+    uint32_t        exclude_count_;
+public:
+    QueryBodyFilter(uint32_t mask, const uint64_t* exclude, uint32_t exclude_count)
+        : mask_(mask), exclude_(exclude), exclude_count_(exclude_count) {}
+    bool ShouldCollideLocked(const Body& body) const override {
+        if ((body.GetCollisionGroup().GetGroupID() & mask_) == 0u) return false;
+        const uint64_t ent = body.GetUserData();
+        for (uint32_t i = 0; i < exclude_count_; ++i) {
+            if (exclude_[i] == ent) return false;
+        }
+        return true;
+    }
+};
+
+class CharacterBodyFilter final : public BodyFilter {
+    uint64_t self_entity_;
+    uint32_t membership_;
+    uint32_t filter_;
+public:
+    CharacterBodyFilter(uint64_t self_entity, uint32_t membership, uint32_t filter)
+        : self_entity_(self_entity), membership_(membership), filter_(filter) {}
+    bool ShouldCollideLocked(const Body& body) const override {
+        if (body.IsSensor()) return false;
+        if (body.GetUserData() == self_entity_) return false;
+        const CollisionGroup& cg = body.GetCollisionGroup();
+        return ((membership_ & cg.GetSubGroupID()) != 0u) &&
+               ((cg.GetGroupID() & filter_) != 0u);
+    }
+};
+
+inline bool IsFinite3(const float v[3]) {
+    return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+}
+
+inline Quat SanitizeQuat(float qx, float qy, float qz, float qw, bool is_planar) {
+    if (!std::isfinite(qx) || !std::isfinite(qy) || !std::isfinite(qz) || !std::isfinite(qw)) {
+        return Quat::sIdentity();
+    }
+    if (is_planar) {
+        const float len_sq = qz * qz + qw * qw;
+        if (len_sq < 1e-12f) return Quat::sIdentity();
+        const float inv = 1.0f / std::sqrt(len_sq);
+        return Quat(0.0f, 0.0f, qz * inv, qw * inv);
+    }
+    const float len_sq = qx * qx + qy * qy + qz * qz + qw * qw;
+    if (len_sq < 1e-12f) return Quat::sIdentity();
+    const float inv = 1.0f / std::sqrt(len_sq);
+    return Quat(qx * inv, qy * inv, qz * inv, qw * inv);
+}
+
+inline Vec3 SanitizeAxis(const float a[3], Vec3 fallback) {
+    if (!IsFinite3(a)) return fallback;
+    Vec3 v(a[0], a[1], a[2]);
+    const float len_sq = v.LengthSq();
+    if (len_sq < 1e-12f) return fallback;
+    return v / std::sqrt(len_sq);
+}
+
+inline Vec3 OrthoAxis(Vec3 unit_axis) {
+    Vec3 ref = (std::fabs(unit_axis.GetX()) < 0.9f) ? Vec3::sAxisX() : Vec3::sAxisY();
+    return unit_axis.Cross(ref).Normalized();
+}
+
+inline int CompareFloatTotal(float left, float right) {
+    int32_t a = 0, b = 0;
+    std::memcpy(&a, &left, sizeof(a));
+    std::memcpy(&b, &right, sizeof(b));
+    a ^= (a >> 31) & 0x7FFFFFFF;
+    b ^= (b >> 31) & 0x7FFFFFFF;
+    return (a < b) ? -1 : (a > b ? 1 : 0);
+}
+
+inline bool HasValidPolygon2D(const float* xy, uint32_t count) {
+    if (!xy || count < 3) return false;
+    for (uint32_t i = 0; i < count * 2; ++i) {
+        if (!std::isfinite(xy[i])) return false;
+    }
+    const float x0 = xy[0], y0 = xy[1];
+    for (uint32_t i = 1; i < count; ++i) {
+        const float ax = xy[i * 2] - x0;
+        const float ay = xy[i * 2 + 1] - y0;
+        for (uint32_t j = i + 1; j < count; ++j) {
+            const float bx = xy[j * 2] - x0;
+            const float by = xy[j * 2 + 1] - y0;
+            if (std::fabs(ax * by - ay * bx) > 1e-6f) return true;
+        }
+    }
+    return false;
+}
+
+inline bool HasValidHull3D(const float* xyz, uint32_t count) {
+    if (!xyz || count < 4) return false;
+    for (uint32_t i = 0; i < count * 3; ++i) {
+        if (!std::isfinite(xyz[i])) return false;
+    }
+    const Vec3 p0(xyz[0], xyz[1], xyz[2]);
+    for (uint32_t i = 1; i < count; ++i) {
+        const Vec3 a = Vec3(xyz[i * 3], xyz[i * 3 + 1], xyz[i * 3 + 2]) - p0;
+        for (uint32_t j = i + 1; j < count; ++j) {
+            const Vec3 b = Vec3(xyz[j * 3], xyz[j * 3 + 1], xyz[j * 3 + 2]) - p0;
+            const Vec3 cross = a.Cross(b);
+            if (cross.LengthSq() < 1e-10f) continue;
+            for (uint32_t k = j + 1; k < count; ++k) {
+                const Vec3 c = Vec3(xyz[k * 3], xyz[k * 3 + 1], xyz[k * 3 + 2]) - p0;
+                if (std::fabs(cross.Dot(c)) > 1e-7f) return true;
+            }
+        }
+    }
+    return false;
+}
+
+RefConst<Shape> BuildConvexHullShape(const Array<Vec3>& pts, float density) {
+    Vec3 lo = pts[0], hi = pts[0];
+    for (const Vec3& p : pts) {
+        lo = Vec3::sMin(lo, p);
+        hi = Vec3::sMax(hi, p);
+    }
+    const Vec3 half = (hi - lo) * 0.5f;
+    const float min_half = std::min({half.GetX(), half.GetY(), half.GetZ()});
+    const float radius = std::min(cDefaultConvexRadius, std::max(0.0f, min_half * 0.25f));
+
+    Ref<ConvexHullShapeSettings> s = new ConvexHullShapeSettings(pts, radius);
+    s->SetDensity(density);
+    Shape::ShapeResult res = s->Create();
+    if (res.IsValid()) return res.Get();
+
+    if (radius > 0.0f) {
+        Ref<ConvexHullShapeSettings> s0 = new ConvexHullShapeSettings(pts, 0.0f);
+        s0->SetDensity(density);
+        res = s0->Create();
+        if (res.IsValid()) return res.Get();
+    }
+    return nullptr;
+}
+
+RefConst<Shape> BuildShape(
+    uint32_t     shape_kind,
+    bool         is_planar,
+    const float  half_extents[3],
+    float        radius,
+    float        half_height,
+    float        density,
+    const float* hull_verts,
+    uint32_t     hull_vert_count)
+{
+    const float d = (std::isfinite(density) && density > 0.0f) ? density : 1000.0f;
+    if (is_planar) {
+        switch (shape_kind) {
+            case IJ_SHAPE2D_CIRCLE: {
+                if (!std::isfinite(radius)) return nullptr;
+                const float r = std::max(radius, IJ_MIN_SHAPE_DIM);
+                const float cr = std::min(cDefaultConvexRadius, std::min(r, IJ_PLANAR_HALF_DEPTH) * 0.5f);
+                Ref<CylinderShapeSettings> cyl = new CylinderShapeSettings(IJ_PLANAR_HALF_DEPTH, r, cr);
+                cyl->SetDensity(d);
+                const Quat rot_x90 = Quat::sRotation(Vec3::sAxisX(), 0.5f * JPH_PI);
+                Ref<RotatedTranslatedShapeSettings> rt = new RotatedTranslatedShapeSettings(Vec3::sZero(), rot_x90, cyl);
+                auto res = rt->Create();
+                return res.IsValid() ? res.Get() : nullptr;
+            }
+            case IJ_SHAPE2D_BOX: {
+                if (!std::isfinite(half_extents[0]) || !std::isfinite(half_extents[1])) return nullptr;
+                const float hx = std::max(half_extents[0], IJ_MIN_SHAPE_DIM);
+                const float hy = std::max(half_extents[1], IJ_MIN_SHAPE_DIM);
+                const float hz = IJ_PLANAR_HALF_DEPTH;
+                const float cr = std::min(cDefaultConvexRadius, std::min({hx, hy, hz}) * 0.5f);
+                Ref<BoxShapeSettings> box = new BoxShapeSettings(Vec3(hx, hy, hz), cr);
+                box->SetDensity(d);
+                auto res = box->Create();
+                return res.IsValid() ? res.Get() : nullptr;
+            }
+            case IJ_SHAPE2D_CAPSULE: {
+                if (!std::isfinite(radius) || !std::isfinite(half_height)) return nullptr;
+                const float r = std::max(radius, IJ_MIN_SHAPE_DIM);
+                const float hh = std::max(half_height, IJ_MIN_SHAPE_DIM);
+                Ref<CapsuleShapeSettings> cap = new CapsuleShapeSettings(hh, r);
+                cap->SetDensity(d);
+                auto res = cap->Create();
+                return res.IsValid() ? res.Get() : nullptr;
+            }
+            case IJ_SHAPE2D_POLYGON: {
+                if (!HasValidPolygon2D(hull_verts, hull_vert_count)) return nullptr;
+                Array<Vec3> pts;
+                pts.reserve(hull_vert_count * 2);
+                for (uint32_t i = 0; i < hull_vert_count; ++i) {
+                    const float x = hull_verts[i * 2];
+                    const float y = hull_verts[i * 2 + 1];
+                    pts.emplace_back(x, y, -IJ_PLANAR_HALF_DEPTH);
+                    pts.emplace_back(x, y, +IJ_PLANAR_HALF_DEPTH);
+                }
+                return BuildConvexHullShape(pts, d);
+            }
+            default:
+                return nullptr;
+        }
+    }
+
+    switch (shape_kind) {
+        case IJ_SHAPE3D_BOX: {
+            if (!IsFinite3(half_extents)) return nullptr;
+            const float hx = std::max(half_extents[0], IJ_MIN_SHAPE_DIM);
+            const float hy = std::max(half_extents[1], IJ_MIN_SHAPE_DIM);
+            const float hz = std::max(half_extents[2], IJ_MIN_SHAPE_DIM);
+            const float cr = std::min(cDefaultConvexRadius, std::min({hx, hy, hz}) * 0.5f);
+            Ref<BoxShapeSettings> box = new BoxShapeSettings(Vec3(hx, hy, hz), cr);
+            box->SetDensity(d);
+            auto res = box->Create();
+            return res.IsValid() ? res.Get() : nullptr;
+        }
+        case IJ_SHAPE3D_SPHERE: {
+            if (!std::isfinite(radius)) return nullptr;
+            const float r = std::max(radius, IJ_MIN_SHAPE_DIM);
+            Ref<SphereShapeSettings> sph = new SphereShapeSettings(r);
+            sph->SetDensity(d);
+            auto res = sph->Create();
+            return res.IsValid() ? res.Get() : nullptr;
+        }
+        case IJ_SHAPE3D_CAPSULE: {
+            if (!std::isfinite(radius) || !std::isfinite(half_height)) return nullptr;
+            const float r = std::max(radius, IJ_MIN_SHAPE_DIM);
+            const float hh = std::max(half_height, IJ_MIN_SHAPE_DIM);
+            Ref<CapsuleShapeSettings> cap = new CapsuleShapeSettings(hh, r);
+            cap->SetDensity(d);
+            auto res = cap->Create();
+            return res.IsValid() ? res.Get() : nullptr;
+        }
+        case IJ_SHAPE3D_CYLINDER: {
+            if (!std::isfinite(radius) || !std::isfinite(half_height)) return nullptr;
+            const float r = std::max(radius, IJ_MIN_SHAPE_DIM);
+            const float hh = std::max(half_height, IJ_MIN_SHAPE_DIM);
+            const float cr = std::min(cDefaultConvexRadius, std::min(r, hh) * 0.5f);
+            Ref<CylinderShapeSettings> cyl = new CylinderShapeSettings(hh, r, cr);
+            cyl->SetDensity(d);
+            auto res = cyl->Create();
+            return res.IsValid() ? res.Get() : nullptr;
+        }
+        case IJ_SHAPE3D_CONVEX_HULL: {
+            if (!HasValidHull3D(hull_verts, hull_vert_count)) return nullptr;
+            Array<Vec3> pts;
+            pts.reserve(hull_vert_count);
+            for (uint32_t i = 0; i < hull_vert_count; ++i) {
+                pts.emplace_back(hull_verts[i * 3], hull_verts[i * 3 + 1], hull_verts[i * 3 + 2]);
+            }
+            return BuildConvexHullShape(pts, d);
+        }
+        default:
+            return nullptr;
+    }
+}
+
+struct BodyRecord {
+    bool           alive = false;
+    BodyID         body_id;
+    uint64_t       entity_raw = 0;
+    uint32_t       handle = IJ_INVALID_HANDLE;
+    uint32_t       kind = IJ_BODY_STATIC;
+    bool           is_planar = false;
+    uint32_t       collider_flags = 0;
+    float          mass = 0.0f;
+    IjDynamicProps dyn{};
+    bool           was_active = false;
+    bool           dirty = false;
+    bool           report_this_step = false;
+};
+
+struct JointRecord {
+    bool                   alive = false;
+    uint32_t               kind = IJ_JOINT_FIXED;
+    bool                   fixed_to_world = false;
+    uint32_t               body_a_handle = IJ_INVALID_HANDLE;
+    uint32_t               body_b_handle = IJ_INVALID_HANDLE;
+    float                  spring_frequency = 0.0f;
+    float                  spring_damping = 0.0f;
+    float                  limit_offset = 0.0f;
+    Ref<TwoBodyConstraint> constraint;
+};
+
+struct CharacterRecord {
+    bool                  alive = false;
+    uint32_t              char_id = 0;
+    uint64_t              entity_raw = 0;
+    bool                  is_planar = false;
+    uint32_t              layer_membership = 1u;
+    uint32_t              layer_filter = IJ_ALL_LAYERS;
+    float                 default_step_up = 0.4f;
+    float                 default_stick_down = 0.5f;
+    float                 default_gravity_scale = 1.0f;
+    bool                  has_input = false;
+    IjCharacterInput      input{};
+    Ref<CharacterVirtual> character;
+};
+
+inline uint64_t PackBodyPair(BodyID a, BodyID b) {
+    uint32_t x = a.GetIndexAndSequenceNumber();
+    uint32_t y = b.GetIndexAndSequenceNumber();
+    if (x > y) std::swap(x, y);
+    return (static_cast<uint64_t>(x) << 32) | static_cast<uint64_t>(y);
+}
+
+struct ActiveContactInfo {
+    BodyID   body1_id;
+    BodyID   body2_id;
+    uint64_t a_raw;
+    uint64_t b_raw;
+    uint64_t sensor_raw;
+    uint64_t other_raw;
+    uint32_t flags;
+    bool     in_jolt;
+    bool     touched_this_step;
+};
+
+struct RawContactOp {
+    enum Kind : uint8_t { Added = 0, Persisted = 1, Removed = 2 };
+    Kind           kind;
+    uint64_t       pair_key;
+    BodyID         b1;
+    BodyID         b2;
+    IjContactEvent ev;
+};
+
+struct WorldContext;
+
+class WorldContactListener final : public ContactListener {
+    WorldContext* world_;
+public:
+    explicit WorldContactListener(WorldContext* w) : world_(w) {}
+    void OnContactAdded(const Body& b1, const Body& b2, const ContactManifold& manifold, ContactSettings& settings) override;
+    void OnContactPersisted(const Body& b1, const Body& b2, const ContactManifold& manifold, ContactSettings& settings) override;
+    void OnContactRemoved(const SubShapeIDPair& pair) override;
+};
+
+struct WorldContext {
+    BpLayerInterfaceImpl                    bp_iface;
+    ObjVsBpFilterImpl                       obj_vs_bp;
+    ObjPairFilterImpl                       obj_pair;
+    Ref<BitmaskGroupFilter>                 group_filter;
+    std::unique_ptr<TempAllocator>          temp_alloc;
+    std::unique_ptr<JobSystem>              job_system;
+    std::unique_ptr<WorldContactListener>   contact_listener;
+    PhysicsSystem                           system;
+
+    Vec3     gravity{0.0f, -9.81f, 0.0f};
+    bool     is_multithread = false;
+    uint32_t worker_threads = 0;
+    uint32_t max_bodies = 0;
+
+    std::vector<BodyRecord>      bodies;       // 1-based handles (index = handle - 1)
+    std::vector<uint32_t>        free_bodies;
+    std::vector<uint32_t>        body_index_to_handle; // indexed by BodyID::GetIndex()
+    uint32_t                     live_body_count = 0;
+
+    std::vector<JointRecord>     joints;
+    std::vector<uint32_t>        free_joints;
+    uint32_t                     live_joint_count = 0;
+
+    std::vector<CharacterRecord> characters;
+    std::vector<uint32_t>        free_characters;
+    uint32_t                     live_char_count = 0;
+    uint32_t                     next_char_id = 1;
+
+    std::vector<uint32_t>        prev_active_handles;
+    std::vector<uint32_t>        dirty_handles;
+    std::vector<uint32_t>        step_report_handles;
+    BodyIDVector                 jolt_active_ids;
+
+    OptionalMutex                contact_mutex;
+    std::vector<RawContactOp>    step_ops;
+    std::unordered_map<uint64_t, ActiveContactInfo> active_contacts;
+    std::vector<IjContactEvent>    pending_started;
+    std::vector<IjContactEndEvent> pending_ended;
+    uint32_t                       dropped_events = 0;
+
+    uint32_t bodies_added_since_opt = 0;
+    uint64_t step_count = 0;
+
+    BodyRecord* GetBody(uint32_t handle) {
+        if (handle == 0 || handle == IJ_INVALID_HANDLE || handle > bodies.size()) return nullptr;
+        BodyRecord& rec = bodies[handle - 1];
+        return rec.alive ? &rec : nullptr;
+    }
+
+    const BodyRecord* GetBodyByJoltID(BodyID id) const {
+        const uint32_t idx = id.GetIndex();
+        if (idx >= body_index_to_handle.size()) return nullptr;
+        const uint32_t h = body_index_to_handle[idx];
+        if (h == 0 || h > bodies.size()) return nullptr;
+        const BodyRecord& rec = bodies[h - 1];
+        return (rec.alive && rec.body_id == id) ? &rec : nullptr;
+    }
+
+    JointRecord* GetJoint(uint32_t handle) {
+        if (handle == 0 || handle == IJ_INVALID_HANDLE || handle > joints.size()) return nullptr;
+        JointRecord& rec = joints[handle - 1];
+        return rec.alive ? &rec : nullptr;
+    }
+
+    CharacterRecord* GetCharacter(uint32_t handle) {
+        if (handle == 0 || handle == IJ_INVALID_HANDLE || handle > characters.size()) return nullptr;
+        CharacterRecord& rec = characters[handle - 1];
+        return rec.alive ? &rec : nullptr;
+    }
+
+    void MarkDirty(BodyRecord& rec) {
+        if (!rec.dirty) {
+            rec.dirty = true;
+            dirty_handles.push_back(rec.handle);
+        }
+    }
+
+    void PushStarted(const IjContactEvent& ev) {
+        if (pending_started.size() < kMaxPendingEvents) {
+            pending_started.push_back(ev);
+        } else {
+            ++dropped_events;
+        }
+    }
+
+    void PushEnded(const ActiveContactInfo& info) {
+        if (pending_ended.size() < kMaxPendingEvents) {
+            IjContactEndEvent e{};
+            e.a_raw = info.a_raw;
+            e.b_raw = info.b_raw;
+            e.sensor_raw = info.sensor_raw;
+            e.other_raw = info.other_raw;
+            e.flags = info.flags;
+            pending_ended.push_back(e);
+        } else {
+            ++dropped_events;
+        }
+    }
+};
+
+bool BuildCanonicalContact(
+    const WorldContext&    world,
+    const Body&            b1,
+    const Body&            b2,
+    const ContactManifold& manifold,
+    IjContactEvent&        out_ev)
+{
+    const BodyRecord* r1 = world.GetBodyByJoltID(b1.GetID());
+    const BodyRecord* r2 = world.GetBodyByJoltID(b2.GetID());
+    if (!r1 || !r2) return false;
+    const uint32_t combined = r1->collider_flags | r2->collider_flags;
+    if ((combined & (IJ_COLLIDER_FLAG_SENSOR | IJ_COLLIDER_FLAG_EVENTS)) == 0u) return false;
+
+    const bool swap = r1->entity_raw > r2->entity_raw;
+    const BodyRecord* ra = swap ? r2 : r1;
+    const BodyRecord* rb = swap ? r1 : r2;
+
+    out_ev = {};
+    out_ev.a_raw = ra->entity_raw;
+    out_ev.b_raw = rb->entity_raw;
+    out_ev.flags = combined;
+
+    const bool a_sensor = (ra->collider_flags & IJ_COLLIDER_FLAG_SENSOR) != 0u;
+    const bool b_sensor = (rb->collider_flags & IJ_COLLIDER_FLAG_SENSOR) != 0u;
+    if (a_sensor) {
+        out_ev.sensor_raw = ra->entity_raw;
+        out_ev.other_raw = rb->entity_raw;
+    } else if (b_sensor) {
+        out_ev.sensor_raw = rb->entity_raw;
+        out_ev.other_raw = ra->entity_raw;
+    }
+
+    RVec3 pt = manifold.mBaseOffset;
+    if (!manifold.mRelativeContactPointsOn1.empty()) {
+        pt = (manifold.GetWorldSpaceContactPointOn1(0) + manifold.GetWorldSpaceContactPointOn2(0)) * 0.5f;
+    }
+    // Jolt mWorldSpaceNormal points from body1 to body2 (shortest push direction for body2).
+    Vec3 n = swap ? -manifold.mWorldSpaceNormal : manifold.mWorldSpaceNormal;
+    if (ra->is_planar || rb->is_planar) {
+        pt.SetZ(0.0f);
+        n.SetZ(0.0f);
+    }
+    const float n_len_sq = n.LengthSq();
+    if (n_len_sq > 1e-12f) n /= std::sqrt(n_len_sq);
+
+    out_ev.point[0] = static_cast<float>(pt.GetX());
+    out_ev.point[1] = static_cast<float>(pt.GetY());
+    out_ev.point[2] = static_cast<float>(pt.GetZ());
+    out_ev.normal[0] = n.GetX();
+    out_ev.normal[1] = n.GetY();
+    out_ev.normal[2] = n.GetZ();
+    return true;
+}
+
+void WorldContactListener::OnContactAdded(
+    const Body& b1, const Body& b2, const ContactManifold& manifold, ContactSettings&)
+{
+    IjContactEvent ev{};
+    if (!BuildCanonicalContact(*world_, b1, b2, manifold, ev)) return;
+    OptionalLock lock(world_->contact_mutex);
+    world_->step_ops.push_back(RawContactOp{
+        RawContactOp::Added, PackBodyPair(b1.GetID(), b2.GetID()), b1.GetID(), b2.GetID(), ev
+    });
+}
+
+void WorldContactListener::OnContactPersisted(
+    const Body& b1, const Body& b2, const ContactManifold& manifold, ContactSettings&)
+{
+    const BodyRecord* r1 = world_->GetBodyByJoltID(b1.GetID());
+    const BodyRecord* r2 = world_->GetBodyByJoltID(b2.GetID());
+    if (!r1 || !r2) return;
+    const uint32_t combined = r1->collider_flags | r2->collider_flags;
+    if ((combined & (IJ_COLLIDER_FLAG_SENSOR | IJ_COLLIDER_FLAG_EVENTS)) == 0u) return;
+    OptionalLock lock(world_->contact_mutex);
+    world_->step_ops.push_back(RawContactOp{
+        RawContactOp::Persisted, PackBodyPair(b1.GetID(), b2.GetID()), b1.GetID(), b2.GetID(), {}
+    });
+}
+
+void WorldContactListener::OnContactRemoved(const SubShapeIDPair& pair) {
+    OptionalLock lock(world_->contact_mutex);
+    world_->step_ops.push_back(RawContactOp{
+        RawContactOp::Removed,
+        PackBodyPair(pair.GetBody1ID(), pair.GetBody2ID()),
+        pair.GetBody1ID(),
+        pair.GetBody2ID(),
+        {}
+    });
+}
+
+void ProcessStepContacts(WorldContext& w) {
+    const BodyInterface& bi = w.system.GetBodyInterfaceNoLock();
+    for (auto& kv : w.active_contacts) {
+        kv.second.touched_this_step = false;
+    }
+
+    // Reconcile contact ops after Update so IsActive() reflects post-step sleep without races.
+    for (const RawContactOp& op : w.step_ops) {
+        auto it = w.active_contacts.find(op.pair_key);
+        if (op.kind == RawContactOp::Added) {
+            if (it == w.active_contacts.end()) {
+                ActiveContactInfo info{};
+                info.body1_id = op.b1;
+                info.body2_id = op.b2;
+                info.a_raw = op.ev.a_raw;
+                info.b_raw = op.ev.b_raw;
+                info.sensor_raw = op.ev.sensor_raw;
+                info.other_raw = op.ev.other_raw;
+                info.flags = op.ev.flags;
+                info.in_jolt = true;
+                info.touched_this_step = true;
+                w.active_contacts.emplace(op.pair_key, info);
+                w.PushStarted(op.ev);
+            } else {
+                it->second.in_jolt = true;
+                it->second.touched_this_step = true;
+            }
+        } else if (op.kind == RawContactOp::Persisted) {
+            if (it != w.active_contacts.end()) {
+                it->second.in_jolt = true;
+                it->second.touched_this_step = true;
+            }
+        } else {
+            if (it == w.active_contacts.end()) continue;
+            const bool alive1 = w.GetBodyByJoltID(it->second.body1_id) != nullptr;
+            const bool alive2 = w.GetBodyByJoltID(it->second.body2_id) != nullptr;
+            if (alive1 && alive2 && !bi.IsActive(it->second.body1_id) && !bi.IsActive(it->second.body2_id)) {
+                // Jolt drops contact callbacks when resting bodies go to sleep; preserve active pair.
+                it->second.in_jolt = false;
+            } else {
+                w.PushEnded(it->second);
+                w.active_contacts.erase(it);
+            }
+        }
+    }
+    w.step_ops.clear();
+
+    // If a sleeping contact pair woke up (e.g. teleported away) and did not re-contact, end it.
+    for (auto it = w.active_contacts.begin(); it != w.active_contacts.end(); ) {
+        if (!it->second.in_jolt && !it->second.touched_this_step) {
+            const bool alive1 = w.GetBodyByJoltID(it->second.body1_id) != nullptr;
+            const bool alive2 = w.GetBodyByJoltID(it->second.body2_id) != nullptr;
+            if (!alive1 || !alive2 || bi.IsActive(it->second.body1_id) || bi.IsActive(it->second.body2_id)) {
+                w.PushEnded(it->second);
+                it = w.active_contacts.erase(it);
+                continue;
+            }
+        }
+        ++it;
+    }
+}
+
+void FillBodyState(const WorldContext& w, const BodyRecord& rec, IjBodyState& out) {
+    const BodyInterface& bi = w.system.GetBodyInterfaceNoLock();
+    RVec3 pos = RVec3::sZero();
+    Quat rot = Quat::sIdentity();
+    bi.GetPositionAndRotation(rec.body_id, pos, rot);
+    Vec3 lin = Vec3::sZero();
+    Vec3 ang = Vec3::sZero();
+    if (rec.kind != IJ_BODY_STATIC) {
+        bi.GetLinearAndAngularVelocity(rec.body_id, lin, ang);
+    }
+
+    out.entity_raw = rec.entity_raw;
+    out.handle = rec.handle;
+    out.is_planar = rec.is_planar ? 1u : 0u;
+    out.kind = rec.kind;
+    out.sleeping = (rec.kind == IJ_BODY_STATIC || !bi.IsActive(rec.body_id)) ? 1u : 0u;
+    out.mass = rec.mass;
+
+    if (rec.is_planar) {
+        rot = SanitizeQuat(0.0f, 0.0f, rot.GetZ(), rot.GetW(), true);
+        out.position[0] = static_cast<float>(pos.GetX());
+        out.position[1] = static_cast<float>(pos.GetY());
+        out.position[2] = 0.0f;
+        out.rotation[0] = 0.0f;
+        out.rotation[1] = 0.0f;
+        out.rotation[2] = rot.GetZ();
+        out.rotation[3] = rot.GetW();
+        out.linear_velocity[0] = lin.GetX();
+        out.linear_velocity[1] = lin.GetY();
+        out.linear_velocity[2] = 0.0f;
+        out.angular_velocity[0] = 0.0f;
+        out.angular_velocity[1] = 0.0f;
+        out.angular_velocity[2] = ang.GetZ();
+    } else {
+        out.position[0] = static_cast<float>(pos.GetX());
+        out.position[1] = static_cast<float>(pos.GetY());
+        out.position[2] = static_cast<float>(pos.GetZ());
+        out.rotation[0] = rot.GetX();
+        out.rotation[1] = rot.GetY();
+        out.rotation[2] = rot.GetZ();
+        out.rotation[3] = rot.GetW();
+        out.linear_velocity[0] = lin.GetX();
+        out.linear_velocity[1] = lin.GetY();
+        out.linear_velocity[2] = lin.GetZ();
+        out.angular_velocity[0] = ang.GetX();
+        out.angular_velocity[1] = ang.GetY();
+        out.angular_velocity[2] = ang.GetZ();
+    }
+}
+
+void ApplyHingeMotor(
+    HingeConstraint* hc,
+    float            target,
+    float            max_force,
+    bool             position_mode,
+    float            spring_freq,
+    float            spring_damp,
+    float            angle_offset)
+{
+    MotorSettings& ms = hc->GetMotorSettings();
+    if (std::isfinite(max_force) && max_force > 0.0f) {
+        ms.SetTorqueLimit(max_force);
+        if (position_mode) {
+            ms.mSpringSettings.mMode = ESpringMode::FrequencyAndDamping;
+            ms.mSpringSettings.mFrequency = (std::isfinite(spring_freq) && spring_freq > 0.0f) ? spring_freq : 8.0f;
+            ms.mSpringSettings.mDamping = (std::isfinite(spring_damp) && spring_damp >= 0.0f) ? spring_damp : 1.0f;
+            hc->SetMotorState(EMotorState::Position);
+            hc->SetTargetAngle(std::isfinite(target) ? (target - angle_offset) : 0.0f);
+        } else {
+            hc->SetMotorState(EMotorState::Velocity);
+            hc->SetTargetAngularVelocity(std::isfinite(target) ? target : 0.0f);
+        }
+    } else {
+        hc->SetMotorState(EMotorState::Off);
+    }
+}
+
+void ApplySliderMotor(
+    SliderConstraint* sc,
+    float             target,
+    float             max_force,
+    bool              position_mode,
+    float             spring_freq,
+    float             spring_damp,
+    float             pos_offset)
+{
+    MotorSettings& ms = sc->GetMotorSettings();
+    if (std::isfinite(max_force) && max_force > 0.0f) {
+        ms.SetForceLimit(max_force);
+        if (position_mode) {
+            ms.mSpringSettings.mMode = ESpringMode::FrequencyAndDamping;
+            ms.mSpringSettings.mFrequency = (std::isfinite(spring_freq) && spring_freq > 0.0f) ? spring_freq : 8.0f;
+            ms.mSpringSettings.mDamping = (std::isfinite(spring_damp) && spring_damp >= 0.0f) ? spring_damp : 1.0f;
+            sc->SetMotorState(EMotorState::Position);
+            sc->SetTargetPosition(std::isfinite(target) ? (target - pos_offset) : 0.0f);
+        } else {
+            sc->SetMotorState(EMotorState::Velocity);
+            sc->SetTargetVelocity(std::isfinite(target) ? target : 0.0f);
+        }
+    } else {
+        sc->SetMotorState(EMotorState::Off);
+    }
+}
+
+inline uint32_t MapGroundState(CharacterBase::EGroundState gs) {
+    switch (gs) {
+        case CharacterBase::EGroundState::OnGround:      return IJ_GROUND_ON_GROUND;
+        case CharacterBase::EGroundState::OnSteepGround: return IJ_GROUND_ON_STEEP_GROUND;
+        case CharacterBase::EGroundState::NotSupported:  return IJ_GROUND_NOT_SUPPORTED;
+        case CharacterBase::EGroundState::InAir:
+        default:                                         return IJ_GROUND_IN_AIR;
+    }
+}
+
+// Global Jolt initialization and world registry.
+OptionalMutex g_registry_mutex;
+bool g_jolt_initialized = false;
+std::vector<std::unique_ptr<WorldContext>> g_worlds;
+std::vector<uint32_t> g_free_worlds;
+
+void EnsureJoltInitializedLocked() {
+    if (g_jolt_initialized) return;
+    Allocate = JoltAlloc;
+    Reallocate = JoltRealloc;
+    Free = JoltFree;
+    AlignedAllocate = JoltAlignedAlloc;
+    AlignedFree = JoltFree;
+    Trace = NoopTrace;
+
+    Factory::sInstance = new Factory();
+
+    // Register only the convex/decorated shapes exposed by this ABI (identical on native and WASM).
+    CollisionDispatch::sInit();
+    ConvexShape::sRegister();
+    SphereShape::sRegister();
+    BoxShape::sRegister();
+    CapsuleShape::sRegister();
+    CylinderShape::sRegister();
+    ConvexHullShape::sRegister();
+    RotatedTranslatedShape::sRegister();
+    if (PhysicsMaterial::sDefault == nullptr) {
+        PhysicsMaterial::sDefault = new PhysicsMaterialSimple("Default", Color::sGrey);
+    }
+    g_jolt_initialized = true;
+}
+
+WorldContext* LookupWorld(uint32_t world) {
+    if (world == 0 || world == IJ_INVALID_HANDLE) return nullptr;
+    OptionalLock lock(g_registry_mutex);
+    if (world > g_worlds.size()) return nullptr;
+    return g_worlds[world - 1].get();
+}
+
+void RemoveJointLocked(WorldContext& w, uint32_t joint_handle) {
+    JointRecord* jr = w.GetJoint(joint_handle);
+    if (!jr) return;
+    if (jr->constraint != nullptr) {
+        w.system.RemoveConstraint(jr->constraint.GetPtr());
+        jr->constraint = nullptr;
+    }
+    jr->alive = false;
+    jr->body_a_handle = IJ_INVALID_HANDLE;
+    jr->body_b_handle = IJ_INVALID_HANDLE;
+    w.free_joints.push_back(joint_handle);
+    --w.live_joint_count;
+}
+
+inline bool CompareHitOrder(const IjQueryHit& a, const IjQueryHit& b) {
+    const int cmp = CompareFloatTotal(a.distance, b.distance);
+    return (cmp != 0) ? (cmp < 0) : (a.entity_raw < b.entity_raw);
+}
+
+class DeterministicRayCollector final : public CastRayCollector {
+    const BodyLockInterfaceNoLock& bodies_;
+    Vec3                           origin_;
+    Vec3                           unit_dir_;
+    float                          max_dist_;
+    bool                           is_planar_;
+    bool                           nearest_only_;
+public:
+    bool                    has_best = false;
+    IjQueryHit              best{};
+    std::vector<IjQueryHit> hits;
+
+    DeterministicRayCollector(
+        const BodyLockInterfaceNoLock& bodies,
+        Vec3 origin, Vec3 unit_dir, float max_dist, bool is_planar, bool nearest_only)
+        : bodies_(bodies), origin_(origin), unit_dir_(unit_dir),
+          max_dist_(max_dist), is_planar_(is_planar), nearest_only_(nearest_only) {}
+
+    void AddHit(const RayCastResult& r) override {
+        const Body* body = bodies_.TryGetBody(r.mBodyID);
+        if (!body) return;
+        const float dist = r.mFraction * max_dist_;
+        Vec3 pt = origin_ + unit_dir_ * dist;
+        Vec3 n = (r.mFraction > 0.0f)
+            ? body->GetWorldSpaceSurfaceNormal(r.mSubShapeID2, RVec3(pt))
+            : -unit_dir_;
+        if (is_planar_) {
+            pt.SetZ(0.0f);
+            n.SetZ(0.0f);
+        }
+        const float n_len_sq = n.LengthSq();
+        n = (n_len_sq > 1e-12f) ? (n / std::sqrt(n_len_sq)) : -unit_dir_;
+
+        IjQueryHit hit{};
+        hit.entity_raw = body->GetUserData();
+        hit.distance = dist;
+        hit.point[0] = pt.GetX();
+        hit.point[1] = pt.GetY();
+        hit.point[2] = pt.GetZ();
+        hit.normal[0] = n.GetX();
+        hit.normal[1] = n.GetY();
+        hit.normal[2] = n.GetZ();
+
+        if (nearest_only_) {
+            if (!has_best || CompareHitOrder(hit, best)) {
+                has_best = true;
+                best = hit;
+                // Keep equal-fraction candidates eligible so lowest entity_raw wins ties.
+                UpdateEarlyOutFraction(std::nextafter(r.mFraction, FLT_MAX));
+            }
+        } else {
+            hits.push_back(hit);
+        }
+    }
+};
+
+class DeterministicShapeCastCollector final : public CastShapeCollector {
+    const BodyLockInterfaceNoLock& bodies_;
+    Vec3                           unit_dir_;
+    float                          max_dist_;
+    bool                           is_planar_;
+public:
+    bool       has_best = false;
+    IjQueryHit best{};
+
+    DeterministicShapeCastCollector(
+        const BodyLockInterfaceNoLock& bodies, Vec3 unit_dir, float max_dist, bool is_planar)
+        : bodies_(bodies), unit_dir_(unit_dir), max_dist_(max_dist), is_planar_(is_planar) {}
+
+    void AddHit(const ShapeCastResult& r) override {
+        const Body* body = bodies_.TryGetBody(r.mBodyID2);
+        if (!body) return;
+        const float dist = r.mFraction * max_dist_;
+        Vec3 pt = r.mContactPointOn2;
+        Vec3 n = -r.mPenetrationAxis;
+        if (is_planar_) {
+            pt.SetZ(0.0f);
+            n.SetZ(0.0f);
+        }
+        const float n_len_sq = n.LengthSq();
+        n = (n_len_sq > 1e-12f) ? (n / std::sqrt(n_len_sq)) : -unit_dir_;
+
+        IjQueryHit hit{};
+        hit.entity_raw = body->GetUserData();
+        hit.distance = dist;
+        hit.point[0] = pt.GetX();
+        hit.point[1] = pt.GetY();
+        hit.point[2] = pt.GetZ();
+        hit.normal[0] = n.GetX();
+        hit.normal[1] = n.GetY();
+        hit.normal[2] = n.GetZ();
+
+        if (!has_best || CompareHitOrder(hit, best)) {
+            has_best = true;
+            best = hit;
+            UpdateEarlyOutFraction(std::nextafter(r.mFraction, FLT_MAX));
+        }
+    }
+};
+
+class OverlapShapeEntityCollector final : public CollideShapeCollector {
+    const BodyLockInterfaceNoLock& bodies_;
+public:
+    std::vector<uint64_t> entities;
+    explicit OverlapShapeEntityCollector(const BodyLockInterfaceNoLock& bodies) : bodies_(bodies) {}
+    void AddHit(const CollideShapeResult& r) override {
+        const Body* body = bodies_.TryGetBody(r.mBodyID2);
+        if (body) entities.push_back(body->GetUserData());
+    }
+};
+
+class OverlapPointEntityCollector final : public CollidePointCollector {
+    const BodyLockInterfaceNoLock& bodies_;
+public:
+    std::vector<uint64_t> entities;
+    explicit OverlapPointEntityCollector(const BodyLockInterfaceNoLock& bodies) : bodies_(bodies) {}
+    void AddHit(const CollidePointResult& r) override {
+        const Body* body = bodies_.TryGetBody(r.mBodyID);
+        if (body) entities.push_back(body->GetUserData());
+    }
+};
+
+uint32_t WriteSortedUniqueEntities(std::vector<uint64_t>& entities, uint64_t* out, uint32_t capacity) {
+    std::sort(entities.begin(), entities.end());
+    entities.erase(std::unique(entities.begin(), entities.end()), entities.end());
+    const uint32_t total = static_cast<uint32_t>(entities.size());
+    if (out && capacity > 0 && total > 0) {
+        const uint32_t count = std::min(total, capacity);
+        std::memcpy(out, entities.data(), count * sizeof(uint64_t));
+    }
+    return total;
+}
+
+} // namespace
+
+extern "C" {
+
+IJ_API void* ij_alloc(uint32_t size) {
+    return std::malloc(size > 0 ? static_cast<size_t>(size) : 1u);
+}
+
+IJ_API void ij_free(void* ptr) {
+    std::free(ptr);
+}
+
+IJ_API uint32_t ij_version(void) {
+    return IJ_ABI_VERSION;
+}
+
+IJ_API uint32_t ij_world_create(
+    uint32_t max_bodies,
+    uint32_t max_body_pairs,
+    uint32_t max_contact_constraints,
+    int32_t  worker_threads,
+    uint32_t velocity_iterations,
+    uint32_t position_iterations)
+{
+    OptionalLock lock(g_registry_mutex);
+    EnsureJoltInitializedLocked();
+
+    const uint32_t mb = std::max(max_bodies, 16u);
+    const uint32_t mbp = std::max(max_body_pairs, 64u);
+    const uint32_t mcc = std::max(max_contact_constraints, 64u);
+
+    auto w = std::make_unique<WorldContext>();
+    w->max_bodies = mb;
+    w->group_filter = new BitmaskGroupFilter();
+
+#if defined(__wasm__)
+    const uint32_t temp_bytes = std::clamp(mb * 256u, 512u * 1024u, 2u * 1024u * 1024u);
+    w->job_system = std::make_unique<JobSystemSingleThreaded>(cMaxPhysicsJobs);
+    w->is_multithread = false;
+    w->worker_threads = 0;
+    (void)worker_threads;
+#else
+    const uint32_t temp_bytes = std::clamp(mb * 512u, 1u * 1024u * 1024u, 16u * 1024u * 1024u);
+    if (worker_threads > 0) {
+        const uint32_t wt = static_cast<uint32_t>(worker_threads);
+        w->job_system = std::make_unique<JobSystemThreadPool>(cMaxPhysicsJobs, cMaxPhysicsBarriers, static_cast<int>(wt));
+        w->is_multithread = true;
+        w->worker_threads = wt;
+    } else {
+        w->job_system = std::make_unique<JobSystemSingleThreaded>(cMaxPhysicsJobs);
+        w->is_multithread = false;
+        w->worker_threads = 0;
+    }
+#endif
+    w->temp_alloc = std::make_unique<TempAllocatorImplWithMallocFallback>(temp_bytes);
+    w->contact_listener = std::make_unique<WorldContactListener>(w.get());
+
+    w->system.Init(mb, 0, mbp, mcc, w->bp_iface, w->obj_vs_bp, w->obj_pair);
+    w->system.SetGravity(w->gravity);
+    w->system.SetContactListener(w->contact_listener.get());
+
+    PhysicsSettings settings = w->system.GetPhysicsSettings();
+    if (velocity_iterations >= 2u) settings.mNumVelocitySteps = velocity_iterations;
+    if (position_iterations >= 1u) settings.mNumPositionSteps = position_iterations;
+    w->system.SetPhysicsSettings(settings);
+
+    w->body_index_to_handle.assign(mb, 0u);
+
+    uint32_t handle = 0;
+    if (!g_free_worlds.empty()) {
+        handle = g_free_worlds.back();
+        g_free_worlds.pop_back();
+        g_worlds[handle - 1] = std::move(w);
+    } else {
+        g_worlds.push_back(std::move(w));
+        handle = static_cast<uint32_t>(g_worlds.size());
+    }
+    return handle;
+}
+
+IJ_API void ij_world_destroy(uint32_t world) {
+    std::unique_ptr<WorldContext> owned;
+    {
+        OptionalLock lock(g_registry_mutex);
+        if (world == 0 || world == IJ_INVALID_HANDLE || world > g_worlds.size()) return;
+        owned = std::move(g_worlds[world - 1]);
+        if (!owned) return;
+        g_free_worlds.push_back(world);
+    }
+
+    for (auto& c : owned->characters) {
+        c.character = nullptr;
+    }
+    for (auto& j : owned->joints) {
+        if (j.alive && j.constraint != nullptr) {
+            owned->system.RemoveConstraint(j.constraint.GetPtr());
+            j.constraint = nullptr;
+        }
+    }
+    BodyInterface& bi = owned->system.GetBodyInterfaceNoLock();
+    for (auto& b : owned->bodies) {
+        if (b.alive) {
+            bi.RemoveBody(b.body_id);
+            bi.DestroyBody(b.body_id);
+            b.alive = false;
+        }
+    }
+    owned->system.SetContactListener(nullptr);
+    owned.reset();
+}
+
+IJ_API void ij_world_set_gravity(uint32_t world, float gx, float gy, float gz) {
+    WorldContext* w = LookupWorld(world);
+    if (!w || !std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz)) return;
+    const Vec3 next(gx, gy, gz);
+    if (next == w->gravity) return;
+    w->gravity = next;
+    w->system.SetGravity(next);
+    BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
+    for (const BodyRecord& rec : w->bodies) {
+        if (rec.alive && rec.kind == IJ_BODY_DYNAMIC && !rec.dyn.override_gravity && rec.dyn.gravity_scale != 0.0f) {
+            bi.ActivateBody(rec.body_id);
+        }
+    }
+}
+
+IJ_API uint32_t ij_body_create(
+    uint32_t          world,
+    const IjBodyDesc* desc,
+    const float*      hull_verts,
+    uint32_t          hull_vert_count)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !desc || !IsFinite3(desc->position)) return IJ_INVALID_HANDLE;
+
+    const bool is_planar = desc->is_planar != 0u;
+    RefConst<Shape> shape = BuildShape(
+        desc->shape_kind,
+        is_planar,
+        desc->half_extents,
+        desc->radius,
+        desc->half_height,
+        desc->density,
+        hull_verts,
+        hull_vert_count);
+    if (shape == nullptr) return IJ_INVALID_HANDLE;
+
+    EMotionType motion = EMotionType::Static;
+    ObjectLayer layer = is_planar ? Layers::kNonMoving2D : Layers::kNonMoving3D;
+    EActivation activation = EActivation::DontActivate;
+    if (desc->kind == IJ_BODY_DYNAMIC) {
+        motion = EMotionType::Dynamic;
+        layer = is_planar ? Layers::kMoving2D : Layers::kMoving3D;
+        activation = EActivation::Activate;
+    } else if (desc->kind == IJ_BODY_KINEMATIC) {
+        motion = EMotionType::Kinematic;
+        layer = is_planar ? Layers::kMoving2D : Layers::kMoving3D;
+        activation = EActivation::Activate;
+    }
+
+    const RVec3 pos(desc->position[0], desc->position[1], is_planar ? 0.0f : desc->position[2]);
+    const Quat rot = SanitizeQuat(desc->rotation[0], desc->rotation[1], desc->rotation[2], desc->rotation[3], is_planar);
+
+    BodyCreationSettings bcs(shape, pos, rot, motion, layer);
+    bcs.mUserData = desc->entity_raw;
+    bcs.mFriction = (std::isfinite(desc->friction) && desc->friction >= 0.0f) ? desc->friction : 0.2f;
+    bcs.mRestitution = (std::isfinite(desc->restitution) && desc->restitution >= 0.0f) ? desc->restitution : 0.0f;
+    bcs.mIsSensor = (desc->collider_flags & IJ_COLLIDER_FLAG_SENSOR) != 0u;
+    bcs.mAllowSleeping = (desc->body_flags & IJ_BODY_FLAG_CAN_SLEEP) != 0u;
+    bcs.mMotionQuality = ((desc->body_flags & IJ_BODY_FLAG_CCD) != 0u)
+        ? EMotionQuality::LinearCast
+        : EMotionQuality::Discrete;
+    bcs.mCollisionGroup = CollisionGroup(w->group_filter.GetPtr(), desc->layer_membership, desc->layer_filter);
+
+    if (desc->kind == IJ_BODY_DYNAMIC) {
+        if (is_planar) bcs.mAllowedDOFs = EAllowedDOFs::Plane2D;
+        if (std::isfinite(desc->mass) && desc->mass > 0.0f) {
+            bcs.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
+            bcs.mMassPropertiesOverride.mMass = desc->mass;
+        }
+        const float gs = std::isfinite(desc->dynamic.gravity_scale) ? desc->dynamic.gravity_scale : 1.0f;
+        bcs.mGravityFactor = (desc->dynamic.override_gravity != 0u) ? 0.0f : gs;
+        bcs.mLinearDamping = (std::isfinite(desc->dynamic.linear_damping) && desc->dynamic.linear_damping >= 0.0f)
+            ? desc->dynamic.linear_damping : 0.05f;
+        bcs.mAngularDamping = (std::isfinite(desc->dynamic.angular_damping) && desc->dynamic.angular_damping >= 0.0f)
+            ? desc->dynamic.angular_damping : 0.05f;
+    }
+
+    if (desc->kind != IJ_BODY_STATIC) {
+        if (IsFinite3(desc->linear_velocity)) {
+            bcs.mLinearVelocity = Vec3(
+                desc->linear_velocity[0],
+                desc->linear_velocity[1],
+                is_planar ? 0.0f : desc->linear_velocity[2]);
+        }
+        if (IsFinite3(desc->angular_velocity)) {
+            bcs.mAngularVelocity = Vec3(
+                is_planar ? 0.0f : desc->angular_velocity[0],
+                is_planar ? 0.0f : desc->angular_velocity[1],
+                desc->angular_velocity[2]);
+        }
+    }
+
+    BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
+    Body* body = bi.CreateBody(bcs);
+    if (!body) return IJ_INVALID_HANDLE;
+
+    const BodyID id = body->GetID();
+    float actual_mass = 0.0f;
+    if (desc->kind == IJ_BODY_DYNAMIC) {
+        const float inv_mass = body->GetMotionProperties()->GetInverseMass();
+        actual_mass = (inv_mass > 0.0f) ? (1.0f / inv_mass) : 0.0f;
+    }
+
+    bi.AddBody(id, activation);
+
+    uint32_t handle = 0;
+    if (!w->free_bodies.empty()) {
+        handle = w->free_bodies.back();
+        w->free_bodies.pop_back();
+    } else {
+        w->bodies.emplace_back();
+        handle = static_cast<uint32_t>(w->bodies.size());
+    }
+
+    BodyRecord& rec = w->bodies[handle - 1];
+    rec = {};
+    rec.alive = true;
+    rec.body_id = id;
+    rec.entity_raw = desc->entity_raw;
+    rec.handle = handle;
+    rec.kind = desc->kind;
+    rec.is_planar = is_planar;
+    rec.collider_flags = desc->collider_flags;
+    rec.mass = actual_mass;
+    rec.dyn = desc->dynamic;
+    rec.was_active = bi.IsActive(id);
+    rec.report_this_step = false;
+    w->MarkDirty(rec);
+
+    const uint32_t jidx = id.GetIndex();
+    if (jidx >= w->body_index_to_handle.size()) {
+        w->body_index_to_handle.resize(jidx + 1, 0u);
+    }
+    w->body_index_to_handle[jidx] = handle;
+    ++w->live_body_count;
+    ++w->bodies_added_since_opt;
+    return handle;
+}
+
+IJ_API void ij_body_destroy(uint32_t world, uint32_t body_handle) {
+    WorldContext* w = LookupWorld(world);
+    if (!w) return;
+    BodyRecord* rec = w->GetBody(body_handle);
+    if (!rec) return;
+
+    // Remove joints attached to this body before destroying it.
+    for (uint32_t i = 0; i < w->joints.size(); ++i) {
+        const JointRecord& jr = w->joints[i];
+        if (jr.alive && (jr.body_a_handle == body_handle || jr.body_b_handle == body_handle)) {
+            RemoveJointLocked(*w, i + 1u);
+        }
+    }
+
+    // Emit deduplicated end events for all active contact/sensor pairs involving this body.
+    const BodyID dead_id = rec->body_id;
+    for (auto it = w->active_contacts.begin(); it != w->active_contacts.end(); ) {
+        if (it->second.body1_id == dead_id || it->second.body2_id == dead_id) {
+            w->PushEnded(it->second);
+            it = w->active_contacts.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
+    bi.RemoveBody(dead_id);
+    bi.DestroyBody(dead_id);
+
+    const uint32_t jidx = dead_id.GetIndex();
+    if (jidx < w->body_index_to_handle.size()) {
+        w->body_index_to_handle[jidx] = 0u;
+    }
+    rec->alive = false;
+    rec->dirty = false;
+    rec->report_this_step = false;
+    rec->was_active = false;
+    w->free_bodies.push_back(body_handle);
+    --w->live_body_count;
+}
+
+IJ_API void ij_body_set_pose(
+    uint32_t world, uint32_t body_handle,
+    float px, float py, float pz,
+    float qx, float qy, float qz, float qw,
+    uint32_t activate)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) return;
+    BodyRecord* rec = w->GetBody(body_handle);
+    if (!rec) return;
+
+    const RVec3 pos(px, py, rec->is_planar ? 0.0f : pz);
+    const Quat rot = SanitizeQuat(qx, qy, qz, qw, rec->is_planar);
+    const EActivation act = (activate != 0u && rec->kind != IJ_BODY_STATIC)
+        ? EActivation::Activate
+        : EActivation::DontActivate;
+    w->system.GetBodyInterfaceNoLock().SetPositionAndRotation(rec->body_id, pos, rot, act);
+    w->MarkDirty(*rec);
+}
+
+IJ_API void ij_body_set_velocity(
+    uint32_t world, uint32_t body_handle,
+    float lx, float ly, float lz,
+    float ax, float ay, float az,
+    uint32_t activate)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w) return;
+    BodyRecord* rec = w->GetBody(body_handle);
+    if (!rec || rec->kind == IJ_BODY_STATIC) return;
+    if (!std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(lz) ||
+        !std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az)) return;
+
+    const Vec3 lin(lx, ly, rec->is_planar ? 0.0f : lz);
+    const Vec3 ang(rec->is_planar ? 0.0f : ax, rec->is_planar ? 0.0f : ay, az);
+    BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
+    bi.SetLinearAndAngularVelocity(rec->body_id, lin, ang);
+    if (activate != 0u) bi.ActivateBody(rec->body_id);
+    w->MarkDirty(*rec);
+}
+
+IJ_API void ij_body_move_kinematic(
+    uint32_t world, uint32_t body_handle,
+    float px, float py, float pz,
+    float qx, float qy, float qz, float qw,
+    float dt)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) return;
+    BodyRecord* rec = w->GetBody(body_handle);
+    if (!rec || rec->kind != IJ_BODY_KINEMATIC) return;
+
+    const RVec3 pos(px, py, rec->is_planar ? 0.0f : pz);
+    const Quat rot = SanitizeQuat(qx, qy, qz, qw, rec->is_planar);
+    BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
+    if (std::isfinite(dt) && dt > 0.0f) {
+        bi.MoveKinematic(rec->body_id, pos, rot, dt);
+    } else {
+        bi.SetPositionAndRotation(rec->body_id, pos, rot, EActivation::Activate);
+    }
+    w->MarkDirty(*rec);
+}
+
+IJ_API void ij_body_add_force(
+    uint32_t world, uint32_t body_handle,
+    float fx, float fy, float fz,
+    float tx, float ty, float tz)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w) return;
+    BodyRecord* rec = w->GetBody(body_handle);
+    if (!rec || rec->kind != IJ_BODY_DYNAMIC) return;
+    if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz) ||
+        !std::isfinite(tx) || !std::isfinite(ty) || !std::isfinite(tz)) return;
+
+    const Vec3 f(fx, fy, rec->is_planar ? 0.0f : fz);
+    const Vec3 t(rec->is_planar ? 0.0f : tx, rec->is_planar ? 0.0f : ty, tz);
+    BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
+    if (f.LengthSq() > 0.0f) bi.AddForce(rec->body_id, f);
+    if (t.LengthSq() > 0.0f) bi.AddTorque(rec->body_id, t);
+}
+
+IJ_API void ij_body_add_impulse(
+    uint32_t world, uint32_t body_handle,
+    float lx, float ly, float lz,
+    float ax, float ay, float az)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w) return;
+    BodyRecord* rec = w->GetBody(body_handle);
+    if (!rec || rec->kind != IJ_BODY_DYNAMIC) return;
+    if (!std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(lz) ||
+        !std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(az)) return;
+
+    const Vec3 l(lx, ly, rec->is_planar ? 0.0f : lz);
+    const Vec3 a(rec->is_planar ? 0.0f : ax, rec->is_planar ? 0.0f : ay, az);
+    BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
+    if (l.LengthSq() > 0.0f) bi.AddImpulse(rec->body_id, l);
+    if (a.LengthSq() > 0.0f) bi.AddAngularImpulse(rec->body_id, a);
+}
+
+IJ_API void ij_body_set_dynamic_props(
+    uint32_t              world,
+    uint32_t              body_handle,
+    const IjDynamicProps* props)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !props) return;
+    BodyRecord* rec = w->GetBody(body_handle);
+    if (!rec || rec->kind != IJ_BODY_DYNAMIC) return;
+
+    const bool changed = std::memcmp(&rec->dyn, props, sizeof(IjDynamicProps)) != 0;
+    rec->dyn = *props;
+
+    Body* body = w->system.GetBodyLockInterfaceNoLock().TryGetBody(rec->body_id);
+    if (!body) return;
+    MotionProperties* mp = body->GetMotionProperties();
+    const float gs = std::isfinite(props->gravity_scale) ? props->gravity_scale : 1.0f;
+    mp->SetGravityFactor((props->override_gravity != 0u) ? 0.0f : gs);
+    if (std::isfinite(props->linear_damping) && props->linear_damping >= 0.0f) {
+        mp->SetLinearDamping(props->linear_damping);
+    }
+    if (std::isfinite(props->angular_damping) && props->angular_damping >= 0.0f) {
+        mp->SetAngularDamping(props->angular_damping);
+    }
+
+    if (changed) {
+        w->system.GetBodyInterfaceNoLock().ActivateBody(rec->body_id);
+    }
+}
+
+IJ_API uint32_t ij_body_get_info(
+    uint32_t     world,
+    uint32_t     body_handle,
+    IjBodyState* out_state)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !out_state) return 0u;
+    const BodyRecord* rec = w->GetBody(body_handle);
+    if (!rec) return 0u;
+    FillBodyState(*w, *rec, *out_state);
+    return 1u;
+}
+
+IJ_API uint32_t ij_joint_create(uint32_t world, const IjJointDesc* desc) {
+    WorldContext* w = LookupWorld(world);
+    if (!w || !desc) return IJ_INVALID_HANDLE;
+    if (!IsFinite3(desc->anchor_a) || !IsFinite3(desc->anchor_b)) return IJ_INVALID_HANDLE;
+
+    const bool fixed_to_world = (desc->flags & IJ_JOINT_FLAG_FIXED_TO_WORLD) != 0u;
+    const bool motor_pos = (desc->flags & IJ_JOINT_FLAG_MOTOR_POSITION) != 0u;
+
+    BodyRecord* rb = w->GetBody(desc->body_b_handle);
+    if (!rb) return IJ_INVALID_HANDLE;
+    Body* body_b = w->system.GetBodyLockInterfaceNoLock().TryGetBody(rb->body_id);
+    if (!body_b) return IJ_INVALID_HANDLE;
+
+    BodyRecord* ra = nullptr;
+    Body* body_a = &Body::sFixedToWorld;
+    RVec3 p1(desc->anchor_a[0], desc->anchor_a[1], desc->anchor_a[2]);
+    if (!fixed_to_world) {
+        if (desc->body_a_handle == desc->body_b_handle) return IJ_INVALID_HANDLE;
+        ra = w->GetBody(desc->body_a_handle);
+        if (!ra) return IJ_INVALID_HANDLE;
+        body_a = w->system.GetBodyLockInterfaceNoLock().TryGetBody(ra->body_id);
+        if (!body_a) return IJ_INVALID_HANDLE;
+        if (body_a->IsStatic() && body_b->IsStatic()) return IJ_INVALID_HANDLE;
+        p1 = RVec3(Vec3(desc->anchor_a[0], desc->anchor_a[1], desc->anchor_a[2]) - body_a->GetShape()->GetCenterOfMass());
+    } else if (body_b->IsStatic()) {
+        return IJ_INVALID_HANDLE;
+    }
+
+    const RVec3 p2(Vec3(desc->anchor_b[0], desc->anchor_b[1], desc->anchor_b[2]) - body_b->GetShape()->GetCenterOfMass());
+    const bool has_limits = std::isfinite(desc->min_limit) && std::isfinite(desc->max_limit) && (desc->min_limit <= desc->max_limit);
+    const bool has_spring = std::isfinite(desc->spring_frequency) && desc->spring_frequency > 0.0f;
+    const float damp = (std::isfinite(desc->spring_damping) && desc->spring_damping >= 0.0f) ? desc->spring_damping : 0.0f;
+
+    Ref<TwoBodyConstraint> constraint;
+    float limit_offset = 0.0f;
+
+    switch (desc->kind) {
+        case IJ_JOINT_FIXED: {
+            FixedConstraintSettings s;
+            s.mSpace = EConstraintSpace::LocalToBodyCOM;
+            s.mAutoDetectPoint = false;
+            s.mPoint1 = p1;
+            s.mPoint2 = p2;
+            s.mAxisX1 = Vec3::sAxisX();
+            s.mAxisY1 = Vec3::sAxisY();
+            s.mAxisX2 = Vec3::sAxisX();
+            s.mAxisY2 = Vec3::sAxisY();
+            constraint = s.Create(*body_a, *body_b);
+            break;
+        }
+        case IJ_JOINT_POINT: {
+            PointConstraintSettings s;
+            s.mSpace = EConstraintSpace::LocalToBodyCOM;
+            s.mPoint1 = p1;
+            s.mPoint2 = p2;
+            constraint = s.Create(*body_a, *body_b);
+            break;
+        }
+        case IJ_JOINT_DISTANCE: {
+            DistanceConstraintSettings s;
+            s.mSpace = EConstraintSpace::LocalToBodyCOM;
+            s.mPoint1 = p1;
+            s.mPoint2 = p2;
+            if (has_limits) {
+                s.mMinDistance = std::max(0.0f, desc->min_limit);
+                s.mMaxDistance = std::max(s.mMinDistance, desc->max_limit);
+            } else {
+                const RVec3 w1 = fixed_to_world ? p1 : body_a->GetCenterOfMassTransform() * p1;
+                const RVec3 w2 = body_b->GetCenterOfMassTransform() * p2;
+                const float cur = static_cast<float>((w2 - w1).Length());
+                s.mMinDistance = cur;
+                s.mMaxDistance = cur;
+            }
+            if (has_spring) {
+                s.mLimitsSpringSettings.mMode = ESpringMode::FrequencyAndDamping;
+                s.mLimitsSpringSettings.mFrequency = desc->spring_frequency;
+                s.mLimitsSpringSettings.mDamping = damp;
+            }
+            constraint = s.Create(*body_a, *body_b);
+            break;
+        }
+        case IJ_JOINT_HINGE: {
+            const Vec3 a1 = SanitizeAxis(desc->axis_a, Vec3::sAxisY());
+            const Vec3 a2 = SanitizeAxis(desc->axis_b, Vec3::sAxisY());
+            Vec3 n1 = OrthoAxis(a1);
+            const Vec3 n2 = OrthoAxis(a2);
+
+            HingeConstraintSettings s;
+            s.mSpace = EConstraintSpace::LocalToBodyCOM;
+            s.mPoint1 = p1;
+            s.mPoint2 = p2;
+            s.mHingeAxis1 = a1;
+            s.mHingeAxis2 = a2;
+            if (has_limits) {
+                float lo = std::clamp(desc->min_limit, -JPH_PI, JPH_PI);
+                float hi = std::clamp(desc->max_limit, lo, JPH_PI);
+                if (lo > 0.0f || hi < 0.0f) {
+                    // Jolt requires limits to bracket 0; rotate reference normal by interval midpoint.
+                    limit_offset = 0.5f * (lo + hi);
+                    n1 = Quat::sRotation(a1, limit_offset) * n1;
+                    lo = std::clamp(lo - limit_offset, -JPH_PI, 0.0f);
+                    hi = std::clamp(hi - limit_offset, 0.0f, JPH_PI);
+                }
+                s.mLimitsMin = lo;
+                s.mLimitsMax = hi;
+            }
+            s.mNormalAxis1 = n1;
+            s.mNormalAxis2 = n2;
+            if (has_spring) {
+                s.mLimitsSpringSettings.mMode = ESpringMode::FrequencyAndDamping;
+                s.mLimitsSpringSettings.mFrequency = desc->spring_frequency;
+                s.mLimitsSpringSettings.mDamping = damp;
+            }
+            constraint = s.Create(*body_a, *body_b);
+            if (constraint != nullptr) {
+                ApplyHingeMotor(
+                    static_cast<HingeConstraint*>(constraint.GetPtr()),
+                    desc->motor_target, desc->motor_max_force, motor_pos,
+                    desc->spring_frequency, damp, limit_offset);
+            }
+            break;
+        }
+        case IJ_JOINT_SLIDER: {
+            const Vec3 a1 = SanitizeAxis(desc->axis_a, Vec3::sAxisX());
+            const Vec3 a2 = SanitizeAxis(desc->axis_b, Vec3::sAxisX());
+
+            SliderConstraintSettings s;
+            s.mSpace = EConstraintSpace::LocalToBodyCOM;
+            s.mAutoDetectPoint = false;
+            s.mPoint1 = p1;
+            s.mPoint2 = p2;
+            s.mSliderAxis1 = a1;
+            s.mNormalAxis1 = OrthoAxis(a1);
+            s.mSliderAxis2 = a2;
+            s.mNormalAxis2 = OrthoAxis(a2);
+            if (has_limits) {
+                float lo = desc->min_limit;
+                float hi = desc->max_limit;
+                if (lo > 0.0f || hi < 0.0f) {
+                    limit_offset = 0.5f * (lo + hi);
+                    s.mPoint1 = p1 + a1 * limit_offset;
+                    lo -= limit_offset;
+                    hi -= limit_offset;
+                }
+                s.mLimitsMin = lo;
+                s.mLimitsMax = hi;
+            }
+            if (has_spring) {
+                s.mLimitsSpringSettings.mMode = ESpringMode::FrequencyAndDamping;
+                s.mLimitsSpringSettings.mFrequency = desc->spring_frequency;
+                s.mLimitsSpringSettings.mDamping = damp;
+            }
+            constraint = s.Create(*body_a, *body_b);
+            if (constraint != nullptr) {
+                ApplySliderMotor(
+                    static_cast<SliderConstraint*>(constraint.GetPtr()),
+                    desc->motor_target, desc->motor_max_force, motor_pos,
+                    desc->spring_frequency, damp, limit_offset);
+            }
+            break;
+        }
+        default:
+            return IJ_INVALID_HANDLE;
+    }
+
+    if (constraint == nullptr) return IJ_INVALID_HANDLE;
+    w->system.AddConstraint(constraint.GetPtr());
+
+    BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
+    if (ra && ra->kind != IJ_BODY_STATIC) bi.ActivateBody(ra->body_id);
+    if (rb->kind != IJ_BODY_STATIC) bi.ActivateBody(rb->body_id);
+
+    uint32_t handle = 0;
+    if (!w->free_joints.empty()) {
+        handle = w->free_joints.back();
+        w->free_joints.pop_back();
+    } else {
+        w->joints.emplace_back();
+        handle = static_cast<uint32_t>(w->joints.size());
+    }
+
+    JointRecord& jr = w->joints[handle - 1];
+    jr.alive = true;
+    jr.kind = desc->kind;
+    jr.fixed_to_world = fixed_to_world;
+    jr.body_a_handle = fixed_to_world ? IJ_INVALID_HANDLE : desc->body_a_handle;
+    jr.body_b_handle = desc->body_b_handle;
+    jr.spring_frequency = desc->spring_frequency;
+    jr.spring_damping = damp;
+    jr.limit_offset = limit_offset;
+    jr.constraint = constraint;
+    ++w->live_joint_count;
+    return handle;
+}
+
+IJ_API uint32_t ij_joint_update_motor(
+    uint32_t world,
+    uint32_t joint_handle,
+    float    target,
+    float    max_force,
+    uint32_t position_mode)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w) return 0u;
+    JointRecord* jr = w->GetJoint(joint_handle);
+    if (!jr || jr->constraint == nullptr) return 0u;
+
+    const bool pos_mode = position_mode != 0u;
+    if (jr->kind == IJ_JOINT_HINGE) {
+        ApplyHingeMotor(
+            static_cast<HingeConstraint*>(jr->constraint.GetPtr()),
+            target, max_force, pos_mode,
+            jr->spring_frequency, jr->spring_damping, jr->limit_offset);
+    } else if (jr->kind == IJ_JOINT_SLIDER) {
+        ApplySliderMotor(
+            static_cast<SliderConstraint*>(jr->constraint.GetPtr()),
+            target, max_force, pos_mode,
+            jr->spring_frequency, jr->spring_damping, jr->limit_offset);
+    } else {
+        return 0u;
+    }
+
+    BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
+    if (!jr->fixed_to_world) {
+        if (BodyRecord* ra = w->GetBody(jr->body_a_handle); ra && ra->kind != IJ_BODY_STATIC) {
+            bi.ActivateBody(ra->body_id);
+        }
+    }
+    if (BodyRecord* rb = w->GetBody(jr->body_b_handle); rb && rb->kind != IJ_BODY_STATIC) {
+        bi.ActivateBody(rb->body_id);
+    }
+    return 1u;
+}
+
+IJ_API void ij_joint_destroy(uint32_t world, uint32_t joint_handle) {
+    WorldContext* w = LookupWorld(world);
+    if (!w) return;
+    RemoveJointLocked(*w, joint_handle);
+}
+
+IJ_API uint32_t ij_character_create(
+    uint32_t               world,
+    const IjCharacterDesc* desc,
+    float                  px,
+    float                  py,
+    float                  pz)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !desc || !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) {
+        return IJ_INVALID_HANDLE;
+    }
+
+    const float r = std::max(std::isfinite(desc->radius) ? desc->radius : 0.35f, IJ_MIN_SHAPE_DIM);
+    const float hh = std::max(std::isfinite(desc->half_height) ? desc->half_height : 0.55f, IJ_MIN_SHAPE_DIM);
+    Ref<CapsuleShapeSettings> cap_settings = new CapsuleShapeSettings(hh, r);
+    auto shape_res = cap_settings->Create();
+    if (!shape_res.IsValid()) return IJ_INVALID_HANDLE;
+
+    const bool is_planar = desc->is_planar != 0u;
+    const uint32_t cid = w->next_char_id++;
+
+    CharacterVirtualSettings settings;
+    settings.mID = CharacterID(cid);
+    settings.mShape = shape_res.Get();
+    settings.mUp = Vec3::sAxisY();
+    // Accept ground contacts on the lower hemisphere (y <= -hh) of the origin-centered capsule.
+    settings.mSupportingVolume = Plane(Vec3::sAxisY(), hh);
+    settings.mMaxSlopeAngle = std::isfinite(desc->max_slope_angle) ? desc->max_slope_angle : 0.7853982f;
+    settings.mMass = (std::isfinite(desc->mass) && desc->mass > 0.0f) ? desc->mass : 70.0f;
+    settings.mMaxStrength = (std::isfinite(desc->max_strength) && desc->max_strength >= 0.0f) ? desc->max_strength : 100.0f;
+    settings.mCharacterPadding = 0.02f;
+    settings.mPredictiveContactDistance = 0.1f;
+
+    const RVec3 pos(px, py, is_planar ? 0.0f : pz);
+    Ref<CharacterVirtual> ch = new CharacterVirtual(&settings, pos, Quat::sIdentity(), desc->entity_raw, &w->system);
+
+    uint32_t handle = 0;
+    if (!w->free_characters.empty()) {
+        handle = w->free_characters.back();
+        w->free_characters.pop_back();
+    } else {
+        w->characters.emplace_back();
+        handle = static_cast<uint32_t>(w->characters.size());
+    }
+
+    CharacterRecord& rec = w->characters[handle - 1];
+    rec.alive = true;
+    rec.char_id = cid;
+    rec.entity_raw = desc->entity_raw;
+    rec.is_planar = is_planar;
+    rec.layer_membership = desc->layer_membership;
+    rec.layer_filter = desc->layer_filter;
+    rec.default_step_up = std::isfinite(desc->step_up_height) ? std::max(0.0f, desc->step_up_height) : 0.4f;
+    rec.default_stick_down = std::isfinite(desc->stick_to_floor_distance) ? std::max(0.0f, desc->stick_to_floor_distance) : 0.5f;
+    rec.default_gravity_scale = std::isfinite(desc->gravity_scale) ? desc->gravity_scale : 1.0f;
+    rec.has_input = false;
+    rec.input = {};
+    rec.character = ch;
+    ++w->live_char_count;
+    return handle;
+}
+
+IJ_API void ij_character_destroy(uint32_t world, uint32_t char_handle) {
+    WorldContext* w = LookupWorld(world);
+    if (!w) return;
+    CharacterRecord* rec = w->GetCharacter(char_handle);
+    if (!rec) return;
+    rec->character = nullptr;
+    rec->alive = false;
+    rec->has_input = false;
+    w->free_characters.push_back(char_handle);
+    --w->live_char_count;
+}
+
+IJ_API void ij_character_prepare(
+    uint32_t                world,
+    uint32_t                char_handle,
+    const IjCharacterInput* input)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !input) return;
+    CharacterRecord* rec = w->GetCharacter(char_handle);
+    if (!rec) return;
+    rec->input = *input;
+    rec->has_input = true;
+}
+
+IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
+    WorldContext* w = LookupWorld(world);
+    if (!w || !std::isfinite(dt) || dt <= 0.0f) return;
+
+    const int steps = std::max(1, static_cast<int>(collision_steps));
+
+    if ((w->step_count == 0 && w->live_body_count > 0) || w->bodies_added_since_opt >= 64u) {
+        w->system.OptimizeBroadPhase();
+        w->bodies_added_since_opt = 0;
+    }
+
+    BodyInterface& bi = w->system.GetBodyInterfaceNoLock();
+    for (const BodyRecord& rec : w->bodies) {
+        if (!rec.alive || rec.kind != IJ_BODY_DYNAMIC) continue;
+        const bool has_override = rec.dyn.override_gravity != 0u;
+        const bool has_extra = (rec.dyn.extra_accel[0] != 0.0f) ||
+                               (rec.dyn.extra_accel[1] != 0.0f) ||
+                               (rec.dyn.extra_accel[2] != 0.0f);
+        if (!has_override && !has_extra) continue;
+
+        Vec3 accel = Vec3::sZero();
+        if (has_override && IsFinite3(rec.dyn.custom_gravity)) {
+            accel += Vec3(rec.dyn.custom_gravity[0], rec.dyn.custom_gravity[1], rec.dyn.custom_gravity[2]);
+        }
+        if (has_extra && IsFinite3(rec.dyn.extra_accel)) {
+            accel += Vec3(rec.dyn.extra_accel[0], rec.dyn.extra_accel[1], rec.dyn.extra_accel[2]);
+        }
+        if (rec.is_planar) accel.SetZ(0.0f);
+        if (accel.LengthSq() > 0.0f && rec.mass > 0.0f) {
+            bi.AddForce(rec.body_id, accel * rec.mass);
+        }
+    }
+
+    w->step_ops.clear();
+    w->system.Update(dt, steps, w->temp_alloc.get(), w->job_system.get());
+    ProcessStepContacts(*w);
+
+    // Step CharacterVirtual controllers in ascending entity_raw order.
+    if (w->live_char_count > 0) {
+        std::vector<uint32_t> order;
+        order.reserve(w->live_char_count);
+        for (uint32_t i = 0; i < w->characters.size(); ++i) {
+            if (w->characters[i].alive) order.push_back(i);
+        }
+        std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+            return w->characters[a].entity_raw < w->characters[b].entity_raw;
+        });
+
+        ShapeFilter shape_filter;
+        for (uint32_t idx : order) {
+            CharacterRecord& rec = w->characters[idx];
+            CharacterVirtual* ch = rec.character.GetPtr();
+            PlanarBpFilter bp_filter(rec.is_planar);
+            PlanarObjFilter obj_filter(rec.is_planar);
+            CharacterBodyFilter body_filter(rec.entity_raw, rec.layer_membership, rec.layer_filter);
+
+            const bool use_in = rec.has_input;
+            const float step_up = (use_in && std::isfinite(rec.input.step_up_height))
+                ? std::max(0.0f, rec.input.step_up_height) : rec.default_step_up;
+            const float stick_down = (use_in && std::isfinite(rec.input.stick_to_floor_distance))
+                ? std::max(0.0f, rec.input.stick_to_floor_distance) : rec.default_stick_down;
+            const float g_scale = (use_in && std::isfinite(rec.input.gravity_scale))
+                ? rec.input.gravity_scale : rec.default_gravity_scale;
+
+            if (use_in && (rec.input.flags & IJ_CHAR_FLAG_TELEPORT) != 0u && IsFinite3(rec.input.position)) {
+                ch->SetPosition(RVec3(rec.input.position[0], rec.input.position[1], rec.is_planar ? 0.0f : rec.input.position[2]));
+                ch->SetLinearVelocity(Vec3::sZero());
+                ch->RefreshContacts(bp_filter, obj_filter, body_filter, shape_filter, *w->temp_alloc);
+            }
+
+            Vec3 eff_gravity = w->gravity * g_scale;
+            if (rec.is_planar) eff_gravity.SetZ(0.0f);
+
+            ch->UpdateGroundVelocity();
+            Vec3 desired = Vec3::sZero();
+            if (use_in && IsFinite3(rec.input.desired_vel)) {
+                desired = Vec3(rec.input.desired_vel[0], rec.input.desired_vel[1], rec.is_planar ? 0.0f : rec.input.desired_vel[2]);
+            }
+
+            const bool want_jump = use_in && ((rec.input.flags & IJ_CHAR_FLAG_JUMP) != 0u);
+            const auto gs = ch->GetGroundState();
+            const Vec3 cur_vel = ch->GetLinearVelocity();
+            Vec3 new_vel = desired;
+            if (want_jump) {
+                new_vel.SetY(desired.GetY());
+            } else if (gs == CharacterBase::EGroundState::OnGround) {
+                const Vec3 gvel = ch->GetGroundVelocity();
+                new_vel.SetX(desired.GetX() + gvel.GetX());
+                new_vel.SetZ(rec.is_planar ? 0.0f : (desired.GetZ() + gvel.GetZ()));
+                new_vel.SetY(gvel.GetY());
+            } else {
+                new_vel.SetY(cur_vel.GetY() + eff_gravity.GetY() * dt);
+            }
+            if (rec.is_planar) new_vel.SetZ(0.0f);
+            ch->SetLinearVelocity(new_vel);
+
+            CharacterVirtual::ExtendedUpdateSettings ext{};
+            ext.mStickToFloorStepDown = want_jump ? Vec3::sZero() : Vec3(0.0f, -stick_down, 0.0f);
+            ext.mWalkStairsStepUp = Vec3(0.0f, step_up, 0.0f);
+            ch->ExtendedUpdate(dt, eff_gravity, ext, bp_filter, obj_filter, body_filter, shape_filter, *w->temp_alloc);
+
+            if (rec.is_planar) {
+                const RVec3 p = ch->GetPosition();
+                if (p.GetZ() != 0.0f) ch->SetPosition(RVec3(p.GetX(), p.GetY(), 0.0f));
+                Vec3 v = ch->GetLinearVelocity();
+                if (v.GetZ() != 0.0f) {
+                    v.SetZ(0.0f);
+                    ch->SetLinearVelocity(v);
+                }
+            }
+
+            if (rec.has_input) {
+                rec.input.flags &= ~(IJ_CHAR_FLAG_JUMP | IJ_CHAR_FLAG_TELEPORT);
+            }
+        }
+    }
+
+    // Build deterministic post-step active/just-slept/dirty handle list in O(active).
+    for (uint32_t h : w->step_report_handles) {
+        if (BodyRecord* rec = w->GetBody(h)) rec->report_this_step = false;
+    }
+    w->step_report_handles.clear();
+
+    auto mark_report = [&](uint32_t h) {
+        BodyRecord* rec = w->GetBody(h);
+        if (rec && !rec->report_this_step) {
+            rec->report_this_step = true;
+            w->step_report_handles.push_back(h);
+        }
+    };
+
+    for (uint32_t h : w->prev_active_handles) {
+        if (BodyRecord* rec = w->GetBody(h)) {
+            rec->was_active = false;
+            mark_report(h);
+        }
+    }
+    w->prev_active_handles.clear();
+
+    for (uint32_t h : w->dirty_handles) {
+        if (BodyRecord* rec = w->GetBody(h)) {
+            rec->dirty = false;
+            mark_report(h);
+        }
+    }
+    w->dirty_handles.clear();
+
+    w->jolt_active_ids.clear();
+    w->system.GetActiveBodies(EBodyType::RigidBody, w->jolt_active_ids);
+    for (BodyID id : w->jolt_active_ids) {
+        const uint32_t idx = id.GetIndex();
+        if (idx >= w->body_index_to_handle.size()) continue;
+        const uint32_t h = w->body_index_to_handle[idx];
+        BodyRecord* rec = w->GetBody(h);
+        if (rec && rec->body_id == id) {
+            rec->was_active = true;
+            w->prev_active_handles.push_back(h);
+            mark_report(h);
+        }
+    }
+
+    ++w->step_count;
+}
+
+IJ_API uint32_t ij_world_copy_active_states(
+    uint32_t     world,
+    IjBodyState* out_buf,
+    uint32_t     capacity)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w) return 0u;
+
+    std::vector<uint32_t> handles;
+    handles.reserve(w->step_report_handles.size() + w->dirty_handles.size());
+    for (uint32_t h : w->step_report_handles) {
+        if (BodyRecord* rec = w->GetBody(h); rec && rec->report_this_step) {
+            handles.push_back(h);
+        }
+    }
+    for (uint32_t h : w->dirty_handles) {
+        if (BodyRecord* rec = w->GetBody(h); rec && rec->dirty && !rec->report_this_step) {
+            handles.push_back(h);
+        }
+    }
+
+    std::sort(handles.begin(), handles.end(), [&](uint32_t a, uint32_t b) {
+        return w->bodies[a - 1].entity_raw < w->bodies[b - 1].entity_raw;
+    });
+    handles.erase(std::unique(handles.begin(), handles.end()), handles.end());
+
+    const uint32_t total = static_cast<uint32_t>(handles.size());
+    if (out_buf && capacity > 0) {
+        const uint32_t n = std::min(total, capacity);
+        for (uint32_t i = 0; i < n; ++i) {
+            FillBodyState(*w, w->bodies[handles[i] - 1], out_buf[i]);
+        }
+    }
+    return total;
+}
+
+IJ_API uint32_t ij_world_copy_all_states(
+    uint32_t     world,
+    IjBodyState* out_buf,
+    uint32_t     capacity)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w) return 0u;
+
+    std::vector<uint32_t> handles;
+    handles.reserve(w->live_body_count);
+    for (uint32_t i = 0; i < w->bodies.size(); ++i) {
+        if (w->bodies[i].alive) handles.push_back(i + 1u);
+    }
+    std::sort(handles.begin(), handles.end(), [&](uint32_t a, uint32_t b) {
+        return w->bodies[a - 1].entity_raw < w->bodies[b - 1].entity_raw;
+    });
+
+    const uint32_t total = static_cast<uint32_t>(handles.size());
+    if (out_buf && capacity > 0) {
+        const uint32_t n = std::min(total, capacity);
+        for (uint32_t i = 0; i < n; ++i) {
+            FillBodyState(*w, w->bodies[handles[i] - 1], out_buf[i]);
+        }
+    }
+    return total;
+}
+
+IJ_API uint32_t ij_world_copy_character_results(
+    uint32_t           world,
+    IjCharacterResult* out_buf,
+    uint32_t           capacity)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w) return 0u;
+
+    std::vector<uint32_t> order;
+    order.reserve(w->live_char_count);
+    for (uint32_t i = 0; i < w->characters.size(); ++i) {
+        if (w->characters[i].alive) order.push_back(i);
+    }
+    std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+        return w->characters[a].entity_raw < w->characters[b].entity_raw;
+    });
+
+    const uint32_t total = static_cast<uint32_t>(order.size());
+    if (out_buf && capacity > 0) {
+        const uint32_t n = std::min(total, capacity);
+        for (uint32_t i = 0; i < n; ++i) {
+            const CharacterRecord& rec = w->characters[order[i]];
+            const CharacterVirtual* ch = rec.character.GetPtr();
+            const RVec3 pos = ch->GetPosition();
+            const Vec3 vel = ch->GetLinearVelocity();
+            const Vec3 gn = ch->GetGroundNormal();
+            const Vec3 gv = ch->GetGroundVelocity();
+
+            IjCharacterResult& dst = out_buf[i];
+            dst.entity_raw = rec.entity_raw;
+            dst.is_planar = rec.is_planar ? 1u : 0u;
+            dst.ground_state = MapGroundState(ch->GetGroundState());
+            dst.position[0] = static_cast<float>(pos.GetX());
+            dst.position[1] = static_cast<float>(pos.GetY());
+            dst.position[2] = rec.is_planar ? 0.0f : static_cast<float>(pos.GetZ());
+            dst.velocity[0] = vel.GetX();
+            dst.velocity[1] = vel.GetY();
+            dst.velocity[2] = rec.is_planar ? 0.0f : vel.GetZ();
+            dst.ground_normal[0] = gn.GetX();
+            dst.ground_normal[1] = gn.GetY();
+            dst.ground_normal[2] = rec.is_planar ? 0.0f : gn.GetZ();
+            dst.ground_velocity[0] = gv.GetX();
+            dst.ground_velocity[1] = gv.GetY();
+            dst.ground_velocity[2] = rec.is_planar ? 0.0f : gv.GetZ();
+        }
+    }
+    return total;
+}
+
+IJ_API void ij_world_get_event_counts(
+    uint32_t  world,
+    uint32_t* out_started,
+    uint32_t* out_ended)
+{
+    WorldContext* w = LookupWorld(world);
+    if (out_started) *out_started = w ? static_cast<uint32_t>(w->pending_started.size()) : 0u;
+    if (out_ended)   *out_ended   = w ? static_cast<uint32_t>(w->pending_ended.size())   : 0u;
+}
+
+IJ_API void ij_world_drain_events(
+    uint32_t           world,
+    IjContactEvent*    out_started,
+    uint32_t           cap_started,
+    IjContactEndEvent* out_ended,
+    uint32_t           cap_ended)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w) return;
+
+    std::stable_sort(w->pending_started.begin(), w->pending_started.end(),
+        [](const IjContactEvent& x, const IjContactEvent& y) {
+            return (x.a_raw != y.a_raw) ? (x.a_raw < y.a_raw) : (x.b_raw < y.b_raw);
+        });
+    std::stable_sort(w->pending_ended.begin(), w->pending_ended.end(),
+        [](const IjContactEndEvent& x, const IjContactEndEvent& y) {
+            return (x.a_raw != y.a_raw) ? (x.a_raw < y.a_raw) : (x.b_raw < y.b_raw);
+        });
+
+    const uint32_t ns = static_cast<uint32_t>(w->pending_started.size());
+    const uint32_t cs = (out_started && cap_started > 0) ? std::min(ns, cap_started) : 0u;
+    if (cs > 0) std::memcpy(out_started, w->pending_started.data(), cs * sizeof(IjContactEvent));
+    if (ns > cs) w->dropped_events += (ns - cs);
+    w->pending_started.clear();
+
+    const uint32_t ne = static_cast<uint32_t>(w->pending_ended.size());
+    const uint32_t ce = (out_ended && cap_ended > 0) ? std::min(ne, cap_ended) : 0u;
+    if (ce > 0) std::memcpy(out_ended, w->pending_ended.data(), ce * sizeof(IjContactEndEvent));
+    if (ne > ce) w->dropped_events += (ne - ce);
+    w->pending_ended.clear();
+}
+
+IJ_API uint32_t ij_world_get_stats(uint32_t world, IjWorldStats* out_stats) {
+    WorldContext* w = LookupWorld(world);
+    if (!w || !out_stats) return 0u;
+    out_stats->heap_bytes = g_jolt_heap_bytes.load(std::memory_order_relaxed);
+    out_stats->bodies = w->live_body_count;
+    out_stats->active_bodies = w->system.GetNumActiveBodies(EBodyType::RigidBody);
+    out_stats->contacts = static_cast<uint32_t>(w->active_contacts.size());
+    out_stats->dropped_events = w->dropped_events;
+    out_stats->is_multithread = w->is_multithread ? 1u : 0u;
+    out_stats->worker_threads = w->worker_threads;
+    out_stats->characters = w->live_char_count;
+    out_stats->joints = w->live_joint_count;
+    return 1u;
+}
+
+IJ_API uint32_t ij_query_raycast(
+    uint32_t          world,
+    const IjRayQuery* q,
+    const uint64_t*   exclude_entities,
+    uint32_t          exclude_count,
+    IjQueryHit*       out_hits,
+    uint32_t          capacity)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !q || !IsFinite3(q->origin) || !IsFinite3(q->direction)) return 0u;
+    if (!std::isfinite(q->max_distance) || q->max_distance <= 0.0f) return 0u;
+
+    const bool is_planar = q->is_planar != 0u;
+    const Vec3 origin(q->origin[0], q->origin[1], is_planar ? 0.0f : q->origin[2]);
+    Vec3 dir(q->direction[0], q->direction[1], is_planar ? 0.0f : q->direction[2]);
+    const float len_sq = dir.LengthSq();
+    if (len_sq <= 1e-16f) return 0u;
+    const Vec3 unit_dir = dir / std::sqrt(len_sq);
+
+    const RRayCast ray(RVec3(origin), unit_dir * q->max_distance);
+    RayCastSettings settings;
+    settings.mBackFaceModeTriangles = EBackFaceMode::IgnoreBackFaces;
+    settings.mBackFaceModeConvex = EBackFaceMode::IgnoreBackFaces;
+    settings.mTreatConvexAsSolid = true;
+
+    const bool nearest = q->nearest_only != 0u;
+    DeterministicRayCollector collector(
+        w->system.GetBodyLockInterfaceNoLock(), origin, unit_dir, q->max_distance, is_planar, nearest);
+    PlanarBpFilter bp_filter(is_planar);
+    PlanarObjFilter obj_filter(is_planar);
+    QueryBodyFilter body_filter(q->mask, exclude_entities, exclude_count);
+    ShapeFilter shape_filter;
+
+    w->system.GetNarrowPhaseQueryNoLock().CastRay(ray, settings, collector, bp_filter, obj_filter, body_filter, shape_filter);
+
+    if (nearest) {
+        if (!collector.has_best) return 0u;
+        if (out_hits && capacity > 0) out_hits[0] = collector.best;
+        return 1u;
+    }
+
+    std::sort(collector.hits.begin(), collector.hits.end(), CompareHitOrder);
+    const uint32_t total = static_cast<uint32_t>(collector.hits.size());
+    if (out_hits && capacity > 0 && total > 0) {
+        const uint32_t n = std::min(total, capacity);
+        std::memcpy(out_hits, collector.hits.data(), n * sizeof(IjQueryHit));
+    }
+    return total;
+}
+
+IJ_API uint32_t ij_query_shape_cast(
+    uint32_t                world,
+    const IjShapeCastQuery* q,
+    const float*            hull_verts,
+    uint32_t                hull_vert_count,
+    const uint64_t*         exclude_entities,
+    uint32_t                exclude_count,
+    IjQueryHit*             out_hit)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !q || !IsFinite3(q->position) || !IsFinite3(q->direction)) return 0u;
+    if (!std::isfinite(q->max_distance) || q->max_distance <= 0.0f) return 0u;
+
+    const bool is_planar = q->is_planar != 0u;
+    Vec3 dir(q->direction[0], q->direction[1], is_planar ? 0.0f : q->direction[2]);
+    const float len_sq = dir.LengthSq();
+    if (len_sq <= 1e-16f) return 0u;
+    const Vec3 unit_dir = dir / std::sqrt(len_sq);
+
+    RefConst<Shape> shape = BuildShape(
+        q->shape_kind, is_planar, q->half_extents, q->radius, q->half_height,
+        1000.0f, hull_verts, hull_vert_count);
+    if (shape == nullptr) return 0u;
+
+    const RVec3 pos(q->position[0], q->position[1], is_planar ? 0.0f : q->position[2]);
+    const Quat rot = SanitizeQuat(q->rotation[0], q->rotation[1], q->rotation[2], q->rotation[3], is_planar);
+    const RMat44 world_tf = RMat44::sRotationTranslation(rot, pos);
+    const RShapeCast sc = RShapeCast::sFromWorldTransform(shape.GetPtr(), Vec3::sOne(), world_tf, unit_dir * q->max_distance);
+
+    ShapeCastSettings settings;
+    settings.mBackFaceModeTriangles = EBackFaceMode::IgnoreBackFaces;
+    settings.mBackFaceModeConvex = EBackFaceMode::IgnoreBackFaces;
+    settings.mReturnDeepestPoint = true;
+
+    DeterministicShapeCastCollector collector(w->system.GetBodyLockInterfaceNoLock(), unit_dir, q->max_distance, is_planar);
+    PlanarBpFilter bp_filter(is_planar);
+    PlanarObjFilter obj_filter(is_planar);
+    QueryBodyFilter body_filter(q->mask, exclude_entities, exclude_count);
+    ShapeFilter shape_filter;
+
+    w->system.GetNarrowPhaseQueryNoLock().CastShape(
+        sc, settings, RVec3::sZero(), collector, bp_filter, obj_filter, body_filter, shape_filter);
+
+    if (!collector.has_best) return 0u;
+    if (out_hit) *out_hit = collector.best;
+    return 1u;
+}
+
+IJ_API uint32_t ij_query_overlap_shape(
+    uint32_t                   world,
+    const IjOverlapShapeQuery* q,
+    const float*               hull_verts,
+    uint32_t                   hull_vert_count,
+    const uint64_t*            exclude_entities,
+    uint32_t                   exclude_count,
+    uint64_t*                  out_entities,
+    uint32_t                   capacity)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !q || !IsFinite3(q->position)) return 0u;
+
+    const bool is_planar = q->is_planar != 0u;
+    RefConst<Shape> shape = BuildShape(
+        q->shape_kind, is_planar, q->half_extents, q->radius, q->half_height,
+        1000.0f, hull_verts, hull_vert_count);
+    if (shape == nullptr) return 0u;
+
+    const RVec3 pos(q->position[0], q->position[1], is_planar ? 0.0f : q->position[2]);
+    const Quat rot = SanitizeQuat(q->rotation[0], q->rotation[1], q->rotation[2], q->rotation[3], is_planar);
+    const RMat44 com_tf = RMat44::sRotationTranslation(rot, pos).PreTranslated(shape->GetCenterOfMass());
+
+    CollideShapeSettings settings;
+    OverlapShapeEntityCollector collector(w->system.GetBodyLockInterfaceNoLock());
+    PlanarBpFilter bp_filter(is_planar);
+    PlanarObjFilter obj_filter(is_planar);
+    QueryBodyFilter body_filter(q->mask, exclude_entities, exclude_count);
+    ShapeFilter shape_filter;
+
+    w->system.GetNarrowPhaseQueryNoLock().CollideShape(
+        shape.GetPtr(), Vec3::sOne(), com_tf, settings, RVec3::sZero(),
+        collector, bp_filter, obj_filter, body_filter, shape_filter);
+
+    return WriteSortedUniqueEntities(collector.entities, out_entities, capacity);
+}
+
+IJ_API uint32_t ij_query_overlap_point(
+    uint32_t        world,
+    float           px,
+    float           py,
+    float           pz,
+    uint32_t        is_planar,
+    uint32_t        mask,
+    const uint64_t* exclude_entities,
+    uint32_t        exclude_count,
+    uint64_t*       out_entities,
+    uint32_t        capacity)
+{
+    WorldContext* w = LookupWorld(world);
+    if (!w || !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) return 0u;
+
+    const bool planar = is_planar != 0u;
+    const RVec3 pt(px, py, planar ? 0.0f : pz);
+    OverlapPointEntityCollector collector(w->system.GetBodyLockInterfaceNoLock());
+    PlanarBpFilter bp_filter(planar);
+    PlanarObjFilter obj_filter(planar);
+    QueryBodyFilter body_filter(mask, exclude_entities, exclude_count);
+    ShapeFilter shape_filter;
+
+    w->system.GetNarrowPhaseQueryNoLock().CollidePoint(pt, collector, bp_filter, obj_filter, body_filter, shape_filter);
+    return WriteSortedUniqueEntities(collector.entities, out_entities, capacity);
+}
+
+} // extern "C"
