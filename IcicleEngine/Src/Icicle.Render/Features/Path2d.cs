@@ -359,7 +359,16 @@ struct Out {
 
         _pool.DrawBucket = mat => Materials.DrawBucketOf((int)mat, 0) ?? -1;
         _pool.TextureSize = tex => _textures.SizeOf(_pool.TextureHandle(tex));
-        _pool.ImageHandle = img => _textures.HandleOf($"icicle.image:{img}");
+        var imageHandles = new Dictionary<uint, uint>();
+        _pool.ImageHandle = img =>
+        {
+            if (!imageHandles.TryGetValue(img, out var h))
+            {
+                h = _textures.HandleOf($"icicle.image:{img}");
+                imageHandles[img] = h;
+            }
+            return h;
+        };
 
         _libraries.Add(BuiltInShadingModels.IcicleLibrary);
         _libraries.Add(MaterialTable.Library);

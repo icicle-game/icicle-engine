@@ -528,7 +528,7 @@ public static class PhysicsStep
             var s = ctx.Resource<PhysicsSyncState>("state");
             static void DrainTo(MessageReader r, HashSet<Entity> dst)
             {
-                foreach (var msg in r.Read()) dst.Add((Entity)msg["entity"]!);
+                foreach (var e in r.ReadEntities()) dst.Add(e);
             }
             DrainTo(ctx.MessagesReader("added3d"), s.TouchedBodies);
             DrainTo(ctx.MessagesReader("added2d"), s.TouchedBodies);

@@ -35,6 +35,7 @@ public sealed class AssetResidency : IDisposable
     private readonly Dictionary<uint, ResidentMesh> _meshes = [];
     private readonly Dictionary<uint, string[]> _unresolvedMeshMaterials = [];
     private readonly Dictionary<uint, TextureTableEntry> _residentTextures = [];
+    private readonly Dictionary<uint, uint> _textureHandles = [];
     private readonly Dictionary<uint, MaterialData> _residentMaterials = [];
     private readonly Dictionary<MaterialTable, Dictionary<uint, int>> _materialTables = [];
     private readonly Dictionary<uint, AssetPlacementRecord> _placements = [];
@@ -105,8 +106,12 @@ public sealed class AssetResidency : IDisposable
     public uint TextureHandleOf(uint handle)
     {
         if (handle == 0u) return 0u;
+        if (_textureHandles.TryGetValue(handle, out var cached)) return cached;
         var info = _assets.GetInfo(handle);
-        return info is not null ? _textures.HandleOf(info.Ref) : 0u;
+        if (info is null) return 0u;
+        var resolved = _textures.HandleOf(info.Ref);
+        _textureHandles[handle] = resolved;
+        return resolved;
     }
 
     /// <summary>Subscribes a <see cref="MaterialTable"/> to live material residency updates and returns its slot lookup.</summary>
@@ -224,7 +229,11 @@ public sealed class AssetResidency : IDisposable
     private void ApplyEvent(uint handle, string ev, Dictionary<uint, MeshData> prepared, ISystemLogger? log)
     {
         var info = _assets.GetInfo(handle);
-        if (info is null) return;
+        if (info is null)
+        {
+            _textureHandles.Remove(handle);
+            return;
+        }
         var kind = info.Kind;
         var reference = info.Ref;
 
@@ -329,6 +338,7 @@ public sealed class AssetResidency : IDisposable
         }
 
         _textures.Place(reference, placed);
+        _textureHandles[handle] = _textures.HandleOf(reference);
         _residentTextures[handle] = placed;
         var record = firstReason is null
             ? new AssetPlacementRecord(reference, RenderAssets.Texture.Id, "resident")
@@ -342,6 +352,7 @@ public sealed class AssetResidency : IDisposable
         if (_residentTextures.Remove(handle, out var old))
             _pages.Remove(old);
         _textures.Place(reference, released ? _pages.White : _pages.Magenta);
+        _textureHandles.Remove(handle);
     }
 
     private void PlaceMaterial(uint handle, string reference, MaterialData raw)
@@ -410,6 +421,7 @@ public sealed class AssetResidency : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _textureHandles.Clear();
         Streamer.Dispose();
         MeshSdf.Dispose();
         Geometry.Dispose();
@@ -433,12 +445,13 @@ public static class AssetResidencyPlugin
         {
             var residency = ctx.World.GetObjectResource<AssetResidency>(AssetResidency.Resource);
             if (residency is null) return;
-            var list = new List<AssetResidencyEvent>();
+            List<AssetResidencyEvent>? list = null;
             foreach (var msg in ctx.MessagesReader("events").Read())
             {
+                list ??= [];
                 list.Add(new AssetResidencyEvent((uint)msg["asset"]!, (string)msg["event"]!));
             }
-            if (list.Count > 0) residency.BeginFrame(list, ctx.Logger);
+            if (list is not null) residency.BeginFrame(list, ctx.Logger);
             residency.Streamer.Tick();
         });
 

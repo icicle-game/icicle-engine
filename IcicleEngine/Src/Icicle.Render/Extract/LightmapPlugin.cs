@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -480,64 +481,130 @@ public static class LightmapPlugin
         return CurrentStats(world);
     }
 
+    private sealed class PoolState
+    {
+        public bool HasNonZero;
+    }
+
+    private static readonly ConditionalWeakTable<InstancePool, PoolState> PoolStates = new();
+    private static readonly int GiEnabledAt = LightmapGI.Schema.GetField("enabled").WordOffset;
+    private static readonly uint GiEnabledMask = LightmapGI.Schema.GetField("enabled").Field.Mask?[0] ?? 0u;
+    private static readonly int GiModeAt = LightmapGI.Schema.GetField("mode").WordOffset;
+    private static readonly uint GiModeMask = LightmapGI.Schema.GetField("mode").Field.Mask?[0] ?? 0u;
+    private static readonly int GiIntensityAt = LightmapGI.Schema.GetField("intensity").WordOffset;
+    private static readonly uint GiIntensityMask = LightmapGI.Schema.GetField("intensity").Field.Mask?[0] ?? 0u;
+    private static readonly int LmAtlasAt = BakedLightmap.Schema.GetField("atlas").WordOffset;
+    private static readonly uint LmAtlasMask = BakedLightmap.Schema.GetField("atlas").Field.Mask?[0] ?? 0u;
+    private static readonly int LmStAt = BakedLightmap.Schema.GetField("st").WordOffset;
+    private static readonly uint[] LmStMask = BakedLightmap.Schema.GetField("st").Field.Mask!;
+    private static readonly int LmIntensityAt = BakedLightmap.Schema.GetField("intensity").WordOffset;
+    private static readonly uint LmIntensityMask = BakedLightmap.Schema.GetField("intensity").Field.Mask?[0] ?? 0u;
+    private static readonly int LmFlagsAt = BakedLightmap.Schema.GetField("flags").WordOffset;
+    private static readonly uint LmFlagsMask = BakedLightmap.Schema.GetField("flags").Field.Mask?[0] ?? 0u;
+
     public static SystemDefinition ExtractSystem { get; } = SystemDefinition.Define(
         "icicle.lightmap.extract",
         on: CoreSchedules.Extract,
         after: ["icicle.meshRenderer.extract"],
         pinned: true,
-        paramsMap: new() { ["world"] = SystemParam.World() },
+        paramsMap: new()
+        {
+            ["world"] = SystemParam.World(),
+            ["renderers"] = SystemParam.Query([QueryTerm.Read(MeshRendererComponents.MeshRenderer)]),
+        },
         run: static ctx =>
         {
             var world = ctx.World;
             var target = world.GetObjectResource<MeshExtractTarget>(MeshRendererComponents.MeshExtract);
             var store = world.GetObjectResource<LightmapRuntimeStore>(RuntimeResource);
             if (target is null || store is null) return;
-            var cfg = world.GetResource(LightmapGI);
-            var mode = cfg.TryGetValue("mode", out var mn) && mn is string ms ? ms : "baked";
-            var active = GiResources.ReadBool(cfg, "enabled", true) && !string.Equals(mode, "realtime", StringComparison.Ordinal);
-            var hybrid = string.Equals(mode, "hybrid", StringComparison.Ordinal);
-            var globalIntensity = MathF.Max(0f, GiResources.ReadFloat(cfg, "intensity", 1f));
+            var cfgWords = world.GetResourceWords(LightmapGI);
+            var enabled = (cfgWords[GiEnabledAt] ^ GiEnabledMask) != 0u;
+            var mode = cfgWords[GiModeAt] ^ GiModeMask;
+            var active = enabled && mode != 2u;
             var probes = active ? store.Probes : null;
             var instances = target.Instances;
-            var dirty = false;
+            var state = PoolStates.GetOrCreateValue(instances);
 
-            world.Query(new QuerySpec([QueryTerm.Read(MeshRendererComponents.MeshRenderer)])).ForEach((e, _) =>
+            if (!active || (store.Atlases.Count == 0 && probes is null))
             {
-                var slots = instances.SlotsOf(e.Raw);
-                if (slots is not { } sl) return;
-
-                if (active && world.Get(e, BakedLightmap) is { } lm)
+                if (!state.HasNonZero) return;
+                var clearedDirty = false;
+                ctx.Query("renderers").ForEachChunk((chunk, from, to) =>
                 {
-                    var handle = store.HandleOf((int)ReadUInt(lm, "atlas", 0u));
-                    if (handle != 0u)
+                    var ents = chunk.Entities;
+                    for (var r = from; r < to; r++)
                     {
-                        var st = (float[])lm["st"]!;
-                        var lmFlags = ReadUInt(lm, "flags", 0u);
-                        var p = PackLightmapParams(
-                            GiResources.ReadFloat(lm, "intensity", 1f) * globalIntensity,
-                            hasProbe: false,
-                            hybrid: hybrid,
-                            bakedDirect: (lmFlags & BakedLightmapFlags.IncludesDirect) != 0u);
-                        if (instances.WriteLightmap(sl.First, sl.Count, handle, p, st[0], st[1], st[2], st[3]))
-                            dirty = true;
-                        return;
+                        var slots = instances.SlotsOf(ents[r].Raw);
+                        if (slots is { } sl && instances.WriteLightmap(sl.First, sl.Count, 0u, 0u, 0f, 0f, 0f, 0f))
+                            clearedDirty = true;
                     }
-                }
+                });
+                state.HasNonZero = false;
+                if (clearedDirty) instances.Upload(target.Session);
+                return;
+            }
 
-                if (probes is not null)
+            var hybrid = mode == 1u;
+            var globalIntensity = MathF.Max(0f, BitConverter.UInt32BitsToSingle(cfgWords[GiIntensityAt] ^ GiIntensityMask));
+            var dirty = false;
+            var wroteNonZero = false;
+
+            ctx.Query("renderers").ForEachChunk((chunk, from, to) =>
+            {
+                var ents = chunk.Entities;
+                var hasLm = chunk.TryGetColumn(BakedLightmap, out var lmCol);
+                ReadOnlySpan<uint> lmWords = hasLm ? lmCol.Words : default;
+                var lmStride = hasLm ? lmCol.StrideWords : 0;
+
+                for (var r = from; r < to; r++)
                 {
-                    var m = VolumeMath.MatrixOf(world, e);
-                    var sample = LightmapBaker.SampleProbeGrid(probes, (m[3], m[7], m[11]));
-                    var p = PackLightmapParams(globalIntensity, hasProbe: true, hybrid: hybrid, bakedDirect: false);
-                    if (instances.WriteLightmap(sl.First, sl.Count, 0u, p, sample.Irradiance.R, sample.Irradiance.G, sample.Irradiance.B, 1f))
-                        dirty = true;
-                    return;
-                }
+                    var e = ents[r];
+                    var slots = instances.SlotsOf(e.Raw);
+                    if (slots is not { } sl) continue;
 
-                if (instances.WriteLightmap(sl.First, sl.Count, 0u, 0u, 0f, 0f, 0f, 0f))
-                    dirty = true;
+                    if (hasLm)
+                    {
+                        var lmBase = r * lmStride;
+                        var atlas = lmWords[lmBase + LmAtlasAt] ^ LmAtlasMask;
+                        var handle = store.HandleOf((int)atlas);
+                        if (handle != 0u)
+                        {
+                            var st0 = BitConverter.UInt32BitsToSingle(lmWords[lmBase + LmStAt] ^ LmStMask[0]);
+                            var st1 = BitConverter.UInt32BitsToSingle(lmWords[lmBase + LmStAt + 1] ^ LmStMask[1]);
+                            var st2 = BitConverter.UInt32BitsToSingle(lmWords[lmBase + LmStAt + 2] ^ LmStMask[2]);
+                            var st3 = BitConverter.UInt32BitsToSingle(lmWords[lmBase + LmStAt + 3] ^ LmStMask[3]);
+                            var lmIntensity = BitConverter.UInt32BitsToSingle(lmWords[lmBase + LmIntensityAt] ^ LmIntensityMask);
+                            var lmFlags = lmWords[lmBase + LmFlagsAt] ^ LmFlagsMask;
+                            var p = PackLightmapParams(
+                                lmIntensity * globalIntensity,
+                                hasProbe: false,
+                                hybrid: hybrid,
+                                bakedDirect: (lmFlags & BakedLightmapFlags.IncludesDirect) != 0u);
+                            if (instances.WriteLightmap(sl.First, sl.Count, handle, p, st0, st1, st2, st3))
+                                dirty = true;
+                            wroteNonZero = true;
+                            continue;
+                        }
+                    }
+
+                    if (probes is not null)
+                    {
+                        var m = VolumeMath.MatrixOf(world, e);
+                        var sample = LightmapBaker.SampleProbeGrid(probes, (m[3], m[7], m[11]));
+                        var p = PackLightmapParams(globalIntensity, hasProbe: true, hybrid: hybrid, bakedDirect: false);
+                        if (instances.WriteLightmap(sl.First, sl.Count, 0u, p, sample.Irradiance.R, sample.Irradiance.G, sample.Irradiance.B, 1f))
+                            dirty = true;
+                        wroteNonZero = true;
+                        continue;
+                    }
+
+                    if (instances.WriteLightmap(sl.First, sl.Count, 0u, 0u, 0f, 0f, 0f, 0f))
+                        dirty = true;
+                }
             });
 
+            state.HasNonZero = wroteNonZero;
             if (dirty) instances.Upload(target.Session);
         });
 
