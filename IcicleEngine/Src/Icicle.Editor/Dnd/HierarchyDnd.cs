@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Icicle.Editor.Commands;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Undo;
 using Icicle.UI;
 using Icicle.UI.Tokens;
@@ -151,20 +152,20 @@ public sealed class HierarchyDnd
             });
             if (!_options.Copy())
             {
-                _ = Move(_options.Run);
+                EditorAsync.Track(Move(_options.Run), "hierarchy.dnd.move");
                 return;
             }
-            _ = _options.Group(static m => m.Get("commands", "entityDuplicate"), async run =>
+            EditorAsync.Track(_options.Group(static m => m.Get(I18nKeys.CommandsEntityDuplicate), async run =>
             {
                 var copied = await run("entity.duplicate", null);
                 if (copied.Ok) await Move(run);
-            });
+            }), "hierarchy.dnd.duplicate");
             return;
         }
 
         var paths = PlaceablePaths(payload);
         if (paths is null || paths.Count == 0) return;
-        _ = _options.Group(static m => m.Get("dnd", "placeAsset"), async run =>
+        EditorAsync.Track(_options.Group(static m => m.Get(I18nKeys.DndPlaceAsset), async run =>
         {
             foreach (var path in paths)
             {
@@ -175,6 +176,6 @@ public sealed class HierarchyDnd
                     ["before"] = before,
                 });
             }
-        });
+        }), "hierarchy.dnd.place");
     }
 }

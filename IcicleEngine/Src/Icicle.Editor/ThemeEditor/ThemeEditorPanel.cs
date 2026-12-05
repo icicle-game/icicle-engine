@@ -162,7 +162,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
     {
         var d = Shown();
         var id = await _host.InputBoxAsync(new InputBoxSpec(
-            Placeholder: static m => m.Get("commands", "newThemeId"),
+            Placeholder: static m => m.Get(I18nKeys.CommandsNewThemeId),
             Validate: _host.ValidateId));
         if (id is null) return;
         var name = d.Source == ThemeSource.Builtin ? id : d.Name;
@@ -183,7 +183,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
             items.Add(new QuickPickItem<ColorTokenName>(path, token, _ => path));
         }
         var (picked, chosen) = await _host.QuickPickAsync(new QuickPickSpec<ColorTokenName>(
-            Placeholder: static m => m.Get("themeEditor", "searchTokens"),
+            Placeholder: static m => m.Get(I18nKeys.ThemeEditorSearchTokens),
             Items: items));
         if (!picked) return;
         Update(x =>
@@ -207,7 +207,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
         {
             _host.Toast(new EditorToast(
                 ToastKind.Info,
-                m => m.Format("themeEditor", "discarded", ("name", name))));
+                m => m.Format(I18nKeys.ThemeEditorDiscarded, ("name", name))));
         }
     }
 
@@ -251,7 +251,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
         var btn = EditorControls.IconButton(t, new IconButtonSpec(
             Key: "remove",
             Icon: IconName.Close,
-            Tooltip: new UiTooltip(ctx.Messages.Get("themeEditor", "removeOverride")),
+            Tooltip: new UiTooltip(ctx.Messages.Get(I18nKeys.ThemeEditorRemoveOverride)),
             Color: t.Color.Text.Tertiary,
             Size: t.Size.ControlSm,
             OnClick: _ => Update(x =>
@@ -369,14 +369,14 @@ public sealed class ThemeEditorPanel : IEditorPanel
                 new UiNode
                 {
                     Key = "label",
-                    Text = new UiText(msg.Get("themeEditor", "mode"), EditorControls.TextStyleOf(t.Type.Body)),
+                    Text = new UiText(msg.Get(I18nKeys.ThemeEditorMode), EditorControls.TextStyleOf(t.Type.Body)),
                     Style = new UiStyle { Width = LabelWidth, FlexShrink = 0.0, Color = t.Color.Text.Secondary },
                 },
                 new UiNode
                 {
                     Key = "segments",
                     Role = UiRole.RadioGroup,
-                    Name = msg.Get("themeEditor", "mode"),
+                    Name = msg.Get(I18nKeys.ThemeEditorMode),
                     Style = new UiStyle
                     {
                         FlexGrow = 1.0,
@@ -389,8 +389,8 @@ public sealed class ThemeEditorPanel : IEditorPanel
                     },
                     Children =
                     [
-                        Segment(ThemeMode.Dark, "dark", msg.Get("themeEditor", "dark")),
-                        Segment(ThemeMode.Light, "light", msg.Get("themeEditor", "light")),
+                        Segment(ThemeMode.Dark, "dark", msg.Get(I18nKeys.ThemeEditorDark)),
+                        Segment(ThemeMode.Light, "light", msg.Get(I18nKeys.ThemeEditorLight)),
                     ],
                 },
             ],
@@ -413,7 +413,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
             EditorAsync.Track(_host.RunAsync("view.delete-theme", new JsonObject { ["id"] = d.Id }), "cmd:view.delete-theme");
             Bump();
         }
-        var title = msg.Format("themeEditor", "deleteTitle", ("name", d.Name));
+        var title = msg.Format(I18nKeys.ThemeEditorDeleteTitle, ("name", d.Name));
         return Overlays.Modal(t, new ModalSpec(
             Key: "delete-modal",
             Title: title,
@@ -444,7 +444,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
                         {
                             Key = "body",
                             Text = new UiText(
-                                msg.Format("themeEditor", "deleteBody", ("path", _host.Path() ?? d.Id)),
+                                msg.Format(I18nKeys.ThemeEditorDeleteBody, ("path", _host.Path() ?? d.Id)),
                                 EditorControls.TextStyleOf(t.Type.Body)),
                             Style = new UiStyle { Color = t.Color.Text.Secondary },
                         },
@@ -462,8 +462,8 @@ public sealed class ThemeEditorPanel : IEditorPanel
                     },
                     Children =
                     [
-                        ActionButton(t, "cancel", msg.Get("common", "cancel"), Close),
-                        ActionButton(t, "confirm", msg.Get("themeEditor", "deleteTheme"), Remove, primary: true),
+                        ActionButton(t, "cancel", msg.Get(I18nKeys.CommonCancel), Close),
+                        ActionButton(t, "confirm", msg.Get(I18nKeys.ThemeEditorDeleteTheme), Remove, primary: true),
                     ],
                 },
             ]));
@@ -503,7 +503,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
         {
             fields.Text(ctx, new TextFieldSpec(
                 Key: "name",
-                Label: msg.Get("themeEditor", "name"),
+                Label: msg.Get(I18nKeys.ThemeEditorName),
                 Value: d.Name,
                 OnEdit: e => Update(x =>
                 {
@@ -518,15 +518,15 @@ public sealed class ThemeEditorPanel : IEditorPanel
             bodyChildren.Add(Caption(
                 t,
                 "builtin-note",
-                msg.Get("themeEditor", "builtinNote"),
+                msg.Get(I18nKeys.ThemeEditorBuiltinNote),
                 t.Color.Text.Tertiary,
                 new Edges(0.0, t.Size.Pad.Panel, 4.0, t.Size.Pad.Panel + LabelWidth)));
         }
 
-        bodyChildren.Add(Heading(t, "seeds", msg.Get("themeEditor", "seeds")));
+        bodyChildren.Add(Heading(t, "seeds", msg.Get(I18nKeys.ThemeEditorSeeds)));
         bodyChildren.Add(fields.Number(ctx, new NumberFieldSpec(
             Key: "hue",
-            Label: msg.Get("themeEditor", "baseHue"),
+            Label: msg.Get(I18nKeys.ThemeEditorBaseHue),
             Value: s.Base.Hue,
             Number: new NumberSpec(Integer: true, Min: 0.0, Max: 359.0, SoftMin: 0.0, SoftMax: 359.0),
             OnEdit: Edit(
@@ -535,7 +535,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
                 static (x, v) => x with { Seeds = x.Seeds with { Base = x.Seeds.Base with { Hue = Round(v, 0) } } }))));
         bodyChildren.Add(fields.Number(ctx, new NumberFieldSpec(
             Key: "chroma",
-            Label: msg.Get("themeEditor", "baseChroma"),
+            Label: msg.Get(I18nKeys.ThemeEditorBaseChroma),
             Value: s.Base.Chroma,
             Number: new NumberSpec(Min: 0.0, Max: 0.04, SoftMin: 0.0, SoftMax: 0.04, Decimals: 3),
             OnEdit: Edit(
@@ -544,7 +544,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
                 static (x, v) => x with { Seeds = x.Seeds with { Base = x.Seeds.Base with { Chroma = Round(v, 3) } } }))));
         bodyChildren.Add(fields.Color(ctx, new ColorFieldSpec(
             Key: "accent",
-            Label: msg.Get("themeEditor", "accent"),
+            Label: msg.Get(I18nKeys.ThemeEditorAccent),
             Value: s.Accent,
             Format: ColorFormat.Oklch,
             OnEdit: Edit(
@@ -553,7 +553,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
                 static (x, v) => x with { Seeds = x.Seeds with { Accent = v } }))));
         bodyChildren.Add(fields.Color(ctx, new ColorFieldSpec(
             Key: "highlight",
-            Label: msg.Get("themeEditor", "highlight"),
+            Label: msg.Get(I18nKeys.ThemeEditorHighlight),
             Value: s.Highlight,
             Format: ColorFormat.Oklch,
             OnEdit: Edit(
@@ -562,7 +562,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
                 static (x, v) => x with { Seeds = x.Seeds with { Highlight = v } }))));
         bodyChildren.Add(fields.Number(ctx, new NumberFieldSpec(
             Key: "contrast",
-            Label: msg.Get("themeEditor", "contrast"),
+            Label: msg.Get(I18nKeys.ThemeEditorContrast),
             Value: s.Contrast,
             Number: new NumberSpec(Min: 0.0, Max: 1.0, SoftMin: 0.0, SoftMax: 1.0),
             OnEdit: Edit(
@@ -570,13 +570,13 @@ public sealed class ThemeEditorPanel : IEditorPanel
                 static x => x.Seeds.Contrast,
                 static (x, v) => x with { Seeds = x.Seeds with { Contrast = Round(v, 2) } }))));
 
-        bodyChildren.Add(Heading(t, "overrides", msg.Get("themeEditor", "overrides")));
+        bodyChildren.Add(Heading(t, "overrides", msg.Get(I18nKeys.ThemeEditorOverrides)));
         if (d.Overrides.Count == 0)
         {
             bodyChildren.Add(Caption(
                 t,
                 "none",
-                msg.Get("themeEditor", "noOverrides"),
+                msg.Get(I18nKeys.ThemeEditorNoOverrides),
                 t.Color.Text.Tertiary,
                 Edges.Symmetric(4.0, t.Size.Pad.Panel)));
         }
@@ -627,20 +627,20 @@ public sealed class ThemeEditorPanel : IEditorPanel
             Style = new UiStyle { FlexDirection = FlexDirection.Row, Padding = Edges.Symmetric(4.0, t.Size.Pad.Panel) },
             Children =
             [
-                ActionButton(t, "add-override", msg.Get("themeEditor", "addOverride"), () => EditorAsync.Track(AddOverrideAsync(), "theme.add_override")),
+                ActionButton(t, "add-override", msg.Get(I18nKeys.ThemeEditorAddOverride), () => EditorAsync.Track(AddOverrideAsync(), "theme.add_override")),
             ],
         });
 
         bodyChildren.Add(Heading(
             t,
             "report-heading",
-            msg.Get("themeEditor", "report"),
+            msg.Get(I18nKeys.ThemeEditorReport),
             Caption(
                 t,
                 "summary",
                 failing == 0
-                    ? msg.Format("themeEditor", "allPass", ("count", checks.Length))
-                    : msg.Format("themeEditor", "failing", ("count", failing)),
+                    ? msg.Format(I18nKeys.ThemeEditorAllPass, ("count", checks.Length))
+                    : msg.Format(I18nKeys.ThemeEditorFailing, ("count", failing)),
                 failing == 0 ? t.Color.Text.Secondary : t.Color.Status.Danger)));
 
         var reportRows = new UiNode[checks.Length];
@@ -653,8 +653,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
             var floorStr = c.Floor.ToString(CultureInfo.InvariantCulture);
             var shortBg = bg.StartsWith("surface.", StringComparison.Ordinal) ? bg["surface.".Length..] : bg;
             var name = msg.Format(
-                "themeEditor",
-                c.Pass ? "pass" : "fail",
+                c.Pass ? I18nKeys.ThemeEditorPass : I18nKeys.ThemeEditorFail,
                 ("fg", fg),
                 ("bg", bg),
                 ("ratio", ratioStr),
@@ -693,7 +692,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
                     new UiNode
                     {
                         Key = "floor",
-                        Text = new UiText(msg.Format("themeEditor", "minimum", ("floor", floorStr)), tokenStyle, Align: TextAlign.End),
+                        Text = new UiText(msg.Format(I18nKeys.ThemeEditorMinimum, ("floor", floorStr)), tokenStyle, Align: TextAlign.End),
                         Style = new UiStyle { Width = 40.0, FlexShrink = 0.0, Color = t.Color.Text.Tertiary },
                     },
                 ],
@@ -704,7 +703,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
         {
             Key = "report",
             Role = UiRole.List,
-            Name = msg.Get("themeEditor", "report"),
+            Name = msg.Get(I18nKeys.ThemeEditorReport),
             Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = Edges.Symmetric(0.0, t.Size.Pad.Panel) },
             Children = reportRows,
         });
@@ -717,22 +716,22 @@ public sealed class ThemeEditorPanel : IEditorPanel
                 FlexShrink = 0.0,
                 Color = t.Color.Text.Secondary,
             }));
-            actionChildren.Add(Caption(t, "unsaved", msg.Get("themeEditor", "unsaved"), t.Color.Text.Secondary));
+            actionChildren.Add(Caption(t, "unsaved", msg.Get(I18nKeys.ThemeEditorUnsaved), t.Color.Text.Secondary));
         }
         actionChildren.Add(new UiNode { Key = "spacer", Style = new UiStyle { FlexGrow = 1.0 } });
         if (!builtin)
         {
-            actionChildren.Add(ActionButton(t, "delete", msg.Get("common", "delete"), () =>
+            actionChildren.Add(ActionButton(t, "delete", msg.Get(I18nKeys.CommonDelete), () =>
             {
                 _confirming = true;
                 Bump();
             }));
         }
-        actionChildren.Add(ActionButton(t, "revert", msg.Get("common", "revert"), Revert, disabled: !dirty));
-        actionChildren.Add(ActionButton(t, "save-as", msg.Get("common", "saveAs"), () => EditorAsync.Track(SaveAsAsync(), "theme.save_as"), primary: builtin));
+        actionChildren.Add(ActionButton(t, "revert", msg.Get(I18nKeys.CommonRevert), Revert, disabled: !dirty));
+        actionChildren.Add(ActionButton(t, "save-as", msg.Get(I18nKeys.CommonSaveAs), () => EditorAsync.Track(SaveAsAsync(), "theme.save_as"), primary: builtin));
         if (!builtin)
         {
-            actionChildren.Add(ActionButton(t, "save", msg.Get("common", "save"), () => EditorAsync.Track(SaveAsync(), "theme.save"), primary: true));
+            actionChildren.Add(ActionButton(t, "save", msg.Get(I18nKeys.CommonSave), () => EditorAsync.Track(SaveAsync(), "theme.save"), primary: true));
         }
 
         var rootChildren = new List<UiNode>(3)

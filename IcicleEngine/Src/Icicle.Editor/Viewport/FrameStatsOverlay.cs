@@ -126,18 +126,18 @@ public sealed class FrameStatsOverlay
             string text;
             if (fps <= 0.0 || (paused && fps <= IdleFps))
             {
-                text = msg.Get("viewport", "statsIdle");
+                text = msg.Get(I18nKeys.ViewportStatsIdle);
             }
             else
             {
                 var lines = new List<string>(3)
                 {
-                    msg.Format("viewport", "statsFrame", "fps", fps, "ms", 1000.0 / fps),
+                    msg.Format(I18nKeys.ViewportStatsFrame, "fps", fps, "ms", 1000.0 / fps),
                 };
                 if (_cpuMs.HasValue && !view.Short)
-                    lines.Add(msg.Format("viewport", "statsCpu", "ms", _cpuMs.Value));
+                    lines.Add(msg.Format(I18nKeys.ViewportStatsCpu, _cpuMs.Value));
                 if (!view.Short && JsonNodeHelpers.TryGetDouble(read["gpuFrameMs"], out var gpuMs))
-                    lines.Add(msg.Format("viewport", "statsGpu", "ms", gpuMs));
+                    lines.Add(msg.Format(I18nKeys.ViewportStatsGpu, gpuMs));
                 text = string.Join('\n', lines);
             }
 

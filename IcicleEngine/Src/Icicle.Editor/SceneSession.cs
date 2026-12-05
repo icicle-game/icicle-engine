@@ -127,7 +127,7 @@ public sealed partial class SceneSession
             {
                 var folder = _scene?.Ref is not null ? _options.Assets.Shown(_scene.Ref).Folder?.Invoke(msg) : null;
                 var name = ShownName(msg);
-                return folder is not null ? msg.Format("assets", "inFolder", ("name", name), ("folder", folder)) : name;
+                return folder is not null ? msg.Format(I18nKeys.AssetsInFolder, ("name", name), ("folder", folder)) : name;
             },
             Data: data,
             Dirty: IsDirty);
@@ -191,7 +191,7 @@ public sealed partial class SceneSession
         {
             _options.Toast(new EditorToast(
                 ToastKind.Info,
-                static m => m.Get("commands", "recovered"),
+                static m => m.Get(I18nKeys.CommandsRecovered),
                 Actions: ["scene.restore-recovery", "scene.discard-recovery"]));
         }
         _options.Rebuild();
@@ -219,9 +219,9 @@ public sealed partial class SceneSession
     {
         ArgumentNullException.ThrowIfNull(registry);
         Func<MessageCatalog, string>? NeedsProject(CommandContext _) =>
-            _assetsDir is null ? static m => m.Get("commands", "requiresProject") : null;
+            _assetsDir is null ? static m => m.Get(I18nKeys.CommandsRequiresProject) : null;
         Func<MessageCatalog, string>? NeedsChanges(CommandContext ctx) =>
-            NeedsProject(ctx) ?? (IsDirty && _scene?.Path is not null ? null : static m => m.Get("commands", "requiresChanges"));
+            NeedsProject(ctx) ?? (IsDirty && _scene?.Path is not null ? null : static m => m.Get(I18nKeys.CommandsRequiresChanges));
 
         var badPath = $"must be the Asset Path of a {AssetSuffixes.Scene} file, such as assets/scenes/main{AssetSuffixes.Scene}";
         var validatePath = CommandArgs.CheckedProperty("path", p => IsValidScenePath(p) ? null : badPath);
@@ -229,7 +229,7 @@ public sealed partial class SceneSession
 
         registry.Register(new EditorCommand(
             Id: "scene.new",
-            Title: static m => m.Get("commands", "sceneNew"),
+            Title: static m => m.Get(I18nKeys.CommandsSceneNew),
             Run: async (_, _) =>
             {
                 await ReplaceAsync(new JsonObject { ["scene"] = EmptyScene() });
@@ -244,7 +244,7 @@ public sealed partial class SceneSession
 
         registry.Register(new EditorCommand(
             Id: "scene.open",
-            Title: static m => m.Get("commands", "sceneOpen"),
+            Title: static m => m.Get(I18nKeys.CommandsSceneOpen),
             Run: async (ctx, args) =>
             {
                 var path = ((JsonObject)args!)["path"]!.GetValue<string>();
@@ -264,7 +264,7 @@ public sealed partial class SceneSession
             {
                 await _options.Assets.PullAsync();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("commands", "searchScenes"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsSearchScenes),
                     Items: _options.Assets.Items(SceneKind),
                     ActiveId: _scene?.Path));
                 return picked && value is not null ? (true, value) : (false, null);
@@ -273,7 +273,7 @@ public sealed partial class SceneSession
 
         registry.Register(new EditorCommand(
             Id: "scene.save",
-            Title: static m => m.Get("commands", "sceneSave"),
+            Title: static m => m.Get(I18nKeys.CommandsSceneSave),
             Run: async (ctx, args) =>
             {
                 var given = args is JsonObject o && JsonNodeHelpers.TryGetString(o["path"], out var gp) ? gp : null;
@@ -301,7 +301,7 @@ public sealed partial class SceneSession
 
         registry.Register(new EditorCommand(
             Id: "scene.save-as",
-            Title: static m => m.Get("commands", "sceneSaveAs"),
+            Title: static m => m.Get(I18nKeys.CommandsSceneSaveAs),
             Run: async (ctx, args) =>
             {
                 var to = ((JsonObject)args!)["path"]!.GetValue<string>();
@@ -323,7 +323,7 @@ public sealed partial class SceneSession
 
         registry.Register(new EditorCommand(
             Id: "scene.revert",
-            Title: static m => m.Get("commands", "sceneRevert"),
+            Title: static m => m.Get(I18nKeys.CommandsSceneRevert),
             Run: async (_, _) =>
             {
                 var from = _scene!.Path!;
@@ -339,7 +339,7 @@ public sealed partial class SceneSession
 
         registry.Register(new EditorCommand(
             Id: "scene.restore-recovery",
-            Title: static m => m.Get("commands", "sceneRestoreRecovery"),
+            Title: static m => m.Get(I18nKeys.CommandsSceneRestoreRecovery),
             Run: async (_, _) =>
             {
                 var parsed = JsonNode.Parse(_pendingRecovery!) as JsonObject
@@ -353,12 +353,12 @@ public sealed partial class SceneSession
             })
         {
             Palette = false,
-            Enabled = _ => _pendingRecovery is null ? static m => m.Get("commands", "requiresChanges") : null,
+            Enabled = _ => _pendingRecovery is null ? static m => m.Get(I18nKeys.CommandsRequiresChanges) : null,
         });
 
         registry.Register(new EditorCommand(
             Id: "scene.discard-recovery",
-            Title: static m => m.Get("commands", "sceneDiscardRecovery"),
+            Title: static m => m.Get(I18nKeys.CommandsSceneDiscardRecovery),
             Run: async (_, _) =>
             {
                 _pendingRecovery = null;
@@ -367,7 +367,7 @@ public sealed partial class SceneSession
             })
         {
             Palette = false,
-            Enabled = _ => _pendingRecovery is null ? static m => m.Get("commands", "requiresChanges") : null,
+            Enabled = _ => _pendingRecovery is null ? static m => m.Get(I18nKeys.CommandsRequiresChanges) : null,
         });
     }
 
@@ -375,7 +375,7 @@ public sealed partial class SceneSession
         new(path, path is null ? null : _options.Assets.RefOf(SceneKind, path), saved);
 
     private string ShownName(MessageCatalog msg) =>
-        _scene?.Path is not null ? _options.Assets.NameOf(_scene.Path) : msg.Get("shell", "untitledScene");
+        _scene?.Path is not null ? _options.Assets.NameOf(_scene.Path) : msg.Get(I18nKeys.ShellUntitledScene);
 
     private void ForgetRecovery()
     {
@@ -404,7 +404,7 @@ public sealed partial class SceneSession
     {
         await _options.Call("scene.save", new JsonObject { ["path"] = path });
         Loaded(path);
-        ctx.Status(m => m.Format("commands", "savedScene", ("name", _options.Assets.NameOf(path))));
+        ctx.Status(m => m.Format(I18nKeys.CommandsSavedScene, ("name", _options.Assets.NameOf(path))));
     }
 
     private async Task<string?> AskPathAsync(CommandContext ctx)
@@ -417,9 +417,9 @@ public sealed partial class SceneSession
             : $"{_assetsDir}/scenes/untitled";
 
         var typed = await ctx.InputBoxAsync(new InputBoxSpec(
-            Placeholder: static m => m.Get("commands", "sceneFileName"),
+            Placeholder: static m => m.Get(I18nKeys.CommandsSceneFileName),
             Value: defaultValue,
-            Validate: text => IsValidScenePath(WithSuffix(text)) ? null : static m => m.Get("commands", "sceneFileInvalid")));
+            Validate: text => IsValidScenePath(WithSuffix(text)) ? null : static m => m.Get(I18nKeys.CommandsSceneFileInvalid)));
         return typed is null ? null : WithSuffix(typed);
     }
 
@@ -428,15 +428,15 @@ public sealed partial class SceneSession
         if (!IsDirty) return true;
         var items = new List<QuickPickItem<bool?>>(3);
         if (offerSave)
-            items.Add(new QuickPickItem<bool?>("save", true, static m => m.Get("commands", "save")));
+            items.Add(new QuickPickItem<bool?>("save", true, static m => m.Get(I18nKeys.CommandsSave)));
         items.Add(new QuickPickItem<bool?>(
             "discard",
             false,
-            offerSave ? static m => m.Get("commands", "dontSave") : static m => m.Get("commands", "sceneDiscardRecovery")));
-        items.Add(new QuickPickItem<bool?>("cancel", null, static m => m.Get("commands", "cancel")));
+            offerSave ? static m => m.Get(I18nKeys.CommandsDontSave) : static m => m.Get(I18nKeys.CommandsSceneDiscardRecovery)));
+        items.Add(new QuickPickItem<bool?>("cancel", null, static m => m.Get(I18nKeys.CommandsCancel)));
 
         var (picked, choice) = await ctx.QuickPickAsync(new QuickPickSpec<bool?>(
-            Placeholder: m => m.Format("commands", "sceneUnsaved", ("name", ShownName(m))),
+            Placeholder: m => m.Format(I18nKeys.CommandsSceneUnsaved, ("name", ShownName(m))),
             Items: items));
         if (!picked || !choice.HasValue) return false;
         if (!choice.Value) return true;

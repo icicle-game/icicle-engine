@@ -285,4 +285,31 @@ public sealed class I18nTests
         // Single-value overload rejects multi-placeholder keys.
         Assert.Throws<InvalidOperationException>(() => MessageCatalog.EnUs.Format("viewport", "statsFrame", 60.0));
     }
+
+    [Fact]
+    public void MessageCatalogSingleKeyOverloadsMatchSectionKeyOverloadsAcrossLocales()
+    {
+        foreach (var cat in new[] { MessageCatalog.EnUs, MessageCatalog.ZhCn, MessageCatalog.EnXa })
+        {
+            Assert.Equal(cat.Get("shell", "mainMenu"), cat.Get(I18nKeys.ShellMainMenu));
+            Assert.True(cat.TryGet(I18nKeys.CommandsEntityCreateEmpty, out var found));
+            Assert.Equal(cat.Get("commands", "entityCreateEmpty"), found);
+            Assert.False(cat.TryGet("missing.key", out _));
+            Assert.Equal(cat.Format("shell", "playing", ("seconds", 12.4)), cat.Format(I18nKeys.ShellPlaying, ("seconds", 12.4)));
+            Assert.Equal(cat.Format("viewport", "statsCpu", 4.25), cat.Format(I18nKeys.ViewportStatsCpu, 4.25));
+            Assert.Equal(cat.Format("console", "repeated", 12), cat.Format(I18nKeys.ConsoleRepeated, 12));
+            Assert.Equal(
+                cat.Format("viewport", "statsFrame", "fps", 59.6, "ms", 16.77),
+                cat.Format(I18nKeys.ViewportStatsFrame, "fps", 59.6, "ms", 16.77));
+            Assert.Equal(
+                cat.Format("themeDiagnostics", "invalid-mode"),
+                cat.Format(I18nKeys.ThemeDiagnosticsInvalidMode));
+            var dict = new Dictionary<string, object?> { ["name"] = "Fjord", ["errors"] = 3 };
+            Assert.Equal(
+                cat.Format("settings", "themeBroken", dict),
+                cat.Format(I18nKeys.SettingsThemeBroken, dict));
+        }
+
+        Assert.Throws<KeyNotFoundException>(() => MessageCatalog.EnUs.Get("missing.key"));
+    }
 }

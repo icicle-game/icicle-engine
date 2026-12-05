@@ -3,30 +3,244 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Gpu;
 using Icicle.Render.Textures;
 
 namespace Icicle.Render.Extract;
 
+internal readonly record struct ThumbnailDrawResult(RgbaImage? Image, IGpuTexture? Texture, int Width, int Height);
+
+/// <summary>Bounded LRU cache retaining shared rendered thumbnail GPU textures and disposing evicted entries.</summary>
+public sealed class ThumbnailTextureCache : IDisposable
+{
+    private sealed record Entry(string Key, (uint Handle, int Generation)[] Stamps, int Size, IGpuTexture Texture);
+
+    private readonly int _capacity;
+    private readonly Lock _gate = new();
+    private readonly Dictionary<string, LinkedListNode<Entry>> _entries = new(StringComparer.Ordinal);
+    private readonly LinkedList<Entry> _lru = new();
+    private bool _disposed;
+
+    public ThumbnailTextureCache(int capacity = Thumbnailers.MaxSharedTextures)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+        _capacity = capacity;
+    }
+
+    public int Count
+    {
+        get
+        {
+            lock (_gate) return _entries.Count;
+        }
+    }
+
+    public void Publish(string key, (uint Handle, int Generation)[] stamps, int size, IGpuTexture texture)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        ArgumentNullException.ThrowIfNull(stamps);
+        ArgumentNullException.ThrowIfNull(texture);
+
+        List<IGpuTexture>? toDispose = null;
+        lock (_gate)
+        {
+            if (_disposed)
+            {
+                toDispose = [texture];
+            }
+            else
+            {
+                if (_entries.Remove(key, out var existing))
+                {
+                    _lru.Remove(existing);
+                    if (!ReferenceEquals(existing.Value.Texture, texture))
+                        (toDispose ??= []).Add(existing.Value.Texture);
+                }
+
+                var node = new LinkedListNode<Entry>(new Entry(key, stamps, size, texture));
+                _lru.AddFirst(node);
+                _entries[key] = node;
+
+                while (_entries.Count > _capacity && _lru.Last is { } victim)
+                {
+                    _lru.RemoveLast();
+                    _entries.Remove(victim.Value.Key);
+                    if (!ReferenceEquals(victim.Value.Texture, texture))
+                        (toDispose ??= []).Add(victim.Value.Texture);
+                }
+            }
+        }
+
+        if (toDispose is not null)
+        {
+            foreach (var old in toDispose)
+                Thumbnailers.DisposeTexture(old);
+        }
+    }
+
+    public IGpuTexture? TryGet(string key, AssetStore store, int? requiredSize = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        ArgumentNullException.ThrowIfNull(store);
+
+        lock (_gate)
+        {
+            if (_disposed || !_entries.TryGetValue(key, out var node))
+                return null;
+            var entry = node.Value;
+            if (requiredSize.HasValue && entry.Size != requiredSize.Value)
+                return null;
+            if (!IsCurrent(store, entry.Stamps))
+                return null;
+            if (!ReferenceEquals(_lru.First, node))
+            {
+                _lru.Remove(node);
+                _lru.AddFirst(node);
+            }
+            return entry.Texture;
+        }
+    }
+
+    public void Dispose()
+    {
+        IGpuTexture[] all;
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            all = new IGpuTexture[_entries.Count];
+            var i = 0;
+            foreach (var node in _entries.Values)
+                all[i++] = node.Value.Texture;
+            _entries.Clear();
+            _lru.Clear();
+        }
+        foreach (var tex in all)
+            Thumbnailers.DisposeTexture(tex);
+    }
+
+    private static bool IsCurrent(AssetStore store, (uint Handle, int Generation)[] stamps)
+    {
+        for (var i = 0; i < stamps.Length; i++)
+        {
+            var (handle, generation) = stamps[i];
+            var info = store.GetInfo(handle);
+            if (info is null ||
+                info.Generation != generation ||
+                info.State is AssetState.Loading or AssetState.Released or AssetState.Failed)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
 /// <summary>Draws thumbnails for one Asset Kind (<see cref="Id"/>) without modifying the World.</summary>
-public sealed class ThumbnailerEntry(string id, Func<App, uint, int, Task<RgbaImage>> draw) : IDefinedEntry
+public sealed class ThumbnailerEntry : IDefinedEntry
 {
     public static readonly RegistryKind<ThumbnailerEntry> RegistryKind = new(
         "icicle.thumbnailer",
         [Verb.Add, Verb.Replace, Verb.Disable]);
 
-    public string Id { get; } = id;
+    private readonly Func<App, uint, int, bool, Task<ThumbnailDrawResult>> _draw;
+
+    public ThumbnailerEntry(string id, Func<App, uint, int, Task<RgbaImage>> draw)
+    {
+        Id = id;
+        _draw = async (app, asset, size, _) =>
+        {
+            var img = await draw(app, asset, size).ConfigureAwait(false);
+            return new ThumbnailDrawResult(img, null, img.Width, img.Height);
+        };
+    }
+
+    internal ThumbnailerEntry(string id, Func<App, uint, int, bool, Task<ThumbnailDrawResult>> draw)
+    {
+        Id = id;
+        _draw = draw;
+    }
+
+    public string Id { get; }
     public IRegistryKind Kind => RegistryKind;
 
-    public Task<RgbaImage> DrawAsync(App app, uint asset, int size) => draw(app, asset, size);
+    public async Task<RgbaImage> DrawAsync(App app, uint asset, int size)
+    {
+        var result = await _draw(app, asset, size, true).ConfigureAwait(false);
+        if (result.Texture is not null)
+            Thumbnailers.DisposeTexture(result.Texture);
+        return result.Image ?? new RgbaImage(result.Width, result.Height, new byte[4 * result.Width * result.Height]);
+    }
+
+    internal Task<ThumbnailDrawResult> DrawAsync(App app, uint asset, int size, bool needPixels) =>
+        _draw(app, asset, size, needPixels);
+
     public void Apply(IAppBuilder app) => app.Add(RegistryKind, this);
 }
 
 /// <summary>Thumbnail registry helpers, built-in <c>icicle.texture</c> thumbnailer, generation cache, and <c>render.thumbnail</c> RPC.</summary>
 public static class Thumbnailers
 {
+    public const int MaxSharedTextures = 128;
+    public const string SharedTexturePrefix = "thumbnail:";
+
     private sealed record CacheEntry(string Generations, RgbaImage Image);
 
     private static readonly ConditionalWeakTable<AssetStore, Dictionary<string, CacheEntry>> DrawnByStore = new();
+
+    public static string SharedTextureKey(string reference) => $"{SharedTexturePrefix}{reference}";
+
+    /// <summary>Returns the retained shared GPU thumbnail texture for <paramref name="reference"/> when still current.</summary>
+    public static IGpuTexture? GetSharedTexture(App app, string reference)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        if (string.IsNullOrEmpty(reference)) return null;
+        var state = TryGetLiveState(app);
+        if (state is null) return null;
+        string canonical;
+        try
+        {
+            canonical = app.Assets.CanonicalRef(reference);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        return state.ThumbnailTextures.TryGet(SharedTextureKey(canonical), app.Assets);
+    }
+
+    internal static void DisposeTexture(IGpuTexture texture)
+    {
+        texture.Destroy();
+        texture.Dispose();
+    }
+
+    private static RendererState? TryGetLiveState(App app)
+    {
+        var renderer = app.World.GetObjectResource<Renderer>(Renderer.Resource);
+        if (renderer is null) return null;
+        var state = Renderer.StateOf(renderer);
+        return state.IsDown ? null : state;
+    }
+
+    private static IGpuTexture UploadTexture(GpuSession session, string label, RgbaImage image)
+    {
+        var w = (uint)Math.Max(1, image.Width);
+        var h = (uint)Math.Max(1, image.Height);
+        var texture = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = label,
+            Size = new GpuExtent3D(w, h, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.CopyDst,
+        });
+        session.Device.Queue.WriteTexture(
+            new GpuTexelCopyTextureInfo { Texture = texture },
+            image.Pixels,
+            new GpuTexelCopyBufferLayout { BytesPerRow = w * 4u },
+            new GpuExtent3D(w, h, 1));
+        return texture;
+    }
 
     public static ThumbnailerEntry TextureThumbnailer { get; } = new(
         "icicle.texture",
@@ -44,7 +258,7 @@ public static class Thumbnailers
                 Math.Max(1, (int)Math.Round(sh * scale))));
         });
 
-    private static string? GenerationsOf(AssetStore store, uint asset)
+    private static (uint Handle, int Generation)[]? GenerationStampsOf(AssetStore store, uint asset)
     {
         var seen = new HashSet<uint>();
         var order = new List<uint>();
@@ -56,13 +270,28 @@ public static class Thumbnailers
         }
         Visit(asset);
 
-        var sb = new StringBuilder();
-        foreach (var h in order)
+        var stamps = new (uint Handle, int Generation)[order.Count];
+        for (var i = 0; i < order.Count; i++)
         {
+            var h = order[i];
             var info = store.GetInfo(h);
             if (info is null || info.State == AssetState.Loading) return null;
+            stamps[i] = (h, info.Generation);
+        }
+        return stamps;
+    }
+
+    private static string? FormatGenerations(AssetStore store, (uint Handle, int Generation)[]? stamps)
+    {
+        if (stamps is null) return null;
+        var sb = new StringBuilder();
+        for (var i = 0; i < stamps.Length; i++)
+        {
+            var (h, gen) = stamps[i];
+            var info = store.GetInfo(h);
+            if (info is null) return null;
             if (sb.Length > 0) sb.Append(' ');
-            sb.Append(info.Ref).Append('@').Append(info.Generation);
+            sb.Append(info.Ref).Append('@').Append(gen);
         }
         return sb.ToString();
     }
@@ -113,6 +342,7 @@ public static class Thumbnailers
                 ["path"] = new JsonObject { ["type"] = "string" },
                 ["inline"] = new JsonObject { ["const"] = "preview" },
                 ["file"] = new JsonObject { ["const"] = false },
+                ["skipPng"] = new JsonObject { ["type"] = "boolean" },
             },
             ["additionalProperties"] = false,
         },
@@ -122,7 +352,10 @@ public static class Thumbnailers
             var app = ctx.App;
             var write = RenderJson.OptBool(args, "file") ?? true;
             var inline = RenderJson.OptString(args, "inline");
-            if (!write && !string.Equals(inline, "preview", StringComparison.Ordinal))
+            var skipPng = RenderJson.OptBool(args, "skipPng") ?? false;
+            var wantInline = string.Equals(inline, "preview", StringComparison.Ordinal);
+            var needPixels = write || (wantInline && !skipPng);
+            if (!write && !wantInline && !skipPng)
             {
                 throw IcicleError.InvalidParams("inline", "must be \"preview\" when \"file\" is false, or the image goes nowhere");
             }
@@ -172,31 +405,106 @@ public static class Thumbnailers
                     "ref")
                 : null;
 
+            var sharedKey = SharedTextureKey(canonical);
+            var renderState = TryGetLiveState(app);
+            var stamps = GenerationStampsOf(store, handle);
+            if (!needPixels && renderState is not null && stamps is not null &&
+                renderState.ThumbnailTextures.TryGet(sharedKey, store, size) is { } cachedTex)
+            {
+                return new JsonObject
+                {
+                    ["ref"] = canonical,
+                    ["generation"] = info.Generation,
+                    ["width"] = (int)cachedTex.Width,
+                    ["height"] = (int)cachedTex.Height,
+                    ["shared"] = true,
+                    ["cached"] = true,
+                };
+            }
+
             var cache = DrawnByStore.GetValue(store, static _ => new Dictionary<string, CacheEntry>(StringComparer.Ordinal));
             var cacheKey = $"{canonical} {size}";
-            var generations = GenerationsOf(store, handle);
+            var generations = FormatGenerations(store, stamps);
             var hit = generations is not null && cache.TryGetValue(cacheKey, out var entry) && string.Equals(entry.Generations, generations, StringComparison.Ordinal);
-            var image = hit ? cache[cacheKey].Image : await thumbnailer.DrawAsync(app, handle, size).ConfigureAwait(false);
-            if (generations is not null) cache[cacheKey] = new CacheEntry(generations, image);
-            if (path is not null) await CaptureService.WritePngAsync(app.Host, path, image).ConfigureAwait(false);
+
+            RgbaImage? image;
+            int width;
+            int height;
+            var shared = false;
+            if (hit)
+            {
+                var cachedImage = cache[cacheKey].Image;
+                image = cachedImage;
+                width = cachedImage.Width;
+                height = cachedImage.Height;
+                if (renderState is not null && stamps is not null)
+                {
+                    if (renderState.ThumbnailTextures.TryGet(sharedKey, store, size) is null)
+                        renderState.ThumbnailTextures.Publish(sharedKey, stamps, size, UploadTexture(renderState.Session, sharedKey, cachedImage));
+                    shared = true;
+                }
+            }
+            else
+            {
+                var drawn = await thumbnailer.DrawAsync(app, handle, size, needPixels).ConfigureAwait(false);
+                image = drawn.Image;
+                width = drawn.Width;
+                height = drawn.Height;
+                if (renderState is not null && stamps is not null)
+                {
+                    if (drawn.Texture is { } gpuTex)
+                    {
+                        renderState.ThumbnailTextures.Publish(sharedKey, stamps, size, gpuTex);
+                        shared = true;
+                    }
+                    else if (image is { } img)
+                    {
+                        renderState.ThumbnailTextures.Publish(sharedKey, stamps, size, UploadTexture(renderState.Session, sharedKey, img));
+                        shared = true;
+                    }
+                }
+                else if (drawn.Texture is { } orphan)
+                {
+                    DisposeTexture(orphan);
+                }
+                if (generations is not null && image is { } cachedImg)
+                    cache[cacheKey] = new CacheEntry(generations, cachedImg);
+            }
+
+            if (!needPixels)
+            {
+                var fastRes = new JsonObject
+                {
+                    ["ref"] = canonical,
+                    ["generation"] = info.Generation,
+                    ["width"] = width,
+                    ["height"] = height,
+                    ["shared"] = shared,
+                };
+                if (hit) fastRes["cached"] = true;
+                return fastRes;
+            }
+
+            var finalImage = image ?? new RgbaImage(width, height, new byte[4 * width * height]);
+            if (path is not null) await CaptureService.WritePngAsync(app.Host, path, finalImage).ConfigureAwait(false);
 
             var res = new JsonObject
             {
                 ["ref"] = canonical,
                 ["generation"] = info.Generation,
-                ["width"] = image.Width,
-                ["height"] = image.Height,
-                ["pixelHash"] = PngEncoder.Fnv1aHex(image.Pixels),
+                ["width"] = finalImage.Width,
+                ["height"] = finalImage.Height,
+                ["pixelHash"] = PngEncoder.Fnv1aHex(finalImage.Pixels),
             };
             if (path is not null) res["path"] = path;
             if (hit) res["cached"] = true;
-            if (string.Equals(inline, "preview", StringComparison.Ordinal))
+            if (wantInline)
             {
                 res["preview"] = new JsonObject
                 {
-                    ["width"] = image.Width,
-                    ["height"] = image.Height,
-                    ["base64"] = Convert.ToBase64String(PngEncoder.Encode(image)),
+                    ["width"] = finalImage.Width,
+                    ["height"] = finalImage.Height,
+                    ["base64"] = Convert.ToBase64String(PngEncoder.Encode(finalImage)),
                 };
             }
             return res;

@@ -29,6 +29,9 @@ public sealed partial class EditorPluginTests
     [GeneratedRegex(@"\.(?:Get|Format)\(\s*""([A-Za-z0-9_.-]+)""\s*,\s*""([A-Za-z0-9_.-]+)""", RegexOptions.CultureInvariant)]
     private static partial Regex MessageKeyRegex();
 
+    [GeneratedRegex(@"\bI18nKeys\.([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.CultureInvariant)]
+    private static partial Regex TypedMessageKeyRegex();
+
     [Fact]
     public async Task CommandRegistryMatchesAll200EnUsDescriptionsWithAndWithoutProjectSession()
     {
@@ -322,18 +325,30 @@ public sealed partial class EditorPluginTests
     {
         var root = FindRepoRoot();
         var pluginSource = File.ReadAllText(Path.Combine(root, "Src", "Icicle.Editor", "EditorPlugin.cs"));
-        var matches = MessageKeyRegex().Matches(pluginSource);
-        Assert.NotEmpty(matches);
+        var literalMatches = MessageKeyRegex().Matches(pluginSource);
+        Assert.Empty(literalMatches);
+
+        var typedMatches = TypedMessageKeyRegex().Matches(pluginSource);
+        Assert.NotEmpty(typedMatches);
+
+        var keyValues = typeof(I18nKeys)
+            .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(static f => f.IsLiteral && f.FieldType == typeof(string))
+            .ToDictionary(static f => f.Name, static f => (string)f.GetRawConstantValue()!, StringComparer.Ordinal);
 
         var missing = new List<string>();
-        foreach (Match m in matches)
+        foreach (Match m in typedMatches)
         {
-            var section = m.Groups[1].Value;
-            var key = m.Groups[2].Value;
-            if (!MessageCatalog.EnUs.TryGet(section, key, out _))
-                missing.Add($"en-US:{section}.{key}");
-            if (!MessageCatalog.ZhCn.TryGet(section, key, out _))
-                missing.Add($"zh-CN:{section}.{key}");
+            var ident = m.Groups[1].Value;
+            if (!keyValues.TryGetValue(ident, out var fullKey))
+            {
+                missing.Add($"const:{ident}");
+                continue;
+            }
+            if (!MessageCatalog.EnUs.TryGet(fullKey, out _))
+                missing.Add($"en-US:{fullKey}");
+            if (!MessageCatalog.ZhCn.TryGet(fullKey, out _))
+                missing.Add($"zh-CN:{fullKey}");
         }
 
         Assert.Empty(missing);

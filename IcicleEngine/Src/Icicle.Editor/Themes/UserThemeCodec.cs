@@ -490,7 +490,7 @@ public static partial class UserThemeCodec
         var text = catalog.Format("themeDiagnostics", diagnostic.Code.ToCodeString(), diagnostic.Params);
         return diagnostic.Path.Length == 0
             ? text
-            : catalog.Format("settings", "diagnosticAt", ("path", diagnostic.Path), ("text", text));
+            : catalog.Format(I18nKeys.SettingsDiagnosticAt, ("path", diagnostic.Path), ("text", text));
     }
 
     /// <summary>Formats the first error diagnostic of <paramref name="entry"/>, or <see langword="null"/> if none.</summary>

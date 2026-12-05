@@ -245,7 +245,7 @@ public sealed class CommandPalette
 
         var placeholder = current switch
         {
-            PaletteMode => msg.Get("shell", "searchCommands"),
+            PaletteMode => msg.Get(I18nKeys.ShellSearchCommands),
             QuickPickMode qp => qp.Placeholder(msg),
             InputMode inp => inp.Spec.Placeholder(msg),
             _ => string.Empty,
@@ -283,7 +283,7 @@ public sealed class CommandPalette
         }
         else if (current is not InputMode)
         {
-            var emptyText = msg.Get("palette", current is PaletteMode ? "noMatchingCommands" : "noMatchingItems");
+            var emptyText = msg.Get(current is PaletteMode ? I18nKeys.PaletteNoMatchingCommands : I18nKeys.PaletteNoMatchingItems);
             below.Add(new UiNode
             {
                 Key = "empty",
@@ -541,8 +541,8 @@ public sealed class CommandPalette
         {
             return
             [
-                new ItemRow("#", $"# {msg.Get("palette", "goToAsset")}", $"# {msg.Get("palette", "goToAsset")}", [], null, null, null, null, null, "#"),
-                new ItemRow("@", $"@ {msg.Get("palette", "goToEntity")}", $"@ {msg.Get("palette", "goToEntity")}", [], null, null, null, null, null, "@"),
+                new ItemRow("#", $"# {msg.Get(I18nKeys.PaletteGoToAsset)}", $"# {msg.Get(I18nKeys.PaletteGoToAsset)}", [], null, null, null, null, null, "#"),
+                new ItemRow("@", $"@ {msg.Get(I18nKeys.PaletteGoToEntity)}", $"@ {msg.Get(I18nKeys.PaletteGoToEntity)}", [], null, null, null, null, null, "@"),
             ];
         }
 
@@ -566,7 +566,7 @@ public sealed class CommandPalette
         {
             var cat = EditorCommandRegistry.GetCategory(c.Id) ?? "help";
             var catText = m.TryGet("categories", cat, out var ct) ? ct : cat;
-            return m.Format("palette", "entry", ("category", catText), ("title", c.Title(m)));
+            return m.Format(I18nKeys.PaletteEntry, ("category", catText), ("title", c.Title(m)));
         }
 
         var entries = eligible.Select(c => new PaletteEntry(c.Id, EntryLabel(msg, c), EntryLabel(MessageCatalog.EnUs, c))).ToArray();
@@ -595,11 +595,11 @@ public sealed class CommandPalette
             foreach (var r in ranked.Rest) rows.Add(ToItem(r));
             return rows;
         }
-        rows.Add(new GroupRow(msg.Get("palette", "recentlyUsed")));
+        rows.Add(new GroupRow(msg.Get(I18nKeys.PaletteRecentlyUsed)));
         foreach (var r in ranked.Recent) rows.Add(ToItem(r));
         if (ranked.Rest.Length > 0)
         {
-            rows.Add(new GroupRow(msg.Get("palette", "otherCommands")));
+            rows.Add(new GroupRow(msg.Get(I18nKeys.PaletteOtherCommands)));
             foreach (var r in ranked.Rest) rows.Add(ToItem(r));
         }
         return rows;

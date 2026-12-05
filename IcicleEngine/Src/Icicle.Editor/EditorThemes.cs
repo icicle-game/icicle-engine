@@ -88,7 +88,7 @@ public static class EditorThemes
         {
             return new EditorToast(
                 ToastKind.Error,
-                m => m.Format("settings", "themeNotFound", ("id", id)));
+                m => m.Format(I18nKeys.SettingsThemeNotFound, ("id", id)));
         }
 
         var errorCount = 0;
@@ -100,7 +100,7 @@ public static class EditorThemes
         var detail = FirstError(entry);
         return new EditorToast(
             ToastKind.Error,
-            m => m.Format("settings", kept ? "themeKept" : "themeBroken", ("name", entry.Name), ("errors", errorCount)),
+            m => m.Format(kept ? I18nKeys.SettingsThemeKept : I18nKeys.SettingsThemeBroken, ("name", entry.Name), ("errors", errorCount)),
             LocalizedDetail: detail);
     }
 

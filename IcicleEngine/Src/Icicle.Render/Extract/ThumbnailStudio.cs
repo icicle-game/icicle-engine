@@ -79,7 +79,7 @@ public static class ThumbnailStudio
         return dist;
     }
 
-    private static RgbaImage Empty(int size) => new(size, size, new byte[4 * size * size]);
+    private static ThumbnailDrawResult EmptyResult(int size) => new(new RgbaImage(size, size, new byte[4 * size * size]), null, size, size);
 
     private static (Renderer Renderer, AssetResidency Residency) RequireLive(App app)
     {
@@ -153,14 +153,15 @@ public static class ThumbnailStudio
             };
         });
 
-    private static async Task<RgbaImage> ShootAsync(
+    private static async Task<ThumbnailDrawResult> ShootAsync(
         Renderer renderer,
         RenderGraph graph,
         RenderViews views,
         RenderPath path,
         int size,
         float[] projection,
-        float[] transform)
+        float[] transform,
+        bool readBack)
     {
         var session = renderer.Session;
         var target = session.CreateTexture(new GpuTextureDescriptor
@@ -168,7 +169,7 @@ public static class ThumbnailStudio
             Label = "thumbnail",
             Size = new GpuExtent3D((uint)size, (uint)size, 1),
             Format = GpuTextureFormat.Rgba8Unorm,
-            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.TextureBinding | GpuTextureUsage.CopySrc,
         });
         var cv = new CameraView
         {
@@ -189,19 +190,21 @@ public static class ThumbnailStudio
         try
         {
             await CaptureService.RenderSettledAsync(session, () => graph.Render([rv])).ConfigureAwait(false);
+            if (!readBack)
+                return new ThumbnailDrawResult(null, target, size, size);
             var raw = await session.ReadTextureAsync(target).ConfigureAwait(false);
-            return new RgbaImage(size, size, PngEncoder.StraightAlpha(raw));
+            return new ThumbnailDrawResult(new RgbaImage(size, size, PngEncoder.StraightAlpha(raw)), target, size, size);
         }
-        finally
+        catch
         {
-            target.Destroy();
-            target.Dispose();
+            Thumbnailers.DisposeTexture(target);
+            throw;
         }
     }
 
-    private static async Task<RgbaImage> Render3dAsync(Studio3d studio, Renderer renderer, Shot shot, int size)
+    private static async Task<ThumbnailDrawResult> Render3dAsync(Studio3d studio, Renderer renderer, Shot shot, int size, bool readBack)
     {
-        if (shot.Draws.Count == 0) return Empty(size);
+        if (shot.Draws.Count == 0) return EmptyResult(size);
         var s = shot.Radius > 0f ? 1f / shot.Radius : 1f;
         var fitted = new float[6];
         for (var i = 0; i < 6; i++) fitted[i] = (shot.Box[i] - shot.Center[i % 3]) * s;
@@ -243,7 +246,8 @@ public static class ThumbnailStudio
                 studio.Path,
                 size,
                 CameraComponents.ProjectionMatrix(proj, size, size),
-                LookingAtOrigin(dist)).ConfigureAwait(false);
+                LookingAtOrigin(dist),
+                readBack).ConfigureAwait(false);
         }
         finally
         {
@@ -251,9 +255,9 @@ public static class ThumbnailStudio
         }
     }
 
-    private static async Task<RgbaImage> Render2dAsync(Studio2d studio, Renderer renderer, IReadOnlyList<SpriteDrawItem> draws, int size, float fill)
+    private static async Task<ThumbnailDrawResult> Render2dAsync(Studio2d studio, Renderer renderer, IReadOnlyList<SpriteDrawItem> draws, int size, float fill, bool readBack)
     {
-        if (draws.Count == 0) return Empty(size);
+        if (draws.Count == 0) return EmptyResult(size);
         var pool = studio.Pool;
         float[] min = [float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity];
         float[] max = [float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity];
@@ -277,7 +281,7 @@ public static class ThumbnailStudio
                     }
                 }
             }
-            if (count == 0) return Empty(size);
+            if (count == 0) return EmptyResult(size);
             pool.Sort();
             var width = max[0] - min[0];
             var height = max[1] - min[1];
@@ -301,7 +305,8 @@ public static class ThumbnailStudio
                 studio.Path,
                 size,
                 CameraComponents.ProjectionMatrix(proj, size, size),
-                [1f, 0f, 0f, cx, 0f, 1f, 0f, cy, 0f, 0f, 1f, cz]).ConfigureAwait(false);
+                [1f, 0f, 0f, cx, 0f, 1f, 0f, cy, 0f, 0f, 1f, cz],
+                readBack).ConfigureAwait(false);
         }
         finally
         {
@@ -380,7 +385,7 @@ public static class ThumbnailStudio
 
     public static ThumbnailerEntry MeshThumbnailer { get; } = new(
         "icicle.mesh",
-        static async (app, asset, size) =>
+        static async (app, asset, size, readBack) =>
         {
             var (renderer, residency) = RequireLive(app);
             var studio = GetStudio3d(app, renderer, residency);
@@ -389,7 +394,7 @@ public static class ThumbnailStudio
             {
                 var resident = residency.MeshOf(asset) ?? throw NotResident(RefOf(app, asset));
                 var slots = ResolveMaterialSlots(app, asset, resident.Materials, studio.SlotOf);
-                return await Render3dAsync(studio, renderer, Alone(resident.Mesh, slots), size).ConfigureAwait(false);
+                return await Render3dAsync(studio, renderer, Alone(resident.Mesh, slots), size, readBack).ConfigureAwait(false);
             }
             finally
             {
@@ -399,7 +404,7 @@ public static class ThumbnailStudio
 
     public static ThumbnailerEntry MaterialThumbnailer { get; } = new(
         "icicle.material",
-        static async (app, asset, size) =>
+        static async (app, asset, size, readBack) =>
         {
             var (renderer, residency) = RequireLive(app);
             if (renderer.Paths.ContainsKey(ForwardPlusRenderer.PathId))
@@ -412,7 +417,7 @@ public static class ThumbnailStudio
                     {
                         var slot = studio.SlotOf(asset) ?? throw NotResident(RefOf(app, asset));
                         studio.Sphere ??= residency.Geometry.Add(Primitives.CreateSphere(1f, 32, 16));
-                        return await Render3dAsync(studio, renderer, Alone(studio.Sphere, [(uint)slot], round: true), size).ConfigureAwait(false);
+                        return await Render3dAsync(studio, renderer, Alone(studio.Sphere, [(uint)slot], round: true), size, readBack).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -430,7 +435,7 @@ public static class ThumbnailStudio
                     new SpriteData { Size = [1f, 1f], Material = asset },
                     Identity,
                     SortKeyPacker.Pack(0, 0, 0f));
-                return await Render2dAsync(flat, renderer, [draw], size, 1f).ConfigureAwait(false);
+                return await Render2dAsync(flat, renderer, [draw], size, 1f, readBack).ConfigureAwait(false);
             }
             finally
             {
@@ -458,7 +463,7 @@ public static class ThumbnailStudio
 
     public static ThumbnailerEntry SceneThumbnailer { get; } = new(
         "icicle.scene",
-        async (app, asset, size) =>
+        static async (app, asset, size, readBack) =>
         {
             var (renderer, residency) = RequireLive(app);
             var store = app.Assets;
@@ -590,7 +595,7 @@ public static class ThumbnailStudio
                         (max[0] - center[0]) * (max[0] - center[0]) +
                         (max[1] - center[1]) * (max[1] - center[1]) +
                         (max[2] - center[2]) * (max[2] - center[2]));
-                    return await Render3dAsync(studio, renderer, new Shot(draws, center, radius, [min[0], min[1], min[2], max[0], max[1], max[2]]), size).ConfigureAwait(false);
+                    return await Render3dAsync(studio, renderer, new Shot(draws, center, radius, [min[0], min[1], min[2], max[0], max[1], max[2]]), size, readBack).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -632,7 +637,7 @@ public static class ThumbnailStudio
                         var order = RenderJson.OptInt(sort, "order") ?? 0;
                         draws.Add(new SpriteDrawItem(data, w, SpriteComponents.ComputeSpriteSortKey(layer, order, w, null)));
                     }
-                    return await Render2dAsync(flat, renderer, draws, size, 0.95f).ConfigureAwait(false);
+                    return await Render2dAsync(flat, renderer, draws, size, 0.95f, readBack).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -640,7 +645,7 @@ public static class ThumbnailStudio
                 }
             }
 
-            return Empty(size);
+            return EmptyResult(size);
         });
 }
 

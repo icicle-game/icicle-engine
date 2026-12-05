@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
+using Icicle.Editor.I18n;
 
 namespace Icicle.Editor.Selection;
 
@@ -289,7 +290,7 @@ public sealed class SelectionModel : ISelectionStore
 
         registry.Register(new EditorCommand(
             Id: "selection.set",
-            Title: static m => m.Get("commands", "selectionSet"),
+            Title: static m => m.Get(I18nKeys.CommandsSelectionSet),
             Run: static (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -311,7 +312,7 @@ public sealed class SelectionModel : ISelectionStore
 
         registry.Register(new EditorCommand(
             Id: "selection.add",
-            Title: static m => m.Get("commands", "selectionAdd"),
+            Title: static m => m.Get(I18nKeys.CommandsSelectionAdd),
             Run: static (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -327,7 +328,7 @@ public sealed class SelectionModel : ISelectionStore
 
         registry.Register(new EditorCommand(
             Id: "selection.remove",
-            Title: static m => m.Get("commands", "selectionRemove"),
+            Title: static m => m.Get(I18nKeys.CommandsSelectionRemove),
             Run: static (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -343,7 +344,7 @@ public sealed class SelectionModel : ISelectionStore
 
         registry.Register(new EditorCommand(
             Id: "selection.none",
-            Title: static m => m.Get("commands", "selectionNone"),
+            Title: static m => m.Get(I18nKeys.CommandsSelectionNone),
             Run: static (ctx, _) =>
             {
                 ctx.Selection.Set(SelectionOps.Empty);
@@ -352,7 +353,7 @@ public sealed class SelectionModel : ISelectionStore
 
         registry.Register(new EditorCommand(
             Id: "selection.all",
-            Title: static m => m.Get("commands", "selectionAll"),
+            Title: static m => m.Get(I18nKeys.CommandsSelectionAll),
             Run: async (ctx, _) =>
             {
                 ctx.Selection.Set(SelectionOps.Of(await AllAsync(), comparer: StringComparer.Ordinal));
@@ -361,7 +362,7 @@ public sealed class SelectionModel : ISelectionStore
 
         registry.Register(new EditorCommand(
             Id: "selection.invert",
-            Title: static m => m.Get("commands", "selectionInvert"),
+            Title: static m => m.Get(I18nKeys.CommandsSelectionInvert),
             Run: async (ctx, _) =>
             {
                 ctx.Selection.Set(SelectionOps.Inverted(ctx.Selection.Current, await AllAsync(), StringComparer.Ordinal));

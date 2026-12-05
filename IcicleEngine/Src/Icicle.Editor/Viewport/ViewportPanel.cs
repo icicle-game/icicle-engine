@@ -144,6 +144,27 @@ public sealed class ViewportPanel : IEditorPanel
             HashCode.Combine(StringComparer.Ordinal.GetHashCode(Window), Visible, Volumes.IsDefault ? 0 : Volumes.Length, StringComparer.Ordinal.GetHashCode(SelectionKey));
     }
     private readonly record struct EmptyGizmoSyncKey(string Window);
+    private readonly record struct GizmoSyncKey(
+        string Window,
+        GizmoTool Tool,
+        Vec3D Origin,
+        Vec3D AxisX,
+        Vec3D AxisY,
+        Vec3D AxisZ,
+        CameraSyncKey Camera,
+        double Width,
+        double Height,
+        double Scale,
+        UiColor ColorX,
+        UiColor ColorY,
+        UiColor ColorZ,
+        UiColor ColorHover,
+        UiColor ColorCenter,
+        GizmoHandle? Hot,
+        bool HasRotateSweep,
+        Vec3D RotateFrom,
+        Vec3D RotateAxis,
+        double RotateAngle);
 
     private sealed class CellState
     {
@@ -687,7 +708,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "viewport.toggle-space",
-            m => m.Get("viewport", "useLocalSpace"),
+            m => m.Get(I18nKeys.ViewportUseLocalSpace),
             (_, args) =>
             {
                 if (args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["space"], out var sp))
@@ -707,7 +728,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "viewport.toggle-pivot",
-            m => m.Get("viewport", "pivotActive"),
+            m => m.Get(I18nKeys.ViewportPivotActive),
             (_, args) =>
             {
                 var nextActive = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["active"], out var a)
@@ -734,7 +755,7 @@ public sealed class ViewportPanel : IEditorPanel
             "snapStep",
             _snap,
             SettingsModal.SnapSteps,
-            static (m, v) => m.Format("viewport", "meters", ("value", FormatNumber(v))));
+            static (m, v) => m.Format(I18nKeys.ViewportMeters, ("value", FormatNumber(v))));
 
         RegisterStepCommand(
             commands,
@@ -742,14 +763,14 @@ public sealed class ViewportPanel : IEditorPanel
             "angleSnapStep",
             _angleSnap,
             SettingsModal.AngleSteps,
-            static (m, v) => m.Format("viewport", "degrees", ("value", FormatNumber(v))));
+            static (m, v) => m.Format(I18nKeys.ViewportDegrees, ("value", FormatNumber(v))));
 
         var viewNames = new List<string>(1 + CameraMath.Presets.Length) { "perspective" };
         foreach (var p in CameraMath.Presets) viewNames.Add(p.Id);
 
         commands.Register(new EditorCommand(
             "viewport.view",
-            m => m.Get("viewport", "setView"),
+            m => m.Get(I18nKeys.ViewportSetView),
             (_, args) =>
             {
                 if (args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["view"], out var v))
@@ -767,7 +788,7 @@ public sealed class ViewportPanel : IEditorPanel
             {
                 var items = new List<QuickPickItem<JsonNode>>(viewNames.Count)
                 {
-                    new("perspective", new JsonObject { ["view"] = "perspective" }, m => m.Get("viewport", "perspective")),
+                    new("perspective", new JsonObject { ["view"] = "perspective" }, m => m.Get(I18nKeys.ViewportPerspective)),
                 };
                 foreach (var p in CameraMath.Presets)
                 {
@@ -776,7 +797,7 @@ public sealed class ViewportPanel : IEditorPanel
                     items.Add(new(pid, new JsonObject { ["view"] = pid }, m => m.Get("viewport", tk)));
                 }
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
-                    m => m.Get("viewport", "searchViews"),
+                    m => m.Get(I18nKeys.ViewportSearchViews),
                     items));
                 return (picked, value);
             },
@@ -798,7 +819,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "viewport.toggle-projection",
-            m => m.Get("viewport", "toggleProjection"),
+            m => m.Get(I18nKeys.ViewportToggleProjection),
             (_, _) =>
             {
                 UpdateFocused(c => c with
@@ -815,7 +836,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "viewport.frame-selection",
-            m => m.Get("viewport", "frameSelection"),
+            m => m.Get(I18nKeys.ViewportFrameSelection),
             async (_, _) =>
             {
                 await FrameBoxAsync(ResolvedEntities(_options.Selection.Current.Ids));
@@ -824,7 +845,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "viewport.frame-all",
-            m => m.Get("viewport", "frameAll"),
+            m => m.Get(I18nKeys.ViewportFrameAll),
             async (_, _) =>
             {
                 await FrameBoxAsync(_app.Cache.Hierarchy);
@@ -833,7 +854,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "viewport.set-camera",
-            m => m.Get("viewport", "setCamera"),
+            m => m.Get(I18nKeys.ViewportSetCamera),
             (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -881,7 +902,7 @@ public sealed class ViewportPanel : IEditorPanel
         var modeNames = SettingsModal.ViewModes.Select(static v => v.Mode).ToArray();
         commands.Register(new EditorCommand(
             "viewport.view-mode",
-            m => m.Get("viewport", "viewMode"),
+            m => m.Get(I18nKeys.ViewportViewMode),
             (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -911,7 +932,7 @@ public sealed class ViewportPanel : IEditorPanel
                     items.Add(new(cm, new JsonObject { ["mode"] = cm }, m => m.Get("viewport", ck)));
                 }
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
-                    m => m.Get("viewport", "searchViewModes"),
+                    m => m.Get(I18nKeys.ViewportSearchViewModes),
                     items,
                     ActiveId: _cells[_focused].Mode));
                 return (picked, value);
@@ -946,7 +967,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "viewport.camera-speed",
-            m => m.Get("viewport", "setCameraSpeed"),
+            m => m.Get(I18nKeys.ViewportSetCameraSpeed),
             (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -975,7 +996,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "viewport.cells",
-            m => m.Get("viewport", "cells"),
+            m => m.Get(I18nKeys.ViewportCells),
             (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -995,9 +1016,9 @@ public sealed class ViewportPanel : IEditorPanel
                 var items = CellCounts.Select(n => new QuickPickItem<JsonNode>(
                     n.ToString(CultureInfo.InvariantCulture),
                     new JsonObject { ["count"] = n },
-                    m => m.Format("viewport", "cellCount", ("count", n)))).ToArray();
+                    m => m.Format(I18nKeys.ViewportCellCount, ("count", n)))).ToArray();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
-                    m => m.Get("viewport", "searchViews"),
+                    m => m.Get(I18nKeys.ViewportSearchViews),
                     items,
                     ActiveId: _count.ToString(CultureInfo.InvariantCulture)));
                 return (picked, value);
@@ -1006,7 +1027,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "viewport.focus-cell",
-            m => m.Get("viewport", "focusCell"),
+            m => m.Get(I18nKeys.ViewportFocusCell),
             (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -1029,7 +1050,7 @@ public sealed class ViewportPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "viewport.upscaling",
-            m => m.Get("commands", "viewportUpscaling"),
+            m => m.Get(I18nKeys.CommandsViewportUpscaling),
             async (ctx, args) =>
             {
                 var obj = args as JsonObject ?? new JsonObject();
@@ -1139,7 +1160,7 @@ public sealed class ViewportPanel : IEditorPanel
                     new JsonObject { ["step"] = step },
                     m => formatLabel(m, step))).ToArray();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
-                    m => m.Get("viewport", "searchSteps"),
+                    m => m.Get(I18nKeys.ViewportSearchSteps),
                     items,
                     ActiveId: FormatNumber(target.Step)));
                 return (picked, value);
@@ -1168,7 +1189,7 @@ public sealed class ViewportPanel : IEditorPanel
             {
                 Key = $"viewport-picture-{index}",
                 Role = UiRole.Image,
-                Name = m.Get("panels", "viewport"),
+                Name = m.Get(I18nKeys.PanelsViewport),
                 Focusable = true,
                 DefaultFocus = index == 0,
                 Image = new UiImage(UiImageSource.FromWindowTexture(_app.Id, win), UiImageFit.Fill),
@@ -1258,13 +1279,13 @@ public sealed class ViewportPanel : IEditorPanel
                         Border = new UiBorder(t.Stroke.Hairline, t.Color.Border.Default),
                         Color = t.Color.Text.Secondary,
                     },
-                    Text = new UiText(m.Get("viewport", "flyHint"), EditorControls.TextStyleOf(t.Type.Caption)),
+                    Text = new UiText(m.Get(I18nKeys.ViewportFlyHint), EditorControls.TextStyleOf(t.Type.Caption)),
                 });
             }
         }
         else
         {
-            var label = m.Format("viewport", "cellLabel",
+            var label = m.Format(I18nKeys.ViewportCellLabel,
                 ("view", ViewTitle(m, cell.Camera)),
                 ("mode", ViewModeTitle(m, cell.Mode)));
             overlays.Add(new UiNode
@@ -1340,7 +1361,7 @@ public sealed class ViewportPanel : IEditorPanel
         {
             children.Add(EditorControls.ChromeButton(t, new ChromeButtonSpec(
                 Key: "more",
-                Tooltip: new UiTooltip(m.Get("viewport", "more")),
+                Tooltip: new UiTooltip(m.Get(I18nKeys.ViewportMore)),
                 Icon: IconName.More,
                 OnClick: () => EditorAsync.Track(PickCommandAsync(
                 [
@@ -1350,9 +1371,9 @@ public sealed class ViewportPanel : IEditorPanel
                     "viewport.toggle-angle-snap",
                     "viewport.angle-snap-step",
                 ],
-                msg => msg.Get("viewport", "searchCommands")), "viewport.pick_command"))));
+                msg => msg.Get(I18nKeys.ViewportSearchCommands)), "viewport.pick_command"))));
         }
-        return EditorControls.ChromeGroup(t, "tools", m.Get("viewport", "groupTools"), children);
+        return EditorControls.ChromeGroup(t, "tools", m.Get(I18nKeys.ViewportGroupTools), children);
     }
 
     private UiNode BuildSnappingGroup(BuildContext ctx)
@@ -1360,17 +1381,17 @@ public sealed class ViewportPanel : IEditorPanel
         var t = ctx.Tokens;
         var m = ctx.Messages;
         var local = _space == GizmoSpace.Local;
-        return EditorControls.ChromeGroup(t, "snapping", m.Get("viewport", "groupSnapping"),
+        return EditorControls.ChromeGroup(t, "snapping", m.Get(I18nKeys.ViewportGroupSnapping),
         [
             CommandButton(ctx, "viewport.toggle-space", "space",
                 icon: local ? IconName.SpaceLocal : IconName.SpaceWorld,
-                label: m.Get("viewport", local ? "local" : "world")),
+                label: m.Get(local ? I18nKeys.ViewportLocal : I18nKeys.ViewportWorld)),
             CommandButton(ctx, "viewport.toggle-snap", "snap",
                 icon: IconName.Snap,
                 on: _snap.Enabled,
                 padding: new Edges(0, 2, 0, 8)),
             CommandButton(ctx, "viewport.snap-step", "snap-step",
-                label: m.Format("viewport", "meters", ("value", FormatNumber(_snap.Step))),
+                label: m.Format(I18nKeys.ViewportMeters, ("value", FormatNumber(_snap.Step))),
                 chevron: true,
                 padding: new Edges(0, 6, 0, 2)),
             CommandButton(ctx, "viewport.toggle-angle-snap", "angle-snap",
@@ -1378,7 +1399,7 @@ public sealed class ViewportPanel : IEditorPanel
                 on: _angleSnap.Enabled,
                 padding: new Edges(0, 2, 0, 8)),
             CommandButton(ctx, "viewport.angle-snap-step", "angle-step",
-                label: m.Format("viewport", "degrees", ("value", FormatNumber(_angleSnap.Step))),
+                label: m.Format(I18nKeys.ViewportDegrees, ("value", FormatNumber(_angleSnap.Step))),
                 chevron: true,
                 padding: new Edges(0, 6, 0, 2)),
         ]);
@@ -1388,7 +1409,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         var t = ctx.Tokens;
         var m = ctx.Messages;
-        return EditorControls.ChromeGroup(t, "camera", m.Get("viewport", "groupCamera"),
+        return EditorControls.ChromeGroup(t, "camera", m.Get(I18nKeys.ViewportGroupCamera),
         [
             CommandButton(ctx, "viewport.view", "view",
                 label: ViewTitle(m, FocusedCamera()),
@@ -1401,7 +1422,7 @@ public sealed class ViewportPanel : IEditorPanel
         var t = ctx.Tokens;
         var m = ctx.Messages;
         var mode = _cells[_focused].Mode;
-        return EditorControls.ChromeGroup(t, "display", m.Get("viewport", "groupDisplay"),
+        return EditorControls.ChromeGroup(t, "display", m.Get(I18nKeys.ViewportGroupDisplay),
         [
             CommandButton(ctx, "viewport.view-mode", "view-mode",
                 label: ViewModeTitle(m, mode),
@@ -1410,10 +1431,10 @@ public sealed class ViewportPanel : IEditorPanel
                 Key: "show",
                 Icon: IconName.ShowFlags,
                 Chevron: true,
-                Tooltip: new UiTooltip(m.Get("viewport", "show")),
+                Tooltip: new UiTooltip(m.Get(I18nKeys.ViewportShow)),
                 OnClick: () => EditorAsync.Track(PickCommandAsync(
                     ShowFlags.Select(static f => $"viewport.toggle-{f.Flag}").ToArray(),
-                    msg => msg.Get("viewport", "searchCommands")), "viewport.pick_show"))),
+                    msg => msg.Get(I18nKeys.ViewportSearchCommands)), "viewport.pick_show"))),
             CommandButton(ctx, "viewport.cells", "cells",
                 icon: IconName.ViewportCells,
                 chevron: true),
@@ -1432,8 +1453,8 @@ public sealed class ViewportPanel : IEditorPanel
                 Icon: IconName.Warning,
                 Color: t.Color.Status.Warning,
                 Tooltip: new UiTooltip(
-                    m.Get("viewport", "softwareTitle"),
-                    Description: m.Format("viewport", "softwareHint", ("name", gpu.Name))),
+                    m.Get(I18nKeys.ViewportSoftwareTitle),
+                    Description: m.Format(I18nKeys.ViewportSoftwareHint, ("name", gpu.Name))),
                 OnClick: static () => { })));
         }
         if (_options.Feed.MissingUpscaler is { } missing)
@@ -1443,12 +1464,12 @@ public sealed class ViewportPanel : IEditorPanel
                 Icon: IconName.Warning,
                 Color: t.Color.Status.Warning,
                 Tooltip: new UiTooltip(
-                    m.Get("viewport", "upscalerTitle"),
-                    Description: m.Format("viewport", "upscalerHint", ("name", missing.ToUpperInvariant()))),
+                    m.Get(I18nKeys.ViewportUpscalerTitle),
+                    Description: m.Format(I18nKeys.ViewportUpscalerHint, ("name", missing.ToUpperInvariant()))),
                 OnClick: static () => { })));
         }
         if (buttons.Count == 0) return [];
-        return [EditorControls.ChromeGroup(t, "warnings", m.Get("viewport", "groupWarnings"), buttons)];
+        return [EditorControls.ChromeGroup(t, "warnings", m.Get(I18nKeys.ViewportGroupWarnings), buttons)];
     }
 
     private UiNode? BuildCompass(BuildContext ctx, EditorCamera? camera)
@@ -2057,33 +2078,80 @@ public sealed class ViewportPanel : IEditorPanel
         }
 
         var placement = _grab is not null ? _grab.Drag.Gizmo : CurrentGizmoPlacement();
-        var palette = _theme is { } t
-            ? new GizmoPalette(t.Color.Gizmo.X, t.Color.Gizmo.Y, t.Color.Gizmo.Z, t.Color.Gizmo.Hover, GizmoCenterColor)
-            : null;
+        var gizmoColors = _theme?.Color.Gizmo;
 
         for (var i = 0; i < _count; i++)
         {
             var win = Windows[i];
-            var layer = $"editor.gizmo:{win}";
-            if (placement is not null && palette is not null && LensOf(i) is { } lens)
+            if (placement is not null && gizmoColors is { } gc && LensOf(i) is { } lens)
             {
                 var hot = _hotCell == i ? _hotHandle : null;
                 var drag = _grab is not null && _grab.Cell == i ? _grab.Drag : null;
-                var shapes = TransformGizmo.ShapesJson(placement, lens, dpr, palette, hot, drag);
-                _app.Sync($"gizmo:{win}", "render.debug_draw", new JsonObject
+                var rotChange = drag?.Change as RotateGizmoChange;
+                var hasSweep = rotChange is not null && drag!.From.HasValue;
+                var gizmoKey = new GizmoSyncKey(
+                    win,
+                    placement.Tool,
+                    placement.Origin,
+                    placement.AxisX,
+                    placement.AxisY,
+                    placement.AxisZ,
+                    CameraSyncKey.From(win, lens.Camera),
+                    lens.Width,
+                    lens.Height,
+                    dpr,
+                    gc.X,
+                    gc.Y,
+                    gc.Z,
+                    gc.Hover,
+                    GizmoCenterColor,
+                    hot,
+                    hasSweep,
+                    hasSweep ? drag!.From!.Value : default,
+                    hasSweep ? rotChange!.Axis : default,
+                    hasSweep ? rotChange!.Angle : 0.0);
+                _app.Sync($"gizmo:{win}", "render.debug_draw", in gizmoKey, static k =>
                 {
-                    ["window"] = win,
-                    ["layer"] = layer,
-                    ["shapes"] = shapes,
+                    var placed = new GizmoPlacement(k.Tool, k.Origin, k.AxisX, k.AxisY, k.AxisZ);
+                    var cam = new EditorCamera(
+                        k.Camera.Position,
+                        k.Camera.Yaw,
+                        k.Camera.Pitch,
+                        k.Camera.Distance,
+                        k.Camera.Projection,
+                        k.Camera.FovY,
+                        k.Camera.Near,
+                        k.Camera.Far,
+                        CameraMath.DefaultSpeed);
+                    var pal = new GizmoPalette(k.ColorX, k.ColorY, k.ColorZ, k.ColorHover, k.ColorCenter);
+                    var sweep = k.HasRotateSweep
+                        ? new GizmoDrag(
+                            placed,
+                            k.Hot ?? GizmoHandle.View,
+                            0.0,
+                            (0.0, 0.0),
+                            0.0,
+                            default,
+                            k.RotateFrom,
+                            onScreen: true,
+                            last: null,
+                            new RotateGizmoChange(k.RotateAxis, k.RotateAngle, k.Origin))
+                        : null;
+                    return new JsonObject
+                    {
+                        ["window"] = k.Window,
+                        ["layer"] = $"editor.gizmo:{k.Window}",
+                        ["shapes"] = TransformGizmo.ShapesJson(placed, new GizmoLens(cam, k.Width, k.Height), k.Scale, pal, k.Hot, sweep),
+                    };
                 });
             }
             else
             {
                 var emptyKey = new EmptyGizmoSyncKey(win);
-                _app.Sync($"gizmo:{win}", "render.debug_draw", in emptyKey, k => new JsonObject
+                _app.Sync($"gizmo:{win}", "render.debug_draw", in emptyKey, static k => new JsonObject
                 {
                     ["window"] = k.Window,
-                    ["layer"] = layer,
+                    ["layer"] = $"editor.gizmo:{k.Window}",
                     ["shapes"] = new JsonArray(),
                 });
             }

@@ -126,7 +126,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             Menus: _options.Menus,
             Menu: BuildContextMenu,
             Rename: new InlineRenameSpec<string>(
-                Label: static m => m.Get("assets", "fileName"),
+                Label: static m => m.Get(I18nKeys.AssetsFileName),
                 Name: EditNameOf,
                 Commit: (path, name) => EditorAsync.Track(_registry?.RunAsync(
                     "assets.rename",
@@ -137,7 +137,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         _filter = new PanelFilter(new PanelFilterOptions(
             Panel: PanelId,
             Key: FilterKey,
-            Name: static m => m.Get("assets", "filter"),
+            Name: static m => m.Get(I18nKeys.AssetsFilter),
             Surface: _options.Surface,
             Rebuild: () =>
             {
@@ -249,17 +249,17 @@ public sealed partial class AssetsPanel : IEditorPanel
             if (!filtered)
             {
                 if (Can("host.import_files") && Can("host.pick_files"))
-                    links.Add(EditorControls.CommandLink(ctx, "assets.import", id => RunButton(id), msg.Get("assets", "import")));
+                    links.Add(EditorControls.CommandLink(ctx, "assets.import", id => RunButton(id), msg.Get(I18nKeys.AssetsImport)));
                 if (Can("host.reveal"))
-                    links.Add(EditorControls.CommandLink(ctx, "assets.reveal", id => RunButton(id), msg.Get("assets", "reveal")));
+                    links.Add(EditorControls.CommandLink(ctx, "assets.reveal", id => RunButton(id), msg.Get(I18nKeys.AssetsReveal)));
             }
             items = _list.Node(EditorControls.EmptyState(
                 ctx,
                 ItemsKey,
-                msg.Get("assets", filtered ? "noMatches" : "empty"),
+                msg.Get(filtered ? I18nKeys.AssetsNoMatches : I18nKeys.AssetsEmpty),
                 actions: links) with
             {
-                Name = msg.Get("panels", "assets"),
+                Name = msg.Get(I18nKeys.PanelsAssets),
             });
         }
         else
@@ -282,7 +282,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
             items = _list.Node(virtualNode with
             {
-                Name = msg.Get("panels", "assets"),
+                Name = msg.Get(I18nKeys.PanelsAssets),
                 OnWheel = w =>
                 {
                     if ((w.Modifiers & InputModifier.Control) == 0 || w.Dy == 0.0) return;
@@ -431,16 +431,16 @@ public sealed partial class AssetsPanel : IEditorPanel
             required: ["paths"]);
 
         Func<MessageCatalog, string>? NeedsAsset() =>
-            _selection.IsEmpty ? static m => m.Get("assets", "requiresAsset") : null;
+            _selection.IsEmpty ? static m => m.Get(I18nKeys.AssetsRequiresAsset) : null;
 
         Func<MessageCatalog, string>? NeedsMovable() =>
-            NeedsAsset() ?? (_selection.Ids.Any(IsFixed) ? static m => m.Get("assets", "requiresMovable") : null);
+            NeedsAsset() ?? (_selection.Ids.Any(IsFixed) ? static m => m.Get(I18nKeys.AssetsRequiresMovable) : null);
 
         async Task OpenCodeAsync(CommandContext ctx, string path)
         {
             if (!Can("host.open_code"))
             {
-                Func<MessageCatalog, string> text = static m => m.Get("commands", "requiresCodeEditor");
+                Func<MessageCatalog, string> text = static m => m.Get(I18nKeys.CommandsRequiresCodeEditor);
                 throw new CommandException(text(MessageCatalog.EnUs), new EditorToast(ToastKind.Info, text));
             }
             await ctx.CallAsync(PanelCatalog.EditedApp, "host.open_code", new JsonObject { ["path"] = path });
@@ -448,7 +448,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.open",
-            Title: static m => m.Get("assets", "open"),
+            Title: static m => m.Get(I18nKeys.AssetsOpen),
             Run: async (ctx, args) =>
             {
                 var path = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["path"], out var p)
@@ -487,7 +487,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.select",
-            Title: static m => m.Get("assets", "select"),
+            Title: static m => m.Get(I18nKeys.AssetsSelect),
             Run: (_, args) =>
             {
                 var chosen = ReadStrings(((JsonObject)args!)["paths"]);
@@ -501,7 +501,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.parent-folder",
-            Title: static m => m.Get("assets", "parentFolder"),
+            Title: static m => m.Get(I18nKeys.AssetsParentFolder),
             Run: (_, _) =>
             {
                 Go(Paths.FolderOf(_folder));
@@ -509,12 +509,12 @@ public sealed partial class AssetsPanel : IEditorPanel
             })
         {
             Icon = IconName.Up,
-            Enabled = _ => _folder.Length == 0 ? static m => m.Get("assets", "requiresFolder") : null,
+            Enabled = _ => _folder.Length == 0 ? static m => m.Get(I18nKeys.AssetsRequiresFolder) : null,
         });
 
         commands.Register(new EditorCommand(
             Id: "assets.back",
-            Title: static m => m.Get("assets", "back"),
+            Title: static m => m.Get(I18nKeys.AssetsBack),
             Run: (_, _) =>
             {
                 var to = _back[^1];
@@ -524,12 +524,12 @@ public sealed partial class AssetsPanel : IEditorPanel
             })
         {
             Icon = IconName.Back,
-            Enabled = _ => _back.Count == 0 ? static m => m.Get("assets", "requiresHistory") : null,
+            Enabled = _ => _back.Count == 0 ? static m => m.Get(I18nKeys.AssetsRequiresHistory) : null,
         });
 
         commands.Register(new EditorCommand(
             Id: "assets.forward",
-            Title: static m => m.Get("assets", "forward"),
+            Title: static m => m.Get(I18nKeys.AssetsForward),
             Run: (_, _) =>
             {
                 var to = _forward[^1];
@@ -539,12 +539,12 @@ public sealed partial class AssetsPanel : IEditorPanel
             })
         {
             Icon = IconName.Forward,
-            Enabled = _ => _forward.Count == 0 ? static m => m.Get("assets", "requiresHistory") : null,
+            Enabled = _ => _forward.Count == 0 ? static m => m.Get(I18nKeys.AssetsRequiresHistory) : null,
         });
 
         commands.Register(new EditorCommand(
             Id: "assets.filter",
-            Title: static m => m.Get("assets", "filterAssets"),
+            Title: static m => m.Get(I18nKeys.AssetsFilterAssets),
             Run: async (ctx, args) =>
             {
                 if (args is JsonObject obj)
@@ -565,7 +565,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.toggle-view",
-            Title: static m => m.Get("assets", "toggleView"),
+            Title: static m => m.Get(I18nKeys.AssetsToggleView),
             Run: (_, _) =>
             {
                 _view = _view == "grid" ? "list" : "grid";
@@ -582,7 +582,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.rename",
-            Title: static m => m.Get("assets", "rename"),
+            Title: static m => m.Get(I18nKeys.AssetsRename),
             Run: async (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -619,7 +619,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.duplicate",
-            Title: static m => m.Get("assets", "duplicate"),
+            Title: static m => m.Get(I18nKeys.AssetsDuplicate),
             Run: async (ctx, args) =>
             {
                 IReadOnlyList<string> raw = args is JsonObject obj && obj["paths"] is JsonArray ? ReadStrings(obj["paths"]) : _selection.Ids;
@@ -649,7 +649,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.delete",
-            Title: static m => m.Get("assets", "delete"),
+            Title: static m => m.Get(I18nKeys.AssetsDelete),
             Run: async (ctx, args) =>
             {
                 var gone = args is JsonObject obj && obj["paths"] is JsonArray
@@ -678,7 +678,7 @@ public sealed partial class AssetsPanel : IEditorPanel
                 }
                 Select(SelectionOps.Empty);
                 var count = gone.Count;
-                ctx.Status(m => m.Format("assets", "deleted", ("n", count)));
+                ctx.Status(m => m.Format(I18nKeys.AssetsDeleted, ("n", count)));
                 await _assets.RelistAsync();
                 return new JsonObject
                 {
@@ -691,7 +691,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             ParamsSchema = (JsonObject)optionalPathsArgs.DeepClone(),
             Enabled = ctx => ctx.Interactive
                 ? NeedsMovable()
-                : (_selection.Ids.Any(IsFixed) ? static m => m.Get("assets", "requiresMovable") : null),
+                : (_selection.Ids.Any(IsFixed) ? static m => m.Get(I18nKeys.AssetsRequiresMovable) : null),
             Ask = AskDeleteAsync,
         });
 
@@ -702,7 +702,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.reveal",
-            Title: static m => m.Get("assets", "reveal"),
+            Title: static m => m.Get(I18nKeys.AssetsReveal),
             Run: async (ctx, args) =>
             {
                 var path = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["path"], out var p)
@@ -714,12 +714,12 @@ public sealed partial class AssetsPanel : IEditorPanel
         {
             Icon = IconName.Reveal,
             ParamsSchema = (JsonObject)pathArgs.DeepClone(),
-            Enabled = _ => Can("host.reveal") ? null : static m => m.Get("commands", "requiresFileManager"),
+            Enabled = _ => Can("host.reveal") ? null : static m => m.Get(I18nKeys.CommandsRequiresFileManager),
         });
 
         commands.Register(new EditorCommand(
             Id: "assets.import",
-            Title: static m => m.Get("assets", "import"),
+            Title: static m => m.Get(I18nKeys.AssetsImport),
             Run: async (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -734,8 +734,8 @@ public sealed partial class AssetsPanel : IEditorPanel
             ParamsSchema = importArgs,
             Enabled = ctx =>
             {
-                if (!Can("host.import_files")) return static m => m.Get("commands", "requiresFileDialog");
-                if (ctx.Interactive && !Can("host.pick_files")) return static m => m.Get("commands", "requiresFileDialog");
+                if (!Can("host.import_files")) return static m => m.Get(I18nKeys.CommandsRequiresFileDialog);
+                if (ctx.Interactive && !Can("host.pick_files")) return static m => m.Get(I18nKeys.CommandsRequiresFileDialog);
                 return null;
             },
             Ask = async ctx =>
@@ -748,7 +748,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.move",
-            Title: static m => m.Get("assets", "move"),
+            Title: static m => m.Get(I18nKeys.AssetsMove),
             Run: async (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -783,11 +783,11 @@ public sealed partial class AssetsPanel : IEditorPanel
                     .Select(f => new QuickPickItem<JsonObject>(
                         Id: f,
                         Value: new JsonObject { ["paths"] = JsonUtil.StringArray(moving), ["folder"] = f },
-                        Label: f.Length == 0 ? static m => m.Get("panels", "assets") : _ => f,
+                        Label: f.Length == 0 ? static m => m.Get(I18nKeys.PanelsAssets) : _ => f,
                         Icon: IconName.Folder))
                     .ToList();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("assets", "searchFolders"),
+                    Placeholder: static m => m.Get(I18nKeys.AssetsSearchFolders),
                     Items: items));
                 return picked && value is not null ? (true, value) : (false, null);
             },
@@ -795,7 +795,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.new-folder",
-            Title: static m => m.Get("assets", "newFolder"),
+            Title: static m => m.Get(I18nKeys.AssetsNewFolder),
             Run: (_, args) =>
             {
                 var explicitName = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["name"], out var n) ? n : null;
@@ -814,7 +814,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.new-material",
-            Title: static m => m.Get("assets", "newMaterial"),
+            Title: static m => m.Get(I18nKeys.AssetsNewMaterial),
             Run: async (ctx, args) =>
             {
                 var obj = args as JsonObject;
@@ -836,7 +836,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.new-scene",
-            Title: static m => m.Get("assets", "newScene"),
+            Title: static m => m.Get(I18nKeys.AssetsNewScene),
             Run: async (ctx, args) =>
             {
                 var obj = args as JsonObject;
@@ -858,7 +858,7 @@ public sealed partial class AssetsPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "assets.new-script",
-            Title: static m => m.Get("assets", "newScript"),
+            Title: static m => m.Get(I18nKeys.AssetsNewScript),
             Run: async (ctx, args) =>
             {
                 var name = ((JsonObject)args!)["name"]!.GetValue<string>();
@@ -876,18 +876,18 @@ public sealed partial class AssetsPanel : IEditorPanel
             Ask = async ctx =>
             {
                 var typed = await ctx.InputBoxAsync(new InputBoxSpec(
-                    Placeholder: static m => m.Get("assets", "scriptName"),
+                    Placeholder: static m => m.Get(I18nKeys.AssetsScriptName),
                     Value: "new-script",
                     Validate: text => ScriptNameRegex().IsMatch(text)
                         ? null
-                        : static m => m.Get("assets", "scriptNameInvalid")));
+                        : static m => m.Get(I18nKeys.AssetsScriptNameInvalid)));
                 return typed is null ? (false, null) : (true, new JsonObject { ["name"] = typed });
             },
         });
 
         commands.Register(new EditorCommand(
             Id: "assets.quick-open",
-            Title: static m => m.Get("assets", "quickOpen"),
+            Title: static m => m.Get(I18nKeys.AssetsQuickOpen),
             Run: async (ctx, args) =>
             {
                 if (args is not JsonObject obj || !JsonNodeHelpers.TryGetString(obj["path"], out var path))
@@ -909,7 +909,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             Ask = async ctx =>
             {
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("assets", "searchAssets"),
+                    Placeholder: static m => m.Get(I18nKeys.AssetsSearchAssets),
                     Items: _assets.AllItems()));
                 return picked && value is not null ? (true, value) : (false, null);
             },
@@ -1035,9 +1035,9 @@ public sealed partial class AssetsPanel : IEditorPanel
                 ? path[..^AssetSuffixes.Import.Length]
                 : path;
             if (!_assets.Paths.Contains(file, StringComparer.Ordinal))
-                return m.Get("assets", "manifest");
+                return m.Get(I18nKeys.AssetsManifest);
             var type = _assets.KindLookOf(_assets.KindOf(file)).Label(m);
-            return m.Format("assets", "named", ("name", _assets.NameOf(file)), ("type", type));
+            return m.Format(I18nKeys.AssetsNamed, ("name", _assets.NameOf(file)), ("type", type));
         }
 
         (string Names, string More) Listed(MessageCatalog m, IReadOnlyList<string> paths, int limit)
@@ -1045,32 +1045,32 @@ public sealed partial class AssetsPanel : IEditorPanel
             var head = paths.Take(limit).Select(p => Named(m, p)).ToList();
             var names = head.Count == 0
                 ? string.Empty
-                : head.Aggregate((first, next) => m.Format("assets", "listed", ("first", first), ("next", next)));
+                : head.Aggregate((first, next) => m.Format(I18nKeys.AssetsListed, ("first", first), ("next", next)));
             var extra = paths.Count - limit;
-            return (names, extra > 0 ? m.Format("assets", "more", ("n", extra)) : string.Empty);
+            return (names, extra > 0 ? m.Format(I18nKeys.AssetsMore, ("n", extra)) : string.Empty);
         }
 
         var (picked, ok) = await ctx.QuickPickAsync(new QuickPickSpec<bool>(
             Placeholder: m =>
             {
                 var (names, more) = Listed(m, gone, 3);
-                return m.Format("assets", "deleteTitle", ("names", names), ("more", more));
+                return m.Format(I18nKeys.AssetsDeleteTitle, ("names", names), ("more", more));
             },
             Items:
             [
                 new QuickPickItem<bool>(
                     Id: "delete",
                     Value: true,
-                    Label: static m => m.Get("common", "delete"),
+                    Label: static m => m.Get(I18nKeys.CommonDelete),
                     Keys: left.Count > 0
                         ? m =>
                         {
                             var (names, more) = Listed(m, left, 2);
-                            return m.Format("assets", "breaks", ("names", names), ("more", more));
+                            return m.Format(I18nKeys.AssetsBreaks, ("names", names), ("more", more));
                         }
                         : null,
-                    Tooltip: static m => m.Get("assets", "deleteBody")),
-                new QuickPickItem<bool>("cancel", false, static m => m.Get("common", "cancel")),
+                    Tooltip: static m => m.Get(I18nKeys.AssetsDeleteBody)),
+                new QuickPickItem<bool>("cancel", false, static m => m.Get(I18nKeys.CommonCancel)),
             ]));
         return picked && ok ? (true, new JsonObject()) : (false, null);
     }
@@ -1197,7 +1197,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         Paths.BaseName(IsFolder(path) ? path : _assets.Split(path).Stem);
 
     private string SpokenName(MessageCatalog m, AssetEntry e) =>
-        e.Folder ? e.Name : m.Format("assets", "typed", ("name", e.Name), ("type", _assets.KindLookOf(e.Kind).Label(m)));
+        e.Folder ? e.Name : m.Format(I18nKeys.AssetsTyped, ("name", e.Name), ("type", _assets.KindLookOf(e.Kind).Label(m)));
 
     private bool IsFolder(string path) =>
         path.Length == 0 ||
@@ -1329,11 +1329,11 @@ public sealed partial class AssetsPanel : IEditorPanel
 
     private Func<MessageCatalog, string>? CopyDisabledReason(string commandId)
     {
-        if (_selection.IsEmpty) return static m => m.Get("assets", "requiresAsset");
+        if (_selection.IsEmpty) return static m => m.Get(I18nKeys.AssetsRequiresAsset);
         if (_selection.Ids.All(p => CopyTextOf(commandId, p) is not null)) return null;
         return commandId == "assets.copy-id"
-            ? static m => m.Get("assets", "requiresId")
-            : static m => m.Get("assets", "requiresType");
+            ? static m => m.Get(I18nKeys.AssetsRequiresId)
+            : static m => m.Get(I18nKeys.AssetsRequiresType);
     }
 
     private IReadOnlyList<MenuEntry> BuildContextMenu(string? path)
@@ -1341,7 +1341,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         MenuEntry[] make =
         [
             new MenuCommand("assets.new-folder"),
-            new MenuSubmenu("new", static m => m.Get("assets", "newMenu"),
+            new MenuSubmenu("new", static m => m.Get(I18nKeys.AssetsNewMenu),
             [
                 new MenuCommand("assets.new-material"),
                 new MenuCommand("assets.new-scene"),
@@ -1356,7 +1356,7 @@ public sealed partial class AssetsPanel : IEditorPanel
                 new MenuCommand("assets.import"),
                 .. make,
                 MenuEntry.Separator,
-                new MenuSubmenu("sort", static m => m.Get("assets", "sortBy"),
+                new MenuSubmenu("sort", static m => m.Get(I18nKeys.AssetsSortBy),
                 [
                     new MenuCommand("assets.sort-name"),
                     new MenuCommand("assets.sort-type"),
@@ -1409,7 +1409,8 @@ public sealed partial class AssetsPanel : IEditorPanel
         {
             if (DragPayloads.FilesOf(payload) is { } files)
             {
-                if (_options.ImportFiles is not null) _ = _options.ImportFiles(files.Paths, to);
+                if (_options.ImportFiles is not null)
+                    EditorAsync.Track(_options.ImportFiles(files.Paths, to), "assets.import");
                 return;
             }
             var dragged = DragPayloads.AssetsOf(payload);
@@ -1722,9 +1723,9 @@ public sealed partial class AssetsPanel : IEditorPanel
             },
             Children =
             [
-                Column(AssetOrder.Name, "assets.sort-name", msg.Get("assets", "name"),
+                Column(AssetOrder.Name, "assets.sort-name", msg.Get(I18nKeys.AssetsName),
                     new UiStyle { FlexGrow = 1.0, FlexShrink = 1.0, FlexBasis = 0.0 }),
-                Column(AssetOrder.Type, "assets.sort-type", msg.Get("assets", "type"),
+                Column(AssetOrder.Type, "assets.sort-type", msg.Get(I18nKeys.AssetsType),
                     new UiStyle { Width = TypeColumnWidth, FlexShrink = 0.0 }),
             ],
         };
@@ -1794,7 +1795,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         {
             Key = "types",
             Role = UiRole.Group,
-            Name = msg.Get("assets", "types"),
+            Name = msg.Get(I18nKeys.AssetsTypes),
             Style = new UiStyle
             {
                 MaxWidth = DimensionValue.Percent(100),
@@ -1851,7 +1852,7 @@ public sealed partial class AssetsPanel : IEditorPanel
                 Margin = new Edges(0.0, 4.0, 0.0, 0.0),
                 Color = t.Color.Text.Tertiary,
             }),
-            Crumb("root", projectName ?? msg.Get("panels", "assets"), string.Empty, parts.Length == 0),
+            Crumb("root", projectName ?? msg.Get(I18nKeys.PanelsAssets), string.Empty, parts.Length == 0),
         };
         for (var i = 0; i < parts.Length; i++)
         {
@@ -1871,7 +1872,7 @@ public sealed partial class AssetsPanel : IEditorPanel
         {
             Key = "breadcrumb",
             Role = UiRole.Group,
-            Name = msg.Get("panels", "assets"),
+            Name = msg.Get(I18nKeys.PanelsAssets),
             Style = new UiStyle
             {
                 FlexShrink = 1.0,

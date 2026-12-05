@@ -337,10 +337,10 @@ public sealed partial class UndoStack
 
         Func<CommandContext, Func<MessageCatalog, string>?> MakeEnabled(bool redo) => _ =>
             isPlaying()
-                ? static m => m.Get("commands", "availableWhileNotPlaying")
+                ? static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying)
                 : redo
-                    ? undo.CanRedo ? null : static m => m.Get("commands", "nothingToRedo")
-                    : undo.CanUndo ? null : static m => m.Get("commands", "nothingToUndo");
+                    ? undo.CanRedo ? null : static m => m.Get(I18nKeys.CommandsNothingToRedo)
+                    : undo.CanUndo ? null : static m => m.Get(I18nKeys.CommandsNothingToUndo);
 
         Func<CommandContext, JsonNode?, Task<JsonNode?>> MakeRun(bool redo, bool force) => async (ctx, _) =>
         {
@@ -370,7 +370,7 @@ public sealed partial class UndoStack
 
         registry.Register(new EditorCommand(
             Id: "edit.undo",
-            Title: m => undo.UndoLabel is { } lbl ? m.Format("commands", "undoGroup", ("label", lbl(m))) : m.Get("commands", "editUndo"),
+            Title: m => undo.UndoLabel is { } lbl ? m.Format(I18nKeys.CommandsUndoGroup, ("label", lbl(m))) : m.Get(I18nKeys.CommandsEditUndo),
             Run: MakeRun(redo: false, force: false))
         {
             Icon = IconName.Undo,
@@ -379,7 +379,7 @@ public sealed partial class UndoStack
 
         registry.Register(new EditorCommand(
             Id: "edit.redo",
-            Title: m => undo.RedoLabel is { } lbl ? m.Format("commands", "redoGroup", ("label", lbl(m))) : m.Get("commands", "editRedo"),
+            Title: m => undo.RedoLabel is { } lbl ? m.Format(I18nKeys.CommandsRedoGroup, ("label", lbl(m))) : m.Get(I18nKeys.CommandsEditRedo),
             Run: MakeRun(redo: true, force: false))
         {
             Icon = IconName.Redo,
@@ -388,7 +388,7 @@ public sealed partial class UndoStack
 
         registry.Register(new EditorCommand(
             Id: "edit.force-undo",
-            Title: static m => m.Get("commands", "editForceUndo"),
+            Title: static m => m.Get(I18nKeys.CommandsEditForceUndo),
             Run: MakeRun(redo: false, force: true))
         {
             Palette = false,
@@ -397,7 +397,7 @@ public sealed partial class UndoStack
 
         registry.Register(new EditorCommand(
             Id: "edit.force-redo",
-            Title: static m => m.Get("commands", "editForceRedo"),
+            Title: static m => m.Get(I18nKeys.CommandsEditForceRedo),
             Run: MakeRun(redo: true, force: true))
         {
             Palette = false,
@@ -406,7 +406,7 @@ public sealed partial class UndoStack
 
         registry.Register(new EditorCommand(
             Id: "edit.cancel-force",
-            Title: static m => m.Get("commands", "editCancelForce"),
+            Title: static m => m.Get(I18nKeys.CommandsEditCancelForce),
             Run: static (_, _) => Task.FromResult<JsonNode?>(null))
         {
             Palette = false,

@@ -6,6 +6,7 @@ using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Dock;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Protocol;
 using Icicle.UI;
 using Icicle.UI.Icons;
@@ -357,7 +358,7 @@ public sealed class ProfilerPanel : IEditorPanel
             EditorControls.IconButton(t, new IconButtonSpec(
                 Key: "profiler-record",
                 Icon: _recording ? IconName.Pause : IconName.Play,
-                Tooltip: new UiTooltip(msg.Get("profiler", _recording ? "pause" : "record")),
+                Tooltip: new UiTooltip(msg.Get(_recording ? I18nKeys.ProfilerPause : I18nKeys.ProfilerRecord)),
                 On: _recording,
                 OnClick: _ =>
                 {
@@ -367,13 +368,13 @@ public sealed class ProfilerPanel : IEditorPanel
             EditorControls.IconButton(t, new IconButtonSpec(
                 Key: "profiler-pass-timing",
                 Icon: IconName.Profiler,
-                Tooltip: new UiTooltip(msg.Get("profiler", "passTiming")),
+                Tooltip: new UiTooltip(msg.Get(I18nKeys.ProfilerPassTiming)),
                 On: _passTiming,
                 OnClick: e => EditorAsync.Track(SetPassTimingAsync(!_passTiming), "profiler.pass_timing"))),
             EditorControls.IconButton(t, new IconButtonSpec(
                 Key: "profiler-clear",
                 Icon: IconName.Delete,
-                Tooltip: new UiTooltip(msg.Get("profiler", "clear")),
+                Tooltip: new UiTooltip(msg.Get(I18nKeys.ProfilerClear)),
                 OnClick: _ =>
                 {
                     Reset();
@@ -389,7 +390,7 @@ public sealed class ProfilerPanel : IEditorPanel
         var t = ctx.Tokens;
         var msg = ctx.Messages;
         if (_frames.Count == 0)
-            return EditorControls.EmptyState(ctx, "profiler-empty", msg.Get("profiler", "empty"));
+            return EditorControls.EmptyState(ctx, "profiler-empty", msg.Get(I18nKeys.ProfilerEmpty));
 
         var active = _selectedStep.HasValue && _byStep.TryGetValue(_selectedStep.Value, out var picked)
             ? picked
@@ -415,7 +416,7 @@ public sealed class ProfilerPanel : IEditorPanel
             {
                 Key = string.Create(CultureInfo.InvariantCulture, $"bar-{step}"),
                 Role = UiRole.Button,
-                Name = msg.Format("profiler", "stepLabel", ("step", step)),
+                Name = msg.Format(I18nKeys.ProfilerStepLabel, ("step", step)),
                 Style = new UiStyle
                 {
                     Width = 5.0,
@@ -441,7 +442,7 @@ public sealed class ProfilerPanel : IEditorPanel
             {
                 Key = "cpu-head",
                 Style = new UiStyle { Color = t.Color.Text.Secondary },
-                Text = new UiText(msg.Get("profiler", "cpuSchedules"), caption),
+                Text = new UiText(msg.Get(I18nKeys.ProfilerCpuSchedules), caption),
             },
         };
         foreach (var s in active.Schedules)
@@ -479,7 +480,7 @@ public sealed class ProfilerPanel : IEditorPanel
             {
                 Key = "gpu-head",
                 Style = new UiStyle { Color = t.Color.Text.Secondary },
-                Text = new UiText(msg.Get("profiler", "gpuPasses"), caption),
+                Text = new UiText(msg.Get(I18nKeys.ProfilerGpuPasses), caption),
             },
         };
         if (_gpuUnavailable)
@@ -488,7 +489,7 @@ public sealed class ProfilerPanel : IEditorPanel
             {
                 Key = "gpu-unavail",
                 Style = new UiStyle { Padding = new Edges(4.0, 6.0, 4.0, 6.0), Color = t.Color.Text.Secondary },
-                Text = new UiText(msg.Get("profiler", "gpuUnavailable"), caption),
+                Text = new UiText(msg.Get(I18nKeys.ProfilerGpuUnavailable), caption),
             });
         }
         else if (active.GpuPasses.Length == 0)
@@ -497,7 +498,7 @@ public sealed class ProfilerPanel : IEditorPanel
             {
                 Key = "gpu-hint",
                 Style = new UiStyle { Padding = new Edges(4.0, 6.0, 4.0, 6.0), Color = t.Color.Text.Secondary },
-                Text = new UiText(msg.Get("profiler", "passTimingOff"), caption),
+                Text = new UiText(msg.Get(I18nKeys.ProfilerPassTimingOff), caption),
             });
         }
         else
@@ -560,7 +561,7 @@ public sealed class ProfilerPanel : IEditorPanel
                         {
                             Key = "step",
                             Style = new UiStyle { Color = t.Color.Text.Primary },
-                            Text = new UiText(msg.Format("profiler", "stepLabel", ("step", active.Step)), EditorControls.TextStyleOf(t.Type.Body)),
+                            Text = new UiText(msg.Format(I18nKeys.ProfilerStepLabel, ("step", active.Step)), EditorControls.TextStyleOf(t.Type.Body)),
                         },
                         new UiNode
                         {
@@ -568,8 +569,7 @@ public sealed class ProfilerPanel : IEditorPanel
                             Style = new UiStyle { Color = t.Color.Text.Secondary },
                             Text = new UiText(
                                 msg.Format(
-                                    "profiler",
-                                    "summary",
+                                    I18nKeys.ProfilerSummary,
                                     ("fps", fps),
                                     ("cpu", active.CpuMs.ToString("F2", CultureInfo.InvariantCulture)),
                                     ("gpu", active.GpuMs.ToString("F2", CultureInfo.InvariantCulture))),
@@ -630,7 +630,7 @@ public sealed class ProfilerPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "profiler.toggle-record",
-            Title: static m => m.Get("profiler", "toggleRecord"),
+            Title: static m => m.Get(I18nKeys.ProfilerToggleRecord),
             Run: (_, args) =>
             {
                 _recording = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["recording"], out var r)
@@ -647,7 +647,7 @@ public sealed class ProfilerPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "profiler.toggle-pass-timing",
-            Title: static m => m.Get("profiler", "passTiming"),
+            Title: static m => m.Get(I18nKeys.ProfilerPassTiming),
             Run: async (_, args) =>
             {
                 var next = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["enabled"], out var en)
@@ -664,7 +664,7 @@ public sealed class ProfilerPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "profiler.clear",
-            Title: static m => m.Get("profiler", "clear"),
+            Title: static m => m.Get(I18nKeys.ProfilerClear),
             Run: (_, _) =>
             {
                 Reset();
@@ -677,7 +677,7 @@ public sealed class ProfilerPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "profiler.select-step",
-            Title: static m => m.Get("profiler", "selectStep"),
+            Title: static m => m.Get(I18nKeys.ProfilerSelectStep),
             Run: (_, args) =>
             {
                 if (args is JsonObject obj && JsonNodeHelpers.TryGetInt64(obj["step"], out var stepLong))

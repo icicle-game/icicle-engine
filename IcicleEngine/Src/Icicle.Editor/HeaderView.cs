@@ -1,4 +1,5 @@
 using Icicle.Editor.Controls;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.UI;
 using Icicle.UI.Icons;
@@ -235,7 +236,7 @@ public static class HeaderView
             leftKids.Add(new UiNode
             {
                 Key = "brand",
-                Text = new UiText(msg.Get("start", "brand"), EditorControls.TextStyleOf(t.Type.BodyStrong)),
+                Text = new UiText(msg.Get(I18nKeys.StartBrand), EditorControls.TextStyleOf(t.Type.BodyStrong)),
                 Style = new UiStyle { Color = t.Color.Text.Primary },
             });
         }
@@ -245,7 +246,7 @@ public static class HeaderView
             leftKids.Add(HeaderButton(
                 "project",
                 scene.Project,
-                view.ProjectMenu is null ? new UiTooltip(msg.Get("shell", "project"), Reason: msg.Get("commands", "notYet")) : null,
+                view.ProjectMenu is null ? new UiTooltip(msg.Get(I18nKeys.ShellProject), Reason: msg.Get(I18nKeys.CommandsNotYet)) : null,
                 [
                     new UiNode { Key = "name", Text = projectText, Style = new UiStyle { MaxWidth = fits.ProjectMax, FlexShrink = 1, MinWidth = 0, Color = t.Color.Text.Primary } },
                     chevron,
@@ -255,7 +256,7 @@ public static class HeaderView
             leftKids.Add(new UiNode
             {
                 Key = "slash",
-                Text = new UiText(msg.Get("shell", "pathSeparator"), EditorControls.TextStyleOf(t.Type.Body)),
+                Text = new UiText(msg.Get(I18nKeys.ShellPathSeparator), EditorControls.TextStyleOf(t.Type.Body)),
                 Style = new UiStyle { Padding = Edges.Symmetric(0, 4), Color = t.Color.Text.Tertiary, FlexShrink = 0 },
             });
 
@@ -276,7 +277,7 @@ public static class HeaderView
             if (scene.Data.Count > 0) openTip = openTip with { Data = scene.Data };
             leftKids.Add(HeaderButton(
                 "scene",
-                msg.Format("assets", "typed", ("name", sceneText.PlainText), ("type", msg.Get("assetTypes", "icicle.scene"))),
+                msg.Format(I18nKeys.AssetsTyped, ("name", sceneText.PlainText), ("type", msg.Get(I18nKeys.AssetTypesIcicleScene))),
                 openTip,
                 sceneKids,
                 extraStyle: namedStyle,
@@ -289,7 +290,7 @@ public static class HeaderView
         UiNode paletteNode;
         if (fits.PaletteIcon)
         {
-            paletteNode = IconCommand("palette", "palette.open", IconName.Search, msg.Get("shell", "searchCommands"));
+            paletteNode = IconCommand("palette", "palette.open", IconName.Search, msg.Get(I18nKeys.ShellSearchCommands));
         }
         else
         {
@@ -299,7 +300,7 @@ public static class HeaderView
                 new()
                 {
                     Key = "placeholder",
-                    Text = new UiText(msg.Get("shell", "searchCommands"), EditorControls.TextStyleOf(t.Type.Body)),
+                    Text = new UiText(msg.Get(I18nKeys.ShellSearchCommands), EditorControls.TextStyleOf(t.Type.Body)),
                     Style = new UiStyle { FlexGrow = 1, Color = t.Color.Text.Tertiary },
                 },
             };
@@ -320,7 +321,7 @@ public static class HeaderView
             }
             paletteNode = HeaderButton(
                 "palette",
-                msg.Get("shell", "searchCommands"),
+                msg.Get(I18nKeys.ShellSearchCommands),
                 paletteTip,
                 pkids,
                 extraStyle: new UiStyle
@@ -336,7 +337,7 @@ public static class HeaderView
         }
 
         var layoutName = view.Layout.Modified
-            ? msg.Format("shell", "layoutModified", ("name", view.Layout.Name))
+            ? msg.Format(I18nKeys.ShellLayoutModified, ("name", view.Layout.Name))
             : view.Layout.Name;
         var layoutText = new UiText(layoutName, EditorControls.TextStyleOf(t.Type.Body), Verbatim: view.Layout.IsUser && !view.Layout.Modified);
         var nameRoom = LayoutWidth - 16.0 - t.Size.Icon - t.Size.IconSm - 12.0;
@@ -358,7 +359,7 @@ public static class HeaderView
         var layoutNode = HeaderButton(
             "layout",
             layoutName,
-            new UiTooltip(msg.Get("shell", "layout"), Description: cut ? layoutName : null),
+            new UiTooltip(msg.Get(I18nKeys.ShellLayout), Description: cut ? layoutName : null),
             layoutKids,
             extraStyle: fits.LayoutIcon
                 ? new UiStyle { Width = controlH }
@@ -403,11 +404,11 @@ public static class HeaderView
                 Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, FlexShrink = 0 },
                 Children =
                 [
-                    WinBtn(msg.Get("shell", "minimize"), IconName.WindowMinimize, WindowAction.Minimize),
+                    WinBtn(msg.Get(I18nKeys.ShellMinimize), IconName.WindowMinimize, WindowAction.Minimize),
                     maximized
-                        ? WinBtn(msg.Get("shell", "restore"), IconName.WindowRestore, WindowAction.Restore)
-                        : WinBtn(msg.Get("shell", "maximize"), IconName.WindowMaximize, WindowAction.Maximize),
-                    WinBtn(msg.Get("shell", "close"), IconName.Close, WindowAction.Close, danger: true),
+                        ? WinBtn(msg.Get(I18nKeys.ShellRestore), IconName.WindowRestore, WindowAction.Restore)
+                        : WinBtn(msg.Get(I18nKeys.ShellMaximize), IconName.WindowMaximize, WindowAction.Maximize),
+                    WinBtn(msg.Get(I18nKeys.ShellClose), IconName.Close, WindowAction.Close, danger: true),
                 ],
             });
         }
@@ -416,8 +417,8 @@ public static class HeaderView
         {
             HeaderButton(
                 "main-menu",
-                msg.Get("shell", "mainMenu"),
-                new UiTooltip(msg.Get("shell", "mainMenu"), Shortcut: ctx.CommandTooltip("menu.open").Shortcut),
+                msg.Get(I18nKeys.ShellMainMenu),
+                new UiTooltip(msg.Get(I18nKeys.ShellMainMenu), Shortcut: ctx.CommandTooltip("menu.open").Shortcut),
                 [EditorControls.IconNode("brand", IconName.Brand, t.Size.IconToolbar)],
                 extraStyle: new UiStyle { Width = t.Size.Header, Height = t.Size.Header, Radius = 0, Color = t.Color.Text.Primary },
                 menuHandlers: view.MainMenu),
@@ -484,8 +485,8 @@ public static class HeaderView
             if (view.Play != PlayState.Stopped)
             {
                 var clockText = running
-                    ? msg.Format("shell", "playing", ("seconds", view.Clock.Time))
-                    : msg.Format("shell", "paused", ("frame", view.Clock.Frame));
+                    ? msg.Format(I18nKeys.ShellPlaying, ("seconds", view.Clock.Time))
+                    : msg.Format(I18nKeys.ShellPaused, ("frame", view.Clock.Frame));
                 headerKids.Add(new UiNode
                 {
                     Key = "play-clock",

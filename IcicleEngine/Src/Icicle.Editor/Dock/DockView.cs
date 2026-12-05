@@ -243,7 +243,7 @@ public sealed class DockView : IDisposable
         _layout = DockModel.ParseLayout(text, _panelById.ContainsKey);
         if (_layout is null)
         {
-            _options.Status(static m => m.Get("dock", "layoutUnreadable"));
+            _options.Status(static m => m.Get(I18nKeys.DockLayoutUnreadable));
             return;
         }
         var stored = DockModel.ParseApplied(text);
@@ -421,7 +421,7 @@ public sealed class DockView : IDisposable
 
         registry.Register(new EditorCommand(
             Id: "dock.toggle-maximize",
-            Title: static m => m.Get("dock", "toggleMaximize"),
+            Title: static m => m.Get(I18nKeys.DockToggleMaximize),
             Run: (_, args) =>
             {
                 var panel = KnownPanel(args);
@@ -436,7 +436,7 @@ public sealed class DockView : IDisposable
 
         registry.Register(new EditorCommand(
             Id: "dock.close-tab",
-            Title: static m => m.Get("dock", "closeTab"),
+            Title: static m => m.Get(I18nKeys.DockCloseTab),
             Run: (_, args) =>
             {
                 var id = KnownPanel(args) ?? FocusedGroup()?.Active;
@@ -453,7 +453,7 @@ public sealed class DockView : IDisposable
 
         registry.Register(new EditorCommand(
             Id: "dock.close-other-tabs",
-            Title: static m => m.Get("dock", "closeOtherTabs"),
+            Title: static m => m.Get(I18nKeys.DockCloseOtherTabs),
             Run: (_, args) =>
             {
                 var id = KnownPanel(args) ?? FocusedGroup()?.Active;
@@ -479,7 +479,7 @@ public sealed class DockView : IDisposable
 
         registry.Register(new EditorCommand(
             Id: "panel.move-to",
-            Title: static m => m.Get("dock", "movePanelTo"),
+            Title: static m => m.Get(I18nKeys.DockMovePanelTo),
             Run: (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -538,7 +538,7 @@ public sealed class DockView : IDisposable
                 },
                 ["additionalProperties"] = false,
             },
-            Enabled = _ => FocusedGroup() is not null ? null : static m => m.Get("dock", "requiresPanel"),
+            Enabled = _ => FocusedGroup() is not null ? null : static m => m.Get(I18nKeys.DockRequiresPanel),
             Ask = async ctx =>
             {
                 var from = FocusedGroup();
@@ -554,7 +554,7 @@ public sealed class DockView : IDisposable
                         items.Add(new QuickPickItem<JsonObject>(
                             Id: group.Id,
                             Value: new JsonObject { ["panel"] = panel, ["target"] = new JsonObject { ["group"] = group.Id } },
-                            Label: m => m.Format("dock", "moveInto", ("group", GroupName(m)))));
+                            Label: m => m.Format(I18nKeys.DockMoveInto, ("group", GroupName(m)))));
                     }
                     if (!string.Equals(group.Id, from.Id, StringComparison.Ordinal) || group.Panels.Length > 1)
                     {
@@ -574,7 +574,7 @@ public sealed class DockView : IDisposable
                     }
                 }
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("dock", "moveWhere"),
+                    Placeholder: static m => m.Get(I18nKeys.DockMoveWhere),
                     Items: items));
                 return picked && value is not null ? (true, value) : (false, null);
             },
@@ -593,17 +593,17 @@ public sealed class DockView : IDisposable
 
         registry.Register(new EditorCommand(
             Id: "dock.next-tab",
-            Title: static m => m.Get("dock", "nextTab"),
+            Title: static m => m.Get(I18nKeys.DockNextTab),
             Run: (_, _) => CycleTab(1)));
 
         registry.Register(new EditorCommand(
             Id: "dock.previous-tab",
-            Title: static m => m.Get("dock", "previousTab"),
+            Title: static m => m.Get(I18nKeys.DockPreviousTab),
             Run: (_, _) => CycleTab(-1)));
 
         registry.Register(new EditorCommand(
             Id: "panel.focus-next",
-            Title: static m => m.Get("dock", "focusNext"),
+            Title: static m => m.Get(I18nKeys.DockFocusNext),
             Run: (_, _) =>
             {
                 _options.Surface()?.CyclePanels(back: false);
@@ -612,7 +612,7 @@ public sealed class DockView : IDisposable
 
         registry.Register(new EditorCommand(
             Id: "panel.focus-previous",
-            Title: static m => m.Get("dock", "focusPrevious"),
+            Title: static m => m.Get(I18nKeys.DockFocusPrevious),
             Run: (_, _) =>
             {
                 _options.Surface()?.CyclePanels(back: true);
@@ -991,18 +991,18 @@ public sealed class DockView : IDisposable
             new MenuCommand(
                 Command: "dock.close-tab",
                 Args: new JsonObject { ["panel"] = panel },
-                DisabledReason: dp.Spec.Closable ? null : static m => m.Get("dock", "notClosable")),
+                DisabledReason: dp.Spec.Closable ? null : static m => m.Get(I18nKeys.DockNotClosable)),
             new MenuCommand(
                 Command: "dock.close-other-tabs",
                 Args: new JsonObject { ["panel"] = panel },
-                DisabledReason: hasOthers ? null : static m => m.Get("dock", "noOtherTabs")),
+                DisabledReason: hasOthers ? null : static m => m.Get(I18nKeys.DockNoOtherTabs)),
             MenuEntry.Separator,
             new MenuCommand(
                 Command: "dock.toggle-maximize",
                 Args: new JsonObject { ["panel"] = panel }),
             new MenuSubmenu(
                 Submenu: "move-to",
-                Title: static m => m.Get("dock", "movePanel"),
+                Title: static m => m.Get(I18nKeys.DockMovePanel),
                 Items: moveItems),
         ];
     }
@@ -1091,7 +1091,7 @@ public sealed class DockView : IDisposable
         {
             Key = $"tab-{panel}",
             Role = UiRole.Tab,
-            Name = play == PlayState.Stopped ? title : msg.Format("dock", "showsPlay", ("panel", title)),
+            Name = play == PlayState.Stopped ? title : msg.Format(I18nKeys.DockShowsPlay, ("panel", title)),
             States = new UiStates { Selected = active },
             Tooltip = iconOnly ? new UiTooltip(title) : null,
             Style = new UiStyle
@@ -1143,7 +1143,7 @@ public sealed class DockView : IDisposable
         var bare = shown.Spec.Bare;
         var focused = string.Equals(focus, g.Active, StringComparison.Ordinal);
         var maximized = string.Equals(_layout?.Maximized, g.Id, StringComparison.Ordinal);
-        var actionTitle = msg.Get("dock", maximized ? "restore" : "maximize");
+        var actionTitle = msg.Get(maximized ? I18nKeys.DockRestore : I18nKeys.DockMaximize);
 
         var stripChildren = new List<UiNode>(g.Panels.Length + 1);
         foreach (var p in g.Panels) stripChildren.Add(BuildTab(ctx, g, p, focused));
@@ -1163,7 +1163,7 @@ public sealed class DockView : IDisposable
             actions.Add(EditorControls.IconButton(t, new IconButtonSpec(
                 Key: "tabs-menu",
                 Icon: IconName.ChevronDown,
-                Tooltip: new UiTooltip(msg.Get("dock", "moreTabs")),
+                Tooltip: new UiTooltip(msg.Get(I18nKeys.DockMoreTabs)),
                 OnClick: menuHandlers.OnClick,
                 OnPointerDown: menuHandlers.OnPointerDown,
                 OnPointerMove: menuHandlers.OnPointerMove,
@@ -1184,7 +1184,7 @@ public sealed class DockView : IDisposable
         actions.Add(EditorControls.IconButton(t, new IconButtonSpec(
             Key: "more",
             Icon: IconName.More,
-            Tooltip: new UiTooltip(msg.Get("dock", "moreActions")),
+            Tooltip: new UiTooltip(msg.Get(I18nKeys.DockMoreActions)),
             OnClick: moreHandlers.OnClick,
             OnPointerDown: moreHandlers.OnPointerDown,
             OnPointerMove: moreHandlers.OnPointerMove,

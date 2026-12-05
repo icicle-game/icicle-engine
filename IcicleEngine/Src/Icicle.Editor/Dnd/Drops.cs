@@ -72,7 +72,7 @@ public sealed class Drops
         }
         catch (IcicleError ex) when (ex.Code == IcicleErrorCodes.MethodNotFound)
         {
-            _options.Toast(new EditorToast(ToastKind.Error, static m => m.Get("dnd", "importUnsupported")));
+            _options.Toast(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.DndImportUnsupported)));
             return [];
         }
         catch (Exception ex)
@@ -80,7 +80,7 @@ public sealed class Drops
             var firstName = paths.Count > 0 ? _options.Assets.Split(Paths.BaseName(paths[0])).Stem : string.Empty;
             _options.Toast(new EditorToast(
                 ToastKind.Error,
-                m => m.Format("dnd", "importFailed", ("name", firstName)),
+                m => m.Format(I18nKeys.DndImportFailed, ("name", firstName)),
                 Detail: ex.Message));
             return [];
         }
@@ -95,7 +95,7 @@ public sealed class Drops
                 var name = _options.Assets.Split(Paths.BaseName(source)).Stem;
                 _options.Toast(new EditorToast(
                     ToastKind.Error,
-                    m => m.Format("dnd", "importFailed", ("name", name)),
+                    m => m.Format(I18nKeys.DndImportFailed, ("name", name)),
                     Detail: err));
             }
         }
@@ -112,7 +112,7 @@ public sealed class Drops
         if (imported.Count > 0)
         {
             var count = imported.Count;
-            _options.Status(m => m.Format("dnd", "imported", ("n", count)));
+            _options.Status(m => m.Format(I18nKeys.DndImported, ("n", count)));
         }
         return imported;
     }
@@ -238,7 +238,7 @@ public sealed class Drops
                 placing.Add(asset.Path);
         }
         if (placing.Count == 0) return;
-        await _options.Group(static m => m.Get("dnd", "placeAsset"), async run =>
+        await _options.Group(static m => m.Get(I18nKeys.DndPlaceAsset), async run =>
         {
             foreach (var p in placing)
             {
@@ -301,7 +301,7 @@ public sealed class Drops
                 {
                     if (_refused != found.Entity)
                     {
-                        _options.Status(static m => m.Get("dnd", "materialInInstance"));
+                        _options.Status(static m => m.Get(I18nKeys.DndMaterialInInstance));
                         _refused = found.Entity;
                     }
                 }

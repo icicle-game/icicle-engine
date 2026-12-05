@@ -811,7 +811,7 @@ public sealed class TimelinePanel : IEditorPanel
         if (_gesture is not KeysGesture kg) return;
         if (kg.Group is null && Math.Abs(e.X - kg.X) <= DragThresholdPx) return;
         kg.Group ??= _options.Main.Undo.Begin(
-            static m => m.Get("timeline", "moveKeys"),
+            static m => m.Get(I18nKeys.TimelineMoveKeys),
             new UndoBeginOptions(Stop: () => StopTracksAsync(kg)));
         var moved = TimelineKeys.MoveKeys(kg.From, kg.Keys, (e.X - kg.X) / v.Scale);
         if (TimelineKeys.ContentEquals(moved.Clip, kg.Document.Doc)) return;
@@ -975,10 +975,10 @@ public sealed class TimelinePanel : IEditorPanel
             if (!string.IsNullOrEmpty(cid)) lines.Add(cid);
             if (lines.Count > 0) clipData = lines;
         }
-        var clipLabel = _clip is null ? msg.Get("timeline", "clip") : NameOf(_clip);
+        var clipLabel = _clip is null ? msg.Get(I18nKeys.TimelineClip) : NameOf(_clip);
         var pickerName = _clip is null
-            ? msg.Get("timeline", "clip")
-            : msg.Format("assets", "typed", ("name", clipLabel), ("type", msg.Get("timeline", "clip")));
+            ? msg.Get(I18nKeys.TimelineClip)
+            : msg.Format(I18nKeys.AssetsTyped, ("name", clipLabel), ("type", msg.Get(I18nKeys.TimelineClip)));
 
         children.Add(new UiNode
         {
@@ -1035,7 +1035,7 @@ public sealed class TimelinePanel : IEditorPanel
         {
             Key = "timeline-toolbar",
             Role = UiRole.Toolbar,
-            Name = msg.Get("panels", "timeline"),
+            Name = msg.Get(I18nKeys.PanelsTimeline),
             Style = new UiStyle
             {
                 Height = t.Size.Toolbar,
@@ -1123,7 +1123,7 @@ public sealed class TimelinePanel : IEditorPanel
         {
             Key = RulerKey,
             Role = UiRole.Slider,
-            Name = msg.Get("timeline", "ruler"),
+            Name = msg.Get(I18nKeys.TimelineRuler),
             Interactive = true,
             Style = new UiStyle
             {
@@ -1194,7 +1194,7 @@ public sealed class TimelinePanel : IEditorPanel
         {
             Key = string.Create(CultureInfo.InvariantCulture, $"track-{channel}"),
             Role = UiRole.ListItem,
-            Name = msg.Format("timeline", "track", ("target", name), ("path", c.Path)),
+            Name = msg.Format(I18nKeys.TimelineTrack, ("target", name), ("path", c.Path)),
             States = new UiStates { Selected = picked },
             Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center },
             Children =
@@ -1271,7 +1271,7 @@ public sealed class TimelinePanel : IEditorPanel
             row: i => BuildTrack(ctx, i, width, focused),
             style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 }) with
         {
-            Name = msg.Get("timeline", "tracks"),
+            Name = msg.Get(I18nKeys.TimelineTracks),
             Focusable = true,
             DefaultFocus = true,
             Interactive = true,
@@ -1363,11 +1363,11 @@ public sealed class TimelinePanel : IEditorPanel
         var msg = ctx.Messages;
         var body = _target switch
         {
-            NoTarget => BuildEmpty(ctx, msg.Get("timeline", "noClip"), msg.Get("timeline", "selectHint")),
-            NoPlayerTarget => BuildEmpty(ctx, msg.Get("timeline", "noPlayer"), command: "timeline.add-player"),
-            PlayerTarget pt when pt.Clips.IsEmpty => BuildEmpty(ctx, msg.Get("timeline", "noClips"), command: "timeline.assign-clip"),
-            _ when _document?.Error is not null => BuildEmpty(ctx, msg.Get("timeline", "failed")),
-            _ when _document?.Doc is null => BuildEmpty(ctx, msg.Get("timeline", "loading")),
+            NoTarget => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoClip), msg.Get(I18nKeys.TimelineSelectHint)),
+            NoPlayerTarget => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoPlayer), command: "timeline.add-player"),
+            PlayerTarget pt when pt.Clips.IsEmpty => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineNoClips), command: "timeline.assign-clip"),
+            _ when _document?.Error is not null => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineFailed)),
+            _ when _document?.Doc is null => BuildEmpty(ctx, msg.Get(I18nKeys.TimelineLoading)),
             _ => BuildTracks(ctx),
         };
         var children = _target is PlayerTarget && _clip is not null
@@ -1487,13 +1487,13 @@ public sealed class TimelinePanel : IEditorPanel
     // ---- Command registration (18 commands) ----
 
     private Func<MessageCatalog, string>? NeedsStop() =>
-        _options.Playing() ? static m => m.Get("commands", "availableWhileNotPlaying") : null;
+        _options.Playing() ? static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying) : null;
 
     private Func<MessageCatalog, string>? NeedsClip() =>
-        _document?.Doc is null ? static m => m.Get("timeline", "noClipShown") : null;
+        _document?.Doc is null ? static m => m.Get(I18nKeys.TimelineNoClipShown) : null;
 
     private Func<MessageCatalog, string>? NeedsEdit() =>
-        NeedsClip() ?? (IsEditable ? null : static m => m.Get("timeline", "readOnly"));
+        NeedsClip() ?? (IsEditable ? null : static m => m.Get(I18nKeys.TimelineReadOnly));
 
     private List<double> KeyTimes()
     {
@@ -1532,7 +1532,7 @@ public sealed class TimelinePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "timeline.toggle-playback",
-            Title: static m => m.Get("commands", "timelineTogglePlayback"),
+            Title: static m => m.Get(I18nKeys.CommandsTimelineTogglePlayback),
             Run: (_, _) =>
             {
                 _playing = !_playing;
@@ -1549,7 +1549,7 @@ public sealed class TimelinePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "timeline.toggle-loop",
-            Title: static m => m.Get("commands", "timelineToggleLoop"),
+            Title: static m => m.Get(I18nKeys.CommandsTimelineToggleLoop),
             Run: (_, _) =>
             {
                 _loop = !_loop;
@@ -1588,7 +1588,7 @@ public sealed class TimelinePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "timeline.frame-all",
-            Title: static m => m.Get("commands", "timelineFrameAll"),
+            Title: static m => m.Get(I18nKeys.CommandsTimelineFrameAll),
             Run: (_, _) =>
             {
                 var lane = LaneOrigin();
@@ -1602,7 +1602,7 @@ public sealed class TimelinePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "timeline.add-key",
-            Title: static m => m.Get("commands", "timelineAddKey"),
+            Title: static m => m.Get(I18nKeys.CommandsTimelineAddKey),
             Run: async (ctx, _) =>
             {
                 var to = _document;
@@ -1656,7 +1656,7 @@ public sealed class TimelinePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "timeline.delete-keys",
-            Title: static m => m.Get("commands", "timelineDeleteKeys"),
+            Title: static m => m.Get(I18nKeys.CommandsTimelineDeleteKeys),
             Run: async (ctx, _) =>
             {
                 if (_document is { File: { } before } doc)
@@ -1670,12 +1670,12 @@ public sealed class TimelinePanel : IEditorPanel
             })
         {
             Icon = IconName.Delete,
-            Enabled = _ => NeedsEdit() ?? (_selected.IsEmpty ? static m => m.Get("timeline", "noKeys") : null),
+            Enabled = _ => NeedsEdit() ?? (_selected.IsEmpty ? static m => m.Get(I18nKeys.TimelineNoKeys) : null),
         });
 
         commands.Register(new EditorCommand(
             Id: "timeline.pick-clip",
-            Title: static m => m.Get("commands", "timelinePickClip"),
+            Title: static m => m.Get(I18nKeys.CommandsTimelinePickClip),
             Run: (ctx, args) =>
             {
                 var clipRef = ((JsonObject)args!)["clip"]!.GetValue<string>();
@@ -1688,12 +1688,12 @@ public sealed class TimelinePanel : IEditorPanel
             ParamsSchema = ClipArgsSchema,
             Enabled = _ => _target is PlayerTarget { Clips.IsEmpty: false }
                 ? null
-                : static m => m.Get("timeline", "noPlayerShown"),
+                : static m => m.Get(I18nKeys.TimelineNoPlayerShown),
             Ask = async ctx =>
             {
                 var clips = _target is PlayerTarget pt ? (IReadOnlyList<string>)pt.Clips : [];
                 var (picked, val) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("commands", "searchClips"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsSearchClips),
                     Items: ClipItems(clips),
                     ActiveId: _clip));
                 return picked && val is not null ? (true, (JsonNode)val) : (false, null);
@@ -1702,7 +1702,7 @@ public sealed class TimelinePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "timeline.make-editable",
-            Title: static m => m.Get("commands", "timelineMakeEditable"),
+            Title: static m => m.Get(I18nKeys.CommandsTimelineMakeEditable),
             Run: async (ctx, _) =>
             {
                 var currentRef = _clip;
@@ -1783,13 +1783,13 @@ public sealed class TimelinePanel : IEditorPanel
             })
         {
             Enabled = _ => NeedsStop() ?? NeedsClip() ?? (_document?.Editable == true
-                ? static m => m.Get("timeline", "readOnly")
+                ? static m => m.Get(I18nKeys.TimelineReadOnly)
                 : null),
         });
 
         commands.Register(new EditorCommand(
             Id: "timeline.add-player",
-            Title: static m => m.Get("commands", "timelineAddPlayer"),
+            Title: static m => m.Get(I18nKeys.CommandsTimelineAddPlayer),
             Run: async (ctx, _) =>
             {
                 if (_target is not NoPlayerTarget npt) return null;
@@ -1804,12 +1804,12 @@ public sealed class TimelinePanel : IEditorPanel
         {
             Enabled = _ => NeedsStop() ?? (_target is NoPlayerTarget
                 ? null
-                : static m => m.Get("timeline", "hasPlayer")),
+                : static m => m.Get(I18nKeys.TimelineHasPlayer)),
         });
 
         commands.Register(new EditorCommand(
             Id: "timeline.seek",
-            Title: static m => m.Get("commands", "timelineSeek"),
+            Title: static m => m.Get(I18nKeys.CommandsTimelineSeek),
             Run: (_, args) =>
             {
                 var to = JsonNodeHelpers.TryGetDouble(((JsonObject)args!)["time"], out var d) ? d : double.NaN;
@@ -1827,7 +1827,7 @@ public sealed class TimelinePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "timeline.assign-clip",
-            Title: static m => m.Get("commands", "timelineAssignClip"),
+            Title: static m => m.Get(I18nKeys.CommandsTimelineAssignClip),
             Run: async (ctx, args) =>
             {
                 if (_target is not PlayerTarget pt) return null;
@@ -1881,12 +1881,12 @@ public sealed class TimelinePanel : IEditorPanel
             ParamsSchema = ClipArgsSchema,
             Enabled = _ => NeedsStop() ?? (_target is PlayerTarget
                 ? null
-                : static m => m.Get("timeline", "noPlayerShown")),
+                : static m => m.Get(I18nKeys.TimelineNoPlayerShown)),
             Ask = async ctx =>
             {
                 var refs = await AllClipRefsAsync();
                 var (picked, val) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("commands", "searchClips"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsSearchClips),
                     Items: ClipItems(refs)));
                 return picked && val is not null ? (true, (JsonNode)val) : (false, null);
             },

@@ -250,6 +250,34 @@ public sealed class FoundationAndProtocolTests
         Assert.True(frameRequests > 0);
     }
 
+    [Fact]
+    public void EditorTaskPumpDrainReRequestsFrameWhenRemainingContinuationsExceedCap()
+    {
+        var frameRequests = 0;
+        var executed = new List<int>();
+        var pump = new EditorTaskPump(requestFrame: () => Interlocked.Increment(ref frameRequests));
+
+        for (var i = 0; i < 5; i++)
+        {
+            var index = i;
+            pump.Post(() => executed.Add(index));
+        }
+
+        frameRequests = 0;
+        Assert.Equal(2, pump.Drain(maxItems: 2));
+        Assert.Equal(3, pump.PendingContinuations);
+        Assert.Equal(1, frameRequests);
+
+        Assert.Equal(2, pump.Drain(maxItems: 2));
+        Assert.Equal(1, pump.PendingContinuations);
+        Assert.Equal(2, frameRequests);
+
+        Assert.Equal(1, pump.Drain(maxItems: 2));
+        Assert.Equal(0, pump.PendingContinuations);
+        Assert.Equal(2, frameRequests);
+        Assert.Equal([0, 1, 2, 3, 4], executed);
+    }
+
     private sealed class StubServices(ISelectionStore selection) : IEditorServices
     {
         public ISelectionStore Selection { get; } = selection;

@@ -526,7 +526,7 @@ public sealed class InspectorPanel : IEditorPanel
         });
 
         Func<MessageCatalog, string>? NeedsTarget(CommandContext _) =>
-            Target().IsEmpty ? static m => m.Get("commands", "requiresSelection") : null;
+            Target().IsEmpty ? static m => m.Get(I18nKeys.CommandsRequiresSelection) : null;
 
         async Task<JsonNode?> ApplyOpsAsync(CommandContext ctx, JsonArray ops)
         {
@@ -540,7 +540,7 @@ public sealed class InspectorPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "inspector.add-component",
-            Title: static m => m.Get("commands", "inspectorAddComponent"),
+            Title: static m => m.Get(I18nKeys.CommandsInspectorAddComponent),
             Run: (ctx, args) =>
             {
                 var comp = ((JsonObject)args!)["component"]!.GetValue<string>();
@@ -580,7 +580,7 @@ public sealed class InspectorPanel : IEditorPanel
                     }
                 }
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("inspector", "searchComponents"),
+                    Placeholder: static m => m.Get(I18nKeys.InspectorSearchComponents),
                     Items: items,
                     Anchor: ctx.Source == CommandSource.Button ? _addFromNodeId : null));
                 return picked && value is not null ? (true, value) : (false, null);
@@ -589,7 +589,7 @@ public sealed class InspectorPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "inspector.remove-component",
-            Title: static m => m.Get("commands", "inspectorRemoveComponent"),
+            Title: static m => m.Get(I18nKeys.CommandsInspectorRemoveComponent),
             Run: (ctx, args) =>
             {
                 var comp = ((JsonObject)args!)["component"]!.GetValue<string>();
@@ -613,7 +613,7 @@ public sealed class InspectorPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "inspector.reset-component",
-            Title: static m => m.Get("commands", "inspectorResetComponent"),
+            Title: static m => m.Get(I18nKeys.CommandsInspectorResetComponent),
             Run: (ctx, args) =>
             {
                 var comp = ((JsonObject)args!)["component"]!.GetValue<string>();
@@ -637,7 +637,7 @@ public sealed class InspectorPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "inspector.copy-component",
-            Title: static m => m.Get("commands", "inspectorCopyComponent"),
+            Title: static m => m.Get(I18nKeys.CommandsInspectorCopyComponent),
             Run: async (ctx, args) =>
             {
                 var comp = ((JsonObject)args!)["component"]!.GetValue<string>();
@@ -654,7 +654,7 @@ public sealed class InspectorPanel : IEditorPanel
                 _copied = new CopiedComponent(comp, text);
                 _options.Surface()?.Copy(text);
                 var title = InspectorSchema.ComponentTitle(comp);
-                ctx.Status(m => m.Format("inspector", "copied", ("name", title)));
+                ctx.Status(m => m.Format(I18nKeys.InspectorCopied, ("name", title)));
                 return new JsonObject { ["text"] = text };
             })
         {
@@ -665,7 +665,7 @@ public sealed class InspectorPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "inspector.paste-component-values",
-            Title: static m => m.Get("commands", "inspectorPasteComponentValues"),
+            Title: static m => m.Get(I18nKeys.CommandsInspectorPasteComponentValues),
             Run: async (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -700,7 +700,7 @@ public sealed class InspectorPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "inspector.toggle-lock",
-            Title: static m => m.Get("commands", "inspectorToggleLock"),
+            Title: static m => m.Get(I18nKeys.CommandsInspectorToggleLock),
             Run: (_, args) =>
             {
                 bool explicitVal = false;
@@ -731,7 +731,7 @@ public sealed class InspectorPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "inspector.reset-value",
-            Title: static m => m.Get("commands", "inspectorResetValue"),
+            Title: static m => m.Get(I18nKeys.CommandsInspectorResetValue),
             Run: async (ctx, args) =>
             {
                 var f = ResolveField(args);
@@ -748,7 +748,7 @@ public sealed class InspectorPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "inspector.copy-value",
-            Title: static m => m.Get("commands", "inspectorCopyValue"),
+            Title: static m => m.Get(I18nKeys.CommandsInspectorCopyValue),
             Run: (ctx, args) =>
             {
                 var f = ResolveField(args);
@@ -763,7 +763,7 @@ public sealed class InspectorPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "inspector.paste-value",
-            Title: static m => m.Get("commands", "inspectorPasteValue"),
+            Title: static m => m.Get(I18nKeys.CommandsInspectorPasteValue),
             Run: async (ctx, args) =>
             {
                 var f = ResolveField(args);
@@ -786,7 +786,7 @@ public sealed class InspectorPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "inspector.copy-field-path",
-            Title: static m => m.Get("commands", "inspectorCopyFieldPath"),
+            Title: static m => m.Get(I18nKeys.CommandsInspectorCopyFieldPath),
             Run: (ctx, args) =>
             {
                 var f = ResolveField(args);
@@ -918,7 +918,7 @@ public sealed class InspectorPanel : IEditorPanel
             _stale = true;
             Context()?.Toast(new EditorToast(
                 ToastKind.Error,
-                m => m.Format("commands", "failed", ("title", label(m))),
+                m => m.Format(I18nKeys.CommandsFailed, ("title", label(m))),
                 Detail: ex.Message));
         }
     }
@@ -987,7 +987,7 @@ public sealed class InspectorPanel : IEditorPanel
         FieldEdit<JsonNode?> edit,
         IUndoRecorder? into = null)
     {
-        UndoLabel label = m => m.Format("inspector", "change", ("field", bound.Label));
+        UndoLabel label = m => m.Format(I18nKeys.InspectorChange, ("field", bound.Label));
         if (bound.Owner.Kind == OwnerKind.Material)
         {
             var doc = _materials.At(bound.Owner.Id);
@@ -1084,7 +1084,7 @@ public sealed class InspectorPanel : IEditorPanel
     {
         var key = $"{owner.Id}/{string.Join('/', path)}";
         var bound = new BoundField(key, f.Label, owner, path, f.Default);
-        var disabled = readOnly ? ctx.Messages.Get("inspector", "notEditable") : null;
+        var disabled = readOnly ? ctx.Messages.Get(I18nKeys.InspectorNotEditable) : null;
         var ids = OwnerIds(owner);
         var shownValues = ids.Select(id => ToDisplay(f.Shape, ValueAt(owner, path, f.Default, id))).ToList();
         var merged = InspectorSchema.Merge(shownValues);
@@ -1244,7 +1244,7 @@ public sealed class InspectorPanel : IEditorPanel
                         ? FieldValue<string>.Mixed
                         : FieldValue<string>.Of(JsonUtil.ToCompactJson(merged.Uniform)),
                     static _ => { },
-                    Disabled: ctx.Messages.Get("inspector", "notEditable")));
+                    Disabled: ctx.Messages.Get(I18nKeys.InspectorNotEditable)));
         }
     }
 
@@ -1327,7 +1327,7 @@ public sealed class InspectorPanel : IEditorPanel
             new MenuCommand(
                 "inspector.paste-component-values",
                 (JsonObject)args.DeepClone(),
-                DisabledReason: canPaste ? null : static m => m.Get("inspector", "noCopiedValues")),
+                DisabledReason: canPaste ? null : static m => m.Get(I18nKeys.InspectorNoCopiedValues)),
             MenuEntry.Separator,
             new MenuCommand("inspector.remove-component", (JsonObject)args.DeepClone()),
         ];
@@ -1393,7 +1393,7 @@ public sealed class InspectorPanel : IEditorPanel
             headKids.Add(EditorControls.IconButton(t, new IconButtonSpec(
                 Key: "more",
                 Icon: IconName.More,
-                Tooltip: new UiTooltip(ctx.Messages.Get("inspector", "componentActions")),
+                Tooltip: new UiTooltip(ctx.Messages.Get(I18nKeys.InspectorComponentActions)),
                 Size: t.Size.ControlSm,
                 OnClick: handlers.OnClick,
                 OnPointerDown: handlers.OnPointerDown,
@@ -1468,7 +1468,7 @@ public sealed class InspectorPanel : IEditorPanel
                 {
                     Key = "name",
                     Role = UiRole.Textbox,
-                    Name = msg.Get("inspector", "name"),
+                    Name = msg.Get(I18nKeys.InspectorName),
                     TextInput = new UiTextInput
                     {
                         Value = single,
@@ -1502,7 +1502,7 @@ public sealed class InspectorPanel : IEditorPanel
                 {
                     Key = "count",
                     Style = new UiStyle { FlexGrow = 1.0, MinWidth = 0.0, Color = t.Color.Text.Secondary, Padding = Edges.Symmetric(0.0, 8.0) },
-                    Text = new UiText(msg.Format("inspector", "selected", ("count", ids.Length)), EditorControls.TextStyleOf(t.Type.Body)),
+                    Text = new UiText(msg.Format(I18nKeys.InspectorSelected, ("count", ids.Length)), EditorControls.TextStyleOf(t.Type.Body)),
                 },
         };
 
@@ -1511,13 +1511,13 @@ public sealed class InspectorPanel : IEditorPanel
             var btn = EditorControls.IconButton(t, new IconButtonSpec(
                 Key: "visibility",
                 Icon: allHidden ? IconName.Hidden : IconName.Visible,
-                Tooltip: new UiTooltip(msg.Get("inspector", "visibility")),
+                Tooltip: new UiTooltip(msg.Get(I18nKeys.InspectorVisibility)),
                 Color: allHidden ? t.Color.Text.Tertiary : null,
                 OnClick: e =>
                 {
                     var app = _options.World();
                     var mode = allHidden ? "inherited" : "hidden";
-                    UndoLabel lbl = m => m.Format("inspector", "change", ("field", m.Get("inspector", "visibility")));
+                    UndoLabel lbl = m => m.Format(I18nKeys.InspectorChange, ("field", m.Get(I18nKeys.InspectorVisibility)));
                     var ops = new JsonArray();
                     foreach (var id in ids)
                     {
@@ -1599,11 +1599,11 @@ public sealed class InspectorPanel : IEditorPanel
                         {
                             Key = "name",
                             Style = new UiStyle { MinWidth = 0.0 },
-                            Text = new UiText(scene ?? msg.Get("inspector", "scene"), EditorControls.TextStyleOf(t.Type.BodyStrong), Verbatim: scene is not null),
+                            Text = new UiText(scene ?? msg.Get(I18nKeys.InspectorScene), EditorControls.TextStyleOf(t.Type.BodyStrong), Verbatim: scene is not null),
                         },
                     ],
                 },
-                Caption(ctx, "hint", msg.Get("inspector", "noSelection")),
+                Caption(ctx, "hint", msg.Get(I18nKeys.InspectorNoSelection)),
             ],
         };
     }
@@ -1615,7 +1615,7 @@ public sealed class InspectorPanel : IEditorPanel
         var data = new List<string>(2) { path };
         if (_options.Assets.IdOf(path) is { } id) data.Add(id);
         return (
-            ctx.Messages.Format("assets", "typed", ("name", name), ("type", type)),
+            ctx.Messages.Format(I18nKeys.AssetsTyped, ("name", name), ("type", type)),
             new UiTooltip(name, Description: type, Data: data));
     }
 
@@ -1689,7 +1689,7 @@ public sealed class InspectorPanel : IEditorPanel
                 Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, Gap = 6.0 },
                 Children =
                 [
-                    Caption(ctx, "label", msg.Get("inspector", "id")),
+                    Caption(ctx, "label", msg.Get(I18nKeys.InspectorId)),
                     Caption(ctx, "id", id, verbatim: true) with { Style = new UiStyle { Color = t.Color.Text.Secondary, MinWidth = 0.0 } },
                     EditorControls.IconButton(t, new IconButtonSpec(
                         Key: "copy-id",
@@ -1739,7 +1739,7 @@ public sealed class InspectorPanel : IEditorPanel
                     {
                         Key = "image",
                         Role = UiRole.Image,
-                        Name = ctx.Messages.Get("inspector", "preview"),
+                        Name = ctx.Messages.Get(I18nKeys.InspectorPreview),
                         Image = new UiImage(drawn.ToImageSource()),
                         Style = new UiStyle { Width = MaterialFiles.PreviewSize, Height = MaterialFiles.PreviewSize },
                     },
@@ -1766,14 +1766,14 @@ public sealed class InspectorPanel : IEditorPanel
         var current = model?.Id ?? docModel;
         var props = model?.Schema["properties"] as JsonObject;
         var owner = new FieldOwner(OwnerKind.Material, path, []);
-        UndoLabel lbl = m => m.Format("inspector", "change", ("field", m.Get("inspector", "shadingModel")));
+        UndoLabel lbl = m => m.Format(I18nKeys.InspectorChange, ("field", m.Get(I18nKeys.InspectorShadingModel)));
 
         var list = new List<UiNode>
         {
             BuildMaterialPreview(ctx, path),
             _options.Fields.Dropdown(ctx, new DropdownFieldSpec(
                 Key: $"{path}/shadingModel",
-                Label: ctx.Messages.Get("inspector", "shadingModel"),
+                Label: ctx.Messages.Get(I18nKeys.InspectorShadingModel),
                 Value: current,
                 Options: models.Select(m => new DropdownOption(m.Id, ShortModel(m.Id))).ToArray(),
                 OnEdit: e =>
@@ -1836,7 +1836,7 @@ public sealed class InspectorPanel : IEditorPanel
                         {
                             Key = "image",
                             Role = UiRole.Image,
-                            Name = ctx.Messages.Get("inspector", "preview"),
+                            Name = ctx.Messages.Get(I18nKeys.InspectorPreview),
                             Image = new UiImage(thumb.ToImageSource(), Fit: UiImageFit.Contain),
                             Style = new UiStyle { Width = MaterialFiles.PreviewSize, Height = MaterialFiles.PreviewSize },
                         },
@@ -1847,13 +1847,13 @@ public sealed class InspectorPanel : IEditorPanel
             }
             else
             {
-                list.Add(Padded(Caption(ctx, "nothing", ctx.Messages.Get("inspector", "nothingToEdit"))));
+                list.Add(Padded(Caption(ctx, "nothing", ctx.Messages.Get(I18nKeys.InspectorNothingToEdit))));
             }
             children = list;
         }
         else
         {
-            children = [Padded(Caption(ctx, "nothing", ctx.Messages.Get("inspector", "nothingToEdit")))];
+            children = [Padded(Caption(ctx, "nothing", ctx.Messages.Get(I18nKeys.InspectorNothingToEdit)))];
         }
 
         return new UiNode
@@ -1868,7 +1868,7 @@ public sealed class InspectorPanel : IEditorPanel
     {
         var t = ctx.Tokens;
         var b = t.Component.Button;
-        var label = ctx.Messages.Get("common", "addComponent");
+        var label = ctx.Messages.Get(I18nKeys.CommonAddComponent);
         return new UiNode
         {
             Key = "add-component",
@@ -1946,7 +1946,7 @@ public sealed class InspectorPanel : IEditorPanel
     private JsonObject CopyWithReceipt(CommandContext ctx, string label, string text)
     {
         _options.Surface()?.Copy(text);
-        ctx.Status(m => m.Format("inspector", "copied", ("name", label)));
+        ctx.Status(m => m.Format(I18nKeys.InspectorCopied, ("name", label)));
         return new JsonObject { ["text"] = text };
     }
 

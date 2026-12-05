@@ -2,6 +2,7 @@ using System.Globalization;
 using Icicle.Core;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Dnd;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.UI;
 using Icicle.UI.Icons;
@@ -332,7 +333,7 @@ public sealed class EditorFields
             ? EditorControls.IconButton(t, new IconButtonSpec(
                 Key: "lock",
                 Icon: lk.On ? IconName.Link : IconName.Unlink,
-                Tooltip: new UiTooltip(ctx.Messages.Get("fields", "lockProportions")),
+                Tooltip: new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsLockProportions)),
                 On: lk.On,
                 Size: 16,
                 Glyph: t.Size.IconXs,
@@ -778,7 +779,7 @@ public sealed class EditorFields
             !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
         var labelText = spec.Value.IsMixed
             ? Dash
-            : spec.Asset?.Name ?? ctx.Messages.Get("inspector", "none");
+            : spec.Asset?.Name ?? ctx.Messages.Get(I18nKeys.InspectorNone);
         var missing = spec.Asset?.Missing == true;
 
         var kids = new List<UiNode>(4)
@@ -826,7 +827,7 @@ public sealed class EditorFields
         if (!disabled && !spec.Value.IsMixed && spec.Value.Value is not null)
         {
             kids.Add(EditorControls.IconButton(t, new IconButtonSpec(
-                "clear", IconName.Close, new UiTooltip(ctx.Messages.Get("fields", "resetToDefault")),
+                "clear", IconName.Close, new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsResetToDefault)),
                 Size: 16, Glyph: t.Size.IconXs,
                 OnClick: e =>
                 {
@@ -899,7 +900,7 @@ public sealed class EditorFields
         var modified = spec.HasDefault && !spec.Value.IsMixed &&
             !string.Equals(spec.Value.Value, spec.DefaultValue, StringComparison.Ordinal);
         var hasVal = !spec.Value.IsMixed && !string.IsNullOrEmpty(spec.Value.Value);
-        var text = spec.Value.IsMixed ? Dash : hasVal ? spec.Value.Value! : ctx.Messages.Get("inspector", "none");
+        var text = spec.Value.IsMixed ? Dash : hasVal ? spec.Value.Value! : ctx.Messages.Get(I18nKeys.InspectorNone);
 
         var btn = new UiNode
         {
@@ -1316,7 +1317,7 @@ public sealed class EditorFields
 
         var resetNode = modified && onReset is not null
             ? EditorControls.IconButton(t, new IconButtonSpec(
-                "reset", IconName.Reset, new UiTooltip(ctx.Messages.Get("fields", "resetToDefault")),
+                "reset", IconName.Reset, new UiTooltip(ctx.Messages.Get(I18nKeys.FieldsResetToDefault)),
                 Size: ResetSlot, Glyph: t.Size.IconXs, OnClick: _ => onReset()))
             : new UiNode { Key = "reset-space", Style = new UiStyle { Width = ResetSlot, FlexShrink = 0 } };
 

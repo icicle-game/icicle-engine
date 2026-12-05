@@ -1024,13 +1024,13 @@ public sealed class VfxGraphPanel : IEditorPanel
             },
             Children =
             [
-                EditorControls.ChromeGroup(t, "asset", msg.Get("panels", "vfxGraph"),
+                EditorControls.ChromeGroup(t, "asset", msg.Get(I18nKeys.PanelsVfxGraph),
                 [
                     EditorControls.ChromeButton(t, new ChromeButtonSpec(
                         Key: "open",
                         Tooltip: openTip,
                         OnClick: () => _options.Run("vfx.open", CommandSource.Button),
-                        Name: msg.Format("assets", "typed", ("name", name), ("type", _options.Assets.LookOf(VfxKind, t).Label)),
+                        Name: msg.Format(I18nKeys.AssetsTyped, ("name", name), ("type", _options.Assets.LookOf(VfxKind, t).Label)),
                         Icon: IconName.Vfx,
                         Label: name,
                         Verbatim: true,
@@ -1045,7 +1045,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                         },
                         Icon: IconName.Add)),
                 ]),
-                EditorControls.ChromeGroup(t, "view", msg.Get("vfx", "zoom"),
+                EditorControls.ChromeGroup(t, "view", msg.Get(I18nKeys.VfxZoom),
                 [
                     EditorControls.ChromeButton(t, new ChromeButtonSpec(
                         Key: "frame",
@@ -1054,7 +1054,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                         Icon: IconName.FrameSelection)),
                     EditorControls.ChromeButton(t, new ChromeButtonSpec(
                         Key: "zoom",
-                        Tooltip: new UiTooltip(msg.Get("vfx", "zoom"), Description: msg.Get("vfx", "zoomHint")),
+                        Tooltip: new UiTooltip(msg.Get(I18nKeys.VfxZoom), Description: msg.Get(I18nKeys.VfxZoomHint)),
                         OnClick: () => SetView(VfxGraphModel.ZoomAt(v, new VfxVec2(width / 2.0, height / 2.0), 1.0 / v.Zoom)),
                         Label: ctx.Formatters.Percent(v.Zoom),
                         Verbatim: true)),
@@ -1066,7 +1066,7 @@ public sealed class VfxGraphPanel : IEditorPanel
         {
             Key = CanvasKey,
             Role = UiRole.Group,
-            Name = msg.Get("panels", "vfxGraph"),
+            Name = msg.Get(I18nKeys.PanelsVfxGraph),
             Focusable = true,
             DefaultFocus = true,
             VectorPaths = strokes,
@@ -1268,7 +1268,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             var after = new Dictionary<string, VfxVec2>(PlacesOf(path), StringComparer.Ordinal);
             ShowPlaces(path, after);
             EditorAsync.Track(_options.Main.Undo.GroupAsync(
-                static m => m.Get("vfx", "moveNodes"),
+                static m => m.Get(I18nKeys.VfxMoveNodes),
                 group =>
                 {
                     group.Record(UndoWrite.FromAction(new DelegateUndoAction(
@@ -1314,7 +1314,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                     var openDoc = _open;
                     var connectedDoc = VfxGraphModel.Connect(baseDoc, cg.From, target);
                     EditorAsync.Track(_options.Main.Undo.GroupAsync(
-                        static m => m.Get("vfx", "connect"),
+                        static m => m.Get(I18nKeys.VfxConnect),
                         group => openDoc.CommitAsync(connectedDoc, group)), "vfx.connect");
                 }
             }
@@ -1323,7 +1323,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                 var openDoc = _open;
                 var disconnectedDoc = VfxGraphModel.Disconnect(doc, dIdx2);
                 EditorAsync.Track(_options.Main.Undo.GroupAsync(
-                    static m => m.Get("vfx", "disconnect"),
+                    static m => m.Get(I18nKeys.VfxDisconnect),
                     group => openDoc.CommitAsync(disconnectedDoc, group)), "vfx.disconnect");
             }
         }
@@ -1464,7 +1464,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             : string.Join('.', param.Path);
         var key = string.Create(CultureInfo.InvariantCulture, $"vfx/{slot.EmitterIndex}/{where}");
         var raw = ReadSlot(slot);
-        UndoLabel undoLabel = m => m.Format("inspector", "change", ("field", m.Get("vfxParams", param.Key)));
+        UndoLabel undoLabel = m => m.Format(I18nKeys.InspectorChange, ("field", m.Get("vfxParams", param.Key)));
         var fields = _options.Fields;
 
         switch (param.Kind)
@@ -1601,7 +1601,7 @@ public sealed class VfxGraphPanel : IEditorPanel
         await _options.Assets.PullAsync();
         var items = _options.Assets.Items(kind);
         var (ok, val) = await from.QuickPickAsync(new QuickPickSpec<JsonObject>(
-            Placeholder: static m => m.Get("vfx", "searchAssets"),
+            Placeholder: static m => m.Get(I18nKeys.VfxSearchAssets),
             Items: items,
             Anchor: anchor));
         if (ok && val is not null && JsonNodeHelpers.TryGetString(val["path"], out var path))
@@ -1629,7 +1629,7 @@ public sealed class VfxGraphPanel : IEditorPanel
         if (pasted is not null)
             apply(new FieldEdit<string?>(FieldPhase.Set, _ => pasted));
         else
-            _options.Status(m => m.Format("inspector", "noSuchAsset", ("type", kindLabel)));
+            _options.Status(m => m.Format(I18nKeys.InspectorNoSuchAsset, ("type", kindLabel)));
     }
 
     private UiNode BuildListField(BuildContext ctx, FieldSlot slot)
@@ -1813,7 +1813,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             detail: detail,
             detailVerbatim: detail is not null,
             actions: showOpenLink
-                ? [EditorControls.CommandLink(ctx, "vfx.open", id => _options.Run(id, CommandSource.Button), ctx.Messages.Get("vfx", "openFromAssets"))]
+                ? [EditorControls.CommandLink(ctx, "vfx.open", id => _options.Run(id, CommandSource.Button), ctx.Messages.Get(I18nKeys.VfxOpenFromAssets))]
                 : null);
 
     private void FrameAll()
@@ -1854,12 +1854,12 @@ public sealed class VfxGraphPanel : IEditorPanel
         _tokens = ctx.Tokens;
         var msg = ctx.Messages;
         if (_open is null)
-            return BuildEmpty(ctx, msg.Get("vfx", "noAsset"), showOpenLink: true);
+            return BuildEmpty(ctx, msg.Get(I18nKeys.VfxNoAsset), showOpenLink: true);
         var name = _options.Assets.NameOf(_open.Path);
         if (_open.Error is not null)
-            return BuildEmpty(ctx, msg.Format("vfx", "cantOpen", ("name", name)), showOpenLink: true, detail: _open.Error);
+            return BuildEmpty(ctx, msg.Format(I18nKeys.VfxCantOpen, ("name", name)), showOpenLink: true, detail: _open.Error);
         if (_open.Doc is not { } doc)
-            return BuildEmpty(ctx, msg.Format("vfx", "opening", ("name", name)), showOpenLink: false);
+            return BuildEmpty(ctx, msg.Format(I18nKeys.VfxOpening, ("name", name)), showOpenLink: false);
 
         var side = BuildSidebar(ctx, doc);
         var children = side is null
@@ -1901,7 +1901,7 @@ public sealed class VfxGraphPanel : IEditorPanel
     // ---- Command registration (7 commands) ----
 
     private Func<MessageCatalog, string>? NeedsDoc() =>
-        _open is { HasFile: true } ? null : static m => m.Get("vfx", "requiresAsset");
+        _open is { HasFile: true } ? null : static m => m.Get(I18nKeys.VfxRequiresAsset);
 
     /// <summary>Registers all seven <c>vfx.*</c> Editor commands.</summary>
     public void Register(EditorCommandRegistry commands)
@@ -1911,7 +1911,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "vfx.open",
-            Title: static m => m.Get("vfx", "open"),
+            Title: static m => m.Get(I18nKeys.VfxOpen),
             Run: async (ctx, args) =>
             {
                 var path = ((JsonObject)args!)["path"]!.GetValue<string>();
@@ -1926,7 +1926,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             {
                 await _options.Assets.PullAsync();
                 var (picked, val) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("vfx", "searchAssets"),
+                    Placeholder: static m => m.Get(I18nKeys.VfxSearchAssets),
                     Items: _options.Assets.Items(VfxKind),
                     ActiveId: _open?.Path));
                 return picked && val is not null ? (true, (JsonNode)val) : (false, null);
@@ -1935,7 +1935,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "vfx.add-node",
-            Title: static m => m.Get("vfx", "addNode"),
+            Title: static m => m.Get(I18nKeys.VfxAddNode),
             Run: async (ctx, args) =>
             {
                 if (_open is not { File: { } doc }) return null;
@@ -1968,7 +1968,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                     new(
                         Id: "emitter",
                         Value: new JsonObject { ["node"] = "emitter" },
-                        Label: static m => m.Get("vfx", "emitter"),
+                        Label: static m => m.Get(I18nKeys.VfxEmitter),
                         Icon: IconName.VfxSpawn),
                 };
                 for (var i = 0; i < emitters.Length; i++)
@@ -1982,11 +1982,11 @@ public sealed class VfxGraphPanel : IEditorPanel
                     items.Add(new QuickPickItem<JsonObject>(
                         Id: string.Create(CultureInfo.InvariantCulture, $"collision:{idx}"),
                         Value: new JsonObject { ["node"] = "collision", ["emitter"] = idx },
-                        Label: m => m.Format("vfx", "collisionOf", ("emitter", emitterName)),
+                        Label: m => m.Format(I18nKeys.VfxCollisionOf, ("emitter", emitterName)),
                         Icon: IconName.VfxCollision));
                 }
                 var (picked, val) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("vfx", "searchNodes"),
+                    Placeholder: static m => m.Get(I18nKeys.VfxSearchNodes),
                     Items: items,
                     OnCancel: () => _placeAt = null));
                 return picked && val is not null ? (true, (JsonNode)val) : (false, null);
@@ -1995,7 +1995,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "vfx.delete",
-            Title: static m => m.Get("vfx", "delete"),
+            Title: static m => m.Get(I18nKeys.VfxDelete),
             Run: async (ctx, args) =>
             {
                 if (_open is not { File: { } doc } openDoc) return null;
@@ -2057,12 +2057,12 @@ public sealed class VfxGraphPanel : IEditorPanel
                 (_selectedWire is not null && _selectedWire.EndsWith(":spawn.trigger", StringComparison.Ordinal)) ||
                 _selection.Ids.Any(VfxGraphModel.IsDeletable)
                     ? null
-                    : static m => m.Get("vfx", "requiresDeletable")),
+                    : static m => m.Get(I18nKeys.VfxRequiresDeletable)),
         });
 
         commands.Register(new EditorCommand(
             Id: "vfx.move-node",
-            Title: static m => m.Get("vfx", "moveNodes"),
+            Title: static m => m.Get(I18nKeys.VfxMoveNodes),
             Run: (_, args) =>
             {
                 if (_open is not { File: { } doc } openDoc) return Task.FromResult<JsonNode?>(null);
@@ -2087,7 +2087,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "vfx.connect",
-            Title: static m => m.Get("vfx", "connect"),
+            Title: static m => m.Get(I18nKeys.VfxConnect),
             Run: async (ctx, args) =>
             {
                 if (_open is not { File: { } doc } openDoc) return null;
@@ -2117,7 +2117,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "vfx.disconnect",
-            Title: static m => m.Get("vfx", "disconnect"),
+            Title: static m => m.Get(I18nKeys.VfxDisconnect),
             Run: async (ctx, args) =>
             {
                 if (_open is not { File: { } doc } openDoc) return null;
@@ -2136,7 +2136,7 @@ public sealed class VfxGraphPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "vfx.frame-all",
-            Title: static m => m.Get("vfx", "frameAll"),
+            Title: static m => m.Get(I18nKeys.VfxFrameAll),
             Run: (_, _) =>
             {
                 FrameAll();

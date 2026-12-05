@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Globalization;
 using Icicle.Editor.Controls;
+using Icicle.Editor.I18n;
 using Icicle.UI;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
@@ -229,7 +230,7 @@ public static class StartScreenView
 
         var newKids = new List<UiNode>(5)
         {
-            Label("heading", msg.Get("start", "newProject"), t.Type.Heading, t.Color.Text.Primary, new UiStyle { Margin = new Edges(0, 0, 12, 0) }),
+            Label("heading", msg.Get(I18nKeys.StartNewProject), t.Type.Heading, t.Color.Text.Primary, new UiStyle { Margin = new Edges(0, 0, 12, 0) }),
             new()
             {
                 Key = "templates",
@@ -252,9 +253,9 @@ public static class StartScreenView
                 Style = new UiStyle { FlexDirection = FlexDirection.Column, Gap = 8, FlexShrink = 0 },
                 Children =
                 [
-                    Field("name", msg.Get("start", "name"), Entry("input", msg.Get("start", "name"), view.Name, view.SetName)),
-                    Field("location", msg.Get("start", "location"), Entry("input", msg.Get("start", "location"), view.Location, view.SetLocation),
-                        EditorControls.Button(t, new ButtonSpec("browse", msg.Get("start", "browse"), _ => view.Browse(), Height: 24))),
+                    Field("name", msg.Get(I18nKeys.StartName), Entry("input", msg.Get(I18nKeys.StartName), view.Name, view.SetName)),
+                    Field("location", msg.Get(I18nKeys.StartLocation), Entry("input", msg.Get(I18nKeys.StartLocation), view.Location, view.SetLocation),
+                        EditorControls.Button(t, new ButtonSpec("browse", msg.Get(I18nKeys.StartBrowse), _ => view.Browse(), Height: 24))),
                 ],
             },
         };
@@ -263,14 +264,14 @@ public static class StartScreenView
         {
             Key = "actions",
             Style = new UiStyle { FlexDirection = FlexDirection.Row, JustifyContent = JustifyContent.End, Margin = new Edges(16, 0, 0, 0), FlexShrink = 0 },
-            Children = [EditorControls.Button(t, new ButtonSpec("create", msg.Get("start", "create"), _ => view.Create(), ButtonVariant.Primary, Height: 24))],
+            Children = [EditorControls.Button(t, new ButtonSpec("create", msg.Get(I18nKeys.StartCreate), _ => view.Create(), ButtonVariant.Primary, Height: 24))],
         });
 
         var recentRows = new List<UiNode>();
         var openKids = new List<UiNode>(3)
         {
             EditorControls.IconNode("icon", IconName.FolderOpen, 16),
-            Label("label", msg.Get("start", "open"), t.Type.Body, t.Color.Text.Primary),
+            Label("label", msg.Get(I18nKeys.StartOpen), t.Type.Body, t.Color.Text.Primary),
         };
         if (view.OpenKeys is not null)
             openKids.Add(Data("keys", view.OpenKeys, t.Type.Caption, t.Color.Text.Tertiary));
@@ -281,12 +282,12 @@ public static class StartScreenView
             Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Center, Margin = new Edges(0, 0, 12, 0), FlexShrink = 0 },
             Children =
             [
-                Label("heading", msg.Get("start", "recentProjects"), t.Type.Heading, t.Color.Text.Primary, new UiStyle { FlexGrow = 1 }),
+                Label("heading", msg.Get(I18nKeys.StartRecentProjects), t.Type.Heading, t.Color.Text.Primary, new UiStyle { FlexGrow = 1 }),
                 new UiNode
                 {
                     Key = "open",
                     Role = UiRole.Button,
-                    Name = msg.Get("start", "open"),
+                    Name = msg.Get(I18nKeys.StartOpen),
                     OnClick = _ => view.Open(),
                     Style = new UiStyle
                     {
@@ -307,7 +308,7 @@ public static class StartScreenView
 
         if (view.Recent.Count == 0)
         {
-            recentRows.Add(Label("empty", msg.Get("start", "noRecentProjects"), t.Type.Body, t.Color.Text.Tertiary, new UiStyle { Height = RecentRowHeight }));
+            recentRows.Add(Label("empty", msg.Get(I18nKeys.StartNoRecentProjects), t.Type.Body, t.Color.Text.Tertiary, new UiStyle { Height = RecentRowHeight }));
         }
         else
         {
@@ -315,18 +316,18 @@ public static class StartScreenView
             {
                 var p = view.Recent[i];
                 var isHovered = string.Equals(view.Hovered, p.Path, StringComparison.Ordinal);
-                var removeBtn = Label("remove", msg.Get("start", "remove"), t.Type.Body, t.Color.Text.Secondary) with
+                var removeBtn = Label("remove", msg.Get(I18nKeys.StartRemove), t.Type.Body, t.Color.Text.Secondary) with
                 {
                     Role = UiRole.Button,
-                    Name = msg.Get("start", "remove"),
+                    Name = msg.Get(I18nKeys.StartRemove),
                     OnClick = _ => view.Remove(p.Path),
                     Variants = new UiVariants { Hover = new UiPaintStyle { Color = t.Color.Text.Primary }, FocusVisible = ring },
                 };
                 double MeasureBody(string s, bool verbatim = false) =>
                     view.Measure?.Invoke(new UiText(s, EditorControls.TextStyleOf(t.Type.Body), Verbatim: verbatim)) ?? 0.0;
                 var trailing = p.Exists
-                    ? MeasureBody(isHovered ? msg.Get("start", "remove") : p.When)
-                    : 14.0 + 6.0 + MeasureBody(msg.Get("start", "notFound")) + 12.0 + MeasureBody(msg.Get("start", "remove"));
+                    ? MeasureBody(isHovered ? msg.Get(I18nKeys.StartRemove) : p.When)
+                    : 14.0 + 6.0 + MeasureBody(msg.Get(I18nKeys.StartNotFound)) + 12.0 + MeasureBody(msg.Get(I18nKeys.StartRemove));
                 var room = RecentWidth - 16.0 - 120.0 - 36.0 - trailing;
                 var shownPath = view.Measure is not null ? MiddleEllipsis(p.Shown, room, s => MeasureBody(s, verbatim: true)) : p.Shown;
                 var pathNode = Data("path", shownPath, t.Type.Body, t.Color.Text.Tertiary,
@@ -353,7 +354,7 @@ public static class StartScreenView
                         Children =
                         [
                             EditorControls.IconNode("icon", IconName.Warning, 14, new UiStyle { Color = t.Color.Status.Warning }),
-                            Label("text", msg.Get("start", "notFound"), t.Type.Body, t.Color.Status.Warning),
+                            Label("text", msg.Get(I18nKeys.StartNotFound), t.Type.Body, t.Color.Status.Warning),
                         ],
                     });
                     rowKids.Add(pathNode);

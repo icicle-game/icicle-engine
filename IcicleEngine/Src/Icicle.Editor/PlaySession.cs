@@ -87,11 +87,11 @@ public sealed class PlaySession
     {
         ArgumentNullException.ThrowIfNull(registry);
         Func<MessageCatalog, string>? WhilePlaying(CommandContext _) =>
-            _state == PlayState.Stopped ? static m => m.Get("commands", "availableWhilePlaying") : null;
+            _state == PlayState.Stopped ? static m => m.Get(I18nKeys.CommandsAvailableWhilePlaying) : null;
 
         registry.Register(new EditorCommand(
             Id: "play.toggle",
-            Title: m => _state == PlayState.Stopped ? m.Get("commands", "playToggle") : m.Get("commands", "playStop"),
+            Title: m => _state == PlayState.Stopped ? m.Get(I18nKeys.CommandsPlayToggle) : m.Get(I18nKeys.CommandsPlayStop),
             Run: async (_, _) =>
             {
                 if (_busy) return null;
@@ -121,13 +121,13 @@ public sealed class PlaySession
                 return null;
             })
         {
-            Description = m => _state == PlayState.Stopped ? null : m.Get("commands", "playStopDescription"),
+            Description = m => _state == PlayState.Stopped ? null : m.Get(I18nKeys.CommandsPlayStopDescription),
             Icon = IconName.Play,
         });
 
         registry.Register(new EditorCommand(
             Id: "play.pause",
-            Title: static m => m.Get("commands", "playPause"),
+            Title: static m => m.Get(I18nKeys.CommandsPlayPause),
             Run: async (_, _) =>
             {
                 var pausing = _state == PlayState.Running;
@@ -143,7 +143,7 @@ public sealed class PlaySession
 
         registry.Register(new EditorCommand(
             Id: "play.step",
-            Title: static m => m.Get("commands", "playStep"),
+            Title: static m => m.Get(I18nKeys.CommandsPlayStep),
             Run: async (_, _) =>
             {
                 if (_state == PlayState.Running)
@@ -168,14 +168,16 @@ public sealed class PlaySession
 
         registry.Register(new EditorCommand(
             Id: "play.toggle-focus-game-view",
-            Title: static m => m.Get("commands", "playFocusGameView"),
+            Title: static m => m.Get(I18nKeys.CommandsPlayFocusGameView),
             Run: (ctx, args) =>
             {
                 _ = ctx;
                 _focusGameView = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["enabled"], out var en)
                     ? en
                     : !_focusGameView;
-                _ = _options.Save("play", "focusGameView", JsonValue.Create(_focusGameView), PreferenceFile.Settings);
+                EditorAsync.Track(
+                    _options.Save("play", "focusGameView", JsonValue.Create(_focusGameView), PreferenceFile.Settings),
+                    "play.save_focus");
                 _options.Changed();
                 return Task.FromResult<JsonNode?>(null);
             })
@@ -191,7 +193,7 @@ public sealed class PlaySession
     private async Task StopAsync()
     {
         _busy = true;
-        _ = _options.Leaving();
+        EditorAsync.Track(_options.Leaving(), "play.leaving");
         try
         {
             await _options.Main.CallAsync("host.dispose_app", new JsonObject { ["appId"] = _options.Game.Id });

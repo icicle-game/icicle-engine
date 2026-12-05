@@ -131,7 +131,7 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
     public string WhereOf(MessageCatalog msg, string kind, string path)
     {
         ArgumentNullException.ThrowIfNull(msg);
-        return msg.Format("assets", "where",
+        return msg.Format(I18nKeys.AssetsWhere,
             ("type", KindLookOf(kind).Label(msg)),
             ("folder", FolderName(msg, path)));
     }
@@ -360,7 +360,7 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
 
         var items = new List<QuickPickItem<string?>>(refs.Count + 1)
         {
-            new(string.Empty, null, static m => m.Get("inspector", "none")),
+            new(string.Empty, null, static m => m.Get(I18nKeys.InspectorNone)),
         };
         foreach (var item in RefItems(refs))
         {
@@ -370,7 +370,7 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
         }
 
         return await ctx.QuickPickAsync(new QuickPickSpec<string?>(
-            Placeholder: static m => m.Get("inspector", "searchAssets"),
+            Placeholder: static m => m.Get(I18nKeys.InspectorSearchAssets),
             Items: items,
             ActiveId: current,
             Anchor: anchor));
@@ -548,7 +548,7 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
     private static string FolderName(MessageCatalog msg, string path)
     {
         var folder = Editor.Paths.FolderOf(Editor.Paths.FileOf(path));
-        return folder.Length > 0 ? folder : msg.Get("panels", "assets");
+        return folder.Length > 0 ? folder : msg.Get(I18nKeys.PanelsAssets);
     }
 
     private static ClaimInfo? LongestClaim(ImmutableArray<ClaimInfo> claims, string path)

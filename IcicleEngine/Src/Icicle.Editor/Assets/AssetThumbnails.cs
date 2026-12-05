@@ -99,12 +99,32 @@ public sealed class AssetThumbnails : IAssetThumbnails
                 _images[reference] = wrapped;
                 return wrapped;
             }
-            _images[reference] = null;
-            _queue.Enqueue(reference);
-            EditorAsync.Track(DrainAsync(), "thumbnails.drain");
+            Enqueue(reference);
+            return null;
+        }
+        if (image?.Texture is not null && _sharedTexture is not null)
+        {
+            var current = _sharedTexture(reference);
+            if (ReferenceEquals(current, image.Texture))
+                return image;
+            if (current is not null)
+            {
+                var refreshed = ThumbnailImage.FromTexture(current, $"thumbnail:{reference}");
+                _images[reference] = refreshed;
+                return refreshed;
+            }
+            // Shared GPU texture was evicted or invalidated; re-request instead of sampling a disposed texture.
+            Enqueue(reference);
             return null;
         }
         return image;
+    }
+
+    private void Enqueue(string reference)
+    {
+        _images[reference] = null;
+        _queue.Enqueue(reference);
+        EditorAsync.Track(DrainAsync(), "thumbnails.drain");
     }
 
     private async Task DrainAsync()
@@ -140,13 +160,35 @@ public sealed class AssetThumbnails : IAssetThumbnails
                 return ThumbnailImage.FromTexture(shared, $"thumbnail:{reference}");
             try
             {
-                var answer = await _app.CallAsync("render.thumbnail", new JsonObject
+                var req = new JsonObject
                 {
                     ["ref"] = reference,
                     ["size"] = DefaultSize,
-                    ["inline"] = "preview",
                     ["file"] = false,
-                }) as JsonObject;
+                };
+                if (_sharedTexture is not null)
+                    req["skipPng"] = true;
+                else
+                    req["inline"] = "preview";
+                var answer = await _app.CallAsync("render.thumbnail", req) as JsonObject;
+                if (_sharedTexture is not null)
+                {
+                    if (_sharedTexture(reference) is { } produced)
+                    {
+                        var gen = answer is not null && JsonNodeHelpers.TryGetInt64(answer["generation"], out var g) ? g : 0L;
+                        return ThumbnailImage.FromTexture(produced, $"thumbnail:{reference}:{gen}");
+                    }
+                    if (answer?["preview"] is not JsonObject)
+                    {
+                        answer = await _app.CallAsync("render.thumbnail", new JsonObject
+                        {
+                            ["ref"] = reference,
+                            ["size"] = DefaultSize,
+                            ["inline"] = "preview",
+                            ["file"] = false,
+                        }) as JsonObject;
+                    }
+                }
                 if (answer?["preview"] is not JsonObject preview ||
                     !JsonNodeHelpers.TryGetString(preview["base64"], out var base64))
                 {

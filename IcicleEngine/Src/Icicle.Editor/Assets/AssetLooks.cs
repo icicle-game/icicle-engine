@@ -45,7 +45,7 @@ public static class AssetLooks
 
         string ResolveLabel(MessageCatalog msg)
         {
-            if (id.Length == 0) return msg.Get("assets", "file");
+            if (id.Length == 0) return msg.Get(I18nKeys.AssetsFile);
             return isEngine ? msg.Get("assetTypes", id) : given;
         }
 

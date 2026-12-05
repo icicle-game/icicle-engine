@@ -7,6 +7,7 @@ using Icicle.Editor.Commands;
 using Icicle.Editor.Controls;
 using Icicle.Editor.Dnd;
 using Icicle.Editor.Dock;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
 using Icicle.UI;
@@ -100,7 +101,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
             Menus: options.Menus,
             Menu: BuildContextMenu,
             Rename: new InlineRenameSpec<string>(
-                Label: static m => m.Get("hierarchy", "rename"),
+                Label: static m => m.Get(I18nKeys.HierarchyRename),
                 Name: static id => SelectionIds.TryParseEntityNumber(id, out _) ? string.Empty : id,
                 Commit: (entity, name) => EditorAsync.Track(_registry?.RunAsync(
                     "entity.rename",
@@ -111,7 +112,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         _filter = new PanelFilter(new PanelFilterOptions(
             Panel: PanelId,
             Key: FilterKey,
-            Name: static m => m.Get("hierarchy", "filter"),
+            Name: static m => m.Get(I18nKeys.HierarchyFilter),
             Surface: options.Surface,
             Rebuild: Invalidate,
             FocusList: () => _list.FocusList()));
@@ -224,15 +225,15 @@ public sealed partial class HierarchyPanel : IEditorPanel
                 :
                 [
                     EditorControls.CommandLink(ctx, "entity.create-empty", id => RunButton(id)),
-                    EditorControls.CommandLink(ctx, "panel.focus.assets", id => RunButton(id), msg.Get("common", "addFromAssets")),
+                    EditorControls.CommandLink(ctx, "panel.focus.assets", id => RunButton(id), msg.Get(I18nKeys.CommonAddFromAssets)),
                 ];
             body = _list.Node(EditorControls.EmptyState(
                 ctx,
                 TreeKey,
-                msg.Get("hierarchy", filtered ? "noMatches" : "empty"),
+                msg.Get(filtered ? I18nKeys.HierarchyNoMatches : I18nKeys.HierarchyEmpty),
                 actions: actions) with
             {
-                Name = msg.Get("panels", "hierarchy"),
+                Name = msg.Get(I18nKeys.PanelsHierarchy),
             });
         }
         else
@@ -253,7 +254,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
             body = _list.Node(vlist with
             {
                 Role = UiRole.Tree,
-                Name = msg.Get("panels", "hierarchy"),
+                Name = msg.Get(I18nKeys.PanelsHierarchy),
                 Drop = _dnd.ListDrop,
             }, HandleTreeKey);
         }
@@ -350,7 +351,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "hierarchy.filter",
-            Title: static m => m.Get("commands", "hierarchyFilter"),
+            Title: static m => m.Get(I18nKeys.CommandsHierarchyFilter),
             Run: async (ctx, args) =>
             {
                 if (args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["text"], out var text))
@@ -367,7 +368,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "hierarchy.toggle-hidden",
-            Title: static m => m.Get("commands", "hierarchyToggleHidden"),
+            Title: static m => m.Get(I18nKeys.CommandsHierarchyToggleHidden),
             Run: (ctx, args) =>
             {
                 IReadOnlyList<string> keys;
@@ -397,7 +398,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "entity.rename",
-            Title: static m => m.Get("commands", "entityRename"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityRename),
             Run: async (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -603,7 +604,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
 
     private IReadOnlyList<MenuEntry> BuildContextMenu(string? row)
     {
-        var create = new MenuSubmenu("create", static m => m.Get("menus", "create"), _entityCommands.CreateMenu());
+        var create = new MenuSubmenu("create", static m => m.Get(I18nKeys.MenusCreate), _entityCommands.CreateMenu());
         if (row is null)
             return [create, new MenuCommand("entity.paste")];
         return
@@ -634,7 +635,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         var msg = ctx.Messages;
         var background = _list.Background(t, r.Key);
         var selected = background.HasValue;
-        var name = r.SceneId ?? msg.Format("hierarchy", "unnamed", ("entity", r.Entity));
+        var name = r.SceneId ?? msg.Format(I18nKeys.HierarchyUnnamed, ("entity", r.Entity));
         var isHidden = _hidden.Has(r.Key);
         var showEye = isHidden || selected || string.Equals(_hovered, r.Key, StringComparison.Ordinal);
 
@@ -718,7 +719,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
             Name = name,
             States = r.Fold == HierarchyFold.None ? null : new UiStates { Expanded = r.Fold == HierarchyFold.Open },
             Tooltip = r.SceneId is null
-                ? new UiTooltip(name, Description: msg.Get("hierarchy", "noSceneId"))
+                ? new UiTooltip(name, Description: msg.Get(I18nKeys.HierarchyNoSceneId))
                 : null,
             Style = new UiStyle { Padding = Edges.Symmetric(0.0, 4.0) },
             Children =
@@ -862,7 +863,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         {
             Key = "hierarchy-toolbar",
             Role = UiRole.Toolbar,
-            Name = msg.Get("hierarchy", "filter"),
+            Name = msg.Get(I18nKeys.HierarchyFilter),
             Style = new UiStyle
             {
                 Height = t.Size.Toolbar,
@@ -878,7 +879,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
                 EditorControls.IconButton(t, new IconButtonSpec(
                     Key: "filter-type",
                     Icon: IconName.Filter,
-                    Tooltip: new UiTooltip(msg.Get("hierarchy", "filterType")),
+                    Tooltip: new UiTooltip(msg.Get(I18nKeys.HierarchyFilterType)),
                     On: TypeTokenRegex().IsMatch(_filter.Text),
                     OnClick: handlers.OnClick,
                     OnPointerDown: handlers.OnPointerDown,

@@ -181,6 +181,14 @@ public sealed class EntityIndexReader
             order = _cache.Hierarchy;
             map = await rowsTask;
         }
+        else if (_cache.ActivePull is { } activePull)
+        {
+            await Task.WhenAll(rowsTask, EditorAsync.IgnoreForQueueAsync(activePull));
+            map = rowsTask.Result;
+            order = _cache.HasHierarchy
+                ? _cache.Hierarchy
+                : WorldCache.ReadHierarchyOrder(await _call("world.hierarchy", null) as JsonObject);
+        }
         else
         {
             var orderTask = _call("world.hierarchy", null);

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Selection;
 using Icicle.UI.Icons;
 
@@ -30,7 +31,7 @@ public static class DndCommands
 
         registry.Register(new EditorCommand(
             Id: "assets.place",
-            Title: static m => m.Get("dnd", "placeAsset"),
+            Title: static m => m.Get(I18nKeys.DndPlaceAsset),
             Run: async (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -115,12 +116,12 @@ public static class DndCommands
                 required: ["path"]),
             Enabled = ctx => string.Equals(ctx.World, options.Main.Id, StringComparison.Ordinal)
                 ? null
-                : static m => m.Get("commands", "availableWhileNotPlaying"),
+                : static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying),
         });
 
         registry.Register(new EditorCommand(
             Id: "assets.apply-material",
-            Title: static m => m.Get("dnd", "applyMaterial"),
+            Title: static m => m.Get(I18nKeys.DndApplyMaterial),
             Run: async (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -180,12 +181,12 @@ public static class DndCommands
                 required: ["path", "entity"]),
             Enabled = ctx => string.Equals(ctx.World, options.Main.Id, StringComparison.Ordinal)
                 ? null
-                : static m => m.Get("commands", "availableWhileNotPlaying"),
+                : static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying),
         });
 
         registry.Register(new EditorCommand(
             Id: "entity.move-to",
-            Title: static m => m.Get("dnd", "moveTo"),
+            Title: static m => m.Get(I18nKeys.DndMoveTo),
             Run: async (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -228,14 +229,14 @@ public static class DndCommands
                 required: ["parent"]),
             Enabled = ctx => ctx.Selection.Current.Count > 0
                 ? null
-                : static m => m.Get("commands", "requiresSelection"),
+                : static m => m.Get(I18nKeys.CommandsRequiresSelection),
             Ask = async ctx =>
             {
                 var idx = await options.Index();
                 var selected = new HashSet<string>(ctx.Selection.Current.Ids, StringComparer.Ordinal);
                 var items = new List<QuickPickItem<JsonObject>>
                 {
-                    new(string.Empty, new JsonObject { ["parent"] = null }, static m => m.Get("dnd", "sceneRoot"), IconName.Scene),
+                    new(string.Empty, new JsonObject { ["parent"] = null }, static m => m.Get(I18nKeys.DndSceneRoot), IconName.Scene),
                 };
                 foreach (var id in idx.Selectable)
                 {
@@ -243,7 +244,7 @@ public static class DndCommands
                         items.Add(new QuickPickItem<JsonObject>(id, new JsonObject { ["parent"] = id }, _ => id, IconName.Entity));
                 }
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("dnd", "searchParents"),
+                    Placeholder: static m => m.Get(I18nKeys.DndSearchParents),
                     Items: items));
                 return picked && value is not null ? (true, value) : (false, null);
             },

@@ -20,9 +20,9 @@ public static class AssetReferenceMenu
 
         return
         [
-            Entry("assets.copy-id", asset.Id is null ? static m => m.Get("assets", "requiresId") : null),
+            Entry("assets.copy-id", asset.Id is null ? static m => m.Get(I18nKeys.AssetsRequiresId) : null),
             Entry("assets.copy-reference", null),
-            Entry("assets.copy-path", asset.Path is null ? static m => m.Get("assets", "requiresFile") : null),
+            Entry("assets.copy-path", asset.Path is null ? static m => m.Get(I18nKeys.AssetsRequiresFile) : null),
         ];
     }
 }

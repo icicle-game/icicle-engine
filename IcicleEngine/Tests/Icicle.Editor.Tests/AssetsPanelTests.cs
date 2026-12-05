@@ -340,13 +340,24 @@ public sealed class AssetsPanelTests
     {
         Assert.Equal(".cs", ScriptTemplate.Extension);
         var normal = ScriptTemplate.Generate("player-controller");
+        Assert.Contains("[IcicleComponent(\"game.PlayerController\")]", normal);
+        Assert.Contains("public partial struct PlayerControllerComponent", normal);
         Assert.Contains("public static class PlayerController", normal);
-        Assert.Contains("ComponentDefinition.Define", normal);
+        Assert.Contains("public static ComponentDefinition<PlayerControllerComponent> Component => PlayerControllerComponent.Definition;", normal);
         Assert.Contains("SystemDefinition.Define", normal);
-        Assert.Contains("\"game.PlayerController\"", normal);
+        Assert.Contains("ForEachChunk", normal);
+        Assert.Contains("AsSpan<PlayerControllerComponent>()", normal);
+        Assert.Contains("TransformData", normal);
+        Assert.DoesNotContain("ComponentDefinition.Define", normal);
+        Assert.DoesNotContain("GetField", normal);
 
         var reserved = ScriptTemplate.Generate("class");
-        Assert.Contains("Class", reserved);
+        Assert.Contains("public static class Class", reserved);
+        Assert.Contains("public partial struct ClassComponent", reserved);
+
+        var transform = ScriptTemplate.Generate("transform");
+        Assert.Contains("public static class TransformComponent", transform);
+        Assert.Contains("public partial struct TransformComponentData", transform);
     }
 
     [Fact]
@@ -503,9 +514,11 @@ public sealed class AssetsPanelTests
         public GpuTextureDimension Dimension => GpuTextureDimension.D2;
         public GpuTextureFormat Format => GpuTextureFormat.Rgba8Unorm;
         public GpuTextureUsage Usage => GpuTextureUsage.TextureBinding;
+        public bool Destroyed { get; private set; }
+        public bool Disposed { get; private set; }
         public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null) => throw new NotSupportedException();
-        public void Destroy() { }
-        public void Dispose() { }
+        public void Destroy() => Destroyed = true;
+        public void Dispose() => Disposed = true;
     }
 
     [Fact]
@@ -544,6 +557,185 @@ public sealed class AssetsPanelTests
         Assert.Same(shared, img!.Texture);
         Assert.Same(shared, img.ToImageSource().Texture);
         Assert.Equal(0, rpcCalls);
+    }
+
+    [Fact]
+    public async Task AssetThumbnailsRequestsSkipPngAndConsumesProducedSharedTextureWithoutDecoding()
+    {
+        const string assetRef = "icicle.material:assets/mat.material";
+        var published = new Dictionary<string, IGpuTexture>(StringComparer.Ordinal);
+        var rendered = new List<FakeGpuTexture>();
+        var requests = new List<JsonObject>();
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, p) =>
+            {
+                if (method == "asset.kinds") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetKindsResponse());
+                if (method == "asset.importers") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetImportersResponse());
+                if (method == "asset.file_changes") return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() });
+                if (method == "asset.list")
+                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.AssetListResponse(["assets/mat.material"]));
+                if (method == "render.thumbnail")
+                {
+                    requests.Add((JsonObject)p!.DeepClone());
+                    var tex = new FakeGpuTexture(128, 128);
+                    rendered.Add(tex);
+                    published[$"thumbnail:{assetRef}"] = tex;
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["ref"] = assetRef,
+                        ["generation"] = rendered.Count,
+                        ["width"] = 128,
+                        ["height"] = 128,
+                        ["shared"] = true,
+                    });
+                }
+                return Task.FromResult<JsonNode?>(new JsonObject());
+            },
+        };
+
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var cat = new AssetCatalogue(main);
+        await cat.PullAsync();
+
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thumbs = new AssetThumbnails(
+            main,
+            cat,
+            () => ready.TrySetResult(),
+            maxTries: 2,
+            retryDelayMs: 0,
+            sharedTexture: r => published.TryGetValue($"thumbnail:{r}", out var t) ? t : null);
+
+        Assert.Null(thumbs.Get(assetRef));
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var first = thumbs.Get(assetRef);
+        Assert.NotNull(first);
+        Assert.Same(rendered[0], first!.Texture);
+        Assert.Empty(first.Pixels.Data);
+        Assert.Single(requests);
+        Assert.True(requests[0]["skipPng"]?.GetValue<bool>());
+        Assert.False(requests[0]["file"]?.GetValue<bool>());
+        Assert.Null(requests[0]["inline"]);
+
+        // Simulate bounded GPU LRU eviction: Get must not return the evicted texture and must re-request.
+        ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        published.Clear();
+        Assert.Null(thumbs.Get(assetRef));
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var second = thumbs.Get(assetRef);
+        Assert.NotNull(second);
+        Assert.Same(rendered[1], second!.Texture);
+        Assert.Equal(2, requests.Count);
+    }
+
+    [Fact]
+    public async Task AssetThumbnailsFallsBackToInlinePngWhenSharedTextureRemainsNull()
+    {
+        const string assetRef = "icicle.material:assets/mat.material";
+        var png = CorePanelTestHarness.EncodeRgbaPng(2, 2, [
+            10, 20, 30, 255, 40, 50, 60, 255,
+            70, 80, 90, 255, 100, 110, 120, 255,
+        ]);
+        var b64 = Convert.ToBase64String(png);
+        var requests = new List<JsonObject>();
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, p) =>
+            {
+                if (method == "asset.kinds") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetKindsResponse());
+                if (method == "asset.importers") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetImportersResponse());
+                if (method == "asset.file_changes") return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() });
+                if (method == "asset.list")
+                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.AssetListResponse(["assets/mat.material"]));
+                if (method == "render.thumbnail")
+                {
+                    var req = (JsonObject)p!.DeepClone();
+                    requests.Add(req);
+                    if (req["skipPng"]?.GetValue<bool>() == true)
+                        return Task.FromResult<JsonNode?>(new JsonObject { ["ref"] = assetRef, ["width"] = 2, ["height"] = 2, ["shared"] = false });
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["preview"] = new JsonObject { ["base64"] = b64 },
+                        ["pixelHash"] = "fallback1",
+                    });
+                }
+                return Task.FromResult<JsonNode?>(new JsonObject());
+            },
+        };
+
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var cat = new AssetCatalogue(main);
+        await cat.PullAsync();
+
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thumbs = new AssetThumbnails(
+            main,
+            cat,
+            () => ready.TrySetResult(),
+            maxTries: 2,
+            retryDelayMs: 0,
+            sharedTexture: static _ => null);
+
+        Assert.Null(thumbs.Get(assetRef));
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var img = thumbs.Get(assetRef);
+        Assert.NotNull(img);
+        Assert.Null(img!.Texture);
+        Assert.Equal(2, img.Pixels.Width);
+        Assert.Equal(10, img.Pixels.Data[0]);
+        Assert.Equal(2, requests.Count);
+        Assert.True(requests[0]["skipPng"]?.GetValue<bool>());
+        Assert.Equal("preview", requests[1]["inline"]?.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ThumbnailTextureCacheEvictsLeastRecentlyUsedAndDisposesOnOverwriteAndClear()
+    {
+        var app = App.Create(new AppOptions(Plugins: []));
+        await app.StartAsync();
+        var store = app.Assets;
+        var h1 = store.Create("icicle.texture:a.png", "v1");
+        var h2 = store.Create("icicle.texture:b.png", "v1");
+        var h3 = store.Create("icicle.texture:c.png", "v1");
+        app.Step(1.0 / 60.0);
+
+        var t1 = new FakeGpuTexture(64, 64);
+        var t2 = new FakeGpuTexture(64, 64);
+        var t2New = new FakeGpuTexture(64, 64);
+        var t3 = new FakeGpuTexture(64, 64);
+
+        using var cache = new Icicle.Render.Extract.ThumbnailTextureCache(capacity: 2);
+        cache.Publish("thumbnail:icicle.texture:a.png", [(h1, store.GetInfo(h1)!.Generation)], 64, t1);
+        cache.Publish("thumbnail:icicle.texture:b.png", [(h2, store.GetInfo(h2)!.Generation)], 64, t2);
+        // Touch a.png so b.png becomes least-recently-used.
+        Assert.Same(t1, cache.TryGet("thumbnail:icicle.texture:a.png", store));
+
+        // Overwriting b.png destroys and disposes old t2 and promotes b.png above a.png.
+        cache.Publish("thumbnail:icicle.texture:b.png", [(h2, store.GetInfo(h2)!.Generation)], 64, t2New);
+        Assert.True(t2.Destroyed && t2.Disposed);
+        Assert.False(t2New.Disposed);
+
+        // Inserting c.png evicts least-recently-used a.png and disposes t1.
+        cache.Publish("thumbnail:icicle.texture:c.png", [(h3, store.GetInfo(h3)!.Generation)], 64, t3);
+        Assert.True(t1.Destroyed && t1.Disposed);
+        Assert.Null(cache.TryGet("thumbnail:icicle.texture:a.png", store));
+        Assert.Same(t2New, cache.TryGet("thumbnail:icicle.texture:b.png", store));
+        Assert.Same(t3, cache.TryGet("thumbnail:icicle.texture:c.png", store));
+
+        // Bumping asset generation invalidates lookup even before overwrite.
+        store.Replace("icicle.texture:b.png", "v2");
+        app.Step(1.0 / 60.0);
+        Assert.Null(cache.TryGet("thumbnail:icicle.texture:b.png", store));
+
+        cache.Dispose();
+        Assert.True(t2New.Destroyed && t2New.Disposed);
+        Assert.True(t3.Destroyed && t3.Disposed);
     }
 
     [Fact]

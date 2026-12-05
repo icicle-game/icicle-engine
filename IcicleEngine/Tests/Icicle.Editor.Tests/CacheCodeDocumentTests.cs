@@ -585,4 +585,67 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal<ulong>([10UL, 20UL], index.Order);
         Assert.Equal<ulong>([20UL], index.ChildrenOf(10UL));
     }
+
+    [Fact]
+    public async Task EntityIndexReusesInFlightWorldCachePullAndKeepsStandaloneFallback()
+    {
+        var hierarchyGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hierarchyCalls = 0;
+        Task<JsonNode?> Handle(string method, JsonObject? _)
+        {
+            if (method == "world.hierarchy")
+            {
+                Interlocked.Increment(ref hierarchyCalls);
+                return WaitHierarchyAsync();
+            }
+            return Task.FromResult<JsonNode?>(method switch
+            {
+                "app.info" => new JsonObject { ["instance"] = "i1" },
+                "world.changes" => new JsonObject { ["cursor"] = "1.1", ["structural"] = new JsonArray(), ["changed"] = new JsonArray() },
+                "log.read" => new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() },
+                "world.query" => new JsonObject
+                {
+                    ["entities"] = new JsonArray(
+                        new JsonObject { ["entity"] = 1UL, ["sceneId"] = "a", ["components"] = new JsonObject(), ["names"] = new JsonArray("icicle.SceneId") },
+                        new JsonObject { ["entity"] = 2UL, ["sceneId"] = "b", ["components"] = new JsonObject { ["icicle.ChildOf"] = new JsonObject { ["parent"] = 1UL } }, ["names"] = new JsonArray("icicle.SceneId", "icicle.ChildOf") }),
+                },
+                _ => new JsonObject(),
+            });
+
+            async Task<JsonNode?> WaitHierarchyAsync()
+            {
+                await hierarchyGate.Task;
+                return new JsonObject { ["order"] = UlongArray([1UL, 2UL]) };
+            }
+        }
+
+        var session = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport(Handle),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+
+        // Overlap PullAsync and IndexAsync before HasHierarchy becomes true.
+        var pullTask = session.Cache.PullAsync();
+        var indexTask = session.IndexAsync();
+        hierarchyGate.SetResult();
+        await pullTask;
+        var index = await indexTask;
+
+        Assert.Equal(1, hierarchyCalls);
+        Assert.Equal<ulong>([1UL, 2UL], index.Order);
+        Assert.Equal<ulong>([2UL], index.ChildrenOf(1UL));
+
+        // Standalone EntityIndexReader without any WorldCache pull still falls back to world.hierarchy.
+        var standaloneCalls = 0;
+        var standaloneCache = new WorldCache((m, p) => Handle(m, p));
+        var reader = new EntityIndexReader((m, p) =>
+        {
+            if (m == "world.hierarchy") standaloneCalls++;
+            return Handle(m, p);
+        }, standaloneCache);
+        var standaloneIndex = await reader.IndexAsync();
+        Assert.Equal(1, standaloneCalls);
+        Assert.Equal<ulong>([1UL, 2UL], standaloneIndex.Order);
+    }
 }

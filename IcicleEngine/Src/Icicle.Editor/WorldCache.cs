@@ -51,6 +51,7 @@ public sealed class WorldCache
     public string? Instance => _instance;
     public ImmutableArray<ulong> Hierarchy => _hierarchy;
     public bool HasHierarchy => _hasHierarchy;
+    internal Task? ActivePull => _pulling is { IsCompleted: false } p ? p : null;
     public int Structure => _structure;
     public IReadOnlyList<LogRecord> Log => _log;
     public long LogStart => _logStart;

@@ -135,20 +135,20 @@ public sealed class EntityCommands
             required: ["component"]);
 
         Func<MessageCatalog, string>? NeedsSelection(CommandContext ctx) =>
-            ctx.Selection.Current.IsEmpty ? static m => m.Get("commands", "requiresSelection") : null;
+            ctx.Selection.Current.IsEmpty ? static m => m.Get(I18nKeys.CommandsRequiresSelection) : null;
 
         static List<string> SceneIdsOf(CommandContext ctx) =>
             ctx.Selection.Current.Ids.Where(static id => !SelectionIds.TryParseEntityNumber(id, out _)).ToList();
 
         Func<MessageCatalog, string>? NeedsSceneId(CommandContext ctx) =>
-            NeedsSelection(ctx) ?? (SceneIdsOf(ctx).Count == 0 ? static m => m.Get("commands", "requiresSceneId") : null);
+            NeedsSelection(ctx) ?? (SceneIdsOf(ctx).Count == 0 ? static m => m.Get(I18nKeys.CommandsRequiresSceneId) : null);
 
         Func<MessageCatalog, string>? NeedsCopied(CommandContext _) =>
-            _copied.IsEmpty ? static m => m.Get("commands", "requiresCopiedEntity") : null;
+            _copied.IsEmpty ? static m => m.Get(I18nKeys.CommandsRequiresCopiedEntity) : null;
 
         registry.Register(new EditorCommand(
             Id: "entity.create-empty",
-            Title: static m => m.Get("commands", "entityCreateEmpty"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityCreateEmpty),
             Run: (ctx, args) => SpawnAsync(ctx, "entity", new JsonObject(), ReadPoint(args), parent: null))
         {
             Icon = IconName.Entity,
@@ -157,7 +157,7 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.create-child",
-            Title: static m => m.Get("commands", "entityCreateChild"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityCreateChild),
             Run: (ctx, args) => SpawnAsync(ctx, "entity", new JsonObject(), ReadPoint(args), parent: ctx.Selection.Current.Active))
         {
             Icon = IconName.Entity,
@@ -167,7 +167,7 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.create",
-            Title: static m => m.Get("commands", "entityCreate"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityCreate),
             Run: (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -188,7 +188,7 @@ public sealed class EntityCommands
                         Icon: Icons.ComponentIcon(k.Component)))
                     .ToList();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("commands", "searchEntityKinds"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsSearchEntityKinds),
                     Items: items));
                 return picked && value is not null ? (true, value) : (false, null);
             },
@@ -196,7 +196,7 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.add-menu",
-            Title: static m => m.Get("commands", "entityAddMenu"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityAddMenu),
             Run: async (_, _) =>
             {
                 var pt = await _options.AddPoint();
@@ -213,7 +213,7 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.delete",
-            Title: static m => m.Get("commands", "entityDelete"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityDelete),
             Run: async (ctx, _) =>
             {
                 var index = await _options.World().CurrentAsync();
@@ -235,7 +235,7 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.duplicate",
-            Title: static m => m.Get("commands", "entityDuplicate"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityDuplicate),
             Run: async (ctx, _) =>
             {
                 var index = await _options.World().CurrentAsync();
@@ -250,7 +250,7 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.copy",
-            Title: static m => m.Get("commands", "entityCopy"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityCopy),
             Run: async (ctx, _) =>
             {
                 var index = await _options.World().CurrentAsync();
@@ -262,7 +262,7 @@ public sealed class EntityCommands
                 _copied = ids;
                 _options.Surface()?.Copy(string.Join('\n', ids));
                 var count = ids.Length;
-                ctx.Status(m => m.Format("commands", "copiedEntities", ("n", count)));
+                ctx.Status(m => m.Format(I18nKeys.CommandsCopiedEntities, ("n", count)));
                 return new JsonObject { ["entities"] = JsonUtil.StringArray(ids) };
             })
         {
@@ -272,7 +272,7 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.paste",
-            Title: static m => m.Get("commands", "entityPaste"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityPaste),
             Run: (ctx, _) => PasteAsync(ctx, static (idx, active) => idx.ParentOf(idx.Promoted(active))))
         {
             Icon = IconName.Paste,
@@ -281,7 +281,7 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.paste-as-child",
-            Title: static m => m.Get("commands", "entityPasteAsChild"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityPasteAsChild),
             Run: (ctx, _) => PasteAsync(ctx, static (_, active) => active))
         {
             Icon = IconName.Paste,
@@ -290,12 +290,12 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.copy-scene-id",
-            Title: static m => m.Get("commands", "entityCopySceneId"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityCopySceneId),
             Run: (ctx, _) =>
             {
                 var text = string.Join('\n', SceneIdsOf(ctx));
                 _options.Surface()?.Copy(text);
-                ctx.Status(static m => m.Format("inspector", "copied", ("name", m.Get("hierarchy", "rename"))));
+                ctx.Status(static m => m.Format(I18nKeys.InspectorCopied, ("name", m.Get(I18nKeys.HierarchyRename))));
                 return Task.FromResult<JsonNode?>(new JsonObject { ["text"] = text });
             })
         {
@@ -305,7 +305,7 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.group",
-            Title: static m => m.Get("commands", "entityGroup"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityGroup),
             Run: async (ctx, _) =>
             {
                 var index = await _options.World().CurrentAsync();
@@ -347,7 +347,7 @@ public sealed class EntityCommands
 
         registry.Register(new EditorCommand(
             Id: "entity.unparent",
-            Title: static m => m.Get("commands", "entityUnparent"),
+            Title: static m => m.Get(I18nKeys.CommandsEntityUnparent),
             Run: async (ctx, _) =>
             {
                 var index = await _options.World().CurrentAsync();
@@ -377,8 +377,8 @@ public sealed class EntityCommands
         registry.Register(new EditorCommand(
             Id: down ? "entity.move-down" : "entity.move-up",
             Title: down
-                ? static m => m.Get("commands", "entityMoveDown")
-                : static m => m.Get("commands", "entityMoveUp"),
+                ? static m => m.Get(I18nKeys.CommandsEntityMoveDown)
+                : static m => m.Get(I18nKeys.CommandsEntityMoveUp),
             Run: async (ctx, _) =>
             {
                 var index = await _options.World().CurrentAsync();

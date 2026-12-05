@@ -43,7 +43,7 @@ public static class DragPreview
             {
                 Key = "more",
                 Style = new UiStyle { Color = tokens.Color.Text.Secondary, FlexShrink = 0 },
-                Text = new UiText(messages.Format("dnd", "more", ("n", others)), textStyle),
+                Text = new UiText(messages.Format(I18nKeys.DndMore, ("n", others)), textStyle),
             });
         }
         return new UiNode

@@ -485,7 +485,7 @@ public sealed partial class EditorCommandRegistry
                 ? ce.Toast
                 : new EditorToast(
                     ToastKind.Error,
-                    m => m.Format("commands", "failed", ("title", command.Title(m))),
+                    m => m.Format(I18nKeys.CommandsFailed, ("title", command.Title(m))),
                     Detail: ex.Message);
             ctx.Toast(toast);
             return CommandOutcome.Failure(CommandErrorCodes.CommandFailed, ex.Message);

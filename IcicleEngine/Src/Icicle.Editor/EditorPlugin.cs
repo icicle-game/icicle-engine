@@ -380,7 +380,7 @@ public static class EditorPlugin
                     rebuildFields();
                 },
                 Surface: () => _ui,
-                Reverted: field => SetStatus(m => m.Format("inspector", "reverted", ("field", field)))));
+                Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field)))));
 
             _gallery = new FieldGalleryPanel(_sharedFields, PanelRebuild(PanelIds.FieldGallery));
 
@@ -439,7 +439,7 @@ public static class EditorPlugin
                 Fields: new EditorFields(new FieldsOptions(
                     Rebuild: PanelRebuild(PanelIds.VfxGraph),
                     Surface: () => _ui,
-                    Reverted: field => SetStatus(m => m.Format("inspector", "reverted", ("field", field))))),
+                    Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))))),
                 Menus: _menus,
                 Surface: () => _ui,
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
@@ -540,7 +540,7 @@ public static class EditorPlugin
             {
                 var items = new List<MenuEntry>(ProjectMenuCommands.Length + 2)
                 {
-                    new MenuSubmenu("recent-projects", static m => m.Get("menus", "recentProjects"), _projects?.Menu() ?? []),
+                    new MenuSubmenu("recent-projects", static m => m.Get(I18nKeys.MenusRecentProjects), _projects?.Menu() ?? []),
                     MenuEntry.Separator,
                 };
                 foreach (var cmd in ProjectMenuCommands)
@@ -712,7 +712,7 @@ public static class EditorPlugin
         {
             _registry.Register(new EditorCommand(
                 Id: "project.reveal",
-                Title: static m => m.Get("commands", "projectReveal"),
+                Title: static m => m.Get(I18nKeys.CommandsProjectReveal),
                 Run: async (ctx, _) =>
                 {
                     await ctx.CallAsync(PanelCatalog.EditedApp, "host.reveal", new JsonObject { ["path"] = string.Empty }).ConfigureAwait(false);
@@ -721,15 +721,15 @@ public static class EditorPlugin
             {
                 Icon = IconName.Reveal,
                 Enabled = _ => _opened?.Path is null
-                    ? static m => m.Get("commands", "requiresProject")
+                    ? static m => m.Get(I18nKeys.CommandsRequiresProject)
                     : _hostCan.Contains("host.reveal")
                         ? null
-                        : static m => m.Get("commands", "requiresFileManager"),
+                        : static m => m.Get(I18nKeys.CommandsRequiresFileManager),
             });
 
             _registry.Register(new EditorCommand(
                 Id: "view.open-themes-folder",
-                Title: static m => m.Get("settings", "openThemesFolder"),
+                Title: static m => m.Get(I18nKeys.SettingsOpenThemesFolder),
                 Run: async (ctx, _) =>
                 {
                     await ctx.CallAsync(PanelCatalog.EditedApp, "host.reveal", new JsonObject
@@ -743,12 +743,12 @@ public static class EditorPlugin
                 Icon = IconName.Reveal,
                 Enabled = _ => _hostCan.Contains("host.reveal")
                     ? null
-                    : static m => m.Get("commands", "requiresFileManager"),
+                    : static m => m.Get(I18nKeys.CommandsRequiresFileManager),
             });
 
             _registry.Register(new EditorCommand(
                 Id: "app.quit",
-                Title: static m => m.Get("commands", "appQuit"),
+                Title: static m => m.Get(I18nKeys.CommandsAppQuit),
                 Run: async (_, _) =>
                 {
                     await _main.CallAsync("host.window_control", new JsonObject { ["action"] = "close" }).ConfigureAwait(false);
@@ -762,7 +762,7 @@ public static class EditorPlugin
 
             _registry.Register(new EditorCommand(
                 Id: "window.toggle-fullscreen",
-                Title: static m => m.Get("commands", "windowToggleFullscreen"),
+                Title: static m => m.Get(I18nKeys.CommandsWindowToggleFullscreen),
                 Run: async (ctx, _) =>
                 {
                     var win = await ctx.CallAsync(PanelCatalog.EditedApp, "host.window", new JsonObject()).ConfigureAwait(false) as JsonObject;
@@ -775,7 +775,7 @@ public static class EditorPlugin
                     return null;
                 })
             {
-                Enabled = _ => _nativeWindow is not null ? null : static m => m.Get("commands", "requiresNativeWindow"),
+                Enabled = _ => _nativeWindow is not null ? null : static m => m.Get(I18nKeys.CommandsRequiresNativeWindow),
                 Checked = _ => _nativeWindow?.Fullscreen == true,
             });
 
@@ -789,7 +789,7 @@ public static class EditorPlugin
 
             _registry.Register(new EditorCommand(
                 Id: "palette.open",
-                Title: static m => m.Get("commands", "paletteOpen"),
+                Title: static m => m.Get(I18nKeys.CommandsPaletteOpen),
                 Run: (_, args) =>
                 {
                     var query = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["query"], out var q)
@@ -808,7 +808,7 @@ public static class EditorPlugin
 
             _registry.Register(new EditorCommand(
                 Id: "menu.open",
-                Title: static m => m.Get("commands", "menuOpen"),
+                Title: static m => m.Get(I18nKeys.CommandsMenuOpen),
                 Run: (_, args) =>
                 {
                     List<string>? path = null;
@@ -840,7 +840,7 @@ public static class EditorPlugin
 
             _registry.Register(new EditorCommand(
                 Id: "lightmap.bake",
-                Title: static m => m.Get("commands", "lightmapBake"),
+                Title: static m => m.Get(I18nKeys.CommandsLightmapBake),
                 Run: async (ctx, args) =>
                 {
                     var parameters = args is JsonObject obj ? (JsonObject)obj.DeepClone() : new JsonObject();
@@ -848,7 +848,7 @@ public static class EditorPlugin
                         ?? new JsonObject();
                     var entities = JsonNodeHelpers.TryGetInt64(res["bakedEntities"], out var be) ? be : 0;
                     var probes = JsonNodeHelpers.TryGetInt64(res["probeCount"], out var pc) ? pc : 0;
-                    ctx.Status(m => m.Format("commands", "lightmapBaked", ("entities", entities), ("probes", probes)));
+                    ctx.Status(m => m.Format(I18nKeys.CommandsLightmapBaked, ("entities", entities), ("probes", probes)));
                     return res.DeepClone();
                 })
             {
@@ -869,12 +869,12 @@ public static class EditorPlugin
 
             _registry.Register(new EditorCommand(
                 Id: "lightmap.clear",
-                Title: static m => m.Get("commands", "lightmapClear"),
+                Title: static m => m.Get(I18nKeys.CommandsLightmapClear),
                 Run: async (ctx, _) =>
                 {
                     var res = await ctx.CallAsync(PanelCatalog.EditedApp, "lightmap.clear", new JsonObject()).ConfigureAwait(false) as JsonObject
                         ?? new JsonObject();
-                    ctx.Status(static m => m.Get("commands", "lightmapCleared"));
+                    ctx.Status(static m => m.Get(I18nKeys.CommandsLightmapCleared));
                     return res.DeepClone();
                 })
             {
@@ -1095,10 +1095,10 @@ public static class EditorPlugin
 
         private Func<MessageCatalog, string>? CodeRebuildRefused() =>
             OnStart()
-                ? static m => m.Get("commands", "requiresProject")
+                ? static m => m.Get(I18nKeys.CommandsRequiresProject)
                 : _play.State == PlayState.Stopped
                     ? null
-                    : static m => m.Get("commands", "availableWhileNotPlaying");
+                    : static m => m.Get(I18nKeys.CommandsAvailableWhileNotPlaying);
 
         private void HandlePlayStarted()
         {
@@ -1492,7 +1492,7 @@ public static class EditorPlugin
             if (!saved && !_toldNotSaved)
             {
                 _toldNotSaved = true;
-                AddToast(new EditorToast(ToastKind.Error, static m => m.Get("settings", "notSaved")));
+                AddToast(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsNotSaved)));
             }
             return saved;
         }
@@ -2033,22 +2033,22 @@ public static class EditorPlugin
             items.Add(new QuickPickItem<Action>(
                 Id: "save-as",
                 Value: () => run("layout.save-as", null),
-                Label: static m => m.Get("dock", "layoutSaveAs"),
+                Label: static m => m.Get(I18nKeys.DockLayoutSaveAs),
                 Separator: true));
             items.Add(new QuickPickItem<Action>(
                 Id: "reset",
                 Value: () => run("layout.reset", null),
-                Label: m => m.Format("dock", "layoutResetTo", ("name", PresetTitle(reset)(m)))));
+                Label: m => m.Format(I18nKeys.DockLayoutResetTo, ("name", PresetTitle(reset)(m)))));
             if (_named.Count > 0)
             {
                 items.Add(new QuickPickItem<Action>(
                     Id: "delete",
                     Value: () => run("layout.delete", null),
-                    Label: static m => m.Get("dock", "layoutDelete")));
+                    Label: static m => m.Get(I18nKeys.DockLayoutDelete)));
             }
 
             var (picked, action) = await quickPick(new QuickPickSpec<Action>(
-                Placeholder: static m => m.Get("commands", "searchLayouts"),
+                Placeholder: static m => m.Get(I18nKeys.CommandsSearchLayouts),
                 Items: items,
                 ActiveId: ActiveId(),
                 Anchor: anchor)).ConfigureAwait(false);
@@ -2091,7 +2091,7 @@ public static class EditorPlugin
         {
             registry.Register(new EditorCommand(
                 Id: "layout.apply",
-                Title: static m => m.Get("dock", "layoutApply"),
+                Title: static m => m.Get(I18nKeys.DockLayoutApply),
                 Run: (_, args) =>
                 {
                     var obj = args as JsonObject ?? new JsonObject();
@@ -2120,7 +2120,7 @@ public static class EditorPlugin
                 Ask = async ctx =>
                 {
                     var (picked, chosen) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                        Placeholder: static m => m.Get("commands", "searchLayouts"),
+                        Placeholder: static m => m.Get(I18nKeys.CommandsSearchLayouts),
                         Items: ApplyItems(),
                         ActiveId: ActiveId())).ConfigureAwait(false);
                     return picked && chosen is not null ? (true, chosen) : (false, null);
@@ -2129,7 +2129,7 @@ public static class EditorPlugin
 
             registry.Register(new EditorCommand(
                 Id: "layout.save-as",
-                Title: static m => m.Get("dock", "layoutSaveAs"),
+                Title: static m => m.Get(I18nKeys.DockLayoutSaveAs),
                 Run: async (ctx, args) =>
                 {
                     var given = ((JsonObject)args!)["name"]!.GetValue<string>();
@@ -2143,7 +2143,7 @@ public static class EditorPlugin
                     }
                     SetNamed(name, layout);
                     dock.Apply(new LayoutBase(LayoutBaseKind.Named, name), layout);
-                    ctx.Status(m => m.Format("dock", "layoutSaved", ("name", name)));
+                    ctx.Status(m => m.Format(I18nKeys.DockLayoutSaved, ("name", name)));
                     return null;
                 })
             {
@@ -2155,10 +2155,10 @@ public static class EditorPlugin
                 {
                     var current = dock.Applied.Base;
                     var name = await ctx.InputBoxAsync(new InputBoxSpec(
-                        Placeholder: static m => m.Get("dock", "layoutNamePrompt"),
+                        Placeholder: static m => m.Get(I18nKeys.DockLayoutNamePrompt),
                         Value: current.Kind == LayoutBaseKind.Named ? current.Id : null,
                         Validate: text => NamedLayouts.ValidateName(text) is null
-                            ? static m => m.Get("dock", "layoutNameInvalid")
+                            ? static m => m.Get(I18nKeys.DockLayoutNameInvalid)
                             : null)).ConfigureAwait(false);
                     return name is null ? (false, null) : (true, new JsonObject { ["name"] = name });
                 },
@@ -2166,7 +2166,7 @@ public static class EditorPlugin
 
             registry.Register(new EditorCommand(
                 Id: "layout.reset",
-                Title: static m => m.Get("dock", "layoutReset"),
+                Title: static m => m.Get(I18nKeys.DockLayoutReset),
                 Run: (_, _) =>
                 {
                     dock.Apply(new LayoutBase(LayoutBaseKind.Preset, ResetTo().ToId()));
@@ -2175,7 +2175,7 @@ public static class EditorPlugin
 
             registry.Register(new EditorCommand(
                 Id: "layout.delete",
-                Title: static m => m.Get("dock", "layoutDelete"),
+                Title: static m => m.Get(I18nKeys.DockLayoutDelete),
                 Run: async (_, args) =>
                 {
                     var name = ((JsonObject)args!)["name"]!.GetValue<string>();
@@ -2192,7 +2192,7 @@ public static class EditorPlugin
                     return null;
                 })
             {
-                Enabled = _ => _named.Count == 0 ? static m => m.Get("dock", "requiresNamedLayout") : null,
+                Enabled = _ => _named.Count == 0 ? static m => m.Get(I18nKeys.DockRequiresNamedLayout) : null,
                 ParamsSchema = JsonSchemaValidator.ObjectSchema(
                     new Dictionary<string, JsonObject> { ["name"] = JsonSchemaValidator.StringSchema() },
                     required: ["name"]),
@@ -2209,7 +2209,7 @@ public static class EditorPlugin
                             Label: _ => n);
                     }
                     var (picked, chosen) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                        Placeholder: static m => m.Get("dock", "searchNamedLayouts"),
+                        Placeholder: static m => m.Get(I18nKeys.DockSearchNamedLayouts),
                         Items: items)).ConfigureAwait(false);
                     return picked && chosen is not null ? (true, chosen) : (false, null);
                 },
@@ -2218,9 +2218,9 @@ public static class EditorPlugin
 
         private static Func<MessageCatalog, string> PresetTitle(LayoutPreset preset) => preset switch
         {
-            LayoutPreset.Animate => static m => m.Get("shell", "layoutAnimate"),
-            LayoutPreset.Vfx => static m => m.Get("shell", "layoutVfx"),
-            _ => static m => m.Get("shell", "layoutDefault"),
+            LayoutPreset.Animate => static m => m.Get(I18nKeys.ShellLayoutAnimate),
+            LayoutPreset.Vfx => static m => m.Get(I18nKeys.ShellLayoutVfx),
+            _ => static m => m.Get(I18nKeys.ShellLayoutDefault),
         };
 
         private LayoutPreset ResetTo()
@@ -2247,7 +2247,7 @@ public static class EditorPlugin
                     Id: $"preset:{id}",
                     Value: new JsonObject { ["id"] = id },
                     Label: PresetTitle(preset),
-                    Group: static m => m.Get("dock", "layoutPresets")));
+                    Group: static m => m.Get(I18nKeys.DockLayoutPresets)));
             }
             foreach (var (name, _) in _named)
             {
@@ -2256,7 +2256,7 @@ public static class EditorPlugin
                     Id: $"named:{captured}",
                     Value: new JsonObject { ["name"] = captured },
                     Label: _ => captured,
-                    Group: static m => m.Get("dock", "layoutNamed")));
+                    Group: static m => m.Get(I18nKeys.DockLayoutNamed)));
             }
             return items;
         }

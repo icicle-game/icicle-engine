@@ -235,7 +235,7 @@ public sealed class FeedbackController
             var closeBtn = EditorControls.IconButton(t, new IconButtonSpec(
                 Key: "close",
                 Icon: IconName.Close,
-                Tooltip: new UiTooltip(msg.Get("shell", "dismiss")),
+                Tooltip: new UiTooltip(msg.Get(I18nKeys.ShellDismiss)),
                 Size: CloseSize,
                 Glyph: t.Size.IconXs,
                 Focusable: false,

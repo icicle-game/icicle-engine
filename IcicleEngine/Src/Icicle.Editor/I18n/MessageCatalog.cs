@@ -238,7 +238,11 @@ public sealed partial class MessageCatalog
         }
     }
 
+    private sealed record FlatTemplate(string Section, string Key, CompiledTemplate Template);
+
     private readonly FrozenDictionary<string, FrozenDictionary<string, CompiledTemplate>> _templates;
+    private readonly FrozenDictionary<string, string> _flat;
+    private readonly FrozenDictionary<string, FlatTemplate> _flatTemplates;
     private readonly FrozenDictionary<string, ImmutableArray<string>> _keyOrder;
     private readonly MessageCatalog? _pseudoSource;
     private readonly bool _isZh;
@@ -263,6 +267,21 @@ public sealed partial class MessageCatalog
         SectionOrder = sectionOrder;
         Sections = sections;
         _templates = templates;
+        var flat = new Dictionary<string, string>(totalCount, StringComparer.Ordinal);
+        var flatTemplates = new Dictionary<string, FlatTemplate>(totalCount, StringComparer.Ordinal);
+        foreach (var sec in sectionOrder)
+        {
+            var secEntries = sections[sec];
+            var secTemplates = templates[sec];
+            foreach (var key in keyOrder[sec])
+            {
+                var fullKey = $"{sec}.{key}";
+                flat[fullKey] = secEntries[key];
+                flatTemplates[fullKey] = new FlatTemplate(sec, key, secTemplates[key]);
+            }
+        }
+        _flat = flat.ToFrozenDictionary(StringComparer.Ordinal);
+        _flatTemplates = flatTemplates.ToFrozenDictionary(StringComparer.Ordinal);
         _keyOrder = keyOrder;
         TotalCount = totalCount;
         _pseudoSource = pseudoSource;
@@ -303,6 +322,23 @@ public sealed partial class MessageCatalog
 
     public ImmutableArray<string> KeyOrder(string section) => _keyOrder[section];
 
+    public bool TryGet(string fullKey, out string value)
+    {
+        if (_flat.TryGetValue(fullKey, out var found))
+        {
+            value = found;
+            return true;
+        }
+        value = string.Empty;
+        return false;
+    }
+
+    public string Get(string fullKey)
+    {
+        if (_flat.TryGetValue(fullKey, out var value)) return value;
+        throw new KeyNotFoundException($"Missing message key \"{fullKey}\" in locale \"{Locale}\".");
+    }
+
     public bool TryGet(string section, string key, out string value)
     {
         if (Sections.TryGetValue(section, out var entries) && entries.TryGetValue(key, out var found))
@@ -320,6 +356,13 @@ public sealed partial class MessageCatalog
         throw new KeyNotFoundException($"Missing message key \"{section}.{key}\" in locale \"{Locale}\".");
     }
 
+    private FlatTemplate GetFlatTemplate(string fullKey)
+    {
+        if (_flatTemplates.TryGetValue(fullKey, out var found))
+            return found;
+        throw new KeyNotFoundException($"Missing message key \"{fullKey}\" in locale \"{Locale}\".");
+    }
+
     private CompiledTemplate GetTemplate(string section, string key)
     {
         if (_templates.TryGetValue(section, out var entries) && entries.TryGetValue(key, out var found))
@@ -327,13 +370,16 @@ public sealed partial class MessageCatalog
         throw new KeyNotFoundException($"Missing message key \"{section}.{key}\" in locale \"{Locale}\".");
     }
 
-    private string SinglePlaceholder(string section, string key)
+    private static string SinglePlaceholder(string section, string key, CompiledTemplate template)
     {
-        var unique = (_pseudoSource ?? this).GetTemplate(section, key).UniquePlaceholders;
+        var unique = template.UniquePlaceholders;
         if (unique.Length != 1)
             throw new InvalidOperationException($"Message key \"{section}.{key}\" expects {unique.Length} placeholder(s), not 1.");
         return unique[0];
     }
+
+    private string SinglePlaceholder(string section, string key) =>
+        SinglePlaceholder(section, key, (_pseudoSource ?? this).GetTemplate(section, key));
 
     /// <summary>Whether <paramref name="section"/>.<paramref name="key"/> is a callable/parameterized entry.</summary>
     public bool IsParameterized(string section, string key)
@@ -354,6 +400,36 @@ public sealed partial class MessageCatalog
 
     public ImmutableArray<string> GetPlaceholders(string section, string key) =>
         (_pseudoSource ?? this).GetTemplate(section, key).UniquePlaceholders;
+
+    public string Format(string fullKey, double value)
+    {
+        var entry = GetFlatTemplate(fullKey);
+        return FormatCore(entry.Section, entry.Key, new FormatArgs(new TypedArg(SinglePlaceholder(entry.Section, entry.Key, entry.Template), value)), entry.Template);
+    }
+
+    public string Format(string fullKey, int value)
+    {
+        var entry = GetFlatTemplate(fullKey);
+        return FormatCore(entry.Section, entry.Key, new FormatArgs(new TypedArg(SinglePlaceholder(entry.Section, entry.Key, entry.Template), value)), entry.Template);
+    }
+
+    public string Format(string fullKey, string arg1Name, double arg1Value, string arg2Name, double arg2Value)
+    {
+        var entry = GetFlatTemplate(fullKey);
+        return FormatCore(entry.Section, entry.Key, new FormatArgs(new TypedArg(arg1Name, arg1Value), new TypedArg(arg2Name, arg2Value)), entry.Template);
+    }
+
+    public string Format(string fullKey, params (string Key, object? Value)[] args)
+    {
+        var entry = GetFlatTemplate(fullKey);
+        return FormatCore(entry.Section, entry.Key, new FormatArgs(args.AsSpan()), entry.Template);
+    }
+
+    public string Format(string fullKey, IReadOnlyDictionary<string, object?>? args)
+    {
+        var entry = GetFlatTemplate(fullKey);
+        return FormatCore(entry.Section, entry.Key, new FormatArgs(args), entry.Template);
+    }
 
     public string Format(string section, string key, double value) =>
         FormatCore(section, key, new FormatArgs(new TypedArg(SinglePlaceholder(section, key), value)));
@@ -382,11 +458,11 @@ public sealed partial class MessageCatalog
     public string Format(string section, string key, IReadOnlyDictionary<string, object?>? args) =>
         FormatCore(section, key, new FormatArgs(args));
 
-    private string FormatCore(string section, string key, in FormatArgs args)
+    private string FormatCore(string section, string key, in FormatArgs args, CompiledTemplate? resolvedTemplate = null)
     {
         if (_pseudoSource is not null)
         {
-            var rendered = _pseudoSource.FormatCore(section, key, in args);
+            var rendered = _pseudoSource.FormatCore(section, key, in args, resolvedTemplate);
             return _pseudoSource.IsParameterized(section, key)
                 ? PseudoLocalizer.Wrap(rendered)
                 : PseudoLocalizer.LocalizeString(rendered);
@@ -398,7 +474,7 @@ public sealed partial class MessageCatalog
             if (special is not null) return special;
         }
 
-        var template = GetTemplate(section, key);
+        var template = resolvedTemplate ?? GetTemplate(section, key);
         if (!template.HasPlaceholders || !args.HasArgs) return template.Raw;
 
         var handler = new DefaultInterpolatedStringHandler(template.Raw.Length, template.Placeholders.Length, CultureInfo.InvariantCulture);

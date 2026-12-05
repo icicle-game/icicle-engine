@@ -1,3 +1,4 @@
+using Icicle.Editor.I18n;
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Text.Json.Nodes;
@@ -473,8 +474,8 @@ public sealed class ShortcutManager
             _toast?.Invoke(new EditorToast(
                 ToastKind.Warning,
                 m => problem.Kind == KeymapProblemKind.UnknownCommand
-                    ? m.Format("settings", "keymapUnknownCommand", ("id", problem.Id))
-                    : m.Format("settings", "keymapBadShortcut", ("id", problem.Id), ("chord", problem.Chord ?? string.Empty))));
+                    ? m.Format(I18nKeys.SettingsKeymapUnknownCommand, ("id", problem.Id))
+                    : m.Format(I18nKeys.SettingsKeymapBadShortcut, ("id", problem.Id), ("chord", problem.Chord ?? string.Empty))));
         }
         _toldProblems = nextTold;
         WarnConflicts();
@@ -503,7 +504,7 @@ public sealed class ShortcutManager
     {
         _registry.Register(new EditorCommand(
             Id: "keymap.set",
-            Title: static m => m.Get("commands", "keymapSet"),
+            Title: static m => m.Get(I18nKeys.CommandsKeymapSet),
             Run: async (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -543,7 +544,7 @@ public sealed class ShortcutManager
 
         _registry.Register(new EditorCommand(
             Id: "keymap.reset",
-            Title: static m => m.Get("commands", "keymapReset"),
+            Title: static m => m.Get(I18nKeys.CommandsKeymapReset),
             Run: async (_, args) =>
             {
                 var obj = args as JsonObject;
@@ -595,8 +596,7 @@ public sealed class ShortcutManager
             var firstCmd = _registry.Get(conflict.FirstId);
             var secondCmd = _registry.Get(conflict.SecondId);
             _warn?.Invoke(m => m.Format(
-                "settings",
-                "keymapConflictWarning",
+                I18nKeys.SettingsKeymapConflictWarning,
                 ("chord", conflict.Chord),
                 ("first", $"{firstCmd?.Title(m) ?? conflict.FirstId} ({conflict.FirstId})"),
                 ("second", $"{secondCmd?.Title(m) ?? conflict.SecondId} ({conflict.SecondId})")));

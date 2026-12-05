@@ -197,7 +197,7 @@ public sealed class SettingsModal
         ArgumentNullException.ThrowIfNull(registry);
         registry.Register(new EditorCommand(
             Id: "settings.open",
-            Title: static m => m.Get("commands", "settingsOpen"),
+            Title: static m => m.Get(I18nKeys.CommandsSettingsOpen),
             Run: (_, args) =>
             {
                 var p = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["page"], out var s) ? s : null;
@@ -219,7 +219,7 @@ public sealed class SettingsModal
 
         registry.Register(new EditorCommand(
             Id: "settings.close",
-            Title: static m => m.Get("commands", "settingsClose"),
+            Title: static m => m.Get(I18nKeys.CommandsSettingsClose),
             Run: (_, _) =>
             {
                 Close();
@@ -231,7 +231,7 @@ public sealed class SettingsModal
 
         registry.Register(new EditorCommand(
             Id: "keymap.open",
-            Title: static m => m.Get("commands", "keymapOpen"),
+            Title: static m => m.Get(I18nKeys.CommandsKeymapOpen),
             Run: (_, _) =>
             {
                 Open("keymap");
@@ -577,7 +577,7 @@ public sealed class SettingsModal
                 var text = UserThemeCodec.FormatDiagnostic(d, msg);
                 return string.IsNullOrEmpty(d.Path)
                     ? text
-                    : msg.Format("settings", "diagnosticAt", ("path", d.Path), ("text", text));
+                    : msg.Format(I18nKeys.SettingsDiagnosticAt, ("path", d.Path), ("text", text));
             }));
 
             var cards = _host.Appearance.Themes.Select(entry =>
@@ -600,7 +600,7 @@ public sealed class SettingsModal
                     },
                 };
                 if (entry.Source == ThemeSource.User)
-                    labelChildren.Add(Label("custom", t.Type.Caption, msg.Get("settings", "customTheme"), t.Color.Text.Tertiary));
+                    labelChildren.Add(Label("custom", t.Type.Caption, msg.Get(I18nKeys.SettingsCustomTheme), t.Color.Text.Tertiary));
                 if (statusIcon is { } st)
                     labelChildren.Add(Icon("status", st.Icon, st.Color));
                 if (on)
@@ -622,7 +622,7 @@ public sealed class SettingsModal
                         : new UiTooltip(
                             entry.Name,
                             Description: FormatDiagnostics(entry),
-                            Reason: broken ? msg.Get("commands", "themeUnusable") : null),
+                            Reason: broken ? msg.Get(I18nKeys.CommandsThemeUnusable) : null),
                     Style = new UiStyle
                     {
                         Width = CardWidth,
@@ -675,19 +675,19 @@ public sealed class SettingsModal
                 _host.Registry.CreateContext(CommandSource.Button, interactive: true))?.Invoke(msg);
             themeActions.Add(SecondaryButton(
                 "open-themes-folder",
-                msg.Get("settings", "openThemesFolder"),
+                msg.Get(I18nKeys.SettingsOpenThemesFolder),
                 () => Run("view.open-themes-folder"),
                 openFolderReason));
 
             return
             [
-                CommandChoice("language", msg.Get("settings", "language"), _host.Appearance.Languages()),
-                Section("themes", msg.Get("settings", "theme"), [
+                CommandChoice("language", msg.Get(I18nKeys.SettingsLanguage), _host.Appearance.Languages()),
+                Section("themes", msg.Get(I18nKeys.SettingsTheme), [
                     new UiNode
                     {
                         Key = "cards",
                         Role = UiRole.RadioGroup,
-                        Name = msg.Get("settings", "theme"),
+                        Name = msg.Get(I18nKeys.SettingsTheme),
                         Style = new UiStyle
                         {
                             FlexDirection = FlexDirection.Row,
@@ -706,23 +706,23 @@ public sealed class SettingsModal
                 ]),
                 Choice(
                     "density",
-                    msg.Get("settings", "density"),
+                    msg.Get(I18nKeys.SettingsDensity),
                     EditorPreferences.Densities,
                     now.Density,
-                    static (m, d) => m.Get("settings", d == Density.Default ? "densityDefault" : "densityCompact"),
+                    static (m, d) => m.Get(d == Density.Default ? I18nKeys.SettingsDensityDefault : I18nKeys.SettingsDensityCompact),
                     "view.density",
                     static d => new JsonObject { ["density"] = d == Density.Default ? "default" : "compact" }),
                 Choice(
                     "ui-scale",
-                    msg.Get("settings", "uiScale"),
+                    msg.Get(I18nKeys.SettingsUiScale),
                     EditorPreferences.UiScales,
                     now.UiScale,
-                    static (m, ratio) => m.Format("shell", "uiScale", ("ratio", ratio)),
+                    static (m, ratio) => m.Format(I18nKeys.ShellUiScale, ("ratio", ratio)),
                     "view.ui-scale",
                     static scale => new JsonObject { ["scale"] = scale }),
                 Hinted(
-                    Flag("reduce-motion", msg.Get("settings", "reduceMotion"), now.ReduceMotion, "view.reduce-motion", "enabled"),
-                    msg.Get("settings", "reduceMotionHint")),
+                    Flag("reduce-motion", msg.Get(I18nKeys.SettingsReduceMotion), now.ReduceMotion, "view.reduce-motion", "enabled"),
+                    msg.Get(I18nKeys.SettingsReduceMotionHint)),
             ];
         }
 
@@ -770,13 +770,12 @@ public sealed class SettingsModal
                 if (clash.Length > 0)
                 {
                     var desc = string.Join('\n', clash.Select(x => msg.Format(
-                        "settings",
-                        "usedBy",
+                        I18nKeys.SettingsUsedBy,
                         ("chord", x.Chord),
                         ("name", TitleOf(string.Equals(x.FirstId, c.Id, StringComparison.Ordinal) ? x.SecondId : x.FirstId)))));
                     lineChildren.Add(Icon("conflict", IconName.Warning, t.Color.Status.Warning) with
                     {
-                        Tooltip = new UiTooltip(msg.Get("settings", "keymapConflicts"), Description: desc),
+                        Tooltip = new UiTooltip(msg.Get(I18nKeys.SettingsKeymapConflicts), Description: desc),
                     });
                 }
 
@@ -785,7 +784,7 @@ public sealed class SettingsModal
                     Key = "keys",
                     Style = new UiStyle { FlexDirection = FlexDirection.Row, Gap = t.Space[3], FlexShrink = 0.0 },
                     Children = isRecording
-                        ? [Label("prompt", t.Type.Caption, msg.Get("settings", "pressShortcut"), t.Color.Text.Primary)]
+                        ? [Label("prompt", t.Type.Caption, msg.Get(I18nKeys.SettingsPressShortcut), t.Color.Text.Primary)]
                         : keys.Select((k, i) => Label(string.Create(CultureInfo.InvariantCulture, $"k{i}"), t.Type.Caption, k, t.Color.Text.Secondary, verbatim: true)).ToArray(),
                 });
 
@@ -794,7 +793,7 @@ public sealed class SettingsModal
                     lineChildren.Add(EditorControls.IconButton(t, new IconButtonSpec(
                         Key: "reset",
                         Icon: IconName.Reset,
-                        Tooltip: new UiTooltip(msg.Get("common", "resetToDefault")),
+                        Tooltip: new UiTooltip(msg.Get(I18nKeys.CommonResetToDefault)),
                         Color: t.Color.Text.Tertiary,
                         Size: t.Size.ControlSm,
                         OnClick: _ => Run("keymap.reset", new JsonObject { ["command"] = c.Id }))));
@@ -840,13 +839,13 @@ public sealed class SettingsModal
                                     Label(
                                         "text",
                                         t.Type.Caption,
-                                        msg.Format("settings", "usedBy", ("chord", waiting.Chord), ("name", TitleOf(waiting.Others[0]))),
+                                        msg.Format(I18nKeys.SettingsUsedBy, ("chord", waiting.Chord), ("name", TitleOf(waiting.Others[0]))),
                                         t.Color.Status.Warning),
                                 ],
                             },
-                            SecondaryButton("bind-anyway", msg.Get("common", "bindAnyway"), () => Resolve(steal: false)),
-                            SecondaryButton("bind-and-remove", msg.Get("common", "bindAndRemove"), () => Resolve(steal: true)),
-                            SecondaryButton("cancel", msg.Get("common", "cancel"), Cancel),
+                            SecondaryButton("bind-anyway", msg.Get(I18nKeys.CommonBindAnyway), () => Resolve(steal: false)),
+                            SecondaryButton("bind-and-remove", msg.Get(I18nKeys.CommonBindAndRemove), () => Resolve(steal: true)),
+                            SecondaryButton("cancel", msg.Get(I18nKeys.CommonCancel), Cancel),
                         ],
                     });
                 }
@@ -899,7 +898,7 @@ public sealed class SettingsModal
                 ? new UiNode
                 {
                     Key = "search-keys",
-                    Name = msg.Get("settings", "searchByShortcut"),
+                    Name = msg.Get(I18nKeys.SettingsSearchByShortcut),
                     Focusable = true,
                     AutoFocus = true,
                     Style = new UiStyle
@@ -926,13 +925,13 @@ public sealed class SettingsModal
                     Children =
                     [
                         _pressedKeys is null
-                            ? Label("text", t.Type.Body, msg.Get("settings", "pressShortcut"), t.Color.Text.Tertiary)
+                            ? Label("text", t.Type.Body, msg.Get(I18nKeys.SettingsPressShortcut), t.Color.Text.Tertiary)
                             : Label("text", t.Type.Body, _pressedKeys, t.Color.Text.Primary, verbatim: true),
                     ],
                 }
                 : EditorControls.FilterBox(ctx, new FilterBoxSpec(
                     Key: "search",
-                    Name: msg.Get("settings", "searchKeymap"),
+                    Name: msg.Get(I18nKeys.SettingsSearchKeymap),
                     Value: _query,
                     AutoFocus: _focusSearch,
                     OnChange: value =>
@@ -953,7 +952,7 @@ public sealed class SettingsModal
                         EditorControls.IconButton(t, new IconButtonSpec(
                             Key: "by-keys",
                             Icon: IconName.Keyboard,
-                            Tooltip: new UiTooltip(msg.Get("settings", "searchByShortcut")),
+                            Tooltip: new UiTooltip(msg.Get(I18nKeys.SettingsSearchByShortcut)),
                             On: _byKeys,
                             OnClick: _ =>
                             {
@@ -962,15 +961,15 @@ public sealed class SettingsModal
                                 _focusSearch = !_byKeys;
                                 _host.Rebuild();
                             })),
-                        SecondaryButton("reset-all", msg.Get("common", "resetAll"), () => Run("keymap.reset", new JsonObject())),
+                        SecondaryButton("reset-all", msg.Get(I18nKeys.CommonResetAll), () => Run("keymap.reset", new JsonObject())),
                     ],
                 },
-                Label("hint", t.Type.Caption, msg.Get("settings", "keymapHint"), t.Color.Text.Tertiary),
+                Label("hint", t.Type.Caption, msg.Get(I18nKeys.SettingsKeymapHint), t.Color.Text.Tertiary),
                 new UiNode
                 {
                     Key = "list",
                     Role = UiRole.List,
-                    Name = msg.Get("settings", "pageKeymap"),
+                    Name = msg.Get(I18nKeys.SettingsPageKeymap),
                     Style = new UiStyle
                     {
                         FlexDirection = FlexDirection.Column,
@@ -981,7 +980,7 @@ public sealed class SettingsModal
                     },
                     Children = rows.Length > 0
                         ? rows
-                        : [Label("empty", t.Type.Body, msg.Get("settings", "noMatchingShortcuts"), t.Color.Text.Tertiary)],
+                        : [Label("empty", t.Type.Body, msg.Get(I18nKeys.SettingsNoMatchingShortcuts), t.Color.Text.Tertiary)],
                 },
             ];
         }
@@ -995,10 +994,10 @@ public sealed class SettingsModal
 
             return
             [
-                Label("hint", t.Type.Caption, msg.Get("settings", "viewportHint"), t.Color.Text.Tertiary),
+                Label("hint", t.Type.Caption, msg.Get(I18nKeys.SettingsViewportHint), t.Color.Text.Tertiary),
                 Choice(
                     "view-mode",
-                    msg.Get("settings", "viewMode"),
+                    msg.Get(I18nKeys.SettingsViewMode),
                     ViewModes.Select(static x => x.Mode),
                     mode,
                     static (m, value) => m.Get("viewport", ViewModes.FirstOrDefault(x => string.Equals(x.Mode, value, StringComparison.Ordinal)).MessageKey ?? "modeLit"),
@@ -1006,7 +1005,7 @@ public sealed class SettingsModal
                     static value => new JsonObject { ["mode"] = value }),
                 _fields.Number(ctx, new NumberFieldSpec(
                     Key: "camera-speed",
-                    Label: msg.Get("settings", "cameraSpeed"),
+                    Label: msg.Get(I18nKeys.SettingsCameraSpeed),
                     Value: speed,
                     Number: new NumberSpec(Min: 0.05, Max: 200.0, Unit: "m/s"),
                     OnEdit: e =>
@@ -1014,34 +1013,34 @@ public sealed class SettingsModal
                         if (e.Phase is FieldPhase.Set or FieldPhase.Step or FieldPhase.End)
                             Run("viewport.camera-speed", new JsonObject { ["speed"] = e.Apply(speed) });
                     })),
-                Section("snapping", msg.Get("settings", "snapping"), [
-                    Flag("snap", msg.Get("viewport", "snap"), v.Snap.Move.Enabled, "viewport.toggle-snap", "enabled"),
+                Section("snapping", msg.Get(I18nKeys.SettingsSnapping), [
+                    Flag("snap", msg.Get(I18nKeys.ViewportSnap), v.Snap.Move.Enabled, "viewport.toggle-snap", "enabled"),
                     Choice(
                         "snap-step",
-                        msg.Get("settings", "snapStep"),
+                        msg.Get(I18nKeys.SettingsSnapStep),
                         SnapSteps,
                         v.Snap.Move.Step,
-                        static (m, value) => m.Format("viewport", "meters", ("value", value)),
+                        static (m, value) => m.Format(I18nKeys.ViewportMeters, ("value", value)),
                         "viewport.snap-step",
                         static step => new JsonObject { ["step"] = step }),
-                    Flag("angle-snap", msg.Get("viewport", "angleSnap"), v.Snap.Rotate.Enabled, "viewport.toggle-angle-snap", "enabled"),
+                    Flag("angle-snap", msg.Get(I18nKeys.ViewportAngleSnap), v.Snap.Rotate.Enabled, "viewport.toggle-angle-snap", "enabled"),
                     Choice(
                         "angle-snap-step",
-                        msg.Get("settings", "angleSnapStep"),
+                        msg.Get(I18nKeys.SettingsAngleSnapStep),
                         AngleSteps,
                         v.Snap.Rotate.Step,
-                        static (m, value) => m.Format("viewport", "degrees", ("value", value)),
+                        static (m, value) => m.Format(I18nKeys.ViewportDegrees, ("value", value)),
                         "viewport.angle-snap-step",
                         static step => new JsonObject { ["step"] = step }),
                 ]),
-                Section("show", msg.Get("viewport", "show"), [
-                    Flag("grid", msg.Get("viewport", "showGrid"), v.Show.Grid, "viewport.toggle-grid", "visible"),
-                    Flag("gizmos", msg.Get("viewport", "showGizmos"), v.Show.Gizmos, "viewport.toggle-gizmos", "visible"),
-                    Flag("outline", msg.Get("viewport", "showOutline"), v.Show.Outline, "viewport.toggle-outline", "visible"),
-                    Flag("stats", msg.Get("viewport", "showStats"), v.Show.Stats, "viewport.toggle-stats", "visible"),
+                Section("show", msg.Get(I18nKeys.ViewportShow), [
+                    Flag("grid", msg.Get(I18nKeys.ViewportShowGrid), v.Show.Grid, "viewport.toggle-grid", "visible"),
+                    Flag("gizmos", msg.Get(I18nKeys.ViewportShowGizmos), v.Show.Gizmos, "viewport.toggle-gizmos", "visible"),
+                    Flag("outline", msg.Get(I18nKeys.ViewportShowOutline), v.Show.Outline, "viewport.toggle-outline", "visible"),
+                    Flag("stats", msg.Get(I18nKeys.ViewportShowStats), v.Show.Stats, "viewport.toggle-stats", "visible"),
                 ]),
-                Section("play", msg.Get("settings", "play"), [
-                    Flag("focus-game-view", msg.Get("commands", "playFocusGameView"), _host.FocusGameView(), "play.toggle-focus-game-view", "enabled"),
+                Section("play", msg.Get(I18nKeys.SettingsPlay), [
+                    Flag("focus-game-view", msg.Get(I18nKeys.CommandsPlayFocusGameView), _host.FocusGameView(), "play.toggle-focus-game-view", "enabled"),
                 ]),
             ];
         }
@@ -1051,11 +1050,11 @@ public sealed class SettingsModal
             var feed = _host.Feed;
             var requested = feed.Upscaling;
             if (requested is null)
-                return [Label("none", t.Type.Body, msg.Get("settings", "noUpscaling"), t.Color.Text.Tertiary)];
+                return [Label("none", t.Type.Body, msg.Get(I18nKeys.SettingsNoUpscaling), t.Color.Text.Tertiary)];
 
             string UpscalerName(MessageCatalog m, string backend) =>
                 string.Equals(backend, "auto", StringComparison.Ordinal)
-                    ? m.Get("settings", "upscalerAuto")
+                    ? m.Get(I18nKeys.SettingsUpscalerAuto)
                     : (StatusBarView.Upscalers.TryGetValue(backend, out var label) ? label : backend);
 
             UiNode ValueRow(string key, string name, string shown, UiColor? color = null) => Row(
@@ -1072,10 +1071,10 @@ public sealed class SettingsModal
             var running = feed.Upscaler;
             var list = new List<UiNode>(6)
             {
-                Flag("enabled", msg.Get("settings", "upscalingEnabled"), requested.Enabled, "viewport.upscaling", "enabled"),
+                Flag("enabled", msg.Get(I18nKeys.SettingsUpscalingEnabled), requested.Enabled, "viewport.upscaling", "enabled"),
                 Choice(
                     "upscaler",
-                    msg.Get("settings", "upscaler"),
+                    msg.Get(I18nKeys.SettingsUpscaler),
                     UpscalerChoices,
                     requested.Backend,
                     UpscalerName,
@@ -1104,7 +1103,7 @@ public sealed class SettingsModal
 
             list.Add(Choice(
                 "quality",
-                msg.Get("settings", "quality"),
+                msg.Get(I18nKeys.SettingsQuality),
                 UpscaleQualities,
                 requested.Quality,
                 static (m, q) => QualityMessageKeys.TryGetValue(q, out var k) ? m.Get("settings", k) : q,
@@ -1113,19 +1112,19 @@ public sealed class SettingsModal
 
             list.Add(ValueRow(
                 "running",
-                msg.Get("settings", "upscalingRunning"),
+                msg.Get(I18nKeys.SettingsUpscalingRunning),
                 running is not null
-                    ? msg.Format("shell", "upscaling", ("name", UpscalerName(msg, running.Backend)), ("ratio", running.RenderScale))
-                    : msg.Get("settings", "upscalingOff")));
+                    ? msg.Format(I18nKeys.ShellUpscaling, ("name", UpscalerName(msg, running.Backend)), ("ratio", running.RenderScale))
+                    : msg.Get(I18nKeys.SettingsUpscalingOff)));
 
             if (feed.Gpu is { } gpu)
             {
                 list.Add(ValueRow(
                     "gpu",
-                    msg.Get("shell", "gpuTitle"),
+                    msg.Get(I18nKeys.ShellGpuTitle),
                     gpu.Software
-                        ? msg.Format("shell", "softwareAdapter", ("name", gpu.Name))
-                        : msg.Format("shell", "gpu", ("name", gpu.Name), ("tier", gpu.Tier)),
+                        ? msg.Format(I18nKeys.ShellSoftwareAdapter, ("name", gpu.Name))
+                        : msg.Format(I18nKeys.ShellGpu, ("name", gpu.Name), ("tier", gpu.Tier)),
                     gpu.Software ? t.Color.Status.Warning : t.Color.Text.Secondary));
             }
 
@@ -1178,7 +1177,7 @@ public sealed class SettingsModal
 
         return Overlays.Modal(t, new ModalSpec(
             Key: "settings",
-            Title: msg.Get("settings", "title"),
+            Title: msg.Get(I18nKeys.SettingsTitle),
             Dismissable: true,
             OnCancel: Cancel,
             Children:
@@ -1213,12 +1212,12 @@ public sealed class SettingsModal
                                 {
                                     Key = "title",
                                     Style = new UiStyle { FlexGrow = 1.0 },
-                                    Children = [Label("text", t.Type.Title, msg.Get("settings", "title"), t.Color.Text.Primary)],
+                                    Children = [Label("text", t.Type.Title, msg.Get(I18nKeys.SettingsTitle), t.Color.Text.Primary)],
                                 },
                                 EditorControls.IconButton(t, new IconButtonSpec(
                                     Key: "close",
                                     Icon: IconName.Close,
-                                    Tooltip: new UiTooltip(msg.Get("common", "close"), Shortcut: "Escape"),
+                                    Tooltip: new UiTooltip(msg.Get(I18nKeys.CommonClose), Shortcut: "Escape"),
                                     Size: 28.0,
                                     OnClick: _ => Close())),
                             ],
@@ -1233,7 +1232,7 @@ public sealed class SettingsModal
                                 {
                                     Key = "pages",
                                     Role = UiRole.TabList,
-                                    Name = msg.Get("settings", "title"),
+                                    Name = msg.Get(I18nKeys.SettingsTitle),
                                     Style = new UiStyle
                                     {
                                         Width = NavWidth,

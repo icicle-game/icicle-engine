@@ -204,7 +204,7 @@ public sealed partial class ProjectController
     public void Failed(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        _problem = (m => m.Format("start", "notAProject", ("path", path)), StartProblemLocation.List);
+        _problem = (m => m.Format(I18nKeys.StartNotAProject, ("path", path)), StartProblemLocation.List);
     }
 
     /// <summary>Returns the current recent-project entries for <c>editor.state</c>.</summary>
@@ -287,7 +287,7 @@ public sealed partial class ProjectController
         ArgumentNullException.ThrowIfNull(registry);
 
         Func<MessageCatalog, string>? NeedsProject(CommandContext _) =>
-            _host.Current() is null ? static m => m.Get("commands", "requiresProject") : null;
+            _host.Current() is null ? static m => m.Get(I18nKeys.CommandsRequiresProject) : null;
 
         var pathSchema = new JsonObject
         {
@@ -299,7 +299,7 @@ public sealed partial class ProjectController
 
         registry.Register(new EditorCommand(
             Id: "project.open",
-            Title: static m => m.Get("commands", "projectOpen"),
+            Title: static m => m.Get(I18nKeys.CommandsProjectOpen),
             Run: async (_, args) =>
             {
                 var at = ((JsonObject)args!)["path"]!.GetValue<string>();
@@ -311,7 +311,7 @@ public sealed partial class ProjectController
             ParamsSchema = (JsonObject)pathSchema.DeepClone(),
             Ask = async ctx =>
             {
-                var at = await PickFolderAsync(ctx, EffectiveLocation(), static (m, p) => m.Format("commands", "openFolder", ("path", p)));
+                var at = await PickFolderAsync(ctx, EffectiveLocation(), static (m, p) => m.Format(I18nKeys.CommandsOpenFolder, ("path", p)));
                 return at is not null && await _host.GoOnAsync(ctx)
                     ? (true, new JsonObject { ["path"] = at })
                     : (false, null);
@@ -320,7 +320,7 @@ public sealed partial class ProjectController
 
         registry.Register(new EditorCommand(
             Id: "project.open-recent",
-            Title: static m => m.Get("commands", "projectOpenRecent"),
+            Title: static m => m.Get(I18nKeys.CommandsProjectOpenRecent),
             Run: async (_, args) =>
             {
                 var at = ((JsonObject)args!)["path"]!.GetValue<string>();
@@ -338,7 +338,7 @@ public sealed partial class ProjectController
                     Icon: IconName.Folder,
                     Tooltip: _ => p.Path)).ToArray();
                 var (picked, at) = await ctx.QuickPickAsync(new QuickPickSpec<string>(
-                    Placeholder: static m => m.Get("commands", "searchRecentProjects"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsSearchRecentProjects),
                     Items: items));
                 return picked && at is not null && await _host.GoOnAsync(ctx)
                     ? (true, new JsonObject { ["path"] = at })
@@ -348,7 +348,7 @@ public sealed partial class ProjectController
 
         registry.Register(new EditorCommand(
             Id: "project.new",
-            Title: static m => m.Get("commands", "projectNew"),
+            Title: static m => m.Get(I18nKeys.CommandsProjectNew),
             Run: async (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -383,7 +383,7 @@ public sealed partial class ProjectController
             Ask = async ctx =>
             {
                 var (pickedTpl, template) = await ctx.QuickPickAsync(new QuickPickSpec<string>(
-                    Placeholder: static m => m.Get("commands", "pickTemplate"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsPickTemplate),
                     ActiveId: _template,
                     Items: _host.Session.Templates.Select(id => new QuickPickItem<string>(
                         Id: id,
@@ -392,14 +392,14 @@ public sealed partial class ProjectController
                 if (!pickedTpl || template is null) return (false, null);
 
                 var name = await ctx.InputBoxAsync(new InputBoxSpec(
-                    Placeholder: static m => m.Get("commands", "projectName"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsProjectName),
                     Value: _folder,
                     Validate: text => ProjectNameRegex().IsMatch(text)
                         ? null
-                        : static m => m.Get("commands", "projectNameInvalid")));
+                        : static m => m.Get(I18nKeys.CommandsProjectNameInvalid)));
                 if (name is null) return (false, null);
 
-                var at = await PickFolderAsync(ctx, EffectiveLocation(), static (m, p) => m.Format("commands", "createIn", ("path", p)));
+                var at = await PickFolderAsync(ctx, EffectiveLocation(), static (m, p) => m.Format(I18nKeys.CommandsCreateIn, ("path", p)));
                 if (at is null || !await _host.GoOnAsync(ctx)) return (false, null);
 
                 return (true, new JsonObject { ["template"] = template, ["name"] = name, ["location"] = at });
@@ -408,11 +408,11 @@ public sealed partial class ProjectController
 
         registry.Register(new EditorCommand(
             Id: "project.browse-location",
-            Title: static m => m.Get("commands", "projectBrowseLocation"),
+            Title: static m => m.Get(I18nKeys.CommandsProjectBrowseLocation),
             Run: async (ctx, _) =>
             {
                 if (!ctx.Interactive) return null;
-                var at = await PickFolderAsync(ctx, EffectiveLocation(), static (m, p) => m.Format("commands", "createIn", ("path", p)));
+                var at = await PickFolderAsync(ctx, EffectiveLocation(), static (m, p) => m.Format(I18nKeys.CommandsCreateIn, ("path", p)));
                 if (at is not null) _location = at;
                 _host.Rebuild();
                 return null;
@@ -423,7 +423,7 @@ public sealed partial class ProjectController
 
         registry.Register(new EditorCommand(
             Id: "project.publish",
-            Title: static m => m.Get("commands", "projectPublish"),
+            Title: static m => m.Get(I18nKeys.CommandsProjectPublish),
             Run: async (ctx, args) =>
             {
                 var openPath = _host.Current();
@@ -441,16 +441,16 @@ public sealed partial class ProjectController
                 bool? bake = obj is not null && JsonNodeHelpers.TryGetBool(obj["bake"], out var bk) ? bk : null;
 
                 _publishing = true;
-                ctx.Status(m => m.Format("commands", "publishing", ("name", name)));
+                ctx.Status(m => m.Format(I18nKeys.CommandsPublishing, ("name", name)));
                 _host.Rebuild();
                 try
                 {
                     var result = await _host.Session.PublishAsync(new PublishProjectRequest(target, outDir, name, bake));
                     _lastPublishedDir = result.OutputDir;
-                    ctx.Status(m => m.Format("commands", "published", ("name", name)));
+                    ctx.Status(m => m.Format(I18nKeys.CommandsPublished, ("name", name)));
                     ctx.Toast(new EditorToast(
                         ToastKind.Info,
-                        m => m.Format("commands", "publishedProject", ("name", name)),
+                        m => m.Format(I18nKeys.CommandsPublishedProject, ("name", name)),
                         Detail: result.OutputDir,
                         Actions: _host.Session.SupportsRevealPath ? ["project.reveal-published"] : null));
                     return new JsonObject
@@ -467,7 +467,7 @@ public sealed partial class ProjectController
                         ex.Message,
                         new EditorToast(
                             ToastKind.Error,
-                            m => m.Format("commands", "publishFailed", ("name", name)),
+                            m => m.Format(I18nKeys.CommandsPublishFailed, ("name", name)),
                             Detail: ex.Message),
                         ex);
                 }
@@ -483,8 +483,8 @@ public sealed partial class ProjectController
             {
                 var missing = NeedsProject(ctx);
                 if (missing is not null) return missing;
-                if (!_host.Session.SupportsPublish) return static m => m.Get("commands", "requiresPublish");
-                if (_publishing) return static m => m.Get("commands", "publishInProgress");
+                if (!_host.Session.SupportsPublish) return static m => m.Get(I18nKeys.CommandsRequiresPublish);
+                if (_publishing) return static m => m.Get(I18nKeys.CommandsPublishInProgress);
                 return null;
             },
             ParamsSchema = new JsonObject
@@ -516,35 +516,35 @@ public sealed partial class ProjectController
                 if (openPath is null || !await _host.GoOnAsync(ctx)) return (false, null);
 
                 var (pickedTarget, target) = await ctx.QuickPickAsync(new QuickPickSpec<PublishTarget>(
-                    Placeholder: static m => m.Get("commands", "pickPublishTarget"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsPickPublishTarget),
                     Items:
                     [
                         new QuickPickItem<PublishTarget>(
                             Id: "desktop",
                             Value: PublishTarget.Desktop,
-                            Label: static m => m.Get("commands", "publishTargetDesktop"),
-                            Keys: static m => m.Get("commands", "publishTargetDesktopHint"),
+                            Label: static m => m.Get(I18nKeys.CommandsPublishTargetDesktop),
+                            Keys: static m => m.Get(I18nKeys.CommandsPublishTargetDesktopHint),
                             Icon: IconName.Game),
                         new QuickPickItem<PublishTarget>(
                             Id: "web",
                             Value: PublishTarget.Web,
-                            Label: static m => m.Get("commands", "publishTargetWeb"),
-                            Keys: static m => m.Get("commands", "publishTargetWebHint"),
+                            Label: static m => m.Get(I18nKeys.CommandsPublishTargetWeb),
+                            Keys: static m => m.Get(I18nKeys.CommandsPublishTargetWebHint),
                             Icon: IconName.SpaceWorld),
                     ]));
                 if (!pickedTarget) return (false, null);
 
                 var defaultName = Paths.BaseName(openPath) is { Length: > 0 } bn ? bn : DefaultProjectName;
                 var name = await ctx.InputBoxAsync(new InputBoxSpec(
-                    Placeholder: static m => m.Get("commands", "publishName"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsPublishName),
                     Value: defaultName,
                     Validate: text => ProjectNameRegex().IsMatch(text)
                         ? null
-                        : static m => m.Get("commands", "projectNameInvalid")));
+                        : static m => m.Get(I18nKeys.CommandsProjectNameInvalid)));
                 if (name is null) return (false, null);
 
                 var startDir = ParentOf(openPath);
-                var outDir = await PickFolderAsync(ctx, startDir.Length > 0 ? startDir : openPath, static (m, dir) => m.Format("commands", "publishIn", ("path", dir)));
+                var outDir = await PickFolderAsync(ctx, startDir.Length > 0 ? startDir : openPath, static (m, dir) => m.Format(I18nKeys.CommandsPublishIn, ("path", dir)));
                 if (outDir is null) return (false, null);
 
                 return (true, new JsonObject
@@ -558,7 +558,7 @@ public sealed partial class ProjectController
 
         registry.Register(new EditorCommand(
             Id: "project.reveal-published",
-            Title: static m => m.Get("commands", "projectRevealPublished"),
+            Title: static m => m.Get(I18nKeys.CommandsProjectRevealPublished),
             Run: async (_, _) =>
             {
                 if (_lastPublishedDir is not null && _host.Session.SupportsRevealPath)
@@ -569,13 +569,13 @@ public sealed partial class ProjectController
             Icon = IconName.Reveal,
             Palette = false,
             Enabled = _ => _lastPublishedDir is null || !_host.Session.SupportsRevealPath
-                ? static m => m.Get("commands", "requiresFileManager")
+                ? static m => m.Get(I18nKeys.CommandsRequiresFileManager)
                 : null,
         });
 
         registry.Register(new EditorCommand(
             Id: "project.close",
-            Title: static m => m.Get("commands", "projectClose"),
+            Title: static m => m.Get(I18nKeys.CommandsProjectClose),
             Run: async (_, _) =>
             {
                 await _host.MoveToAsync(async () =>
@@ -592,7 +592,7 @@ public sealed partial class ProjectController
 
         registry.Register(new EditorCommand(
             Id: "project.remove-recent",
-            Title: static m => m.Get("commands", "projectRemoveRecent"),
+            Title: static m => m.Get(I18nKeys.CommandsProjectRemoveRecent),
             Run: (_, args) =>
             {
                 var at = ((JsonObject)args!)["path"]!.GetValue<string>();
@@ -681,7 +681,7 @@ public sealed partial class ProjectController
             }
             catch (Exception ex)
             {
-                Func<MessageCatalog, string> text = m => m.Format("start", "notAProject", ("path", path));
+                Func<MessageCatalog, string> text = m => m.Format(I18nKeys.StartNotAProject, ("path", path));
                 _problem = (text, at);
                 _host.Rebuild();
                 throw new CommandException(ex.Message, new EditorToast(ToastKind.Error, text, Detail: ex.Message), ex);
@@ -697,7 +697,7 @@ public sealed partial class ProjectController
         var path = await _host.Session.CreateAsync(project);
         if (path is null)
         {
-            Func<MessageCatalog, string> text = m => m.Format("start", "alreadyExists", ("name", project.Name));
+            Func<MessageCatalog, string> text = m => m.Format(I18nKeys.StartAlreadyExists, ("name", project.Name));
             _problem = (text, StartProblemLocation.Form);
             _host.Rebuild();
             throw new CommandException(
@@ -737,7 +737,7 @@ public sealed partial class ProjectController
                 items.Add(new QuickPickItem<FolderChoice>(
                     "..",
                     new FolderChoice(null, listing.Parent),
-                    static m => m.Get("commands", "parentFolder"),
+                    static m => m.Get(I18nKeys.CommandsParentFolder),
                     IconName.Up));
             }
             foreach (var folder in listing.Folders)
@@ -751,7 +751,7 @@ public sealed partial class ProjectController
             }
 
             var (picked, choice) = await ctx.QuickPickAsync(new QuickPickSpec<FolderChoice>(
-                Placeholder: static m => m.Get("commands", "searchFolders"),
+                Placeholder: static m => m.Get(I18nKeys.CommandsSearchFolders),
                 Items: items));
             if (!picked || choice is null) return null;
             if (choice.Use is not null) return choice.Use;

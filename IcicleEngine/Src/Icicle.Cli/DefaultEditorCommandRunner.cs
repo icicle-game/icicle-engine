@@ -4,6 +4,7 @@ using System.Threading.Channels;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor;
+using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
 using Icicle.IO;
@@ -106,7 +107,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 NotAProject: target.NotAProject,
                 VfxGraph: target.Files?.VfxGraph,
                 Assets: target.Files?.Assets,
-                ThumbnailTexture: reference => host.WindowTextures.Get(PanelCatalog.EditedApp, $"thumbnail:{reference}")));
+                ThumbnailTexture: reference => ResolveThumbnailTexture(host, PanelCatalog.EditedApp, reference)));
 
         var initialW = launch.Window?.Width ?? DefaultServeWidth;
         var initialH = launch.Window?.Height ?? DefaultServeHeight;
@@ -233,9 +234,20 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
             {
                 var uiRuntime = ctx.World.GetObjectResource<UiRuntime>(UiRuntime.Resource);
                 if (uiRuntime is not null)
-                    uiRuntime.WindowTextures = (appId, windowId) => host.WindowTextures.Get(appId, windowId);
+                    uiRuntime.WindowTextures = (appId, windowId) => ResolveWindowOrThumbnailTexture(host, appId, windowId);
             });
     }
+
+    private static IGpuTexture? ResolveThumbnailTexture(NativeAppHost host, string appId, string reference) =>
+        host.WindowTextures.Get(appId, Thumbnailers.SharedTextureKey(reference))
+        ?? (host.TryGetApp(appId) is { } app ? Thumbnailers.GetSharedTexture(app, reference) : null);
+
+    private static IGpuTexture? ResolveWindowOrThumbnailTexture(NativeAppHost host, string appId, string windowId) =>
+        host.WindowTextures.Get(appId, windowId)
+        ?? (windowId.StartsWith(Thumbnailers.SharedTexturePrefix, StringComparison.Ordinal) &&
+            host.TryGetApp(appId) is { } app
+                ? Thumbnailers.GetSharedTexture(app, windowId[Thumbnailers.SharedTexturePrefix.Length..])
+                : null);
 
     /// <summary>
     /// Creates an in-process <see cref="IVersionedRpcTransport"/>-backed <see cref="ProtocolSend"/> bound to

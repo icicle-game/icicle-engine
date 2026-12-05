@@ -61,7 +61,7 @@ public sealed class GameCode
         ArgumentNullException.ThrowIfNull(registry);
         registry.Register(new EditorCommand(
             Id: "project.rebuild",
-            Title: static m => m.Get("commands", "projectRebuild"),
+            Title: static m => m.Get(I18nKeys.CommandsProjectRebuild),
             Run: async (_, _) =>
             {
                 await WaitBuiltAsync();
@@ -129,7 +129,7 @@ public sealed class GameCode
 
         LastError = null;
         _options.Dismiss(FailedToastKey);
-        _options.Status(static m => m.Get("commands", "rebuilt"));
+        _options.Status(static m => m.Get(I18nKeys.CommandsRebuilt));
     }
 
     private async Task<JsonObject?> FindMainAppAsync()
@@ -165,7 +165,7 @@ public sealed class GameCode
 
     private static EditorToast BuildFailedToast(string detail) => new(
         ToastKind.Error,
-        static m => m.Get("commands", "rebuildFailed"),
+        static m => m.Get(I18nKeys.CommandsRebuildFailed),
         Detail: detail,
         Actions: ["project.rebuild"],
         Key: FailedToastKey);

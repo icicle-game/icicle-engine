@@ -248,6 +248,7 @@ internal sealed class RendererState : IDisposable
     public Func<bool>? IsStale { get; set; }
     public Dictionary<string, ScreenLayout> ScreenLayouts { get; } = new(StringComparer.Ordinal);
     public IReadOnlyDictionary<int, IGpuTexture> Images => _images;
+    public ThumbnailTextureCache ThumbnailTextures { get; } = new();
 
     public bool IsDown => Rebuilding || Failed is not null;
     public RenderGraph Graph => _graph ??= _createGraph();
@@ -334,6 +335,7 @@ internal sealed class RendererState : IDisposable
             tex.Dispose();
         }
         _images.Clear();
+        ThumbnailTextures.Dispose();
         Windows.DisposeOwnTextures();
         _graph?.Dispose();
         Textures.Dispose();

@@ -57,9 +57,9 @@ public static class LogSourceExtensions
 
     public static string DisplayName(this LogSource source, MessageCatalog messages) => source switch
     {
-        LogSource.Game => messages.Get("console", "sourceGame"),
-        LogSource.Play => messages.Get("console", "sourcePlay"),
-        LogSource.Editor => messages.Get("console", "sourceEditor"),
+        LogSource.Game => messages.Get(I18nKeys.ConsoleSourceGame),
+        LogSource.Play => messages.Get(I18nKeys.ConsoleSourcePlay),
+        LogSource.Editor => messages.Get(I18nKeys.ConsoleSourceEditor),
         _ => throw new ArgumentOutOfRangeException(nameof(source), source, null),
     };
 }
@@ -179,7 +179,7 @@ public sealed class ConsolePanel : IEditorPanel
         _filter = new PanelFilter(new PanelFilterOptions(
             Panel: PanelIds.Console,
             Key: FilterKey,
-            Name: static m => m.Get("console", "filter"),
+            Name: static m => m.Get(I18nKeys.ConsoleFilter),
             Surface: options.Surface,
             Rebuild: Bump,
             FocusList: () => _list.FocusList()));
@@ -345,7 +345,7 @@ public sealed class ConsolePanel : IEditorPanel
         var copied = FormatLines(rows);
         _options.Surface()?.Copy(copied);
         var count = rows.Count;
-        ctx.Status(m => m.Format("console", "copied", ("count", count)));
+        ctx.Status(m => m.Format(I18nKeys.ConsoleCopied, ("count", count)));
         return new JsonObject
         {
             ["text"] = copied,
@@ -403,7 +403,7 @@ public sealed class ConsolePanel : IEditorPanel
                     Background = tint ?? t.Color.Surface.Raised,
                     Color = t.Color.Text.Secondary,
                 },
-                Text = new UiText(msg.Format("console", "repeated", ("count", g.Count)), captionMono),
+                Text = new UiText(msg.Format(I18nKeys.ConsoleRepeated, ("count", g.Count)), captionMono),
             });
         }
         bodyChildren.Add(new UiNode
@@ -546,7 +546,7 @@ public sealed class ConsolePanel : IEditorPanel
         _lastFocused = string.Equals(_options.Surface()?.FocusedPanel(), PanelIds.Console, StringComparison.Ordinal);
         var snap = Current();
         var inner = snap.Rows.Count == 0
-            ? EditorControls.EmptyState(ctx, ListKey, msg.Get("console", _groups.Count == 0 ? "empty" : "noMatches"))
+            ? EditorControls.EmptyState(ctx, ListKey, msg.Get(_groups.Count == 0 ? I18nKeys.ConsoleEmpty : I18nKeys.ConsoleNoMatches))
             : UiTree.VirtualList(
                 key: ListKey,
                 count: snap.Rows.Count,
@@ -554,7 +554,7 @@ public sealed class ConsolePanel : IEditorPanel
                 row: i => BuildRow(ctx, snap.Rows[i]),
                 style: new UiStyle { FlexGrow = 1.0, FlexBasis = 0.0, MinHeight = 0.0 });
 
-        var body = _list.Node(inner with { Name = msg.Get("panels", "console") });
+        var body = _list.Node(inner with { Name = msg.Get(I18nKeys.PanelsConsole) });
         return new UiNode
         {
             Key = "console",
@@ -594,7 +594,7 @@ public sealed class ConsolePanel : IEditorPanel
                     Checked = on ? UiCheckedState.Checked : UiCheckedState.Unchecked,
                     Disabled = off ? true : null,
                 },
-                Tooltip = new UiTooltip(name, Reason: off ? msg.Get("commands", "availableWhilePlaying") : null),
+                Tooltip = new UiTooltip(name, Reason: off ? msg.Get(I18nKeys.CommandsAvailableWhilePlaying) : null),
                 Style = new UiStyle
                 {
                     Height = t.Size.Control,
@@ -628,7 +628,7 @@ public sealed class ConsolePanel : IEditorPanel
         {
             Key = "console-sources",
             Role = UiRole.Group,
-            Name = msg.Get("console", "source"),
+            Name = msg.Get(I18nKeys.ConsoleSource),
             Style = new UiStyle
             {
                 FlexDirection = FlexDirection.Row,
@@ -685,7 +685,7 @@ public sealed class ConsolePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "console.filter",
-            Title: static m => m.Get("commands", "consoleFilter"),
+            Title: static m => m.Get(I18nKeys.CommandsConsoleFilter),
             Run: async (ctx, args) =>
             {
                 if (args is JsonObject obj)
@@ -717,14 +717,14 @@ public sealed class ConsolePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "console.source",
-            Title: static m => m.Get("commands", "consoleSource"),
+            Title: static m => m.Get(I18nKeys.CommandsConsoleSource),
             Run: (_, args) =>
             {
                 var raw = ((JsonObject)args!)["source"]!.GetValue<string>();
                 if (!LogSourceExtensions.TryParse(raw, out var next))
                     throw new InvalidOperationException($"Unknown console source \"{raw}\".");
                 if (next == LogSource.Play && !_options.Playing())
-                    throw new InvalidOperationException(MessageCatalog.EnUs.Get("commands", "availableWhilePlaying"));
+                    throw new InvalidOperationException(MessageCatalog.EnUs.Get(I18nKeys.CommandsAvailableWhilePlaying));
                 ShownSource();
                 _chosen = next;
                 Bump();
@@ -743,7 +743,7 @@ public sealed class ConsolePanel : IEditorPanel
                         Label: m => id.DisplayName(m));
                 }).ToArray();
                 var (picked, val) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
-                    Placeholder: static m => m.Get("console", "searchSources"),
+                    Placeholder: static m => m.Get(I18nKeys.ConsoleSearchSources),
                     Items: items,
                     ActiveId: ShownSource().ToProtocolName()));
                 return picked && val is not null ? (true, (JsonNode)val) : (false, null);
@@ -752,7 +752,7 @@ public sealed class ConsolePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "console.clear",
-            Title: static m => m.Get("commands", "consoleClear"),
+            Title: static m => m.Get(I18nKeys.CommandsConsoleClear),
             Run: (_, _) =>
             {
                 Sync();
@@ -767,7 +767,7 @@ public sealed class ConsolePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "console.copy",
-            Title: static m => m.Get("commands", "consoleCopy"),
+            Title: static m => m.Get(I18nKeys.CommandsConsoleCopy),
             Run: (ctx, _) =>
             {
                 var chosen = new HashSet<long>(_selection.Ids);
@@ -777,12 +777,12 @@ public sealed class ConsolePanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             Id: "console.copy-all",
-            Title: static m => m.Get("commands", "consoleCopyAll"),
+            Title: static m => m.Get(I18nKeys.CommandsConsoleCopyAll),
             Run: (ctx, _) => Task.FromResult<JsonNode?>(CopyRows(ctx, Current().Rows))));
 
         commands.Register(new EditorCommand(
             Id: "console.select-all",
-            Title: static m => m.Get("commands", "consoleSelectAll"),
+            Title: static m => m.Get(I18nKeys.CommandsConsoleSelectAll),
             Run: (_, _) =>
             {
                 _selection = SelectionOps.Of(Current().Ids);

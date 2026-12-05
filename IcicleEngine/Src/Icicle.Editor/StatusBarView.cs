@@ -136,9 +136,9 @@ public static class StatusBarView
         // 1. Play state.
         var (playTitle, playDot, playColor) = view.Play switch
         {
-            PlayState.Running => (msg.Get("shell", "playStatePlaying"), (UiColor?)t.Color.Play.Running, (UiColor?)null),
-            PlayState.Paused => (msg.Get("shell", "playStatePaused"), (UiColor?)t.Color.Play.Paused, (UiColor?)null),
-            _ => (msg.Get("shell", "playStateEdit"), (UiColor?)null, (UiColor?)t.Color.Text.Tertiary),
+            PlayState.Running => (msg.Get(I18nKeys.ShellPlayStatePlaying), (UiColor?)t.Color.Play.Running, (UiColor?)null),
+            PlayState.Paused => (msg.Get(I18nKeys.ShellPlayStatePaused), (UiColor?)t.Color.Play.Paused, (UiColor?)null),
+            _ => (msg.Get(I18nKeys.ShellPlayStateEdit), (UiColor?)null, (UiColor?)t.Color.Text.Tertiary),
         };
         var playText = Caption(playTitle);
         items.Add((
@@ -161,7 +161,7 @@ public static class StatusBarView
                     },
                     new UiNode { Key = "label", Text = playText },
                 ],
-                tooltip: new UiTooltip(msg.Get("shell", "playState")),
+                tooltip: new UiTooltip(msg.Get(I18nKeys.ShellPlayState)),
                 extraStyle: playColor.HasValue ? new UiStyle { Color = playColor } : null)));
 
         // 2. Receipt, else code error or newest warning/error.
@@ -185,7 +185,7 @@ public static class StatusBarView
                 Item(
                     msgKey,
                     [new UiNode { Key = "label", Text = message }],
-                    tooltip: new UiTooltip(content, Description: msg.Get("shell", "openConsole")),
+                    tooltip: new UiTooltip(content, Description: msg.Get(I18nKeys.ShellOpenConsole)),
                     name: content,
                     command: "panel.focus.console",
                     presence: UiPresenceMode.Fade,
@@ -200,7 +200,7 @@ public static class StatusBarView
         // 3. Error / warning counts.
         (double Width, UiNode Node) CountChip(string key, int n, IconName icon, UiColor color)
         {
-            var txt = Caption(msg.Format("shell", "count", ("n", n)));
+            var txt = Caption(msg.Format(I18nKeys.ShellCount, ("n", n)));
             return (
                 IconSize + 4.0 + measure(txt),
                 new UiNode
@@ -232,8 +232,8 @@ public static class StatusBarView
             Item(
                 "counts",
                 [errChip.Node, warnChip.Node],
-                tooltip: new UiTooltip(msg.Get("shell", "errorsAndWarnings"), Description: msg.Get("shell", "openConsole")),
-                name: msg.Get("shell", "errorsAndWarnings"),
+                tooltip: new UiTooltip(msg.Get(I18nKeys.ShellErrorsAndWarnings), Description: msg.Get(I18nKeys.ShellOpenConsole)),
+                name: msg.Get(I18nKeys.ShellErrorsAndWarnings),
                 command: "console.filter",
                 args: filterArgs,
                 extraStyle: new UiStyle { Gap = Pad })));
@@ -247,8 +247,8 @@ public static class StatusBarView
             AddPlain(
                 StatusItemKey.Jobs,
                 "jobs",
-                Caption(msg.Format("shell", "importing", ("done", jobs.Done), ("total", jobs.Total))),
-                new UiTooltip(msg.Get("shell", "backgroundJobs"), Description: msg.Get("shell", "openConsole")),
+                Caption(msg.Format(I18nKeys.ShellImporting, ("done", jobs.Done), ("total", jobs.Total))),
+                new UiTooltip(msg.Get(I18nKeys.ShellBackgroundJobs), Description: msg.Get(I18nKeys.ShellOpenConsole)),
                 command: "panel.focus.console");
         }
 
@@ -256,20 +256,20 @@ public static class StatusBarView
         AddPlain(
             StatusItemKey.Selection,
             "selection",
-            Caption(msg.Format("shell", "entities", ("selected", view.Selected), ("entities", view.Entities))),
-            new UiTooltip(msg.Get("shell", "selection"), Description: msg.Get("shell", "selectionHint")));
+            Caption(msg.Format(I18nKeys.ShellEntities, ("selected", view.Selected), ("entities", view.Entities))),
+            new UiTooltip(msg.Get(I18nKeys.ShellSelection), Description: msg.Get(I18nKeys.ShellSelectionHint)));
 
         // 6. FPS.
         if (feed.Fps is { } fps)
         {
             var fpsText = fps > 0.0
-                ? msg.Format("shell", "frame", ("fps", fps), ("ms", 1000.0 / fps))
-                : msg.Get("shell", "idle");
+                ? msg.Format(I18nKeys.ShellFrame, ("fps", fps), ("ms", 1000.0 / fps))
+                : msg.Get(I18nKeys.ShellIdle);
             AddPlain(
                 StatusItemKey.Frame,
                 "frame",
                 Caption(fpsText),
-                new UiTooltip(msg.Get("shell", "frameRate"), Description: msg.Get("shell", "frameRateHint")),
+                new UiTooltip(msg.Get(I18nKeys.ShellFrameRate), Description: msg.Get(I18nKeys.ShellFrameRateHint)),
                 command: "settings.open",
                 args: new JsonObject { ["page"] = "viewport" });
         }
@@ -278,13 +278,13 @@ public static class StatusBarView
         if (feed.Gpu is { } gpu)
         {
             var gpuText = gpu.Software
-                ? msg.Format("shell", "softwareAdapter", ("name", gpu.Name))
-                : msg.Format("shell", "gpu", ("name", gpu.Name), ("tier", gpu.Tier));
+                ? msg.Format(I18nKeys.ShellSoftwareAdapter, ("name", gpu.Name))
+                : msg.Format(I18nKeys.ShellGpu, ("name", gpu.Name), ("tier", gpu.Tier));
             AddPlain(
                 StatusItemKey.Gpu,
                 "gpu",
                 Caption(gpuText),
-                new UiTooltip(msg.Get("shell", "gpuTitle"), Description: msg.Get("shell", "gpuHint")),
+                new UiTooltip(msg.Get(I18nKeys.ShellGpuTitle), Description: msg.Get(I18nKeys.ShellGpuHint)),
                 command: "settings.open",
                 args: new JsonObject { ["page"] = "upscaling" },
                 extra: gpu.Software ? new UiStyle { Color = t.Color.Status.Warning } : null);
@@ -297,8 +297,8 @@ public static class StatusBarView
             AddPlain(
                 StatusItemKey.Upscaler,
                 "upscaler",
-                Caption(msg.Format("shell", "upscaling", ("name", upName), ("ratio", up.RenderScale))),
-                new UiTooltip(msg.Get("shell", "upscalingTitle"), Description: msg.Get("shell", "upscalingHint")),
+                Caption(msg.Format(I18nKeys.ShellUpscaling, ("name", upName), ("ratio", up.RenderScale))),
+                new UiTooltip(msg.Get(I18nKeys.ShellUpscalingTitle), Description: msg.Get(I18nKeys.ShellUpscalingHint)),
                 command: "settings.open",
                 args: new JsonObject { ["page"] = "upscaling" });
         }
@@ -309,7 +309,7 @@ public static class StatusBarView
             AddPlain(
                 StatusItemKey.UiScale,
                 "uiScale",
-                Caption(msg.Format("shell", "uiScale", ("ratio", view.UiScale))),
+                Caption(msg.Format(I18nKeys.ShellUiScale, ("ratio", view.UiScale))),
                 ctx.CommandTooltip("view.ui-scale"),
                 command: "view.ui-scale");
         }

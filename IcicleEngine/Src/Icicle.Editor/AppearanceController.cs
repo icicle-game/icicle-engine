@@ -82,9 +82,9 @@ public sealed class AppearanceController
     public Func<MessageCatalog, string>? NewThemeReason(string id)
     {
         if (ValidateNewThemeId(id) is not null)
-            return static m => m.Get("commands", "themeIdInvalid");
+            return static m => m.Get(I18nKeys.CommandsThemeIdInvalid);
         if (Find(id) is not null)
-            return m => m.Format("commands", "themeExists", ("id", id));
+            return m => m.Format(I18nKeys.CommandsThemeExists, ("id", id));
         return null;
     }
 
@@ -114,7 +114,7 @@ public sealed class AppearanceController
                     var text = JsonNodeHelpers.TryGetString(rawLang, out var ls) ? ls : JsonUtil.ToCompactJson(rawLang);
                     _options.Toast(new EditorToast(
                         ToastKind.Warning,
-                        m => m.Format("settings", "unknownLanguage", ("value", text))));
+                        m => m.Format(I18nKeys.SettingsUnknownLanguage, ("value", text))));
                 }
                 nextLang = valid.Language ?? EditorPreferences.DefaultAppearance.Language;
             }
@@ -152,14 +152,14 @@ public sealed class AppearanceController
 
         commands.Register(new EditorCommand(
             Id: "view.theme",
-            Title: static m => m.Get("commands", "viewTheme"),
+            Title: static m => m.Get(I18nKeys.CommandsViewTheme),
             Run: async (ctx, args) =>
             {
                 var obj = (JsonObject)args!;
                 var theme = obj["theme"]!.GetValue<string>();
                 var persist = !JsonNodeHelpers.TryGetBool(obj["persist"], out var p) || p;
                 var name = Find(theme)?.Name ?? theme;
-                ctx.Status(m => m.Format("commands", "themeReceipt", ("name", name)));
+                ctx.Status(m => m.Format(I18nKeys.CommandsThemeReceipt, ("name", name)));
                 await SetAsync(new AppearancePatch(Theme: theme), persist);
                 return null;
             })
@@ -183,11 +183,11 @@ public sealed class AppearanceController
                         Id: entry.Id,
                         Value: entry.Id,
                         Label: _ => entry.Name,
-                        DisabledReason: entry.Definition is null ? static m => m.Get("commands", "themeUnusable") : null,
+                        DisabledReason: entry.Definition is null ? static m => m.Get(I18nKeys.CommandsThemeUnusable) : null,
                         Tooltip: err);
                 }).ToArray();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<string>(
-                    Placeholder: static m => m.Get("commands", "searchThemes"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsSearchThemes),
                     Items: items,
                     ActiveId: _current.Theme,
                     OnActive: id => EditorAsync.Track(SetAsync(new AppearancePatch(Theme: id), persist: false), "appearance.preview_theme"),
@@ -200,7 +200,7 @@ public sealed class AppearanceController
 
         commands.Register(new EditorCommand(
             Id: "view.new-theme",
-            Title: static m => m.Get("commands", "viewNewTheme"),
+            Title: static m => m.Get(I18nKeys.CommandsViewNewTheme),
             Run: async (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -227,7 +227,7 @@ public sealed class AppearanceController
             Ask = async ctx =>
             {
                 var id = await ctx.InputBoxAsync(new InputBoxSpec(
-                    Placeholder: static m => m.Get("commands", "newThemeId"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsNewThemeId),
                     Validate: NewThemeReason));
                 return id is not null ? (true, new JsonObject { ["id"] = id }) : (false, null);
             },
@@ -235,7 +235,7 @@ public sealed class AppearanceController
 
         commands.Register(new EditorCommand(
             Id: "view.save-theme",
-            Title: static m => m.Get("commands", "viewSaveTheme"),
+            Title: static m => m.Get(I18nKeys.CommandsViewSaveTheme),
             Run: async (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -303,7 +303,7 @@ public sealed class AppearanceController
 
         commands.Register(new EditorCommand(
             Id: "view.edit-theme",
-            Title: static m => m.Get("commands", "viewEditTheme"),
+            Title: static m => m.Get(I18nKeys.CommandsViewEditTheme),
             Run: async (_, args) =>
             {
                 if (args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["theme"], out var theme) &&
@@ -326,7 +326,7 @@ public sealed class AppearanceController
 
         commands.Register(new EditorCommand(
             Id: "view.delete-theme",
-            Title: static m => m.Get("commands", "viewDeleteTheme"),
+            Title: static m => m.Get(I18nKeys.CommandsViewDeleteTheme),
             Run: async (_, args) =>
             {
                 var id = ((JsonObject)args!)["id"]!.GetValue<string>();
@@ -347,7 +347,7 @@ public sealed class AppearanceController
 
         commands.Register(new EditorCommand(
             Id: "view.language",
-            Title: static m => m.Get("commands", "viewLanguage"),
+            Title: static m => m.Get(I18nKeys.CommandsViewLanguage),
             Run: async (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -372,7 +372,7 @@ public sealed class AppearanceController
                     Value: lang,
                     Label: LanguageLabel(lang))).ToArray();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<string>(
-                    Placeholder: static m => m.Get("commands", "searchLanguages"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsSearchLanguages),
                     Items: items,
                     ActiveId: _current.Language));
                 return picked && value is not null
@@ -383,7 +383,7 @@ public sealed class AppearanceController
 
         commands.Register(new EditorCommand(
             Id: "view.density",
-            Title: static m => m.Get("commands", "viewDensity"),
+            Title: static m => m.Get(I18nKeys.CommandsViewDensity),
             Run: async (_, args) =>
             {
                 Density next;
@@ -406,7 +406,7 @@ public sealed class AppearanceController
         foreach (var s in EditorPreferences.UiScales) scaleEnum.Add((JsonNode?)JsonValue.Create(s));
         commands.Register(new EditorCommand(
             Id: "view.ui-scale",
-            Title: static m => m.Get("commands", "viewUiScale"),
+            Title: static m => m.Get(I18nKeys.CommandsViewUiScale),
             Run: async (_, args) =>
             {
                 JsonNodeHelpers.TryGetDouble(((JsonObject)args!)["scale"], out var scale);
@@ -422,9 +422,9 @@ public sealed class AppearanceController
                 var items = EditorPreferences.UiScales.Select(s => new QuickPickItem<double>(
                     Id: s.ToString(CultureInfo.InvariantCulture),
                     Value: s,
-                    Label: m => m.Format("shell", "uiScale", ("ratio", s)))).ToArray();
+                    Label: m => m.Format(I18nKeys.ShellUiScale, ("ratio", s)))).ToArray();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<double>(
-                    Placeholder: static m => m.Get("commands", "searchUiScales"),
+                    Placeholder: static m => m.Get(I18nKeys.CommandsSearchUiScales),
                     Items: items,
                     ActiveId: _current.UiScale.ToString(CultureInfo.InvariantCulture)));
                 return picked ? (true, new JsonObject { ["scale"] = value }) : (false, null);
@@ -472,7 +472,7 @@ public sealed class AppearanceController
 
         commands.Register(new EditorCommand(
             Id: "view.zoom-reset",
-            Title: static m => m.Get("commands", "viewZoomReset"),
+            Title: static m => m.Get(I18nKeys.CommandsViewZoomReset),
             Run: async (_, _) =>
             {
                 await SetAsync(new AppearancePatch(UiScale: 1.0));
@@ -481,7 +481,7 @@ public sealed class AppearanceController
 
         commands.Register(new EditorCommand(
             Id: "view.reduce-motion",
-            Title: static m => m.Get("commands", "viewReduceMotion"),
+            Title: static m => m.Get(I18nKeys.CommandsViewReduceMotion),
             Run: async (_, args) =>
             {
                 var next = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["enabled"], out var en)
@@ -598,7 +598,7 @@ public sealed class AppearanceController
     {
         var sysName = EditorLocales.LanguageNames.TryGetValue(_systemLocale, out var n) ? n : _systemLocale;
         return language == EditorLocales.System
-            ? m => m.Format("settings", "languageSystem", ("name", sysName))
+            ? m => m.Format(I18nKeys.SettingsLanguageSystem, ("name", sysName))
             : _ => EditorLocales.LanguageNames.TryGetValue(language, out var ln) ? ln : language;
     }
 }

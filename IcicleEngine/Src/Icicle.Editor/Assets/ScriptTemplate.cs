@@ -39,19 +39,27 @@ public static class ScriptTemplate
         }
         var raw = sb.Length > 0 ? sb.ToString() : "Script";
         var pascal = ReservedNames.Contains(raw) ? $"{raw}Component" : raw;
+        var componentType = pascal.EndsWith("Component", StringComparison.Ordinal) ? $"{pascal}Data" : $"{pascal}Component";
         var camel = char.ToLowerInvariant(pascal[0]) + pascal[1..];
 
         return $$"""
+            using System;
+            using System.Numerics;
             using Icicle.Core;
 
             namespace Game;
 
+            /// <summary>Component data for <see cref="{{pascal}}"/>.</summary>
+            [IcicleComponent("game.{{pascal}}")]
+            public partial struct {{componentType}}
+            {
+                public float Speed;
+            }
+
             /// <summary>Register <see cref="Component"/> and <see cref="System"/> in your game plugin.</summary>
             public static class {{pascal}}
             {
-                public static ComponentDefinition Component { get; } = ComponentDefinition.Define(
-                    "game.{{pascal}}",
-                    ComponentSchema.Create(("speed", FieldSchema.F32.Default(0f))));
+                public static ComponentDefinition<{{componentType}}> Component => {{componentType}}.Definition;
 
                 public static SystemDefinition System { get; } = SystemDefinition.Define(
                     "game.{{camel}}",
@@ -63,13 +71,20 @@ public static class ScriptTemplate
                     },
                     run: static ctx =>
                     {
-                        var dt = (float)ctx.ReadResource("time")["dt"]!;
-                        ctx.Query("q").ForEach((_, row) =>
+                        var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+                        ctx.Query("q").ForEachChunk((chunk, from, to) =>
                         {
-                            var speed = row.GetField<float>(Component, "speed");
-                            var pos = row.GetField<float[]>(CoreComponents.Transform, "translation");
-                            pos[1] += speed * dt;
-                            row.SetField(CoreComponents.Transform, "translation", pos);
+                            if (!chunk.TryGetColumn(Component, out var col) ||
+                                !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
+                            {
+                                return;
+                            }
+                            var items = col.AsSpan<{{componentType}}>();
+                            for (var i = from; i < to; i++)
+                            {
+                                var tx = txCol.Get<TransformData>(i);
+                                txCol.Set(i, tx with { Translation = tx.Translation + new Vector3(0f, items[i].Speed * dt, 0f) });
+                            }
                         });
                     });
             }

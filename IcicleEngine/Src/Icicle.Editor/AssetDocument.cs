@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Commands;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Undo;
 
 namespace Icicle.Editor;
@@ -246,7 +247,7 @@ public sealed class AssetDocument<T>
             if (options?.Rejects == true) throw;
             _options.Toast(new EditorToast(
                 ToastKind.Error,
-                m => m.Format("assets", "notSaved", ("name", _options.NameOf(Path))),
+                m => m.Format(I18nKeys.AssetsNotSaved, ("name", _options.NameOf(Path))),
                 Detail: ex.Message));
         }
     }

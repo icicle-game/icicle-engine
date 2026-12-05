@@ -135,7 +135,7 @@ public sealed class GameViewPanel : IEditorPanel
                 {
                     Key = "game-picture",
                     Role = UiRole.Image,
-                    Name = m.Get("panels", "game"),
+                    Name = m.Get(I18nKeys.PanelsGame),
                     Focusable = true,
                     DefaultFocus = true,
                     Image = new UiImage(UiImageSource.FromWindowTexture(_options.Game.Id, "main"), UiImageFit.Cover),
@@ -170,19 +170,19 @@ public sealed class GameViewPanel : IEditorPanel
                     },
                     Children =
                     [
-                        EditorControls.ChromeGroup(t, "game-size", m.Get("viewport", "gameGroup"),
+                        EditorControls.ChromeGroup(t, "game-size", m.Get(I18nKeys.ViewportGameGroup),
                         [
                             EditorControls.ChromeButton(t, new ChromeButtonSpec(
                                 Key: "size",
                                 Label: SizeLabel(m, _size),
                                 Chevron: true,
-                                Tooltip: ctx.CommandTooltip("game.size") with { Title = m.Get("viewport", "gameSize") },
+                                Tooltip: ctx.CommandTooltip("game.size") with { Title = m.Get(I18nKeys.ViewportGameSize) },
                                 OnClick: () => RunCommand("game.size"))),
                             EditorControls.ChromeButton(t, new ChromeButtonSpec(
                                 Key: "scale",
-                                Label: m.Format("viewport", "gameRatio", ("ratio", FormatScale(_scale))),
+                                Label: m.Format(I18nKeys.ViewportGameRatio, ("ratio", FormatScale(_scale))),
                                 Chevron: true,
-                                Tooltip: ctx.CommandTooltip("game.scale") with { Title = m.Get("viewport", "gameScale") },
+                                Tooltip: ctx.CommandTooltip("game.scale") with { Title = m.Get(I18nKeys.ViewportGameScale) },
                                 OnClick: () => RunCommand("game.scale"))),
                         ]),
                     ],
@@ -198,11 +198,11 @@ public sealed class GameViewPanel : IEditorPanel
                     },
                     Children =
                     [
-                        EditorControls.ChromeGroup(t, "game-display", m.Get("viewport", "groupDisplay"),
+                        EditorControls.ChromeGroup(t, "game-display", m.Get(I18nKeys.ViewportGroupDisplay),
                         [
                             EditorControls.ChromeButton(t, new ChromeButtonSpec(
                                 Key: "stats",
-                                Label: m.Get("viewport", "gameStats"),
+                                Label: m.Get(I18nKeys.ViewportGameStats),
                                 On: _showStats,
                                 Tooltip: ctx.CommandTooltip("game.toggle-stats"),
                                 OnClick: () => RunCommand("game.toggle-stats"))),
@@ -223,7 +223,7 @@ public sealed class GameViewPanel : IEditorPanel
             new UiNode
             {
                 Key = "release",
-                Text = new UiText(ctx.Messages.Get("viewport", "gameRelease"), EditorControls.TextStyleOf(ctx.Tokens.Type.Caption)),
+                Text = new UiText(ctx.Messages.Get(I18nKeys.ViewportGameRelease), EditorControls.TextStyleOf(ctx.Tokens.Type.Caption)),
                 Style = new UiStyle
                 {
                     Color = ctx.Tokens.Color.Text.Tertiary,
@@ -321,7 +321,7 @@ public sealed class GameViewPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "game.size",
-            m => m.Get("viewport", "gameSetSize"),
+            m => m.Get(I18nKeys.ViewportGameSetSize),
             (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -346,7 +346,7 @@ public sealed class GameViewPanel : IEditorPanel
                     new JsonObject { ["size"] = id },
                     m => SizeLabel(m, id))).ToArray();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
-                    m => m.Get("viewport", "gameSearchSizes"),
+                    m => m.Get(I18nKeys.ViewportGameSearchSizes),
                     items,
                     ActiveId: _size));
                 return (picked, value);
@@ -355,7 +355,7 @@ public sealed class GameViewPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "game.toggle-stats",
-            m => m.Get("viewport", "showStats"),
+            m => m.Get(I18nKeys.ViewportShowStats),
             (_, args) =>
             {
                 _showStats = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["visible"], out var v)
@@ -374,7 +374,7 @@ public sealed class GameViewPanel : IEditorPanel
 
         commands.Register(new EditorCommand(
             "game.scale",
-            m => m.Get("viewport", "gameSetScale"),
+            m => m.Get(I18nKeys.ViewportGameSetScale),
             (_, args) =>
             {
                 var obj = (JsonObject)args!;
@@ -397,9 +397,9 @@ public sealed class GameViewPanel : IEditorPanel
                 var items = Scales.Select(ratio => new QuickPickItem<JsonNode>(
                     FormatScale(ratio),
                     new JsonObject { ["scale"] = ratio },
-                    m => m.Format("viewport", "gameRatio", ("ratio", FormatScale(ratio))))).ToArray();
+                    m => m.Format(I18nKeys.ViewportGameRatio, ("ratio", FormatScale(ratio))))).ToArray();
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonNode>(
-                    m => m.Get("viewport", "gameSearchScales"),
+                    m => m.Get(I18nKeys.ViewportGameSearchScales),
                     items,
                     ActiveId: FormatScale(_scale)));
                 return (picked, value);
@@ -443,7 +443,7 @@ public sealed class GameViewPanel : IEditorPanel
             Children = btnChildren,
             OnClick = _ => RunCommand("play.toggle"),
         };
-        return EditorControls.EmptyState(ctx, "game", m.Get("viewport", "gameNotPlaying"), actions: [playBtn]);
+        return EditorControls.EmptyState(ctx, "game", m.Get(I18nKeys.ViewportGameNotPlaying), actions: [playBtn]);
     }
 
     private void HandInput()
@@ -528,18 +528,18 @@ public sealed class GameViewPanel : IEditorPanel
 
     private static string SizeLabel(MessageCatalog m, string size)
     {
-        if (size == "free") return m.Get("viewport", "gameFree");
+        if (size == "free") return m.Get(I18nKeys.ViewportGameFree);
         var cIdx = size.IndexOf(':', StringComparison.Ordinal);
         if (cIdx > 0)
         {
-            return m.Format("viewport", "gameAspect",
+            return m.Format(I18nKeys.ViewportGameAspect,
                 ("width", size[..cIdx]),
                 ("height", size[(cIdx + 1)..]));
         }
         var xIdx = size.IndexOf('x', StringComparison.Ordinal);
         if (xIdx > 0)
         {
-            return m.Format("viewport", "gameResolution",
+            return m.Format(I18nKeys.ViewportGameResolution,
                 ("width", size[..xIdx]),
                 ("height", size[(xIdx + 1)..]));
         }
