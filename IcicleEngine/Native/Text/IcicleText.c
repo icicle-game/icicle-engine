@@ -1,5 +1,5 @@
 // The Text Engine's C side: FreeType rasterizes, HarfBuzz shapes, both on the same font bytes and
-// the same variation coordinates. Compiled to a wasi-sdk reactor by IcicleEngine/Scripts/BuildTextWasm.sh.
+// the same variation coordinates. Compiled to a standalone WASM module (Emscripten) by IcicleEngine/Scripts/BuildTextWasm.sh.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

@@ -2745,15 +2745,32 @@ export function textVersion() {
   return readCString(x.memory, x.itx_version());
 }
 
+function allocTextSlot(table) {
+  for (let i = 0; i < table.length; i++) {
+    if (!table[i]) return i;
+  }
+  return table.length;
+}
+
+function resolveRawFace(id) {
+  const rec = id >= 0 && id < textFaces.length ? textFaces[id] : null;
+  return rec ? rec.raw : (id | 0);
+}
+
+function resolveRawInst(id) {
+  const rec = id >= 0 && id < textInstances.length ? textInstances[id] : null;
+  return rec ? rec.raw : (id | 0);
+}
+
 export function textLoadFace(bytes, index, hinting) {
   const x = requireTextExports();
   const view = asByteView(bytes);
   return wrapWasmCall(() => {
     const { face, at } = openFaceRaw(x, view, index, hinting);
-    if (face >= 0) {
-      textFaces[face] = { at, length: view.byteLength, index: index >>> 0, hinting: hinting ? 1 : 0 };
-    }
-    return face;
+    if (face < 0) return face;
+    const extId = !textFaces[face] ? face : allocTextSlot(textFaces);
+    textFaces[extId] = { raw: face, at, length: view.byteLength, index: index >>> 0, hinting: hinting ? 1 : 0 };
+    return extId;
   });
 }
 
@@ -2761,9 +2778,10 @@ export function textFaceUnload(faceHandle) {
   const x = requireTextExports();
   const id = faceHandle | 0;
   return wrapWasmCall(() => {
-    const rc = x.itx_face_unload(id);
+    const rec = id >= 0 && id < textFaces.length ? textFaces[id] : null;
+    const rc = x.itx_face_unload(rec ? rec.raw : id);
     if (rc === 0) {
-      if (id >= 0 && id < textFaces.length) textFaces[id] = null;
+      if (rec) textFaces[id] = null;
       for (let i = 0; i < textInstances.length; i++) {
         if (textInstances[i]?.face === id) textInstances[i] = null;
       }
@@ -2774,12 +2792,17 @@ export function textFaceUnload(faceHandle) {
 
 export function textGetInstance(face, wght, opsz) {
   const x = requireTextExports();
+  const extFace = face | 0;
   return wrapWasmCall(() => {
-    const inst = x.itx_instance(face | 0, wght, opsz);
-    if (inst >= 0) {
-      textInstances[inst] = { face: face | 0, wght, opsz };
+    const rawFace = resolveRawFace(extFace);
+    const inst = x.itx_instance(rawFace, wght, opsz);
+    if (inst < 0) return inst;
+    for (let i = 0; i < textInstances.length; i++) {
+      if (textInstances[i]?.raw === inst) return i;
     }
-    return inst;
+    const extId = !textInstances[inst] ? inst : allocTextSlot(textInstances);
+    textInstances[extId] = { raw: inst, face: extFace, wght, opsz };
+    return extId;
   });
 }
 
@@ -2817,7 +2840,7 @@ export function textShape(inst, textOrUtf16Bytes, features, script, lang) {
     const prep = prepareShapeInputs(x, isString, textOrUtf16Bytes, utf16View, charLen, featStr, langStr, 0);
     if (!prep) return new Int32Array(0);
 
-    const count = x.itx_shape(inst | 0, prep.utf16Ptr, charLen >>> 0, prep.featPtr, script >>> 0, prep.langPtr);
+    const count = x.itx_shape(resolveRawInst(inst | 0), prep.utf16Ptr, charLen >>> 0, prep.featPtr, script >>> 0, prep.langPtr);
     if (count <= 0) return new Int32Array(0);
     const bufPtr = x.itx_shape_buffer();
     if (!bufPtr) return new Int32Array(0);
@@ -2840,7 +2863,7 @@ export function textShapeInto(inst, textOrUtf16Bytes, features, script, lang, de
     if (!prep) return -1;
 
     const count = x.itx_shape_into(
-      inst | 0,
+      resolveRawInst(inst | 0),
       prep.utf16Ptr,
       charLen >>> 0,
       prep.featPtr,
@@ -2860,7 +2883,7 @@ export function textShapeInto(inst, textOrUtf16Bytes, features, script, lang, de
 
 export function textGlyphFor(inst, codePoint) {
   const x = requireTextExports();
-  return wrapWasmCall(() => x.itx_glyph_for(inst | 0, codePoint >>> 0));
+  return wrapWasmCall(() => x.itx_glyph_for(resolveRawInst(inst | 0), codePoint >>> 0));
 }
 
 export function textScriptFor(codePoint) {
@@ -2893,7 +2916,11 @@ export function textAnalyzeCodepoints(codePointBytes, instanceBytes, scriptBytes
 
     new Uint8Array(x.memory.buffer, cpPtr, cpBytesLen).set(cpView.subarray(0, cpBytesLen));
     if (wantCov) {
-      new Uint8Array(x.memory.buffer, instPtr, instBytesLen).set(instView.subarray(0, instBytesLen));
+      const srcDv = new DataView(instView.buffer, instView.byteOffset, instBytesLen);
+      const dstDv = new DataView(x.memory.buffer, instPtr, instBytesLen);
+      for (let i = 0; i < instCount; i++) {
+        dstDv.setInt32(i * 4, resolveRawInst(srcDv.getInt32(i * 4, true)), true);
+      }
     }
     const rc = x.itx_analyze_codepoints(
       cpPtr,
@@ -2921,7 +2948,7 @@ export function textMetrics(inst) {
       textScratch.metricsPtr = x.itx_alloc(24);
       if (!textScratch.metricsPtr) return new Int32Array(0);
     }
-    x.itx_metrics(inst | 0, textScratch.metricsPtr);
+    x.itx_metrics(resolveRawInst(inst | 0), textScratch.metricsPtr);
     return new Int32Array(x.memory.buffer, textScratch.metricsPtr, 6).slice();
   });
 }
@@ -2929,7 +2956,7 @@ export function textMetrics(inst) {
 export function textRasterize(inst, glyphId, size26_6, bin) {
   const x = requireTextExports();
   return wrapWasmCall(() => {
-    const ptr = x.itx_raster(inst | 0, glyphId >>> 0, size26_6 >>> 0, bin >>> 0);
+    const ptr = x.itx_raster(resolveRawInst(inst | 0), glyphId >>> 0, size26_6 >>> 0, bin >>> 0);
     if (!ptr) return new Uint8Array(0);
     const hdr = new DataView(x.memory.buffer, ptr, 16);
     const width = hdr.getInt32(0, true);
@@ -2985,25 +3012,27 @@ export function textRebuild(replay) {
   if (replay && oldBuffer) {
     const prevFaces = textFaces.slice();
     const prevInsts = textInstances.slice();
-    textFaces.length = 0;
-    textInstances.length = 0;
-    const faceMap = new Map();
+    textFaces.length = prevFaces.length;
+    textFaces.fill(null);
+    textInstances.length = prevInsts.length;
+    textInstances.fill(null);
     for (let i = 0; i < prevFaces.length; i++) {
       const face = prevFaces[i];
       if (!face) continue;
       const slice = new Uint8Array(oldBuffer, face.at, face.length);
       const reopened = openFaceRaw(textExports, slice, face.index, face.hinting);
       if (reopened.face >= 0) {
-        faceMap.set(i, reopened.face);
-        textFaces[reopened.face] = { at: reopened.at, length: face.length, index: face.index, hinting: face.hinting };
+        // Keep external handle index `i` stable even when earlier unloaded faces left sparse holes.
+        textFaces[i] = { raw: reopened.face, at: reopened.at, length: face.length, index: face.index, hinting: face.hinting };
       }
     }
-    for (const m of prevInsts) {
+    for (let i = 0; i < prevInsts.length; i++) {
+      const m = prevInsts[i];
       if (!m) continue;
-      const mappedFace = faceMap.get(m.face);
-      if (mappedFace === undefined) continue;
-      const inst = textExports.itx_instance(mappedFace, m.wght, m.opsz);
-      if (inst >= 0) textInstances[inst] = { face: mappedFace, wght: m.wght, opsz: m.opsz };
+      const faceRec = m.face >= 0 && m.face < textFaces.length ? textFaces[m.face] : null;
+      if (!faceRec) continue;
+      const inst = textExports.itx_instance(faceRec.raw, m.wght, m.opsz);
+      if (inst >= 0) textInstances[i] = { raw: inst, face: m.face, wght: m.wght, opsz: m.opsz };
     }
   } else {
     textFaces.length = 0;
@@ -3053,6 +3082,8 @@ export function relayClose(id) {
 // ---------------------------------------------------------------------------
 
 let joltExports = null;
+let joltLoadPromise = null;
+let joltLoadedUrl = null;
 let joltScratch = {};
 
 function requireJolt() {
@@ -3062,6 +3093,9 @@ function requireJolt() {
 
 function joltSlot(x, key, bytes) {
   if (bytes <= 0) return 0;
+  if (!Number.isSafeInteger(bytes) || bytes > 0x7fff_ffff) {
+    throw new RangeError(`icicle-jolt.wasm scratch allocation out of range: ${bytes} bytes.`);
+  }
   let slot = joltScratch[key];
   if (!slot || slot.cap < bytes) {
     if (slot?.ptr) x.ij_free(slot.ptr);
@@ -3086,29 +3120,45 @@ function joltOut(x, ptr, view, bytes) {
   if (ptr && n > 0) view.set(new Uint8Array(x.memory.buffer, ptr, n));
 }
 
-export async function joltLoad(wasmUrl) {
-  const resp = await fetch(wasmUrl);
-  if (!resp.ok) throw new Error(`Failed to fetch "${wasmUrl}": ${resp.status} ${resp.statusText}`.trimEnd());
-  const bytes = await resp.arrayBuffer();
-  let exp = null;
-  const { instance } = await WebAssembly.instantiate(bytes, {
-    env: { emscripten_notify_memory_growth() {} },
-    wasi_snapshot_preview1: {
-      clock_time_get(_id, _prec, outPtr) {
-        if (exp?.memory) {
-          const ms = globalThis.performance?.now ? performance.now() : Date.now();
-          new DataView(exp.memory.buffer).setBigUint64(outPtr >>> 0, BigInt(Math.max(0, Math.round(ms * 1e6))), true);
-        }
-        return 0;
-      },
-    },
-  });
-  exp = instance.exports;
-  if (typeof exp._initialize === "function") exp._initialize();
-  const ver = exp.ij_version() >>> 0;
-  if (ver !== 1) throw new Error(`Unsupported icicle-jolt.wasm ABI version ${ver}; expected 1.`);
-  joltExports = exp;
-  joltScratch = {};
+export function joltLoad(wasmUrl) {
+  const url = String(wasmUrl);
+  if (joltExports && joltLoadedUrl === url) return Promise.resolve();
+  if (joltLoadPromise && joltLoadedUrl === url) return joltLoadPromise;
+  if (joltExports || joltLoadPromise) {
+    return Promise.reject(new Error(`icicle-jolt.wasm is already loaded from "${joltLoadedUrl}".`));
+  }
+  joltLoadedUrl = url;
+  joltLoadPromise = (async () => {
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`Failed to fetch "${url}": ${resp.status} ${resp.statusText}`.trimEnd());
+      const bytes = await resp.arrayBuffer();
+      let exp = null;
+      const { instance } = await WebAssembly.instantiate(bytes, {
+        env: { emscripten_notify_memory_growth() {} },
+        wasi_snapshot_preview1: {
+          clock_time_get(_id, _prec, outPtr) {
+            if (exp?.memory) {
+              const ms = globalThis.performance?.now ? performance.now() : Date.now();
+              new DataView(exp.memory.buffer).setBigUint64(outPtr >>> 0, BigInt(Math.max(0, Math.round(ms * 1e6))), true);
+            }
+            return 0;
+          },
+        },
+      });
+      exp = instance.exports;
+      if (typeof exp._initialize === "function") exp._initialize();
+      const ver = exp.ij_version() >>> 0;
+      if (ver !== 1) throw new Error(`Unsupported icicle-jolt.wasm ABI version ${ver}; expected 1.`);
+      joltExports = exp;
+      joltScratch = {};
+    } catch (err) {
+      joltLoadPromise = null;
+      joltLoadedUrl = null;
+      throw err;
+    }
+  })();
+  return joltLoadPromise;
 }
 
 export function joltVersion() { return requireJolt().ij_version() | 0; }

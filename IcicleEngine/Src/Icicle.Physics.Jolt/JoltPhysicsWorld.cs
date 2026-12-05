@@ -1034,8 +1034,10 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
 
     private static int Bits(float v) => BitConverter.SingleToInt32Bits(v);
 
-    private static int NextCapacity(int needed)
+    internal static int NextCapacity(int needed)
     {
+        if (needed <= 16) return 16;
+        if (needed > 0x4000_0000) return needed;
         var cap = 16;
         while (cap < needed) cap *= 2;
         return cap;

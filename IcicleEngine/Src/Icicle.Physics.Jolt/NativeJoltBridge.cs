@@ -189,8 +189,17 @@ public sealed unsafe class NativeJoltBridge : IJoltBridge
     public void WorldSetGravity(uint world, float gx, float gy, float gz) =>
         NativeJoltBindings.ij_world_set_gravity(world, gx, gy, gz);
 
+    private static void ValidateHullSpan(ReadOnlySpan<float> hullVerts, uint hullVertCount, uint isPlanar)
+    {
+        if (hullVertCount == 0u) return;
+        var dims = isPlanar != 0u ? 2L : 3L;
+        if ((long)hullVerts.Length < hullVertCount * dims)
+            throw new ArgumentException($"Hull vertex span length ({hullVerts.Length}) is smaller than required ({hullVertCount} * {dims}).", nameof(hullVerts));
+    }
+
     public uint BodyCreate(uint world, in IjBodyDesc desc, ReadOnlySpan<float> hullVerts, uint hullVertCount)
     {
+        ValidateHullSpan(hullVerts, hullVertCount, desc.IsPlanar);
         fixed (IjBodyDesc* d = &desc)
         fixed (float* hv = hullVerts)
         {
@@ -316,6 +325,7 @@ public sealed unsafe class NativeJoltBridge : IJoltBridge
 
     public bool QueryShapeCast(uint world, in IjShapeCastQuery query, ReadOnlySpan<float> hullVerts, uint hullVertCount, ReadOnlySpan<ulong> excludeEntities, out IjQueryHit hit)
     {
+        ValidateHullSpan(hullVerts, hullVertCount, query.IsPlanar);
         Unsafe.SkipInit(out hit);
         fixed (IjShapeCastQuery* q = &query)
         fixed (float* hv = hullVerts)
@@ -332,6 +342,7 @@ public sealed unsafe class NativeJoltBridge : IJoltBridge
 
     public uint QueryOverlapShape(uint world, in IjOverlapShapeQuery query, ReadOnlySpan<float> hullVerts, uint hullVertCount, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities)
     {
+        ValidateHullSpan(hullVerts, hullVertCount, query.IsPlanar);
         fixed (IjOverlapShapeQuery* q = &query)
         fixed (float* hv = hullVerts)
         fixed (ulong* ex = excludeEntities)

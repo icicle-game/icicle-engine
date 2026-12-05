@@ -97,8 +97,8 @@ public static class JoltPhysicsPlugin
                 return host.SharedMemory && host.Threads ? Math.Min(15, Math.Max(0, host.CoreBudget - 2)) : 0;
             }
             if (v.TryGetValue<int>(out var i)) return Math.Max(0, i);
-            if (v.TryGetValue<long>(out var l)) return (int)Math.Max(0, l);
-            if (v.TryGetValue<double>(out var d) && double.IsFinite(d)) return (int)Math.Max(0, d);
+            if (v.TryGetValue<long>(out var l)) return (int)Math.Clamp(l, 0L, int.MaxValue);
+            if (v.TryGetValue<double>(out var d) && double.IsFinite(d)) return (int)Math.Clamp(d, 0.0, int.MaxValue);
         }
         return 0;
     }
@@ -108,8 +108,8 @@ public static class JoltPhysicsPlugin
         if (cfg[key] is JsonValue v)
         {
             if (v.TryGetValue<int>(out var i)) return Math.Max(min, i);
-            if (v.TryGetValue<long>(out var l)) return (int)Math.Max(min, l);
-            if (v.TryGetValue<double>(out var d) && double.IsFinite(d)) return (int)Math.Max(min, d);
+            if (v.TryGetValue<long>(out var l)) return (int)Math.Clamp(l, min, int.MaxValue);
+            if (v.TryGetValue<double>(out var d) && double.IsFinite(d)) return (int)Math.Clamp(d, min, int.MaxValue);
         }
         return fallback;
     }

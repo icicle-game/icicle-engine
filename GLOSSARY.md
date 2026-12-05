@@ -824,7 +824,7 @@ _Avoid_: Batch breaker, Custom draw, Render item
 
 **Physics World**:
 物理 Backend 根据 Rigid Body 和 Collider 建出的模拟状态，只在 App Thread 上；它是派生数据，不属于 World，不进 World Hash 和 Scene。
-_Avoid_: Physics scene, Space, Simulation（BepuPhysics 里的同名类）, PhysicsSystem
+_Avoid_: Physics scene, Space, Simulation, PhysicsSystem（Jolt 里的同名类）
 
 **Rigid Body**:
 由物理 Backend 模拟的 Entity，种类是 static（不动）、dynamic（由模拟驱动）或 kinematic（由 gameplay 驱动，会推开别人但自己不受力）之一；2D 和 3D 各有一套组件。

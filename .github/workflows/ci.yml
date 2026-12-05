@@ -37,7 +37,7 @@ jobs:
       - name: Install .NET WebAssembly workloads
         run: dotnet workload install wasm-tools wasm-experimental
 
-      - name: Build native libraries (WebGpu, Desktop, Text)
+      - name: Build native libraries (WebGpu, Desktop, Text, Jolt)
         run: ./IcicleEngine/Scripts/BuildNative.sh
 
       - name: Restore & audit NuGet packages for CVEs

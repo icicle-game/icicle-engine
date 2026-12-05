@@ -37,7 +37,7 @@
 
 ### 4. 分阶段接入
 - **第一阶段（本 ADR 同步落地）**: 新增原生层源码、许可证、CMake 与 WASM 构建脚本及 `icicle-jolt.wasm`，不修改现有 C# 工程与构建脚本。
-- **第二阶段（后续合并接入）**: 新增 C# 桥接（Native `[LibraryImport]` + Browser `icicle-jolt.wasm` 沙箱调用）、更新 `BuildNative.sh` / `Publish.cs`（按 `features.Physics` 条件打包）与 `Icicle.Architecture.Tests` 原生边界白名单，并移除 `BepuPhysics` 依赖。
+- **第二阶段（已于 `4c48e2c5` 完成）**: 新增 `Icicle.Physics.Jolt` C# 桥接（Native `[LibraryImport]` + Browser `icicle-jolt.wasm` 沙箱调用）、更新 `BuildNative.sh` / `Publish.cs`（按 `features.Physics` 条件打包）与 `Icicle.Architecture.Tests` 原生边界白名单，并彻底移除 `Icicle.Physics.Bepu` 与 `BepuPhysics` NuGet 依赖。
 
 ## 备选方案
 
@@ -48,5 +48,5 @@
 ## 影响
 
 - **原生边界更新**: 必要原生库由 3 个增至 4 个（`WebGpu`、`Desktop`、`Text`、`Jolt`），全部自官方锁定 commit 源码构建；Web 端新增 1 个按需加载的独立沙箱 WASM（`icicle-jolt.wasm`，`132.9 KiB .br`）。
-- **核心依赖精简**: 完成第二阶段 C# 接入后，引擎核心运行时彻底消除第三方 NuGet 依赖。
-- **架构守卫同步**: 第二阶段接入时需同步更新 `Icicle.Architecture.Tests` 的原生目录与包依赖白名单及 `AGENTS.md` / `GLOSSARY.md` 说明。
+- **核心依赖精简**: 引擎核心运行时已彻底消除第三方 NuGet 依赖（`NuGetAudit` 0 漏洞）。
+- **架构守卫同步**: `Icicle.Architecture.Tests` 原生目录与包依赖白名单及 `AGENTS.md` / `README.md` / `GLOSSARY.md` / `.github/workflows/ci.yml` 已同步更新。

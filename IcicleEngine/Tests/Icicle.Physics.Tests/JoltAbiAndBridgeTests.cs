@@ -248,6 +248,33 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(1, mock.WorldDestroyCalls);
     }
 
+    [Fact]
+    public void NativeBridge_RejectsUndersizedHullSpansAndOverflowCounts()
+    {
+        var bridge = NativeJoltBridge.Shared;
+        var world = bridge.WorldCreate(16u, 64u, 32u, 0, 4u, 2u);
+        try
+        {
+            var desc3d = new IjBodyDesc { IsPlanar = 0u, ShapeKind = 4u };
+            var desc2d = new IjBodyDesc { IsPlanar = 1u, ShapeKind = 3u };
+            var shortVerts = new float[5];
+            Assert.Throws<ArgumentException>(() => bridge.BodyCreate(world, in desc3d, shortVerts, 4u));
+            Assert.Throws<ArgumentException>(() => bridge.BodyCreate(world, in desc2d, shortVerts, 3u));
+            Assert.Throws<ArgumentException>(() => bridge.BodyCreate(world, in desc3d, shortVerts, 0x8000_0001u));
+
+            var cast3d = new IjShapeCastQuery { IsPlanar = 0u, ShapeKind = 4u };
+            Assert.Throws<ArgumentException>(() => bridge.QueryShapeCast(world, in cast3d, shortVerts, 4u, default, out _));
+
+            var overlap2d = new IjOverlapShapeQuery { IsPlanar = 1u, ShapeKind = 3u };
+            var entities = new ulong[4];
+            Assert.Throws<ArgumentException>(() => bridge.QueryOverlapShape(world, in overlap2d, shortVerts, 3u, default, entities));
+        }
+        finally
+        {
+            bridge.WorldDestroy(world);
+        }
+    }
+
     private sealed class RecordingJoltBridge : IJoltBridge
     {
         private uint _nextBody = 1u;

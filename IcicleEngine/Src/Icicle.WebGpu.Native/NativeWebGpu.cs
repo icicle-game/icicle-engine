@@ -1388,8 +1388,8 @@ public sealed class NativeGpuDevice : INativeGpuDevice
         var dev = Handle;
         if (dev == 0)
             return new NativeGpuShaderModule(0, descriptor.Label, descriptor.Code, Task.FromResult<GpuError?>(null));
-        wgpuDevicePushErrorScope(dev, ToErrorFilter(GpuErrorFilter.Validation));
         nint h;
+        Task<GpuError?> errorTask;
         using (var label = new Utf8Text(descriptor.Label, stackalloc byte[128]))
         using (var code = new Utf8Text(descriptor.Code, stackalloc byte[256]))
         fixed (byte* lp = label.Bytes)
@@ -1405,10 +1405,11 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 NextInChain = &wgsl.Chain,
                 Label = label.AsView(lp),
             };
+            wgpuDevicePushErrorScope(dev, ToErrorFilter(GpuErrorFilter.Validation));
             // Skip Naga software bounds checks and loop bounding on local native shaders.
             h = wgpuDeviceCreateShaderModuleTrusted(dev, &desc, WgpuConst.ShaderRuntimeChecksNone);
+            errorTask = PopErrorScopeAsync();
         }
-        var errorTask = PopErrorScopeAsync();
         return new NativeGpuShaderModule(h, descriptor.Label, descriptor.Code, errorTask);
     }
 

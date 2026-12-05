@@ -234,12 +234,20 @@ public static class Thumbnailers
             Format = GpuTextureFormat.Rgba8Unorm,
             Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.CopyDst,
         });
-        session.Device.Queue.WriteTexture(
-            new GpuTexelCopyTextureInfo { Texture = texture },
-            image.Pixels,
-            new GpuTexelCopyBufferLayout { BytesPerRow = w * 4u },
-            new GpuExtent3D(w, h, 1));
-        return texture;
+        try
+        {
+            session.Device.Queue.WriteTexture(
+                new GpuTexelCopyTextureInfo { Texture = texture },
+                image.Pixels,
+                new GpuTexelCopyBufferLayout { BytesPerRow = w * 4u },
+                new GpuExtent3D(w, h, 1));
+            return texture;
+        }
+        catch
+        {
+            DisposeTexture(texture);
+            throw;
+        }
     }
 
     public static ThumbnailerEntry TextureThumbnailer { get; } = new(
@@ -437,7 +445,7 @@ public static class Thumbnailers
                 image = cachedImage;
                 width = cachedImage.Width;
                 height = cachedImage.Height;
-                if (renderState is not null && stamps is not null)
+                if (renderState is not null && !renderState.IsDown && stamps is not null)
                 {
                     if (renderState.ThumbnailTextures.TryGet(sharedKey, store, size) is null)
                         renderState.ThumbnailTextures.Publish(sharedKey, stamps, size, UploadTexture(renderState.Session, sharedKey, cachedImage));
@@ -450,7 +458,7 @@ public static class Thumbnailers
                 image = drawn.Image;
                 width = drawn.Width;
                 height = drawn.Height;
-                if (renderState is not null && stamps is not null)
+                if (renderState is not null && !renderState.IsDown && stamps is not null)
                 {
                     if (drawn.Texture is { } gpuTex)
                     {
