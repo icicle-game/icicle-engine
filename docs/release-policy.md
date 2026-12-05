@@ -51,14 +51,20 @@ export DOTNET_NOLOGO=1
 # export CARGO_NET_OFFLINE=true
 ```
 
-### 3.1 源码安全与后门审查（`prev-tag..HEAD` 全量 Diff）
+### 3.1 源码安全、边界与后门审查（`prev-tag..HEAD` 全量 Diff）
 
-- [ ] **全量 Diff 独立复核**：对上一发行 tag 至候选 commit（`git log <prev-tag>..HEAD --stat` / `git diff <prev-tag>..HEAD`）完成独立人工审查（可辅以 AI 审查，但不可替代维护者签核），重点核查：
-  - `IcicleEngine/Native/`（C/C++、patch、`CMakeLists.txt`）
-  - `IcicleEngine/Scripts/` 与 `.github/workflows/`
-  - `IcicleEngine/Directory.Build.props`、`Directory.Packages.props`、`global.json`、各 `*.csproj`
-  - 边界与高危模块：`RootFs`（防符号链接逃逸）、`InspectionTransport.cs` / `LocalInspectionHttp.cs`（默认仅绑定 `127.0.0.1`）、`PreviewServer.cs`、`Publish.cs`、`ProjectTools.cs`、`RoslynGameLoader.cs`、`wwwroot/icicle-browser.js`
-- [ ] **禁止危险模式**：确认无 `UseShellExecute = true`、无字符串拼接 shell 命令、无 `eval()` / `new Function()`、无 `[DllImport]`、无反射 `JsonSerializer`。
+- [ ] **全量 Diff 独立复核**：对上一发行 tag 至候选 commit（`git log <prev-tag>..HEAD --stat` / `git diff <prev-tag>..HEAD`）完成独立人工审查（可辅以 AI 审查，但不可替代维护者签核），**禁止只扫网络入口**，必须同时覆盖以下 4 个审查面：
+  1. **构建、补丁与源生成器**：`IcicleEngine/Native/`（C/C++、`wgpu-native.patch` 逐块核查、`sha256.h` 等密码学常量核对标准值、`CMakeLists.txt`）、`IcicleEngine/Scripts/`、`.github/workflows/`、`Directory.*.props`、`global.json`、各 `*.csproj`、`Icicle.Generators`（确认纯内存语法树生成，零文件/网络/进程 I/O）。
+  2. **本地服务、MCP、CLI 与路径边界**：`RootFs`（防符号链接逃逸与 TOCTOU）、`InspectionTransport.cs` / `LocalInspectionHttp.cs`（仅绑定 `127.0.0.1`、鉴权 Bearer Token 与 `0600` 权限、`Content-Type: application/json`、同端口 `Origin`、并发与超时上限）、`EndpointFileHandle.cs`（经 `RootFs` 读取、仅限 `http://` + loopback、`AllowAutoRedirect = false`）、`McpServer.cs`（`--read-only` 必须 Fail-Closed、`appId` 白名单）、`PreviewServer.cs`（安全头与 `Host` 校验）、`Publish.cs`（`ValidateBundleName` 白名单 + `.csproj` MSBuild 元字符 `%`/`$`/`@`/`;`/`(`/`)` 转义 + 拷贝跳过 symlink + 安全回滚）、`ProjectTools.cs`、`RoslynGameLoader.cs`（`PublishAot=true` 剔除）。
+  3. **不可信资产解码器与语法解析器（纯 C#）**：`BakedMesh`、`BakedTexture`、`PngCodec`、`JpegCodec`、`GltfImporter`/`GltfDocument`、`TomlCodec`、`WeslParser`/`WeslLinker`、`Audio` 头解析、`SfntInspector`、`SceneCodec`、`AssetIdScanner`、`JsonSchemaValidator`——确认先验界再分配（`checked`/`long`）、拒绝负长度/负偏移、具备像素/大小/解压预算、显式递归深度上限（防不可捕获 `StackOverflowException`）及正则 `matchTimeout`。
+  4. **GPU 着色器、浏览器桥与原生 FFI 边界**：禁止对外部/不可信 WGSL 无条件调用 `wgpuDeviceCreateShaderModuleTrusted(..., ShaderRuntimeChecksNone)`；浏览器 `icicle-browser.js` / `worker.js` 核查 `postMessage` 与 `dotnetUrl` 同源、WASM scratch 上限 `<= 0x7fff_ffff`（防 `ToUint32` 截断）、命令回放拒绝负长度；原生侧核查 Windows `LoadLibraryEx(..., LOAD_LIBRARY_SEARCH_*)`、超分库先匹配 GPU 且校验权限与 SHA-256、Release 禁用向上遍历父目录找库、`icicle_desktop_set_env` 变量名白名单、自定义分配器 `SIZE_MAX` 溢出、音频 PCM 解压上限及同世界并发锁。
+- [ ] **禁止危险模式与构建钩子**：确认无 `UseShellExecute = true`、无字符串拼接 shell 命令、无 `eval()` / `new Function()`、无 `[DllImport]`、无反射 `JsonSerializer`、无自定义 MSBuild 执行钩子、无非预期 `.git/hooks/`：
+
+```bash
+git grep -niE '<Exec\b|<UsingTask\b|<PreBuildEvent|<PostBuildEvent|<Import\s+Project="http' \
+  -- 'IcicleEngine/**/*.csproj' 'IcicleEngine/*.props' || echo "OK: 0 MSBuild hooks"
+find .git/hooks -maxdepth 1 -type f ! -name '*.sample'
+```
 - [ ] **Trojan Source / 隐蔽 Unicode 扫描（期望 0 命中）**：
 
 ```bash
@@ -122,23 +128,60 @@ ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
 | 显卡超分/Vulkan 探测 | `IcicleEngine/Native/Desktop/Src/dynlib.h`（供 `vulkan_probe.cpp`、`upscaler_{directsr,dlss,fsr,xess}.cpp` 使用） | `dlopen` / `LoadLibraryA` | 仅探测本机 Vulkan 与厂商超分 SDK 运行时库 |
 | 开发期热重载 | `IcicleEngine/Src/Icicle.Host.Native/RoslynGameLoader.cs` | 可回收 `AssemblyLoadContext` | 仅开发期 C# 脚本热重载（`PublishAot=true` 下已排除） |
 
-- [ ] **源码能力扫描（逐条对照上表，未登记项必须阻断）**：
+- [ ] **宿主构建遥测状态核查**：确认发版机已持久化设置 `DOTNET_CLI_TELEMETRY_OPTOUT=1`（检查 `echo "${DOTNET_CLI_TELEMETRY_OPTOUT:-<unset>}"` 与 `~/.dotnet/TelemetryStorageService`）。
+- [ ] **源码能力与遥测 API 扫描（逐条对照上表，未登记项必须阻断）**：
 
 ```bash
-git grep -niE 'HttpClient|HttpListener|TcpListener|TcpClient|UdpClient|SocketsHttpHandler|new Socket\(|ClientWebSocket|new WebSocket\(|navigator\.sendBeacon|XMLHttpRequest|\bfetch\(|telemetry|analytics|sentry|appinsights|mixpanel|posthog' \
+git grep -niE 'HttpClient|HttpListener|TcpListener|TcpClient|UdpClient|SocketsHttpHandler|new Socket\(|ClientWebSocket|new WebSocket\(|navigator\.sendBeacon|XMLHttpRequest|\bfetch\(|telemetry|analytics|\bsentry\b|appinsights|mixpanel|posthog|DiagnosticSource|ActivitySource|System\.Diagnostics\.Metrics|\bEventSource\b' \
   -- IcicleEngine/Src/ IcicleEngine/Native/
 
-git grep -nE 'Process\.Start|NativeLibrary\.(Try)?Load|Assembly\.Load|AssemblyLoadContext|dlopen|LoadLibrary|system\(|popen\(|eval\(|new Function\(|UseShellExecute\s*=\s*true' \
+git grep -nE 'Process\.Start|NativeLibrary\.(Try)?Load|Assembly\.Load|AssemblyLoadContext|dlopen|LoadLibrary|system\(|popen\(|eval\(|new Function\(|UseShellExecute\s*=\s*true|ShaderRuntimeChecksNone' \
   -- IcicleEngine/Src/ IcicleEngine/Native/
 ```
 
-- [ ] **发行产物静态抽检**：对打出的每个预编译二进制、共享库与 JS 产物抽检意外 URL / 遥测关键词与动态库依赖（无未知第三方 `.so`/`.dll` 或外网端点）：
+- [ ] **发行产物、ELF/PE 加固与 WASM 导入表核验**：对打出的每个预编译二进制、共享库、`.wasm` 与 JS 产物抽检意外 URL / 遥测关键词、动态库依赖、编译期加固标志（Full RELRO `BIND_NOW`、不可执行栈 `GNU_STACK RW`、无 `RPATH`/`RUNPATH`、符号隐藏）与 WASM 最小导入表（无网络/文件打开/进程执行导入）：
 
 ```bash
 # 示例：检查发行包内非许可证文本中的外网 URL（按平台替换产物路径）
-strings <release-binary-or-lib> | grep -iE 'https?://|wss?://|telemetry|analytics|sentry|dc\.services\.visualstudio|vortex\.data\.microsoft' | sort -u
-# Linux 动态库导入核验
+strings <release-binary-or-lib> | grep -iE 'https?://|wss?://|telemetry|analytics|\bsentry\b|dc\.services\.visualstudio|vortex\.data\.microsoft' | sort -u
+# Linux 动态库导入、RELRO / NX / RPATH 与导出符号数量核验
+for f in IcicleEngine/Native/Build/*.so; do
+  relro=$(readelf -lW "$f" | grep -q GNU_RELRO && echo RELRO || echo NO_RELRO)
+  bind=$(readelf -dW "$f" | grep -qE '\bBIND_NOW\b|\(FLAGS\).*\bNOW\b' && echo FULL || echo PARTIAL)
+  stack=$(readelf -lW "$f" | awk '/GNU_STACK/{print $7}')
+  rpath=$(readelf -dW "$f" | grep -cE '\((RPATH|RUNPATH)\)' || true)
+  syms=$(nm -D --defined-only "$f" | wc -l)
+  echo "$(basename "$f"): $relro/$bind stack=$stack rpath=$rpath syms=$syms"
+done
 ldd <release-binary-or-so>
+# 核查 .wasm 仅含最小受审导入（零网络/文件系统/执行导入）
+python3 - <<'PY'
+import pathlib
+def read_u32(b, i):
+    r = s = 0
+    while True:
+        x = b[i]; i += 1
+        r |= (x & 0x7f) << s
+        if not (x & 0x80): return r, i
+        s += 7
+for p in sorted(pathlib.Path("IcicleEngine/Native/Wasm").glob("*.wasm")):
+    b = p.read_bytes(); i = 8; imports = []
+    while i < len(b):
+        sid = b[i]; i += 1; slen, i = read_u32(b, i); end = i + slen
+        if sid == 2:
+            cnt, i = read_u32(b, i)
+            for _ in range(cnt):
+                ml, i = read_u32(b, i); mod = b[i:i+ml].decode("utf-8", "replace"); i += ml
+                nl, i = read_u32(b, i); name = b[i:i+nl].decode("utf-8", "replace"); i += nl
+                kind = b[i]; i += 1
+                if kind == 0: _, i = read_u32(b, i)
+                elif kind == 1: i += 1; fl, i = read_u32(b, i); _, i = read_u32(b, i); (_, i) = read_u32(b, i) if (fl & 1) else (0, i)
+                elif kind == 2: fl, i = read_u32(b, i); _, i = read_u32(b, i); (_, i) = read_u32(b, i) if (fl & 1) else (0, i)
+                elif kind == 3: i += 2
+                imports.append(f"{mod}.{name}")
+        i = end
+    print(f"{p.name}: {len(imports)} imports -> {imports}")
+PY
 ```
 
 ### 3.3 漏洞扫描（NuGet + 原生 C/C++/Rust）
@@ -159,6 +202,8 @@ cargo audit --file <wgpu-native-src>/Cargo.lock --deny warnings
 # 或使用 osv-scanner --lockfile=<wgpu-native-src>/Cargo.lock
 ```
 
+  - **告警处置口径**：因安全/soundness 原因被 **`yanked`** 的 crate 按 §2.2 漏洞口径处理（须升级或走 ≤ 30 天不可达豁免）；**`unmaintained`** 告警须记录评估并在无上游替代时登记限时豁免。
+
 - [ ] **C/C++ 原生上游（`glfw`、`miniaudio`、`freetype`、`harfbuzz`、`JoltPhysics`）**：按 §3.4 锁定版本与 commit 核查 OSV / NVD / GHSA 安全公告，并逐行复核 `IcicleEngine/Native/WebGpu/wgpu-native.patch` 的新增修改。
 
 ### 3.4 供应链完整性与构建环境
@@ -177,21 +222,36 @@ cargo audit --file <wgpu-native-src>/Cargo.lock --deny warnings
 | `harfbuzz` | `https://github.com/harfbuzz/harfbuzz.git` | `IcicleEngine/Native/Text/CMakeLists.txt`、`IcicleEngine/Scripts/BuildTextWasm.sh` | `15.1.0` / `3df40d9b98d6b32f0e4288d4ecfbb158ddb3a372` |
 | `JoltPhysics` | `https://github.com/jrouwe/JoltPhysics.git` | `IcicleEngine/Native/Jolt/CMakeLists.txt`、`IcicleEngine/Scripts/BuildJoltWasm.sh` | `v5.7.0` / `cf16769bb0ede9c45d57d06068ff0689e9702f5c` |
 
-- [ ] 核对原生双端脚本（`CMakeLists.txt` 与 `Build*Wasm.sh`）的 tag 与 40 位 SHA 完全一致，无浮动分支/tag。
-- [ ] **入库预编译二进制与字体**：
+- [ ] 核对原生双端脚本（`CMakeLists.txt` 与 `Build*Wasm.sh`）的 tag 与 40 位 SHA 完全一致，无浮动分支/tag；复用缓存的原生 git 目录时，**必须同时校验 `git status --porcelain` 为空**（防本地脏改动绕过 `HEAD == SHA`）。
+- [ ] **入库预编译二进制、着色器字节码与字体**：
   - `IcicleEngine/Native/Wasm/icicle-text.wasm`、`IcicleEngine/Native/Wasm/icicle-jolt.wasm`：若距上一 tag 有变更（或执行年度复核），须使用固定版本 Emscripten 与 `BuildTextWasm.sh` / `BuildJoltWasm.sh` 从锁定源码洁净重建，核对输出 SHA-256 与入库文件一致并记录构建工具版本。
-  - `IcicleEngine/Src/Icicle.Text.Fonts/Fonts/`（`Inter.ttf`、`JetBrainsMono.ttf`、`NotoSansSC-GB2312.ttf`、`icicle-icons.ttf`、`fonts.json`）：确认无未经登记的新增二进制文件，变更须记录上游来源与 SHA-256。
-  - 快速核查仓库内无意外入库的 `.dll`/`.so`/`.dylib`/`.exe`/`.wasm`：
+  - `IcicleEngine/Native/Desktop/Src/upscale_spirv.h`：预编译 SPIR-V 字节码头文件（魔数 `0x07230203`；原注释引用的 `scripts/gen-upscale-spirv.py` 已不在仓内），如有任何变更必须提供对应源码与反汇编/重建验证。
+  - `IcicleEngine/Src/Icicle.Text.Fonts/Fonts/`（`Inter.ttf`、`JetBrainsMono.ttf`、`NotoSansSC-GB2312.ttf`、`icicle-icons.ttf`、`fonts.json`）：确认无未经登记的新增二进制文件，逐字节校验与 `fonts.json` 的 `sha256`/`bytes` 一致。
+  - 核查 `Directory.Packages.props` 无多余未引用包，且仓库根与工作树无意外残留二进制/安装包。
+  - 快速核查命令：
 
 ```bash
 git ls-files 'IcicleEngine/**/*.wasm' 'IcicleEngine/**/*.ttf' 'IcicleEngine/**/*.dll' \
   'IcicleEngine/**/*.so' 'IcicleEngine/**/*.dylib' 'IcicleEngine/**/*.exe'
-sha256sum IcicleEngine/Native/Wasm/*.wasm IcicleEngine/Src/Icicle.Text.Fonts/Fonts/*.ttf
+python3 - <<'PY'
+import json, hashlib, pathlib, sys
+d = pathlib.Path("IcicleEngine/Src/Icicle.Text.Fonts/Fonts")
+ok = True
+for f in json.loads((d / "fonts.json").read_text())["fonts"]:
+    raw = (d / f["file"]).read_bytes()
+    h = hashlib.sha256(raw).hexdigest()
+    if len(raw) != f["bytes"] or h != f["sha256"]:
+        print(f"MISMATCH: {f['file']} bytes={len(raw)} sha256={h}")
+        ok = False
+if not ok: sys.exit(1)
+print("OK: all bundled fonts match fonts.json")
+PY
+sha256sum IcicleEngine/Native/Wasm/*.wasm
 ```
 
 - [ ] **构建工具链与 CI Actions**：
   - 核对 `IcicleEngine/global.json` 中的 `.NET` SDK 版本与实际构建机版本一致。
-  - 核对 `.github/workflows/*.yml` 中所有外部 Action 已固定到**完整 40 位 commit SHA**（非 `@v4`/`@stable` 等浮动引用），且顶层 `permissions: contents: read`，仅发布作业授予最小必要写权限。
+  - 核对 `.github/workflows/*.yml` 中所有外部 Action 已固定到**完整 40 位 commit SHA**（非 `@v4`/`@stable` 等浮动引用），`actions/checkout` 配置 `persist-credentials: false`，且顶层 `permissions: contents: read`，仅发布作业授予最小必要写权限。
 - [ ] **第三方许可证随包完整**：确认发行包 `LICENSES/` 完整包含 `Native/{Desktop,Jolt,Text}/Licenses/` 与 `Native/WebGpu/LICENSE.wgpu-native-*`。
 
 ### 3.5 产物校验、SBOM 与构建溯源
@@ -226,10 +286,10 @@ sha256sum IcicleEngine/Native/Wasm/*.wasm IcicleEngine/Src/Icicle.Text.Fonts/Fon
 - **审查人 / 签核人**: `<name>`（及独立复核人/AI 辅助记录）
 
 ## 必交证据勾选
-- [ ] 1. 源码与后门 Diff 复核完成（Trojan Source `0` 命中、密钥扫描 `0` 命中、全量 Release/AOT/12 套件测试 0 警告全绿）
-- [ ] 2. 漏洞扫描零阻断（NuGet `0` 漏洞、`wgpu-native` `cargo-audit` `0` 阻断、5 个 C/C++ 上游公告已核查）
-- [ ] 3. 零遥测与外联核验通过（源码能力全部在 §3.2 白名单内；产物 `strings`/`ldd` 抽检无未登记外联或遥测域名）
-- [ ] 4. 供应链完整性与 SBOM 已产出（6 个原生上游 40 位 SHA 一致、`.wasm` 哈希/重建已核验、字体与 `LICENSES/` 完整、Actions pin 已核验）
+- [ ] 1. 源码、边界与后门 Diff 复核完成（含 RPC/MCP/RootFs/Publish、纯 C# 解析器预算与递归、WGSL Naga 检查、浏览器桥与原生 FFI；Trojan Source `0`、MSBuild/`.git/hooks` `0`、密钥扫描 `0`、全量 Release/AOT/12 套件测试 0 警告全绿）
+- [ ] 2. 漏洞扫描零阻断（NuGet `0` 漏洞、`wgpu-native` `cargo-audit` `0` 未处置漏洞/yanked/unmaintained、5 个 C/C++ 上游公告已核查）
+- [ ] 3. 零遥测、外联与二进制加固核验通过（宿主 `DOTNET_CLI_TELEMETRY_OPTOUT=1`、源码能力全在 §3.2 白名单；产物 `strings`/`ldd`、ELF Full RELRO/NX/符号导出、`.wasm` 最小导入表均通过）
+- [ ] 4. 供应链完整性与 SBOM 已产出（6 个原生上游 40 位 SHA 一致且缓存树洁净、`.wasm` 与 `upscale_spirv.h` 已核验、`fonts.json` 哈希一致、`LICENSES/` 完整、Actions 40 位 SHA + `persist-credentials: false` 已核验）
 - [ ] 5. 产物校验与溯源已生成（`SHA256SUMS` + 签名 / Artifact Attestation 已验证）
 
 ## 限时豁免（仅限上游 C/C++/Rust 传递依赖 Low/Medium/High 无补丁或不可达条目；无则填“无”）
