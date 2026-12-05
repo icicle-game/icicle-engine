@@ -135,7 +135,7 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
-    public async Task FileAssetSource_AndBakedDirectoryPlugin_ReadWriteAndScanIds()
+    public async Task FileAssetSource_AndContentDirectoryPlugin_ReadWriteAndScanIds()
     {
         var root = MakeDir("proj-src");
         Directory.CreateDirectory(Path.Combine(root, "assets"));
@@ -158,9 +158,9 @@ public sealed class NativeHostTests : IDisposable
         var ids = src.GetIds([AssetSuffixes.Scene]).ToArray();
         Assert.Equal([("main.scene", id)], ids);
 
-        var bakedMounts = AssetMounts.BakedMounts(root, manifest);
-        Assert.Equal("icicle.baked", bakedMounts[0].Id);
-        var bakedDir = Path.Combine(root, "baked");
+        var bakedMounts = AssetMounts.ContentMounts(root, manifest);
+        Assert.Equal("icicle.content", bakedMounts[0].Id);
+        var bakedDir = Path.Combine(root, "content");
         Directory.CreateDirectory(bakedDir);
         await File.WriteAllBytesAsync(Path.Combine(bakedDir, "abc.bin"), "baked-bytes"u8.ToArray());
         var assetManifest = new AssetManifest(
@@ -170,7 +170,7 @@ public sealed class NativeHostTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(bakedDir, "manifest.json"), assetManifest.ToJsonString());
 
         await using var app = App.Create(new AppOptions(
-            [BakedDirectoryPlugin.Create(bakedMounts)],
+            [ContentDirectoryPlugin.Create(bakedMounts)],
             Host: new NativeHost()));
         await app.StartAsync();
         var read = await app.Assets.ReadFileAsync("assets/main.scene");
@@ -930,7 +930,7 @@ public sealed class NativeHostTests : IDisposable
         Assert.Empty(afterCheck);
 
         var outDir = MakeDir("bake-out");
-        var bakedDir = Path.Combine(outDir, "baked");
+        var bakedDir = Path.Combine(outDir, "content");
         Directory.CreateDirectory(bakedDir);
         await File.WriteAllTextAsync(
             Path.Combine(bakedDir, "manifest.json"),
@@ -960,7 +960,7 @@ public sealed class NativeHostTests : IDisposable
         var brokenOut = MakeDir("broken-out");
         var brokenRes = await ProjectBaker.BakeAsync(brokenProj, brokenOut, gamePlugin: game);
         Assert.NotEmpty(brokenRes.Problems);
-        Assert.False(File.Exists(Path.Combine(brokenOut, "baked", "manifest.json")));
+        Assert.False(File.Exists(Path.Combine(brokenOut, "content", "manifest.json")));
     }
 
     [Fact]

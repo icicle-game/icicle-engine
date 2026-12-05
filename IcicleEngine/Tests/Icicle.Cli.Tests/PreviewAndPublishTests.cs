@@ -143,7 +143,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         var codeDir = "/proj/src";
         string[] sources = ["/proj/src/Game.cs", "/proj/src/sub/Helper.cs"];
 
-        var aotCsproj = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, aot: true, includeImporters: false);
+        var aotCsproj = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, includeImporters: false);
         Assert.Contains("<PublishAot>true</PublishAot>", aotCsproj);
         Assert.Contains("<StripSymbols>true</StripSymbols>", aotCsproj);
         Assert.Contains("<InvariantGlobalization>true</InvariantGlobalization>", aotCsproj);
@@ -156,12 +156,10 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("Link=\"game/sub/Helper.cs\"", aotCsproj);
         Assert.Contains("<StartupObject>Icicle.Published.Program</StartupObject>", aotCsproj);
 
-        var jitCsproj = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, aot: false, includeImporters: true);
-        Assert.Contains("<SelfContained>true</SelfContained>", jitCsproj);
-        Assert.Contains("<PublishTrimmed>true</PublishTrimmed>", jitCsproj);
-        Assert.Contains("<InvariantGlobalization>true</InvariantGlobalization>", jitCsproj);
-        Assert.DoesNotContain("<PublishAot>true</PublishAot>", jitCsproj);
-        Assert.Contains("Icicle.Importers.csproj", jitCsproj);
+        var aotWithImporters = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, includeImporters: true);
+        Assert.Contains("<PublishAot>true</PublishAot>", aotWithImporters);
+        Assert.Contains("<InvariantGlobalization>true</InvariantGlobalization>", aotWithImporters);
+        Assert.Contains("Icicle.Importers.csproj", aotWithImporters);
 
         var webCsproj = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, includeImporters: false);
         Assert.Contains("Sdk=\"Microsoft.NET.Sdk.WebAssembly\"", webCsproj);
@@ -178,10 +176,10 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.DoesNotContain("<RuntimeIdentifier>", webCsproj);
         Assert.DoesNotContain("Icicle.Importers.csproj", webCsproj);
 
-        var webFastThreaded = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, includeImporters: false, profile: PublishProfile.Fast, threads: true);
-        Assert.Contains("<RunAOTCompilation>false</RunAOTCompilation>", webFastThreaded);
-        Assert.DoesNotContain("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", webFastThreaded);
-        Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", webFastThreaded);
+        var webAotThreaded = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, includeImporters: false, profile: PublishProfile.Aot, threads: true);
+        Assert.Contains("<RunAOTCompilation>true</RunAOTCompilation>", webAotThreaded);
+        Assert.Contains("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", webAotThreaded);
+        Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", webAotThreaded);
 
         var html = Publish.GenerateWebIndexHtml("A <B> & \"C\"");
         Assert.Contains("<title>A &lt;B&gt; &amp; &quot;C&quot;</title>", html);
@@ -196,7 +194,7 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         var webProg = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", "assets", "src", "assets/scenes/main.scene");
         Assert.Contains("[JSExport]", webProg);
-        Assert.Contains("BrowserBakedAssets.LoadAsync", webProg);
+        Assert.Contains("BrowserContentAssets.LoadAsync", webProg);
         Assert.Contains("BrowserRenderHostAdapter", webProg);
         Assert.DoesNotContain(".ToDictionary(", webProg);
         Assert.Contains("assets/scenes/main.scene", webProg);
@@ -342,7 +340,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(File.Exists(result.Entry));
         Assert.True(result.BakedAssets >= 2);
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
-        Assert.True(File.Exists(Path.Combine(result.OutputDir, "baked", "manifest.json")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "content", "manifest.json")));
         foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text" })
             Assert.True(File.Exists(Path.Combine(result.OutputDir, Publish.SharedLibFileName(lib))));
         Assert.False(File.Exists(Path.Combine(result.OutputDir, Publish.SharedLibFileName("icicle_webgpu"))));
@@ -356,7 +354,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("-p:IcicleExcludeRoslyn=true", capturedArgs!);
         Assert.Contains("<PublishAot>true</PublishAot>", capturedCsproj);
         Assert.Contains("-p:UseArtifactsOutput=true", capturedArgs!);
-        var expectedCache = Path.Combine(projDir, ".icicle", "publish-cache", "desktop-release");
+        var expectedCache = Path.Combine(projDir, ".icicle", "publish-cache", "desktop-aot");
         Assert.Contains($"-p:ArtifactsPath={expectedCache}", capturedArgs!);
         Assert.Contains("--help", Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo"));
         Assert.Contains("Link=\"game/SampleGame.cs\"", capturedCsproj);
@@ -385,7 +383,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = outDir,
             Name = "web-demo",
             Bake = true,
-            Aot = false,
+            Profile = PublishProfile.Aot,
             RunProcess = async (file, args, workDir, ct) =>
             {
                 Assert.Equal("dotnet", file);
@@ -416,13 +414,14 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.False(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "JoltPhysics-MIT.txt")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "_framework", "dotnet.js")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
-        Assert.True(File.Exists(Path.Combine(result.OutputDir, "baked", "manifest.json")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "content", "manifest.json")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "FTL.txt")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "HarfBuzz-MIT.txt")));
 
         Assert.Contains("<UseMonoRuntime>true</UseMonoRuntime>", capturedCsproj);
-        Assert.Contains("<RunAOTCompilation>false</RunAOTCompilation>", capturedCsproj);
-        Assert.Contains($"-p:ArtifactsPath={Path.Combine(projDir, ".icicle", "publish-cache", "web-fast")}", capturedWebArgs!);
+        Assert.Contains("<RunAOTCompilation>true</RunAOTCompilation>", capturedCsproj);
+        Assert.Contains("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", capturedCsproj);
+        Assert.Contains($"-p:ArtifactsPath={Path.Combine(projDir, ".icicle", "publish-cache", "web-aot")}", capturedWebArgs!);
         Assert.DoesNotContain("<RuntimeIdentifier>", capturedCsproj);
         Assert.False(Directory.Exists(seenTempDir));
 
@@ -452,7 +451,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = leanOut,
             Name = "lean-web",
             Bake = true,
-            Profile = PublishProfile.Fast,
+            Profile = PublishProfile.Aot,
             RunProcess = async (_, args, workDir, ct) =>
             {
                 leanProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
@@ -485,7 +484,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = fontsOut,
             Name = "fonts-web",
             Bake = true,
-            Profile = PublishProfile.Fast,
+            Profile = PublishProfile.Aot,
             IncludeFonts = true,
             RunProcess = async (_, args, workDir, ct) =>
             {
@@ -524,7 +523,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = Path.Combine(_tempRoot, "out-with-ui"),
             Name = "ui-web",
             Bake = true,
-            Profile = PublishProfile.Fast,
+            Profile = PublishProfile.Aot,
             RunProcess = async (_, args, workDir, ct) =>
             {
                 uiProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
@@ -554,7 +553,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = Path.Combine(_tempRoot, "out-threads"),
             Name = "mt-demo",
             Bake = true,
-            Profile = PublishProfile.Fast,
+            Profile = PublishProfile.Aot,
             Threads = true,
             RunProcess = async (_, args, _, ct) =>
             {
@@ -568,7 +567,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         });
 
         Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", capturedCsproj!);
-        Assert.Contains($"-p:ArtifactsPath={Path.Combine(projDir, ".icicle", "publish-cache", "web-mt-fast")}", capturedArgs!);
+        Assert.Contains($"-p:ArtifactsPath={Path.Combine(projDir, ".icicle", "publish-cache", "web-mt-aot")}", capturedArgs!);
         Assert.False(File.Exists(Path.Combine(threadedRes.OutputDir, "icicle-text.wasm")));
 
         var mainJsPath = Path.Combine(threadedRes.OutputDir, "main.js");
@@ -624,7 +623,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = Path.Combine(_tempRoot, "out-single"),
             Name = "st-demo",
             Bake = true,
-            Profile = PublishProfile.Fast,
+            Profile = PublishProfile.Aot,
             Threads = false,
             RunProcess = async (_, args, _, ct) =>
             {
@@ -656,7 +655,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = Path.Combine(_tempRoot, "out-no-jolt"),
             Name = "lean-jolt",
             Bake = true,
-            Profile = PublishProfile.Fast,
+            Profile = PublishProfile.Aot,
             RunProcess = async (_, args, workDir, ct) =>
             {
                 leanProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
@@ -697,7 +696,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = Path.Combine(_tempRoot, "out-with-jolt-web"),
             Name = "phys-web",
             Bake = true,
-            Profile = PublishProfile.Fast,
+            Profile = PublishProfile.Aot,
             RunProcess = async (_, args, workDir, ct) =>
             {
                 physWebCsproj = await File.ReadAllTextAsync(args[1], ct);

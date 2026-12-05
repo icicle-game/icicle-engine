@@ -370,25 +370,27 @@ public sealed class MemoryAssetSource : IAssetSource
     }
 }
 
-/// <summary>Metadata for a pure-IL customer assembly baked alongside assets in <c>baked/</c>.</summary>
-public sealed record BakedAssemblyEntry(string File, string Sha256, long Bytes);
+/// <summary>Metadata for a pure-IL customer assembly packaged alongside assets in <c>content/</c>.</summary>
+public sealed record ContentAssemblyEntry(string File, string Sha256, long Bytes);
 
 /// <summary>Entry point inside a split-mode customer assembly implementing <see cref="IPlugin"/>.</summary>
-public sealed record BakedGameEntry(string Assembly, string Type, string Member);
+public sealed record ContentGameEntry(string Assembly, string Type, string Member);
 
-/// <summary>Parsed <c>baked/manifest.json</c> (<c>format = "icicle.assetManifest@1"</c>).</summary>
+/// <summary>Parsed <c>content/manifest.json</c> (<c>format = "icicle.assetManifest@1"</c>).</summary>
 public sealed partial record AssetManifest(
     string Format,
     IReadOnlyDictionary<string, string> Assets,
     IReadOnlyDictionary<string, string> Ids,
     string? Game = null,
     IReadOnlyDictionary<string, string>? Chunks = null,
-    IReadOnlyDictionary<string, BakedAssemblyEntry>? Assemblies = null,
-    BakedGameEntry? GameEntry = null,
+    IReadOnlyDictionary<string, ContentAssemblyEntry>? Assemblies = null,
+    ContentGameEntry? GameEntry = null,
     IReadOnlyList<string>? Deleted = null,
     IReadOnlyDictionary<string, string>? AssetHashes = null)
 {
     public const string CurrentFormat = "icicle.assetManifest@1";
+    public const string ContentDirName = "content";
+    public const string ManifestRelativePath = "content/manifest.json";
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.dll$", RegexOptions.CultureInvariant)]
     private static partial Regex AssemblyFileRegex();
@@ -482,10 +484,10 @@ public sealed partial record AssetManifest(
                     chunks[k] = v;
         }
 
-        Dictionary<string, BakedAssemblyEntry>? assemblies = null;
+        Dictionary<string, ContentAssemblyEntry>? assemblies = null;
         if (baseManifest.Assemblies is not null || patchManifest.Assemblies is not null)
         {
-            assemblies = new Dictionary<string, BakedAssemblyEntry>(StringComparer.Ordinal);
+            assemblies = new Dictionary<string, ContentAssemblyEntry>(StringComparer.Ordinal);
             if (baseManifest.Assemblies is not null)
                 foreach (var (k, v) in baseManifest.Assemblies)
                     if (deleted is null || !deleted.Contains(k)) assemblies[k] = v;
@@ -571,9 +573,9 @@ public sealed partial record AssetManifest(
 
     public string ToJsonString() => JsonUtil.ToCompactJson(ToJson());
 
-    private static Dictionary<string, BakedAssemblyEntry> ReadAssemblies(JsonObject obj)
+    private static Dictionary<string, ContentAssemblyEntry> ReadAssemblies(JsonObject obj)
     {
-        var map = new Dictionary<string, BakedAssemblyEntry>(obj.Count, StringComparer.Ordinal);
+        var map = new Dictionary<string, ContentAssemblyEntry>(obj.Count, StringComparer.Ordinal);
         foreach (var (k, v) in obj)
         {
             if (!IsSafeAssemblyName(k))
@@ -589,12 +591,12 @@ public sealed partial record AssetManifest(
             {
                 throw new FormatException($"Invalid assembly entry \"{k}\" in Asset Manifest.");
             }
-            map[k] = new BakedAssemblyEntry(file, sha.ToLowerInvariant(), bytes);
+            map[k] = new ContentAssemblyEntry(file, sha.ToLowerInvariant(), bytes);
         }
         return map;
     }
 
-    private static BakedGameEntry ReadGameEntry(JsonObject obj)
+    private static ContentGameEntry ReadGameEntry(JsonObject obj)
     {
         if (!JsonSchemaValidator.TryGetString(obj["assembly"], out var asm) ||
             !IsSafeAssemblyName(asm) ||
@@ -607,7 +609,7 @@ public sealed partial record AssetManifest(
         {
             throw new FormatException("Invalid gameEntry in Asset Manifest.");
         }
-        return new BakedGameEntry(asm, typeName, member);
+        return new ContentGameEntry(asm, typeName, member);
     }
 
     private static string[] ReadDeleted(JsonArray arr)
@@ -662,12 +664,12 @@ public sealed partial record AssetManifest(
         (allowSubAsset || !canonical.Contains('#', StringComparison.Ordinal));
 }
 
-/// <summary>Single immutable layer of baked content (<see cref="AssetManifest"/> + file reader).</summary>
-public sealed class BakedAssetLayer
+/// <summary>Single immutable layer of packaged content (<see cref="AssetManifest"/> + file reader).</summary>
+public sealed class ContentAssetLayer
 {
     private readonly HashSet<string>? _deleted;
 
-    public BakedAssetLayer(AssetManifest manifest, Func<string, Task<byte[]>> readFile)
+    public ContentAssetLayer(AssetManifest manifest, Func<string, Task<byte[]>> readFile)
     {
         Manifest = manifest ?? throw new ArgumentNullException(nameof(manifest));
         ReadFile = readFile ?? throw new ArgumentNullException(nameof(readFile));
@@ -687,13 +689,13 @@ public sealed class BakedAssetLayer
     }
 }
 
-/// <summary>Read-only baked <see cref="IAssetSource"/> reading a patch layer over a base layer with tombstone deletion and atomic swap.</summary>
+/// <summary>Read-only packaged <see cref="IAssetSource"/> reading a patch layer over a base layer with tombstone deletion and atomic swap.</summary>
 public sealed class OverlayAssetSource : IAssetSource
 {
-    private readonly BakedAssetLayer _baseLayer;
-    private BakedAssetLayer? _patchLayer;
+    private readonly ContentAssetLayer _baseLayer;
+    private ContentAssetLayer? _patchLayer;
 
-    public OverlayAssetSource(string id, string prefix, BakedAssetLayer baseLayer, BakedAssetLayer? patchLayer = null)
+    public OverlayAssetSource(string id, string prefix, ContentAssetLayer baseLayer, ContentAssetLayer? patchLayer = null)
     {
         Id = id;
         Prefix = prefix;
@@ -704,10 +706,10 @@ public sealed class OverlayAssetSource : IAssetSource
     public string Id { get; }
     public string Prefix { get; }
     public bool IsBaked => true;
-    public BakedAssetLayer? CurrentPatch => Volatile.Read(ref _patchLayer);
+    public ContentAssetLayer? CurrentPatch => Volatile.Read(ref _patchLayer);
 
     /// <summary>Atomically swaps or clears the active patch layer.</summary>
-    public void SetPatch(BakedAssetLayer? patchLayer) => Volatile.Write(ref _patchLayer, patchLayer);
+    public void SetPatch(ContentAssetLayer? patchLayer) => Volatile.Write(ref _patchLayer, patchLayer);
 
     public Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
     {
@@ -785,13 +787,13 @@ public sealed class OverlayAssetSource : IAssetSource
     }
 }
 
-/// <summary>Read-only baked <see cref="IAssetSource"/> reading content-hashed <c>&lt;hash&gt;.bin</c> files listed in <see cref="AssetManifest"/>.</summary>
-public sealed class BakedAssetSource : IAssetSource
+/// <summary>Read-only packaged <see cref="IAssetSource"/> reading content-hashed <c>&lt;hash&gt;.bin</c> files listed in <see cref="AssetManifest"/>.</summary>
+public sealed class ContentAssetSource : IAssetSource
 {
     private readonly Func<string, Task<byte[]>> _readFile;
     private readonly Func<AssetManifest> _manifest;
 
-    public BakedAssetSource(
+    public ContentAssetSource(
         string id,
         string prefix,
         Func<string, Task<byte[]>> readFile,

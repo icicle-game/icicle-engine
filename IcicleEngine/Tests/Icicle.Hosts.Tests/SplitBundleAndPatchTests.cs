@@ -79,7 +79,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
     private string CreateBaseBundle(byte[] gameDll, byte[] assetBytes, byte[] removeAssetBytes)
     {
         var dir = Path.Combine(_tempRoot, "bundle");
-        var baked = Path.Combine(dir, "baked");
+        var baked = Path.Combine(dir, "content");
         Directory.CreateDirectory(baked);
         File.WriteAllText(
             Path.Combine(dir, ProjectManifestCodec.FileName),
@@ -101,11 +101,11 @@ public sealed class SplitBundleAndPatchTests : IDisposable
                 ["Assets/msg.txt"] = "idmsg00001",
                 ["Assets/old.txt"] = "idold00001",
             },
-            Assemblies: new Dictionary<string, BakedAssemblyEntry>
+            Assemblies: new Dictionary<string, ContentAssemblyEntry>
             {
                 ["Demo.Game.dll"] = new(gameFile, gameSha, gameDll.Length),
             },
-            GameEntry: new BakedGameEntry("Demo.Game.dll", "Demo.Entry", "CreatePlugin"),
+            GameEntry: new ContentGameEntry("Demo.Game.dll", "Demo.Entry", "CreatePlugin"),
             AssetHashes: new Dictionary<string, string>
             {
                 [assetFile] = assetSha,
@@ -126,7 +126,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         string? maxEngine = null)
     {
         var dir = Path.Combine(_tempRoot, folderName);
-        var baked = Path.Combine(dir, "baked");
+        var baked = Path.Combine(dir, "content");
         Directory.CreateDirectory(baked);
 
         var assets = new Dictionary<string, string>();
@@ -137,11 +137,11 @@ public sealed class SplitBundleAndPatchTests : IDisposable
             assets["Assets/msg.txt"] = f;
             hashes[f] = sha;
         }
-        Dictionary<string, BakedAssemblyEntry>? asms = null;
+        Dictionary<string, ContentAssemblyEntry>? asms = null;
         if (gameDll is not null)
         {
             var gf = WriteBlob(baked, gameDll, out var gsha);
-            asms = new Dictionary<string, BakedAssemblyEntry>
+            asms = new Dictionary<string, ContentAssemblyEntry>
             {
                 ["Demo.Game.dll"] = new(gf, gsha, gameDll.Length),
             };
@@ -211,7 +211,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
             ["Demo.Helper.dll"] = helper,
             ["Demo.Game.dll"] = game,
         };
-        var entry = new BakedGameEntry("Demo.Game.dll", "Demo.Entry", "CreatePlugin");
+        var entry = new ContentGameEntry("Demo.Game.dll", "Demo.Entry", "CreatePlugin");
 
         using (var loaded = SplitGameLoader.Load(map, entry, noJit: true, isDynamicCodeCompiled: () => false))
         {
@@ -253,26 +253,26 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         // 2. Unsigned / wrong-key / incompatible-version / tampered patches all fail closed.
         var unsigned = CreateSignedPatch("p-unsigned", "1.0.1", privPem: null, dllV2, "hello-v2"u8.ToArray());
         await Assert.ThrowsAsync<InvalidDataException>(() =>
-            BundledPatchStore.ApplyPatchAsync(unsigned, patchDir, Path.Combine(bundleDir, "baked"), "1.3.0", pubPem));
+            BundledPatchStore.ApplyPatchAsync(unsigned, patchDir, Path.Combine(bundleDir, "content"), "1.3.0", pubPem));
 
         var patchV2Src = CreateSignedPatch("p-v2", "1.0.2", privPem, dllV2, "hello-v2"u8.ToArray(), deleted: ["Assets/old.txt"]);
         await Assert.ThrowsAsync<InvalidDataException>(() =>
-            BundledPatchStore.ApplyPatchAsync(patchV2Src, patchDir, Path.Combine(bundleDir, "baked"), "1.3.0", otherPubPem));
+            BundledPatchStore.ApplyPatchAsync(patchV2Src, patchDir, Path.Combine(bundleDir, "content"), "1.3.0", otherPubPem));
 
         var badVer = CreateSignedPatch("p-badver", "1.0.9", privPem, dllV2, null, minEngine: "2.0.0");
         await Assert.ThrowsAsync<InvalidDataException>(() =>
-            BundledPatchStore.ApplyPatchAsync(badVer, patchDir, Path.Combine(bundleDir, "baked"), "1.3.0", pubPem));
+            BundledPatchStore.ApplyPatchAsync(badVer, patchDir, Path.Combine(bundleDir, "content"), "1.3.0", pubPem));
 
         var tamperedSrc = CreateSignedPatch("p-tamper", "1.0.3", privPem, dllV2, "tamper"u8.ToArray());
-        var firstBin = Directory.GetFiles(Path.Combine(tamperedSrc, "baked"), "*.bin")[0];
+        var firstBin = Directory.GetFiles(Path.Combine(tamperedSrc, "content"), "*.bin")[0];
         var rawBin = File.ReadAllBytes(firstBin);
         rawBin[0] ^= 0xFF;
         File.WriteAllBytes(firstBin, rawBin);
         await Assert.ThrowsAsync<InvalidDataException>(() =>
-            BundledPatchStore.ApplyPatchAsync(tamperedSrc, patchDir, Path.Combine(bundleDir, "baked"), "1.3.0", pubPem));
+            BundledPatchStore.ApplyPatchAsync(tamperedSrc, patchDir, Path.Combine(bundleDir, "content"), "1.3.0", pubPem));
 
         // 3. Apply valid signed v2: updates BOTH code and assets, honors tombstone.
-        await BundledPatchStore.ApplyPatchAsync(patchV2Src, patchDir, Path.Combine(bundleDir, "baked"), "1.3.0", pubPem);
+        await BundledPatchStore.ApplyPatchAsync(patchV2Src, patchDir, Path.Combine(bundleDir, "content"), "1.3.0", pubPem);
         using (var openV2 = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
         {
             BundleDir = bundleDir,
@@ -290,7 +290,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
 
         // 4. Apply v3 and simulate 2 consecutive startup crashes (never calling MarkBootHealthyAsync) -> auto-rollback to v2.
         var patchV3Src = CreateSignedPatch("p-v3", "1.0.3", privPem, dllV3, "hello-v3"u8.ToArray());
-        await BundledPatchStore.ApplyPatchAsync(patchV3Src, patchDir, Path.Combine(bundleDir, "baked"), "1.3.0", pubPem);
+        await BundledPatchStore.ApplyPatchAsync(patchV3Src, patchDir, Path.Combine(bundleDir, "content"), "1.3.0", pubPem);
         for (var attempt = 0; attempt < BundledPatchStore.MaxBootAttempts; attempt++)
         {
             using var crashed = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
@@ -342,5 +342,64 @@ public sealed class SplitBundleAndPatchTests : IDisposable
             Assert.Equal("game-v1", fellBackBase.Game.Name);
             Assert.Equal("hello-v1", Encoding.UTF8.GetString(await fellBackBase.PrimarySource.ReadAsync("msg.txt")));
         }
+    }
+
+    [Fact]
+    public void DiscoverEntryTargetResolvesNestedTypesAndInternalMembersAndLoaderRejectsPrivate()
+    {
+        var dir = Path.Combine(_tempRoot, "entry-target");
+        Directory.CreateDirectory(dir);
+
+        var nestedFile = Path.Combine(dir, "Nested.cs");
+        File.WriteAllText(nestedFile, """
+            using Icicle.Core;
+            namespace Demo.Sub;
+            internal static class Outer
+            {
+                internal sealed class Inner : IPlugin
+                {
+                    public string Name => "nested-inner";
+                    internal Inner() { }
+                    public void Build(IAppBuilder app, System.Text.Json.Nodes.JsonObject config) { }
+                }
+            }
+            """);
+        var target = RoslynGameLoader.DiscoverEntryTarget([nestedFile], nestedFile);
+        Assert.Equal("Demo.Sub.Outer+Inner", target.ReflectionType);
+        Assert.Equal(".ctor", target.Member);
+        Assert.Equal("new global::Demo.Sub.Outer.Inner()", target.Expr);
+
+        var dllNested = CompilePureIl("Nested.Game", File.ReadAllText(nestedFile));
+        using (var loaded = SplitGameLoader.Load(
+            new Dictionary<string, byte[]> { ["Nested.Game.dll"] = dllNested },
+            new ContentGameEntry("Nested.Game.dll", target.ReflectionType, target.Member)))
+        {
+            Assert.Equal("nested-inner", loaded.Plugin.Name);
+        }
+
+        var internalMethodFile = Path.Combine(dir, "InternalMethod.cs");
+        File.WriteAllText(internalMethodFile, """
+            using Icicle.Core;
+            internal static class InternalGame
+            {
+                internal static IPlugin CreatePlugin() => new PluginDefinition("internal-method");
+                private static IPlugin Secret() => new PluginDefinition("secret");
+            }
+            """);
+        var mTarget = RoslynGameLoader.DiscoverEntryTarget([internalMethodFile], internalMethodFile);
+        Assert.Equal("InternalGame", mTarget.ReflectionType);
+        Assert.Equal("CreatePlugin", mTarget.Member);
+
+        var dllMethod = CompilePureIl("Method.Game", File.ReadAllText(internalMethodFile));
+        using (var loaded = SplitGameLoader.Load(
+            new Dictionary<string, byte[]> { ["Method.Game.dll"] = dllMethod },
+            new ContentGameEntry("Method.Game.dll", mTarget.ReflectionType, mTarget.Member)))
+        {
+            Assert.Equal("internal-method", loaded.Plugin.Name);
+        }
+
+        Assert.Throws<InvalidDataException>(() => SplitGameLoader.Load(
+            new Dictionary<string, byte[]> { ["Method.Game.dll"] = dllMethod },
+            new ContentGameEntry("Method.Game.dll", "InternalGame", "Secret")));
     }
 }

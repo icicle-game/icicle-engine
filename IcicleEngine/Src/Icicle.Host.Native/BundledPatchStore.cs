@@ -42,7 +42,7 @@ public sealed class OpenedSplitBundle : IDisposable
         _loadedGame = loadedGame;
         PrimarySource = primarySource;
         Sources = sources;
-        AssetPlugin = new PluginDefinition(BakedDirectoryPlugin.PluginName, register: [.. sources]);
+        AssetPlugin = new PluginDefinition(ContentDirectoryPlugin.PluginName, register: [.. sources]);
         StartSceneFile = startSceneFile;
         ActivePatchVersion = activePatchVersion;
         RolledBackFrom = rolledBackFrom;
@@ -79,7 +79,7 @@ public static class BundledPatchStore
 
     private sealed record ActiveSlot(string? Version, string? Previous);
     private sealed record BootState(string? Version, int BootAttempts);
-    private sealed record VerifiedPatch(PatchManifest Meta, AssetManifest Manifest, RootFs BakedFs);
+    private sealed record VerifiedPatch(PatchManifest Meta, AssetManifest Manifest, RootFs ContentFs);
 
     /// <summary>
     /// Stages, fully verifies (signature, engine version, manifest hash, all asset hashes, all pure-IL assembly hashes),
@@ -88,20 +88,20 @@ public static class BundledPatchStore
     public static async Task<PatchManifest> ApplyPatchAsync(
         string sourcePatchDir,
         string patchRootDir,
-        string baseBakedDir,
+        string baseContentDir,
         string engineVersion,
         string? publicKeyPem = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(sourcePatchDir);
         ArgumentException.ThrowIfNullOrEmpty(patchRootDir);
-        ArgumentException.ThrowIfNullOrEmpty(baseBakedDir);
+        ArgumentException.ThrowIfNullOrEmpty(baseContentDir);
 
         var fullSource = Path.GetFullPath(sourcePatchDir);
         if (!Directory.Exists(fullSource))
             throw new DirectoryNotFoundException($"Patch source directory \"{sourcePatchDir}\" does not exist.");
 
-        var baseFs = new RootFs(baseBakedDir, new RootFsOptions("base-baked"));
+        var baseFs = new RootFs(baseContentDir, new RootFsOptions("base-content"));
         var baseManifestText = Encoding.UTF8.GetString(await baseFs.ReadAsync("manifest.json", cancellationToken).ConfigureAwait(false));
         var baseManifest = AssetManifest.Parse(baseManifestText);
 
@@ -153,9 +153,9 @@ public static class BundledPatchStore
         var projectText = Encoding.UTF8.GetString(await bundleFs.ReadAsync(ProjectManifestCodec.FileName, cancellationToken).ConfigureAwait(false));
         var projectManifest = ProjectManifestCodec.FromToml(projectText);
 
-        var baseBakedDir = bundleFs.Inside("baked");
-        var baseBakedFs = new RootFs(baseBakedDir, new RootFsOptions("base-baked"));
-        var baseManifestText = Encoding.UTF8.GetString(await baseBakedFs.ReadAsync("manifest.json", cancellationToken).ConfigureAwait(false));
+        var baseContentDir = bundleFs.Inside(AssetManifest.ContentDirName);
+        var baseContentFs = new RootFs(baseContentDir, new RootFsOptions("base-content"));
+        var baseManifestText = Encoding.UTF8.GetString(await baseContentFs.ReadAsync("manifest.json", cancellationToken).ConfigureAwait(false));
         var baseManifest = AssetManifest.Parse(baseManifestText);
 
         var patchDir = string.IsNullOrEmpty(options.PatchDir)
@@ -211,7 +211,7 @@ public static class BundledPatchStore
                     await WriteStateAsync(patchFs, new BootState(ver, nextAttempts), cancellationToken).ConfigureAwait(false);
 
                     var merged = AssetManifest.Merge(baseManifest, verified.Manifest);
-                    var asmBytes = await ReadMergedAssembliesAsync(baseManifest, baseBakedFs, verified.Manifest, verified.BakedFs, merged, cancellationToken).ConfigureAwait(false);
+                    var asmBytes = await ReadMergedAssembliesAsync(baseManifest, baseContentFs, verified.Manifest, verified.ContentFs, merged, cancellationToken).ConfigureAwait(false);
                     var entry = merged.GameEntry ?? throw new InvalidDataException("Split bundle manifest is missing gameEntry.");
                     loadedGame = SplitGameLoader.Load(asmBytes, entry, options.NoJit, options.IsDynamicCodeCompiled);
                     activePatch = verified;
@@ -242,26 +242,26 @@ public static class BundledPatchStore
         if (loadedGame is null)
         {
             var entry = baseManifest.GameEntry ?? throw new InvalidDataException("Split bundle base manifest is missing gameEntry.");
-            var baseAsms = await ReadMergedAssembliesAsync(baseManifest, baseBakedFs, null, null, baseManifest, cancellationToken).ConfigureAwait(false);
+            var baseAsms = await ReadMergedAssembliesAsync(baseManifest, baseContentFs, null, null, baseManifest, cancellationToken).ConfigureAwait(false);
             loadedGame = SplitGameLoader.Load(baseAsms, entry, options.NoJit, options.IsDynamicCodeCompiled);
         }
 
         var effectiveManifest = AssetManifest.Merge(baseManifest, activePatch?.Manifest);
-        var baseLayer = new BakedAssetLayer(baseManifest, file => ReadVerifiedBlobAsync(baseBakedFs, file, baseManifest.AssetHashes, required: false));
-        BakedAssetLayer? patchLayer = activePatch is null
+        var baseLayer = new ContentAssetLayer(baseManifest, file => ReadVerifiedBlobAsync(baseContentFs, file, baseManifest.AssetHashes, required: false));
+        ContentAssetLayer? patchLayer = activePatch is null
             ? null
-            : new BakedAssetLayer(activePatch.Manifest, file => ReadVerifiedBlobAsync(activePatch.BakedFs, file, activePatch.Manifest.AssetHashes, required: true));
+            : new ContentAssetLayer(activePatch.Manifest, file => ReadVerifiedBlobAsync(activePatch.ContentFs, file, activePatch.Manifest.AssetHashes, required: true));
 
-        var mounts = AssetMounts.BakedMounts(bundleDir, projectManifest);
+        var mounts = AssetMounts.ContentMounts(bundleDir, projectManifest);
         var sources = new OverlayAssetSource[mounts.Count];
         for (var i = 0; i < mounts.Count; i++)
             sources[i] = new OverlayAssetSource(mounts[i].Id, mounts[i].Prefix, baseLayer, patchLayer);
 
-        var primarySource = sources.FirstOrDefault(static s => s.Id == BakedDirectoryPlugin.PluginName) ?? sources[0];
+        var primarySource = sources.FirstOrDefault(static s => s.Id == ContentDirectoryPlugin.PluginName) ?? sources[0];
         var effectiveJson = effectiveManifest.ToJsonString();
         var opened = await ProjectManifestCodec.OpenProjectAsync(
             bundleDir,
-            path => string.Equals(path, "baked/manifest.json", StringComparison.Ordinal)
+            path => string.Equals(path, AssetManifest.ManifestRelativePath, StringComparison.Ordinal)
                 ? Task.FromResult(effectiveJson)
                 : ReadTextAsync(bundleFs, path),
             baked: true).ConfigureAwait(false);
@@ -330,28 +330,28 @@ public static class BundledPatchStore
             throw new InvalidDataException($"Invalid patch asset manifest: {ex.Message}", ex);
         }
 
-        var bakedPath = patchFs.Inside($"{versionDir}/baked");
-        var bakedFs = new RootFs(bakedPath, new RootFsOptions("patch-baked"));
+        var contentPath = patchFs.Inside($"{versionDir}/{AssetManifest.ContentDirName}");
+        var contentFs = new RootFs(contentPath, new RootFsOptions("patch-content"));
 
         var checkedFiles = new HashSet<string>(StringComparer.Ordinal);
         foreach (var file in manifest.Assets.Values)
         {
             if (checkedFiles.Add(file))
-                _ = await ReadVerifiedBlobAsync(bakedFs, file, manifest.AssetHashes, required: true, ct).ConfigureAwait(false);
+                _ = await ReadVerifiedBlobAsync(contentFs, file, manifest.AssetHashes, required: true, ct).ConfigureAwait(false);
         }
         if (manifest.Chunks is not null)
         {
             foreach (var file in manifest.Chunks.Values)
             {
                 if (checkedFiles.Add(file))
-                    _ = await ReadVerifiedBlobAsync(bakedFs, file, manifest.AssetHashes, required: true, ct).ConfigureAwait(false);
+                    _ = await ReadVerifiedBlobAsync(contentFs, file, manifest.AssetHashes, required: true, ct).ConfigureAwait(false);
             }
         }
         if (manifest.Assemblies is not null)
         {
             foreach (var (asmName, asmEntry) in manifest.Assemblies)
             {
-                var bytes = await ReadRequiredAsync(bakedFs, asmEntry.File, $"assembly \"{asmName}\"", ct).ConfigureAwait(false);
+                var bytes = await ReadRequiredAsync(contentFs, asmEntry.File, $"assembly \"{asmName}\"", ct).ConfigureAwait(false);
                 if (bytes.LongLength != asmEntry.Bytes)
                     throw new InvalidDataException($"Patch assembly \"{asmName}\" size mismatch.");
                 if (!HashEquals(bytes, asmEntry.Sha256))
@@ -365,7 +365,7 @@ public static class BundledPatchStore
         if (merged.GameEntry is { } ge && (merged.Assemblies is null || !merged.Assemblies.ContainsKey(ge.Assembly)))
             throw new InvalidDataException($"Patch \"{meta.PatchVersion}\" removes required entry assembly \"{ge.Assembly}\".");
 
-        return new VerifiedPatch(meta, manifest, bakedFs);
+        return new VerifiedPatch(meta, manifest, contentFs);
     }
 
     private static async Task<Dictionary<string, byte[]>> ReadMergedAssembliesAsync(
@@ -403,11 +403,11 @@ public static class BundledPatchStore
         bool required,
         CancellationToken ct = default)
     {
-        var bytes = await ReadRequiredAsync(fs, file, $"baked blob \"{file}\"", ct).ConfigureAwait(false);
+        var bytes = await ReadRequiredAsync(fs, file, $"content blob \"{file}\"", ct).ConfigureAwait(false);
         if (hashes is not null && hashes.TryGetValue(file, out var expected))
         {
             if (!HashEquals(bytes, expected))
-                throw new InvalidDataException($"Baked blob \"{file}\" SHA-256 mismatch.");
+                throw new InvalidDataException($"Content blob \"{file}\" SHA-256 mismatch.");
         }
         else if (required)
         {

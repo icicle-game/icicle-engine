@@ -257,7 +257,7 @@ public sealed class BoundarySecurityTests : IDisposable
             Target = PublishTarget.Web,
             OutDir = Path.Combine(_tempRoot, "out-esc"),
             Name = "esc-demo",
-            Profile = PublishProfile.Fast,
+            Profile = PublishProfile.Aot,
             RunProcess = async (_, args, _, ct) =>
             {
                 capturedArgs = args;

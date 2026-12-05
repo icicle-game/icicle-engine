@@ -274,14 +274,14 @@ public sealed class AssetAndSceneTests
             Assert.Contains(newRef, impText, StringComparison.Ordinal);
         }
 
-        // BakedAssetSource reads manifest.json + <hash>.bin.
+        // ContentAssetSource reads manifest.json + <hash>.bin.
         var payload = Encoding.UTF8.GetBytes("baked-mesh-bytes");
         var hash = ImportPipeline.Sha256Hex(payload) + ".bin";
         var manifest = AssetManifest.Parse(new AssetManifest(
             AssetManifest.CurrentFormat,
             new Dictionary<string, string> { ["assets/cube.glb#mesh/Box"] = hash },
             new Dictionary<string, string> { ["assets/cube.glb"] = "qjpqr58zgk" }).ToJsonString());
-        var baked = new BakedAssetSource(
+        var baked = new ContentAssetSource(
             "game.baked",
             "assets/",
             f => f == hash ? Task.FromResult(payload) : Task.FromException<byte[]>(new NotFoundError(f)),

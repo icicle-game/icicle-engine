@@ -209,26 +209,26 @@ public sealed class HttpAssetSource : IAssetSource
     }
 }
 
-/// <summary>Loads <c>baked/manifest.json</c> over HTTP and builds <see cref="BakedAssetSource"/> instances fetching <c>baked/&lt;hash&gt;.bin</c>.</summary>
-public sealed class BrowserBakedAssets
+/// <summary>Loads <c>content/manifest.json</c> over HTTP and builds <see cref="ContentAssetSource"/> instances fetching <c>content/&lt;hash&gt;.bin</c>.</summary>
+public sealed class BrowserContentAssets
 {
     private readonly IBrowserBridge _bridge;
-    private readonly string _bakedBaseUrl;
+    private readonly string _contentBaseUrl;
 
-    public BrowserBakedAssets(IBrowserBridge bridge, string rootUrl, AssetManifest manifest)
+    public BrowserContentAssets(IBrowserBridge bridge, string rootUrl, AssetManifest manifest)
     {
         ArgumentNullException.ThrowIfNull(bridge);
         ArgumentNullException.ThrowIfNull(manifest);
         _bridge = bridge;
         RootUrl = HttpFileFetcher.EnsureTrailingSlash(rootUrl);
-        _bakedBaseUrl = RootUrl + "baked/";
+        _contentBaseUrl = RootUrl + AssetManifest.ContentDirName + "/";
         Manifest = manifest;
     }
 
     public string RootUrl { get; }
     public AssetManifest Manifest { get; }
 
-    public static async Task<BrowserBakedAssets> LoadAsync(
+    public static async Task<BrowserContentAssets> LoadAsync(
         IBrowserBridge bridge,
         string rootUrl,
         CancellationToken cancellationToken = default)
@@ -237,33 +237,33 @@ public sealed class BrowserBakedAssets
         var normalized = HttpFileFetcher.EnsureTrailingSlash(rootUrl);
         var bytes = await HttpFileFetcher.FetchAsync(
             bridge,
-            normalized + "baked/manifest.json",
-            "baked/manifest.json",
+            normalized + AssetManifest.ManifestRelativePath,
+            AssetManifest.ManifestRelativePath,
             noStore: false,
             cancellationToken).ConfigureAwait(false);
         var manifest = AssetManifest.Parse(Encoding.UTF8.GetString(bytes));
-        return new BrowserBakedAssets(bridge, normalized, manifest);
+        return new BrowserContentAssets(bridge, normalized, manifest);
     }
 
-    public BakedAssetSource CreateSource(string id, string prefix) =>
+    public ContentAssetSource CreateSource(string id, string prefix) =>
         new(
             id,
             prefix,
             hashed =>
             {
-                var url = HttpFileFetcher.BuildProjectFileUrl(_bakedBaseUrl, hashed, rawQuery: false);
-                return HttpFileFetcher.FetchAsync(_bridge, url, $"baked/{hashed}", noStore: false);
+                var url = HttpFileFetcher.BuildProjectFileUrl(_contentBaseUrl, hashed, rawQuery: false);
+                return HttpFileFetcher.FetchAsync(_bridge, url, $"{AssetManifest.ContentDirName}/{hashed}", noStore: false);
             },
             () => Manifest);
 
-    public IReadOnlyList<BakedAssetSource> CreateProjectSources(string assetsDir = "assets", string codeDir = "src") =>
+    public IReadOnlyList<ContentAssetSource> CreateProjectSources(string assetsDir = "assets", string codeDir = "src") =>
     [
         CreateSource("icicle.project", EnsureDirPrefix(assetsDir)),
         CreateSource("icicle.code", EnsureDirPrefix(codeDir)),
     ];
 
     public PluginDefinition CreatePlugin(string assetsDir = "assets", string codeDir = "src") =>
-        new("icicle.baked", register: CreateProjectSources(assetsDir, codeDir));
+        new("icicle.content", register: CreateProjectSources(assetsDir, codeDir));
 
     private static string EnsureDirPrefix(string dir) => dir.EndsWith('/') ? dir : dir + "/";
 }

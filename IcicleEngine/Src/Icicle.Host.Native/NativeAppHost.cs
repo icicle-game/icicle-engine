@@ -776,7 +776,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             if (!isEditor && launch.Resolved.Mounts is { Count: > 0 } mounts)
             {
                 plugins.Add(launch.Resolved.Baked
-                    ? BakedDirectoryPlugin.Create(mounts)
+                    ? ContentDirectoryPlugin.Create(mounts)
                     : AssetDirectoryPlugin.Create(mounts));
             }
             plugins.Add(PluginRef.From(plugin));
@@ -1213,7 +1213,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             if (project is not null)
             {
                 var mounts = inputs.Mounts ?? (project.Baked
-                    ? AssetMounts.BakedMounts(project.Root, project.Manifest)
+                    ? AssetMounts.ContentMounts(project.Root, project.Manifest)
                     : AssetMounts.ProjectMounts(project.Root, project.Manifest, inputs.AssetsDir is null ? null : Path.GetFullPath(inputs.AssetsDir)));
                 var gameRel = inputs.GamePlugin is null && inputs.GameFactory is null
                     ? await project.GetGamePathAsync().ConfigureAwait(false)

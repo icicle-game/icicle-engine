@@ -455,14 +455,22 @@ public sealed class SessionsAndAppearanceTests
             ["target"] = "web",
             ["outDir"] = "/tmp/out-mt",
             ["name"] = "fresh",
-            ["profile"] = "fast",
+            ["profile"] = "aot",
             ["threads"] = true,
             ["includeFonts"] = true,
         });
         Assert.True(pubOpts.Ok);
-        Assert.Equal("fast", session.Published[^1].Profile);
+        Assert.Equal("aot", session.Published[^1].Profile);
         Assert.True(session.Published[^1].Threads);
         Assert.True(session.Published[^1].IncludeFonts);
+
+        var badWebSplit = await registry.RunAsync("project.publish", new JsonObject
+        {
+            ["target"] = "web",
+            ["outDir"] = "/tmp/out-web-split",
+            ["profile"] = "split",
+        });
+        Assert.False(badWebSplit.Ok);
 
         var badProfile = await registry.RunAsync("project.publish", new JsonObject
         {

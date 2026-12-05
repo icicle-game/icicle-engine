@@ -225,11 +225,11 @@ public sealed class CliProjectSession : IProjectSession
         PublishProfile? profile = request.Profile switch
         {
             null or "" => null,
-            "release" => PublishProfile.Release,
-            "fast" => PublishProfile.Fast,
+            "aot" or "release" => PublishProfile.Aot,
+            "split" => PublishProfile.Split,
             var bad => throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
-                $"Unknown publish profile \"{bad}\" (expected \"release\" or \"fast\")."),
+                $"Unknown publish profile \"{bad}\" (expected \"aot\" or \"split\")."),
         };
         var res = await Publish.PublishProjectAsync(new PublishProjectOptions
         {
@@ -238,8 +238,9 @@ public sealed class CliProjectSession : IProjectSession
             OutDir = Path.GetFullPath(Expand(request.OutDir)),
             Name = request.Name,
             Bake = request.Bake ?? true,
-            Aot = profile != PublishProfile.Fast,
+            Aot = profile != PublishProfile.Split,
             Profile = profile,
+            EngineVersion = CliApp.VersionString(),
             Threads = request.Threads ?? false,
             IncludeFonts = request.IncludeFonts ?? false,
             RepoRoot = _cliOptions?.RepoRoot,

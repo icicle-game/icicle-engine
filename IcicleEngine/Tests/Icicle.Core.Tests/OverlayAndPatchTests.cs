@@ -19,11 +19,11 @@ public sealed class OverlayAndPatchTests
             new Dictionary<string, string> { ["Assets/hero.png"] = "abcd123456" },
             Game: "Src/Game.cs",
             Chunks: new Dictionary<string, string> { ["Assets/mesh.glb#0"] = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.bin" },
-            Assemblies: new Dictionary<string, BakedAssemblyEntry>
+            Assemblies: new Dictionary<string, ContentAssemblyEntry>
             {
                 ["MyGame.Game.dll"] = new("cccccccccccccccccccccccccccccccc.bin", HashC, 4096),
             },
-            GameEntry: new BakedGameEntry("MyGame.Game.dll", "MyGame.Entry", "CreatePlugin"),
+            GameEntry: new ContentGameEntry("MyGame.Game.dll", "MyGame.Entry", "CreatePlugin"),
             Deleted: ["Assets/old.png", "MyGame.Old.dll"],
             AssetHashes: new Dictionary<string, string>
             {
@@ -111,14 +111,14 @@ public sealed class OverlayAndPatchTests
         };
 
         var overlay = new OverlayAssetSource(
-            "icicle.baked",
+            "icicle.content",
             "Assets/",
-            new BakedAssetLayer(baseManifest, f => Task.FromResult(baseBlobs[f])));
+            new ContentAssetLayer(baseManifest, f => Task.FromResult(baseBlobs[f])));
 
         Assert.Equal("update-v1", Encoding.UTF8.GetString(await overlay.ReadAsync("update.txt")));
         Assert.Equal("remove-v1", Encoding.UTF8.GetString(await overlay.ReadAsync("remove.txt")));
 
-        overlay.SetPatch(new BakedAssetLayer(patchManifest, f => Task.FromResult(patchBlobs[f])));
+        overlay.SetPatch(new ContentAssetLayer(patchManifest, f => Task.FromResult(patchBlobs[f])));
 
         Assert.Equal("keep-base", Encoding.UTF8.GetString(await overlay.ReadAsync("keep.txt")));
         Assert.Equal("update-v2", Encoding.UTF8.GetString(await overlay.ReadAsync("update.txt")));
@@ -141,17 +141,17 @@ public sealed class OverlayAndPatchTests
             AssetManifest.CurrentFormat,
             new Dictionary<string, string> { ["Assets/a.txt"] = "a1.bin" },
             new Dictionary<string, string>(),
-            Assemblies: new Dictionary<string, BakedAssemblyEntry>
+            Assemblies: new Dictionary<string, ContentAssemblyEntry>
             {
                 ["Game.dll"] = new("g1.bin", HashA, 100),
                 ["Legacy.dll"] = new("l1.bin", HashB, 200),
             },
-            GameEntry: new BakedGameEntry("Game.dll", "G.App", "CreatePlugin"));
+            GameEntry: new ContentGameEntry("Game.dll", "G.App", "CreatePlugin"));
         var patchManifest = new AssetManifest(
             AssetManifest.CurrentFormat,
             new Dictionary<string, string>(),
             new Dictionary<string, string>(),
-            Assemblies: new Dictionary<string, BakedAssemblyEntry>
+            Assemblies: new Dictionary<string, ContentAssemblyEntry>
             {
                 ["Game.dll"] = new("g2.bin", HashC, 150),
             },

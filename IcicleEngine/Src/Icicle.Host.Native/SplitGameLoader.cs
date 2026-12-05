@@ -101,7 +101,7 @@ public static class SplitGameLoader
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Split-mode loader is invoked only by CoreCLR R2R/interpreter hosts, never NativeAOT single binaries.")]
     public static LoadedSplitGame Load(
         IReadOnlyDictionary<string, byte[]> assemblies,
-        BakedGameEntry entry,
+        ContentGameEntry entry,
         bool noJit = false,
         Func<bool>? isDynamicCodeCompiled = null)
     {
@@ -162,22 +162,45 @@ public static class SplitGameLoader
         return RuntimeFeature.IsDynamicCodeCompiled;
     }
 
+    private static bool IsSameAssemblyAccessible(MethodBase method) =>
+        method.IsPublic || method.IsAssembly || method.IsFamilyOrAssembly;
+
+    private static bool IsSameAssemblyAccessibleType(Type type)
+    {
+        for (Type? cur = type; cur is not null; cur = cur.DeclaringType)
+        {
+            if (cur.IsNested)
+            {
+                if (!(cur.IsNestedPublic || cur.IsNestedAssembly || cur.IsNestedFamORAssem))
+                    return false;
+            }
+        }
+        return true;
+    }
+
     [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Entry type resides in an unstripped pure-IL customer assembly.")]
     [UnconditionalSuppressMessage("Trimming", "IL2067", Justification = "Entry type constructor is invoked only in split-mode hosts.")]
     private static IPlugin InstantiateEntry(Type type, string member)
     {
+        if (!IsSameAssemblyAccessibleType(type))
+            throw new InvalidDataException($"Entry type \"{type.FullName}\" is not accessible.");
+
+        const BindingFlags AnyAccess = BindingFlags.Public | BindingFlags.NonPublic;
         object? instance;
         if (string.Equals(member, ".ctor", StringComparison.Ordinal))
         {
-            var ctor = type.GetConstructor(BindingFlags.Public | BindingFlags.Instance, Type.EmptyTypes)
-                ?? throw new InvalidDataException($"Entry type \"{type.FullName}\" has no public parameterless constructor.");
+            var ctor = type.GetConstructor(AnyAccess | BindingFlags.Instance, Type.EmptyTypes);
+            if (ctor is null || !IsSameAssemblyAccessible(ctor))
+                throw new InvalidDataException($"Entry type \"{type.FullName}\" has no accessible parameterless constructor.");
             instance = ctor.Invoke(null);
         }
-        else if (type.GetMethod(member, BindingFlags.Public | BindingFlags.Static, Type.EmptyTypes) is { } method)
+        else if (type.GetMethod(member, AnyAccess | BindingFlags.Static, Type.EmptyTypes) is { } method &&
+                 IsSameAssemblyAccessible(method))
         {
             instance = method.Invoke(null, null);
         }
-        else if (type.GetProperty(member, BindingFlags.Public | BindingFlags.Static) is { GetMethod: { IsPublic: true } getter } &&
+        else if (type.GetProperty(member, AnyAccess | BindingFlags.Static) is { GetMethod: { } getter } &&
+                 IsSameAssemblyAccessible(getter) &&
                  getter.GetParameters().Length == 0)
         {
             instance = getter.Invoke(null, null);

@@ -258,7 +258,7 @@ public static class CliApp
         if (parsed.App.Baked && appHost.Project is { Baked: false })
         {
             throw Launch.UsageError(
-                $"Project \"{appHost.Project.Root}\" has no baked assets (missing baked/manifest.json).");
+                $"Project \"{appHost.Project.Root}\" has no packaged content (missing {AssetManifest.ManifestRelativePath}).");
         }
 
         if (parsed.Http is not null)
@@ -575,7 +575,7 @@ public static class CliApp
             return 1;
         }
 
-        await io.Stdout.WriteLineAsync($"Baked {result.Assets} Assets into {Path.Combine(outDir, "baked")}.").ConfigureAwait(false);
+        await io.Stdout.WriteLineAsync($"Packaged {result.Assets} Assets into {Path.Combine(outDir, AssetManifest.ContentDirName)}.").ConfigureAwait(false);
         return 0;
     }
 
@@ -594,16 +594,44 @@ public static class CliApp
             _ => throw Launch.UsageError($"Unknown publish target \"{targetText}\"; use desktop or web."),
         };
 
-        var profileText = Launch.OneOf("profile", bag.GetString("profile"), ["release", "fast"]);
-        PublishProfile? profile = profileText switch
+        var profileText = Launch.OneOf("profile", bag.GetString("profile"), ["aot", "split", "release"]);
+        var profile = profileText switch
         {
-            "release" => PublishProfile.Release,
-            "fast" => PublishProfile.Fast,
-            _ => null,
+            "split" => PublishProfile.Split,
+            "aot" or "release" or null => PublishProfile.Aot,
+            _ => throw Launch.UsageError($"Unknown publish profile \"{profileText}\"; use aot or split."),
         };
-        var noAot = bag.GetBool("no-aot");
-        if (noAot && profile == PublishProfile.Release)
-            throw Launch.UsageError("Pick one of --profile release and --no-aot.");
+        var noJit = bag.GetBool("no-jit");
+        var pubKeyPath = bag.GetString("pub-key");
+        var rid = bag.GetString("rid");
+
+        if (target == PublishTarget.Web)
+        {
+            if (profile != PublishProfile.Aot)
+                throw Launch.UsageError("Web publishing only supports full AOT mode (--profile aot).");
+            if (noJit || pubKeyPath is not null)
+                throw Launch.UsageError("--no-jit and --pub-key are only valid for desktop split bundles.");
+            if (rid is not null)
+                throw Launch.UsageError("--rid is only valid for desktop bundles.");
+        }
+        else if (profile == PublishProfile.Aot && (noJit || pubKeyPath is not null))
+        {
+            throw Launch.UsageError("--no-jit and --pub-key are only valid with --profile split.");
+        }
+
+        string? publicKeyPem = null;
+        if (pubKeyPath is not null)
+        {
+            var fullKey = Path.GetFullPath(pubKeyPath);
+            if (!File.Exists(fullKey))
+                throw Launch.UsageError($"Public key file \"{pubKeyPath}\" does not exist.");
+            var info = new FileInfo(fullKey);
+            if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw Launch.UsageError($"Public key file \"{pubKeyPath}\" must not be a symbolic link.");
+            publicKeyPem = await File.ReadAllTextAsync(fullKey, Encoding.UTF8, ct).ConfigureAwait(false);
+            if (!PatchSignature.IsValidPublicKeyPem(publicKeyPem))
+                throw Launch.UsageError($"Public key file \"{pubKeyPath}\" is not a valid ECDSA NIST P-256 PEM.");
+        }
 
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var outDir = bag.GetString("out") ?? Path.Combine(dir, "release");
@@ -614,8 +642,12 @@ public static class CliApp
             OutDir = outDir,
             Name = bag.GetString("name"),
             Bake = !bag.GetBool("no-bake"),
-            Aot = !noAot && profile != PublishProfile.Fast,
-            Profile = profile ?? (noAot ? PublishProfile.Fast : PublishProfile.Release),
+            Aot = profile == PublishProfile.Aot,
+            Profile = profile,
+            NoJit = noJit,
+            PublicKeyPem = publicKeyPem,
+            EngineVersion = VersionString(),
+            RuntimeIdentifier = rid,
             Threads = bag.GetBool("threads"),
             IncludeFonts = bag.GetBool("include-fonts"),
             RepoRoot = opts.RepoRoot,

@@ -251,7 +251,7 @@ public sealed class BrowserBridgeSecurityTests
                 };
               };
               globalThis.location = { origin: "https://app.example", href: "https://app.example/game/index.html" };
-              const r1 = JSON.parse(await mod.fetchBegin("./baked/manifest.json", false));
+              const r1 = JSON.parse(await mod.fetchBegin("./content/manifest.json", false));
               assert.equal(r1.status, 200);
               mod.fetchTakeBytes(r1.token);
               const r2 = JSON.parse(await mod.fetchBegin("https://app.example/game/a.bin", true));
@@ -270,7 +270,7 @@ public sealed class BrowserBridgeSecurityTests
               assert.equal(fetched.length, 2, "rejected URLs must not invoke fetch()");
 
               delete globalThis.location;
-              const r3 = JSON.parse(await mod.fetchBegin("./baked/rel.bin", false));
+              const r3 = JSON.parse(await mod.fetchBegin("./content/rel.bin", false));
               assert.equal(r3.status, 200);
               mod.fetchTakeBytes(r3.token);
               await assert.rejects(() => mod.fetchBegin("https://evil.example/a.bin", false));

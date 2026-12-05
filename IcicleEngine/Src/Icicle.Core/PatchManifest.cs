@@ -176,6 +176,22 @@ public static class PatchSignature
         }
     }
 
+    public static bool IsValidPublicKeyPem(string? publicKeyPem)
+    {
+        if (string.IsNullOrWhiteSpace(publicKeyPem))
+            return false;
+        try
+        {
+            using var key = ECDsa.Create();
+            key.ImportFromPem(publicKeyPem);
+            return IsP256(key);
+        }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
     private static void EnsureP256(ECDsa key)
     {
         if (!IsP256(key))

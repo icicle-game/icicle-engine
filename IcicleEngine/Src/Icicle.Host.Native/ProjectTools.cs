@@ -220,7 +220,7 @@ public static class ProjectIds
     }
 }
 
-/// <summary>Offline content-hashed asset baker producing <c>baked/&lt;sha256[..32]&gt;.bin</c> and <c>baked/manifest.json</c>.</summary>
+/// <summary>Offline content-hashed asset packager producing <c>content/&lt;sha256[..32]&gt;.bin</c> and <c>content/manifest.json</c>.</summary>
 public static class ProjectBaker
 {
     private static readonly JsonWriterOptions IndentedJson = new()
@@ -261,7 +261,7 @@ public static class ProjectBaker
                 hint: ProjectManifestCodec.NoProjectManifestHint);
 
         var outputRoot = Path.GetFullPath(outDir ?? Path.Combine(project.Root, "dist"));
-        var bakedDir = Path.Combine(outputRoot, "baked");
+        var bakedDir = Path.Combine(outputRoot, AssetManifest.ContentDirName);
         var manifestFile = Path.Combine(bakedDir, "manifest.json");
 
         string? preservedGame = null;

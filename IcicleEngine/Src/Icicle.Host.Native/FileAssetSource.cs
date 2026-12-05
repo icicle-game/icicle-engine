@@ -32,13 +32,13 @@ public static class AssetMounts
         ];
     }
 
-    public static IReadOnlyList<AssetMount> BakedMounts(string root, ProjectManifest manifest)
+    public static IReadOnlyList<AssetMount> ContentMounts(string root, ProjectManifest manifest)
     {
         ArgumentException.ThrowIfNullOrEmpty(root);
         ArgumentNullException.ThrowIfNull(manifest);
-        var bakedRoot = Path.Combine(root, "baked");
+        var contentRoot = Path.Combine(root, AssetManifest.ContentDirName);
         return ProjectMounts(root, manifest)
-            .Select(m => new AssetMount(m.Id == "icicle.files" ? "icicle.baked" : m.Id, m.Prefix, bakedRoot))
+            .Select(m => new AssetMount(m.Id == "icicle.files" ? ContentDirectoryPlugin.PluginName : m.Id, m.Prefix, contentRoot))
             .ToArray();
     }
 
@@ -134,10 +134,10 @@ public static class AssetDirectoryPlugin
     }
 }
 
-/// <summary>Plugin (<c>icicle.baked</c>) lazily reading <c>baked/manifest.json</c> for each mount.</summary>
-public static class BakedDirectoryPlugin
+/// <summary>Plugin (<c>icicle.content</c>) lazily reading <c>content/manifest.json</c> for each mount.</summary>
+public static class ContentDirectoryPlugin
 {
-    public const string PluginName = "icicle.baked";
+    public const string PluginName = "icicle.content";
 
     public static PluginDefinition Create(IReadOnlyList<AssetMount> mounts)
     {
@@ -162,7 +162,7 @@ public static class BakedDirectoryPlugin
                 }
             }
 
-            sources[i] = new BakedAssetSource(
+            sources[i] = new ContentAssetSource(
                 mount.Id,
                 mount.Prefix,
                 path => fileSource.ReadAsync(path),
