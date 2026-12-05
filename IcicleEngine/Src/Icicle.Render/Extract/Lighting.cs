@@ -115,6 +115,93 @@ public static class LightingComponents
         QueryTerm.Read(VisibilityComponents.InheritedVisibility),
     ]);
 
+    private static readonly int VisStateOff = VisibilityComponents.InheritedVisibility.Schema.GetField("state").WordOffset;
+    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
+
+    private static readonly int DirColorOff = DirectionalLight.Schema.GetField("color").WordOffset;
+    private static readonly uint[] DirColorMask = DirectionalLight.Schema.GetField("color").Field.Mask!;
+    private static readonly int DirIntensityOff = DirectionalLight.Schema.GetField("intensity").WordOffset;
+    private static readonly uint DirIntensityMask = DirectionalLight.Schema.GetField("intensity").Field.Mask![0];
+    private static readonly int DirCastShadowsOff = DirectionalLight.Schema.GetField("castShadows").WordOffset;
+    private static readonly uint DirCastShadowsMask = DirectionalLight.Schema.GetField("castShadows").Field.Mask![0];
+    private static readonly int DirShadowDistOff = DirectionalLight.Schema.GetField("shadowDistance").WordOffset;
+    private static readonly uint DirShadowDistMask = DirectionalLight.Schema.GetField("shadowDistance").Field.Mask![0];
+
+    private static readonly int PointColorOff = PointLight.Schema.GetField("color").WordOffset;
+    private static readonly uint[] PointColorMask = PointLight.Schema.GetField("color").Field.Mask!;
+    private static readonly int PointIntensityOff = PointLight.Schema.GetField("intensity").WordOffset;
+    private static readonly uint PointIntensityMask = PointLight.Schema.GetField("intensity").Field.Mask![0];
+    private static readonly int PointRangeOff = PointLight.Schema.GetField("range").WordOffset;
+    private static readonly uint PointRangeMask = PointLight.Schema.GetField("range").Field.Mask![0];
+
+    private static readonly int SpotColorOff = SpotLight.Schema.GetField("color").WordOffset;
+    private static readonly uint[] SpotColorMask = SpotLight.Schema.GetField("color").Field.Mask!;
+    private static readonly int SpotIntensityOff = SpotLight.Schema.GetField("intensity").WordOffset;
+    private static readonly uint SpotIntensityMask = SpotLight.Schema.GetField("intensity").Field.Mask![0];
+    private static readonly int SpotRangeOff = SpotLight.Schema.GetField("range").WordOffset;
+    private static readonly uint SpotRangeMask = SpotLight.Schema.GetField("range").Field.Mask![0];
+    private static readonly int SpotInnerOff = SpotLight.Schema.GetField("innerAngle").WordOffset;
+    private static readonly uint SpotInnerMask = SpotLight.Schema.GetField("innerAngle").Field.Mask![0];
+    private static readonly int SpotOuterOff = SpotLight.Schema.GetField("outerAngle").WordOffset;
+    private static readonly uint SpotOuterMask = SpotLight.Schema.GetField("outerAngle").Field.Mask![0];
+
+    private static readonly int SkyModeOff = SkyEnvironment.Schema.GetField("mode").WordOffset;
+    private static readonly int SkyZenithOff = SkyEnvironment.Schema.GetField("zenithColor").WordOffset;
+    private static readonly uint[] SkyZenithMask = SkyEnvironment.Schema.GetField("zenithColor").Field.Mask!;
+    private static readonly int SkyHorizonOff = SkyEnvironment.Schema.GetField("horizonColor").WordOffset;
+    private static readonly uint[] SkyHorizonMask = SkyEnvironment.Schema.GetField("horizonColor").Field.Mask!;
+    private static readonly int SkyGroundOff = SkyEnvironment.Schema.GetField("groundColor").WordOffset;
+    private static readonly uint[] SkyGroundMask = SkyEnvironment.Schema.GetField("groundColor").Field.Mask!;
+    private static readonly int SkySunSizeOff = SkyEnvironment.Schema.GetField("sunDiscSize").WordOffset;
+    private static readonly uint SkySunSizeMask = SkyEnvironment.Schema.GetField("sunDiscSize").Field.Mask![0];
+    private static readonly int SkySunIntOff = SkyEnvironment.Schema.GetField("sunDiscIntensity").WordOffset;
+    private static readonly uint SkySunIntMask = SkyEnvironment.Schema.GetField("sunDiscIntensity").Field.Mask![0];
+    private static readonly int SkyAmbientOff = SkyEnvironment.Schema.GetField("ambientIntensity").WordOffset;
+    private static readonly uint SkyAmbientMask = SkyEnvironment.Schema.GetField("ambientIntensity").Field.Mask![0];
+
+    private static readonly int PostTonemapOff = PostProcess.Schema.GetField("tonemap").WordOffset;
+    private static readonly int PostExposureOff = PostProcess.Schema.GetField("exposure").WordOffset;
+    private static readonly uint PostExposureMask = PostProcess.Schema.GetField("exposure").Field.Mask![0];
+    private static readonly int PostBloomEnabledOff = PostProcess.Schema.GetField("bloomEnabled").WordOffset;
+    private static readonly uint PostBloomEnabledMask = PostProcess.Schema.GetField("bloomEnabled").Field.Mask![0];
+    private static readonly int PostBloomThresholdOff = PostProcess.Schema.GetField("bloomThreshold").WordOffset;
+    private static readonly uint PostBloomThresholdMask = PostProcess.Schema.GetField("bloomThreshold").Field.Mask![0];
+    private static readonly int PostBloomIntensityOff = PostProcess.Schema.GetField("bloomIntensity").WordOffset;
+    private static readonly uint PostBloomIntensityMask = PostProcess.Schema.GetField("bloomIntensity").Field.Mask![0];
+    private static readonly int PostBloomKneeOff = PostProcess.Schema.GetField("bloomKnee").WordOffset;
+    private static readonly uint PostBloomKneeMask = PostProcess.Schema.GetField("bloomKnee").Field.Mask![0];
+    private static readonly int PostFogModeOff = PostProcess.Schema.GetField("fogMode").WordOffset;
+    private static readonly int PostFogColorOff = PostProcess.Schema.GetField("fogColor").WordOffset;
+    private static readonly uint[] PostFogColorMask = PostProcess.Schema.GetField("fogColor").Field.Mask!;
+    private static readonly int PostFogStartOff = PostProcess.Schema.GetField("fogStart").WordOffset;
+    private static readonly uint PostFogStartMask = PostProcess.Schema.GetField("fogStart").Field.Mask![0];
+    private static readonly int PostFogEndOff = PostProcess.Schema.GetField("fogEnd").WordOffset;
+    private static readonly uint PostFogEndMask = PostProcess.Schema.GetField("fogEnd").Field.Mask![0];
+    private static readonly int PostFogDensityOff = PostProcess.Schema.GetField("fogDensity").WordOffset;
+    private static readonly uint PostFogDensityMask = PostProcess.Schema.GetField("fogDensity").Field.Mask![0];
+    private static readonly int PostVigIntOff = PostProcess.Schema.GetField("vignetteIntensity").WordOffset;
+    private static readonly uint PostVigIntMask = PostProcess.Schema.GetField("vignetteIntensity").Field.Mask![0];
+    private static readonly int PostVigSmoothOff = PostProcess.Schema.GetField("vignetteSmoothness").WordOffset;
+    private static readonly uint PostVigSmoothMask = PostProcess.Schema.GetField("vignetteSmoothness").Field.Mask![0];
+
+    private static readonly int VolShapeOff = VolumeComponents.Volume.Schema.GetField("shape").WordOffset;
+    private static readonly int VolHeOff = VolumeComponents.Volume.Schema.GetField("halfExtents").WordOffset;
+    private static readonly uint[] VolHeMask = VolumeComponents.Volume.Schema.GetField("halfExtents").Field.Mask!;
+    private static readonly int VolRadiusOff = VolumeComponents.Volume.Schema.GetField("radius").WordOffset;
+    private static readonly uint VolRadiusMask = VolumeComponents.Volume.Schema.GetField("radius").Field.Mask![0];
+    private static readonly int VolHalfHeightOff = VolumeComponents.Volume.Schema.GetField("halfHeight").WordOffset;
+    private static readonly uint VolHalfHeightMask = VolumeComponents.Volume.Schema.GetField("halfHeight").Field.Mask![0];
+    private static readonly int VolPriorityOff = VolumeComponents.Volume.Schema.GetField("priority").WordOffset;
+    private static readonly uint VolPriorityMask = VolumeComponents.Volume.Schema.GetField("priority").Field.Mask![0];
+    private static readonly int VolBlendOff = VolumeComponents.Volume.Schema.GetField("blendRadius").WordOffset;
+    private static readonly uint VolBlendMask = VolumeComponents.Volume.Schema.GetField("blendRadius").Field.Mask![0];
+    private static readonly int VolWeightOff = VolumeComponents.Volume.Schema.GetField("weight").WordOffset;
+    private static readonly uint VolWeightMask = VolumeComponents.Volume.Schema.GetField("weight").Field.Mask![0];
+    private static readonly int VolChannelOff = VolumeComponents.Volume.Schema.GetField("channel").WordOffset;
+    private static readonly uint VolChannelMask = VolumeComponents.Volume.Schema.GetField("channel").Field.Mask![0];
+    private static readonly int VolFlagsOff = VolumeComponents.Volume.Schema.GetField("flags").WordOffset;
+    private static readonly uint VolFlagsMask = VolumeComponents.Volume.Schema.GetField("flags").Field.Mask![0];
+
     /// <summary>Packs up to <see cref="MaxDynamicLights"/> into the 16 B header + <c>max(1, count) * 64 B</c> GPU layout.</summary>
     public static byte[] PackLightBuffer(IReadOnlyList<PackedLight> lights)
     {
@@ -200,15 +287,40 @@ public static class LightingComponents
         Vector3 SamplePos() => cachedPos ??= ResolveSamplePosition(world, hidden);
 
         // 1. Directional lights sorted by entity handle
-        var dirs = new List<(ulong Entity, float[] Color, float Intensity, bool CastShadows, float ShadowDist, Vector3 Toward)>();
-        world.Query(DirectionalLightQuerySpec).ForEach((e, row) =>
+        var dirs = new List<(ulong Entity, Vector3 Color, float Intensity, bool CastShadows, float ShadowDist, Vector3 Toward)>();
+        world.Query(DirectionalLightQuerySpec).ForEachChunk((chunk, from, to) =>
         {
-            if (!VisibilityComponents.Drawn(row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, e))
+            if (!chunk.TryGetColumn(DirectionalLight, out var dlCol) ||
+                !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
+                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
-            var rec = row.Read(DirectionalLight)!;
-            var m = MatrixOrTransform(world, e, row);
-            var toward = NormalizeOr(new Vector3(m[2], m[6], m[10]), Vector3.UnitY);
-            dirs.Add((e.Raw, (float[])rec["color"]!, (float)rec["intensity"]!, (uint)rec["castShadows"]! != 0u, (float)rec["shadowDistance"]!, toward));
+
+            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
+            var dlWords = dlCol.Words;
+            var dlStride = dlCol.StrideWords;
+            var gtFloats = gtCol.Floats;
+            var gtStride = gtCol.StrideWords;
+            var visWords = visCol.Words;
+            var visStride = visCol.StrideWords;
+            var entities = chunk.Entities;
+            Span<float> matScratch = stackalloc float[12];
+
+            for (var row = from; row < to; row++)
+            {
+                var e = entities[row];
+                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                    continue;
+                var db = row * dlStride;
+                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                var toward = NormalizeOr(new Vector3(m[2], m[6], m[10]), Vector3.UnitY);
+                dirs.Add((
+                    e.Raw,
+                    ReadVec3(dlWords, db + DirColorOff, DirColorMask),
+                    ReadF32(dlWords, db + DirIntensityOff, DirIntensityMask),
+                    (dlWords[db + DirCastShadowsOff] ^ DirCastShadowsMask) != 0u,
+                    ReadF32(dlWords, db + DirShadowDistOff, DirShadowDistMask),
+                    toward));
+            }
         });
         dirs.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
 
@@ -216,23 +328,46 @@ public static class LightingComponents
         var skyEntity = ulong.MaxValue;
         SkySettings? sky = null;
         var skyVolumes = new List<(ulong Entity, int Priority, float Weight, SkySettings Settings)>();
-        world.Query(SkyEnvironmentQuerySpec).ForEach((e, row) =>
+        world.Query(SkyEnvironmentQuerySpec).ForEachChunk((chunk, from, to) =>
         {
-            if (!VisibilityComponents.Drawn(row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, e))
+            if (!chunk.TryGetColumn(SkyEnvironment, out var skyCol) ||
+                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
-            var settings = ReadSky(row.Read(SkyEnvironment)!);
-            var volRec = world.Get(e, VolumeComponents.Volume);
-            if (volRec is not null)
+
+            var hasVol = chunk.TryGetColumn(VolumeComponents.Volume, out var volCol);
+            ColumnView gtCol = default;
+            ColumnView tfCol = default;
+            var hasGt = hasVol && chunk.TryGetColumn(CoreComponents.GlobalTransform, out gtCol);
+            var hasTf = hasVol && chunk.TryGetColumn(CoreComponents.Transform, out tfCol);
+            var skyWords = skyCol.Words;
+            var skyStride = skyCol.StrideWords;
+            var visWords = visCol.Words;
+            var visStride = visCol.StrideWords;
+            var volWords = hasVol ? volCol.Words : default;
+            var volStride = hasVol ? volCol.StrideWords : 0;
+            var gtFloats = hasGt ? gtCol.Floats : default;
+            var gtStride = hasGt ? gtCol.StrideWords : 0;
+            var entities = chunk.Entities;
+            Span<float> matScratch = stackalloc float[12];
+
+            for (var row = from; row < to; row++)
             {
-                var vol = VolumeData.FromRecord(volRec);
-                var w = (float)VolumeMath.EvaluateVolumeWeight(SamplePos(), VolumeMath.MatrixOf(world, e), vol);
-                if (w > 0f) skyVolumes.Add((e.Raw, vol.Priority, w, settings));
-                return;
-            }
-            if (e.Raw < skyEntity)
-            {
-                skyEntity = e.Raw;
-                sky = settings;
+                var e = entities[row];
+                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                    continue;
+                if (hasVol)
+                {
+                    var vol = ReadVolume(volWords, row * volStride);
+                    var m = ReadMatrixSpan(hasGt, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                    var w = (float)VolumeMath.EvaluateVolumeWeight(SamplePos(), m, vol);
+                    if (w > 0f) skyVolumes.Add((e.Raw, vol.Priority, w, ReadSky(skyWords, row * skyStride)));
+                    continue;
+                }
+                if (e.Raw < skyEntity)
+                {
+                    skyEntity = e.Raw;
+                    sky = ReadSky(skyWords, row * skyStride);
+                }
             }
         });
         if (skyVolumes.Count > 0)
@@ -251,23 +386,46 @@ public static class LightingComponents
         var postEntity = ulong.MaxValue;
         PostProcessSettings? post = null;
         var postVolumes = new List<(ulong Entity, int Priority, float Weight, PostProcessSettings Settings)>();
-        world.Query(PostProcessQuerySpec).ForEach((e, row) =>
+        world.Query(PostProcessQuerySpec).ForEachChunk((chunk, from, to) =>
         {
-            if (!VisibilityComponents.Drawn(row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, e))
+            if (!chunk.TryGetColumn(PostProcess, out var ppCol) ||
+                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
-            var settings = ReadPostProcess(row.Read(PostProcess)!);
-            var volRec = world.Get(e, VolumeComponents.Volume);
-            if (volRec is not null)
+
+            var hasVol = chunk.TryGetColumn(VolumeComponents.Volume, out var volCol);
+            ColumnView gtCol = default;
+            ColumnView tfCol = default;
+            var hasGt = hasVol && chunk.TryGetColumn(CoreComponents.GlobalTransform, out gtCol);
+            var hasTf = hasVol && chunk.TryGetColumn(CoreComponents.Transform, out tfCol);
+            var ppWords = ppCol.Words;
+            var ppStride = ppCol.StrideWords;
+            var visWords = visCol.Words;
+            var visStride = visCol.StrideWords;
+            var volWords = hasVol ? volCol.Words : default;
+            var volStride = hasVol ? volCol.StrideWords : 0;
+            var gtFloats = hasGt ? gtCol.Floats : default;
+            var gtStride = hasGt ? gtCol.StrideWords : 0;
+            var entities = chunk.Entities;
+            Span<float> matScratch = stackalloc float[12];
+
+            for (var row = from; row < to; row++)
             {
-                var vol = VolumeData.FromRecord(volRec);
-                var w = (float)VolumeMath.EvaluateVolumeWeight(SamplePos(), VolumeMath.MatrixOf(world, e), vol);
-                if (w > 0f) postVolumes.Add((e.Raw, vol.Priority, w, settings));
-                return;
-            }
-            if (e.Raw < postEntity)
-            {
-                postEntity = e.Raw;
-                post = settings;
+                var e = entities[row];
+                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                    continue;
+                if (hasVol)
+                {
+                    var vol = ReadVolume(volWords, row * volStride);
+                    var m = ReadMatrixSpan(hasGt, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                    var w = (float)VolumeMath.EvaluateVolumeWeight(SamplePos(), m, vol);
+                    if (w > 0f) postVolumes.Add((e.Raw, vol.Priority, w, ReadPostProcess(ppWords, row * ppStride)));
+                    continue;
+                }
+                if (e.Raw < postEntity)
+                {
+                    postEntity = e.Raw;
+                    post = ReadPostProcess(ppWords, row * ppStride);
+                }
             }
         });
         if (postVolumes.Count > 0)
@@ -291,7 +449,7 @@ public static class LightingComponents
         {
             var p = dirs[0];
             sunDir = [p.Toward.X, p.Toward.Y, p.Toward.Z];
-            sunCol = [p.Color[0] * p.Intensity, p.Color[1] * p.Intensity, p.Color[2] * p.Intensity];
+            sunCol = [p.Color.X * p.Intensity, p.Color.Y * p.Intensity, p.Color.Z * p.Intensity];
             castShadows = p.CastShadows;
             shadowDistance = p.ShadowDist;
         }
@@ -320,52 +478,90 @@ public static class LightingComponents
                 Vector3.Zero,
                 0f,
                 d.Toward,
-                new Vector3(d.Color[0] * d.Intensity, d.Color[1] * d.Intensity, d.Color[2] * d.Intensity),
+                d.Color * d.Intensity,
                 1f,
                 1f)));
         }
-        world.Query(PointLightQuerySpec).ForEach((e, row) =>
+        world.Query(PointLightQuerySpec).ForEachChunk((chunk, from, to) =>
         {
-            if (!VisibilityComponents.Drawn(row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, e))
+            if (!chunk.TryGetColumn(PointLight, out var plCol) ||
+                !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
+                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
-            var rec = row.Read(PointLight)!;
-            var intensity = (float)rec["intensity"]!;
-            var range = (float)rec["range"]!;
-            if (intensity <= 0f || range <= 0f) return;
-            var col = (float[])rec["color"]!;
-            var m = MatrixOrTransform(world, e, row);
-            dyn.Add((e.Raw, new PackedLight(
-                KindPoint,
-                new Vector3(m[3], m[7], m[11]),
-                range,
-                -Vector3.UnitY,
-                new Vector3(col[0] * intensity, col[1] * intensity, col[2] * intensity),
-                1f,
-                1f)));
+
+            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
+            var plWords = plCol.Words;
+            var plStride = plCol.StrideWords;
+            var gtFloats = gtCol.Floats;
+            var gtStride = gtCol.StrideWords;
+            var visWords = visCol.Words;
+            var visStride = visCol.StrideWords;
+            var entities = chunk.Entities;
+            Span<float> matScratch = stackalloc float[12];
+
+            for (var row = from; row < to; row++)
+            {
+                var e = entities[row];
+                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                    continue;
+                var pb = row * plStride;
+                var intensity = ReadF32(plWords, pb + PointIntensityOff, PointIntensityMask);
+                var range = ReadF32(plWords, pb + PointRangeOff, PointRangeMask);
+                if (intensity <= 0f || range <= 0f) continue;
+                var col = ReadVec3(plWords, pb + PointColorOff, PointColorMask);
+                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                dyn.Add((e.Raw, new PackedLight(
+                    KindPoint,
+                    new Vector3(m[3], m[7], m[11]),
+                    range,
+                    -Vector3.UnitY,
+                    col * intensity,
+                    1f,
+                    1f)));
+            }
         });
-        world.Query(SpotLightQuerySpec).ForEach((e, row) =>
+        world.Query(SpotLightQuerySpec).ForEachChunk((chunk, from, to) =>
         {
-            if (!VisibilityComponents.Drawn(row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, e))
+            if (!chunk.TryGetColumn(SpotLight, out var slCol) ||
+                !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
+                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
                 return;
-            var rec = row.Read(SpotLight)!;
-            var intensity = (float)rec["intensity"]!;
-            var range = (float)rec["range"]!;
-            if (intensity <= 0f || range <= 0f) return;
-            var col = (float[])rec["color"]!;
-            var innerAngle = (float)rec["innerAngle"]!;
-            var outerAngle = (float)rec["outerAngle"]!;
-            var inner = MathF.Min(innerAngle, outerAngle);
-            var outer = MathF.Max(outerAngle, inner + 1e-4f);
-            var m = MatrixOrTransform(world, e, row);
-            var emitDir = NormalizeOr(new Vector3(-m[2], -m[6], -m[10]), -Vector3.UnitY);
-            dyn.Add((e.Raw, new PackedLight(
-                KindSpot,
-                new Vector3(m[3], m[7], m[11]),
-                range,
-                emitDir,
-                new Vector3(col[0] * intensity, col[1] * intensity, col[2] * intensity),
-                MathF.Cos(inner),
-                MathF.Cos(outer))));
+
+            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
+            var slWords = slCol.Words;
+            var slStride = slCol.StrideWords;
+            var gtFloats = gtCol.Floats;
+            var gtStride = gtCol.StrideWords;
+            var visWords = visCol.Words;
+            var visStride = visCol.StrideWords;
+            var entities = chunk.Entities;
+            Span<float> matScratch = stackalloc float[12];
+
+            for (var row = from; row < to; row++)
+            {
+                var e = entities[row];
+                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                    continue;
+                var sb = row * slStride;
+                var intensity = ReadF32(slWords, sb + SpotIntensityOff, SpotIntensityMask);
+                var range = ReadF32(slWords, sb + SpotRangeOff, SpotRangeMask);
+                if (intensity <= 0f || range <= 0f) continue;
+                var col = ReadVec3(slWords, sb + SpotColorOff, SpotColorMask);
+                var innerAngle = ReadF32(slWords, sb + SpotInnerOff, SpotInnerMask);
+                var outerAngle = ReadF32(slWords, sb + SpotOuterOff, SpotOuterMask);
+                var inner = MathF.Min(innerAngle, outerAngle);
+                var outer = MathF.Max(outerAngle, inner + 1e-4f);
+                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+                var emitDir = NormalizeOr(new Vector3(-m[2], -m[6], -m[10]), -Vector3.UnitY);
+                dyn.Add((e.Raw, new PackedLight(
+                    KindSpot,
+                    new Vector3(m[3], m[7], m[11]),
+                    range,
+                    emitDir,
+                    col * intensity,
+                    MathF.Cos(inner),
+                    MathF.Cos(outer))));
+            }
         });
 
         dyn.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
@@ -421,14 +617,77 @@ public static class LightingComponents
         };
     }
 
-    private static float[] MatrixOrTransform(World world, Entity e, RowCursor row)
+    private static float ReadF32(ReadOnlySpan<uint> words, int at, uint mask) =>
+        BitConverter.UInt32BitsToSingle(words[at] ^ mask);
+
+    private static Vector3 ReadVec3(ReadOnlySpan<uint> words, int at, uint[] mask) => new(
+        BitConverter.UInt32BitsToSingle(words[at] ^ mask[0]),
+        BitConverter.UInt32BitsToSingle(words[at + 1] ^ mask[1]),
+        BitConverter.UInt32BitsToSingle(words[at + 2] ^ mask[2]));
+
+    private static float[] ReadRgbArray(ReadOnlySpan<uint> words, int at, uint[] mask) =>
+    [
+        BitConverter.UInt32BitsToSingle(words[at] ^ mask[0]),
+        BitConverter.UInt32BitsToSingle(words[at + 1] ^ mask[1]),
+        BitConverter.UInt32BitsToSingle(words[at + 2] ^ mask[2]),
+    ];
+
+    private static VolumeData ReadVolume(ReadOnlySpan<uint> words, int baseW)
     {
-        var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-        for (var i = 0; i < 12; i++)
+        var shapeIdx = words[baseW + VolShapeOff];
+        var shape = shapeIdx < (uint)VolumeComponents.Shapes.Count ? VolumeComponents.Shapes[(int)shapeIdx] : "box";
+        return new VolumeData(
+            shape,
+            ReadVec3(words, baseW + VolHeOff, VolHeMask),
+            ReadF32(words, baseW + VolRadiusOff, VolRadiusMask),
+            ReadF32(words, baseW + VolHalfHeightOff, VolHalfHeightMask),
+            unchecked((int)(words[baseW + VolPriorityOff] ^ VolPriorityMask)),
+            ReadF32(words, baseW + VolBlendOff, VolBlendMask),
+            ReadF32(words, baseW + VolWeightOff, VolWeightMask),
+            words[baseW + VolChannelOff] ^ VolChannelMask,
+            words[baseW + VolFlagsOff] ^ VolFlagsMask);
+    }
+
+    private static ReadOnlySpan<float> ReadMatrixSpan(
+        bool hasGt, ReadOnlySpan<float> gtFloats, int gtStride,
+        bool hasTf, ColumnView tfCol, int row,
+        Span<float> scratch)
+    {
+        if (hasGt)
         {
-            if (m[i] != 0f) return m;
+            var gt = gtFloats.Slice(row * gtStride + GtMatrixOff, 12);
+            for (var i = 0; i < 12; i++)
+            {
+                if (gt[i] != 0f) return gt;
+            }
         }
-        return VolumeMath.MatrixOf(world, e);
+        if (hasTf)
+        {
+            var tf = tfCol.Get<TransformData>(row);
+            float x = tf.Rotation.X, y = tf.Rotation.Y, z = tf.Rotation.Z, w = tf.Rotation.W;
+            float sx = tf.Scale.X, sy = tf.Scale.Y, sz = tf.Scale.Z;
+            float xx = x * x, yy = y * y, zz = z * z;
+            float xy = x * y, xz = x * z, yz = y * z;
+            float wx = w * x, wy = w * y, wz = w * z;
+            scratch[0] = (1f - 2f * (yy + zz)) * sx;
+            scratch[1] = (2f * (xy - wz)) * sy;
+            scratch[2] = (2f * (xz + wy)) * sz;
+            scratch[3] = tf.Translation.X;
+            scratch[4] = (2f * (xy + wz)) * sx;
+            scratch[5] = (1f - 2f * (xx + zz)) * sy;
+            scratch[6] = (2f * (yz - wx)) * sz;
+            scratch[7] = tf.Translation.Y;
+            scratch[8] = (2f * (xz - wy)) * sx;
+            scratch[9] = (2f * (yz + wx)) * sy;
+            scratch[10] = (1f - 2f * (xx + yy)) * sz;
+            scratch[11] = tf.Translation.Z;
+            return scratch;
+        }
+        scratch.Clear();
+        scratch[0] = 1f;
+        scratch[5] = 1f;
+        scratch[10] = 1f;
+        return scratch;
     }
 
     private static Vector3 ResolveSamplePosition(World world, RenderHiddenState? hidden)
@@ -468,49 +727,49 @@ public static class LightingComponents
         return bestPos;
     }
 
-    private static SkySettings ReadSky(IReadOnlyDictionary<string, object?> r) => new()
+    private static SkySettings ReadSky(ReadOnlySpan<uint> words, int baseW) => new()
     {
-        Mode = (string)r["mode"]! switch
+        Mode = words[baseW + SkyModeOff] switch
         {
-            "gradient" => SkyMode.Gradient,
-            "solid" => SkyMode.Solid,
+            1u => SkyMode.Gradient,
+            2u => SkyMode.Solid,
             _ => SkyMode.Procedural,
         },
-        ZenithColor = (float[])((float[])r["zenithColor"]!).Clone(),
-        HorizonColor = (float[])((float[])r["horizonColor"]!).Clone(),
-        GroundColor = (float[])((float[])r["groundColor"]!).Clone(),
-        SunDiscSize = (float)r["sunDiscSize"]!,
-        SunDiscIntensity = (float)r["sunDiscIntensity"]!,
-        AmbientIntensity = (float)r["ambientIntensity"]!,
+        ZenithColor = ReadRgbArray(words, baseW + SkyZenithOff, SkyZenithMask),
+        HorizonColor = ReadRgbArray(words, baseW + SkyHorizonOff, SkyHorizonMask),
+        GroundColor = ReadRgbArray(words, baseW + SkyGroundOff, SkyGroundMask),
+        SunDiscSize = ReadF32(words, baseW + SkySunSizeOff, SkySunSizeMask),
+        SunDiscIntensity = ReadF32(words, baseW + SkySunIntOff, SkySunIntMask),
+        AmbientIntensity = ReadF32(words, baseW + SkyAmbientOff, SkyAmbientMask),
     };
 
-    private static PostProcessSettings ReadPostProcess(IReadOnlyDictionary<string, object?> r) => new()
+    private static PostProcessSettings ReadPostProcess(ReadOnlySpan<uint> words, int baseW) => new()
     {
-        Tonemap = (string)r["tonemap"]! switch
+        Tonemap = words[baseW + PostTonemapOff] switch
         {
-            "aces" => TonemapOperator.Aces,
-            "agx" => TonemapOperator.Agx,
-            "reinhard" => TonemapOperator.Reinhard,
-            "none" => TonemapOperator.None,
+            1u => TonemapOperator.Aces,
+            2u => TonemapOperator.Agx,
+            3u => TonemapOperator.Reinhard,
+            4u => TonemapOperator.None,
             _ => TonemapOperator.PbrNeutral,
         },
-        Exposure = (float)r["exposure"]!,
-        BloomEnabled = (uint)r["bloomEnabled"]! != 0u,
-        BloomThreshold = (float)r["bloomThreshold"]!,
-        BloomIntensity = (float)r["bloomIntensity"]!,
-        BloomKnee = (float)r["bloomKnee"]!,
-        FogMode = (string)r["fogMode"]! switch
+        Exposure = ReadF32(words, baseW + PostExposureOff, PostExposureMask),
+        BloomEnabled = (words[baseW + PostBloomEnabledOff] ^ PostBloomEnabledMask) != 0u,
+        BloomThreshold = ReadF32(words, baseW + PostBloomThresholdOff, PostBloomThresholdMask),
+        BloomIntensity = ReadF32(words, baseW + PostBloomIntensityOff, PostBloomIntensityMask),
+        BloomKnee = ReadF32(words, baseW + PostBloomKneeOff, PostBloomKneeMask),
+        FogMode = words[baseW + PostFogModeOff] switch
         {
-            "linear" => FogMode.Linear,
-            "exp2" => FogMode.Exp2,
+            1u => FogMode.Linear,
+            2u => FogMode.Exp2,
             _ => FogMode.None,
         },
-        FogColor = (float[])((float[])r["fogColor"]!).Clone(),
-        FogStart = (float)r["fogStart"]!,
-        FogEnd = (float)r["fogEnd"]!,
-        FogDensity = (float)r["fogDensity"]!,
-        VignetteIntensity = (float)r["vignetteIntensity"]!,
-        VignetteSmoothness = (float)r["vignetteSmoothness"]!,
+        FogColor = ReadRgbArray(words, baseW + PostFogColorOff, PostFogColorMask),
+        FogStart = ReadF32(words, baseW + PostFogStartOff, PostFogStartMask),
+        FogEnd = ReadF32(words, baseW + PostFogEndOff, PostFogEndMask),
+        FogDensity = ReadF32(words, baseW + PostFogDensityOff, PostFogDensityMask),
+        VignetteIntensity = ReadF32(words, baseW + PostVigIntOff, PostVigIntMask),
+        VignetteSmoothness = ReadF32(words, baseW + PostVigSmoothOff, PostVigSmoothMask),
     };
 
     private static Vector3 NormalizeOr(Vector3 v, Vector3 fallback)

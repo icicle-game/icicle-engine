@@ -132,10 +132,12 @@ public static class JsonSchemaValidator
         {
             if (!double.IsFinite(num))
                 return new SchemaMismatch(path, "must be a finite number");
-            if (TryGetDouble(schema["minimum"], out var min) && num < min)
-                return new SchemaMismatch(path, $"must be >= {min.ToString(CultureInfo.InvariantCulture)}");
-            if (TryGetDouble(schema["maximum"], out var max) && num > max)
-                return new SchemaMismatch(path, $"must be <= {max.ToString(CultureInfo.InvariantCulture)}");
+            var minNode = schema["minimum"];
+            if (TryGetDouble(minNode, out var min) && !double.IsNaN(min) && CompareNumbers(value, num, minNode, min) < 0)
+                return new SchemaMismatch(path, $"must be >= {FormatBound(minNode, min)}");
+            var maxNode = schema["maximum"];
+            if (TryGetDouble(maxNode, out var max) && !double.IsNaN(max) && CompareNumbers(value, num, maxNode, max) > 0)
+                return new SchemaMismatch(path, $"must be <= {FormatBound(maxNode, max)}");
             return null;
         }
 
@@ -385,6 +387,46 @@ public static class JsonSchemaValidator
 
     private static bool DoubleEqualsUInt64(double d, ulong value) =>
         double.IsFinite(d) && Math.Truncate(d) == d && d >= 0.0 && d < MaxUInt64ExclusiveAsDouble && (ulong)d == value;
+
+    private static int CompareDoubleToInt64(double d, long value)
+    {
+        if (d < MinInt64AsDouble) return -1;
+        if (d >= MaxInt64ExclusiveAsDouble) return 1;
+        var trunc = Math.Truncate(d);
+        var ti = (long)trunc;
+        if (ti != value) return ti.CompareTo(value);
+        return d > trunc ? 1 : d < trunc ? -1 : 0;
+    }
+
+    private static int CompareDoubleToUInt64(double d, ulong value)
+    {
+        if (d < 0.0) return -1;
+        if (d >= MaxUInt64ExclusiveAsDouble) return 1;
+        var trunc = Math.Truncate(d);
+        var tu = (ulong)trunc;
+        if (tu != value) return tu.CompareTo(value);
+        return d > trunc ? 1 : 0;
+    }
+
+    private static int CompareNumbers(JsonNode? a, double da, JsonNode? b, double db)
+    {
+        if (TryGetExactDecimal(a, out var ma) && TryGetExactDecimal(b, out var mb))
+            return ma.CompareTo(mb);
+        if (TryGetExactInt64(a, out var la))
+            return -CompareDoubleToInt64(db, la);
+        if (TryGetExactInt64(b, out var lb))
+            return CompareDoubleToInt64(da, lb);
+        if (TryGetExactUInt64(a, out var ua))
+            return -CompareDoubleToUInt64(db, ua);
+        if (TryGetExactUInt64(b, out var ub))
+            return CompareDoubleToUInt64(da, ub);
+        return da.CompareTo(db);
+    }
+
+    private static string FormatBound(JsonNode? node, double fallback) =>
+        TryGetExactDecimal(node, out var m)
+            ? m.ToString(CultureInfo.InvariantCulture)
+            : fallback.ToString(CultureInfo.InvariantCulture);
 
     internal static bool TryGetInt64(JsonNode? node, out long result)
     {

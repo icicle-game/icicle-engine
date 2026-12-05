@@ -144,6 +144,50 @@ public static class VrmPlugin
     private static readonly int ExprWeightsOff = VrmComponents.Expressions.Schema.GetField("weights").WordOffset;
     private static readonly int MorphWeightsOff = AnimationComponents.MorphWeights.Schema.GetField("weights").WordOffset;
     private static readonly int TargetIdOff = AnimationComponents.AnimationTarget.Schema.GetField("id").WordOffset;
+    private static readonly int ChildOfParentOff = CoreComponents.ChildOf.Schema.GetField("parent").WordOffset;
+    private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
+    private static readonly int TxTransOff = CoreComponents.Transform.Schema.GetField("translation").WordOffset;
+    private static readonly int TxRotOff = CoreComponents.Transform.Schema.GetField("rotation").WordOffset;
+    private static readonly uint TxRotWMask = CoreComponents.Transform.Schema.GetField("rotation").Field.Mask![3];
+    private static readonly int LookAtModeOff = VrmComponents.LookAt.Schema.GetField("mode").WordOffset;
+    private static readonly int LookAtTargetOff = VrmComponents.LookAt.Schema.GetField("target").WordOffset;
+    private static readonly int LookAtPointOff = VrmComponents.LookAt.Schema.GetField("point").WordOffset;
+    private static readonly int ColliderModelOff = VrmComponents.SpringCollider.Schema.GetField("model").WordOffset;
+    private static readonly int ColliderGroupsOff = VrmComponents.SpringCollider.Schema.GetField("groups").WordOffset;
+    private static readonly int ColliderShapeOff = VrmComponents.SpringCollider.Schema.GetField("shape").WordOffset;
+    private static readonly int ColliderOffsetOff = VrmComponents.SpringCollider.Schema.GetField("offset").WordOffset;
+    private static readonly int ColliderTailOff = VrmComponents.SpringCollider.Schema.GetField("tail").WordOffset;
+    private static readonly int ColliderRadiusOff = VrmComponents.SpringCollider.Schema.GetField("radius").WordOffset;
+    private static readonly int ColliderWorldFromOff = VrmComponents.SpringColliderWorld.Schema.GetField("from").WordOffset;
+    private static readonly int ColliderWorldToOff = VrmComponents.SpringColliderWorld.Schema.GetField("to").WordOffset;
+    private static readonly int ColliderWorldRadiusOff = VrmComponents.SpringColliderWorld.Schema.GetField("radius").WordOffset;
+    private static readonly int ChainRootOff = VrmComponents.SpringChain.Schema.GetField("root").WordOffset;
+    private static readonly int ChainModelOff = VrmComponents.SpringChain.Schema.GetField("model").WordOffset;
+    private static readonly int ChainSpaceOff = VrmComponents.SpringChain.Schema.GetField("space").WordOffset;
+    private static readonly int ChainCenterOff = VrmComponents.SpringChain.Schema.GetField("center").WordOffset;
+    private static readonly int ChainGroupsOff = VrmComponents.SpringChain.Schema.GetField("colliderGroups").WordOffset;
+    private static readonly int ChainStatusOff = VrmComponents.SpringChain.Schema.GetField("status").WordOffset;
+    private static readonly int JointNextOff = VrmComponents.SpringJoint.Schema.GetField("next").WordOffset;
+    private static readonly int JointStiffnessOff = VrmComponents.SpringJoint.Schema.GetField("stiffness").WordOffset;
+    private static readonly int JointGravityPowerOff = VrmComponents.SpringJoint.Schema.GetField("gravityPower").WordOffset;
+    private static readonly int JointGravityDirOff = VrmComponents.SpringJoint.Schema.GetField("gravityDir").WordOffset;
+    private static readonly uint[] JointGravityDirMask = VrmComponents.SpringJoint.Schema.GetField("gravityDir").Field.Mask!;
+    private static readonly int JointDragForceOff = VrmComponents.SpringJoint.Schema.GetField("dragForce").WordOffset;
+    private static readonly int JointHitRadiusOff = VrmComponents.SpringJoint.Schema.GetField("hitRadius").WordOffset;
+    private static readonly int JointTailOff = VrmComponents.SpringJoint.Schema.GetField("tail").WordOffset;
+    private static readonly int JointPrevTailOff = VrmComponents.SpringJoint.Schema.GetField("prevTail").WordOffset;
+    private static readonly int JointRestOff = VrmComponents.SpringJoint.Schema.GetField("rest").WordOffset;
+    private static readonly int TimeDtOff = CoreResources.Time.Schema.GetField("dt").WordOffset;
+    private static readonly string[] ChainStatusNames = ["active", "duplicate", "nested", "invalid"];
+
+    private const uint LookAtModeEntity = 1u;
+    private const uint LookAtModePoint = 2u;
+    private const uint ColliderShapeCapsule = 1u;
+    private const uint ChainSpaceCenter = 1u;
+    private const uint ChainStatusActive = 0u;
+    private const uint ChainStatusDuplicate = 1u;
+    private const uint ChainStatusNested = 2u;
+    private const uint ChainStatusInvalid = 3u;
 
     private sealed class ExprScratch
     {
@@ -546,33 +590,63 @@ public static class VrmPlugin
         return len > 1e-12f ? q / len : new Vector4(0f, 0f, 0f, 1f);
     }
 
-    private static Entity? ParentOf(Entity e, Query parents)
+    private static Entity ReadEntity(ReadOnlySpan<uint> words, int at) =>
+        new(words[at] | ((ulong)words[at + 1] << 32));
+
+    private static void WriteVec3(Span<uint> words, int at, Vector3 v)
     {
-        var r = parents.Get(e);
-        if (r is null) return null;
-        var p = r.GetField<Entity>(CoreComponents.ChildOf, "parent");
+        words[at] = FieldSchema.FloatToCanonicalBits(v.X);
+        words[at + 1] = FieldSchema.FloatToCanonicalBits(v.Y);
+        words[at + 2] = FieldSchema.FloatToCanonicalBits(v.Z);
+    }
+
+    private static void WriteRotation(Span<uint> words, int at, Vector4 q)
+    {
+        words[at] = FieldSchema.FloatToCanonicalBits(q.X);
+        words[at + 1] = FieldSchema.FloatToCanonicalBits(q.Y);
+        words[at + 2] = FieldSchema.FloatToCanonicalBits(q.Z);
+        words[at + 3] = FieldSchema.FloatToCanonicalBits(q.W) ^ TxRotWMask;
+    }
+
+    private static bool TryCopyGlobalMatrix(Query globals, Entity entity, ref RowLocation loc, Span<float> dst)
+    {
+        if (!globals.Locate(entity, ref loc) || loc.Chunk is null ||
+            !loc.Chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol))
+            return false;
+        gCol.Floats.Slice(loc.Row * gCol.StrideWords + GtMatrixOff, 12).CopyTo(dst);
+        return true;
+    }
+
+    private static Entity? ParentOf(Entity e, Query parents, ref RowLocation loc)
+    {
+        if (!parents.Locate(e, ref loc) || loc.Chunk is null ||
+            !loc.Chunk.TryGetColumn(CoreComponents.ChildOf, out var pCol))
+            return null;
+        var p = ReadEntity(pCol.Words, loc.Row * pCol.StrideWords + ChildOfParentOff);
         return p.IsNone ? null : p;
     }
 
     private sealed record Segment(Entity Head, Entity Tail, List<Entity> Between);
 
-    private static (List<Segment> Segments, (Entity Joint, Entity Target)? Invalid) CollectSegments(Entity root, Query joints, Query parents)
+    private static (List<Segment> Segments, (Entity Joint, Entity Target)? Invalid) CollectSegments(
+        Entity root, Query joints, Query parents, ref RowLocation jLoc, ref RowLocation pLoc)
     {
         var segments = new List<Segment>();
         var visited = new HashSet<Entity>();
         var head = root;
         while (visited.Add(head))
         {
-            var jRow = joints.Get(head);
-            if (jRow is null) return (segments, null);
-            var tail = jRow.GetField<Entity>(VrmComponents.SpringJoint, "next");
+            if (!joints.Locate(head, ref jLoc) || jLoc.Chunk is null ||
+                !jLoc.Chunk.TryGetColumn(VrmComponents.SpringJoint, out var jCol))
+                return (segments, null);
+            var tail = ReadEntity(jCol.Words, jLoc.Row * jCol.StrideWords + JointNextOff);
             var between = new List<Entity>();
-            var node = ParentOf(tail, parents);
+            var node = ParentOf(tail, parents, ref pLoc);
             while (node != head)
             {
                 if (!node.HasValue) return (segments, (head, tail));
                 between.Add(node.Value);
-                node = ParentOf(node.Value, parents);
+                node = ParentOf(node.Value, parents, ref pLoc);
             }
             between.Reverse();
             segments.Add(new Segment(head, tail, between));
@@ -700,96 +774,124 @@ public static class VrmPlugin
             var nodes = ctx.Query("nodes");
             var parents = ctx.Query("parents");
             var hier = ctx.Hierarchy;
+            var world = hier as World;
+            var scratch = t_exprScratch ??= new ExprScratch();
+            var tLoc = new RowLocation();
+            var gLoc = new RowLocation();
+            var nLoc = new RowLocation();
+            var pLoc = new RowLocation();
 
-            ctx.Query("roots").ForEach((root, row) =>
+            ctx.Query("roots").ForEachChunk((chunk, from, to) =>
             {
-                var vh = row.GetField<uint>(VrmComponents.Model, "vrm");
-                var data = assets.GetData<VrmModelData>(vh);
-                if (data is null) return;
-                var mode = row.GetField<string>(VrmComponents.LookAt, "mode");
-                if (mode == "off") return;
+                if (!chunk.TryGetColumn(VrmComponents.Model, out var modelCol) ||
+                    !chunk.TryGetColumn(VrmComponents.LookAt, out var lookCol) ||
+                    !chunk.TryGetColumn(VrmComponents.Expressions, out var exprCol))
+                    return;
 
-                var byId = IndexTargets(root, hier, targets);
-                if (!data.Humanoid.TryGetValue("head", out var headId) || !byId.TryGetValue(headId, out var headEntity)) return;
-                var headRow = globals.Get(headEntity);
-                if (headRow is null) return;
-                var m = headRow.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
+                var modelWords = modelCol.Words;
+                var modelStride = modelCol.StrideWords;
+                var lookWords = lookCol.Words;
+                var lookFloats = lookCol.Floats;
+                var lookStride = lookCol.StrideWords;
+                var exprFloats = exprCol.Floats;
+                var exprStride = exprCol.StrideWords;
+                var entities = chunk.Entities;
+                Span<float> headMat = stackalloc float[12];
+                Span<float> parentMat = stackalloc float[12];
 
-                Vector3 point;
-                if (mode == "point")
+                for (var row = from; row < to; row++)
                 {
-                    var pt = row.GetField<float[]>(VrmComponents.LookAt, "point");
-                    point = new Vector3(pt[0], pt[1], pt[2]);
-                }
-                else
-                {
-                    var tgt = row.GetField<Entity>(VrmComponents.LookAt, "target");
-                    var tRow = globals.Get(tgt);
-                    if (tRow is null) return;
-                    var tm = tRow.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                    point = new Vector3(tm[3], tm[7], tm[11]);
-                }
+                    var vh = modelWords[row * modelStride + ModelVrmOff];
+                    var data = assets.GetData<VrmModelData>(vh);
+                    if (data is null) continue;
+                    var lb = row * lookStride;
+                    var mode = lookWords[lb + LookAtModeOff];
+                    if (mode is not (LookAtModeEntity or LookAtModePoint)) continue;
 
-                var headRest = data.LookAtRest?.Head ?? new Vector4(0f, 0f, 0f, 1f);
-                var eyeFrame = TransformMath.GlobalMatrix(
-                    new TransformData(data.LookAt.OffsetFromHeadBone, InverseUnitQuat(headRest), Vector3.One),
-                    m);
+                    var byId = scratch.TargetsById;
+                    byId.Clear();
+                    IndexTargetsInto(entities[row], hier, world, targets, ref tLoc, byId);
+                    if (!data.Humanoid.TryGetValue("head", out var headId) || !byId.TryGetValue(headId, out var headEntity)) continue;
+                    if (!TryCopyGlobalMatrix(globals, headEntity, ref gLoc, headMat)) continue;
 
-                double a = eyeFrame[0], b = eyeFrame[1], c = eyeFrame[2], tx = eyeFrame[3];
-                double d = eyeFrame[4], e = eyeFrame[5], f = eyeFrame[6], ty = eyeFrame[7];
-                double g = eyeFrame[8], h = eyeFrame[9], i = eyeFrame[10], tz = eyeFrame[11];
-                double dx = point.X - tx, dy = point.Y - ty, dz = point.Z - tz;
-                double ca = e * i - f * h, cb = f * g - d * i, cc = d * h - e * g;
-                var det = a * ca + b * cb + c * cc;
-                if (Math.Abs(det) < 1e-12) return;
-
-                var lx = (ca * dx + (c * h - b * i) * dy + (b * f - c * e) * dz) / det;
-                var ly = (cb * dx + (a * i - c * g) * dy + (c * d - a * f) * dz) / det;
-                var lz = (cc * dx + (b * g - a * h) * dy + (a * e - b * d) * dz) / det;
-                var yaw = Math.Atan2(lx, lz) * 180.0 / Math.PI;
-                var pitch = Math.Atan2(-ly, Math.Sqrt(lx * lx + lz * lz)) * 180.0 / Math.PI;
-
-                if (data.LookAt.Type == "expression")
-                {
-                    var exprCol = row.GetColumn(VrmComponents.Expressions);
-                    var wSpan = exprCol.Floats.Slice(row.Row * exprCol.StrideWords + ExprWeightsOff, VrmComponents.MaxExpressions);
-                    wSpan[LookUpIndex] = pitch < 0 ? MapRange(pitch, data.LookAt.VerticalUp) : 0f;
-                    wSpan[LookUpIndex + 1] = pitch > 0 ? MapRange(pitch, data.LookAt.VerticalDown) : 0f;
-                    wSpan[LookUpIndex + 2] = yaw > 0 ? MapRange(yaw, data.LookAt.HorizontalOuter) : 0f;
-                    wSpan[LookUpIndex + 3] = yaw < 0 ? MapRange(yaw, data.LookAt.HorizontalOuter) : 0f;
-                }
-                else
-                {
-                    var pitchOut = pitch > 0
-                        ? MapRange(pitch, data.LookAt.VerticalDown)
-                        : -MapRange(pitch, data.LookAt.VerticalUp);
-
-                    void AimEye(string bone, bool isLeft, VrmEyeRest? eyeRest)
+                    Vector3 point;
+                    if (mode == LookAtModePoint)
                     {
-                        if (!data.Humanoid.TryGetValue(bone, out var eyeId) || !byId.TryGetValue(eyeId, out var eyeEntity)) return;
-                        var eyeRow = nodes.Get(eyeEntity);
-                        if (eyeRow is null) return;
-                        var hRange = (isLeft ? yaw > 0 : yaw < 0) ? data.LookAt.HorizontalOuter : data.LookAt.HorizontalInner;
-                        var yawOut = Math.Sign(yaw) * MapRange(yaw, hRange);
-                        var delta = YawPitch(yawOut, pitchOut);
-                        Vector4 rot;
-                        if (eyeRest is not null)
-                        {
-                            var parentInv = InverseUnitQuat(eyeRest.Parent);
-                            rot = TransformMath.MultiplyRotations(parentInv, TransformMath.MultiplyRotations(delta, TransformMath.MultiplyRotations(eyeRest.Parent, eyeRest.Local)));
-                        }
-                        else
-                        {
-                            rot = delta;
-                        }
-                        eyeRow.SetField(CoreComponents.Transform, "rotation", new[] { rot.X, rot.Y, rot.Z, rot.W });
-                        var pEnt = ParentOf(eyeEntity, parents);
-                        var pMat = pEnt.HasValue ? globals.Get(pEnt.Value)?.GetField<float[]>(CoreComponents.GlobalTransform, "matrix") : null;
-                        TransformMath.PlaceSubtree(eyeEntity, nodes, hier, pMat ?? ReadOnlySpan<float>.Empty);
+                        var pb = lb + LookAtPointOff;
+                        point = new Vector3(lookFloats[pb], lookFloats[pb + 1], lookFloats[pb + 2]);
+                    }
+                    else
+                    {
+                        var tgt = ReadEntity(lookWords, lb + LookAtTargetOff);
+                        if (!globals.Locate(tgt, ref gLoc) || gLoc.Chunk is null ||
+                            !gLoc.Chunk.TryGetColumn(CoreComponents.GlobalTransform, out var tgCol))
+                            continue;
+                        var tb = gLoc.Row * tgCol.StrideWords + GtMatrixOff;
+                        var tm = tgCol.Floats;
+                        point = new Vector3(tm[tb + 3], tm[tb + 7], tm[tb + 11]);
                     }
 
-                    AimEye("leftEye", isLeft: true, data.LookAtRest?.LeftEye);
-                    AimEye("rightEye", isLeft: false, data.LookAtRest?.RightEye);
+                    var headRest = data.LookAtRest?.Head ?? new Vector4(0f, 0f, 0f, 1f);
+                    var eyeFrame = TransformMath.GlobalMatrix(
+                        new TransformData(data.LookAt.OffsetFromHeadBone, InverseUnitQuat(headRest), Vector3.One),
+                        headMat);
+
+                    double a = eyeFrame[0], b = eyeFrame[1], c = eyeFrame[2], tx = eyeFrame[3];
+                    double d = eyeFrame[4], e = eyeFrame[5], f = eyeFrame[6], ty = eyeFrame[7];
+                    double g = eyeFrame[8], h = eyeFrame[9], i = eyeFrame[10], tz = eyeFrame[11];
+                    double dx = point.X - tx, dy = point.Y - ty, dz = point.Z - tz;
+                    double ca = e * i - f * h, cb = f * g - d * i, cc = d * h - e * g;
+                    var det = a * ca + b * cb + c * cc;
+                    if (Math.Abs(det) < 1e-12) continue;
+
+                    var lx = (ca * dx + (c * h - b * i) * dy + (b * f - c * e) * dz) / det;
+                    var ly = (cb * dx + (a * i - c * g) * dy + (c * d - a * f) * dz) / det;
+                    var lz = (cc * dx + (b * g - a * h) * dy + (a * e - b * d) * dz) / det;
+                    var yaw = Math.Atan2(lx, lz) * 180.0 / Math.PI;
+                    var pitch = Math.Atan2(-ly, Math.Sqrt(lx * lx + lz * lz)) * 180.0 / Math.PI;
+
+                    if (data.LookAt.Type == "expression")
+                    {
+                        var wSpan = exprFloats.Slice(row * exprStride + ExprWeightsOff, VrmComponents.MaxExpressions);
+                        wSpan[LookUpIndex] = pitch < 0 ? MapRange(pitch, data.LookAt.VerticalUp) : 0f;
+                        wSpan[LookUpIndex + 1] = pitch > 0 ? MapRange(pitch, data.LookAt.VerticalDown) : 0f;
+                        wSpan[LookUpIndex + 2] = yaw > 0 ? MapRange(yaw, data.LookAt.HorizontalOuter) : 0f;
+                        wSpan[LookUpIndex + 3] = yaw < 0 ? MapRange(yaw, data.LookAt.HorizontalOuter) : 0f;
+                    }
+                    else
+                    {
+                        var pitchOut = pitch > 0
+                            ? MapRange(pitch, data.LookAt.VerticalDown)
+                            : -MapRange(pitch, data.LookAt.VerticalUp);
+
+                        void AimEye(string bone, bool isLeft, VrmEyeRest? eyeRest, Span<float> pBuf)
+                        {
+                            if (!data.Humanoid.TryGetValue(bone, out var eyeId) || !byId.TryGetValue(eyeId, out var eyeEntity)) return;
+                            if (!nodes.Locate(eyeEntity, ref nLoc) || nLoc.Chunk is null ||
+                                !nLoc.Chunk.TryGetColumn(CoreComponents.Transform, out var eyeTfCol))
+                                return;
+                            var hRange = (isLeft ? yaw > 0 : yaw < 0) ? data.LookAt.HorizontalOuter : data.LookAt.HorizontalInner;
+                            var yawOut = Math.Sign(yaw) * MapRange(yaw, hRange);
+                            var delta = YawPitch(yawOut, pitchOut);
+                            Vector4 rot;
+                            if (eyeRest is not null)
+                            {
+                                var parentInv = InverseUnitQuat(eyeRest.Parent);
+                                rot = TransformMath.MultiplyRotations(parentInv, TransformMath.MultiplyRotations(delta, TransformMath.MultiplyRotations(eyeRest.Parent, eyeRest.Local)));
+                            }
+                            else
+                            {
+                                rot = delta;
+                            }
+                            WriteRotation(eyeTfCol.Words, nLoc.Row * eyeTfCol.StrideWords + TxRotOff, rot);
+                            var pEnt = ParentOf(eyeEntity, parents, ref pLoc);
+                            var hasParent = pEnt.HasValue && TryCopyGlobalMatrix(globals, pEnt.Value, ref gLoc, pBuf);
+                            TransformMath.PlaceSubtree(eyeEntity, nodes, hier, hasParent ? pBuf : ReadOnlySpan<float>.Empty);
+                        }
+
+                        AimEye("leftEye", isLeft: true, data.LookAtRest?.LeftEye, parentMat);
+                        AimEye("rightEye", isLeft: false, data.LookAtRest?.RightEye, parentMat);
+                    }
                 }
             });
         });
@@ -810,77 +912,114 @@ public static class VrmPlugin
         },
         run: static ctx =>
         {
-            ctx.Query("colliders").ForEach((_, row) =>
+            ctx.Query("colliders").ForEachChunk((chunk, from, to) =>
             {
-                var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                var off = row.GetField<float[]>(VrmComponents.SpringCollider, "offset");
-                var tail = row.GetField<float[]>(VrmComponents.SpringCollider, "tail");
-                var shape = row.GetField<string>(VrmComponents.SpringCollider, "shape");
-                var radius = row.GetField<float>(VrmComponents.SpringCollider, "radius");
+                if (!chunk.TryGetColumn(VrmComponents.SpringCollider, out var colCol) ||
+                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
+                    !chunk.TryGetColumn(VrmComponents.SpringColliderWorld, out var worldCol))
+                    return;
 
-                var fromW = ApplyMatrix(m, new Vector3(off[0], off[1], off[2]));
-                var toW = shape == "capsule" ? ApplyMatrix(m, new Vector3(tail[0], tail[1], tail[2])) : fromW;
-                var scale = MathF.Sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
+                var colWords = colCol.Words;
+                var colFloats = colCol.Floats;
+                var colStride = colCol.StrideWords;
+                var gtFloats = gtCol.Floats;
+                var gtStride = gtCol.StrideWords;
+                var worldWords = worldCol.Words;
+                var worldStride = worldCol.StrideWords;
 
-                row.SetField(VrmComponents.SpringColliderWorld, "from", new[] { fromW.X, fromW.Y, fromW.Z });
-                row.SetField(VrmComponents.SpringColliderWorld, "to", new[] { toW.X, toW.Y, toW.Z });
-                row.SetField(VrmComponents.SpringColliderWorld, "radius", radius * scale);
+                for (var row = from; row < to; row++)
+                {
+                    var m = gtFloats.Slice(row * gtStride + GtMatrixOff, 12);
+                    var cb = row * colStride;
+                    var ob = cb + ColliderOffsetOff;
+                    var fromW = ApplyMatrix(m, new Vector3(colFloats[ob], colFloats[ob + 1], colFloats[ob + 2]));
+                    Vector3 toW;
+                    if (colWords[cb + ColliderShapeOff] == ColliderShapeCapsule)
+                    {
+                        var tb = cb + ColliderTailOff;
+                        toW = ApplyMatrix(m, new Vector3(colFloats[tb], colFloats[tb + 1], colFloats[tb + 2]));
+                    }
+                    else
+                    {
+                        toW = fromW;
+                    }
+                    var scale = MathF.Sqrt(m[0] * m[0] + m[4] * m[4] + m[8] * m[8]);
+                    var wb = row * worldStride;
+                    WriteVec3(worldWords, wb + ColliderWorldFromOff, fromW);
+                    WriteVec3(worldWords, wb + ColliderWorldToOff, toW);
+                    worldWords[wb + ColliderWorldRadiusOff] = FieldSchema.FloatToCanonicalBits(colFloats[cb + ColliderRadiusOff] * scale);
+                }
             });
 
             var chains = ctx.Query("chains");
             var joints = ctx.Query("joints");
             var parents = ctx.Query("parents");
             var owner = new Dictionary<Entity, Entity>();
-            var found = new List<(Entity Chain, Entity Root, Entity? Joint, Entity? Target, string Status)>();
+            var found = new List<(Entity Chain, Entity Root, Entity? Joint, Entity? Target, uint Status)>();
+            var jLoc = new RowLocation();
+            var pLoc = new RowLocation();
+            var cLoc = new RowLocation();
 
-            chains.ForEach((e, row) =>
+            chains.ForEachChunk((chunk, from, to) =>
             {
-                var root = row.GetField<Entity>(VrmComponents.SpringChain, "root");
-                var (segments, invalid) = CollectSegments(root, joints, parents);
-                Entity? dup = null;
-                foreach (var seg in segments)
+                if (!chunk.TryGetColumn(VrmComponents.SpringChain, out var cCol)) return;
+                var cWords = cCol.Words;
+                var cStride = cCol.StrideWords;
+                var entities = chunk.Entities;
+
+                for (var row = from; row < to; row++)
                 {
-                    if (owner.ContainsKey(seg.Head)) { dup = seg.Head; break; }
-                }
-                if (dup.HasValue)
-                {
-                    found.Add((e, root, dup, null, "duplicate"));
-                }
-                else
-                {
-                    foreach (var seg in segments) owner[seg.Head] = e;
-                    found.Add(invalid.HasValue
-                        ? (e, root, invalid.Value.Joint, invalid.Value.Target, "invalid")
-                        : (e, root, null, null, "active"));
+                    var e = entities[row];
+                    var root = ReadEntity(cWords, row * cStride + ChainRootOff);
+                    var (segments, invalid) = CollectSegments(root, joints, parents, ref jLoc, ref pLoc);
+                    Entity? dup = null;
+                    foreach (var seg in segments)
+                    {
+                        if (owner.ContainsKey(seg.Head)) { dup = seg.Head; break; }
+                    }
+                    if (dup.HasValue)
+                    {
+                        found.Add((e, root, dup, null, ChainStatusDuplicate));
+                    }
+                    else
+                    {
+                        foreach (var seg in segments) owner[seg.Head] = e;
+                        found.Add(invalid.HasValue
+                            ? (e, root, invalid.Value.Joint, invalid.Value.Target, ChainStatusInvalid)
+                            : (e, root, null, null, ChainStatusActive));
+                    }
                 }
             });
 
             for (var i = 0; i < found.Count; i++)
             {
                 var f = found[i];
-                if (f.Status == "duplicate") continue;
-                var anc = ParentOf(f.Root, parents);
+                if (f.Status == ChainStatusDuplicate) continue;
+                var anc = ParentOf(f.Root, parents, ref pLoc);
                 while (anc.HasValue)
                 {
                     if (owner.TryGetValue(anc.Value, out var other) && other != f.Chain)
                     {
-                        found[i] = f with { Joint = anc.Value, Status = "nested" };
+                        found[i] = f with { Joint = anc.Value, Status = ChainStatusNested };
                         break;
                     }
-                    anc = ParentOf(anc.Value, parents);
+                    anc = ParentOf(anc.Value, parents, ref pLoc);
                 }
             }
 
             foreach (var f in found)
             {
-                var row = chains.Get(f.Chain);
-                if (row is null) continue;
-                var prev = row.GetField<string>(VrmComponents.SpringChain, "status");
+                if (!chains.Locate(f.Chain, ref cLoc) || cLoc.Chunk is null ||
+                    !cLoc.Chunk.TryGetColumn(VrmComponents.SpringChain, out var cCol))
+                    continue;
+                var statusIdx = cLoc.Row * cCol.StrideWords + ChainStatusOff;
+                var prevRaw = cCol.Words[statusIdx];
+                var prev = prevRaw < (uint)ChainStatusNames.Length ? prevRaw : ChainStatusActive;
                 if (prev == f.Status) continue;
-                row.SetField(VrmComponents.SpringChain, "status", f.Status);
+                cCol.Words[statusIdx] = f.Status;
                 if (f.Joint.HasValue)
                 {
-                    ctx.Logger.Warn($"Spring chain {f.Chain} marked {f.Status} at joint {f.Joint.Value}.");
+                    ctx.Logger.Warn($"Spring chain {f.Chain} marked {ChainStatusNames[f.Status]} at joint {f.Joint.Value}.");
                 }
             }
         });
@@ -922,25 +1061,43 @@ public static class VrmPlugin
         },
         run: static ctx =>
         {
-            var dt = (float)ctx.ReadResource("time")["dt"]!;
+            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[TimeDtOff]);
             var steps = (int)Math.Ceiling(dt * 60.0 - 1e-3);
             if (steps <= 0) return;
             var h = dt / steps;
 
             var byModel = new Dictionary<Entity, List<(uint Groups, Vector3 From, Vector3 To, float Radius)>>();
-            ctx.Query("colliders").ForEach((_, row) =>
+            ctx.Query("colliders").ForEachChunk((chunk, from, to) =>
             {
-                var model = row.GetField<Entity>(VrmComponents.SpringCollider, "model");
-                var groups = row.GetField<uint>(VrmComponents.SpringCollider, "groups");
-                var from = row.GetField<float[]>(VrmComponents.SpringColliderWorld, "from");
-                var to = row.GetField<float[]>(VrmComponents.SpringColliderWorld, "to");
-                var rad = row.GetField<float>(VrmComponents.SpringColliderWorld, "radius");
-                if (!byModel.TryGetValue(model, out var list))
+                if (!chunk.TryGetColumn(VrmComponents.SpringCollider, out var colCol) ||
+                    !chunk.TryGetColumn(VrmComponents.SpringColliderWorld, out var worldCol))
+                    return;
+
+                var colWords = colCol.Words;
+                var colStride = colCol.StrideWords;
+                var worldFloats = worldCol.Floats;
+                var worldStride = worldCol.StrideWords;
+
+                for (var row = from; row < to; row++)
                 {
-                    list = [];
-                    byModel[model] = list;
+                    var cb = row * colStride;
+                    var model = ReadEntity(colWords, cb + ColliderModelOff);
+                    var groups = colWords[cb + ColliderGroupsOff];
+                    var wb = row * worldStride;
+                    var fb = wb + ColliderWorldFromOff;
+                    var tb = wb + ColliderWorldToOff;
+                    var rad = worldFloats[wb + ColliderWorldRadiusOff];
+                    if (!byModel.TryGetValue(model, out var list))
+                    {
+                        list = [];
+                        byModel[model] = list;
+                    }
+                    list.Add((
+                        groups,
+                        new Vector3(worldFloats[fb], worldFloats[fb + 1], worldFloats[fb + 2]),
+                        new Vector3(worldFloats[tb], worldFloats[tb + 1], worldFloats[tb + 2]),
+                        rad));
                 }
-                list.Add((groups, new Vector3(from[0], from[1], from[2]), new Vector3(to[0], to[1], to[2]), rad));
             });
 
             var joints = ctx.Query("joints");
@@ -948,145 +1105,198 @@ public static class VrmPlugin
             var globals = ctx.Query("globals");
             var parents = ctx.Query("parents");
             var hier = ctx.Hierarchy;
+            var jLoc = new RowLocation();
+            var hLoc = new RowLocation();
+            var tLoc = new RowLocation();
+            var mLoc = new RowLocation();
+            var gLoc = new RowLocation();
+            var pLoc = new RowLocation();
+            var shapes = new List<(Vector3 From, Vector3 To, float Radius)>();
 
-            ctx.Query("chains").ForEach((_, cRow) =>
+            ctx.Query("chains").ForEachChunk((chunk, from, to) =>
             {
-                var status = cRow.GetField<string>(VrmComponents.SpringChain, "status");
-                if (status is "duplicate" or "nested") return;
-                var root = cRow.GetField<Entity>(VrmComponents.SpringChain, "root");
-                var model = cRow.GetField<Entity>(VrmComponents.SpringChain, "model");
-                var space = cRow.GetField<string>(VrmComponents.SpringChain, "space");
-                var centerEnt = cRow.GetField<Entity>(VrmComponents.SpringChain, "center");
-                var groupMask = cRow.GetField<uint>(VrmComponents.SpringChain, "colliderGroups");
+                if (!chunk.TryGetColumn(VrmComponents.SpringChain, out var cCol)) return;
+                var cWords = cCol.Words;
+                var cStride = cCol.StrideWords;
+                Span<float> centerMat = stackalloc float[12];
+                Span<float> topMat = stackalloc float[12];
 
-                var shapes = byModel.TryGetValue(model, out var ml)
-                    ? ml.Where(s => (s.Groups & groupMask) != 0u).ToArray()
-                    : [];
-                var centerMat = space == "center"
-                    ? globals.Get(centerEnt)?.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")
-                    : null;
-                var rootParent = ParentOf(root, parents);
-                var topMat = rootParent.HasValue
-                    ? globals.Get(rootParent.Value)?.GetField<float[]>(CoreComponents.GlobalTransform, "matrix")
-                    : null;
-
-                var (segments, _) = CollectSegments(root, joints, parents);
-                var work = new List<JointWork>(segments.Count);
-
-                foreach (var seg in segments)
+                for (var row = from; row < to; row++)
                 {
-                    var jRow = joints.Get(seg.Head);
-                    var hRow = nodes.Get(seg.Head);
-                    var tRow = nodes.Get(seg.Tail);
-                    if (jRow is null || hRow is null || tRow is null) break;
+                    var cb = row * cStride;
+                    var status = cWords[cb + ChainStatusOff];
+                    if (status is ChainStatusDuplicate or ChainStatusNested) continue;
+                    var root = ReadEntity(cWords, cb + ChainRootOff);
+                    var model = ReadEntity(cWords, cb + ChainModelOff);
+                    var space = cWords[cb + ChainSpaceOff];
+                    var centerEnt = ReadEntity(cWords, cb + ChainCenterOff);
+                    var groupMask = cWords[cb + ChainGroupsOff];
 
-                    var targetTr = tRow.GetField<float[]>(CoreComponents.Transform, "translation");
-                    var target = new Vector3(targetTr[0], targetTr[1], targetTr[2]);
-                    var intermediates = new List<TransformData>(seg.Between.Count);
-                    float[]? tailParent = null;
-                    foreach (var mid in seg.Between)
+                    shapes.Clear();
+                    if (byModel.TryGetValue(model, out var ml))
                     {
-                        var mRow = nodes.Get(mid);
-                        if (mRow is null) break;
-                        var td = ReadTransform(mRow);
-                        intermediates.Add(td);
-                        tailParent = TransformMath.GlobalMatrix(td, tailParent ?? ReadOnlySpan<float>.Empty);
-                    }
-                    if (intermediates.Count != seg.Between.Count) break;
-
-                    var headTf = ReadTransform(hRow);
-                    var wasRest = jRow.GetField<float[]>(VrmComponents.SpringJoint, "rest");
-                    var fresh = wasRest[0] == 0f && wasRest[1] == 0f && wasRest[2] == 0f && wasRest[3] == 0f;
-                    var rest = fresh ? headTf.Rotation : new Vector4(wasRest[0], wasRest[1], wasRest[2], wasRest[3]);
-
-                    Vector3? ReadState(string field)
-                    {
-                        if (fresh) return null;
-                        var v = jRow.GetField<float[]>(VrmComponents.SpringJoint, field);
-                        var p = new Vector3(v[0], v[1], v[2]);
-                        return centerMat is not null ? ApplyMatrix(centerMat, p) : p;
+                        for (var i = 0; i < ml.Count; i++)
+                        {
+                            var s = ml[i];
+                            if ((s.Groups & groupMask) != 0u) shapes.Add((s.From, s.To, s.Radius));
+                        }
                     }
 
-                    var gDir = jRow.GetField<float[]>(VrmComponents.SpringJoint, "gravityDir");
-                    work.Add(new JointWork
-                    {
-                        Head = seg.Head,
-                        Stiffness = jRow.GetField<float>(VrmComponents.SpringJoint, "stiffness"),
-                        GravityPower = jRow.GetField<float>(VrmComponents.SpringJoint, "gravityPower"),
-                        GravityDir = new Vector3(gDir[0], gDir[1], gDir[2]),
-                        DragForce = jRow.GetField<float>(VrmComponents.SpringJoint, "dragForce"),
-                        HitRadius = jRow.GetField<float>(VrmComponents.SpringJoint, "hitRadius"),
-                        Translation = headTf.Translation,
-                        Scale = headTf.Scale,
-                        Axis = tailParent is not null ? ApplyMatrix(tailParent, target) : target,
-                        Intermediates = intermediates,
-                        Rest = rest,
-                        Tail = ReadState("tail"),
-                        Prev = ReadState("prevTail"),
-                        Rotation = rest,
-                    });
-                }
+                    var hasCenter = space == ChainSpaceCenter && TryCopyGlobalMatrix(globals, centerEnt, ref gLoc, centerMat);
+                    var rootParent = ParentOf(root, parents, ref pLoc);
+                    var hasTop = rootParent.HasValue && TryCopyGlobalMatrix(globals, rootParent.Value, ref gLoc, topMat);
 
-                for (var s = 0; s < steps; s++)
-                {
-                    var above = topMat;
+                    var (segments, _) = CollectSegments(root, joints, parents, ref jLoc, ref pLoc);
+                    var work = new List<JointWork>(segments.Count);
+
+                    foreach (var seg in segments)
+                    {
+                        if (!joints.Locate(seg.Head, ref jLoc) || jLoc.Chunk is null ||
+                            !jLoc.Chunk.TryGetColumn(VrmComponents.SpringJoint, out var jCol) ||
+                            !nodes.Locate(seg.Head, ref hLoc) || hLoc.Chunk is null ||
+                            !hLoc.Chunk.TryGetColumn(CoreComponents.Transform, out var hTfCol) ||
+                            !nodes.Locate(seg.Tail, ref tLoc) || tLoc.Chunk is null ||
+                            !tLoc.Chunk.TryGetColumn(CoreComponents.Transform, out var tTfCol))
+                            break;
+
+                        var ttb = tLoc.Row * tTfCol.StrideWords + TxTransOff;
+                        var tFloats = tTfCol.Floats;
+                        var target = new Vector3(tFloats[ttb], tFloats[ttb + 1], tFloats[ttb + 2]);
+                        var intermediates = new List<TransformData>(seg.Between.Count);
+                        float[]? tailParent = null;
+                        foreach (var mid in seg.Between)
+                        {
+                            if (!nodes.Locate(mid, ref mLoc) || mLoc.Chunk is null ||
+                                !mLoc.Chunk.TryGetColumn(CoreComponents.Transform, out var mTfCol))
+                                break;
+                            var td = mTfCol.Get<TransformData>(mLoc.Row);
+                            intermediates.Add(td);
+                            tailParent = TransformMath.GlobalMatrix(td, tailParent ?? ReadOnlySpan<float>.Empty);
+                        }
+                        if (intermediates.Count != seg.Between.Count) break;
+
+                        var headTf = hTfCol.Get<TransformData>(hLoc.Row);
+                        var jWords = jCol.Words;
+                        var jFloats = jCol.Floats;
+                        var jb = jLoc.Row * jCol.StrideWords;
+                        var rb = jb + JointRestOff;
+                        var r0 = jFloats[rb];
+                        var r1 = jFloats[rb + 1];
+                        var r2 = jFloats[rb + 2];
+                        var r3 = jFloats[rb + 3];
+                        var fresh = r0 == 0f && r1 == 0f && r2 == 0f && r3 == 0f;
+                        var rest = fresh ? headTf.Rotation : new Vector4(r0, r1, r2, r3);
+
+                        Vector3? tailState = null;
+                        Vector3? prevState = null;
+                        if (!fresh)
+                        {
+                            var jtb = jb + JointTailOff;
+                            var tp = new Vector3(jFloats[jtb], jFloats[jtb + 1], jFloats[jtb + 2]);
+                            tailState = hasCenter ? ApplyMatrix(centerMat, tp) : tp;
+                            var jpb = jb + JointPrevTailOff;
+                            var pp = new Vector3(jFloats[jpb], jFloats[jpb + 1], jFloats[jpb + 2]);
+                            prevState = hasCenter ? ApplyMatrix(centerMat, pp) : pp;
+                        }
+
+                        var gb = jb + JointGravityDirOff;
+                        work.Add(new JointWork
+                        {
+                            Head = seg.Head,
+                            Stiffness = jFloats[jb + JointStiffnessOff],
+                            GravityPower = jFloats[jb + JointGravityPowerOff],
+                            GravityDir = new Vector3(
+                                BitConverter.UInt32BitsToSingle(jWords[gb] ^ JointGravityDirMask[0]),
+                                BitConverter.UInt32BitsToSingle(jWords[gb + 1] ^ JointGravityDirMask[1]),
+                                BitConverter.UInt32BitsToSingle(jWords[gb + 2] ^ JointGravityDirMask[2])),
+                            DragForce = jFloats[jb + JointDragForceOff],
+                            HitRadius = jFloats[jb + JointHitRadiusOff],
+                            Translation = headTf.Translation,
+                            Scale = headTf.Scale,
+                            Axis = tailParent is not null ? ApplyMatrix(tailParent, target) : target,
+                            Intermediates = intermediates,
+                            Rest = rest,
+                            Tail = tailState,
+                            Prev = prevState,
+                            Rotation = rest,
+                        });
+                    }
+
+                    for (var s = 0; s < steps; s++)
+                    {
+                        ReadOnlySpan<float> above = hasTop ? topMat : ReadOnlySpan<float>.Empty;
+                        foreach (var x in work)
+                        {
+                            var restMat = TransformMath.GlobalMatrix(new TransformData(x.Translation, x.Rest, x.Scale), above);
+                            var headPos = new Vector3(restMat[3], restMat[7], restMat[11]);
+                            var restTail = ApplyMatrix(restMat, x.Axis);
+                            var boneLen = (restTail - headPos).Length();
+                            var tail = x.Tail ?? restTail;
+                            var prev = x.Prev ?? restTail;
+                            var inertia = (tail - prev) * (1f - x.DragForce);
+                            var stiff = SafeNormalize(restTail - headPos) * (x.Stiffness * h);
+                            var fall = x.GravityDir * (x.GravityPower * h);
+
+                            Vector3 OnBone(Vector3 p) => headPos + SafeNormalize(p - headPos) * boneLen;
+
+                            var next = OnBone(tail + inertia + stiff + fall);
+                            for (var si = 0; si < shapes.Count; si++)
+                            {
+                                var (sFrom, sTo, radius) = shapes[si];
+                                var along = sTo - sFrom;
+                                var denom = Vector3.Dot(along, along);
+                                var k = denom > 1e-12f ? Math.Clamp(Vector3.Dot(next - sFrom, along) / denom, 0f, 1f) : 0f;
+                                var outVec = next - (sFrom + along * k);
+                                var gap = outVec.Length() - radius - x.HitRadius;
+                                if (gap < 0f) next -= SafeNormalize(outVec) * gap;
+                            }
+                            next = OnBone(next);
+                            x.Prev = tail;
+                            x.Tail = next;
+                            x.Rotation = TransformMath.MultiplyRotations(
+                                x.Rest,
+                                FromTo(SafeNormalize(x.Axis), SafeNormalize(ApplyInverseMatrix(restMat, next))));
+
+                            var nextAbove = TransformMath.GlobalMatrix(new TransformData(x.Translation, x.Rotation, x.Scale), above);
+                            foreach (var mid in x.Intermediates)
+                                nextAbove = TransformMath.GlobalMatrix(mid, nextAbove);
+                            above = nextAbove;
+                        }
+                    }
+
                     foreach (var x in work)
                     {
-                        var restMat = TransformMath.GlobalMatrix(new TransformData(x.Translation, x.Rest, x.Scale), above ?? ReadOnlySpan<float>.Empty);
-                        var headPos = new Vector3(restMat[3], restMat[7], restMat[11]);
-                        var restTail = ApplyMatrix(restMat, x.Axis);
-                        var boneLen = (restTail - headPos).Length();
-                        var tail = x.Tail ?? restTail;
-                        var prev = x.Prev ?? restTail;
-                        var inertia = (tail - prev) * (1f - x.DragForce);
-                        var stiff = SafeNormalize(restTail - headPos) * (x.Stiffness * h);
-                        var fall = x.GravityDir * (x.GravityPower * h);
-
-                        Vector3 OnBone(Vector3 p) => headPos + SafeNormalize(p - headPos) * boneLen;
-
-                        var next = OnBone(tail + inertia + stiff + fall);
-                        foreach (var (_, from, to, radius) in shapes)
+                        if (joints.Locate(x.Head, ref jLoc) && jLoc.Chunk is not null &&
+                            jLoc.Chunk.TryGetColumn(VrmComponents.SpringJoint, out var jCol))
                         {
-                            var along = to - from;
-                            var denom = Vector3.Dot(along, along);
-                            var k = denom > 1e-12f ? Math.Clamp(Vector3.Dot(next - from, along) / denom, 0f, 1f) : 0f;
-                            var outVec = next - (from + along * k);
-                            var gap = outVec.Length() - radius - x.HitRadius;
-                            if (gap < 0f) next -= SafeNormalize(outVec) * gap;
+                            var jWords = jCol.Words;
+                            var jb = jLoc.Row * jCol.StrideWords;
+                            var rb = jb + JointRestOff;
+                            jWords[rb] = FieldSchema.FloatToCanonicalBits(x.Rest.X);
+                            jWords[rb + 1] = FieldSchema.FloatToCanonicalBits(x.Rest.Y);
+                            jWords[rb + 2] = FieldSchema.FloatToCanonicalBits(x.Rest.Z);
+                            jWords[rb + 3] = FieldSchema.FloatToCanonicalBits(x.Rest.W);
+                            if (x.Tail.HasValue)
+                            {
+                                var t = hasCenter ? ApplyInverseMatrix(centerMat, x.Tail.Value) : x.Tail.Value;
+                                WriteVec3(jWords, jb + JointTailOff, t);
+                            }
+                            if (x.Prev.HasValue)
+                            {
+                                var p = hasCenter ? ApplyInverseMatrix(centerMat, x.Prev.Value) : x.Prev.Value;
+                                WriteVec3(jWords, jb + JointPrevTailOff, p);
+                            }
                         }
-                        next = OnBone(next);
-                        x.Prev = tail;
-                        x.Tail = next;
-                        x.Rotation = TransformMath.MultiplyRotations(
-                            x.Rest,
-                            FromTo(SafeNormalize(x.Axis), SafeNormalize(ApplyInverseMatrix(restMat, next))));
-
-                        above = TransformMath.GlobalMatrix(new TransformData(x.Translation, x.Rotation, x.Scale), above ?? ReadOnlySpan<float>.Empty);
-                        foreach (var mid in x.Intermediates)
-                            above = TransformMath.GlobalMatrix(mid, above);
+                        if (nodes.Locate(x.Head, ref hLoc) && hLoc.Chunk is not null &&
+                            hLoc.Chunk.TryGetColumn(CoreComponents.Transform, out var nTfCol))
+                        {
+                            WriteRotation(nTfCol.Words, hLoc.Row * nTfCol.StrideWords + TxRotOff, x.Rotation);
+                        }
                     }
+
+                    if (work.Count > 0)
+                        TransformMath.PlaceSubtree(root, nodes, hier, hasTop ? topMat : ReadOnlySpan<float>.Empty);
                 }
-
-                foreach (var x in work)
-                {
-                    var jRow = joints.Get(x.Head)!;
-                    jRow.SetField(VrmComponents.SpringJoint, "rest", new[] { x.Rest.X, x.Rest.Y, x.Rest.Z, x.Rest.W });
-                    if (x.Tail.HasValue)
-                    {
-                        var t = centerMat is not null ? ApplyInverseMatrix(centerMat, x.Tail.Value) : x.Tail.Value;
-                        jRow.SetField(VrmComponents.SpringJoint, "tail", new[] { t.X, t.Y, t.Z });
-                    }
-                    if (x.Prev.HasValue)
-                    {
-                        var p = centerMat is not null ? ApplyInverseMatrix(centerMat, x.Prev.Value) : x.Prev.Value;
-                        jRow.SetField(VrmComponents.SpringJoint, "prevTail", new[] { p.X, p.Y, p.Z });
-                    }
-                    var nRow = nodes.Get(x.Head)!;
-                    nRow.SetField(CoreComponents.Transform, "rotation", new[] { x.Rotation.X, x.Rotation.Y, x.Rotation.Z, x.Rotation.W });
-                }
-
-                if (work.Count > 0)
-                    TransformMath.PlaceSubtree(root, nodes, hier, topMat ?? ReadOnlySpan<float>.Empty);
             });
         });
 
@@ -1305,17 +1515,6 @@ public static class VrmPlugin
         }
         Visit(root);
         return map;
-    }
-
-    private static TransformData ReadTransform(RowCursor row)
-    {
-        var tr = row.GetField<float[]>(CoreComponents.Transform, "translation");
-        var rot = row.GetField<float[]>(CoreComponents.Transform, "rotation");
-        var sc = row.GetField<float[]>(CoreComponents.Transform, "scale");
-        return new TransformData(
-            new Vector3(tr[0], tr[1], tr[2]),
-            new Vector4(rot[0], rot[1], rot[2], rot[3]),
-            new Vector3(sc[0], sc[1], sc[2]));
     }
 
     private static Vector3 ReadVec3(JsonNode? node, Vector3 fallback)

@@ -712,7 +712,7 @@ public sealed class TexturePages : IDisposable
         sb.AppendLine("  }");
         sb.AppendLine("}");
 
-        return new ShaderLibrary(
+        return ShaderLibrary.GetOrAdd(
             "icicle_texture",
             new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = sb.ToString() });
     }

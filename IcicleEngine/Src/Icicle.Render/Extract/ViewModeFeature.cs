@@ -169,15 +169,15 @@ fn display(c: vec3f) -> vec4f {
     private static readonly Lazy<ShaderLibraries> GiDebugLibs = new(static () =>
     {
         var libs = new ShaderLibraries();
-        libs.Add(new ShaderLibrary("icicle_gi_debug_sdf", new Dictionary<string, string>(StringComparer.Ordinal)
+        libs.Add(ShaderLibrary.GetOrAdd("icicle_gi_debug_sdf", new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl,
         }));
-        libs.Add(new ShaderLibrary("icicle_gi_debug_ddgi", new Dictionary<string, string>(StringComparer.Ordinal)
+        libs.Add(ShaderLibrary.GetOrAdd("icicle_gi_debug_ddgi", new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["./lib.wesl"] = DdgiBinding.DdgiCommonWesl,
         }));
-        libs.Add(new ShaderLibrary("icicle_gi_debug", new Dictionary<string, string>(StringComparer.Ordinal)
+        libs.Add(ShaderLibrary.GetOrAdd("icicle_gi_debug", new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["./global_sdf.wesl"] = """
 import icicle_gi_debug_sdf::{

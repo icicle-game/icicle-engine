@@ -1,0 +1,256 @@
+using System.Numerics;
+using Icicle.Core;
+using Icicle.Render.Extract;
+
+namespace Icicle.Render.Tests;
+
+public sealed class LightingExtractTests
+{
+    private static App CreateApp() => App.Create(new AppOptions(
+        Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, VisibilityPlugin.Plugin, LightingPlugin.Plugin],
+        Host: new MinimalCpuHost()));
+
+    [Fact]
+    public async Task ExtractFromWorldDecodesXorDefaultsForAllLightAndEnvironmentComponents()
+    {
+        await using var app = CreateApp();
+        var world = app.World;
+
+        // Spawn every light/environment component with default (all-zero raw) fields so XOR default masks are exercised.
+        var dir = world.Spawn(LightingComponents.DirectionalLight.Init());
+        var point = world.Spawn(LightingComponents.PointLight.Init());
+        var spot = world.Spawn(LightingComponents.SpotLight.Init());
+        var sky = world.Spawn(LightingComponents.SkyEnvironment.Init());
+        var post = world.Spawn(LightingComponents.PostProcess.Init());
+        Assert.True(world.Alive(dir) && world.Alive(sky) && world.Alive(post));
+
+        // Do NOT run Transform propagate yet: all GlobalTransform matrices remain all-zero,
+        // verifying fallback to Transform (default identity matrix).
+        var extracted = LightingComponents.ExtractFromWorld(world);
+
+        Assert.True(extracted.OverridesLighting);
+        Assert.Equal([0f, 0f, 1f], extracted.Lighting.SunDirection);
+        Assert.Equal([3f, 3f, 3f], extracted.Lighting.SunColor);
+        Assert.True(extracted.CastShadows);
+        Assert.Equal(50f, extracted.ShadowDistance);
+
+        // Sky ambient = ((zenith + horizon) * 0.5) * ambientIntensity (defaults: [0.16,0.34,0.72], [0.62,0.76,0.92], 1.0).
+        Assert.NotNull(extracted.Sky);
+        Assert.Equal(SkyMode.Procedural, extracted.Sky.Mode);
+        Assert.Equal([0.16f, 0.34f, 0.72f], extracted.Sky.ZenithColor);
+        Assert.Equal([0.62f, 0.76f, 0.92f], extracted.Sky.HorizonColor);
+        Assert.Equal([0.14f, 0.12f, 0.10f], extracted.Sky.GroundColor);
+        Assert.Equal(0.02f, extracted.Sky.SunDiscSize);
+        Assert.Equal(20f, extracted.Sky.SunDiscIntensity);
+        Assert.Equal(1f, extracted.Sky.AmbientIntensity);
+        Assert.Equal([0.39f, 0.55f, 0.82f], extracted.Lighting.Sky.Select(static v => MathF.Round(v, 5)).ToArray());
+        Assert.Equal([0.14f, 0.12f, 0.10f], extracted.Lighting.Ground);
+
+        // PostProcess defaults.
+        Assert.NotNull(extracted.PostProcess);
+        Assert.Equal(TonemapOperator.PbrNeutral, extracted.PostProcess.Tonemap);
+        Assert.Equal(0f, extracted.PostProcess.Exposure);
+        Assert.False(extracted.PostProcess.BloomEnabled);
+        Assert.Equal(1f, extracted.PostProcess.BloomThreshold);
+        Assert.Equal(0.35f, extracted.PostProcess.BloomIntensity);
+        Assert.Equal(0.5f, extracted.PostProcess.BloomKnee);
+        Assert.Equal(FogMode.None, extracted.PostProcess.FogMode);
+        Assert.Equal([0.62f, 0.74f, 0.88f], extracted.PostProcess.FogColor);
+        Assert.Equal(20f, extracted.PostProcess.FogStart);
+        Assert.Equal(120f, extracted.PostProcess.FogEnd);
+        Assert.Equal(0.015f, extracted.PostProcess.FogDensity);
+        Assert.Equal(0f, extracted.PostProcess.VignetteIntensity);
+        Assert.Equal(0.5f, extracted.PostProcess.VignetteSmoothness);
+
+        // Dynamic lights (point + spot) match PackLightBuffer byte-for-byte.
+        Assert.Equal(2, extracted.LightCount);
+        var expected = new List<(ulong Entity, PackedLight Light)>
+        {
+            (point.Raw, new PackedLight(
+                LightingComponents.KindPoint,
+                Vector3.Zero,
+                10f,
+                -Vector3.UnitY,
+                new Vector3(10f, 10f, 10f),
+                1f,
+                1f)),
+            (spot.Raw, new PackedLight(
+                LightingComponents.KindSpot,
+                Vector3.Zero,
+                15f,
+                -Vector3.UnitZ,
+                new Vector3(20f, 20f, 20f),
+                MathF.Cos(0.35f),
+                MathF.Cos(0.55f))),
+        };
+        expected.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
+        var expectedBytes = LightingComponents.PackLightBuffer(expected.Select(static x => x.Light).ToArray());
+        Assert.Equal(expectedBytes, extracted.Lights);
+    }
+
+    [Fact]
+    public async Task ExtractFromWorldPacksCustomTransformsExtraDirectionalVisibilityAndVolumesIdentically()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var world = app.World;
+
+        // Primary directional rotated 90 deg about Y: local +Z maps to world +X.
+        var qYaw90 = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI * 0.5f);
+        var dirPrimary = world.Spawn(
+            CoreComponents.Transform.Init(("rotation", new[] { qYaw90.X, qYaw90.Y, qYaw90.Z, qYaw90.W })),
+            LightingComponents.DirectionalLight.Init(
+                ("color", new[] { 1f, 0.5f, 0.25f }),
+                ("intensity", 4f),
+                ("castShadows", 0u),
+                ("shadowDistance", 120f)));
+
+        // Secondary directional packed into dynamic buffer.
+        var qPitchNeg90 = Quaternion.CreateFromAxisAngle(Vector3.UnitX, -MathF.PI * 0.5f);
+        var dirExtra = world.Spawn(
+            CoreComponents.Transform.Init(("rotation", new[] { qPitchNeg90.X, qPitchNeg90.Y, qPitchNeg90.Z, qPitchNeg90.W })),
+            LightingComponents.DirectionalLight.Init(
+                ("color", new[] { 0.2f, 0.4f, 0.8f }),
+                ("intensity", 2f)));
+
+        // Hidden directional (must be ignored).
+        world.Spawn(
+            LightingComponents.DirectionalLight.Init(("intensity", 99f)),
+            VisibilityComponents.Visibility.Init(("mode", "hidden")));
+
+        // Translated point light + zero-intensity point light (skipped).
+        var point = world.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 3f, 4f, -5f })),
+            LightingComponents.PointLight.Init(
+                ("color", new[] { 0.5f, 1f, 0.25f }),
+                ("intensity", 8f),
+                ("range", 25f)));
+        world.Spawn(LightingComponents.PointLight.Init(("intensity", 0f), ("range", 10f)));
+
+        // Render-hidden point light (skipped via RenderHiddenState).
+        var renderHiddenPoint = world.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 9f, 9f, 9f })),
+            LightingComponents.PointLight.Init(("intensity", 50f), ("range", 30f)));
+        world.InsertObjectResource(
+            VisibilityComponents.RenderHidden,
+            new RenderHiddenState(new HashSet<Entity> { renderHiddenPoint }, Only: false, Version: 1));
+
+        // Rotated & translated spot light with swapped inner > outer angle (clamped via min/max + 1e-4f).
+        var spot = world.Spawn(
+            CoreComponents.Transform.Init(
+                ("translation", new[] { -2f, 6f, 1f }),
+                ("rotation", new[] { qYaw90.X, qYaw90.Y, qYaw90.Z, qYaw90.W })),
+            LightingComponents.SpotLight.Init(
+                ("color", new[] { 1f, 0.2f, 0.1f }),
+                ("intensity", 12f),
+                ("range", 18f),
+                ("innerAngle", 0.6f),
+                ("outerAngle", 0.4f)));
+
+        // Base sky + base post + local box volume with default halfExtents (1,1,1) XOR mask.
+        world.Spawn(LightingComponents.SkyEnvironment.Init(
+            ("mode", "gradient"),
+            ("zenithColor", new[] { 0.1f, 0.2f, 0.3f }),
+            ("horizonColor", new[] { 0.3f, 0.4f, 0.5f }),
+            ("groundColor", new[] { 0.05f, 0.05f, 0.05f }),
+            ("ambientIntensity", 2f)));
+        world.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })),
+            VolumeComponents.Volume.Init(("priority", 5), ("weight", 0.5f)),
+            LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("zenithColor", new[] { 0.9f, 0.8f, 0.7f }),
+                ("ambientIntensity", 4f)));
+
+        world.Spawn(LightingComponents.PostProcess.Init(
+            ("tonemap", "reinhard"),
+            ("exposure", 1.0f),
+            ("bloomEnabled", 1u),
+            ("fogMode", "exp2"),
+            ("fogColor", new[] { 0.2f, 0.3f, 0.4f }),
+            ("fogStart", 10f),
+            ("fogEnd", 80f),
+            ("fogDensity", 0.05f),
+            ("vignetteIntensity", 0.4f),
+            ("vignetteSmoothness", 0.8f)));
+        world.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })),
+            VolumeComponents.Volume.Init(("priority", 5), ("weight", 0.5f)),
+            LightingComponents.PostProcess.Init(
+                ("tonemap", "none"),
+                ("exposure", 3.0f),
+                ("fogMode", "linear")));
+
+        app.Step(1.0 / 60.0);
+
+        var dirExtraMat = (float[])world.Get(dirExtra, CoreComponents.GlobalTransform)!["matrix"]!;
+        var dirExtraToward = Vector3.Normalize(new Vector3(dirExtraMat[2], dirExtraMat[6], dirExtraMat[10]));
+        var spotMat = (float[])world.Get(spot, CoreComponents.GlobalTransform)!["matrix"]!;
+        var spotEmit = Vector3.Normalize(new Vector3(-spotMat[2], -spotMat[6], -spotMat[10]));
+
+        // Sample inside the box volume centered at (10, 0, 0) with default halfExtents (1, 1, 1).
+        var extracted = LightingComponents.ExtractFromWorld(world, cameraPosition: new Vector3(10.5f, 0f, 0f));
+
+        Assert.True(dirPrimary.Raw < dirExtra.Raw);
+        Assert.Equal([1f, 0f, 0f], extracted.Lighting.SunDirection.Select(static v => MathF.Round(v, 5)).ToArray());
+        Assert.Equal([4f, 2f, 1f], extracted.Lighting.SunColor);
+        Assert.False(extracted.CastShadows);
+        Assert.Equal(120f, extracted.ShadowDistance);
+
+        Assert.Equal(3, extracted.LightCount);
+        var expected = new List<(ulong Entity, PackedLight Light)>
+        {
+            (dirExtra.Raw, new PackedLight(
+                LightingComponents.KindDirectional,
+                Vector3.Zero,
+                0f,
+                dirExtraToward,
+                new Vector3(0.4f, 0.8f, 1.6f),
+                1f,
+                1f)),
+            (point.Raw, new PackedLight(
+                LightingComponents.KindPoint,
+                new Vector3(3f, 4f, -5f),
+                25f,
+                -Vector3.UnitY,
+                new Vector3(4f, 8f, 2f),
+                1f,
+                1f)),
+            (spot.Raw, new PackedLight(
+                LightingComponents.KindSpot,
+                new Vector3(-2f, 6f, 1f),
+                18f,
+                spotEmit,
+                new Vector3(12f, 2.4f, 1.2f),
+                MathF.Cos(0.4f),
+                MathF.Cos(0.4f + 1e-4f))),
+        };
+        expected.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
+        Assert.Equal(LightingComponents.PackLightBuffer(expected.Select(static x => x.Light).ToArray()), extracted.Lights);
+
+        // Blended Sky (w = 0.5 => selects volume mode Solid, averages zenith [0.1,0.2,0.3] and [0.9,0.8,0.7] => [0.5,0.5,0.5]).
+        Assert.NotNull(extracted.Sky);
+        Assert.Equal(SkyMode.Solid, extracted.Sky.Mode);
+        Assert.Equal([0.5f, 0.5f, 0.5f], extracted.Sky.ZenithColor.Select(static v => MathF.Round(v, 5)).ToArray());
+        Assert.Equal(3f, extracted.Sky.AmbientIntensity, 5);
+
+        // Blended PostProcess (w = 0.5 => None tonemap, exposure 2.0, Linear fog, default bloomEnabled=false on volume).
+        Assert.NotNull(extracted.PostProcess);
+        Assert.Equal(TonemapOperator.None, extracted.PostProcess.Tonemap);
+        Assert.Equal(2f, extracted.PostProcess.Exposure, 5);
+        Assert.Equal(FogMode.Linear, extracted.PostProcess.FogMode);
+
+        // Second extraction reuses byte[] reference when unchanged.
+        var second = LightingComponents.ExtractFromWorld(world, extracted, cameraPosition: new Vector3(10.5f, 0f, 0f));
+        Assert.Same(extracted.Lights, second.Lights);
+    }
+
+    private sealed class MinimalCpuHost : IHost
+    {
+        public string Name => "test-cpu";
+        public bool SharedMemory => false;
+        public bool Threads => false;
+        public bool CanBlock => true;
+        public int CoreBudget => 1;
+    }
+}

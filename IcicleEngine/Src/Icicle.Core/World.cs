@@ -81,6 +81,9 @@ public readonly unsafe struct ColumnView
             throw new InvalidOperationException($"Size of {typeof(T).Name} ({Unsafe.SizeOf<T>()}B) does not match component \"{Component.Id}\" stride ({StrideWords * 4}B).");
         return new Span<T>(_ptr, _capacity);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ref T GetRef<T>(int row) where T : unmanaged => ref AsSpan<T>()[row];
 }
 
 /// <summary>
