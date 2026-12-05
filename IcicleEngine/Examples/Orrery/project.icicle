@@ -1,0 +1,5 @@
+format = "icicle.project@2"
+game = "icicle.script:evp6skhhw0"
+assets = "Assets"
+code = "Src"
+startScene = "icicle.scene:f0f6p7asvj"

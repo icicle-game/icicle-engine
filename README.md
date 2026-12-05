@@ -8,13 +8,13 @@ Icicle Engine combines a pure managed data-oriented ECS core, GPU-driven WebGPU 
 
 ## Minimal Native Boundary
 
-All CPU algorithms live in memory-safe, pure managed `.NET 11` C# shared identically between Native and Web. Only **three** strictly necessary native subsystems sit in `native/`:
+All CPU algorithms live in memory-safe, pure managed `.NET 11` C# shared identically between Native and Web. Only **three** strictly necessary native subsystems sit in `IcicleEngine/Native/`:
 
-| Subsystem | Desktop (`native/build/`) | Web (`browser-wasm`) |
+| Subsystem | Desktop (`IcicleEngine/Native/Build/`) | Web (`browser-wasm`) |
 | --- | --- | --- |
-| **WebGPU** | `libwgpu_native` + `libicicle_webgpu` (112 C exports via `[LibraryImport]`) | Browser `navigator.gpu` via `icicle-browser.js` (`[JSImport]`) |
-| **Window / Audio / Upscaler SDK** | `libicicle_desktop` (GLFW 3.4 + miniaudio 0.11.26 + Vulkan upscaler probe, 36 exports) | DOM / Web Audio API / WGSL TSR & FSR |
-| **Text Shaping & Rasterization** | `libicicle_text` (FreeType 2.15.0 + HarfBuzz 15.1.0, 11 `itx_*` exports) | Sandboxed `native/wasm/icicle-text.wasm` |
+| **WebGPU** | `libwgpu_native` (direct `wgpu-native` C ABI via `[LibraryImport]`) | Browser `navigator.gpu` via `icicle-browser.js` (`[JSImport]`) |
+| **Window / Audio / Upscaler SDK** | `libicicle_desktop` (GLFW 3.4 + miniaudio 0.11.26 + Vulkan upscaler probe) | DOM / Web Audio API / WGSL TSR & FSR |
+| **Text Shaping & Rasterization** | `libicicle_text` (FreeType 2.15.0 + HarfBuzz 15.1.0, `itx_*` exports) | Sandboxed `IcicleEngine/Native/Wasm/icicle-text.wasm` |
 
 Everything else — ECS, TOML 1.0, WESL shader linker, Forward+/VisBuffer/VFX/DDGI/Lightmap/TSR/FSR, `BepuPhysics` SIMD rigid-body physics, 2.5D NavMesh + SSFA, PNG/JPEG/Mipmap/Mesh SDF/MikkTSpace/Meshoptimizer/glTF/VRM importers, GPU UI, Editor, IO, CLI, and MCP — is **100% pure C#**.
 
@@ -24,65 +24,67 @@ Everything else — ECS, TOML 1.0, WESL shader linker, Forward+/VisBuffer/VFX/DD
 
 ### Prerequisites
 
-- **.NET 11 SDK** (`11.0.100`, pinned in `global.json`)
+- **.NET 11 SDK** (`11.0.100`, pinned in `IcicleEngine/global.json`)
 - WebAssembly workloads (for `--target web` / `Icicle.WebRunner`): `dotnet workload install wasm-tools wasm-experimental`
 - For building native libraries on Linux/macOS/Windows: CMake, C++20 compiler, git, Rust toolchain (`cargo`), and Vulkan drivers (`mesa-vulkan-drivers` for headless software `llvmpipe`).
 
 ### Build Native Libraries & Verify Solution
 
 ```bash
-./scripts/build-native.sh
-dotnet build IcicleEngine.slnx -c Release
-ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine.slnx -v minimal
-dotnet list IcicleEngine.slnx package --vulnerable --include-transitive
+./IcicleEngine/Scripts/BuildNative.sh
+dotnet build IcicleEngine/IcicleEngine.slnx -c Release
+ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
+dotnet list IcicleEngine/IcicleEngine.slnx package --vulnerable --include-transitive
 ```
 
 ### Create, Run, Edit, and Publish a Project
 
 ```bash
 # Create a new 3D project from a built-in template
-dotnet run --project src/Icicle.Cli -- new my-game --template 3d
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- new my-game --template 3d
 
 # Open the self-hosted GPU Editor (omit dir for the Start Screen)
-dotnet run --project src/Icicle.Cli -- editor my-game
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- editor my-game
 
 # Headless Editor over HTTP JSON-RPC (/__icicle/rpc/editor)
-dotnet run --project src/Icicle.Cli -- editor my-game --serve --http 127.0.0.1:0
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- editor my-game --serve --http 127.0.0.1:0
 
 # Run a project directly in a native desktop window
-dotnet run --project src/Icicle.Cli -- desktop my-game
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop my-game
 
 # Run a headless deterministic script with GPU screenshots
-dotnet run --project src/Icicle.Cli -- run examples/Showcase --script examples/Showcase/checks.run
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- run IcicleEngine/Examples/Showcase --script IcicleEngine/Examples/Showcase/checks.run
 
 # Publish a standalone NativeAOT Desktop executable or static Mono browser-wasm Web bundle
-dotnet run --project src/Icicle.Cli -- publish my-game --target desktop
-dotnet run --project src/Icicle.Cli -- publish my-game --target web
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target desktop
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target web
 
 # Preview a published Web bundle with COOP/COEP headers & Brotli/Gzip negotiation
-dotnet run --project src/Icicle.Cli -- preview my-game/release/my-game-web
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- preview my-game/release/my-game-web
 ```
 
 ### Connect an AI Agent via MCP
 
 ```bash
 # Launch a project directly under MCP (stdio)
-dotnet run --project src/Icicle.Mcp -- my-game
+dotnet run --project IcicleEngine/Src/Icicle.Mcp -- my-game
 
 # Or attach to a running Editor / Desktop App
-dotnet run --project src/Icicle.Mcp -- --url auto my-game
+dotnet run --project IcicleEngine/Src/Icicle.Mcp -- --url auto my-game
 ```
 
 ---
 
-## Solution Projects (`IcicleEngine.slnx`)
+## Solution Projects (`IcicleEngine/IcicleEngine.slnx`)
 
 | Project | Role |
 | --- | --- |
 | `Icicle.Core` | 16B-aligned SoA ECS (`World`/`Archetype`/`Chunk`), Schedules, SIMD `Transform`, TOML 1.0, Assets, Scenes, Volumes, Animation/VRM, WL `WorldHash`, JSON-RPC 2.0 Inspection Protocol |
+| `Icicle.Generators` | AOT-safe Roslyn incremental source generators (`[IcicleComponent]`, strongly-typed Editor i18n) |
 | `Icicle.Gpu` | Platform-neutral WebGPU abstractions, `PipelineCache`, `RenderGraph` |
-| `Icicle.WebGpu.Native` | Zero-overhead `[LibraryImport]` P/Invoke backend for `libicicle_webgpu` / `wgpu-native` |
-| `Icicle.Text` | Embedded fonts (`Inter`, `JetBrainsMono`, `NotoSansSC`, `icicle-icons`), `SfntInspector`, line breaking, layout, FreeType/HarfBuzz shaping |
+| `Icicle.WebGpu.Native` | Zero-overhead `[LibraryImport]` direct P/Invoke backend for `libwgpu_native` (`wgpu-native`) |
+| `Icicle.Text` | `SfntInspector`, line breaking, layout, FreeType/HarfBuzz shaping |
+| `Icicle.Text.Fonts` | Optional embedded fonts (`Inter`, `JetBrainsMono`, `NotoSansSC`, `icicle-icons`) |
 | `Icicle.Audio` | Pure C# WAV/OGG/MP3 header parser, mixer buses, spatial attenuation, `AudioVolume`, `audio.*` RPCs |
 | `Icicle.Physics` | 2D/3D bodies, shapes, joints, character controller, deterministic queries, Volumes, pure C# 2.5D NavMesh, `physics.*` & `nav.*` RPCs |
 | `Icicle.Physics.Bepu` | Pure C# SIMD physics backend (`BepuPhysics 2.5`, Apache-2.0, zero native binaries) |

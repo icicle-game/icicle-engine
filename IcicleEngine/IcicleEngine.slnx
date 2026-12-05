@@ -1,0 +1,37 @@
+<Solution>
+  <Folder Name="/Src/">
+    <Project Path="Src/Icicle.Core/Icicle.Core.csproj" />
+    <Project Path="Src/Icicle.Generators/Icicle.Generators.csproj" />
+    <Project Path="Src/Icicle.Audio/Icicle.Audio.csproj" />
+    <Project Path="Src/Icicle.Gpu/Icicle.Gpu.csproj" />
+    <Project Path="Src/Icicle.Text/Icicle.Text.csproj" />
+    <Project Path="Src/Icicle.Text.Fonts/Icicle.Text.Fonts.csproj" />
+    <Project Path="Src/Icicle.Render/Icicle.Render.csproj" />
+    <Project Path="Src/Icicle.UI/Icicle.UI.csproj" />
+    <Project Path="Src/Icicle.Editor/Icicle.Editor.csproj" />
+    <Project Path="Src/Icicle.Physics/Icicle.Physics.csproj" />
+    <Project Path="Src/Icicle.Physics.Bepu/Icicle.Physics.Bepu.csproj" />
+    <Project Path="Src/Icicle.Importers/Icicle.Importers.csproj" />
+    <Project Path="Src/Icicle.WebGpu.Native/Icicle.WebGpu.Native.csproj" />
+    <Project Path="Src/Icicle.IO/Icicle.IO.csproj" />
+    <Project Path="Src/Icicle.Host.Native/Icicle.Host.Native.csproj" />
+    <Project Path="Src/Icicle.Host.Desktop/Icicle.Host.Desktop.csproj" />
+    <Project Path="Src/Icicle.Host.Browser/Icicle.Host.Browser.csproj" />
+    <Project Path="Src/Icicle.Mcp/Icicle.Mcp.csproj" />
+    <Project Path="Src/Icicle.Cli/Icicle.Cli.csproj" />
+  </Folder>
+  <Folder Name="/Tests/">
+    <Project Path="Tests/Icicle.Architecture.Tests/Icicle.Architecture.Tests.csproj" />
+    <Project Path="Tests/Icicle.Core.Tests/Icicle.Core.Tests.csproj" />
+    <Project Path="Tests/Icicle.Gpu.Tests/Icicle.Gpu.Tests.csproj" />
+    <Project Path="Tests/Icicle.Text.Tests/Icicle.Text.Tests.csproj" />
+    <Project Path="Tests/Icicle.Audio.Tests/Icicle.Audio.Tests.csproj" />
+    <Project Path="Tests/Icicle.Physics.Tests/Icicle.Physics.Tests.csproj" />
+    <Project Path="Tests/Icicle.Render.Tests/Icicle.Render.Tests.csproj" />
+    <Project Path="Tests/Icicle.Importers.Tests/Icicle.Importers.Tests.csproj" />
+    <Project Path="Tests/Icicle.UI.Tests/Icicle.UI.Tests.csproj" />
+    <Project Path="Tests/Icicle.Editor.Tests/Icicle.Editor.Tests.csproj" />
+    <Project Path="Tests/Icicle.Hosts.Tests/Icicle.Hosts.Tests.csproj" />
+    <Project Path="Tests/Icicle.Cli.Tests/Icicle.Cli.Tests.csproj" />
+  </Folder>
+</Solution>

@@ -1,10 +1,11 @@
 **/Golden/*.actual.png
 **/Golden/*.diff.png
 .icicle/
+IcicleEngine/.icicle/
 dist/
 node_modules/
-native/build/
-native/*/build/
+IcicleEngine/Native/Build/
+IcicleEngine/Native/*/Build/
 **/bin/
 **/obj/
 *.user

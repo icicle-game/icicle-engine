@@ -21,7 +21,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          global-json-file: global.json
+          global-json-file: IcicleEngine/global.json
 
       - name: Install system packages (lavapipe software Vulkan & native build tools)
         run: |
@@ -37,27 +37,27 @@ jobs:
       - name: Install .NET WebAssembly workloads
         run: dotnet workload install wasm-tools wasm-experimental
 
-      - name: Build native libraries (webgpu, desktop, text)
-        run: ./scripts/build-native.sh
+      - name: Build native libraries (WebGpu, Desktop, Text)
+        run: ./IcicleEngine/Scripts/BuildNative.sh
 
       - name: Restore & audit NuGet packages for CVEs
         run: |
-          dotnet restore IcicleEngine.slnx
-          dotnet list IcicleEngine.slnx package --vulnerable --include-transitive
+          dotnet restore IcicleEngine/IcicleEngine.slnx
+          dotnet list IcicleEngine/IcicleEngine.slnx package --vulnerable --include-transitive
 
       - name: Build solution (Release, AOT/Trim analyzers)
-        run: dotnet build IcicleEngine.slnx -c Release --no-restore -v minimal
+        run: dotnet build IcicleEngine/IcicleEngine.slnx -c Release --no-restore -v minimal
 
       - name: Build browser-wasm WebRunner (Release, Mono)
-        run: dotnet build src/Icicle.WebRunner -c Release -v minimal
+        run: dotnet build IcicleEngine/Src/Icicle.WebRunner -c Release -v minimal
 
       - name: Run full test suite (unit + llvmpipe Vulkan GPU + boundary check)
         env:
           ICICLE_CHECK_BOUNDARIES: "1"
-        run: dotnet test IcicleEngine.slnx --no-restore -v minimal
+        run: dotnet test IcicleEngine/IcicleEngine.slnx --no-restore -v minimal
 
       - name: Verify PublishAot build of Icicle.Host.Native (no Roslyn)
-        run: dotnet build src/Icicle.Host.Native -c Release -p:PublishAot=true -p:UseArtifactsOutput=true -p:ArtifactsPath=${{ runner.temp }}/aot-check -v minimal
+        run: dotnet build IcicleEngine/Src/Icicle.Host.Native -c Release -p:PublishAot=true -p:UseArtifactsOutput=true -p:ArtifactsPath=${{ runner.temp }}/aot-check -v minimal
 
       - if: failure()
         uses: actions/upload-artifact@v7

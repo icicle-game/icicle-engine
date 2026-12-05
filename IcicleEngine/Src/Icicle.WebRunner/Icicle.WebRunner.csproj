@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="../Icicle.Host.Browser/wwwroot/icicle-browser.js" Link="wwwroot/icicle-browser.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../Native/Wasm/icicle-text.wasm" Link="wwwroot/icicle-text.wasm" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
+    <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />
+    <ProjectReference Include="../Icicle.Text.Fonts/Icicle.Text.Fonts.csproj" />
+    <ProjectReference Include="../Icicle.Render/Icicle.Render.csproj" />
+    <ProjectReference Include="../Icicle.Importers/Icicle.Importers.csproj" />
+    <ProjectReference Include="../Icicle.Audio/Icicle.Audio.csproj" />
+    <ProjectReference Include="../Icicle.Physics/Icicle.Physics.csproj" />
+    <ProjectReference Include="../Icicle.Physics.Bepu/Icicle.Physics.Bepu.csproj" />
+    <ProjectReference Include="../Icicle.UI/Icicle.UI.csproj" />
+    <ProjectReference Include="../Icicle.Host.Browser/Icicle.Host.Browser.csproj" />
+  </ItemGroup>
+</Project>

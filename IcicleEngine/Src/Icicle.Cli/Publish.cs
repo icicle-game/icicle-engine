@@ -1,0 +1,1268 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security;
+using System.Text;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Host.Native;
+using Icicle.IO;
+
+namespace Icicle.Cli;
+
+public enum PublishTarget
+{
+    Desktop,
+    Web,
+}
+
+public enum PublishProfile
+{
+    Release,
+    Fast,
+}
+
+/// <summary>Optional engine plugin subsystems linked into a published bundle.</summary>
+public sealed record PublishFeatures(
+    bool Audio = false,
+    bool Physics = false,
+    bool Ui = false,
+    bool Fonts = false,
+    bool Importers = false)
+{
+    public static PublishFeatures All(bool importers = false) =>
+        new(Audio: true, Physics: true, Ui: true, Fonts: true, Importers: importers);
+}
+
+public sealed record PublishProcessResult(int ExitCode, string Stdout, string Stderr);
+
+/// <summary>Executes an external build command (e.g. <c>dotnet publish</c>); injectable for tests.</summary>
+public delegate Task<PublishProcessResult> PublishProcessRunner(
+    string fileName,
+    IReadOnlyList<string> args,
+    string workingDirectory,
+    CancellationToken cancellationToken);
+
+public sealed record PublishProjectOptions
+{
+    public required string ProjectDir { get; init; }
+    public PublishTarget Target { get; init; } = PublishTarget.Desktop;
+    public required string OutDir { get; init; }
+    public string? Name { get; init; }
+    public bool Bake { get; init; } = true;
+    /// <summary>When <see langword="true"/> (default), enables NativeAOT on desktop and Wasm AOT on web; <see langword="false"/> activates the <see cref="PublishProfile.Fast"/> profile.</summary>
+    public bool Aot { get; init; } = true;
+    /// <summary>Build optimization profile (<see cref="PublishProfile.Release"/> or <see cref="PublishProfile.Fast"/>); defaults from <see cref="Aot"/>.</summary>
+    public PublishProfile? Profile { get; init; }
+    /// <summary>Enables WebAssembly threading (<c>WasmEnableThreads=true</c>) for Web targets.</summary>
+    public bool Threads { get; init; }
+    /// <summary>Forces linking <c>Icicle.Text.Fonts</c> and calling <c>BuiltInFonts.Register()</c> even without detected UI/text usage.</summary>
+    public bool IncludeFonts { get; init; }
+    public string? RuntimeIdentifier { get; init; }
+    public string? RepoRoot { get; init; }
+    public string? NativeBuildDir { get; init; }
+    public IPlugin? GamePlugin { get; init; }
+    public IReadOnlyList<PluginRef>? ExtraPlugins { get; init; }
+    public PublishProcessRunner? RunProcess { get; init; }
+
+    public PublishProfile ResolveProfile() =>
+        !Aot || Profile == PublishProfile.Fast ? PublishProfile.Fast : PublishProfile.Release;
+}
+
+public sealed record PublishProjectResult(
+    PublishTarget Target,
+    string OutputDir,
+    string Entry,
+    int BakedAssets)
+{
+    public JsonObject ToJson() =>
+        new()
+        {
+            ["ok"] = true,
+            ["target"] = Target == PublishTarget.Web ? "web" : "desktop",
+            ["outputDir"] = OutputDir,
+            ["entry"] = Entry,
+            ["bakedAssets"] = BakedAssets,
+        };
+}
+
+public sealed record NamedArtifact(string FileName, string SourcePath);
+
+/// <summary>
+/// Dual-target standalone Project publisher producing NativeAOT/self-contained Desktop bundles
+/// and <c>Microsoft.NET.Sdk.WebAssembly</c> (Mono) static Web bundles with Baked Data.
+/// </summary>
+public static partial class Publish
+{
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    private static readonly HashSet<string> CopyExcluded = new(StringComparer.Ordinal)
+    {
+        ".git",
+        ".icicle",
+        "baked",
+        "dist",
+        "node_modules",
+        "bin",
+        "obj",
+        "package.json",
+        "bun.lock",
+        "tsconfig.json",
+    };
+
+    private static readonly string[] DesktopBaseEngineProjects =
+    [
+        "Icicle.Core",
+        "Icicle.Gpu",
+        "Icicle.Text",
+        "Icicle.Render",
+        "Icicle.IO",
+        "Icicle.WebGpu.Native",
+        "Icicle.Host.Native",
+        "Icicle.Host.Desktop",
+    ];
+
+    private static readonly string[] WebBaseEngineProjects =
+    [
+        "Icicle.Core",
+        "Icicle.Gpu",
+        "Icicle.Text",
+        "Icicle.Render",
+        "Icicle.Host.Browser",
+    ];
+
+    private static readonly string[] AudioCodeTokens =
+    [
+        "Icicle.Audio", "AudioPlugin", "AudioSource", "AudioListener", "AudioVolume", "AudioMixer", "icicle.audio",
+    ];
+
+    private static readonly string[] PhysicsCodeTokens =
+    [
+        "Icicle.Physics", "PhysicsPlugin", "BepuPhysics", "NavPlugin", "RigidBody", "Collider",
+        "CharacterController", "PhysicsJoint", "PhysicsVolume", "NavAgent", "icicle.physics", "icicle.nav",
+    ];
+
+    private static readonly string[] UiCodeTokens =
+    [
+        "Icicle.UI", "UiPlugin", "UiRuntime", "icicle.ui",
+    ];
+
+    private static readonly string[] FontCodeTokens =
+    [
+        "Icicle.Text", "ScreenMessages", "TextEngine", "BuiltInFonts", "SystemParam.Screen", "Screen.Print",
+    ];
+
+    private static readonly string[] PhysicsSceneTokens =
+    [
+        "icicle.RigidBody", "icicle.Collider", "icicle.Velocity", "icicle.CharacterController",
+        "icicle.CharacterMove", "icicle.PhysicsJoint", "icicle.PhysicsVolume", "icicle.BlockingVolume",
+        "icicle.NavAgent", "icicle.NavBoundsVolume", "icicle.NavModifierVolume", "icicle.ConvexHull",
+        "icicle.ExternalForce", "icicle.ExternalImpulse", "icicle.Gravity", "icicle.PhysicsSettings",
+    ];
+
+    public static string PlatformSlug()
+    {
+        if (OperatingSystem.IsWindows()) return "win";
+        if (OperatingSystem.IsMacOS()) return "osx";
+        return "linux";
+    }
+
+    public static string ArchSlug() => RuntimeInformation.ProcessArchitecture switch
+    {
+        Architecture.X64 => "x64",
+        Architecture.Arm64 => "arm64",
+        Architecture.X86 => "x86",
+        Architecture.Arm => "arm",
+        _ => RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(),
+    };
+
+    public static string ResolveCurrentRid() => $"{PlatformSlug()}-{ArchSlug()}";
+
+    public static string SharedLibFileName(string baseName)
+    {
+        if (OperatingSystem.IsWindows()) return $"{baseName}.dll";
+        if (OperatingSystem.IsMacOS()) return $"lib{baseName}.dylib";
+        return $"lib{baseName}.so";
+    }
+
+    /// <summary>Locates the engine source root containing <c>IcicleEngine.slnx</c> or <c>Src/Icicle.Core</c>.</summary>
+    public static string? FindRepoRoot(string? startDir = null)
+    {
+        foreach (var seed in new[] { startDir, AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            if (string.IsNullOrEmpty(seed)) continue;
+            var dir = new DirectoryInfo(Path.GetFullPath(seed));
+            for (var i = 0; i < 12 && dir is not null; i++, dir = dir.Parent)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "IcicleEngine.slnx")) ||
+                    File.Exists(Path.Combine(dir.FullName, "Src", "Icicle.Core", "Icicle.Core.csproj")))
+                {
+                    return dir.FullName;
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Collects required native desktop shared libraries alongside their missing filenames.</summary>
+    public static (IReadOnlyList<NamedArtifact> Found, IReadOnlyList<string> Missing) FindNativeLibraries(
+        string? repoRoot = null,
+        string? nativeBuildDir = null)
+    {
+        var specs = new (string BaseName, string? EnvVar)[]
+        {
+            ("wgpu_native", "ICICLE_WGPU_NATIVE_LIB"),
+            ("icicle_desktop", "ICICLE_DESKTOP_ADDON"),
+            ("icicle_text", "ICICLE_TEXT_LIB"),
+        };
+
+        var searchDirs = new List<string>();
+        void AddDir(string? d)
+        {
+            if (!string.IsNullOrEmpty(d) && Directory.Exists(d) && !searchDirs.Contains(d, StringComparer.Ordinal))
+                searchDirs.Add(d);
+        }
+
+        AddDir(nativeBuildDir);
+        foreach (var (_, env) in specs)
+        {
+            if (env is null) continue;
+            var val = Environment.GetEnvironmentVariable(env);
+            if (!string.IsNullOrEmpty(val) && File.Exists(val))
+                AddDir(Path.GetDirectoryName(Path.GetFullPath(val)));
+        }
+        if (!string.IsNullOrEmpty(repoRoot))
+        {
+            AddDir(Path.Combine(repoRoot, "Native", "Build"));
+            AddDir(Path.Combine(repoRoot, "Native", "Build", "Release"));
+        }
+        AddDir(AppContext.BaseDirectory);
+
+        var found = new List<NamedArtifact>(specs.Length);
+        var missing = new List<string>();
+        foreach (var (baseName, envVar) in specs)
+        {
+            var fileName = SharedLibFileName(baseName);
+            string? resolved = null;
+            if (envVar is not null)
+            {
+                var fromEnv = Environment.GetEnvironmentVariable(envVar);
+                if (!string.IsNullOrEmpty(fromEnv) && File.Exists(fromEnv))
+                    resolved = Path.GetFullPath(fromEnv);
+            }
+            if (resolved is null)
+            {
+                foreach (var dir in searchDirs)
+                {
+                    var candidate = Path.Combine(dir, fileName);
+                    if (File.Exists(candidate))
+                    {
+                        resolved = candidate;
+                        break;
+                    }
+                }
+            }
+            if (resolved is not null)
+                found.Add(new NamedArtifact(fileName, resolved));
+            else
+                missing.Add(fileName);
+        }
+        return (found, missing);
+    }
+
+    /// <summary>Collects third-party native license files from the engine repository.</summary>
+    public static IReadOnlyList<NamedArtifact> FindLicenseFiles(string? repoRoot)
+    {
+        if (string.IsNullOrEmpty(repoRoot)) return [];
+        var candidates = new[]
+        {
+            Path.Combine(repoRoot, "Native", "WebGpu", "LICENSE.wgpu-native-APACHE"),
+            Path.Combine(repoRoot, "Native", "WebGpu", "LICENSE.wgpu-native-MIT"),
+            Path.Combine(repoRoot, "Native", "Desktop", "Licenses", "GLFW-Zlib.txt"),
+            Path.Combine(repoRoot, "Native", "Desktop", "Licenses", "miniaudio-MIT-0.txt"),
+            Path.Combine(repoRoot, "Native", "Text", "Licenses", "FTL.txt"),
+            Path.Combine(repoRoot, "Native", "Text", "Licenses", "HarfBuzz-MIT.txt"),
+            Path.Combine(repoRoot, "Native", "Text", "Licenses", "Lucide-ISC.txt"),
+            Path.Combine(repoRoot, "Native", "Text", "Licenses", "OFL-1.1-Inter.txt"),
+            Path.Combine(repoRoot, "Native", "Text", "Licenses", "OFL-1.1-JetBrainsMono.txt"),
+            Path.Combine(repoRoot, "Native", "Text", "Licenses", "OFL-1.1-NotoSansSC.txt"),
+        };
+
+        var result = new List<NamedArtifact>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in candidates)
+        {
+            if (File.Exists(path))
+            {
+                var name = Path.GetFileName(path);
+                if (seen.Add(name))
+                    result.Add(new NamedArtifact(name, path));
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Collects sorted <c>.cs</c> source files inside <paramref name="codeDir"/>.</summary>
+    public static IReadOnlyList<string> CollectCSharpSources(string codeDir)
+    {
+        if (!Directory.Exists(codeDir)) return [];
+        var list = new List<string>();
+        WalkCs(codeDir, list);
+        list.Sort(StringComparer.Ordinal);
+        return list;
+    }
+
+    private static void WalkCs(string dir, List<string> results)
+    {
+        foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+        {
+            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                continue;
+            if (entry is DirectoryInfo sub)
+            {
+                if (!AssetId.IsPassedOver(sub.Name) && sub.Name is not ("bin" or "obj"))
+                    WalkCs(sub.FullName, results);
+            }
+            else if (entry is FileInfo f && f.Name.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                results.Add(f.FullName);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Conservatively detects which optional engine plugins and embedded fonts a Project uses by
+    /// inspecting its <c>.cs</c> sources and <c>.scene</c> files.
+    /// </summary>
+    public static PublishFeatures DetectFeatures(
+        IReadOnlyList<string> sourceFiles,
+        string? assetsDir = null,
+        bool includeImporters = false,
+        bool includeFonts = false)
+    {
+        var audio = false;
+        var physics = false;
+        var ui = false;
+        var fonts = includeFonts;
+
+        foreach (var file in sourceFiles)
+        {
+            if (!File.Exists(file)) continue;
+            var text = File.ReadAllText(file, Encoding.UTF8);
+            if (!audio && ContainsAny(text, AudioCodeTokens)) audio = true;
+            if (!physics && ContainsAny(text, PhysicsCodeTokens)) physics = true;
+            if (!ui && ContainsAny(text, UiCodeTokens)) ui = true;
+            if (!fonts && ContainsAny(text, FontCodeTokens)) fonts = true;
+            if (audio && physics && ui && fonts) break;
+        }
+
+        if (!string.IsNullOrEmpty(assetsDir) && Directory.Exists(assetsDir) && !(audio && physics && ui))
+        {
+            foreach (var sceneFile in Directory.EnumerateFiles(assetsDir, "*.scene", SearchOption.AllDirectories))
+            {
+                var text = File.ReadAllText(sceneFile, Encoding.UTF8);
+                if (!audio && (text.Contains("icicle.Audio", StringComparison.Ordinal) || text.Contains("icicle.audio:", StringComparison.Ordinal)))
+                    audio = true;
+                if (!physics && ContainsAny(text, PhysicsSceneTokens))
+                    physics = true;
+                if (!ui && (text.Contains("icicle.Ui", StringComparison.Ordinal) || text.Contains("icicle.ui", StringComparison.Ordinal)))
+                    ui = true;
+                if (audio && physics && ui) break;
+            }
+        }
+
+        if (ui)
+            fonts = true;
+
+        return new PublishFeatures(audio, physics, ui, fonts, includeImporters);
+    }
+
+    private static bool ContainsAny(string text, string[] tokens)
+    {
+        foreach (var token in tokens)
+        {
+            if (text.Contains(token, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Discovers a zero-reflection C# expression creating the Project's Game <see cref="IPlugin"/>
+    /// (<c>CreatePlugin()</c>, <c>Default</c>, or parameterless constructor) so generated published
+    /// entry points remain fully NativeAOT-compatible.
+    /// </summary>
+    public static string DiscoverGameEntryExpression(
+        IReadOnlyList<string> sourceFiles,
+        string? entryScriptPath = null) =>
+        RoslynGameLoader.DiscoverEntryExpression(sourceFiles, entryScriptPath);
+
+    /// <summary>Generates the temporary self-contained Desktop <c>.csproj</c> (NativeAOT by default).</summary>
+    public static string GenerateDesktopCsproj(
+        string assemblyName,
+        string repoRoot,
+        string codeDir,
+        IReadOnlyList<string> sourceFiles,
+        bool aot = true,
+        bool includeImporters = false,
+        PublishFeatures? features = null)
+    {
+        var feat = features ?? PublishFeatures.All(includeImporters);
+        if (includeImporters && !feat.Importers)
+            feat = feat with { Importers = true };
+
+        var sb = new StringBuilder();
+        sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
+        sb.AppendLine("  <PropertyGroup>");
+        sb.AppendLine("    <OutputType>Exe</OutputType>");
+        sb.AppendLine("    <TargetFramework>net11.0</TargetFramework>");
+        sb.AppendLine("    <LangVersion>latest</LangVersion>");
+        sb.AppendLine("    <Nullable>enable</Nullable>");
+        sb.AppendLine("    <ImplicitUsings>enable</ImplicitUsings>");
+        sb.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
+        sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}</AssemblyName>");
+        sb.AppendLine("    <StartupObject>Icicle.Published.Program</StartupObject>");
+        sb.AppendLine("    <InvariantGlobalization>true</InvariantGlobalization>");
+        sb.AppendLine("    <DebuggerSupport>false</DebuggerSupport>");
+        sb.AppendLine("    <EventSourceSupport>false</EventSourceSupport>");
+        if (aot)
+        {
+            sb.AppendLine("    <PublishAot>true</PublishAot>");
+            sb.AppendLine("    <StripSymbols>true</StripSymbols>");
+        }
+        else
+        {
+            sb.AppendLine("    <SelfContained>true</SelfContained>");
+            sb.AppendLine("    <PublishSingleFile>true</PublishSingleFile>");
+            sb.AppendLine("    <PublishTrimmed>true</PublishTrimmed>");
+        }
+        sb.AppendLine("  </PropertyGroup>");
+        sb.AppendLine("  <ItemGroup>");
+        AppendEngineReferences(sb, repoRoot, DesktopBaseEngineProjects, feat);
+        sb.AppendLine("  </ItemGroup>");
+        AppendSourceIncludes(sb, codeDir, sourceFiles);
+        sb.AppendLine("</Project>");
+        return sb.ToString();
+    }
+
+    /// <summary>Generates the static Desktop entry point supporting both windowed and <c>--headless</c> runs.</summary>
+    public static string GenerateDesktopProgram(
+        string gameExpr,
+        string appTitle,
+        bool includeImporters = false,
+        PublishFeatures? features = null)
+    {
+        var feat = features ?? PublishFeatures.All(includeImporters);
+        if (includeImporters && !feat.Importers)
+            feat = feat with { Importers = true };
+
+        var usings = new StringBuilder();
+        if (feat.Audio) usings.Append("using Icicle.Audio;\n");
+        if (feat.Importers) usings.Append("using Icicle.Importers;\n");
+        if (feat.Physics) usings.Append("using Icicle.Physics;\nusing Icicle.Physics.Bepu;\n");
+        if (feat.Fonts && !feat.Ui) usings.Append("using Icicle.Text.Fonts;\n");
+        if (feat.Ui) usings.Append("using Icicle.UI;\n");
+
+        var extraLines = new StringBuilder();
+        extraLines.Append("            RenderPlugins.Default,\n");
+        if (feat.Audio) extraLines.Append("            AudioPlugin.Instance,\n");
+        if (feat.Physics)
+        {
+            extraLines.Append("            PhysicsPlugin.Instance,\n");
+            extraLines.Append("            BepuPhysicsPlugin.Instance,\n");
+        }
+        if (feat.Ui) extraLines.Append("            UiPlugin.Plugin,\n");
+        if (feat.Importers) extraLines.Append("            ImportersPlugin.Instance,\n");
+
+        var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
+        var safeTitle = JsonUtil.ToCompactJson(JsonValue.Create(appTitle));
+        return $$"""
+            using System.Globalization;
+            using System.Runtime.InteropServices;
+            {{usings}}using Icicle.Core;
+            using Icicle.Gpu;
+            using Icicle.Host.Desktop;
+            using Icicle.Host.Native;
+            using Icicle.Render.Extract;
+
+            namespace Icicle.Published;
+
+            public static class Program
+            {
+                public static async Task<int> Main(string[] args)
+                {
+                    var headless = false;
+                    var software = false;
+                    int? maxFrames = null;
+                    double? fixedDt = null;
+                    var width = 1280;
+                    var height = 720;
+                    var title = {{safeTitle}};
+                    var upscaler = "auto";
+                    string? scene = null;
+
+                    for (var i = 0; i < args.Length; i++)
+                    {
+                        switch (args[i])
+                        {
+                            case "-h":
+                            case "--help":
+                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path>");
+                                return 0;
+                            case "--headless": headless = true; break;
+                            case "--software": software = true; break;
+                            case "--adapter" when i + 1 < args.Length:
+                                software = string.Equals(args[++i], "software", StringComparison.Ordinal);
+                                break;
+                            case "--frames" when i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out var f):
+                                maxFrames = f;
+                                break;
+                            case "--dt" when i + 1 < args.Length && double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && d > 0:
+                                fixedDt = d;
+                                break;
+                            case "--width" when i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out var w) && w > 0:
+                                width = w;
+                                break;
+                            case "--height" when i + 1 < args.Length && int.TryParse(args[++i], NumberStyles.None, CultureInfo.InvariantCulture, out var h) && h > 0:
+                                height = h;
+                                break;
+                            case "--title" when i + 1 < args.Length:
+                                title = args[++i];
+                                break;
+                            case "--upscaler" when i + 1 < args.Length:
+                                upscaler = args[++i];
+                                break;
+                            case "--scene" when i + 1 < args.Length:
+                                scene = args[++i];
+                                break;
+                        }
+                    }
+
+                    using var cts = new CancellationTokenSource();
+                    Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+                    using var sigTerm = OperatingSystem.IsWindows()
+                        ? null
+                        : PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
+
+            {{fontReg}}        var bundleDir = AppContext.BaseDirectory;
+                    var game = {{gameExpr}};
+                    var bundled = await GameLoader.OpenBundledProjectAsync(bundleDir, game, baked: {{(feat.Importers ? "false" : "true")}}, cancellationToken: cts.Token).ConfigureAwait(false);
+                    IReadOnlyList<PluginRef> extras =
+                    [
+            {{extraLines}}        ];
+
+                    var launch = new AppLaunchInputs
+                    {
+                        GamePlugin = bundled.Game,
+                        Mounts = bundled.Mounts,
+                        Baked = bundled.Project.Baked,
+                        Root = bundled.Project.Root,
+                        ScenePath = scene is null ? bundled.StartSceneFile : GameLoader.SceneFileOf(bundled.Project, scene),
+                        Mode = AppMode.Play,
+                        GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
+                        ExtraPlugins = extras,
+                        WrapHost = NativeRenderHostAdapter.Wrap,
+                    };
+
+                    await DesktopDriver.RunAsync(new RunDesktopAppOptions
+                    {
+                        MaxFrames = maxFrames,
+                        Host = new DesktopAppHostOptions
+                        {
+                            App = launch,
+                            FixedDt = fixedDt,
+                            Upscaler = upscaler,
+                            WatchCode = false,
+                            Window = new DesktopWindowOptions
+                            {
+                                Title = title,
+                                Width = width,
+                                Height = height,
+                                Headless = headless,
+                            },
+                        },
+                    }, cts.Token).ConfigureAwait(false);
+                    return 0;
+                }
+            }
+            """;
+    }
+
+    /// <summary>
+    /// Generates the temporary <c>Microsoft.NET.Sdk.WebAssembly</c> <c>.csproj</c> using Mono runtime.
+    /// Intentionally omits <c>&lt;RuntimeIdentifier&gt;</c> per SDK requirements.
+    /// </summary>
+    public static string GenerateWebCsproj(
+        string assemblyName,
+        string repoRoot,
+        string codeDir,
+        IReadOnlyList<string> sourceFiles,
+        bool includeImporters = false,
+        PublishProfile profile = PublishProfile.Release,
+        bool threads = false,
+        PublishFeatures? features = null)
+    {
+        var feat = features ?? PublishFeatures.All(includeImporters);
+        if (includeImporters && !feat.Importers)
+            feat = feat with { Importers = true };
+
+        var sb = new StringBuilder();
+        sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk.WebAssembly\">");
+        sb.AppendLine("  <PropertyGroup>");
+        sb.AppendLine("    <TargetFramework>net11.0</TargetFramework>");
+        sb.AppendLine("    <LangVersion>latest</LangVersion>");
+        sb.AppendLine("    <Nullable>enable</Nullable>");
+        sb.AppendLine("    <ImplicitUsings>enable</ImplicitUsings>");
+        sb.AppendLine("    <UseMonoRuntime>true</UseMonoRuntime>");
+        sb.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
+        sb.AppendLine("    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>");
+        sb.AppendLine("    <InvariantGlobalization>true</InvariantGlobalization>");
+        sb.AppendLine("    <DebuggerSupport>false</DebuggerSupport>");
+        sb.AppendLine("    <EventSourceSupport>false</EventSourceSupport>");
+        if (profile == PublishProfile.Release)
+        {
+            sb.AppendLine("    <RunAOTCompilation>true</RunAOTCompilation>");
+            sb.AppendLine("    <WasmStripILAfterAOT>true</WasmStripILAfterAOT>");
+        }
+        else
+        {
+            sb.AppendLine("    <RunAOTCompilation>false</RunAOTCompilation>");
+        }
+        if (threads)
+            sb.AppendLine("    <WasmEnableThreads>true</WasmEnableThreads>");
+        sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}</AssemblyName>");
+        sb.AppendLine("  </PropertyGroup>");
+        sb.AppendLine("  <ItemGroup>");
+        AppendEngineReferences(sb, repoRoot, WebBaseEngineProjects, feat);
+        sb.AppendLine("  </ItemGroup>");
+        AppendSourceIncludes(sb, codeDir, sourceFiles);
+        sb.AppendLine("</Project>");
+        return sb.ToString();
+    }
+
+    private static void AppendEngineReferences(
+        StringBuilder sb,
+        string repoRoot,
+        string[] baseProjects,
+        PublishFeatures features)
+    {
+        foreach (var proj in baseProjects)
+            AppendProjectRef(sb, repoRoot, proj);
+        if (features.Audio)
+            AppendProjectRef(sb, repoRoot, "Icicle.Audio");
+        if (features.Physics)
+        {
+            AppendProjectRef(sb, repoRoot, "Icicle.Physics");
+            AppendProjectRef(sb, repoRoot, "Icicle.Physics.Bepu");
+        }
+        if (features.Ui)
+            AppendProjectRef(sb, repoRoot, "Icicle.UI");
+        else if (features.Fonts)
+            AppendProjectRef(sb, repoRoot, "Icicle.Text.Fonts");
+        if (features.Importers)
+            AppendProjectRef(sb, repoRoot, "Icicle.Importers");
+
+        var genPath = Path.Combine(repoRoot, "Src", "Icicle.Generators", "Icicle.Generators.csproj");
+        sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(genPath)}\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" />");
+    }
+
+    private static void AppendProjectRef(StringBuilder sb, string repoRoot, string proj)
+    {
+        var path = Path.Combine(repoRoot, "Src", proj, $"{proj}.csproj");
+        sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(path)}\" />");
+    }
+
+    /// <summary>Generates the browser WebAssembly boot class exported via <c>[JSExport]</c>.</summary>
+    public static string GenerateWebProgram(
+        string gameExpr,
+        string assetsDir = "assets",
+        string codeDir = "src",
+        string? startSceneRel = null,
+        bool includeImporters = false,
+        PublishFeatures? features = null)
+    {
+        var feat = features ?? PublishFeatures.All(includeImporters);
+        if (includeImporters && !feat.Importers)
+            feat = feat with { Importers = true };
+
+        var usings = new StringBuilder();
+        if (feat.Audio) usings.Append("using Icicle.Audio;\n");
+        if (feat.Importers) usings.Append("using Icicle.Importers;\n");
+        if (feat.Physics) usings.Append("using Icicle.Physics;\nusing Icicle.Physics.Bepu;\n");
+        if (feat.Fonts && !feat.Ui) usings.Append("using Icicle.Text.Fonts;\n");
+        if (feat.Ui) usings.Append("using Icicle.UI;\n");
+
+        var pluginLines = new StringBuilder();
+        pluginLines.Append("                    RenderPlugins.Default,\n");
+        if (feat.Audio) pluginLines.Append("                    AudioPlugin.Instance,\n");
+        if (feat.Physics)
+        {
+            pluginLines.Append("                    PhysicsPlugin.Instance,\n");
+            pluginLines.Append("                    BepuPhysicsPlugin.Instance,\n");
+        }
+        if (feat.Ui) pluginLines.Append("                    UiPlugin.Plugin,\n");
+        if (feat.Importers) pluginLines.Append("                    ImportersPlugin.Instance,\n");
+
+        var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
+        var assetsLit = JsonUtil.ToCompactJson(JsonValue.Create(assetsDir));
+        var codeLit = JsonUtil.ToCompactJson(JsonValue.Create(codeDir));
+        var sceneLit = startSceneRel is null ? "null" : JsonUtil.ToCompactJson(JsonValue.Create(startSceneRel));
+        return $$"""
+            using System.Runtime.InteropServices.JavaScript;
+            using System.Runtime.Versioning;
+            using System.Text;
+            {{usings}}using Icicle.Core;
+            using Icicle.Core.Protocol;
+            using Icicle.Host.Browser;
+            using Icicle.Render.Extract;
+            using Icicle.Text;
+
+            namespace Icicle.Published.Web;
+
+            public static class Program
+            {
+                public static void Main(string[] args) { }
+            }
+
+            [SupportedOSPlatform("browser")]
+            public static partial class WebBoot
+            {
+                private static BrowserAppHost? s_host;
+
+                [JSExport]
+                public static async Task BootAsync(string bridgeUrl, string textWasmUrl, string rootUrl)
+                {
+                    var bridge = await BrowserInterop.CreateBridgeAsync(bridgeUrl).ConfigureAwait(false);
+                    var textBackend = await BrowserTextBackend.LoadAsync(bridge, textWasmUrl).ConfigureAwait(false);
+                    TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(textBackend));
+            {{fontReg}}
+                    var baked = await BrowserBakedAssets.LoadAsync(bridge, rootUrl).ConfigureAwait(false);
+                    var game = {{gameExpr}};
+                    var host = new BrowserAppHost(bridge);
+                    s_host = host;
+
+                    await host.MountAsync(new BrowserAppMountOptions(
+                        "main",
+                        (browserHost, mode, exec) => App.Create(new AppOptions(
+                        [
+                            InspectionPlugin.Instance,
+                            StoragePlugin.Instance,
+                            baked.CreatePlugin({{assetsLit}}, {{codeLit}}),
+            {{pluginLines}}                PluginRef.From(game),
+                        ],
+                        Host: new BrowserRenderHostAdapter(browserHost),
+                        Mode: mode,
+                        ExecutorMode: exec)),
+                        Mode: AppMode.Play,
+                        ExecutorMode: ExecutorMode.Auto,
+                        CanvasSelector: "#icicle-canvas",
+                        Paused: false,
+                        Inspect: false)).ConfigureAwait(false);
+
+                    var startScene = (string?){{sceneLit}};
+                    var app = host.TryGetApp("main");
+                    if (app is not null && startScene is not null)
+                    {
+                        var bytes = await app.Assets.ReadFileAsync(startScene).ConfigureAwait(false);
+                        var raw = await ProjectManifestCodec.ReadSceneRawAsync(
+                            startScene,
+                            () => Task.FromResult(Encoding.UTF8.GetString(bytes))).ConfigureAwait(false);
+                        SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace);
+                    }
+                }
+            }
+            """;
+    }
+
+    /// <summary>Generates the default full-viewport <c>index.html</c> for published Web bundles.</summary>
+    public static string GenerateWebIndexHtml(string title) =>
+        $$"""
+        <!doctype html>
+        <html lang="en">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1" />
+            <title>{{EscapeHtml(title)}}</title>
+            <link rel="icon" href="data:," />
+            <style>
+              html, body {
+                margin: 0;
+                width: 100%;
+                height: 100%;
+                overflow: hidden;
+                background: #0d1015;
+                color: #e6e9ef;
+                font-family: system-ui, -apple-system, sans-serif;
+              }
+              #icicle-canvas {
+                display: block;
+                width: 100%;
+                height: 100%;
+              }
+              #error {
+                position: fixed;
+                inset: 16px;
+                margin: 0;
+                padding: 12px 16px;
+                max-width: 640px;
+                height: fit-content;
+                border-radius: 6px;
+                border: 1px solid #bf616a;
+                background: rgba(59, 29, 34, 0.94);
+                color: #f8d7da;
+                font-size: 14px;
+                line-height: 1.5;
+                white-space: pre-wrap;
+              }
+              #error[hidden] { display: none; }
+            </style>
+            <script type="importmap"></script>
+          </head>
+          <body>
+            <canvas id="icicle-canvas"></canvas>
+            <p id="error" role="alert" hidden></p>
+            <script type="module" src="./main.js"></script>
+          </body>
+        </html>
+        """;
+
+    /// <summary>Generates the default ES module bootstrap script for published Web bundles.</summary>
+    public static string GenerateWebMainJs() =>
+        """
+        import { dotnet } from './_framework/dotnet.js';
+
+        const errorBox = document.querySelector('#error');
+        const showError = (message) => {
+          if (!(errorBox instanceof HTMLElement)) return;
+          errorBox.hidden = false;
+          errorBox.textContent = message;
+        };
+
+        try {
+          const { getAssemblyExports, getConfig } = await dotnet.create();
+          const config = getConfig();
+          const exports = await getAssemblyExports(config.mainAssemblyName);
+          const rootUrl = new URL('./', import.meta.url).href;
+          const bridgeUrl = new URL('./icicle-browser.js', import.meta.url).href;
+          const textWasmUrl = new URL('./icicle-text.wasm', import.meta.url).href;
+          await exports.Icicle.Published.Web.WebBoot.BootAsync(bridgeUrl, textWasmUrl, rootUrl);
+        } catch (err) {
+          const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+          showError(message);
+          console.error('[icicle] web boot failed:', err);
+        }
+        """;
+
+    /// <summary>Publishes a Project as a standalone Desktop or static Web bundle, cleaning temporary directories in all paths.</summary>
+    public static Task<PublishProjectResult> PublishProjectAsync(
+        PublishProjectOptions options,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (!string.IsNullOrEmpty(options.Name))
+            ValidateBundleName(options.Name);
+
+        return options.Target == PublishTarget.Web
+            ? PublishWebAsync(options, cancellationToken)
+            : PublishDesktopAsync(options, cancellationToken);
+    }
+
+    private static async Task<PublishProjectResult> PublishDesktopAsync(
+        PublishProjectOptions options,
+        CancellationToken ct)
+    {
+        var repoRoot = options.RepoRoot ?? FindRepoRoot()
+            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
+        var rid = string.IsNullOrEmpty(options.RuntimeIdentifier) ? ResolveCurrentRid() : options.RuntimeIdentifier;
+
+        var (nativeLibs, missingLibs) = FindNativeLibraries(repoRoot, options.NativeBuildDir);
+        if (missingLibs.Count > 0)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                $"Missing required native shared library \"{missingLibs[0]}\".",
+                hint: "Build native libraries into IcicleEngine/Native/Build/ or set ICICLE_WGPU_NATIVE_LIB, ICICLE_DESKTOP_ADDON, and ICICLE_TEXT_LIB.");
+        }
+
+        var runner = options.RunProcess ?? RunProcessAsync;
+        var extraPlugins = options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets;
+
+        return await PublishStage.WithPublishTargetAsync(
+            new PublishStageOptions(options.ProjectDir, options.OutDir, rid, options.Name, options.Bake, options.GamePlugin, extraPlugins),
+            async stage =>
+            {
+                ValidateBundleName(stage.Name);
+                var codeDir = Path.Combine(stage.ProjectDir, stage.Opened.Manifest.CodeDir);
+                var entryRel = await stage.Opened.GetGamePathAsync().ConfigureAwait(false);
+                var entryFull = Path.GetFullPath(Path.Combine(stage.ProjectDir, entryRel));
+                if (!File.Exists(entryFull))
+                    throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Game entry \"{entryRel}\" does not exist.");
+
+                var sources = CollectCSharpSources(codeDir);
+                var gameExpr = DiscoverGameEntryExpression(sources, entryFull);
+
+                if (Directory.Exists(stage.OutputDir))
+                    Directory.Delete(stage.OutputDir, recursive: true);
+                Directory.CreateDirectory(stage.OutputDir);
+
+                var bakedAssets = 0;
+                if (stage.ShouldBake)
+                {
+                    bakedAssets = await stage.BakeIntoAsync(stage.OutputDir, ct).ConfigureAwait(false);
+                    File.Copy(
+                        Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
+                        Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
+                        overwrite: true);
+                }
+                else
+                {
+                    CopyUnbakedProject(stage.ProjectDir, stage.OutputDir, ct);
+                }
+
+                var profile = options.ResolveProfile();
+                var useAot = profile == PublishProfile.Release;
+                var assetsDir = Path.Combine(stage.ProjectDir, stage.Opened.Manifest.AssetsDir);
+                var features = DetectFeatures(sources, assetsDir, includeImporters: !stage.ShouldBake, includeFonts: options.IncludeFonts);
+
+                var tempDir = CreateTempStagingDir();
+                try
+                {
+                    var csprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
+                    var programPath = Path.Combine(tempDir, "Program.cs");
+                    var publishOut = Path.Combine(tempDir, "out");
+
+                    await File.WriteAllTextAsync(
+                        csprojPath,
+                        GenerateDesktopCsproj(stage.Name, repoRoot, codeDir, sources, useAot, includeImporters: !stage.ShouldBake, features),
+                        Utf8NoBom,
+                        ct).ConfigureAwait(false);
+                    await File.WriteAllTextAsync(
+                        programPath,
+                        GenerateDesktopProgram(gameExpr, stage.Name, includeImporters: !stage.ShouldBake, features),
+                        Utf8NoBom,
+                        ct).ConfigureAwait(false);
+
+                    var artifactsDir = PublishCacheDir(stage.ProjectDir, "desktop", profile);
+                    var pubArgs = new List<string>
+                    {
+                        "publish",
+                        csprojPath,
+                        "-c", "Release",
+                        "-r", rid,
+                        useAot ? "-p:PublishAot=true" : "-p:SelfContained=true",
+                        "-p:UseArtifactsOutput=true",
+                        $"-p:ArtifactsPath={artifactsDir}",
+                        "-o", publishOut,
+                    };
+                    var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
+                    if (proc.ExitCode != 0)
+                    {
+                        var detail = string.IsNullOrWhiteSpace(proc.Stderr) ? proc.Stdout : proc.Stderr;
+                        throw new IcicleError("icicle.build_failed", $"Failed to publish desktop executable: {detail.Trim()}");
+                    }
+
+                    var exeName = rid.StartsWith("win", StringComparison.OrdinalIgnoreCase)
+                        ? $"{stage.Name}.exe"
+                        : stage.Name;
+                    var builtExe = Path.Combine(publishOut, exeName);
+                    if (!File.Exists(builtExe))
+                        throw new IcicleError("icicle.build_failed", $"Expected published executable \"{exeName}\" was not produced.");
+
+                    var destExe = Path.Combine(stage.OutputDir, exeName);
+                    File.Copy(builtExe, destExe, overwrite: true);
+                    if (!OperatingSystem.IsWindows())
+                        SetExecutableBit(destExe);
+
+                    foreach (var lib in nativeLibs)
+                        File.Copy(lib.SourcePath, Path.Combine(stage.OutputDir, lib.FileName), overwrite: true);
+
+                    var licenses = FindLicenseFiles(repoRoot);
+                    if (licenses.Count > 0)
+                    {
+                        var licDir = Path.Combine(stage.OutputDir, "LICENSES");
+                        Directory.CreateDirectory(licDir);
+                        foreach (var lic in licenses)
+                            File.Copy(lic.SourcePath, Path.Combine(licDir, lic.FileName), overwrite: true);
+                    }
+
+                    return new PublishProjectResult(PublishTarget.Desktop, stage.OutputDir, destExe, bakedAssets);
+                }
+                finally
+                {
+                    SafeDeleteDirectory(tempDir);
+                }
+            },
+            ct).ConfigureAwait(false);
+    }
+
+    private static async Task<PublishProjectResult> PublishWebAsync(
+        PublishProjectOptions options,
+        CancellationToken ct)
+    {
+        var repoRoot = options.RepoRoot ?? FindRepoRoot()
+            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
+
+        var browserJs = FindWebAsset(repoRoot,
+            Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-browser.js"),
+            Path.Combine("Src", "Icicle.Host.Browser", "wwwroot", "icicle-browser.js"))
+            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate icicle-browser.js in the repository.");
+
+        var textWasm = FindWebAsset(repoRoot,
+            Path.Combine("Native", "Wasm", "icicle-text.wasm"),
+            Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-text.wasm"))
+            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-text.wasm in the repository.");
+
+        var runner = options.RunProcess ?? RunProcessAsync;
+        var extraPlugins = options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets;
+
+        return await PublishStage.WithPublishTargetAsync(
+            new PublishStageOptions(options.ProjectDir, options.OutDir, "web", options.Name, options.Bake, options.GamePlugin, extraPlugins),
+            async stage =>
+            {
+                ValidateBundleName(stage.Name);
+                var codeDir = Path.Combine(stage.ProjectDir, stage.Opened.Manifest.CodeDir);
+                var entryRel = await stage.Opened.GetGamePathAsync().ConfigureAwait(false);
+                var entryFull = Path.GetFullPath(Path.Combine(stage.ProjectDir, entryRel));
+                if (!File.Exists(entryFull))
+                    throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Game entry \"{entryRel}\" does not exist.");
+
+                var sources = CollectCSharpSources(codeDir);
+                var gameExpr = DiscoverGameEntryExpression(sources, entryFull);
+                var startScene = await stage.Opened.GetStartScenePathAsync().ConfigureAwait(false);
+
+                if (Directory.Exists(stage.OutputDir))
+                    Directory.Delete(stage.OutputDir, recursive: true);
+                Directory.CreateDirectory(stage.OutputDir);
+
+                var tempDir = CreateTempStagingDir();
+                try
+                {
+                    var csprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
+                    var programPath = Path.Combine(tempDir, "Program.cs");
+                    var wwwroot = Path.Combine(tempDir, "wwwroot");
+                    var publishOut = Path.Combine(tempDir, "out");
+                    Directory.CreateDirectory(wwwroot);
+
+                    var customIndex = Path.Combine(stage.ProjectDir, "index.html");
+                    if (File.Exists(customIndex))
+                    {
+                        File.Copy(customIndex, Path.Combine(wwwroot, "index.html"), overwrite: true);
+                    }
+                    else
+                    {
+                        await File.WriteAllTextAsync(
+                            Path.Combine(wwwroot, "index.html"),
+                            GenerateWebIndexHtml(stage.Name),
+                            Utf8NoBom,
+                            ct).ConfigureAwait(false);
+                    }
+
+                    await File.WriteAllTextAsync(
+                        Path.Combine(wwwroot, "main.js"),
+                        GenerateWebMainJs(),
+                        Utf8NoBom,
+                        ct).ConfigureAwait(false);
+                    File.Copy(browserJs, Path.Combine(wwwroot, "icicle-browser.js"), overwrite: true);
+                    File.Copy(textWasm, Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
+
+                    var profile = options.ResolveProfile();
+                    var assetsDir = Path.Combine(stage.ProjectDir, stage.Opened.Manifest.AssetsDir);
+                    var features = DetectFeatures(sources, assetsDir, includeImporters: !stage.ShouldBake, includeFonts: options.IncludeFonts);
+
+                    await File.WriteAllTextAsync(
+                        csprojPath,
+                        GenerateWebCsproj(stage.Name, repoRoot, codeDir, sources, includeImporters: !stage.ShouldBake, profile, options.Threads, features),
+                        Utf8NoBom,
+                        ct).ConfigureAwait(false);
+                    await File.WriteAllTextAsync(
+                        programPath,
+                        GenerateWebProgram(gameExpr, stage.Opened.Manifest.AssetsDir, stage.Opened.Manifest.CodeDir, startScene, includeImporters: !stage.ShouldBake, features),
+                        Utf8NoBom,
+                        ct).ConfigureAwait(false);
+
+                    // Bake before calling dotnet publish so broken asset refs fail fast.
+                    if (!stage.ShouldBake)
+                    {
+                        throw new IcicleError(
+                            IcicleErrorCodes.InvalidInput,
+                            "Web publishing requires baked assets (omit --no-bake).");
+                    }
+                    var bakedAssets = await stage.BakeIntoAsync(stage.OutputDir, ct).ConfigureAwait(false);
+
+                    var artifactsDir = PublishCacheDir(stage.ProjectDir, "web", profile);
+                    var pubArgs = new[]
+                    {
+                        "publish",
+                        csprojPath,
+                        "-c", "Release",
+                        "-p:UseArtifactsOutput=true",
+                        $"-p:ArtifactsPath={artifactsDir}",
+                        "-o", publishOut,
+                    };
+                    var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
+                    if (proc.ExitCode != 0)
+                    {
+                        var detail = string.IsNullOrWhiteSpace(proc.Stderr) ? proc.Stdout : proc.Stderr;
+                        throw new IcicleError("icicle.build_failed", $"Failed to publish web bundle: {detail.Trim()}");
+                    }
+
+                    CopyDirectoryRecursive(wwwroot, stage.OutputDir, ct);
+                    var publishedWwwroot = Path.Combine(publishOut, "wwwroot");
+                    if (Directory.Exists(publishedWwwroot))
+                        CopyDirectoryRecursive(publishedWwwroot, stage.OutputDir, ct);
+
+                    File.Copy(
+                        Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
+                        Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
+                        overwrite: true);
+
+                    var webLicDir = Path.Combine(repoRoot, "Native", "Text", "Licenses");
+                    if (Directory.Exists(webLicDir))
+                    {
+                        var destLicDir = Path.Combine(stage.OutputDir, "LICENSES");
+                        Directory.CreateDirectory(destLicDir);
+                        foreach (var licPath in Directory.EnumerateFiles(webLicDir))
+                            File.Copy(licPath, Path.Combine(destLicDir, Path.GetFileName(licPath)), overwrite: true);
+                    }
+
+                    var entryHtml = Path.Combine(stage.OutputDir, "index.html");
+                    return new PublishProjectResult(PublishTarget.Web, stage.OutputDir, entryHtml, bakedAssets);
+                }
+                finally
+                {
+                    SafeDeleteDirectory(tempDir);
+                }
+            },
+            ct).ConfigureAwait(false);
+    }
+
+    private static string? FindWebAsset(string repoRoot, params string[] relativeCandidates)
+    {
+        foreach (var rel in relativeCandidates)
+        {
+            var full = Path.Combine(repoRoot, rel);
+            if (File.Exists(full))
+                return full;
+        }
+        return null;
+    }
+
+    private static void AppendSourceIncludes(StringBuilder sb, string codeDir, IReadOnlyList<string> sourceFiles)
+    {
+        if (sourceFiles.Count == 0) return;
+        sb.AppendLine("  <ItemGroup>");
+        foreach (var file in sourceFiles)
+        {
+            var rel = Path.GetRelativePath(codeDir, file).Replace('\\', '/');
+            sb.AppendLine($"    <Compile Include=\"{EscapeXml(file)}\" Link=\"game/{EscapeXml(rel)}\" />");
+        }
+        sb.AppendLine("  </ItemGroup>");
+    }
+
+    private static void ValidateBundleName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) ||
+            name is "." or ".." ||
+            name.Contains('/', StringComparison.Ordinal) ||
+            name.Contains('\\', StringComparison.Ordinal) ||
+            name.Contains("..", StringComparison.Ordinal))
+        {
+            throw Launch.UsageError($"Invalid bundle name \"{name}\".");
+        }
+    }
+
+    private static void CopyUnbakedProject(string sourceRoot, string destRoot, CancellationToken ct)
+    {
+        foreach (var entry in new DirectoryInfo(sourceRoot).EnumerateFileSystemInfos())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (CopyExcluded.Contains(entry.Name)) continue;
+            if (PublishStage.ContainsPath(entry.FullName, destRoot)) continue;
+            var target = Path.Combine(destRoot, entry.Name);
+            if (entry is DirectoryInfo)
+                CopyDirectoryRecursive(entry.FullName, target, ct);
+            else if (entry is FileInfo)
+                File.Copy(entry.FullName, target, overwrite: true);
+        }
+    }
+
+    private static void CopyDirectoryRecursive(string sourceDir, string destDir, CancellationToken ct)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (var entry in new DirectoryInfo(sourceDir).EnumerateFileSystemInfos())
+        {
+            ct.ThrowIfCancellationRequested();
+            var target = Path.Combine(destDir, entry.Name);
+            if (entry is DirectoryInfo)
+                CopyDirectoryRecursive(entry.FullName, target, ct);
+            else if (entry is FileInfo)
+                File.Copy(entry.FullName, target, overwrite: true);
+        }
+    }
+
+    private static string CreateTempStagingDir()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"icicle-pub-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static void SafeDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch
+        {
+            // Best-effort cleanup of staging directory.
+        }
+    }
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    private static void SetExecutableBit(string path)
+    {
+        var mode = File.GetUnixFileMode(path);
+        File.SetUnixFileMode(path, mode | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+    }
+
+    private static async Task<PublishProcessResult> RunProcessAsync(
+        string fileName,
+        IReadOnlyList<string> args,
+        string workingDirectory,
+        CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo(fileName)
+        {
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+
+        using var proc = Process.Start(psi)
+            ?? throw new IcicleError("icicle.build_failed", $"Could not start \"{fileName}\".");
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+        await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+        return new PublishProcessResult(proc.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
+    }
+
+    private static string EscapeXml(string value) => SecurityElement.Escape(value) ?? value;
+
+    private static string PublishCacheDir(string projectDir, string targetSlug, PublishProfile profile)
+    {
+        var profileSlug = profile == PublishProfile.Fast ? "fast" : "release";
+        var dir = Path.Combine(projectDir, ".icicle", "publish-cache", $"{targetSlug}-{profileSlug}");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static string EscapeHtml(string text) =>
+        text.Replace("&", "&amp;", StringComparison.Ordinal)
+            .Replace("<", "&lt;", StringComparison.Ordinal)
+            .Replace(">", "&gt;", StringComparison.Ordinal)
+            .Replace("\"", "&quot;", StringComparison.Ordinal);
+}

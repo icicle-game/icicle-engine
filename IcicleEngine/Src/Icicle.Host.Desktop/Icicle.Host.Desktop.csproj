@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Native/NativeLibSearch.cs" Link="NativeLibSearch.cs" />
+    <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
+    <ProjectReference Include="../Icicle.Host.Native/Icicle.Host.Native.csproj" />
+    <ProjectReference Include="../Icicle.Render/Icicle.Render.csproj" />
+    <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />
+    <ProjectReference Include="../Icicle.WebGpu.Native/Icicle.WebGpu.Native.csproj" />
+  </ItemGroup>
+</Project>

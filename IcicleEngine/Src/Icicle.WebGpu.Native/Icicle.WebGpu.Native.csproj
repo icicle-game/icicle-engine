@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Native/NativeLibSearch.cs" Link="NativeLibSearch.cs" />
+    <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
+    <InternalsVisibleTo Include="Icicle.Gpu.Tests" />
+  </ItemGroup>
+</Project>
