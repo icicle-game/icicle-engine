@@ -266,7 +266,7 @@ public sealed class InspectionServer
                 {
                     ["jsonrpc"] = "2.0",
                     ["id"] = idNode?.DeepClone(),
-                    ["result"] = result?.DeepClone(),
+                    ["result"] = result is { Parent: not null } ? result.DeepClone() : result,
                 };
             }
             catch (IcicleError err)

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -17,6 +18,20 @@ public sealed record SchemaMismatch(string Path, string Message);
 /// </summary>
 public static class JsonSchemaValidator
 {
+    private const double MinInt64AsDouble = -9_223_372_036_854_775_808.0; // -2^63
+    private const double MaxInt64ExclusiveAsDouble = 9_223_372_036_854_775_808.0; // 2^63
+    private const double MaxUInt64ExclusiveAsDouble = 18_446_744_073_709_551_616.0; // 2^64
+    private const int MaxCachedRegexes = 256;
+    private static readonly ConcurrentDictionary<string, Regex> RegexCache = new(StringComparer.Ordinal);
+
+    private static Regex GetOrCompileRegex(string pattern)
+    {
+        if (RegexCache.TryGetValue(pattern, out var cached)) return cached;
+        if (RegexCache.Count >= MaxCachedRegexes)
+            return new Regex(pattern, RegexOptions.CultureInvariant);
+        return RegexCache.GetOrAdd(pattern, static p => new Regex(p, RegexOptions.CultureInvariant | RegexOptions.Compiled));
+    }
+
     public static SchemaMismatch? Validate(JsonNode? value, JsonObject? schema, string path = "")
     {
         if (schema is null || schema.Count == 0) return null;
@@ -101,7 +116,7 @@ public static class JsonSchemaValidator
                 return new SchemaMismatch(path, $"must have length <= {(int)maxLen}");
             if (TryGetString(schema["pattern"], out var pat))
             {
-                if (!Regex.IsMatch(str, pat, RegexOptions.CultureInvariant))
+                if (!GetOrCompileRegex(pat).IsMatch(str))
                     return new SchemaMismatch(path, $"must match pattern \"{pat}\"");
             }
             if (schema["x-icicle"] is JsonObject meta && TryGetDouble(meta["maxBytes"], out var maxBytes))
@@ -259,27 +274,141 @@ public static class JsonSchemaValidator
         return false;
     }
 
-    internal static bool TryGetInt64(JsonNode? node, out long result)
+    private static bool TryGetNonUnderflowDecimal(JsonElement el, out decimal result)
+    {
+        if (el.TryGetDecimal(out var m) && (m != 0m || (el.TryGetDouble(out var d) && d == 0.0)))
+        {
+            result = m;
+            return true;
+        }
+        result = 0m;
+        return false;
+    }
+
+    private static bool TryGetExactInt64(JsonNode? node, out long result)
     {
         if (node is JsonValue v)
         {
+            if (v.TryGetValue<JsonElement>(out var el))
+            {
+                if (el.ValueKind == JsonValueKind.Number)
+                {
+                    if (el.TryGetInt64(out var elL)) { result = elL; return true; }
+                    if (el.TryGetUInt64(out _)) { result = 0; return false; }
+                    if (TryGetNonUnderflowDecimal(el, out var em) && decimal.Truncate(em) == em && em >= long.MinValue && em <= long.MaxValue)
+                    {
+                        result = (long)em;
+                        return true;
+                    }
+                }
+                result = 0;
+                return false;
+            }
             if (v.TryGetValue<long>(out var l)) { result = l; return true; }
             if (v.TryGetValue<int>(out var i)) { result = i; return true; }
             if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
-            if (v.TryGetValue<ulong>(out var ul) && ul <= (ulong)long.MaxValue) { result = (long)ul; return true; }
-            if (v.TryGetValue<double>(out var d) && double.IsFinite(d) && Math.Truncate(d) == d && d >= long.MinValue && d <= long.MaxValue)
+            if (v.TryGetValue<ulong>(out var ul))
             {
-                result = (long)d;
+                if (ul <= (ulong)long.MaxValue) { result = (long)ul; return true; }
+                result = 0;
+                return false;
+            }
+            if (v.TryGetValue<decimal>(out var m))
+            {
+                if (decimal.Truncate(m) == m && m >= long.MinValue && m <= long.MaxValue) { result = (long)m; return true; }
+                result = 0;
+                return false;
+            }
+        }
+        result = 0;
+        return false;
+    }
+
+    private static bool TryGetExactUInt64(JsonNode? node, out ulong result)
+    {
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<JsonElement>(out var el))
+            {
+                if (el.ValueKind == JsonValueKind.Number)
+                {
+                    if (el.TryGetUInt64(out var elU)) { result = elU; return true; }
+                    if (TryGetNonUnderflowDecimal(el, out var em) && decimal.Truncate(em) == em && em >= 0m && em <= ulong.MaxValue)
+                    {
+                        result = (ulong)em;
+                        return true;
+                    }
+                }
+                result = 0;
+                return false;
+            }
+            if (v.TryGetValue<ulong>(out var ul)) { result = ul; return true; }
+            if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
+            if (v.TryGetValue<long>(out var l) && l >= 0) { result = (ulong)l; return true; }
+            if (v.TryGetValue<int>(out var i) && i >= 0) { result = (ulong)i; return true; }
+            if (v.TryGetValue<decimal>(out var m) && decimal.Truncate(m) == m && m >= 0m && m <= ulong.MaxValue)
+            {
+                result = (ulong)m;
                 return true;
             }
-            if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.Number)
+        }
+        result = 0;
+        return false;
+    }
+
+    private static bool TryGetExactDecimal(JsonNode? node, out decimal result)
+    {
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<JsonElement>(out var el))
             {
-                if (el.TryGetInt64(out var elL)) { result = elL; return true; }
-                if (el.TryGetDouble(out var ed) && double.IsFinite(ed) && Math.Truncate(ed) == ed && ed >= long.MinValue && ed <= long.MaxValue)
+                if (el.ValueKind == JsonValueKind.Number && TryGetNonUnderflowDecimal(el, out var em))
+                {
+                    result = em;
+                    return true;
+                }
+                result = 0m;
+                return false;
+            }
+            if (v.TryGetValue<decimal>(out var m)) { result = m; return true; }
+            if (v.TryGetValue<long>(out var l)) { result = l; return true; }
+            if (v.TryGetValue<int>(out var i)) { result = i; return true; }
+            if (v.TryGetValue<uint>(out var u)) { result = u; return true; }
+            if (v.TryGetValue<ulong>(out var ul)) { result = ul; return true; }
+        }
+        result = 0m;
+        return false;
+    }
+
+    private static bool DoubleEqualsInt64(double d, long value) =>
+        double.IsFinite(d) && Math.Truncate(d) == d && d >= MinInt64AsDouble && d < MaxInt64ExclusiveAsDouble && (long)d == value;
+
+    private static bool DoubleEqualsUInt64(double d, ulong value) =>
+        double.IsFinite(d) && Math.Truncate(d) == d && d >= 0.0 && d < MaxUInt64ExclusiveAsDouble && (ulong)d == value;
+
+    internal static bool TryGetInt64(JsonNode? node, out long result)
+    {
+        if (TryGetExactInt64(node, out result)) return true;
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<JsonElement>(out var el))
+            {
+                if (el.ValueKind == JsonValueKind.Number &&
+                    !el.TryGetUInt64(out _) && !TryGetNonUnderflowDecimal(el, out _) &&
+                    el.TryGetDouble(out var ed) && double.IsFinite(ed) && Math.Truncate(ed) == ed &&
+                    ed >= MinInt64AsDouble && ed < MaxInt64ExclusiveAsDouble)
                 {
                     result = (long)ed;
                     return true;
                 }
+                result = 0;
+                return false;
+            }
+            if (v.TryGetValue<double>(out var d) && double.IsFinite(d) && Math.Truncate(d) == d &&
+                d >= MinInt64AsDouble && d < MaxInt64ExclusiveAsDouble)
+            {
+                result = (long)d;
+                return true;
             }
         }
         result = 0;
@@ -289,14 +418,21 @@ public static class JsonSchemaValidator
     internal static bool IsInteger(JsonNode? node)
     {
         if (node is not JsonValue v) return false;
+        if (v.TryGetValue<JsonElement>(out var el))
+        {
+            return el.ValueKind == JsonValueKind.Number &&
+                   (el.TryGetInt64(out _) || el.TryGetUInt64(out _) ||
+                    (TryGetNonUnderflowDecimal(el, out var em) ? decimal.Truncate(em) == em :
+                     el.TryGetDouble(out var ed) && double.IsFinite(ed) && Math.Truncate(ed) == ed));
+        }
         if (v.TryGetValue<long>(out _) || v.TryGetValue<int>(out _) || v.TryGetValue<uint>(out _) || v.TryGetValue<ulong>(out _))
             return true;
+        if (v.TryGetValue<decimal>(out var m))
+            return decimal.Truncate(m) == m;
         if (v.TryGetValue<double>(out var d))
             return double.IsFinite(d) && Math.Truncate(d) == d && Math.Abs(d) <= 9007199254740991.0;
         if (v.TryGetValue<float>(out var f))
             return float.IsFinite(f) && MathF.Truncate(f) == f;
-        if (v.TryGetValue<JsonElement>(out var el) && el.ValueKind == JsonValueKind.Number)
-            return el.TryGetInt64(out _) || (el.TryGetDouble(out var ed) && double.IsFinite(ed) && Math.Truncate(ed) == ed);
         return false;
     }
 
@@ -306,8 +442,17 @@ public static class JsonSchemaValidator
         if (a is null || b is null) return false;
         if (TryGetDouble(a, out var da) && TryGetDouble(b, out var db))
         {
-            if (double.IsNaN(da) && double.IsNaN(db)) return true;
-            return da == db;
+            if (TryGetExactInt64(a, out var la))
+                return TryGetExactInt64(b, out var lb) ? la == lb : !TryGetExactUInt64(b, out _) && !TryGetExactDecimal(b, out _) && DoubleEqualsInt64(db, la);
+            if (TryGetExactInt64(b, out var lb2))
+                return !TryGetExactUInt64(a, out _) && !TryGetExactDecimal(a, out _) && DoubleEqualsInt64(da, lb2);
+            if (TryGetExactUInt64(a, out var ua))
+                return TryGetExactUInt64(b, out var ub) ? ua == ub : !TryGetExactDecimal(b, out _) && DoubleEqualsUInt64(db, ua);
+            if (TryGetExactUInt64(b, out var ub2))
+                return !TryGetExactDecimal(a, out _) && DoubleEqualsUInt64(da, ub2);
+            if (TryGetExactDecimal(a, out var ma) && TryGetExactDecimal(b, out var mb))
+                return ma == mb;
+            return (double.IsNaN(da) && double.IsNaN(db)) || da == db;
         }
         return JsonNode.DeepEquals(a, b);
     }

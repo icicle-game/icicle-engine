@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
@@ -65,6 +66,8 @@ public sealed class FieldSchema
         AssetKind = assetKind;
         AnimateMode = animateMode;
         EnumNames = enumNames;
+        Minimum = JsonSchemaValidator.TryGetDouble(json["minimum"], out var min) ? min : null;
+        Maximum = JsonSchemaValidator.TryGetDouble(json["maximum"], out var max) ? max : null;
     }
 
     public FieldKind Kind { get; }
@@ -77,6 +80,8 @@ public sealed class FieldSchema
     public string? AssetKind { get; }
     public string? AnimateMode { get; }
     public IReadOnlyList<string>? EnumNames { get; }
+    public double? Minimum { get; }
+    public double? Maximum { get; }
     public bool IsEntity => Kind == FieldKind.Entity;
     public bool IsAsset => AssetKind is not null;
     public JsonObject JsonSchema => (JsonObject)_json.DeepClone();
@@ -458,9 +463,9 @@ public sealed class FieldSchema
         8,
         new JsonObject
         {
-            ["type"] = "integer",
-            ["minimum"] = 0,
-            ["maximum"] = 9007199254740991L,
+            ["anyOf"] = new JsonArray(
+                new JsonObject { ["type"] = "integer", ["minimum"] = 0, ["maximum"] = long.MaxValue },
+                new JsonObject { ["type"] = "string", ["pattern"] = "^[0-9]+$" }),
             ["x-icicle"] = new JsonObject { ["entity"] = true },
         },
         (words, at, value) =>
@@ -654,7 +659,7 @@ public sealed class FieldSchema
             ulong ul => JsonValue.Create(ul),
             string s => JsonValue.Create(s),
             bool b => JsonValue.Create(b),
-            Entity e => JsonValue.Create(e.Raw),
+            Entity e => ValueCodec.EncodeEntityId(e),
             _ => null,
         };
     }

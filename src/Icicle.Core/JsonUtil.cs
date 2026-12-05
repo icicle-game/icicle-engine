@@ -9,6 +9,12 @@ namespace Icicle.Core;
 /// <summary>AOT-safe helpers for working with <see cref="JsonNode"/> values without reflection.</summary>
 public static class JsonUtil
 {
+    private const int InitialBufferCapacity = 256;
+    private const int MaxRetainedBufferCapacity = 1024 * 1024;
+
+    [ThreadStatic]
+    private static ArrayBufferWriter<byte>? t_buffer;
+
     private static readonly JsonWriterOptions CompactWriterOptions = new()
     {
         Indented = false,
@@ -18,12 +24,25 @@ public static class JsonUtil
     public static string ToCompactJson(JsonNode? node)
     {
         if (node is null) return "null";
-        var buffer = new ArrayBufferWriter<byte>(128);
-        using (var writer = new Utf8JsonWriter(buffer, CompactWriterOptions))
+        var buffer = t_buffer;
+        t_buffer = null; // detach during write for re-entrancy safety
+        buffer ??= new ArrayBufferWriter<byte>(InitialBufferCapacity);
+        try
         {
-            node.WriteTo(writer);
+            using (var writer = new Utf8JsonWriter(buffer, CompactWriterOptions))
+            {
+                node.WriteTo(writer);
+            }
+            return Encoding.UTF8.GetString(buffer.WrittenSpan);
         }
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        finally
+        {
+            if (buffer.Capacity <= MaxRetainedBufferCapacity)
+            {
+                buffer.ResetWrittenCount();
+                t_buffer = buffer;
+            }
+        }
     }
 
     public static JsonNode? Clone(JsonNode? node) => node?.DeepClone();

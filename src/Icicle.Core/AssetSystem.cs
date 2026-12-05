@@ -1078,12 +1078,33 @@ public sealed partial class AssetStore : IDisposable
 
     private sealed class AssetSlot(uint handle, string kind, string path)
     {
+        private string _path = path;
+        private string _ref = $"{kind}:{path}";
+        private int _state = (int)AssetState.Loading;
+        private int _generation = 1;
+
         public uint Handle { get; } = handle;
         public string Kind { get; } = kind;
-        public string Path { get; set; } = path;
-        public string Ref => $"{Kind}:{Path}";
-        public AssetState State { get; set; } = AssetState.Loading;
-        public int Generation { get; set; } = 1;
+        public string Path
+        {
+            get => _path;
+            set
+            {
+                _path = value;
+                Volatile.Write(ref _ref, $"{Kind}:{value}");
+            }
+        }
+        public string Ref => Volatile.Read(ref _ref);
+        public AssetState State
+        {
+            get => (AssetState)Volatile.Read(ref _state);
+            set => Volatile.Write(ref _state, (int)value);
+        }
+        public int Generation
+        {
+            get => Volatile.Read(ref _generation);
+            set => Volatile.Write(ref _generation, value);
+        }
         public int AppliedGeneration { get; set; }
         public object? Data { get; set; }
         public byte[]? Encoded { get; set; }
@@ -1111,6 +1132,7 @@ public sealed partial class AssetStore : IDisposable
 
     private readonly Dictionary<uint, AssetSlot> _byHandle = [];
     private readonly Dictionary<string, AssetSlot> _byRef = new(StringComparer.Ordinal);
+    private AssetSlot?[] _slots = new AssetSlot?[64];
     private readonly List<PendingCommit> _commitQueue = [];
     private readonly HashSet<Task> _inflight = [];
     private readonly ConcurrentDictionary<uint, byte[]> _encodedPages = new();
@@ -1409,12 +1431,40 @@ public sealed partial class AssetStore : IDisposable
                 return alternate.Handle;
             }
 
-            var slot = new AssetSlot(_nextHandle++, kind, path);
-            _byHandle[slot.Handle] = slot;
-            _byRef[slot.Ref] = slot;
+            var slot = RegisterSlotLocked(kind, path);
             StartLoadLocked(slot);
             return slot.Handle;
         }
+    }
+
+    private AssetSlot RegisterSlotLocked(string kind, string path)
+    {
+        var handle = _nextHandle++;
+        var slot = new AssetSlot(handle, kind, path);
+        _byHandle[handle] = slot;
+        _byRef[slot.Ref] = slot;
+        var slots = _slots;
+        if (handle >= (uint)slots.Length)
+        {
+            var newLen = slots.Length;
+            while (handle >= (uint)newLen) newLen *= 2;
+            var next = new AssetSlot?[newLen];
+            Array.Copy(slots, next, slots.Length);
+            next[handle] = slot;
+            Volatile.Write(ref _slots, next);
+        }
+        else
+        {
+            Volatile.Write(ref slots[handle], slot);
+        }
+        return slot;
+    }
+
+    private AssetSlot? TryGetSlotLockFree(uint handle)
+    {
+        if (handle == 0u) return null;
+        var slots = Volatile.Read(ref _slots);
+        return handle < (uint)slots.Length ? Volatile.Read(ref slots[handle]) : null;
     }
 
     private AssetSlot? FindSlotByAlternateKeyLocked(string kind, string path)
@@ -1491,9 +1541,7 @@ public sealed partial class AssetStore : IDisposable
         {
             if (!_byRef.TryGetValue(canonical, out var slot))
             {
-                slot = new AssetSlot(_nextHandle++, kindId, path);
-                _byHandle[slot.Handle] = slot;
-                _byRef[slot.Ref] = slot;
+                slot = RegisterSlotLocked(kindId, path);
             }
             else
             {
@@ -1524,9 +1572,7 @@ public sealed partial class AssetStore : IDisposable
         {
             if (!_byRef.TryGetValue(canonical, out var slot))
             {
-                slot = new AssetSlot(_nextHandle++, kind, path);
-                _byHandle[slot.Handle] = slot;
-                _byRef[slot.Ref] = slot;
+                slot = RegisterSlotLocked(kind, path);
             }
             else
             {
@@ -1557,9 +1603,7 @@ public sealed partial class AssetStore : IDisposable
         {
             if (!_byRef.TryGetValue(canonical, out slot!))
             {
-                slot = new AssetSlot(_nextHandle++, kindId, path);
-                _byHandle[slot.Handle] = slot;
-                _byRef[slot.Ref] = slot;
+                slot = RegisterSlotLocked(kindId, path);
             }
             else
             {
@@ -1710,6 +1754,25 @@ public sealed partial class AssetStore : IDisposable
                 : null;
         }
     }
+
+    /// <summary>Returns the current generation of <paramref name="handle"/> in O(1) without locking or allocating.</summary>
+    public bool TryGetGeneration(AssetHandle handle, out int generation)
+    {
+        if (TryGetSlotLockFree(handle.Value) is { } slot)
+        {
+            generation = slot.Generation;
+            return true;
+        }
+        generation = 0;
+        return false;
+    }
+
+    /// <summary>Returns the current <see cref="AssetState"/> of <paramref name="handle"/>, or <see langword="null"/> if unknown.</summary>
+    public AssetState? GetState(AssetHandle handle) =>
+        TryGetSlotLockFree(handle.Value)?.State;
+
+    internal string? GetRef(uint handle) =>
+        TryGetSlotLockFree(handle)?.Ref;
 
     /// <summary>Thread-safe access to encoded asset payload written for kinds supplying <see cref="AssetKindDefinition.Encode"/>.</summary>
     public byte[]? GetEncodedBytes(uint handle) =>

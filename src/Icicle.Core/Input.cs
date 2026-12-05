@@ -151,15 +151,18 @@ public interface IHostInput
 /// <summary>Tracks held keys and pointers per window so focus loss lifts them cleanly.</summary>
 public sealed class HeldInputTracker
 {
-    private readonly Dictionary<string, KeyInputEvent> _keys = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, PointerInputEvent> _pointers = new(StringComparer.Ordinal);
+    private readonly record struct WindowKeyId(string Window, string Code);
+    private readonly record struct WindowPointerId(string Window, int PointerId);
+
+    private readonly Dictionary<WindowKeyId, KeyInputEvent> _keys = [];
+    private readonly Dictionary<WindowPointerId, PointerInputEvent> _pointers = [];
 
     /// <summary>Returns <see langword="false"/> for key/pointer releases of something not currently held.</summary>
     public bool Track(HostInputEvent ev)
     {
         if (ev is KeyInputEvent ke)
         {
-            var id = $"{ke.Window}\0{ke.Code}";
+            var id = new WindowKeyId(ke.Window, ke.Code);
             if (ke.Phase == KeyPhase.Down)
             {
                 _keys[id] = ke;
@@ -169,7 +172,7 @@ public sealed class HeldInputTracker
         }
         if (ev is PointerInputEvent pe)
         {
-            var id = $"{pe.Window}\0{pe.PointerId}";
+            var id = new WindowPointerId(pe.Window, pe.PointerId);
             switch (pe.Phase)
             {
                 case PointerPhase.Move:
@@ -194,14 +197,14 @@ public sealed class HeldInputTracker
     public IReadOnlyList<HostInputEvent> Release(string window, bool keysOnly = false)
     {
         var released = new List<HostInputEvent>();
-        foreach (var (id, ke) in _keys.Where(kv => string.Equals(kv.Value.Window, window, StringComparison.Ordinal)).ToArray())
+        foreach (var (id, ke) in _keys.Where(kv => string.Equals(kv.Key.Window, window, StringComparison.Ordinal)).ToArray())
         {
             _keys.Remove(id);
             released.Add(ke with { Phase = KeyPhase.Up, Repeat = false, Modifiers = InputModifier.None });
         }
         if (!keysOnly)
         {
-            foreach (var (id, pe) in _pointers.Where(kv => string.Equals(kv.Value.Window, window, StringComparison.Ordinal)).ToArray())
+            foreach (var (id, pe) in _pointers.Where(kv => string.Equals(kv.Key.Window, window, StringComparison.Ordinal)).ToArray())
             {
                 _pointers.Remove(id);
                 released.Add(new PointerInputEvent(

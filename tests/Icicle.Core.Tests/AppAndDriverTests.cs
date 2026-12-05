@@ -490,4 +490,57 @@ public sealed class AppAndDriverTests
             drv.Stop();
         }
     }
+
+    [Fact]
+    public async Task AppStepReusesTimingDictionariesAndRollsBackOnFailure()
+    {
+        var shouldThrow = false;
+        var now = 0.0;
+        var plugin = new PluginDefinition(
+            "game.timing",
+            register:
+            [
+                SystemDefinition.Define(
+                    "game.tick",
+                    on: CoreSchedules.Update,
+                    run: _ =>
+                    {
+                        now += 2.0;
+                        if (shouldThrow) throw new InvalidOperationException("boom");
+                    }),
+            ]);
+        await using var app = App.Create(new AppOptions(
+            Plugins: [plugin],
+            Host: new TimedHost(() => now += 1.0)));
+        await app.StartAsync();
+
+        app.Step(0.016);
+        var s0 = app.ScheduleTimings;
+        var y0 = app.SystemTimings;
+        var s0Update = s0[CoreSchedules.Update];
+
+        app.Step(0.016);
+        app.Step(0.016);
+        Assert.Same(s0, app.ScheduleTimings);
+        Assert.Same(y0, app.SystemTimings);
+        Assert.True(app.SystemTimings.ContainsKey("game.tick"));
+
+        var beforeFail = app.ScheduleTimings;
+        var beforeFailUpdate = beforeFail[CoreSchedules.Update];
+        shouldThrow = true;
+        Assert.Throws<InvalidOperationException>(() => app.Step(0.016));
+        Assert.Same(beforeFail, app.ScheduleTimings);
+        Assert.Equal(beforeFailUpdate, app.ScheduleTimings[CoreSchedules.Update]);
+        Assert.True(s0Update > 0.0);
+    }
+
+    private sealed class TimedHost(Func<double> clock) : IHost
+    {
+        public string? Name => "timed";
+        public bool SharedMemory => false;
+        public bool Threads => false;
+        public bool CanBlock => false;
+        public int CoreBudget => 1;
+        public double? Now() => clock();
+    }
 }

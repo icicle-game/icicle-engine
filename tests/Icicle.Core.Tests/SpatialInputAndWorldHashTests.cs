@@ -282,6 +282,19 @@ public sealed class SpatialInputAndWorldHashTests
         Assert.Single(lifted);
         Assert.Equal(KeyPhase.Up, ((KeyInputEvent)lifted[0]).Phase);
 
+        // Composite struct keys never collide across embedded NUL boundaries or windows.
+        Assert.True(held.Track(new KeyInputEvent("a\0b", KeyPhase.Down, "c", "c")));
+        Assert.False(held.Track(new KeyInputEvent("a", KeyPhase.Up, "b\0c", "c")));
+        Assert.True(held.Track(new KeyInputEvent("a", KeyPhase.Down, "b\0c", "c")));
+        Assert.Single(held.Release("a\0b"));
+        Assert.Single(held.Release("a"));
+        Assert.True(held.Track(new PointerInputEvent("win1", PointerPhase.Down, 7, 1, 2, 0, 1)));
+        Assert.False(held.Track(new PointerInputEvent("win2", PointerPhase.Up, 7, 1, 2, 0, 0)));
+        Assert.True(held.Track(new PointerInputEvent("win1", PointerPhase.Move, 7, 5, 6, 0, 1)));
+        var cancelled = held.Release("win1");
+        Assert.Single(cancelled);
+        Assert.Equal(5, ((PointerInputEvent)cancelled[0]).X);
+
         var gpTracker = new GamepadTracker(axisEpsilon: 0.01f);
         Assert.Single(gpTracker.Diff("main", [new GamepadPollState(0, GamepadButton.A, [0.5f, 0, 0, 0, 0, 0])]));
         Assert.Empty(gpTracker.Diff("main", [new GamepadPollState(0, GamepadButton.A, [0.505f, 0, 0, 0, 0, 0])]));

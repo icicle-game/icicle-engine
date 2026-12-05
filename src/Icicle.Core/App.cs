@@ -117,7 +117,9 @@ public sealed class App : IAsyncDisposable
     private bool _stepping;
     private bool _ranStartup;
     private Dictionary<string, double> _scheduleMs = new(StringComparer.Ordinal);
+    private Dictionary<string, double> _scheduleMsScratch = new(StringComparer.Ordinal);
     private Dictionary<string, double> _systemMs = new(StringComparer.Ordinal);
+    private Dictionary<string, double> _systemMsScratch = new(StringComparer.Ordinal);
     private StepProfile _profile = StepProfile.Empty;
 
     private App(
@@ -441,8 +443,10 @@ public sealed class App : IAsyncDisposable
         var timeFrame = timeWords[2];
         var prevScheduleMs = _scheduleMs;
         var prevSystemMs = _systemMs;
-        _scheduleMs = new Dictionary<string, double>(StringComparer.Ordinal);
-        _systemMs = new Dictionary<string, double>(StringComparer.Ordinal);
+        _scheduleMs = _scheduleMsScratch;
+        _systemMs = _systemMsScratch;
+        _scheduleMs.Clear();
+        _systemMs.Clear();
 
         var spans = _collectProfile ? new List<StepProfileSpan>() : null;
         var schedProfiles = _collectProfile ? new List<ScheduleProfile>() : null;
@@ -527,6 +531,8 @@ public sealed class App : IAsyncDisposable
                 profileEntry = new StepProfileEntry(
                     step, timeFrame, stepStartMs, Math.Max(0.0, doneMs - stepStartMs), schedProfiles, spans);
             }
+            _scheduleMsScratch = prevScheduleMs;
+            _systemMsScratch = prevSystemMs;
         }
         catch
         {
@@ -552,7 +558,8 @@ public sealed class App : IAsyncDisposable
 
         _stepping = true;
         var savedSystemMs = _systemMs;
-        _systemMs = new Dictionary<string, double>(StringComparer.Ordinal);
+        _systemMs = _systemMsScratch;
+        _systemMs.Clear();
         try
         {
             foreach (var sched in _schedules)

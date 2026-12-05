@@ -1,5 +1,7 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
 
@@ -488,8 +490,8 @@ public static class CoreInspectionMethods
             var sid = arch.Has(CoreComponents.SceneId) ? world.GetObject<string>(e, CoreComponents.SceneId) : null;
             var o = new JsonObject
             {
-                ["entity"] = e.Raw,
-                ["parent"] = parent.HasValue ? JsonValue.Create(parent.Value.Raw) : null,
+                ["entity"] = ValueCodec.EncodeEntityId(e),
+                ["parent"] = parent.HasValue ? ValueCodec.EncodeEntityId(parent.Value) : null,
                 ["components"] = JsonUtil.StringArray(arch.Components.Select(static c => c.Id).OrderBy(static id => id, StringComparer.Ordinal)),
                 ["sceneInstance"] = arch.HasSceneInstance,
             };
@@ -530,7 +532,7 @@ public static class CoreInspectionMethods
         }
         var res = new JsonObject
         {
-            ["entity"] = e.Raw,
+            ["entity"] = ValueCodec.EncodeEntityId(e),
             ["components"] = comps,
         };
         var sid = ValueCodec.SceneIdOf(world, e);
@@ -644,7 +646,7 @@ public static class CoreInspectionMethods
                     if (w.TryLocate(e, out var a, out _, out _) && a.Has(c) && (!c.IsObject || c.Serializer is not null))
                         comps[c.Id] = ValueCodec.EncodeComponent(w, c, w.GetRaw(e, c), RefFmt);
                 }
-                var row = new JsonObject { ["entity"] = e.Raw, ["components"] = comps };
+                var row = new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e), ["components"] = comps };
                 var sid = ValueCodec.SceneIdOf(w, e);
                 if (sid is not null) row["sceneId"] = sid;
                 page.Add((JsonNode?)row);
@@ -814,7 +816,7 @@ public static class CoreInspectionMethods
             var to = Math.Min(end, from + limit);
             var arr = new JsonArray();
             foreach (var rec in w.Messages.Read(msg, from, to))
-                arr.Add((JsonNode?)ValueCodec.EncodeMessage(w, msg, rec, static e => JsonValue.Create(e.Raw)));
+                arr.Add((JsonNode?)ValueCodec.EncodeMessage(w, msg, rec, static e => ValueCodec.EncodeEntityId(e)));
             return new JsonObject { ["messages"] = arr, ["cursor"] = to };
         });
 
@@ -1093,6 +1095,13 @@ public static class CoreInspectionMethods
             }
             if (JsonSchemaValidator.TryGetInt64(raw, out var id) && id >= 0)
                 return new Entity((ulong)id);
+            if (JsonSchemaValidator.TryGetString(raw, out var sid) &&
+                world.FindBySceneId(sid) is null &&
+                ulong.TryParse(sid, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) &&
+                parsed > Entity.MaxSafeJsonInteger && parsed <= (ulong)long.MaxValue)
+            {
+                return new Entity(parsed);
+            }
             return ValueCodec.ResolveEntity(world, raw, at);
         }
 
@@ -1110,7 +1119,7 @@ public static class CoreInspectionMethods
                     continue;
                 }
                 if (!has) throw IcicleError.Conflict($"{path}.{cid}", "expected component to be present");
-                var actual = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => JsonValue.Create(t.Raw));
+                var actual = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => ValueCodec.EncodeEntityId(t));
                 if (RunScriptCodec.Match(expVal, actual).Count > 0)
                     throw IcicleError.Conflict($"{path}.{cid}", "does not match expected value");
             }
@@ -1180,8 +1189,8 @@ public static class CoreInspectionMethods
                         }
                         var spawned = world.Spawn([.. inits]);
                         spawnedByOp[i] = spawned;
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = spawned.Raw });
-                        perOpInverses.Add([new JsonObject { ["op"] = "despawn", ["entity"] = spawned.Raw }]);
+                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(spawned) });
+                        perOpInverses.Add([new JsonObject { ["op"] = "despawn", ["entity"] = ValueCodec.EncodeEntityId(spawned) }]);
                         break;
                     }
 
@@ -1201,13 +1210,13 @@ public static class CoreInspectionMethods
                             {
                                 ["op"] = "reparent",
                                 ["entity"] = "~0",
-                                ["parent"] = parent.Value.Raw,
-                                ["before"] = nextSib.Value.Raw,
+                                ["parent"] = ValueCodec.EncodeEntityId(parent.Value),
+                                ["before"] = ValueCodec.EncodeEntityId(nextSib.Value),
                             };
                             inv.Add(rep);
                         }
                         world.Despawn(e);
-                        results.Add((JsonNode?)new JsonObject { ["despawned"] = e.Raw });
+                        results.Add((JsonNode?)new JsonObject { ["despawned"] = ValueCodec.EncodeEntityId(e) });
                         perOpInverses.Add(inv);
                         break;
                     }
@@ -1235,7 +1244,7 @@ public static class CoreInspectionMethods
                             if (arch.Has(c))
                             {
                                 if (ValueCodec.IsRestorable(c))
-                                    priorPresent[cid] = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => JsonValue.Create(t.Raw));
+                                    priorPresent[cid] = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => ValueCodec.EncodeEntityId(t));
                             }
                             else
                             {
@@ -1258,7 +1267,7 @@ public static class CoreInspectionMethods
                             inv.Add(new JsonObject
                             {
                                 ["op"] = "remove",
-                                ["entity"] = e.Raw,
+                                ["entity"] = ValueCodec.EncodeEntityId(e),
                                 ["components"] = JsonUtil.StringArray(priorAbsent),
                             });
                         }
@@ -1267,12 +1276,12 @@ public static class CoreInspectionMethods
                             inv.Add(new JsonObject
                             {
                                 ["op"] = "insert",
-                                ["entity"] = e.Raw,
+                                ["entity"] = ValueCodec.EncodeEntityId(e),
                                 ["components"] = priorPresent,
                                 ["restore"] = true,
                             });
                         }
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = e.Raw });
+                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
                         perOpInverses.Add(inv);
                         break;
                     }
@@ -1297,7 +1306,7 @@ public static class CoreInspectionMethods
                             if (arch.Has(c))
                             {
                                 if (ValueCodec.IsRestorable(c))
-                                    restoreComps[cid] = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => JsonValue.Create(t.Raw));
+                                    restoreComps[cid] = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => ValueCodec.EncodeEntityId(t));
                                 toRemove.Add(c);
                             }
                         }
@@ -1309,12 +1318,12 @@ public static class CoreInspectionMethods
                             inv.Add(new JsonObject
                             {
                                 ["op"] = "insert",
-                                ["entity"] = e.Raw,
+                                ["entity"] = ValueCodec.EncodeEntityId(e),
                                 ["components"] = restoreComps,
                                 ["restore"] = true,
                             });
                         }
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = e.Raw });
+                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
                         perOpInverses.Add(inv);
                         break;
                     }
@@ -1335,7 +1344,7 @@ public static class CoreInspectionMethods
                             var c = GetWritableComponent(compById, cid, $"{opPath}.components.{cid}", restore: false);
                             if (!arch.Has(c))
                                 throw IcicleError.InvalidParams($"{opPath}.components.{cid}", $"Entity {e} does not have \"{cid}\"");
-                            var currentJson = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => JsonValue.Create(t.Raw));
+                            var currentJson = ValueCodec.EncodeComponent(world, c, world.GetRaw(e, c), static t => ValueCodec.EncodeEntityId(t));
                             prior[cid] = currentJson?.DeepClone();
                             var merged = MergePatchWithIndexedArrays(currentJson?.DeepClone(), patchNode);
                             var mat = DecodeComponentForOp(world, c, merged, $"{opPath}.components.{cid}", (raw, at) => DecodeEntityField(raw, i, at));
@@ -1349,12 +1358,12 @@ public static class CoreInspectionMethods
                             new JsonObject
                             {
                                 ["op"] = "insert",
-                                ["entity"] = e.Raw,
+                                ["entity"] = ValueCodec.EncodeEntityId(e),
                                 ["components"] = prior,
                                 ["restore"] = true,
                             },
                         ]);
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = e.Raw });
+                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
                         break;
                     }
 
@@ -1377,7 +1386,7 @@ public static class CoreInspectionMethods
 
                         if (keepWorld && world.Get(e, CoreComponents.Transform) is { } tfRec)
                         {
-                            oldTransformJson = ValueCodec.EncodeComponent(world, CoreComponents.Transform, tfRec, static t => JsonValue.Create(t.Raw));
+                            oldTransformJson = ValueCodec.EncodeComponent(world, CoreComponents.Transform, tfRec, static t => ValueCodec.EncodeEntityId(t));
                             var worldMat = VolumeMath.MatrixOf(world, e);
                             var parentMat = newParent.HasValue ? VolumeMath.MatrixOf(world, newParent.Value) : null;
                             var local = TransformMath.TransformUnder(worldMat, parentMat is null ? ReadOnlySpan<float>.Empty : parentMat);
@@ -1410,9 +1419,9 @@ public static class CoreInspectionMethods
                             new()
                             {
                                 ["op"] = "reparent",
-                                ["entity"] = e.Raw,
-                                ["parent"] = oldParent.HasValue ? JsonValue.Create(oldParent.Value.Raw) : null,
-                                ["before"] = oldNext.HasValue ? JsonValue.Create(oldNext.Value.Raw) : null,
+                                ["entity"] = ValueCodec.EncodeEntityId(e),
+                                ["parent"] = oldParent.HasValue ? ValueCodec.EncodeEntityId(oldParent.Value) : null,
+                                ["before"] = oldNext.HasValue ? ValueCodec.EncodeEntityId(oldNext.Value) : null,
                             },
                         };
                         if (oldTransformJson is not null)
@@ -1420,12 +1429,12 @@ public static class CoreInspectionMethods
                             inv.Add(new JsonObject
                             {
                                 ["op"] = "insert",
-                                ["entity"] = e.Raw,
+                                ["entity"] = ValueCodec.EncodeEntityId(e),
                                 ["components"] = new JsonObject { [CoreComponents.Transform.Id] = oldTransformJson },
                                 ["restore"] = true,
                             });
                         }
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = e.Raw });
+                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
                         perOpInverses.Add(inv);
                         break;
                     }
@@ -1439,7 +1448,7 @@ public static class CoreInspectionMethods
                         if (r.IsObject && r.Serializer is null)
                             throw IcicleError.InvalidParams($"{opPath}.resource", $"Resource \"{rid}\" is not serializable");
 
-                        var priorVal = ValueCodec.EncodeResource(world, r, world.GetRawResource(r), static t => JsonValue.Create(t.Raw));
+                        var priorVal = ValueCodec.EncodeResource(world, r, world.GetRawResource(r), static t => ValueCodec.EncodeEntityId(t));
                         if (opObj.TryGetPropertyValue("expect", out var expNode) && expNode is not null)
                         {
                             if (RunScriptCodec.Match(expNode, priorVal).Count > 0)
@@ -1552,7 +1561,7 @@ public static class CoreInspectionMethods
                         if (j >= i) later = true;
                         return JsonValue.Create($"~{j + offset}");
                     }
-                    return JsonValue.Create(target.Raw);
+                    return ValueCodec.EncodeEntityId(target);
                 });
                 (later ? ahead : comps)[c.Id] = json;
             }
@@ -1688,7 +1697,7 @@ public static class CoreInspectionMethods
                 throw ex.ToInvalidParams("scene");
             }
             var arr = new JsonArray();
-            foreach (var e in spawned) arr.Add((JsonNode?)JsonValue.Create(e.Raw));
+            foreach (var e in spawned) arr.Add((JsonNode?)ValueCodec.EncodeEntityId(e));
             return new JsonObject { ["entities"] = arr, ["count"] = spawned.Count };
         });
 
@@ -2414,20 +2423,62 @@ public static class CoreInspectionMethods
     // Helpers
     // -------------------------------------------------------------------------
 
-    private static Dictionary<string, ComponentDefinition> ComponentMap(World world) =>
-        world.Registry.GetEntries(ComponentDefinition.Kind).ToDictionary(static e => e.Id, static e => e.Value, StringComparer.Ordinal);
+    private sealed class RegistryMaps(
+        int compCount,
+        FrozenDictionary<string, ComponentDefinition> components,
+        int resCount,
+        FrozenDictionary<string, ResourceDefinition> resources,
+        int msgCount,
+        FrozenDictionary<string, MessageDefinition> messages)
+    {
+        public int CompCount { get; } = compCount;
+        public FrozenDictionary<string, ComponentDefinition> Components { get; } = components;
+        public int ResCount { get; } = resCount;
+        public FrozenDictionary<string, ResourceDefinition> Resources { get; } = resources;
+        public int MsgCount { get; } = msgCount;
+        public FrozenDictionary<string, MessageDefinition> Messages { get; } = messages;
+    }
 
-    private static Dictionary<string, ResourceDefinition> ResourceMap(World world) =>
-        world.Registry.GetEntries(ResourceDefinition.Kind).ToDictionary(static e => e.Id, static e => e.Value, StringComparer.Ordinal);
+    private static readonly ConditionalWeakTable<IRegistry, RegistryMaps> CachedRegistryMaps = new();
+
+    private static RegistryMaps GetRegistryMaps(World world)
+    {
+        var reg = world.Registry;
+        var comps = reg.GetEntries(ComponentDefinition.Kind);
+        var ress = reg.GetEntries(ResourceDefinition.Kind);
+        var msgs = reg.GetEntries(MessageDefinition.Kind);
+        if (CachedRegistryMaps.TryGetValue(reg, out var cached) &&
+            cached.CompCount == comps.Count &&
+            cached.ResCount == ress.Count &&
+            cached.MsgCount == msgs.Count)
+        {
+            return cached;
+        }
+        var built = new RegistryMaps(
+            comps.Count,
+            comps.ToFrozenDictionary(static e => e.Id, static e => e.Value, StringComparer.Ordinal),
+            ress.Count,
+            ress.ToFrozenDictionary(static e => e.Id, static e => e.Value, StringComparer.Ordinal),
+            msgs.Count,
+            msgs.ToFrozenDictionary(static e => e.Id, static e => e.Value, StringComparer.Ordinal));
+        CachedRegistryMaps.AddOrUpdate(reg, built);
+        return built;
+    }
+
+    internal static FrozenDictionary<string, ComponentDefinition> ComponentMap(World world) =>
+        GetRegistryMaps(world).Components;
+
+    internal static FrozenDictionary<string, ResourceDefinition> ResourceMap(World world) =>
+        GetRegistryMaps(world).Resources;
 
     private static MessageDefinition ResolveMessage(World world, string id, string path)
     {
-        var map = world.Registry.GetEntries(MessageDefinition.Kind).ToDictionary(static e => e.Id, static e => e.Value, StringComparer.Ordinal);
+        var map = GetRegistryMaps(world).Messages;
         if (map.TryGetValue(id, out var m)) return m;
         throw IcicleError.UnknownName("Message", id, map.Keys, path);
     }
 
-    private static List<ComponentDefinition> ResolveComponents(Dictionary<string, ComponentDefinition> byId, JsonArray? arr, string path)
+    private static List<ComponentDefinition> ResolveComponents(FrozenDictionary<string, ComponentDefinition> byId, JsonArray? arr, string path)
     {
         var list = new List<ComponentDefinition>();
         if (arr is null) return list;
@@ -2441,7 +2492,7 @@ public static class CoreInspectionMethods
         return list;
     }
 
-    private static ComponentDefinition GetWritableComponent(Dictionary<string, ComponentDefinition> byId, string id, string path, bool restore)
+    private static ComponentDefinition GetWritableComponent(FrozenDictionary<string, ComponentDefinition> byId, string id, string path, bool restore)
     {
         if (!byId.TryGetValue(id, out var c))
             throw IcicleError.UnknownName("Component", id, byId.Keys, path);
@@ -2480,7 +2531,7 @@ public static class CoreInspectionMethods
     {
         if (useNames && world.Alive(target) && ValueCodec.SceneIdOf(world, target) is { } sid)
             return JsonValue.Create(sid);
-        return JsonValue.Create(target.Raw);
+        return ValueCodec.EncodeEntityId(target);
     }
 
     private static string[]? ReadStringList(JsonArray? arr)

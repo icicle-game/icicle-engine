@@ -1,20 +1,21 @@
 namespace Icicle.Core;
 
 /// <summary>
-/// Packed entity handle: low 32 bits are the slot index, next 21 bits are the generation
+/// Packed entity handle: low 32 bits are the slot index, next 31 bits are the generation
 /// (up to <see cref="MaxGeneration"/>; once exhausted the index retires permanently).
 /// Bit 63 marks temporary entities allocated by deferred <see cref="Commands"/>.
 /// </summary>
 public readonly record struct Entity(ulong Raw)
 {
-    public const uint MaxGeneration = (1u << 21) - 1u;
-    public const uint RetiredGeneration = 1u << 21;
+    public const uint MaxGeneration = (1u << 31) - 1u;
+    public const uint RetiredGeneration = 1u << 31;
+    public const ulong MaxSafeJsonInteger = (1UL << 53) - 1UL;
     private const ulong IndexMask = 0xFFFF_FFFFUL;
-    private const ulong GenerationMask = 0x1F_FFFFUL;
+    private const ulong GenerationMask = 0x7FFF_FFFFUL;
     private const ulong TemporaryBit = 1UL << 63;
 
-    /// <summary>Sentinel handle that is never alive (matches 2^53 - 1).</summary>
-    public static Entity None => new(0x001F_FFFF_FFFF_FFFFUL);
+    /// <summary>Sentinel handle that is never alive (matches 2^63 - 1).</summary>
+    public static Entity None => new(0x7FFF_FFFF_FFFF_FFFFUL);
 
     public uint Index => (uint)(Raw & IndexMask);
 

@@ -90,7 +90,7 @@ public static partial class ValueCodec
         if (handle == 0u) return null;
         var assets = AssetStore.Of(world)
             ?? throw new InvalidOperationException("This World has no Assets, so it cannot resolve Asset Handles.");
-        return assets.GetInfo(handle)?.Ref;
+        return assets.GetRef(handle);
     }
 
     public static HashSet<string> InlineKindIds(IRegistry registry)
@@ -106,11 +106,15 @@ public static partial class ValueCodec
     /// <summary>Returns the shortest decimal <see cref="double"/> that rounds back to the same IEEE-754 <see cref="float"/>.</summary>
     public static double ShortestF32(float value)
     {
-        if (!float.IsFinite(value)) return value;
-        if (value == 0f) return value; // preserves -0.0
-        var text = value.ToString(CultureInfo.InvariantCulture);
-        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && (float)parsed == value)
+        if (!float.IsFinite(value) || value == 0f) return value; // preserves -0.0
+        if (MathF.Abs(value) <= 16_777_216f && MathF.Truncate(value) == value) return value;
+        Span<char> buf = stackalloc char[32];
+        if (value.TryFormat(buf, out var written, default, CultureInfo.InvariantCulture) &&
+            double.TryParse(buf[..written], NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&
+            (float)parsed == value)
+        {
             return parsed;
+        }
         return value;
     }
 
@@ -427,9 +431,10 @@ public static partial class ValueCodec
             throw new SceneError(at, "must be a boolean");
         }
 
-        var schema = field.JsonSchema;
-        var hasMin = JsonSchemaValidator.TryGetDouble(schema["minimum"], out var min);
-        var hasMax = JsonSchemaValidator.TryGetDouble(schema["maximum"], out var max);
+        var hasMin = field.Minimum.HasValue;
+        var hasMax = field.Maximum.HasValue;
+        var min = field.Minimum.GetValueOrDefault();
+        var max = field.Maximum.GetValueOrDefault();
 
         if (field.Kind is FieldKind.I32 or FieldKind.U32 or FieldKind.Asset)
         {
@@ -572,21 +577,50 @@ public static partial class ValueCodec
         return list;
     }
 
-    /// <summary>Resolves an Entity reference (numeric raw handle or SceneId string) against <paramref name="world"/>.</summary>
+    /// <summary>Encodes an <see cref="Entity"/> handle as a JSON number when &lt;= 2^53 - 1, or as an exact decimal string above that.</summary>
+    public static JsonValue EncodeEntityId(Entity entity) =>
+        entity.Raw <= Entity.MaxSafeJsonInteger
+            ? JsonValue.Create(entity.Raw)
+            : JsonValue.Create(entity.Raw.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>Decodes a non-temporary <see cref="Entity"/> handle from either an exact JSON integer or a decimal string.</summary>
+    public static bool TryDecodeEntityId(JsonNode? raw, out Entity entity)
+    {
+        if (JsonSchemaValidator.TryGetInt64(raw, out var id) && id >= 0)
+        {
+            entity = new Entity((ulong)id);
+            return true;
+        }
+        if (JsonSchemaValidator.TryGetString(raw, out var s) &&
+            ulong.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) &&
+            parsed <= (ulong)long.MaxValue)
+        {
+            entity = new Entity(parsed);
+            return true;
+        }
+        entity = default;
+        return false;
+    }
+
+    /// <summary>Resolves an Entity reference (numeric raw handle, decimal string handle, or SceneId string) against <paramref name="world"/>.</summary>
     public static Entity ResolveEntity(World world, JsonNode? raw, string path)
     {
         if (JsonSchemaValidator.TryGetString(raw, out var sid))
         {
             var found = world.FindBySceneId(sid);
-            if (!found.HasValue || !world.Alive(found.Value))
+            if (found.HasValue && world.Alive(found.Value))
+                return found.Value;
+            if (ulong.TryParse(sid, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) &&
+                parsed <= (ulong)long.MaxValue)
             {
-                throw new IcicleError(
-                    IcicleErrorCodes.NoEntity,
-                    $"There is no Entity with Scene Id \"{sid}\".",
-                    new JsonObject { ["path"] = path, ["candidates"] = JsonUtil.StringArray(RegistryRules.Closest(sid, world.SceneIdKeys)) },
-                    path: path);
+                var byId = new Entity(parsed);
+                if (world.Alive(byId)) return byId;
             }
-            return found.Value;
+            throw new IcicleError(
+                IcicleErrorCodes.NoEntity,
+                $"There is no Entity with Scene Id \"{sid}\".",
+                new JsonObject { ["path"] = path, ["candidates"] = JsonUtil.StringArray(RegistryRules.Closest(sid, world.SceneIdKeys)) },
+                path: path);
         }
         if (JsonSchemaValidator.TryGetInt64(raw, out var id) && id >= 0)
         {

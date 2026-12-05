@@ -76,6 +76,162 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
+    public void JsonSchemaValidatorHandlesInt64BoundsExactIntegerEqualityAndPatternCache()
+    {
+        // 2^63 must never overflow (long)d into long.MinValue.
+        const double twoPow63 = 9_223_372_036_854_775_808.0;
+        Assert.False(JsonSchemaValidator.TryGetInt64(JsonValue.Create(twoPow63), out _));
+        Assert.False(JsonSchemaValidator.TryGetInt64(JsonNode.Parse("9223372036854775808"), out _));
+        Assert.False(JsonSchemaValidator.TryGetInt64(JsonNode.Parse("9223372036854775808.0"), out _));
+        Assert.False(JsonSchemaValidator.TryGetInt64(JsonValue.Create(9_223_372_036_854_775_808UL), out _));
+        Assert.False(JsonSchemaValidator.TryGetInt64(JsonValue.Create(9_223_372_036_854_775_808m), out _));
+        Assert.False(JsonSchemaValidator.TryGetInt64(JsonNode.Parse("-9223372036854775809"), out _));
+        Assert.False(JsonSchemaValidator.TryGetInt64(JsonNode.Parse("1e-30"), out _));
+        Assert.False(JsonSchemaValidator.TryGetInt64(JsonValue.Create(1.5m), out _));
+
+        Assert.True(JsonSchemaValidator.TryGetInt64(JsonValue.Create(long.MaxValue), out var maxL));
+        Assert.Equal(long.MaxValue, maxL);
+        Assert.True(JsonSchemaValidator.TryGetInt64(JsonValue.Create((decimal)long.MaxValue), out var maxDec));
+        Assert.Equal(long.MaxValue, maxDec);
+        Assert.True(JsonSchemaValidator.TryGetInt64(JsonNode.Parse("9223372036854775807.0"), out var maxParsed));
+        Assert.Equal(long.MaxValue, maxParsed);
+        Assert.True(JsonSchemaValidator.TryGetInt64(JsonValue.Create(-twoPow63), out var minD));
+        Assert.Equal(long.MinValue, minD);
+        Assert.True(JsonSchemaValidator.TryGetInt64(JsonNode.Parse("-9223372036854775808"), out var minParsed));
+        Assert.Equal(long.MinValue, minParsed);
+
+        // Exact integer equality distinguishes 2^53 from 2^53 + 1 while keeping 1 == 1.0.
+        Assert.False(JsonSchemaValidator.NodesEqual(JsonValue.Create(9_007_199_254_740_992L), JsonValue.Create(9_007_199_254_740_993L)));
+        Assert.False(JsonSchemaValidator.NodesEqual(JsonNode.Parse("9007199254740992"), JsonNode.Parse("9007199254740993")));
+        Assert.False(JsonSchemaValidator.NodesEqual(JsonValue.Create(9_007_199_254_740_993L), JsonValue.Create(9_007_199_254_740_992.0)));
+        Assert.True(JsonSchemaValidator.NodesEqual(JsonValue.Create(9_007_199_254_740_992L), JsonValue.Create(9_007_199_254_740_992.0)));
+        Assert.True(JsonSchemaValidator.NodesEqual(JsonValue.Create(1), JsonValue.Create(1.0)));
+        Assert.True(JsonSchemaValidator.NodesEqual(JsonNode.Parse("1"), JsonNode.Parse("1.0")));
+        Assert.False(JsonSchemaValidator.NodesEqual(JsonValue.Create(long.MaxValue), JsonValue.Create(twoPow63)));
+        Assert.False(JsonSchemaValidator.NodesEqual(JsonValue.Create(ulong.MaxValue), JsonValue.Create(ulong.MaxValue - 1UL)));
+        Assert.False(JsonSchemaValidator.NodesEqual(JsonValue.Create(-1L), JsonValue.Create(ulong.MaxValue)));
+        Assert.NotNull(JsonSchemaValidator.Validate(
+            JsonValue.Create(9_007_199_254_740_993L),
+            new JsonObject { ["const"] = 9_007_199_254_740_992L }));
+
+        // Pattern cache remains bounded and validates repeated + overflow patterns.
+        for (var i = 0; i < 300; i++)
+        {
+            var patSchema = new JsonObject { ["type"] = "string", ["pattern"] = $"^item_{i}$" };
+            Assert.Null(JsonSchemaValidator.Validate(JsonValue.Create($"item_{i}"), patSchema));
+            Assert.NotNull(JsonSchemaValidator.Validate(JsonValue.Create($"other_{i}"), patSchema));
+        }
+    }
+
+    [Fact]
+    public async Task WrapJsonRpcReparentsUnparentedResultClonesParentedAndJsonUtilHandlesOversizedPayloads()
+    {
+        var unparented = new JsonObject { ["ok"] = true };
+        var holder = new JsonObject { ["child"] = new JsonObject { ["v"] = 7 } };
+        var shared = new JsonObject { ["s"] = 9 };
+
+        var send = InspectionServer.WrapJsonRpc((method, _) => method switch
+        {
+            "fresh" => ValueTask.FromResult<JsonNode?>(unparented),
+            "parented" => ValueTask.FromResult<JsonNode?>(holder["child"]),
+            "shared" => ValueTask.FromResult<JsonNode?>(shared),
+            _ => ValueTask.FromResult<JsonNode?>(null),
+        });
+
+        var r1 = await send("{\"jsonrpc\":\"2.0\",\"method\":\"fresh\",\"id\":1}");
+        Assert.Contains("\"ok\":true", r1!, StringComparison.Ordinal);
+        Assert.NotNull(unparented.Parent);
+
+        var r2 = await send("{\"jsonrpc\":\"2.0\",\"method\":\"parented\",\"id\":2}");
+        Assert.Contains("\"v\":7", r2!, StringComparison.Ordinal);
+        Assert.Same(holder, holder["child"]!.Parent);
+
+        var r3a = await send("{\"jsonrpc\":\"2.0\",\"method\":\"shared\",\"id\":3}");
+        var r3b = await send("{\"jsonrpc\":\"2.0\",\"method\":\"shared\",\"id\":4}");
+        Assert.Contains("\"s\":9", r3a!, StringComparison.Ordinal);
+        Assert.Contains("\"s\":9", r3b!, StringComparison.Ordinal);
+
+        // Oversized payload (> 1 MiB) followed by small payload leaves no stale bytes.
+        var big = new string('x', 1_100_000);
+        var bigJson = JsonUtil.ToCompactJson(new JsonObject { ["b"] = big });
+        Assert.Equal(big.Length + 8, bigJson.Length);
+        Assert.Equal("{\"a\":1}", JsonUtil.ToCompactJson(new JsonObject { ["a"] = 1 }));
+        Assert.Equal("null", JsonUtil.ToCompactJson(null));
+    }
+
+    [Fact]
+    public async Task EntityJsonBoundaryRoundTripsSafeNumbersAndHighGenerationStrings()
+    {
+        var link = ComponentDefinition.Define("game.Link", ComponentSchema.Create(("to", FieldSchema.EntityRef.Default(Entity.None))));
+        await using var app = CreateApp(extra: new PluginDefinition("game.link", register: [link]));
+        await app.StartAsync();
+
+        // Values <= 2^53 - 1 stay JSON numbers; values > 2^53 - 1 encode as exact decimal strings.
+        var safe = Entity.FromParts(42u, (1u << 21) - 1u);
+        var safeJson = ValueCodec.EncodeEntityId(safe);
+        Assert.Equal(System.Text.Json.JsonValueKind.Number, safeJson.GetValueKind());
+        Assert.Equal(safe.Raw, safeJson.GetValue<ulong>());
+        Assert.True(ValueCodec.TryDecodeEntityId(safeJson, out var safeBack) && safeBack == safe);
+
+        var noneJson = ValueCodec.EncodeEntityId(Entity.None);
+        Assert.Equal(System.Text.Json.JsonValueKind.String, noneJson.GetValueKind());
+        Assert.Equal(Entity.None.Raw.ToString(System.Globalization.CultureInfo.InvariantCulture), noneJson.GetValue<string>());
+        Assert.True(ValueCodec.TryDecodeEntityId(noneJson, out var noneBack) && noneBack == Entity.None);
+
+        var refSchema = FieldSchema.EntityRef.JsonSchema;
+        Assert.Null(JsonSchemaValidator.Validate(safeJson, refSchema));
+        Assert.Null(JsonSchemaValidator.Validate(noneJson, refSchema));
+
+        // Seed two slots at generation 2^21 -> Raw = 2^53 and 2^53 + 1 (indistinguishable as double!).
+        var s0 = app.World.Spawn();
+        var s1 = app.World.Spawn();
+        app.World.Despawn(s0);
+        app.World.Despawn(s1);
+        app.World.SetDeadSlotGeneration(0u, 1u << 21);
+        app.World.SetDeadSlotGeneration(1u, 1u << 21);
+        var hi0 = app.World.Spawn();
+        var hi1 = app.World.Spawn(link.Init(("to", hi0)));
+        Assert.Equal(9_007_199_254_740_992UL, hi0.Raw);
+        Assert.Equal(9_007_199_254_740_993UL, hi1.Raw);
+
+        // Both string and exact integer forms resolve distinctly.
+        Assert.Equal(hi0, ValueCodec.ResolveEntity(app.World, JsonValue.Create("9007199254740992"), "entity"));
+        Assert.Equal(hi1, ValueCodec.ResolveEntity(app.World, JsonValue.Create("9007199254740993"), "entity"));
+        Assert.Equal(hi1, ValueCodec.ResolveEntity(app.World, JsonNode.Parse("9007199254740993"), "entity"));
+
+        // Numeric SceneId still takes precedence over raw handle string parsing.
+        var named = app.World.Spawn(CoreComponents.SceneId.Init("9007199254740992"));
+        Assert.Equal(named, ValueCodec.ResolveEntity(app.World, JsonValue.Create("9007199254740992"), "entity"));
+        app.World.Despawn(named);
+
+        // RPC world.get_components & world.apply round-trip high-gen entities via string form and inverse ops.
+        var send = app.Inspection!.CreateHandler();
+        var gotRaw = await send("{\"jsonrpc\":\"2.0\",\"method\":\"world.get_components\",\"params\":{\"entity\":\"9007199254740993\"},\"id\":1}");
+        var got = JsonNode.Parse(gotRaw!)!["result"]!;
+        Assert.Equal("9007199254740993", got["entity"]!.GetValue<string>());
+        Assert.Equal("9007199254740992", got["components"]!["game.Link"]!["to"]!.GetValue<string>());
+
+        // Exact integer form on JSON wire also works.
+        var gotNumRaw = await send("{\"jsonrpc\":\"2.0\",\"method\":\"world.get_components\",\"params\":{\"entity\":9007199254740993},\"id\":2}");
+        var gotNum = JsonNode.Parse(gotNumRaw!)!["result"]!;
+        Assert.Equal("9007199254740993", gotNum["entity"]!.GetValue<string>());
+
+        // world.apply insert + inverse restoring Entity.None / high-gen Entity works without precision loss.
+        var applyRaw = await send("{\"jsonrpc\":\"2.0\",\"method\":\"world.apply\",\"params\":{\"ops\":[{\"op\":\"insert\",\"entity\":\"9007199254740993\",\"components\":{\"game.Link\":{\"to\":null}}}]},\"id\":3}");
+        var inv = JsonNode.Parse(applyRaw!)!["result"]!["inverse"]!;
+        Assert.Equal(Entity.None, (Entity)app.World.Get(hi1, link)!["to"]!);
+        var undoReq = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["method"] = "world.apply",
+            ["params"] = new JsonObject { ["ops"] = inv.DeepClone() },
+            ["id"] = 4,
+        };
+        await send(JsonUtil.ToCompactJson(undoReq));
+        Assert.Equal(hi0, (Entity)app.World.Get(hi1, link)!["to"]!);
+    }
+
+    [Fact]
     public async Task InspectionServerHandlesJsonRpc2BatchNotificationsDiscoverReadOnlyAndSubscriptions()
     {
         await using var app = CreateApp();

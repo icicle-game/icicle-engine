@@ -479,4 +479,69 @@ public sealed class AssetAndSceneTests
             Assert.Contains(diffs, d => d.Path == "entities.blank.components.game.Health.hp");
         }
     }
+
+    [Fact]
+    public async Task AssetStoreTryGetGenerationGetStateAndCachedRefSkipDescribeAndTrackLifecycle()
+    {
+        var describeCalls = 0;
+        var kind = AssetKindDefinition.DefineSync(
+            "game.clip",
+            static (bytes, _) => Encoding.UTF8.GetString(bytes),
+            extensions: [".clip"],
+            describe: s =>
+            {
+                describeCalls++;
+                return new JsonObject { ["len"] = s.Length };
+            });
+        var src = MemoryAssetSource.FromText("game.src", new Dictionary<string, string>
+        {
+            ["sfx/hit.clip"] = "bang",
+        });
+        await using var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game.assets", register: [kind, src])]));
+        await app.StartAsync();
+        var store = app.Assets;
+
+        Assert.False(store.TryGetGeneration(AssetHandle.None, out var noneGen));
+        Assert.Equal(0, noneGen);
+        Assert.Null(store.GetState(AssetHandle.None));
+        Assert.False(store.TryGetGeneration(999u, out _));
+        Assert.Null(store.GetState(999u));
+
+        var handle = store.Load("game.clip:sfx/hit.clip");
+        Assert.True(store.TryGetGeneration(handle, out var g1));
+        Assert.Equal(1, g1);
+        Assert.Equal(AssetState.Loading, store.GetState(handle));
+
+        await store.SettledAsync();
+        store.ApplyPending();
+        Assert.Equal(AssetState.Ready, store.GetState(handle));
+        Assert.Equal("game.clip:sfx/hit.clip", ValueCodec.RefOf(app.World, handle));
+        Assert.Equal(0, describeCalls);
+
+        // Reload bumps generation; rename refreshes cached Ref; release transitions state.
+        src.SetText("sfx/hit.clip", "boom");
+        store.Reload("game.clip:sfx/hit.clip");
+        await store.SettledAsync();
+        store.ApplyPending();
+        Assert.True(store.TryGetGeneration(handle, out var g2));
+        Assert.Equal(2, g2);
+
+        await store.MoveFileAsync("sfx/hit.clip", "sfx/boom.clip");
+        Assert.Equal("game.clip:sfx/boom.clip", ValueCodec.RefOf(app.World, handle));
+        Assert.Equal(0, describeCalls);
+
+        Assert.True(store.Release("game.clip:sfx/boom.clip"));
+        store.ApplyPending();
+        Assert.Equal(AssetState.Released, store.GetState(handle));
+
+        // Slot array growth past initial capacity keeps lock-free reads valid.
+        uint lastHandle = 0;
+        for (var i = 0; i < 80; i++)
+            lastHandle = store.Create($"game.clip:#anon/{i}", $"d{i}");
+        store.ApplyPending();
+        Assert.True(store.TryGetGeneration(lastHandle, out var lastGen));
+        Assert.Equal(1, lastGen);
+        Assert.Equal(AssetState.Ready, store.GetState(lastHandle));
+        Assert.True(store.TryGetGeneration(handle, out _));
+    }
 }

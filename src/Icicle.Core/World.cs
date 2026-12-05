@@ -316,8 +316,32 @@ public sealed unsafe class World : IHierarchy, IDisposable
     private byte* _resourceBuffer;
     private readonly object?[] _objectResources;
 
+    private sealed class ArchetypeKeyComparer : IEqualityComparer<int[]>, IAlternateEqualityComparer<ReadOnlySpan<int>, int[]>
+    {
+        public static readonly ArchetypeKeyComparer Instance = new();
+
+        public bool Equals(int[]? x, int[]? y) =>
+            ReferenceEquals(x, y) || (x is not null && y is not null && x.AsSpan().SequenceEqual(y));
+
+        public int GetHashCode(int[] obj) => GetHashCode(obj.AsSpan());
+
+        public bool Equals(ReadOnlySpan<int> alternate, int[] other) => alternate.SequenceEqual(other);
+
+        public int GetHashCode(ReadOnlySpan<int> alternate)
+        {
+            var hash = new HashCode();
+            hash.AddBytes(MemoryMarshal.AsBytes(alternate));
+            return hash.ToHashCode();
+        }
+
+        public int[] Create(ReadOnlySpan<int> alternate) => alternate.ToArray();
+    }
+
     private readonly List<Archetype> _archetypes = [];
-    private readonly Dictionary<string, Archetype> _archetypesByKey = new(StringComparer.Ordinal);
+    private readonly Dictionary<int[], Archetype> _archetypesByKey = new(ArchetypeKeyComparer.Instance);
+    private readonly HashSet<int> _archetypeScratchSet = [];
+    private readonly Stack<ComponentDefinition> _archetypeScratchStack = new();
+    private readonly List<int> _archetypeScratchIds = [];
     private readonly Dictionary<int, Stack<Chunk>> _chunkFreelist = [];
 
     private EntityLocation[] _locations = new EntityLocation[64];
@@ -485,30 +509,51 @@ public sealed unsafe class World : IHierarchy, IDisposable
         return (a, c, r);
     }
 
+    private Archetype GetOrCreateArchetype(ReadOnlySpan<ComponentInit> rawComponents)
+    {
+        for (var i = 0; i < rawComponents.Length; i++)
+            _archetypeScratchStack.Push(rawComponents[i].Component);
+        return GetOrCreateArchetypeFromScratch();
+    }
+
     private Archetype GetOrCreateArchetype(IEnumerable<ComponentDefinition> rawComponents)
     {
-        var expanded = new HashSet<int>();
-        var stack = new Stack<ComponentDefinition>();
-        foreach (var c in rawComponents) stack.Push(c);
-        while (stack.Count > 0)
+        foreach (var c in rawComponents) _archetypeScratchStack.Push(c);
+        return GetOrCreateArchetypeFromScratch();
+    }
+
+    private Archetype GetOrCreateArchetypeFromScratch()
+    {
+        _archetypeScratchSet.Clear();
+        _archetypeScratchIds.Clear();
+        try
         {
-            var c = stack.Pop();
-            var dense = DenseOf(c);
-            if (!expanded.Add(dense)) continue;
-            foreach (var req in c.Requires) stack.Push(req);
+            while (_archetypeScratchStack.Count > 0)
+            {
+                var c = _archetypeScratchStack.Pop();
+                var dense = DenseOf(c);
+                if (!_archetypeScratchSet.Add(dense)) continue;
+                _archetypeScratchIds.Add(dense);
+                foreach (var req in c.Requires) _archetypeScratchStack.Push(req);
+            }
+        }
+        finally
+        {
+            _archetypeScratchStack.Clear();
         }
 
-        var sortedIds = expanded.ToArray();
-        Array.Sort(sortedIds);
-        var key = sortedIds.Length == 0 ? string.Empty : string.Join(',', sortedIds);
-        if (_archetypesByKey.TryGetValue(key, out var existing)) return existing;
+        var span = CollectionsMarshal.AsSpan(_archetypeScratchIds);
+        span.Sort();
+        var lookup = _archetypesByKey.GetAlternateLookup<ReadOnlySpan<int>>();
+        if (lookup.TryGetValue(span, out var existing)) return existing;
 
+        var sortedIds = span.ToArray();
         var comps = new ComponentDefinition[sortedIds.Length];
         for (var i = 0; i < sortedIds.Length; i++) comps[i] = _componentsByDense[sortedIds[i]];
 
         var created = new Archetype(_archetypes.Count, comps, sortedIds, _chunkRows);
         _archetypes.Add(created);
-        _archetypesByKey[key] = created;
+        _archetypesByKey[sortedIds] = created;
         Structure++;
         return created;
     }
@@ -823,11 +868,18 @@ public sealed unsafe class World : IHierarchy, IDisposable
         loc.NextSibling = 0;
         loc.Generation++;
 
-        // Once generation reaches 2^21 the index retires permanently.
+        // Once generation reaches 2^31 the index retires permanently.
         if (loc.Generation < Entity.RetiredGeneration)
         {
             EnqueueFreeIndex(entity.Index);
         }
+    }
+
+    internal void SetDeadSlotGeneration(uint index, uint generation)
+    {
+        if (index >= _nextIndex || _locations[index].ArchetypeIndex >= 0)
+            throw new InvalidOperationException($"Slot {index} must be allocated and dead.");
+        _locations[index].Generation = generation;
     }
 
     private void EmitLifecycle(bool isAdded, Entity entity, ReadOnlySpan<ComponentDefinition> tracked)
@@ -842,7 +894,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
     public Entity Spawn(params ComponentInit[] components)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var archetype = GetOrCreateArchetype(components.Select(ci => ci.Component));
+        var archetype = GetOrCreateArchetype(components.AsSpan());
         var entity = AllocateEntityHandle();
         var (chunk, chunkIdx, row) = AllocateRow(archetype, entity);
         ref var loc = ref _locations[entity.Index];

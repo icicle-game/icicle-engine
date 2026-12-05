@@ -44,11 +44,18 @@ public sealed class EcsTests
         Assert.False(e.IsNone);
         Assert.False(e.IsTemporary);
 
-        Assert.Equal((1u << 21) - 1, Entity.MaxGeneration);
+        Assert.Equal((1u << 31) - 1u, Entity.MaxGeneration);
+        Assert.Equal(1u << 31, Entity.RetiredGeneration);
         Assert.Throws<ArgumentOutOfRangeException>(() => Entity.FromParts(0, Entity.MaxGeneration + 1));
 
+        var highGen = Entity.FromParts(12345u, (1u << 21) + 5u);
+        Assert.Equal(12345u, highGen.Index);
+        Assert.Equal((1u << 21) + 5u, highGen.Generation);
+        Assert.False(highGen.IsNone);
+        Assert.False(highGen.IsTemporary);
+
         Assert.True(Entity.None.IsNone);
-        Assert.Equal(0x001F_FFFF_FFFF_FFFFUL, Entity.None.Raw);
+        Assert.Equal(0x7FFF_FFFF_FFFF_FFFFUL, Entity.None.Raw);
 
         var temp = Entity.Temporary(0);
         Assert.True(temp.IsTemporary);
@@ -145,6 +152,64 @@ public sealed class EcsTests
     }
 
     [Fact]
+    public void FieldSchemaCachesNumericBoundsAndValueCodecEnforcesThemAndFormatsShortestF32()
+    {
+        Assert.Null(FieldSchema.F32.Minimum);
+        Assert.Null(FieldSchema.F32.Maximum);
+        Assert.Equal((double)int.MinValue, FieldSchema.I32.Minimum);
+        Assert.Equal((double)int.MaxValue, FieldSchema.I32.Maximum);
+        Assert.Equal(0.0, FieldSchema.U32.Minimum);
+        Assert.Equal((double)uint.MaxValue, FieldSchema.U32.Maximum);
+
+        var clamped = FieldSchema.F32.Bounds(min: -1.5, max: 2.5).Default(0.5f).Label("Clamped");
+        Assert.Equal(-1.5, clamped.Minimum);
+        Assert.Equal(2.5, clamped.Maximum);
+
+        var minOnly = FieldSchema.F32.Bounds(min: 0.0);
+        var maxOnly = FieldSchema.F32.Bounds(max: 10.0);
+        var vecBounded = FieldSchema.Vec2f.Bounds(min: 0.0, max: 1.0);
+        Assert.Equal(0.0, vecBounded.Element!.Minimum);
+        Assert.Equal(1.0, vecBounded.Element!.Maximum);
+
+        var schema = ComponentSchema.Create(
+            ("clamped", clamped),
+            ("minOnly", minOnly),
+            ("maxOnly", maxOnly),
+            ("count", FieldSchema.I32.Bounds(min: 1, max: 5)),
+            ("uv", vecBounded));
+
+        var ok = ValueCodec.DecodeFields(
+            schema,
+            new JsonObject
+            {
+                ["clamped"] = 2.5,
+                ["minOnly"] = 0.0,
+                ["maxOnly"] = 10.0,
+                ["count"] = 3,
+                ["uv"] = new JsonArray(0.25, 0.75),
+            },
+            "c",
+            static (_, _) => Entity.None);
+        Assert.Equal(2.5f, (float)ok["clamped"]!);
+        Assert.Equal(3, (int)ok["count"]!);
+        Assert.Equal(new[] { 0.25f, 0.75f }, (float[])ok["uv"]!);
+
+        Assert.Throws<SceneError>(() => ValueCodec.DecodeFields(schema, new JsonObject { ["clamped"] = 3.0 }, "c", static (_, _) => Entity.None));
+        Assert.Throws<SceneError>(() => ValueCodec.DecodeFields(schema, new JsonObject { ["minOnly"] = -0.1 }, "c", static (_, _) => Entity.None));
+        Assert.Throws<SceneError>(() => ValueCodec.DecodeFields(schema, new JsonObject { ["maxOnly"] = 10.1 }, "c", static (_, _) => Entity.None));
+        Assert.Throws<SceneError>(() => ValueCodec.DecodeFields(schema, new JsonObject { ["count"] = 6 }, "c", static (_, _) => Entity.None));
+        Assert.Throws<SceneError>(() => ValueCodec.DecodeFields(schema, new JsonObject { ["uv"] = new JsonArray(0.5, 1.5) }, "c", static (_, _) => Entity.None));
+
+        Assert.Equal(0.1, ValueCodec.ShortestF32(0.1f));
+        Assert.Equal(42.0, ValueCodec.ShortestF32(42f));
+        Assert.Equal(16_777_216.0, ValueCodec.ShortestF32(16_777_216f));
+        Assert.True(double.IsNegative(ValueCodec.ShortestF32(-0.0f)));
+        Assert.True(double.IsNaN(ValueCodec.ShortestF32(float.NaN)));
+        Assert.True(double.IsPositiveInfinity(ValueCodec.ShortestF32(float.PositiveInfinity)));
+        Assert.Equal(1f / 3f, (float)ValueCodec.ShortestF32(1f / 3f));
+    }
+
+    [Fact]
     public void WorldHandlesSoaChunksSwapRemoveRecyclingAndRequiredComponents()
     {
         var baseComp = ComponentDefinition.Define(
@@ -202,6 +267,16 @@ public sealed class EcsTests
         // Despawn remaining entities in topComp archetype drops empty chunks to freelist.
         for (var i = 1; i < 6; i++) world.Despawn(spawned[i]);
         Assert.Empty(world.Archetypes.Single(a => a.Has(topComp)).Chunks);
+
+        // Structural archetype key matches regardless of component order/duplicates and recovers from bad spawn.
+        var unreg = ComponentDefinition.DefineTag("game.Unregistered");
+        Assert.Throws<KeyNotFoundException>(() => world.Spawn(tag.Init(), unreg.Init()));
+        var archCountBefore = world.Archetypes.Count;
+        var a1 = world.Spawn(tag.Init(), baseComp.Init(("scale", 3f)));
+        var a2 = world.Spawn(baseComp.Init(("scale", 4f)), tag.Init(), tag.Init());
+        Assert.Equal(archCountBefore + 1, world.Archetypes.Count);
+        Assert.Equal(3f, (float)world.Get(a1, baseComp)!["scale"]!);
+        Assert.Equal(4f, (float)world.Get(a2, baseComp)!["scale"]!);
     }
 
     [Fact]
@@ -209,15 +284,30 @@ public sealed class EcsTests
     {
         var reg = BuildRegistry(CoreComponents.ChildOf);
         using var world = new World(reg);
-        var retiredCount = 1u << 21;
-        Entity last = default;
-        for (uint g = 0; g < retiredCount; g++)
-        {
-            last = world.Spawn();
-            world.Despawn(last);
-        }
-        Assert.Equal(0u, last.Index);
-        Assert.Equal(Entity.MaxGeneration, last.Generation);
+
+        var first = world.Spawn();
+        world.Despawn(first);
+
+        // Slot 0 continues recycling seamlessly past 2^21.
+        world.SetDeadSlotGeneration(0u, (1u << 21) - 1u);
+        var before21 = world.Spawn();
+        Assert.Equal((0u, (1u << 21) - 1u), (before21.Index, before21.Generation));
+        world.Despawn(before21);
+        var after21 = world.Spawn();
+        Assert.Equal((0u, 1u << 21), (after21.Index, after21.Generation));
+        Assert.True(world.Alive(after21));
+        Assert.False(world.Alive(before21));
+        world.Despawn(after21);
+
+        // Once generation reaches MaxGeneration (2^31 - 1) and despawns, slot 0 retires permanently.
+        world.SetDeadSlotGeneration(0u, Entity.MaxGeneration - 1u);
+        var penult = world.Spawn();
+        Assert.Equal((0u, Entity.MaxGeneration - 1u), (penult.Index, penult.Generation));
+        world.Despawn(penult);
+
+        var last = world.Spawn();
+        Assert.Equal((0u, Entity.MaxGeneration), (last.Index, last.Generation));
+        world.Despawn(last);
 
         var next = world.Spawn();
         Assert.Equal(1u, next.Index);
