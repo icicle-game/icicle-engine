@@ -8,6 +8,7 @@ public sealed class PackageGraphTests
     private static readonly Dictionary<string, string[]> AllowedEdges = new(StringComparer.Ordinal)
     {
         ["Icicle.Core"] = [],
+        ["Icicle.Generators"] = [],
         ["Icicle.Audio"] = ["Icicle.Core"],
         ["Icicle.Gpu"] = [],
         ["Icicle.Text"] = ["Icicle.Core"],

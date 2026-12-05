@@ -41,6 +41,10 @@ public sealed class BepuPhysicsWorld : IPhysicsWorld
     private readonly List<ContactEndEvent> _pendingEnded = [];
     private readonly List<Entity> _newlySleeping = [];
     private readonly List<CharacterStepResult> _characterResults = [];
+    private readonly Dictionary<(ulong A, ulong B), RawContactRecord> _seenThisStep = [];
+    private readonly HashSet<(uint, uint)> _seenBouncePairs = [];
+    private readonly List<PendingBounce> _bounceScratch = [];
+    private readonly List<(ulong A, ulong B)> _endedKeysScratch = [];
 
     private uint _nextHandle = 1u;
     private bool _disposed;
@@ -213,16 +217,16 @@ public sealed class BepuPhysicsWorld : IPhysicsWorld
         // Emit ended events immediately for any active pairs involving this removed entity.
         if (_activeContacts.Count > 0)
         {
-            var removed = new List<(ulong A, ulong B)>();
+            _endedKeysScratch.Clear();
             foreach (var (key, ev) in _activeContacts)
             {
                 if (ev.A == entity || ev.B == entity)
                 {
-                    removed.Add(key);
+                    _endedKeysScratch.Add(key);
                     _pendingEnded.Add(ev);
                 }
             }
-            foreach (var k in removed) _activeContacts.Remove(k);
+            foreach (var k in _endedKeysScratch) _activeContacts.Remove(k);
         }
     }
 
@@ -407,7 +411,7 @@ public sealed class BepuPhysicsWorld : IPhysicsWorld
         _characters.Step(dt, _shared.Gravity, _characterResults);
 
         _shared.ClearWorkerScratch();
-        var seenThisStep = new Dictionary<(ulong A, ulong B), RawContactRecord>();
+        _seenThisStep.Clear();
 
         _shared.SubstepDt = subDt;
         for (var s = 0; s < steps; s++)
@@ -416,10 +420,10 @@ public sealed class BepuPhysicsWorld : IPhysicsWorld
             _simulation.Timestep(subDt, _dispatcher);
             ApplyRestitutionRebounds();
             ClampPlanarBodies();
-            MergeWorkerContacts(seenThisStep);
+            MergeWorkerContacts(_seenThisStep);
         }
 
-        ReconcileContacts(seenThisStep);
+        ReconcileContacts(_seenThisStep);
 
         _newlySleeping.Clear();
         foreach (var e in _wasAwake)
@@ -433,10 +437,13 @@ public sealed class BepuPhysicsWorld : IPhysicsWorld
 
     private void ApplyRestitutionRebounds()
     {
-        var seenPairs = new HashSet<(uint, uint)>();
-        var list = new List<PendingBounce>();
+        var list = _bounceScratch;
+        list.Clear();
         foreach (var bucket in _shared.WorkerBounces) list.AddRange(bucket);
         if (list.Count == 0) return;
+
+        var seenPairs = _seenBouncePairs;
+        seenPairs.Clear();
 
         // Sort deterministically by raw packed CollidableReference values for multithread reproducibility.
         list.Sort(static (x, y) =>
@@ -538,7 +545,7 @@ public sealed class BepuPhysicsWorld : IPhysicsWorld
 
         if (_activeContacts.Count > 0)
         {
-            List<(ulong, ulong)>? endedKeys = null;
+            _endedKeysScratch.Clear();
             foreach (var (key, ev) in _activeContacts)
             {
                 if (seen.ContainsKey(key)) continue;
@@ -546,13 +553,12 @@ public sealed class BepuPhysicsWorld : IPhysicsWorld
                 var aliveB = _bodies.ContainsKey(ev.B);
                 // Preserve sleeping resting pairs until either body wakes or is destroyed.
                 if (aliveA && aliveB && !IsBodyAwake(ev.A) && !IsBodyAwake(ev.B)) continue;
-                endedKeys ??= [];
-                endedKeys.Add(key);
+                _endedKeysScratch.Add(key);
                 _pendingEnded.Add(ev);
             }
-            if (endedKeys is not null)
+            for (var i = 0; i < _endedKeysScratch.Count; i++)
             {
-                foreach (var k in endedKeys) _activeContacts.Remove(k);
+                _activeContacts.Remove(_endedKeysScratch[i]);
             }
         }
     }
@@ -756,6 +762,10 @@ public sealed class BepuPhysicsWorld : IPhysicsWorld
         _pendingStarted.Clear();
         _pendingEnded.Clear();
         _pendingForces.Clear();
+        _seenThisStep.Clear();
+        _seenBouncePairs.Clear();
+        _bounceScratch.Clear();
+        _endedKeysScratch.Clear();
         _simulation.Dispose();
         _dispatcher?.Dispose();
         _pool.Clear();

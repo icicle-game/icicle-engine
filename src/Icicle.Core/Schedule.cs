@@ -213,7 +213,7 @@ public sealed record SystemAccess(
                     break;
                 case SystemParamKind.Resource:
                     (p.IsWrite ? write : read).Add(p.Resource!.Id);
-                    if (p.Resource.IsObject) pinned = true;
+                    if (p.Resource.IsObject && (p.IsWrite || !p.Resource.ThreadSafe)) pinned = true;
                     break;
             }
         }
@@ -272,9 +272,15 @@ public sealed class SystemContext
         CurrentSlice = slice;
     }
 
-    public uint Tick { get; }
-    public QuerySlice? CurrentSlice { get; }
+    public uint Tick { get; private set; }
+    public QuerySlice? CurrentSlice { get; private set; }
     internal World InternalWorld => _world;
+
+    internal void Reset(uint tick, QuerySlice? slice)
+    {
+        Tick = tick;
+        CurrentSlice = slice;
+    }
 
     public Query Query(string name) => _queries[name];
 
@@ -300,6 +306,21 @@ public sealed class SystemContext
         if (val is null)
             throw new InvalidOperationException($"Resource \"{def.Id}\" has not been inserted.");
         return val;
+    }
+
+    public bool TryResource<T>(string name, out T value) where T : class
+    {
+        var def = _resources[name];
+        if (!def.IsObject)
+            throw new InvalidOperationException($"Resource \"{def.Id}\" is a POD Resource; use ResourceWords or ReadResource.");
+        var val = _world.GetObjectResource<T>(def);
+        if (val is null)
+        {
+            value = null!;
+            return false;
+        }
+        value = val;
+        return true;
     }
 
     public Dictionary<string, object?> ReadResource(string name) => _world.GetResource(_resources[name]);

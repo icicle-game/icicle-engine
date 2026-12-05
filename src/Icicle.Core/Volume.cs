@@ -126,10 +126,36 @@ public sealed class VolumeOverlapState
     public static ResourceDefinition Resource { get; } =
         ResourceDefinition.DefineObject<VolumeOverlapState>("icicle.VolumeOverlapState", state: false);
 
+    internal readonly record struct TriggerEntry(Entity Entity, uint FilterMask, uint Flags, float Cooldown, VolumeData Vol, float[] Mat);
+    internal readonly record struct KillEntry(Entity Entity, uint FilterMask, float Dps, VolumeData Vol, float[] Mat);
+
     public double Elapsed { get; set; }
-    public Dictionary<(Entity Volume, Entity Target), VolumeOverlap> Active { get; } = [];
+    public Dictionary<(Entity Volume, Entity Target), VolumeOverlap> Active { get; private set; } = [];
     public HashSet<Entity> FiredOnce { get; } = [];
     public Dictionary<(Entity Volume, Entity Target), double> LastEnter { get; } = [];
+
+    internal Dictionary<(Entity Volume, Entity Target), VolumeOverlap> NextActive = [];
+    internal readonly List<(Entity Entity, uint Mask, Vector3 Pos)> TargetsScratch = [];
+    internal readonly List<TriggerEntry> TriggersScratch = [];
+    internal readonly List<KillEntry> KillsScratch = [];
+    internal readonly HashSet<Entity> LiveTriggersScratch = [];
+    internal readonly List<VolumeOverlap> EntersScratch = [];
+    internal readonly List<VolumeOverlap> StaysScratch = [];
+    internal readonly List<VolumeOverlap> ExitsScratch = [];
+    internal readonly List<(Entity Volume, Entity Target)> StaleLastEnterScratch = [];
+    internal readonly List<float[]> MatrixPool = [];
+
+    internal void SwapActive()
+    {
+        (Active, NextActive) = (NextActive, Active);
+        NextActive.Clear();
+    }
+
+    internal float[] RentMatrix(int slot)
+    {
+        while (MatrixPool.Count <= slot) MatrixPool.Add(new float[12]);
+        return MatrixPool[slot];
+    }
 }
 
 /// <summary>World-meter signed distance, smoothstep blend weight, AABB, and active volume queries.</summary>
@@ -344,6 +370,91 @@ public static class VolumePlugin
         "icicle.EditorMetadata",
     };
 
+    private static readonly int VolShapeOff = VolumeComponents.Volume.Schema.GetField("shape").WordOffset;
+    private static readonly int VolHeOff = VolumeComponents.Volume.Schema.GetField("halfExtents").WordOffset;
+    private static readonly uint[] VolHeMask = VolumeComponents.Volume.Schema.GetField("halfExtents").Field.Mask!;
+    private static readonly int VolRadiusOff = VolumeComponents.Volume.Schema.GetField("radius").WordOffset;
+    private static readonly uint VolRadiusMask = VolumeComponents.Volume.Schema.GetField("radius").Field.Mask![0];
+    private static readonly int VolHalfHeightOff = VolumeComponents.Volume.Schema.GetField("halfHeight").WordOffset;
+    private static readonly uint VolHalfHeightMask = VolumeComponents.Volume.Schema.GetField("halfHeight").Field.Mask![0];
+    private static readonly int VolPriorityOff = VolumeComponents.Volume.Schema.GetField("priority").WordOffset;
+    private static readonly int VolBlendOff = VolumeComponents.Volume.Schema.GetField("blendRadius").WordOffset;
+    private static readonly int VolWeightOff = VolumeComponents.Volume.Schema.GetField("weight").WordOffset;
+    private static readonly uint VolWeightMask = VolumeComponents.Volume.Schema.GetField("weight").Field.Mask![0];
+    private static readonly int VolChannelOff = VolumeComponents.Volume.Schema.GetField("channel").WordOffset;
+    private static readonly uint VolChannelMask = VolumeComponents.Volume.Schema.GetField("channel").Field.Mask![0];
+    private static readonly int VolFlagsOff = VolumeComponents.Volume.Schema.GetField("flags").WordOffset;
+    private static readonly uint VolFlagsMask = VolumeComponents.Volume.Schema.GetField("flags").Field.Mask![0];
+
+    private static readonly int TargetMaskOff = VolumeComponents.VolumeTarget.Schema.GetField("mask").WordOffset;
+    private static readonly uint TargetMaskDefault = VolumeComponents.VolumeTarget.Schema.GetField("mask").Field.Mask![0];
+
+    private static readonly int TrigFilterOff = VolumeComponents.TriggerVolume.Schema.GetField("filterMask").WordOffset;
+    private static readonly uint TrigFilterMask = VolumeComponents.TriggerVolume.Schema.GetField("filterMask").Field.Mask![0];
+    private static readonly int TrigFlagsOff = VolumeComponents.TriggerVolume.Schema.GetField("flags").WordOffset;
+    private static readonly int TrigCooldownOff = VolumeComponents.TriggerVolume.Schema.GetField("cooldown").WordOffset;
+
+    private static readonly int KillFilterOff = VolumeComponents.KillVolume.Schema.GetField("filterMask").WordOffset;
+    private static readonly uint KillFilterMask = VolumeComponents.KillVolume.Schema.GetField("filterMask").Field.Mask![0];
+    private static readonly int KillDpsOff = VolumeComponents.KillVolume.Schema.GetField("damagePerSecond").WordOffset;
+
+    private static readonly uint TfRotWMask = CoreComponents.Transform.Schema.GetField("rotation").Field.Mask![3];
+    private static readonly uint[] TfScaleMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask!;
+
+    private static VolumeData ReadVolumeData(ReadOnlySpan<uint> words, ReadOnlySpan<float> floats, int baseW)
+    {
+        var shapeIdx = words[baseW + VolShapeOff];
+        var shape = shapeIdx < (uint)VolumeComponents.Shapes.Count ? VolumeComponents.Shapes[(int)shapeIdx] : "box";
+        return new VolumeData(
+            shape,
+            new Vector3(
+                BitConverter.UInt32BitsToSingle(words[baseW + VolHeOff] ^ VolHeMask[0]),
+                BitConverter.UInt32BitsToSingle(words[baseW + VolHeOff + 1] ^ VolHeMask[1]),
+                BitConverter.UInt32BitsToSingle(words[baseW + VolHeOff + 2] ^ VolHeMask[2])),
+            BitConverter.UInt32BitsToSingle(words[baseW + VolRadiusOff] ^ VolRadiusMask),
+            BitConverter.UInt32BitsToSingle(words[baseW + VolHalfHeightOff] ^ VolHalfHeightMask),
+            unchecked((int)words[baseW + VolPriorityOff]),
+            floats[baseW + VolBlendOff],
+            BitConverter.UInt32BitsToSingle(words[baseW + VolWeightOff] ^ VolWeightMask),
+            words[baseW + VolChannelOff] ^ VolChannelMask,
+            words[baseW + VolFlagsOff] ^ VolFlagsMask);
+    }
+
+    private static void ReadMatrixInto(ReadOnlySpan<float> gtFloats, int gtBase, ReadOnlySpan<uint> tfWords, ReadOnlySpan<float> tfFloats, int tfBase, Span<float> dst)
+    {
+        var nonZero = false;
+        for (var i = 0; i < 12; i++)
+        {
+            var v = gtFloats[gtBase + i];
+            dst[i] = v;
+            if (v != 0f) nonZero = true;
+        }
+        if (nonZero) return;
+
+        var x = tfFloats[tfBase + 4];
+        var y = tfFloats[tfBase + 5];
+        var z = tfFloats[tfBase + 6];
+        var w = BitConverter.UInt32BitsToSingle(tfWords[tfBase + 7] ^ TfRotWMask);
+        var sx = BitConverter.UInt32BitsToSingle(tfWords[tfBase + 8] ^ TfScaleMask[0]);
+        var sy = BitConverter.UInt32BitsToSingle(tfWords[tfBase + 9] ^ TfScaleMask[1]);
+        var sz = BitConverter.UInt32BitsToSingle(tfWords[tfBase + 10] ^ TfScaleMask[2]);
+        float xx = x * x, yy = y * y, zz = z * z;
+        float xy = x * y, xz = x * z, yz = y * z;
+        float wx = w * x, wy = w * y, wz = w * z;
+        dst[0] = (1f - 2f * (yy + zz)) * sx;
+        dst[1] = (2f * (xy - wz)) * sy;
+        dst[2] = (2f * (xz + wy)) * sz;
+        dst[3] = tfFloats[tfBase];
+        dst[4] = (2f * (xy + wz)) * sx;
+        dst[5] = (1f - 2f * (xx + zz)) * sy;
+        dst[6] = (2f * (yz - wx)) * sz;
+        dst[7] = tfFloats[tfBase + 1];
+        dst[8] = (2f * (xz - wy)) * sx;
+        dst[9] = (2f * (yz + wx)) * sy;
+        dst[10] = (1f - 2f * (xx + yy)) * sz;
+        dst[11] = tfFloats[tfBase + 2];
+    }
+
     public static SystemSetDefinition VolumeSet { get; } = new(
         VolumeSetId,
         new Anchors(After: [TransformPlugin.TransformSetId]));
@@ -368,105 +479,221 @@ public static class VolumePlugin
         run: static ctx =>
         {
             var state = ctx.Resource<VolumeOverlapState>("state");
-            var dt = (float)ctx.ReadResource("time")["dt"]!;
+            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
             state.Elapsed += dt;
 
-            var targets = new List<(Entity Entity, uint Mask, Vector3 Pos)>();
-            ctx.Query("targets").ForEach((e, row) =>
+            var triggersQ = ctx.Query("triggers");
+            var killsQ = ctx.Query("kills");
+            var hasTriggers = triggersQ.Any();
+            var hasKills = killsQ.Any();
+            if (!hasTriggers && !hasKills &&
+                state.Active.Count == 0 && state.FiredOnce.Count == 0 && state.LastEnter.Count == 0)
             {
-                var m = VolumeMath.MatrixFromCursor(row);
-                var mask = row.GetField<uint>(VolumeComponents.VolumeTarget, "mask");
-                targets.Add((e, mask, new Vector3(m[3], m[7], m[11])));
-            });
-            targets.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
+                return;
+            }
 
-            var triggers = new List<(Entity Entity, uint FilterMask, uint Flags, float Cooldown, VolumeData Vol, float[] Mat)>();
-            ctx.Query("triggers").ForEach((e, row) =>
+            var targets = state.TargetsScratch;
+            targets.Clear();
+            ctx.Query("targets").ForEachChunk((chunk, from, to) =>
             {
-                var tRec = row.Read(VolumeComponents.TriggerVolume)!;
-                var vRec = row.Read(VolumeComponents.Volume)!;
-                triggers.Add((e, (uint)tRec["filterMask"]!, (uint)tRec["flags"]!, (float)tRec["cooldown"]!, VolumeData.FromRecord(vRec), VolumeMath.MatrixFromCursor(row)));
-            });
-            triggers.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
-
-            var liveTriggers = triggers.Select(static t => t.Entity).ToHashSet();
-            state.FiredOnce.RemoveWhere(e => !liveTriggers.Contains(e));
-
-            var nextActive = new Dictionary<(Entity, Entity), VolumeOverlap>();
-            var enters = new List<VolumeOverlap>();
-            var stays = new List<VolumeOverlap>();
-
-            foreach (var (ve, filterMask, trigFlags, cooldown, vol, mat) in triggers)
-            {
-                if (!vol.IsEnabled) continue;
-                var once = (trigFlags & (uint)TriggerVolumeFlags.Once) != 0u;
-                foreach (var (te, tMask, tPos) in targets)
+                if (!chunk.TryGetColumn(VolumeComponents.VolumeTarget, out var vtCol) ||
+                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var tfCol))
+                    return;
+                var vtWords = vtCol.Words; var vtStride = vtCol.StrideWords;
+                var gtFloats = gtCol.Floats; var gtStride = gtCol.StrideWords;
+                var tfWords = tfCol.Words; var tfFloats = tfCol.Floats; var tfStride = tfCol.StrideWords;
+                var entities = chunk.Entities;
+                Span<float> mat = stackalloc float[12];
+                for (var row = from; row < to; row++)
                 {
-                    if ((tMask & filterMask) == 0u) continue;
-                    var inside = vol.IsUnbound || VolumeMath.EvaluateVolumeSdf(tPos, mat, vol) <= 0.0;
+                    ReadMatrixInto(gtFloats, row * gtStride, tfWords, tfFloats, row * tfStride, mat);
+                    var mask = vtWords[row * vtStride + TargetMaskOff] ^ TargetMaskDefault;
+                    targets.Add((entities[row], mask, new Vector3(mat[3], mat[7], mat[11])));
+                }
+            });
+            if (targets.Count > 1) targets.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
+
+            var matSlot = 0;
+            var triggers = state.TriggersScratch;
+            var liveTriggers = state.LiveTriggersScratch;
+            triggers.Clear();
+            liveTriggers.Clear();
+            if (hasTriggers)
+            {
+                triggersQ.ForEachChunk((chunk, from, to) =>
+                {
+                    if (!chunk.TryGetColumn(VolumeComponents.TriggerVolume, out var tvCol) ||
+                        !chunk.TryGetColumn(VolumeComponents.Volume, out var vCol) ||
+                        !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
+                        !chunk.TryGetColumn(CoreComponents.Transform, out var tfCol))
+                        return;
+                    var tvWords = tvCol.Words; var tvFloats = tvCol.Floats; var tvStride = tvCol.StrideWords;
+                    var vWords = vCol.Words; var vFloats = vCol.Floats; var vStride = vCol.StrideWords;
+                    var gtFloats = gtCol.Floats; var gtStride = gtCol.StrideWords;
+                    var tfWords = tfCol.Words; var tfFloats = tfCol.Floats; var tfStride = tfCol.StrideWords;
+                    var entities = chunk.Entities;
+                    for (var row = from; row < to; row++)
+                    {
+                        var e = entities[row];
+                        var tb = row * tvStride;
+                        var mat = state.RentMatrix(matSlot++);
+                        ReadMatrixInto(gtFloats, row * gtStride, tfWords, tfFloats, row * tfStride, mat);
+                        triggers.Add(new VolumeOverlapState.TriggerEntry(
+                            e,
+                            tvWords[tb + TrigFilterOff] ^ TrigFilterMask,
+                            tvWords[tb + TrigFlagsOff],
+                            tvFloats[tb + TrigCooldownOff],
+                            ReadVolumeData(vWords, vFloats, row * vStride),
+                            mat));
+                        liveTriggers.Add(e);
+                    }
+                });
+                if (triggers.Count > 1) triggers.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
+            }
+
+            if (state.FiredOnce.Count > 0)
+            {
+                state.FiredOnce.RemoveWhere(e => !liveTriggers.Contains(e));
+            }
+
+            var nextActive = state.NextActive;
+            var enters = state.EntersScratch;
+            var stays = state.StaysScratch;
+            var exits = state.ExitsScratch;
+            nextActive.Clear();
+            enters.Clear();
+            stays.Clear();
+            exits.Clear();
+
+            for (var ti = 0; ti < triggers.Count; ti++)
+            {
+                var tr = triggers[ti];
+                if (!tr.Vol.IsEnabled) continue;
+                var once = (tr.Flags & (uint)TriggerVolumeFlags.Once) != 0u;
+                for (var j = 0; j < targets.Count; j++)
+                {
+                    var (te, tMask, tPos) = targets[j];
+                    if ((tMask & tr.FilterMask) == 0u) continue;
+                    var inside = tr.Vol.IsUnbound || VolumeMath.EvaluateVolumeSdf(tPos, tr.Mat, tr.Vol) <= 0.0;
                     if (!inside) continue;
-                    var key = (ve, te);
-                    var msg = new VolumeOverlap(ve, te, vol.Channel);
+                    var key = (tr.Entity, te);
+                    var msg = new VolumeOverlap(tr.Entity, te, tr.Vol.Channel);
                     if (state.Active.ContainsKey(key))
                     {
                         nextActive[key] = msg;
                         stays.Add(msg);
                         continue;
                     }
-                    if (once && state.FiredOnce.Contains(ve)) continue;
-                    if (cooldown > 0f && state.LastEnter.TryGetValue(key, out var prev) && state.Elapsed - prev < cooldown)
+                    if (once && state.FiredOnce.Contains(tr.Entity)) continue;
+                    if (tr.Cooldown > 0f && state.LastEnter.TryGetValue(key, out var prev) && state.Elapsed - prev < tr.Cooldown)
                         continue;
                     nextActive[key] = msg;
                     state.LastEnter[key] = state.Elapsed;
-                    if (once) state.FiredOnce.Add(ve);
+                    if (once) state.FiredOnce.Add(tr.Entity);
                     enters.Add(msg);
                 }
             }
 
-            var exits = new List<VolumeOverlap>();
             foreach (var (k, prev) in state.Active)
             {
                 if (!nextActive.ContainsKey(k)) exits.Add(prev);
             }
-            exits.Sort(static (a, b) =>
+            if (exits.Count > 1)
             {
-                var cmp = a.Volume.Raw.CompareTo(b.Volume.Raw);
-                return cmp != 0 ? cmp : a.Target.Raw.CompareTo(b.Target.Raw);
-            });
+                exits.Sort(static (a, b) =>
+                {
+                    var cmp = a.Volume.Raw.CompareTo(b.Volume.Raw);
+                    return cmp != 0 ? cmp : a.Target.Raw.CompareTo(b.Target.Raw);
+                });
+            }
 
-            state.Active.Clear();
-            foreach (var (k, v) in nextActive) state.Active[k] = v;
-            foreach (var k in state.LastEnter.Keys.Where(k => !liveTriggers.Contains(k.Volume)).ToArray())
-                state.LastEnter.Remove(k);
+            state.SwapActive();
 
-            var enteredWriter = ctx.MessagesWriter("entered");
-            var stayedWriter = ctx.MessagesWriter("stayed");
-            var exitedWriter = ctx.MessagesWriter("exited");
-            foreach (var m in enters) enteredWriter.Write(("volume", m.Volume), ("target", m.Target), ("channel", m.Channel));
-            foreach (var m in stays) stayedWriter.Write(("volume", m.Volume), ("target", m.Target), ("channel", m.Channel));
-            foreach (var m in exits) exitedWriter.Write(("volume", m.Volume), ("target", m.Target), ("channel", m.Channel));
-
-            var kills = new List<(Entity Entity, uint FilterMask, float Dps, VolumeData Vol, float[] Mat)>();
-            ctx.Query("kills").ForEach((e, row) =>
+            if (state.LastEnter.Count > 0)
             {
-                var kRec = row.Read(VolumeComponents.KillVolume)!;
-                var vRec = row.Read(VolumeComponents.Volume)!;
-                kills.Add((e, (uint)kRec["filterMask"]!, (float)kRec["damagePerSecond"]!, VolumeData.FromRecord(vRec), VolumeMath.MatrixFromCursor(row)));
+                var stale = state.StaleLastEnterScratch;
+                stale.Clear();
+                foreach (var k in state.LastEnter.Keys)
+                {
+                    if (!liveTriggers.Contains(k.Volume)) stale.Add(k);
+                }
+                for (var si = 0; si < stale.Count; si++) state.LastEnter.Remove(stale[si]);
+            }
+
+            if (enters.Count > 0)
+            {
+                var enteredWriter = ctx.MessagesWriter("entered");
+                for (var i = 0; i < enters.Count; i++)
+                {
+                    var m = enters[i];
+                    enteredWriter.Write(("volume", m.Volume), ("target", m.Target), ("channel", m.Channel));
+                }
+            }
+            if (stays.Count > 0)
+            {
+                var stayedWriter = ctx.MessagesWriter("stayed");
+                for (var i = 0; i < stays.Count; i++)
+                {
+                    var m = stays[i];
+                    stayedWriter.Write(("volume", m.Volume), ("target", m.Target), ("channel", m.Channel));
+                }
+            }
+            if (exits.Count > 0)
+            {
+                var exitedWriter = ctx.MessagesWriter("exited");
+                for (var i = 0; i < exits.Count; i++)
+                {
+                    var m = exits[i];
+                    exitedWriter.Write(("volume", m.Volume), ("target", m.Target), ("channel", m.Channel));
+                }
+            }
+
+            if (!hasKills || targets.Count == 0) return;
+
+            var kills = state.KillsScratch;
+            kills.Clear();
+            killsQ.ForEachChunk((chunk, from, to) =>
+            {
+                if (!chunk.TryGetColumn(VolumeComponents.KillVolume, out var kvCol) ||
+                    !chunk.TryGetColumn(VolumeComponents.Volume, out var vCol) ||
+                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var tfCol))
+                    return;
+                var kvWords = kvCol.Words; var kvFloats = kvCol.Floats; var kvStride = kvCol.StrideWords;
+                var vWords = vCol.Words; var vFloats = vCol.Floats; var vStride = vCol.StrideWords;
+                var gtFloats = gtCol.Floats; var gtStride = gtCol.StrideWords;
+                var tfWords = tfCol.Words; var tfFloats = tfCol.Floats; var tfStride = tfCol.StrideWords;
+                var entities = chunk.Entities;
+                for (var row = from; row < to; row++)
+                {
+                    var kb = row * kvStride;
+                    var mat = state.RentMatrix(matSlot++);
+                    ReadMatrixInto(gtFloats, row * gtStride, tfWords, tfFloats, row * tfStride, mat);
+                    kills.Add(new VolumeOverlapState.KillEntry(
+                        entities[row],
+                        kvWords[kb + KillFilterOff] ^ KillFilterMask,
+                        kvFloats[kb + KillDpsOff],
+                        ReadVolumeData(vWords, vFloats, row * vStride),
+                        mat));
+                }
             });
-            kills.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
+            if (kills.Count > 1) kills.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
 
             var hazardWriter = ctx.MessagesWriter("hazard");
-            foreach (var (ke, filterMask, dps, vol, mat) in kills)
+            for (var ki = 0; ki < kills.Count; ki++)
             {
-                if (!vol.IsEnabled) continue;
-                var lethal = dps <= 0f ? 1u : 0u;
-                var dmg = lethal == 1u ? 0f : dps * dt;
-                foreach (var (te, tMask, tPos) in targets)
+                var k = kills[ki];
+                if (!k.Vol.IsEnabled) continue;
+                var lethal = k.Dps <= 0f ? 1u : 0u;
+                var dmg = lethal == 1u ? 0f : k.Dps * dt;
+                for (var j = 0; j < targets.Count; j++)
                 {
-                    if ((tMask & filterMask) == 0u) continue;
-                    if (vol.IsUnbound || VolumeMath.EvaluateVolumeSdf(tPos, mat, vol) <= 0.0)
+                    var (te, tMask, tPos) = targets[j];
+                    if ((tMask & k.FilterMask) == 0u) continue;
+                    if (k.Vol.IsUnbound || VolumeMath.EvaluateVolumeSdf(tPos, k.Mat, k.Vol) <= 0.0)
                     {
-                        hazardWriter.Write(("volume", ke), ("target", te), ("damage", dmg), ("lethal", lethal));
+                        hazardWriter.Write(("volume", k.Entity), ("target", te), ("damage", dmg), ("lethal", lethal));
                     }
                 }
             }

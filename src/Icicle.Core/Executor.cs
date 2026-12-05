@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.ExceptionServices;
 using System.Text.Json.Nodes;
@@ -71,20 +72,92 @@ internal sealed class SliceOutput
     public List<(MessageDefinition Message, IReadOnlyDictionary<string, object?>? Value)> Messages { get; } = [];
     public List<BufferedLogEntry> Logs { get; } = [];
     public List<string> IteratedReaders { get; } = [];
+
+    public void Clear()
+    {
+        Commands.Clear();
+        Messages.Clear();
+        Logs.Clear();
+        IteratedReaders.Clear();
+    }
+}
+
+internal static class ExecutorPools
+{
+    private const int MaxPooled = 256;
+    private static readonly ConcurrentBag<SliceOutput> Outputs = [];
+    private static readonly ConcurrentBag<Commands> CommandBuffers = [];
+    private static readonly ConcurrentBag<List<BufferedLogEntry>> LogLists = [];
+
+    public static SliceOutput RentOutput() => Outputs.TryTake(out var o) ? o : new SliceOutput();
+
+    public static void ReturnOutput(SliceOutput output)
+    {
+        output.Clear();
+        if (Outputs.Count < MaxPooled) Outputs.Add(output);
+    }
+
+    public static Commands RentCommands() => CommandBuffers.TryTake(out var c) ? c : new Commands();
+
+    public static void ReturnCommands(Commands cmd)
+    {
+        cmd.Clear();
+        if (CommandBuffers.Count < MaxPooled) CommandBuffers.Add(cmd);
+    }
+
+    public static List<BufferedLogEntry> RentLogList() => LogLists.TryTake(out var l) ? l : [];
+
+    public static void ReturnLogList(List<BufferedLogEntry> list)
+    {
+        list.Clear();
+        if (LogLists.Count < MaxPooled) LogLists.Add(list);
+    }
 }
 
 internal sealed class BufferedLogger(List<BufferedLogEntry> target) : ISystemLogger
 {
-    public void Debug(string message, JsonNode? data = null) => target.Add(new(0, LogLevel.Debug, message, data, null));
-    public void Info(string message, JsonNode? data = null) => target.Add(new(0, LogLevel.Info, message, data, null));
-    public void Warn(string message, JsonNode? data = null) => target.Add(new(0, LogLevel.Warn, message, data, null));
-    public void Error(string message, JsonNode? data = null) => target.Add(new(0, LogLevel.Error, message, data, null));
+    public List<BufferedLogEntry> Target = target;
+    public void Debug(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Debug, message, data, null));
+    public void Info(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Info, message, data, null));
+    public void Warn(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Warn, message, data, null));
+    public void Error(string message, JsonNode? data = null) => Target.Add(new(0, LogLevel.Error, message, data, null));
 }
 
 internal sealed class BufferedScreen(List<BufferedLogEntry> target) : IScreenPrinter
 {
-    public void Print(string text, ScreenPrintOptions? options = null) => target.Add(new(1, default, text, null, options));
-    public void Clear(string? key = null) => target.Add(new(2, default, key ?? string.Empty, null, key is null ? null : new ScreenPrintOptions { Key = key }));
+    public List<BufferedLogEntry> Target = target;
+    public void Print(string text, ScreenPrintOptions? options = null) => Target.Add(new(1, default, text, null, options));
+    public void Clear(string? key = null) => Target.Add(new(2, default, key ?? string.Empty, null, key is null ? null : new ScreenPrintOptions { Key = key }));
+}
+
+/// <summary>Immutable precomputed DAG adjacency and in-degree tables for a Schedule Run.</summary>
+internal sealed class SchedulePlan
+{
+    public readonly int Count;
+    public readonly int[] InDegree;
+    public readonly int[][] Next;
+    public readonly int[] InitialReady;
+
+    public SchedulePlan(List<ScheduleRuns.SystemRunState> systems, bool edit)
+    {
+        Count = systems.Count;
+        InDegree = new int[Count];
+        var adj = new List<int>[Count];
+        for (var i = 0; i < Count; i++) adj[i] = [];
+        var ready = new List<int>();
+        for (var i = 0; i < Count; i++)
+        {
+            if (edit) systems[i].IndexEdit = i;
+            else systems[i].IndexAll = i;
+            var after = edit ? systems[i].AfterEdit : systems[i].AfterAll;
+            InDegree[i] = after.Length;
+            if (after.Length == 0) ready.Add(i);
+            foreach (var dep in after) adj[dep].Add(i);
+        }
+        Next = new int[Count][];
+        for (var i = 0; i < Count; i++) Next[i] = adj[i].Count == 0 ? [] : [.. adj[i]];
+        InitialReady = ready.Count == 0 ? [] : [.. ready];
+    }
 }
 
 /// <summary>Manages Schedule Run state, Sync Points, tick clamping, and deterministic merging of slice outputs.</summary>
@@ -111,6 +184,7 @@ public sealed class ScheduleRuns
                 state.All.Add(run);
                 if (run.EditRuns) state.Edit.Add(run);
             }
+            state.BuildPlans();
             _schedules[fs.Id] = state;
         }
     }
@@ -178,11 +252,75 @@ public sealed class ScheduleRuns
         private readonly bool _hasHierarchy;
         private readonly Query? _slicedQuery;
 
+        private sealed class WorkerContextState
+        {
+            public readonly Dictionary<string, Query> Queries;
+            public readonly Query? SlicedQuery;
+            public readonly Dictionary<string, MessageReader> Readers;
+            public readonly Dictionary<string, MessageWriter> Writers;
+            public readonly Dictionary<string, Commands> CommandsMap;
+            public readonly BufferedLogger? Logger;
+            public readonly BufferedScreen? Screen;
+            public readonly SystemContext Context;
+            public SliceOutput? CurrentOutput;
+
+            public WorkerContextState(SystemRunState owner)
+            {
+                Queries = new Dictionary<string, Query>(owner._queries.Count, StringComparer.Ordinal);
+                foreach (var (name, q) in owner._queries)
+                    Queries[name] = q.Fork(owner.Tick, q.LastRun);
+                SlicedQuery = owner.System.ParallelParam is not null ? Queries[owner.System.ParallelParam] : null;
+
+                Readers = new Dictionary<string, MessageReader>(owner._readers.Count, StringComparer.Ordinal);
+                foreach (var (name, _) in owner._readers)
+                    Readers[name] = new MessageReader(owner.Owner.World.Messages, owner.System.Params[name].Message!);
+
+                Writers = new Dictionary<string, MessageWriter>(owner._writers.Count, StringComparer.Ordinal);
+                foreach (var (name, msg) in owner._writers)
+                    Writers[name] = new MessageWriter((m, v) => CurrentOutput!.Messages.Add((m, v)), msg);
+
+                CommandsMap = new Dictionary<string, Commands>(owner._commandParams.Count, StringComparer.Ordinal);
+                Commands? placeholder = null;
+                foreach (var name in owner._commandParams)
+                {
+                    var dummy = new Commands();
+                    CommandsMap[name] = dummy;
+                    placeholder ??= dummy;
+                }
+
+                var emptyLogs = new List<BufferedLogEntry>();
+                Logger = owner._hasLog ? new BufferedLogger(emptyLogs) : null;
+                Screen = owner._hasScreen ? new BufferedScreen(emptyLogs) : null;
+                Context = new SystemContext(
+                    owner.Owner.World, owner.Tick, Queries, owner._resources, owner._resourceWritable,
+                    Readers, Writers, CommandsMap, placeholder, Logger, Screen, owner._hasWorld, owner._hasHierarchy, null);
+            }
+
+            public void BindCommands(SystemRunState owner, SliceOutput output)
+            {
+                foreach (var name in owner._commandParams)
+                {
+                    var buf = ExecutorPools.RentCommands();
+                    CommandsMap[name] = buf;
+                    output.Commands.Add(buf);
+                }
+            }
+        }
+
+        private readonly ConcurrentBag<WorkerContextState> _workerPool = [];
+        private readonly Dictionary<string, MessageWriter> _appWriters;
+        private readonly Dictionary<string, Commands> _appCommands;
+        private readonly BufferedLogger? _appLogger;
+        private readonly BufferedScreen? _appScreen;
+        private readonly SystemContext? _reusableAppContext;
+
         internal readonly ScheduleState Owner;
         internal readonly SystemDefinition System;
         internal readonly bool EditRuns;
         internal readonly int[] AfterAll;
         internal readonly int[] AfterEdit;
+        internal int IndexAll;
+        internal int IndexEdit;
 
         internal uint Tick;
         internal int SliceCount;
@@ -253,6 +391,21 @@ public sealed class ScheduleRuns
                 }
             }
             if (system.ParallelParam is not null) _slicedQuery = _queries[system.ParallelParam];
+
+            _appWriters = new Dictionary<string, MessageWriter>(_writers.Count, StringComparer.Ordinal);
+            foreach (var (name, msg) in _writers)
+                _appWriters[name] = new MessageWriter((m, v) => Owner.World.Messages.Write(m, v), msg);
+
+            _appCommands = new Dictionary<string, Commands>(_commandParams.Count, StringComparer.Ordinal);
+            var dummyLogs = new List<BufferedLogEntry>();
+            _appLogger = _hasLog ? new BufferedLogger(dummyLogs) : null;
+            _appScreen = _hasScreen ? new BufferedScreen(dummyLogs) : null;
+            if (_commandParams.Count == 0)
+            {
+                _reusableAppContext = new SystemContext(
+                    Owner.World, 0u, _queries, _resources, _resourceWritable,
+                    _readers, _appWriters, _appCommands, null, _appLogger, _appScreen, _hasWorld, _hasHierarchy, null);
+            }
         }
 
         private static int[] BuildAfter(List<SystemRunState> prior, SystemAccess access)
@@ -270,6 +423,7 @@ public sealed class ScheduleRuns
         public SystemAccess Access { get; }
         public bool Sliced { get; }
         public int ExpectedCount => Sliced ? SliceCount : 1;
+        public int ActiveIndex => Owner.EditOnly ? IndexEdit : IndexAll;
         public IReadOnlyList<int> After => Owner.EditOnly ? AfterEdit : AfterAll;
 
         public int Start()
@@ -291,7 +445,11 @@ public sealed class ScheduleRuns
             Owner.World.Tick = Tick;
             if (Access.Exclusive) Owner.Sync();
 
-            foreach (var q in _queries.Values) q.Begin();
+            foreach (var q in _queries.Values)
+            {
+                q.Begin();
+                q.SyncMatches();
+            }
             foreach (var r in _readers.Values) r.BeginWindow();
             PendingCommands.Clear();
             PendingLogs.Clear();
@@ -305,113 +463,123 @@ public sealed class ScheduleRuns
         private SystemContext BuildAppContext(QuerySlice? slice, SliceOutput output)
         {
             if (_slicedQuery is not null) _slicedQuery.Only = slice;
-            var cmds = new Dictionary<string, Commands>(_commandParams.Count, StringComparer.Ordinal);
+            if (_appLogger is not null) _appLogger.Target = output.Logs;
+            if (_appScreen is not null) _appScreen.Target = output.Logs;
+            if (_reusableAppContext is not null)
+            {
+                _reusableAppContext.Reset(Tick, slice);
+                return _reusableAppContext;
+            }
+            _appCommands.Clear();
             Commands? firstCmd = null;
             foreach (var name in _commandParams)
             {
-                var buf = new Commands();
-                cmds[name] = buf;
+                var buf = ExecutorPools.RentCommands();
+                _appCommands[name] = buf;
                 output.Commands.Add(buf);
                 firstCmd ??= buf;
             }
-            var writers = new Dictionary<string, MessageWriter>(_writers.Count, StringComparer.Ordinal);
-            foreach (var (name, msg) in _writers)
-            {
-                writers[name] = new MessageWriter((m, v) => Owner.World.Messages.Write(m, v), msg);
-            }
-            var logger = _hasLog ? new BufferedLogger(output.Logs) : null;
-            var screen = _hasScreen ? new BufferedScreen(output.Logs) : null;
             return new SystemContext(
                 Owner.World, Tick, _queries, _resources, _resourceWritable,
-                _readers, writers, cmds, firstCmd, logger, screen, _hasWorld, _hasHierarchy, slice);
+                _readers, _appWriters, _appCommands, firstCmd, _appLogger, _appScreen, _hasWorld, _hasHierarchy, slice);
+        }
+
+        private void CollectAppOutput(SliceOutput output)
+        {
+            foreach (var c in output.Commands)
+            {
+                if (!c.IsEmpty) PendingCommands.Add(c);
+                else ExecutorPools.ReturnCommands(c);
+            }
+            if (output.Logs.Count > 0)
+            {
+                var copy = ExecutorPools.RentLogList();
+                copy.AddRange(output.Logs);
+                PendingLogs.Add(copy);
+            }
+            ExecutorPools.ReturnOutput(output);
         }
 
         /// <summary>Executes slice range [from, to) isolated from App-thread mutable state (safe on worker threads).</summary>
         internal SliceOutput?[] ExecuteIsolatedRange(int from, int to, SliceOutput?[] outputs)
         {
-            var forkedQueries = new Dictionary<string, Query>(_queries.Count, StringComparer.Ordinal);
-            foreach (var (name, q) in _queries)
+            var ws = _workerPool.TryTake(out var pooled) ? pooled : new WorkerContextState(this);
+            try
             {
-                forkedQueries[name] = q.Fork(Tick, q.LastRun);
-            }
-            var forkedSliced = System.ParallelParam is not null ? forkedQueries[System.ParallelParam] : null;
-
-            var forkedReaders = new Dictionary<string, MessageReader>(_readers.Count, StringComparer.Ordinal);
-            foreach (var (name, r) in _readers)
-            {
-                var copy = new MessageReader(Owner.World.Messages, System.Params[name].Message!);
-                var (wf, wt) = r.Window;
-                copy.ResumeWindow(wf, wt);
-                forkedReaders[name] = copy;
-            }
-
-            SystemContext MakeWorkerContext(QuerySlice? slice, SliceOutput output)
-            {
-                if (forkedSliced is not null) forkedSliced.Only = slice;
-                foreach (var r in forkedReaders.Values)
+                foreach (var (name, q) in _queries)
+                {
+                    ws.Queries[name].ResetFork(q, Tick, q.LastRun);
+                }
+                foreach (var (name, r) in _readers)
                 {
                     var (wf, wt) = r.Window;
-                    r.ResumeWindow(wf, wt);
+                    ws.Readers[name].ResumeWindow(wf, wt);
                 }
-                var cmds = new Dictionary<string, Commands>(_commandParams.Count, StringComparer.Ordinal);
-                Commands? firstCmd = null;
-                foreach (var name in _commandParams)
-                {
-                    var buf = new Commands();
-                    cmds[name] = buf;
-                    output.Commands.Add(buf);
-                    firstCmd ??= buf;
-                }
-                var writers = new Dictionary<string, MessageWriter>(_writers.Count, StringComparer.Ordinal);
-                foreach (var (name, msg) in _writers)
-                {
-                    writers[name] = new MessageWriter((m, v) => output.Messages.Add((m, v)), msg);
-                }
-                var logger = _hasLog ? new BufferedLogger(output.Logs) : null;
-                var screen = _hasScreen ? new BufferedScreen(output.Logs) : null;
-                return new SystemContext(
-                    Owner.World, Tick, forkedQueries, _resources, _resourceWritable,
-                    forkedReaders, writers, cmds, firstCmd, logger, screen, _hasWorld, _hasHierarchy, slice);
-            }
 
-            void RecordIterated(SliceOutput output)
-            {
-                foreach (var (name, r) in forkedReaders)
+                SystemContext MakeWorkerContext(QuerySlice? slice, SliceOutput output)
                 {
-                    if (r.WasIterated) output.IteratedReaders.Add(name);
+                    ws.CurrentOutput = output;
+                    if (ws.SlicedQuery is not null) ws.SlicedQuery.Only = slice;
+                    foreach (var r in ws.Readers.Values)
+                    {
+                        var (wf, wt) = r.Window;
+                        r.ResumeWindow(wf, wt);
+                    }
+                    if (ws.Logger is not null) ws.Logger.Target = output.Logs;
+                    if (ws.Screen is not null) ws.Screen.Target = output.Logs;
+                    if (_commandParams.Count == 0)
+                    {
+                        ws.Context.Reset(Tick, slice);
+                        return ws.Context;
+                    }
+                    ws.BindCommands(this, output);
+                    return new SystemContext(
+                        Owner.World, Tick, ws.Queries, _resources, _resourceWritable,
+                        ws.Readers, ws.Writers, ws.CommandsMap, output.Commands[0], ws.Logger, ws.Screen, _hasWorld, _hasHierarchy, slice);
                 }
-            }
 
-            if (!Sliced)
-            {
-                var outSingle = new SliceOutput();
-                outputs[0] = outSingle;
-                var ctx = MakeWorkerContext(null, outSingle);
-                System.Run(ctx);
-                RecordIterated(outSingle);
+                void RecordIterated(SliceOutput output)
+                {
+                    foreach (var (name, r) in ws.Readers)
+                    {
+                        if (r.WasIterated) output.IteratedReaders.Add(name);
+                    }
+                }
+
+                if (!Sliced)
+                {
+                    var outSingle = ExecutorPools.RentOutput();
+                    outputs[0] = outSingle;
+                    System.Run(MakeWorkerContext(null, outSingle));
+                    RecordIterated(outSingle);
+                    return outputs;
+                }
+
+                var slices = _slicedQuery!.SlicesIn(from, to, System.SlicePartitions ?? 1);
+                if (System.RunSlices is not null)
+                {
+                    var batchOut = ExecutorPools.RentOutput();
+                    if (outputs.Length > 0) outputs[0] = batchOut;
+                    System.RunSlices(MakeWorkerContext(null, batchOut), slices);
+                    RecordIterated(batchOut);
+                    return outputs;
+                }
+
+                for (var i = 0; i < slices.Count; i++)
+                {
+                    var sliceOut = ExecutorPools.RentOutput();
+                    outputs[i] = sliceOut;
+                    System.Run(MakeWorkerContext(slices[i], sliceOut));
+                    RecordIterated(sliceOut);
+                }
                 return outputs;
             }
-
-            var slices = _slicedQuery!.SlicesIn(from, to, System.SlicePartitions ?? 1);
-            if (System.RunSlices is not null)
+            finally
             {
-                var batchOut = new SliceOutput();
-                if (outputs.Length > 0) outputs[0] = batchOut;
-                var ctx = MakeWorkerContext(null, batchOut);
-                System.RunSlices(ctx, slices);
-                RecordIterated(batchOut);
-                return outputs;
+                ws.CurrentOutput = null;
+                if (ws.SlicedQuery is not null) ws.SlicedQuery.Only = null;
+                _workerPool.Add(ws);
             }
-
-            for (var i = 0; i < slices.Count; i++)
-            {
-                var sliceOut = new SliceOutput();
-                outputs[i] = sliceOut;
-                var ctx = MakeWorkerContext(slices[i], sliceOut);
-                System.Run(ctx);
-                RecordIterated(sliceOut);
-            }
-            return outputs;
         }
 
         internal void MergeWorkerOutputs()
@@ -425,8 +593,14 @@ public sealed class ScheduleRuns
                     foreach (var cmd in output.Commands)
                     {
                         if (!cmd.IsEmpty) PendingCommands.Add(cmd);
+                        else ExecutorPools.ReturnCommands(cmd);
                     }
-                    if (output.Logs.Count > 0) PendingLogs.Add(output.Logs);
+                    if (output.Logs.Count > 0)
+                    {
+                        var copy = ExecutorPools.RentLogList();
+                        copy.AddRange(output.Logs);
+                        PendingLogs.Add(copy);
+                    }
                     foreach (var name in output.IteratedReaders)
                     {
                         if (_readers.TryGetValue(name, out var r)) r.MarkIteratedElsewhere();
@@ -435,6 +609,7 @@ public sealed class ScheduleRuns
                     {
                         Owner.World.Messages.Write(m, v);
                     }
+                    ExecutorPools.ReturnOutput(output);
                 }
                 WorkerOutputs = null;
             }
@@ -457,15 +632,14 @@ public sealed class ScheduleRuns
 
             if (!Sliced)
             {
-                var output = new SliceOutput();
+                var output = ExecutorPools.RentOutput();
                 try
                 {
                     System.Run(BuildAppContext(null, output));
                 }
                 finally
                 {
-                    foreach (var c in output.Commands) if (!c.IsEmpty) PendingCommands.Add(c);
-                    if (output.Logs.Count > 0) PendingLogs.Add(output.Logs);
+                    CollectAppOutput(output);
                 }
             }
             else if (from < to)
@@ -473,30 +647,28 @@ public sealed class ScheduleRuns
                 var mine = _slicedQuery!.SlicesIn(from, to, System.SlicePartitions ?? 1);
                 if (System.RunSlices is not null)
                 {
-                    var output = new SliceOutput();
+                    var output = ExecutorPools.RentOutput();
                     try
                     {
                         System.RunSlices(BuildAppContext(null, output), mine);
                     }
                     finally
                     {
-                        foreach (var c in output.Commands) if (!c.IsEmpty) PendingCommands.Add(c);
-                        if (output.Logs.Count > 0) PendingLogs.Add(output.Logs);
+                        CollectAppOutput(output);
                     }
                 }
                 else
                 {
-                    foreach (var slice in mine)
+                    for (var i = 0; i < mine.Count; i++)
                     {
-                        var output = new SliceOutput();
+                        var output = ExecutorPools.RentOutput();
                         try
                         {
-                            System.Run(BuildAppContext(slice, output));
+                            System.Run(BuildAppContext(mine[i], output));
                         }
                         finally
                         {
-                            foreach (var c in output.Commands) if (!c.IsEmpty) PendingCommands.Add(c);
-                            if (output.Logs.Count > 0) PendingLogs.Add(output.Logs);
+                            CollectAppOutput(output);
                         }
                     }
                 }
@@ -554,7 +726,16 @@ public sealed class ScheduleRuns
         public List<SystemRunState> All { get; } = [];
         public List<SystemRunState> Edit { get; } = [];
         public List<SystemRunState> ActiveSystems { get; private set; } = [];
+        public SchedulePlan PlanAll { get; private set; } = null!;
+        public SchedulePlan PlanEdit { get; private set; } = null!;
+        public SchedulePlan ActivePlan => EditOnly ? PlanEdit : PlanAll;
         public IReadOnlyList<ISystemRun> Systems => ActiveSystems;
+
+        public void BuildPlans()
+        {
+            PlanAll = new SchedulePlan(All, edit: false);
+            PlanEdit = new SchedulePlan(Edit, edit: true);
+        }
         public bool EditOnly { get; set; }
         public ScheduleRecording? Recording { get; set; }
         public uint BaseTick { get; private set; }
@@ -590,7 +771,12 @@ public sealed class ScheduleRuns
         {
             foreach (var r in All)
             {
-                foreach (var buf in r.PendingCommands) buf.Replay(World);
+                for (var i = 0; i < r.PendingCommands.Count; i++)
+                {
+                    var buf = r.PendingCommands[i];
+                    try { buf.Replay(World); }
+                    finally { ExecutorPools.ReturnCommands(buf); }
+                }
                 r.PendingCommands.Clear();
             }
         }
@@ -599,13 +785,21 @@ public sealed class ScheduleRuns
         {
             foreach (var r in All)
             {
-                foreach (var list in r.PendingLogs) WriteEntries(r.Id, list);
+                for (var i = 0; i < r.PendingLogs.Count; i++)
+                {
+                    var list = r.PendingLogs[i];
+                    WriteEntries(r.Id, list);
+                    ExecutorPools.ReturnLogList(list);
+                }
                 r.PendingLogs.Clear();
                 if (r.WorkerOutputs is not null)
                 {
                     foreach (var output in r.WorkerOutputs)
                     {
-                        if (output is not null) WriteEntries(r.Id, output.Logs);
+                        if (output is null) continue;
+                        WriteEntries(r.Id, output.Logs);
+                        foreach (var cmd in output.Commands) ExecutorPools.ReturnCommands(cmd);
+                        ExecutorPools.ReturnOutput(output);
                     }
                     r.WorkerOutputs = null;
                 }
@@ -648,7 +842,12 @@ public sealed class ScheduleRuns
         public void Abort()
         {
             FlushLogs();
-            foreach (var r in All) r.PendingCommands.Clear();
+            foreach (var r in All)
+            {
+                for (var i = 0; i < r.PendingCommands.Count; i++)
+                    ExecutorPools.ReturnCommands(r.PendingCommands[i]);
+                r.PendingCommands.Clear();
+            }
         }
 
         public void AssertOpen()
@@ -731,6 +930,14 @@ public sealed class ParallelExecutor : IExecutor
     private int _idleWorkers;
     private int _inFlight;
     private bool _disposed;
+
+    // Reusable App-thread scheduling scratch buffers (avoiding per-schedule-run DAG/list allocations).
+    private int[] _waiting = [];
+    private List<int> _ready = [];
+    private List<int> _held = [];
+    private readonly List<ScheduleRuns.SystemRunState> _empty = [];
+    private readonly List<ScheduleRuns.SystemRunState> _pending = [];
+    private readonly List<ScheduleRuns.SystemRunState> _finished = [];
 
     public ParallelExecutor(ExecutorContext context, ScheduleRuns runs, int workers)
     {
@@ -865,7 +1072,8 @@ public sealed class ParallelExecutor : IExecutor
             ExceptionDispatchInfo.Capture(firstError).Throw();
         }
 
-        var finished = new List<ScheduleRuns.SystemRunState>();
+        var finished = _finished;
+        finished.Clear();
         for (var i = pending.Count - 1; i >= 0; i--)
         {
             if (IsComplete(pending[i]))
@@ -876,7 +1084,7 @@ public sealed class ParallelExecutor : IExecutor
                 finished.Add(r);
             }
         }
-        finished.Sort(static (a, b) => a.Position.CompareTo(b.Position));
+        if (finished.Count > 1) finished.Sort(static (a, b) => a.Position.CompareTo(b.Position));
         return finished;
     }
 
@@ -905,52 +1113,68 @@ public sealed class ParallelExecutor : IExecutor
     public void Run(string schedule)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var s = _context.Begin(schedule);
-        var systems = s.Systems;
-        var count = systems.Count;
-        var waiting = new int[count];
-        var next = new List<int>[count];
-        var indexOf = new Dictionary<ISystemRun, int>(count, ReferenceEqualityComparer.Instance);
-        for (var i = 0; i < count; i++)
-        {
-            next[i] = [];
-            indexOf[systems[i]] = i;
-        }
-        var ready = new List<int>();
-        for (var i = 0; i < count; i++)
-        {
-            var after = systems[i].After;
-            waiting[i] = after.Count;
-            if (after.Count == 0) ready.Add(i);
-            foreach (var dep in after) next[dep].Add(i);
-        }
+        var s = (ScheduleRuns.ScheduleState)_context.Begin(schedule);
+        var plan = s.ActivePlan;
+        var systems = s.ActiveSystems;
+        var count = plan.Count;
 
-        var pending = new List<ScheduleRuns.SystemRunState>();
+        if (_waiting.Length < count) _waiting = new int[count];
+        plan.InDegree.CopyTo(_waiting, 0);
+        var waiting = _waiting;
+        var next = plan.Next;
+
+        var ready = _ready;
+        var held = _held;
+        ready.Clear();
+        held.Clear();
+        foreach (var rIdx in plan.InitialReady) ready.Add(rIdx);
+
+        var pending = _pending;
+        var empty = _empty;
+        pending.Clear();
+        empty.Clear();
         var finishedCount = 0;
 
-        void FinishRun(ISystemRun r)
+        void FinishRun(ScheduleRuns.SystemRunState r)
         {
             r.Finish();
             finishedCount++;
-            foreach (var depIdx in next[indexOf[r]])
+            var dependents = next[r.ActiveIndex];
+            if (dependents.Length > 0)
             {
-                if (--waiting[depIdx] == 0) ready.Add(depIdx);
+                var added = false;
+                for (var di = 0; di < dependents.Length; di++)
+                {
+                    var depIdx = dependents[di];
+                    if (--waiting[depIdx] == 0)
+                    {
+                        ready.Add(depIdx);
+                        added = true;
+                    }
+                }
+                if (added && ready.Count > 1) ready.Sort();
             }
-            ready.Sort();
         }
 
         while (finishedCount < count)
         {
-            foreach (var done in PollCompleted(false, pending)) FinishRun(done);
+            var doneNow = PollCompleted(false, pending);
+            for (var di = 0; di < doneNow.Count; di++) FinishRun(doneNow[di]);
 
-            var held = new List<int>();
-            var empty = new List<ScheduleRuns.SystemRunState>();
-            var readySliced = ready.Count(i => systems[i].Sliced && !systems[i].Access.Pinned);
+            held.Clear();
+            empty.Clear();
+            var readySliced = 0;
+            for (var ri = 0; ri < ready.Count; ri++)
+            {
+                var cand = systems[ready[ri]];
+                if (cand.Sliced && !cand.Access.Pinned) readySliced++;
+            }
             var tasksPerSliced = (Workers + Math.Max(1, readySliced) - 1) / Math.Max(1, readySliced);
 
-            foreach (var i in ready)
+            for (var ri = 0; ri < ready.Count; ri++)
             {
-                var r = (ScheduleRuns.SystemRunState)systems[i];
+                var i = ready[ri];
+                var r = systems[i];
                 int idle;
                 lock (_doneLock) idle = _idleWorkers;
 
@@ -982,9 +1206,14 @@ public sealed class ParallelExecutor : IExecutor
                 }
             }
 
-            ready = held;
-            foreach (var e in empty) FinishRun(e);
-            if (empty.Count > 0) continue;
+            (ready, held) = (held, ready);
+            _ready = ready;
+            _held = held;
+            if (empty.Count > 0)
+            {
+                for (var ei = 0; ei < empty.Count; ei++) FinishRun(empty[ei]);
+                continue;
+            }
 
             var hereIdx = -1;
             for (var k = 0; k < ready.Count; k++)
@@ -1003,7 +1232,8 @@ public sealed class ParallelExecutor : IExecutor
             }
             else
             {
-                foreach (var done in PollCompleted(true, pending)) FinishRun(done);
+                var doneWait = PollCompleted(true, pending);
+                for (var di = 0; di < doneWait.Count; di++) FinishRun(doneWait[di]);
             }
         }
 

@@ -4,13 +4,13 @@ using System.Runtime.InteropServices;
 namespace Icicle.Core;
 
 /// <summary>Definition of a POD buffered Message passed between Systems.</summary>
-public sealed class MessageDefinition : IDefinedEntry
+public class MessageDefinition : IDefinedEntry
 {
     public static RegistryKind<MessageDefinition> Kind { get; } = new(
         "icicle.message",
         [Verb.Add]);
 
-    private MessageDefinition(string id, ComponentSchema schema)
+    private protected MessageDefinition(string id, ComponentSchema schema)
     {
         Id = id;
         Schema = schema;
@@ -25,7 +25,16 @@ public sealed class MessageDefinition : IDefinedEntry
 
     public static MessageDefinition Define(string id, ComponentSchema schema) => new(id, schema);
 
+    public static MessageDefinition<T> Define<T>(string id, ComponentSchema schema) where T : unmanaged =>
+        new(id, schema);
+
     public override string ToString() => Id;
+}
+
+/// <summary>Strongly-typed unmanaged POD <see cref="MessageDefinition"/>.</summary>
+public sealed class MessageDefinition<T> : MessageDefinition where T : unmanaged
+{
+    internal MessageDefinition(string id, ComponentSchema schema) : base(id, schema) { }
 }
 
 /// <summary>Lazily cached lifecycle Messages for tracked Components (<see cref="ComponentDefinition.Track"/>).</summary>
@@ -117,6 +126,15 @@ public sealed unsafe class MessageStore : IDisposable
         var log = LogOf(m);
         var span = EnsureSlot(log, out var at);
         m.Schema.WriteRecord(span, at, value);
+        log.End++;
+    }
+
+    public void Write<T>(MessageDefinition<T> m, in T value) where T : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var log = LogOf(m);
+        var span = EnsureSlot(log, out var at);
+        m.Schema.WriteBlittable(span, at, in value);
         log.End++;
     }
 

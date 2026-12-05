@@ -36,62 +36,20 @@ public static class AudioPlugin
         {
             var runtime = ctx.Resource<AudioRuntime>("runtime");
             var store = ctx.Resource<AssetStore>("assets");
-            var dt = (float)ctx.ReadResource("time")["dt"]!;
-            var mixer = AudioMixerData.FromRecord(ctx.ReadResource("mixer"));
-            var finished = ctx.MessagesWriter("finished");
-            var listeners = ctx.Query("listeners");
-            var sources = ctx.Query("sources");
-            var audioVolumes = ctx.Query("audioVolumes");
+            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            var mixer = AudioRuntime.ReadMixer(ctx.ReadResourceWords("mixer"));
 
-            static IEnumerable<AudioAssetEvent> ReadAssetEvents(MessageReader reader)
-            {
-                foreach (var m in reader.Read())
-                    yield return new AudioAssetEvent((string)m["event"]!, (uint)m["asset"]!);
-            }
-
-            static IEnumerable<Entity> ReadEntities(MessageReader reader)
-            {
-                foreach (var m in reader.Read())
-                    yield return (Entity)m["entity"]!;
-            }
-
-            runtime.SyncStep(new AudioStepInputs(
+            runtime.SyncStepDirect(
                 dt,
-                mixer,
+                in mixer,
                 store,
-                ReadAssetEvents(ctx.MessagesReader("assetEvents")),
-                ReadEntities(ctx.MessagesReader("addedSources")),
-                ReadEntities(ctx.MessagesReader("removedSources")),
-                visit => listeners.ForEach((e, row) =>
-                {
-                    var l = AudioListenerData.FromRecord(row.Read(AudioComponents.AudioListener)!);
-                    var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                    visit(in l, m, e);
-                }),
-                visit => sources.ForEach((e, row) =>
-                {
-                    var src = AudioSourceData.FromRecord(row.Read(AudioComponents.AudioSource)!);
-                    (float X, float Y, float Z)? worldPos = null;
-                    if (row.Has(CoreComponents.GlobalTransform))
-                    {
-                        var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                        worldPos = (m[3], m[7], m[11]);
-                    }
-                    visit(
-                        in src,
-                        worldPos,
-                        e,
-                        s => row.SetField(AudioComponents.AudioSource, "state", s),
-                        t => row.SetField(AudioComponents.AudioSource, "time", t));
-                }),
-                ev => finished.Write(("entity", ev.Entity), ("clip", ev.Clip)),
-                pos => AudioVolumes.EvaluateEntries(pos, visit => audioVolumes.ForEach((e, row) =>
-                {
-                    var av = AudioVolumeData.FromRecord(row.Read(AudioComponents.AudioVolume)!);
-                    var vol = VolumeData.FromRecord(row.Read(VolumeComponents.Volume)!);
-                    var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                    visit(in av, in vol, m, e);
-                }))));
+                ctx.MessagesReader("assetEvents"),
+                ctx.MessagesReader("addedSources"),
+                ctx.MessagesReader("removedSources"),
+                ctx.Query("listeners"),
+                ctx.Query("sources"),
+                ctx.Query("audioVolumes"),
+                ctx.MessagesWriter("finished"));
         });
 
     public static PluginDefinition Instance { get; } = new(

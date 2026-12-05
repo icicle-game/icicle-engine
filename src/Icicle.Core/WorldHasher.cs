@@ -40,6 +40,7 @@ public static class WorldHasher
     private sealed class WordWriter(Func<uint, string>? assetRefResolver)
     {
         private uint[] _buf = new uint[1024];
+        private readonly List<string> _refs = [];
         public int Length { get; private set; }
 
         private int Reserve(int count)
@@ -83,65 +84,79 @@ public static class WorldHasher
             }
         }
 
-        public void WriteComponentValue(ComponentDefinition c, object? value, Func<Entity, Entity> mapEntity)
+        public void WriteComponentFromSlot(ComponentDefinition c, Chunk chunk, int slot, int row, Func<Entity, Entity> mapEntity)
         {
             if (c.IsObject)
             {
+                var value = chunk.GetObjectsBySlot(slot)?[row];
                 var json = value is null ? null : c.Serializer!.Save(value);
                 WriteText(JsonUtil.ToCompactJson(json));
                 return;
             }
-            WritePodValue(c.Schema, value as IReadOnlyDictionary<string, object?>, mapEntity);
+            if (c.IsTag) return;
+            var col = chunk.GetColumn(slot);
+            var stride = col.StrideWords;
+            WritePodWords(c.Schema, col.Words.Slice(row * stride, stride), mapEntity);
         }
 
-        public void WriteResourceValue(ResourceDefinition r, object? value, Func<Entity, Entity> mapEntity)
+        public void WriteResourceFromWorld(ResourceDefinition r, World world, Func<Entity, Entity> mapEntity)
         {
             if (r.IsObject)
             {
+                var value = world.GetRawResource(r);
                 var json = value is null ? null : r.Serializer!.Save(value);
                 WriteText(JsonUtil.ToCompactJson(json));
                 return;
             }
-            WritePodValue(r.Schema, value as IReadOnlyDictionary<string, object?>, mapEntity);
+            WritePodWords(r.Schema, world.GetResourceWords(r), mapEntity);
         }
 
-        private void WritePodValue(ComponentSchema schema, IReadOnlyDictionary<string, object?>? dict, Func<Entity, Entity> mapEntity)
+        private void WritePodWords(ComponentSchema schema, ReadOnlySpan<uint> srcWords, Func<Entity, Entity> mapEntity)
         {
-            var refs = new List<string>();
-            object Leaf(FieldSchema f, object held)
+            var stride = schema.StrideWords;
+            var at = Reserve(stride);
+            if (stride > 0)
             {
-                if (f.IsEntity) return mapEntity((Entity)held);
-                if (!f.IsAsset) return held;
-                var handle = (uint)held;
-                if (handle == 0u)
+                srcWords.Slice(0, stride).CopyTo(_buf.AsSpan(at, stride));
+            }
+            var leaves = schema.HandleLeaves;
+            if (leaves.Length == 0) return;
+
+            var refs = _refs;
+            refs.Clear();
+            for (var i = 0; i < leaves.Length; i++)
+            {
+                var leaf = leaves[i];
+                var off = at + leaf.WordOffset;
+                if (leaf.IsEntity)
                 {
-                    refs.Add(string.Empty);
-                }
-                else if (assetRefResolver is not null)
-                {
-                    refs.Add(assetRefResolver(handle) ?? string.Empty);
+                    var lo = _buf[off] ^ leaf.Mask0;
+                    var hi = _buf[off + 1] ^ leaf.Mask1;
+                    var mapped = mapEntity(new Entity(lo | ((ulong)hi << 32)));
+                    _buf[off] = (uint)(mapped.Raw & 0xFFFF_FFFFUL) ^ leaf.Mask0;
+                    _buf[off + 1] = (uint)(mapped.Raw >> 32) ^ leaf.Mask1;
                 }
                 else
                 {
-                    throw new InvalidOperationException(
-                        $"WorldHasher encountered non-zero Asset handle {handle} without an assetRefResolver.");
-                }
-                return 0u;
-            }
-
-            var at = Reserve(schema.StrideWords);
-            if (dict is not null)
-            {
-                foreach (var sf in schema.Fields)
-                {
-                    if (dict.TryGetValue(sf.Name, out var raw) && raw is not null)
+                    var handle = _buf[off] ^ leaf.Mask0;
+                    if (handle == 0u)
                     {
-                        var mapped = FieldSchema.MapLeaves(sf.Field, raw, Leaf);
-                        sf.Field.Write(_buf, at + sf.WordOffset, mapped);
+                        refs.Add(string.Empty);
                     }
+                    else if (assetRefResolver is not null)
+                    {
+                        refs.Add(assetRefResolver(handle) ?? string.Empty);
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            $"WorldHasher encountered non-zero Asset handle {handle} without an assetRefResolver.");
+                    }
+                    _buf[off] = leaf.Mask0;
                 }
             }
-            foreach (var r in refs) WriteText(r);
+            for (var i = 0; i < refs.Count; i++) WriteText(refs[i]);
+            refs.Clear();
         }
     }
 
@@ -369,33 +384,37 @@ public static class WorldHasher
         var records = new uint[entities.Count][];
         var targets = new int[entities.Count][];
 
+        var ownIndices = new List<int>(cov.Components.Count);
+        var to = new List<int>();
+        Entity MapRef(Entity t)
+        {
+            to.Add(entityIndex.TryGetValue(t, out var idx) ? idx : -1);
+            return default;
+        }
+
         for (var i = 0; i < entities.Count; i++)
         {
             var e = entities[i];
-            var (arch, _, _) = world.LocateOrThrow(e);
-            var ownIndices = new List<int>();
+            var (arch, chunk, row) = world.LocateOrThrow(e);
+            ownIndices.Clear();
             for (var ci = 0; ci < cov.Components.Count; ci++)
             {
                 if (arch.Has(cov.Components[ci])) ownIndices.Add(ci);
             }
-            var to = new List<int>();
-            Entity MapRef(Entity t)
-            {
-                to.Add(entityIndex.TryGetValue(t, out var idx) ? idx : -1);
-                return default;
-            }
+            to.Clear();
 
             var from = writer.Length;
             writer.WriteU32((uint)ownIndices.Count);
-            foreach (var ci in ownIndices)
+            for (var oi = 0; oi < ownIndices.Count; oi++)
             {
+                var ci = ownIndices[oi];
                 var c = cov.Components[ci];
                 writer.WriteU32((uint)ci);
-                writer.WriteComponentValue(c, world.GetRaw(e, c), MapRef);
+                writer.WriteComponentFromSlot(c, chunk, arch.GetSlot(c), row, MapRef);
             }
             writer.WriteU32((uint)ranks[i]);
             records[i] = writer.CopySince(from);
-            targets[i] = [.. to];
+            targets[i] = to.Count == 0 ? [] : [.. to];
         }
 
         var (order, position) = CanonicalOrder(records, targets);
@@ -450,7 +469,7 @@ public static class WorldHasher
         {
             writer.WriteText(r.Id);
             writer.WriteU32((uint)r.Version);
-            writer.WriteResourceValue(r, world.GetRawResource(r), ResourceEntityRank);
+            writer.WriteResourceFromWorld(r, world, ResourceEntityRank);
         }
         Feed(writer.SpanSince(resFrom));
 

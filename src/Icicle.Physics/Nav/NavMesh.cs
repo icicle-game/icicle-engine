@@ -2,15 +2,94 @@ using System.Numerics;
 
 namespace Icicle.Physics.Nav;
 
-/// <summary>Immutable baked 2.5D NavMesh supporting nearest-point projection and pathfinding.</summary>
+/// <summary>Reusable A* and funnel scratch buffers eliminating per-query heap allocations.</summary>
+public sealed class NavQueryScratch
+{
+    internal float[] GScore = [];
+    internal int[] CameFromPoly = [];
+    internal NavPortal[] CameFromPortal = [];
+    internal int[] ScoreStamp = [];
+    internal int[] ClosedStamp = [];
+    internal int CurrentStamp;
+    internal readonly PriorityQueue<int, NavAStarKey> Open = new();
+    internal readonly List<NavPortal> Corridor = [];
+    internal Vector3[] LeftPts = [];
+    internal Vector3[] RightPts = [];
+    internal readonly List<Vector3> FunnelResult = [];
+
+    internal int BeginSearch(int polyCount)
+    {
+        if (GScore.Length < polyCount)
+        {
+            var cap = Math.Max(polyCount, GScore.Length * 2);
+            GScore = new float[cap];
+            CameFromPoly = new int[cap];
+            CameFromPortal = new NavPortal[cap];
+            ScoreStamp = new int[cap];
+            ClosedStamp = new int[cap];
+            CurrentStamp = 0;
+        }
+        if (CurrentStamp == int.MaxValue)
+        {
+            Array.Clear(ScoreStamp, 0, polyCount);
+            Array.Clear(ClosedStamp, 0, polyCount);
+            CurrentStamp = 0;
+        }
+        CurrentStamp++;
+        Open.Clear();
+        Corridor.Clear();
+        return CurrentStamp;
+    }
+
+    internal void EnsureFunnelCapacity(int count)
+    {
+        if (LeftPts.Length < count)
+        {
+            var cap = Math.Max(count, LeftPts.Length * 2);
+            LeftPts = new Vector3[cap];
+            RightPts = new Vector3[cap];
+        }
+        FunnelResult.Clear();
+    }
+}
+
+internal readonly struct NavAStarKey(float f, int poly) : IComparable<NavAStarKey>
+{
+    private readonly float _f = f;
+    private readonly int _poly = poly;
+
+    public int CompareTo(NavAStarKey other)
+    {
+        int cmp = FloatTotalOrder.Compare(_f, other._f);
+        return cmp != 0 ? cmp : _poly.CompareTo(other._poly);
+    }
+}
+
+/// <summary>Immutable baked 2.5D NavMesh supporting grid-indexed nearest-point projection and reusable-scratch pathfinding.</summary>
 public sealed class NavMesh
 {
+    private const int GridThreshold = 16;
+    private const int MaxGridDim = 64;
+
     public static NavMesh Empty { get; } = new([], [], 0);
+
+    [ThreadStatic]
+    private static NavQueryScratch? t_scratch;
 
     private readonly NavPoly[] _polys;
     private readonly float[] _centerX;
     private readonly float[] _centerZ;
     private readonly NavPortal[][] _portals;
+
+    // Optional uniform 2D XZ CSR grid index for fast exact NearestPoint queries.
+    private readonly float _gridMinX;
+    private readonly float _gridMinZ;
+    private readonly float _cellSize;
+    private readonly float _invCellSize;
+    private readonly int _gridW;
+    private readonly int _gridH;
+    private readonly int[]? _cellStarts;
+    private readonly int[]? _cellPolys;
 
     internal NavMesh(NavPoly[] polys, NavPortal[][] portals, int portalCount)
     {
@@ -18,11 +97,79 @@ public sealed class NavMesh
         _portals = portals;
         _centerX = new float[polys.Length];
         _centerZ = new float[polys.Length];
+
+        float minX = float.PositiveInfinity, maxX = float.NegativeInfinity;
+        float minZ = float.PositiveInfinity, maxZ = float.NegativeInfinity;
         for (int i = 0; i < polys.Length; i++)
         {
-            _centerX[i] = 0.5f * (polys[i].MinX + polys[i].MaxX);
-            _centerZ[i] = 0.5f * (polys[i].MinZ + polys[i].MaxZ);
+            var p = polys[i];
+            _centerX[i] = 0.5f * (p.MinX + p.MaxX);
+            _centerZ[i] = 0.5f * (p.MinZ + p.MaxZ);
+            if (p.MinX < minX) minX = p.MinX;
+            if (p.MaxX > maxX) maxX = p.MaxX;
+            if (p.MinZ < minZ) minZ = p.MinZ;
+            if (p.MaxZ > maxZ) maxZ = p.MaxZ;
         }
+
+        if (polys.Length >= GridThreshold)
+        {
+            float spanX = maxX - minX;
+            float spanZ = maxZ - minZ;
+            float maxSpan = MathF.Max(spanX, spanZ);
+            if (maxSpan > 1e-4f)
+            {
+                int target = Math.Clamp((int)MathF.Ceiling(MathF.Sqrt(polys.Length)), 4, MaxGridDim);
+                float cellSize = maxSpan / target;
+                float invCellSize = 1f / cellSize;
+                int gw = Math.Clamp((int)MathF.Floor(spanX * invCellSize) + 1, 1, MaxGridDim);
+                int gh = Math.Clamp((int)MathF.Floor(spanZ * invCellSize) + 1, 1, MaxGridDim);
+                int cellCount = gw * gh;
+                var counts = new int[cellCount];
+
+                for (int i = 0; i < polys.Length; i++)
+                {
+                    var p = polys[i];
+                    int x0 = Math.Clamp((int)MathF.Floor((p.MinX - minX) * invCellSize), 0, gw - 1);
+                    int x1 = Math.Clamp((int)MathF.Floor((p.MaxX - minX) * invCellSize), 0, gw - 1);
+                    int z0 = Math.Clamp((int)MathF.Floor((p.MinZ - minZ) * invCellSize), 0, gh - 1);
+                    int z1 = Math.Clamp((int)MathF.Floor((p.MaxZ - minZ) * invCellSize), 0, gh - 1);
+                    for (int gz = z0; gz <= z1; gz++)
+                    {
+                        int rowBase = gz * gw;
+                        for (int gx = x0; gx <= x1; gx++) counts[rowBase + gx]++;
+                    }
+                }
+
+                var starts = new int[cellCount + 1];
+                for (int c = 0; c < cellCount; c++) starts[c + 1] = starts[c] + counts[c];
+                var cellPolys = new int[starts[cellCount]];
+                Array.Copy(starts, counts, cellCount);
+
+                for (int i = 0; i < polys.Length; i++)
+                {
+                    var p = polys[i];
+                    int x0 = Math.Clamp((int)MathF.Floor((p.MinX - minX) * invCellSize), 0, gw - 1);
+                    int x1 = Math.Clamp((int)MathF.Floor((p.MaxX - minX) * invCellSize), 0, gw - 1);
+                    int z0 = Math.Clamp((int)MathF.Floor((p.MinZ - minZ) * invCellSize), 0, gh - 1);
+                    int z1 = Math.Clamp((int)MathF.Floor((p.MaxZ - minZ) * invCellSize), 0, gh - 1);
+                    for (int gz = z0; gz <= z1; gz++)
+                    {
+                        int rowBase = gz * gw;
+                        for (int gx = x0; gx <= x1; gx++) cellPolys[counts[rowBase + gx]++] = i;
+                    }
+                }
+
+                _gridMinX = minX;
+                _gridMinZ = minZ;
+                _cellSize = cellSize;
+                _invCellSize = invCellSize;
+                _gridW = gw;
+                _gridH = gh;
+                _cellStarts = starts;
+                _cellPolys = cellPolys;
+            }
+        }
+
         Polys = Array.AsReadOnly(polys);
         PortalCount = portalCount;
     }
@@ -33,7 +180,7 @@ public sealed class NavMesh
     /// <summary>Total number of undirected portals connecting adjacent polygons.</summary>
     public int PortalCount { get; }
 
-    /// <summary>Projects a world-space point onto the nearest walkable polygon.</summary>
+    /// <summary>Projects a world-space point onto the nearest walkable polygon (exact lowest-index tie-break).</summary>
     public NavNearestResult? NearestPoint(float x, float y, float z)
     {
         if (_polys.Length == 0 || !float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(z))
@@ -46,27 +193,134 @@ public sealed class NavMesh
         float bestZ = 0f;
         float bestD2 = 0f;
 
-        for (int idx = 0; idx < _polys.Length; idx++)
+        if (_cellStarts is null || _cellPolys is null)
         {
-            NavPoly p = _polys[idx];
-            float cx = Math.Clamp(x, p.MinX, p.MaxX);
-            float cz = Math.Clamp(z, p.MinZ, p.MaxZ);
-            float dx = x - cx;
-            float dy = y - p.Y;
-            float dz = z - cz;
-            float d2 = dx * dx + dz * dz + dy * dy * 2f;
-            if (!hasBest || d2 < bestD2)
+            for (int idx = 0; idx < _polys.Length; idx++)
             {
-                hasBest = true;
-                bestIdx = idx;
-                bestX = cx;
-                bestY = p.Y;
-                bestZ = cz;
-                bestD2 = d2;
+                TestPoly(idx, x, y, z, ref hasBest, ref bestIdx, ref bestX, ref bestY, ref bestZ, ref bestD2);
+            }
+            return new NavNearestResult(bestX, bestY, bestZ, bestIdx);
+        }
+
+        int cx0 = Math.Clamp((int)MathF.Floor((x - _gridMinX) * _invCellSize), 0, _gridW - 1);
+        int cz0 = Math.Clamp((int)MathF.Floor((z - _gridMinZ) * _invCellSize), 0, _gridH - 1);
+        int maxRing = Math.Max(Math.Max(cx0, _gridW - 1 - cx0), Math.Max(cz0, _gridH - 1 - cz0));
+
+        for (int ring = 0; ring <= maxRing; ring++)
+        {
+            if (hasBest && ring > 0)
+            {
+                float minD2 = float.PositiveInfinity;
+                int leftCell = cx0 - ring;
+                if (leftCell >= 0)
+                {
+                    float d = MathF.Max(0f, x - (_gridMinX + (leftCell + 1) * _cellSize));
+                    float d2 = d * d;
+                    if (d2 < minD2) minD2 = d2;
+                }
+                int rightCell = cx0 + ring;
+                if (rightCell < _gridW)
+                {
+                    float d = MathF.Max(0f, (_gridMinX + rightCell * _cellSize) - x);
+                    float d2 = d * d;
+                    if (d2 < minD2) minD2 = d2;
+                }
+                int botCell = cz0 - ring;
+                if (botCell >= 0)
+                {
+                    float d = MathF.Max(0f, z - (_gridMinZ + (botCell + 1) * _cellSize));
+                    float d2 = d * d;
+                    if (d2 < minD2) minD2 = d2;
+                }
+                int topCell = cz0 + ring;
+                if (topCell < _gridH)
+                {
+                    float d = MathF.Max(0f, (_gridMinZ + topCell * _cellSize) - z);
+                    float d2 = d * d;
+                    if (d2 < minD2) minD2 = d2;
+                }
+                // Strict '>' preserves exact lowest-index tie-breaking when distances match.
+                if (minD2 > bestD2) break;
+            }
+
+            int xMin = Math.Max(0, cx0 - ring);
+            int xMax = Math.Min(_gridW - 1, cx0 + ring);
+            int zMin = Math.Max(0, cz0 - ring);
+            int zMax = Math.Min(_gridH - 1, cz0 + ring);
+
+            for (int gz = zMin; gz <= zMax; gz++)
+            {
+                bool onZEdge = gz == cz0 - ring || gz == cz0 + ring;
+                int rowBase = gz * _gridW;
+                if (onZEdge || ring == 0)
+                {
+                    for (int gx = xMin; gx <= xMax; gx++)
+                    {
+                        ScanCell(rowBase + gx, x, y, z, ref hasBest, ref bestIdx, ref bestX, ref bestY, ref bestZ, ref bestD2);
+                    }
+                }
+                else
+                {
+                    if (cx0 - ring >= 0)
+                        ScanCell(rowBase + (cx0 - ring), x, y, z, ref hasBest, ref bestIdx, ref bestX, ref bestY, ref bestZ, ref bestD2);
+                    if (cx0 + ring < _gridW)
+                        ScanCell(rowBase + (cx0 + ring), x, y, z, ref hasBest, ref bestIdx, ref bestX, ref bestY, ref bestZ, ref bestD2);
+                }
             }
         }
 
         return new NavNearestResult(bestX, bestY, bestZ, bestIdx);
+    }
+
+    private void ScanCell(
+        int cell,
+        float x,
+        float y,
+        float z,
+        ref bool hasBest,
+        ref int bestIdx,
+        ref float bestX,
+        ref float bestY,
+        ref float bestZ,
+        ref float bestD2)
+    {
+        int start = _cellStarts![cell];
+        int end = _cellStarts[cell + 1];
+        var cellPolys = _cellPolys!;
+        for (int k = start; k < end; k++)
+        {
+            TestPoly(cellPolys[k], x, y, z, ref hasBest, ref bestIdx, ref bestX, ref bestY, ref bestZ, ref bestD2);
+        }
+    }
+
+    private void TestPoly(
+        int idx,
+        float x,
+        float y,
+        float z,
+        ref bool hasBest,
+        ref int bestIdx,
+        ref float bestX,
+        ref float bestY,
+        ref float bestZ,
+        ref float bestD2)
+    {
+        NavPoly p = _polys[idx];
+        float cx = Math.Clamp(x, p.MinX, p.MaxX);
+        float cz = Math.Clamp(z, p.MinZ, p.MaxZ);
+        float dx = x - cx;
+        float dy = y - p.Y;
+        float dz = z - cz;
+        float d2 = dx * dx + dz * dz + dy * dy * 2f;
+        if (!hasBest || d2 < bestD2 || (d2 == bestD2 && idx < bestIdx))
+        {
+            hasBest = true;
+            bestIdx = idx;
+            bestX = cx;
+            bestY = p.Y;
+            bestZ = cz;
+            bestD2 = d2;
+        }
     }
 
     /// <summary>Computes a smoothed 3D path from start to goal, capped at <paramref name="maxPoints"/>.</summary>
@@ -77,7 +331,19 @@ public sealed class NavMesh
         float gx,
         float gy,
         float gz,
-        int maxPoints = 512)
+        int maxPoints = 512) =>
+        FindPath(sx, sy, sz, gx, gy, gz, maxPoints, t_scratch ??= new NavQueryScratch());
+
+    /// <summary>Computes a smoothed 3D path reusing caller-provided <paramref name="scratch"/> buffers.</summary>
+    public Vector3[] FindPath(
+        float sx,
+        float sy,
+        float sz,
+        float gx,
+        float gy,
+        float gz,
+        int maxPoints,
+        NavQueryScratch? scratch)
     {
         if (maxPoints <= 0 || _polys.Length == 0)
             return [];
@@ -99,14 +365,14 @@ public sealed class NavMesh
                 : [new Vector3(start.X, start.Y, start.Z), new Vector3(goal.X, goal.Y, goal.Z)];
         }
 
-        int n = _polys.Length;
-        var gScore = new float[n];
-        Array.Fill(gScore, float.PositiveInfinity);
-        var cameFromPoly = new int[n];
-        Array.Fill(cameFromPoly, -1);
-        var cameFromPortal = new NavPortal[n];
-        var closed = new bool[n];
-        var open = new PriorityQueue<int, AStarKey>();
+        var sc = scratch ?? (t_scratch ??= new NavQueryScratch());
+        int stamp = sc.BeginSearch(_polys.Length);
+        var gScore = sc.GScore;
+        var cameFromPoly = sc.CameFromPoly;
+        var cameFromPortal = sc.CameFromPortal;
+        var scoreStamp = sc.ScoreStamp;
+        var closedStamp = sc.ClosedStamp;
+        var open = sc.Open;
 
         float Heuristic(int p)
         {
@@ -117,7 +383,9 @@ public sealed class NavMesh
         }
 
         gScore[start.PolyIndex] = 0f;
-        open.Enqueue(start.PolyIndex, new AStarKey(Heuristic(start.PolyIndex), start.PolyIndex));
+        scoreStamp[start.PolyIndex] = stamp;
+        cameFromPoly[start.PolyIndex] = -1;
+        open.Enqueue(start.PolyIndex, new NavAStarKey(Heuristic(start.PolyIndex), start.PolyIndex));
 
         bool found = false;
         while (open.TryDequeue(out int cur, out _))
@@ -127,9 +395,9 @@ public sealed class NavMesh
                 found = true;
                 break;
             }
-            if (closed[cur])
+            if (closedStamp[cur] == stamp)
                 continue;
-            closed[cur] = true;
+            closedStamp[cur] = stamp;
 
             float curCx = _centerX[cur];
             float curY = _polys[cur].Y;
@@ -141,19 +409,21 @@ public sealed class NavMesh
             {
                 NavPortal portal = curPortals[pi];
                 int next = portal.To;
-                if (closed[next])
+                if (closedStamp[next] == stamp)
                     continue;
 
                 float dx = _centerX[next] - curCx;
                 float dy = _polys[next].Y - curY;
                 float dz = _centerZ[next] - curCz;
                 float tentative = curG + MathF.Sqrt(dx * dx + dy * dy + dz * dz);
-                if (tentative < gScore[next])
+                float prevG = scoreStamp[next] == stamp ? gScore[next] : float.PositiveInfinity;
+                if (tentative < prevG)
                 {
                     gScore[next] = tentative;
+                    scoreStamp[next] = stamp;
                     cameFromPoly[next] = cur;
                     cameFromPortal[next] = portal;
-                    open.Enqueue(next, new AStarKey(tentative + Heuristic(next), next));
+                    open.Enqueue(next, new NavAStarKey(tentative + Heuristic(next), next));
                 }
             }
         }
@@ -161,8 +431,8 @@ public sealed class NavMesh
         if (!found)
             return [];
 
-        var corridor = new List<NavPortal>();
-        for (int cur = goal.PolyIndex; cameFromPoly[cur] >= 0; cur = cameFromPoly[cur])
+        var corridor = sc.Corridor;
+        for (int cur = goal.PolyIndex; scoreStamp[cur] == stamp && cameFromPoly[cur] >= 0; cur = cameFromPoly[cur])
             corridor.Add(cameFromPortal[cur]);
         corridor.Reverse();
 
@@ -170,14 +440,16 @@ public sealed class NavMesh
             new Vector3(start.X, start.Y, start.Z),
             new Vector3(goal.X, goal.Y, goal.Z),
             corridor,
-            maxPoints);
+            maxPoints,
+            sc);
     }
 
-    private static Vector3[] PullFunnel(Vector3 start, Vector3 goal, List<NavPortal> portals, int maxPoints)
+    private static Vector3[] PullFunnel(Vector3 start, Vector3 goal, List<NavPortal> portals, int maxPoints, NavQueryScratch sc)
     {
         int count = portals.Count + 2;
-        var leftPts = new Vector3[count];
-        var rightPts = new Vector3[count];
+        sc.EnsureFunnelCapacity(count);
+        var leftPts = sc.LeftPts;
+        var rightPts = sc.RightPts;
         leftPts[0] = start;
         rightPts[0] = start;
         for (int k = 0; k < portals.Count; k++)
@@ -189,7 +461,8 @@ public sealed class NavMesh
         leftPts[count - 1] = goal;
         rightPts[count - 1] = goal;
 
-        var result = new List<Vector3> { start };
+        var result = sc.FunnelResult;
+        result.Add(start);
         Vector3 apex = start;
         Vector3 left = leftPts[0];
         Vector3 right = rightPts[0];
@@ -273,17 +546,5 @@ public sealed class NavMesh
                 return;
         }
         output.Add(pt);
-    }
-
-    private readonly struct AStarKey(float f, int poly) : IComparable<AStarKey>
-    {
-        private readonly float _f = f;
-        private readonly int _poly = poly;
-
-        public int CompareTo(AStarKey other)
-        {
-            int cmp = FloatTotalOrder.Compare(_f, other._f);
-            return cmp != 0 ? cmp : _poly.CompareTo(other._poly);
-        }
     }
 }

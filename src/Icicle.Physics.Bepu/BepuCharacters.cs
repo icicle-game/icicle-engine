@@ -58,7 +58,8 @@ internal sealed class BepuCharacters(BepuPhysicsWorld owner)
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool AllowTest(CollidableReference collidable)
         {
-            if (!_shared.TryGetMeta(collidable, out var meta)) return false;
+            ref readonly var meta = ref _shared.TryGetMeta(collidable);
+            if (Unsafe.IsNullRef(in meta)) return false;
             if (meta.Entity == _self || meta.IsSensor || meta.IsPlanar != _isPlanar) return false;
             return _layers.InteractsWith(in meta.Layers);
         }
@@ -68,7 +69,8 @@ internal sealed class BepuCharacters(BepuPhysicsWorld owner)
 
         public void OnHit(ref float maximumT, float t, Vector3 hitLocation, Vector3 hitNormal, CollidableReference collidable)
         {
-            if (!_shared.TryGetMeta(collidable, out var meta)) return;
+            ref readonly var meta = ref _shared.TryGetMeta(collidable);
+            if (Unsafe.IsNullRef(in meta)) return;
             if (!Hit || t < BestT || (t == BestT && meta.Entity.Raw < BestEntity.Raw))
             {
                 Hit = true;
@@ -84,7 +86,8 @@ internal sealed class BepuCharacters(BepuPhysicsWorld owner)
 
         public void OnHitAtZeroT(ref float maximumT, CollidableReference collidable)
         {
-            if (!_shared.TryGetMeta(collidable, out var meta)) return;
+            ref readonly var meta = ref _shared.TryGetMeta(collidable);
+            if (Unsafe.IsNullRef(in meta)) return;
             if (!Hit || 0f < BestT || (BestT == 0f && meta.Entity.Raw < BestEntity.Raw))
             {
                 Hit = true;

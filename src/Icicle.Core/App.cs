@@ -251,7 +251,7 @@ public sealed class App : IAsyncDisposable
             var maxFixedSteps = ReadUInt(appCfg, "maxFixedSteps", 4u);
 
             world.InsertResource(CoreResources.FixedTime, ("step", fixedStep), ("maxSteps", maxFixedSteps));
-            world.InsertResource(CoreResources.Rng, ("state", seed));
+            Xoshiro256StarStar.SeedWorld(world, seed);
             var stepNumber = new StepNumber { Value = -1 };
             world.InsertObjectResource(CoreResources.StepNumber, stepNumber);
 

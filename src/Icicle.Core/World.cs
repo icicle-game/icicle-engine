@@ -50,6 +50,37 @@ public readonly unsafe struct ColumnView
     public Span<int> Ints => new(_ptr, _capacity * StrideWords);
     internal float* FloatPointer => (float*)_ptr;
     internal uint* WordPointer => (uint*)_ptr;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public T Get<T>(int row) where T : unmanaged
+    {
+        if ((uint)row >= (uint)_capacity) throw new ArgumentOutOfRangeException(nameof(row));
+        return Component is ComponentDefinition<T> typed
+            ? typed.ReadRow(Words, row * StrideWords)
+            : Component.Schema.ReadBlittable<T>(Words, row * StrideWords);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Set<T>(int row, in T value) where T : unmanaged
+    {
+        if ((uint)row >= (uint)_capacity) throw new ArgumentOutOfRangeException(nameof(row));
+        if (Component is ComponentDefinition<T> typed)
+            typed.WriteRow(Words, row * StrideWords, in value);
+        else
+            Component.Schema.WriteBlittable(Words, row * StrideWords, in value);
+    }
+
+    public Span<T> AsSpan<T>() where T : unmanaged
+    {
+        if (_ptr is null) return Span<T>.Empty;
+        if (Component.Schema.FullMask is not null)
+            throw new InvalidOperationException($"Component \"{Component.Id}\" has XOR default masks; use Get<T>/Set<T> instead of AsSpan<T>().");
+        if (Component is ComponentDefinition<T> typed && !typed.IsDirectBlittable)
+            throw new InvalidOperationException($"Component \"{Component.Id}\" storage layout differs from {typeof(T).Name}; use Get<T>/Set<T> instead of AsSpan<T>().");
+        if (Unsafe.SizeOf<T>() != StrideWords * 4)
+            throw new InvalidOperationException($"Size of {typeof(T).Name} ({Unsafe.SizeOf<T>()}B) does not match component \"{Component.Id}\" stride ({StrideWords * 4}B).");
+        return new Span<T>(_ptr, _capacity);
+    }
 }
 
 /// <summary>
@@ -752,10 +783,17 @@ public sealed unsafe class World : IHierarchy, IDisposable
         }
         else if (!c.IsTag && value is not null)
         {
-            var map = value as IReadOnlyDictionary<string, object?>
-                ?? throw new ArgumentException($"Component \"{c.Id}\" expects field dictionary value.");
             var col = chunk.GetColumn(slot);
-            c.Schema.WriteRecord(col.Words, row * col.StrideWords, map);
+            if (value is ITypedComponentInit typedInit)
+            {
+                typedInit.WriteTo(col.Words, row * col.StrideWords);
+            }
+            else
+            {
+                var map = value as IReadOnlyDictionary<string, object?>
+                    ?? throw new ArgumentException($"Component \"{c.Id}\" expects field dictionary value.");
+                c.Schema.WriteRecord(col.Words, row * col.StrideWords, map);
+            }
         }
         chunk.Ticks[slot] = Tick;
         BumpStamp(c);
@@ -943,6 +981,150 @@ public sealed unsafe class World : IHierarchy, IDisposable
             Link(entity.Index, 1, 0);
         }
         return entity;
+    }
+
+    /// <summary>Zero-boxing spawn overload for a single strongly-typed unmanaged POD Component.</summary>
+    public Entity Spawn<T>(ComponentDefinition<T> component, in T value) where T : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(component);
+        _archetypeScratchStack.Push(component);
+        var archetype = GetOrCreateArchetypeFromScratch();
+        var entity = AllocateEntityHandle();
+        var (chunk, chunkIdx, row) = AllocateRow(archetype, entity);
+        ref var loc = ref _locations[entity.Index];
+        loc.ArchetypeIndex = archetype.Id;
+        loc.ChunkIndex = chunkIdx;
+        loc.Row = row;
+        AliveEntityCount++;
+
+        try
+        {
+            for (var s = 0; s < archetype.Components.Count; s++)
+            {
+                chunk.ClearSlotRow(s, row);
+                chunk.Ticks[s] = Tick;
+                BumpStamp(archetype.Components[s]);
+            }
+            if (!component.IsTag)
+            {
+                var slot = archetype.GetSlot(component);
+                var col = chunk.GetColumn(slot);
+                component.WriteRow(col.Words, row * col.StrideWords, in value);
+            }
+        }
+        catch
+        {
+            Vacate(entity);
+            throw;
+        }
+
+        Revision++;
+        EmitLifecycle(true, entity, archetype.Tracked);
+        Observe?.Invoke(StructuralChangeKind.Spawn, entity, archetype.Components);
+        Link(entity.Index, 1, 0);
+        return entity;
+    }
+
+    /// <summary>Reads a strongly-typed unmanaged Component without boxing; returns false when dead or absent.</summary>
+    public bool TryGet<T>(Entity entity, ComponentDefinition<T> component, out T value) where T : unmanaged
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        if (TryLocate(entity, out var archetype, out var chunk, out var row) &&
+            archetype.TryGetSlot(component, out var slot))
+        {
+            if (component.IsTag)
+            {
+                value = default;
+                return true;
+            }
+            var col = chunk.GetColumn(slot);
+            value = component.ReadRow(col.Words, row * col.StrideWords);
+            return true;
+        }
+        value = default;
+        return false;
+    }
+
+    /// <summary>Writes (or inserts and writes) a strongly-typed unmanaged Component without boxing.</summary>
+    public void Set<T>(Entity entity, ComponentDefinition<T> component, in T value) where T : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(component);
+        var (from, chunk, row) = LocateOrThrow(entity);
+        var (to, dstChunk, dstRow, transition) = EnsureComponentSlot(entity, from, chunk, row, component);
+        var slot = to.GetSlot(component);
+        if (!component.IsTag)
+        {
+            var col = dstChunk.GetColumn(slot);
+            component.WriteRow(col.Words, dstRow * col.StrideWords, in value);
+        }
+        dstChunk.Ticks[slot] = Tick;
+        BumpStamp(component);
+        Revision++;
+        if (transition is not null)
+        {
+            EmitLifecycle(true, entity, transition.GainedTracked);
+            if (transition.GainedComponents.Length > 0)
+            {
+                Observe?.Invoke(StructuralChangeKind.Insert, entity, transition.GainedComponents);
+            }
+        }
+    }
+
+    internal void SetRawWords(Entity entity, ComponentDefinition component, ReadOnlySpan<uint> srcWords)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var (from, chunk, row) = LocateOrThrow(entity);
+        var (to, dstChunk, dstRow, transition) = EnsureComponentSlot(entity, from, chunk, row, component);
+        var slot = to.GetSlot(component);
+        if (!component.IsTag)
+        {
+            var col = dstChunk.GetColumn(slot);
+            srcWords.Slice(0, col.StrideWords).CopyTo(col.Words.Slice(dstRow * col.StrideWords, col.StrideWords));
+        }
+        dstChunk.Ticks[slot] = Tick;
+        BumpStamp(component);
+        Revision++;
+        if (transition is not null)
+        {
+            EmitLifecycle(true, entity, transition.GainedTracked);
+            if (transition.GainedComponents.Length > 0)
+            {
+                Observe?.Invoke(StructuralChangeKind.Insert, entity, transition.GainedComponents);
+            }
+        }
+    }
+
+    private (Archetype To, Chunk Chunk, int Row, ArchetypeTransition? Transition) EnsureComponentSlot(
+        Entity entity,
+        Archetype from,
+        Chunk chunk,
+        int row,
+        ComponentDefinition component)
+    {
+        if (from.Has(component)) return (from, chunk, row, null);
+        var transition = GetInsertTransition(from, component);
+        var to = transition.Target;
+        var oldChunkIdx = _locations[entity.Index].ChunkIndex;
+        var (dstChunk, dstChunkIdx, dstRow) = AllocateRow(to, entity);
+        foreach (var (fromSlot, toSlot) in transition.Kept)
+        {
+            dstChunk.CopySlotRow(toSlot, dstRow, chunk, fromSlot, row);
+            dstChunk.Ticks[toSlot] = Tick;
+        }
+        foreach (var gainedSlot in transition.GainedSlots)
+        {
+            dstChunk.ClearSlotRow(gainedSlot, dstRow);
+            dstChunk.Ticks[gainedSlot] = Tick;
+            BumpStamp(to.Components[gainedSlot]);
+        }
+        Unplace(from, oldChunkIdx, row);
+        ref var loc = ref _locations[entity.Index];
+        loc.ArchetypeIndex = to.Id;
+        loc.ChunkIndex = dstChunkIdx;
+        loc.Row = dstRow;
+        return (to, dstChunk, dstRow, transition);
     }
 
     public void Insert(Entity entity, ComponentInit init) => Insert(entity, init.Component, init.Value);
@@ -1264,6 +1446,32 @@ public sealed unsafe class World : IHierarchy, IDisposable
         var dense = DenseOf(resource);
         return (T?)_objectResources[dense];
     }
+
+    public T GetResource<T>(ResourceDefinition<T> resource) where T : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(resource);
+        var dense = DenseOf(resource);
+        var words = new ReadOnlySpan<uint>(_resourceBuffer + _resourceByteOffsets[dense], _resourceStrides[dense]);
+        return resource.Schema.ReadBlittable<T>(words, 0);
+    }
+
+    public void SetResource<T>(ResourceDefinition<T> resource, in T value) where T : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(resource);
+        var dense = DenseOf(resource);
+        var words = new Span<uint>(_resourceBuffer + _resourceByteOffsets[dense], _resourceStrides[dense]);
+        words.Clear();
+        resource.Schema.WriteBlittable(words, 0, in value);
+        Revision++;
+    }
+
+    public T? GetObjectResource<T>(ObjectResourceDefinition<T> resource) where T : class =>
+        GetObjectResource<T>((ResourceDefinition)resource);
+
+    public void InsertObjectResource<T>(ObjectResourceDefinition<T> resource, T value) where T : class =>
+        InsertObjectResource<T>((ResourceDefinition)resource, value);
 
     internal object? GetRawResource(ResourceDefinition resource) =>
         resource.IsObject ? _objectResources[DenseOf(resource)] : GetResource(resource);

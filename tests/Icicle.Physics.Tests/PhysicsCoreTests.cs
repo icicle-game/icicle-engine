@@ -218,4 +218,95 @@ public sealed class PhysicsCoreTests
         var pos3 = (float[])w.Get(box3d, CoreComponents.Transform)!["translation"]!;
         Assert.True(pos3[1] < -5f, $"Expected 3D box to ignore 2D ground, got y={pos3[1]}.");
     }
+
+    [Fact]
+    public async Task CorePhysicsSystemsAreNonExclusiveAndBlockingVolumeSkipsUntouchedChunks()
+    {
+        Assert.False(SystemAccess.Of(PhysicsStep.PrepareSystem).Exclusive);
+        Assert.False(SystemAccess.Of(PhysicsStep.StepSystem).Exclusive);
+        Assert.False(SystemAccess.Of(PhysicsStep.WritebackSystem).Exclusive);
+
+        await using var app = await StartPhysicsAppAsync();
+        var w = app.World;
+        var blocker = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(2f, 1f, 3f))),
+            PhysicsComponents.BlockingVolume.Init());
+
+        app.Step(1.0 / 60.0);
+        var arch = w.Archetypes.Single(a => a.Has(PhysicsComponents.BlockingVolume));
+        var colSlot = arch.GetSlot(PhysicsComponents.Collider);
+        var tickAfterFirst = arch.Chunks[0].Ticks[colSlot];
+
+        // Untouched volume must not dirty Collider tick on subsequent fixed steps.
+        app.Step(1.0 / 60.0);
+        Assert.Equal(tickAfterFirst, arch.Chunks[0].Ticks[colSlot]);
+
+        // Modifying Volume triggers sync on the next fixed step.
+        w.Insert(blocker, VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(4f, 1f, 3f))));
+        app.Step(1.0 / 60.0);
+        Assert.NotEqual(tickAfterFirst, arch.Chunks[0].Ticks[colSlot]);
+        var he = (float[])w.Get(blocker, PhysicsComponents.Collider)!["halfExtents"]!;
+        Assert.Equal(4f, he[0]);
+    }
+
+    [Fact]
+    public void NavMeshGridIndexMatchesBruteForceNearestPointExactly()
+    {
+        // Bake 25 disconnected stepped tiles via public NavMeshBaker so Polys.Count >= 16 triggers the 2D uniform grid index.
+        var tris = new List<float>(25 * 2 * 9);
+        for (var gz = 0; gz < 5; gz++)
+        {
+            for (var gx = 0; gx < 5; gx++)
+            {
+                float x0 = gx * 3f, x1 = x0 + 1.5f;
+                float z0 = gz * 3f, z1 = z0 + 1.5f;
+                float y = (gx + gz) * 0.2f;
+                // Two CCW triangles facing +Y
+                tris.AddRange([x0, y, z0, x0, y, z1, x1, y, z1]);
+                tris.AddRange([x0, y, z0, x1, y, z1, x1, y, z0]);
+            }
+        }
+        var mesh = Icicle.Physics.Nav.NavMeshBaker.Bake(
+            tris.ToArray(),
+            new Icicle.Physics.Nav.NavBakeParams(CellSize: 0.5f, AgentRadius: 0.1f));
+        Assert.True(mesh.Polys.Count >= 16, $"Expected >= 16 polys to exercise grid index, got {mesh.Polys.Count}.");
+
+        var probes = new Vector3[]
+        {
+            new(-5f, 0f, -5f),
+            new(0.75f, 0f, 0.75f),
+            new(2.25f, 0.2f, 2.25f), // tie boundary
+            new(4.2f, 3.0f, 6.8f),
+            new(25f, -2f, 18f),
+            new(6.75f, 0.5f, 3.75f),
+        };
+        var polys = mesh.Polys;
+        foreach (var pt in probes)
+        {
+            var actual = mesh.NearestPoint(pt.X, pt.Y, pt.Z);
+            Assert.NotNull(actual);
+
+            int bestIdx = 0;
+            float bestD2 = float.PositiveInfinity, bestX = 0f, bestY = 0f, bestZ = 0f;
+            for (var i = 0; i < polys.Count; i++)
+            {
+                var p = polys[i];
+                var cx = Math.Clamp(pt.X, p.MinX, p.MaxX);
+                var cz = Math.Clamp(pt.Z, p.MinZ, p.MaxZ);
+                var dx = pt.X - cx;
+                var dy = pt.Y - p.Y;
+                var dz = pt.Z - cz;
+                var d2 = dx * dx + dz * dz + dy * dy * 2f;
+                if (d2 < bestD2)
+                {
+                    bestD2 = d2; bestIdx = i; bestX = cx; bestY = p.Y; bestZ = cz;
+                }
+            }
+            Assert.Equal(bestIdx, actual.Value.PolyIndex);
+            Assert.Equal(bestX, actual.Value.X);
+            Assert.Equal(bestY, actual.Value.Y);
+            Assert.Equal(bestZ, actual.Value.Z);
+        }
+    }
 }

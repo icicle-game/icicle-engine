@@ -15,7 +15,8 @@ internal static class BepuQueries
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool Matches(BepuSharedState shared, CollidableReference collidable, bool planar, in PhysicsQueryFilter filter, out Entity entity)
     {
-        if (!shared.TryGetMeta(collidable, out var meta) ||
+        ref readonly var meta = ref shared.TryGetMeta(collidable);
+        if (Unsafe.IsNullRef(in meta) ||
             meta.IsPlanar != planar ||
             !meta.Layers.MatchesMask(filter.Mask) ||
             filter.IsExcluded(meta.Entity))

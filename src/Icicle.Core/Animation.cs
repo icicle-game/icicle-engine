@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Runtime.CompilerServices;
@@ -67,7 +68,32 @@ public sealed record AnimationChannel(
 public sealed record AnimationClip(
     float Duration,
     IReadOnlyList<AnimationChannel> Channels,
-    IReadOnlyDictionary<uint, string>? TargetPaths = null);
+    IReadOnlyDictionary<uint, string>? TargetPaths = null)
+{
+    private static readonly ConditionalWeakTable<AnimationClip, Dictionary<(uint Target, string Component), AnimationChannel[]>> ChannelIndexCache = new();
+
+    internal AnimationChannel[] GetChannelsFor(uint target, string component)
+    {
+        var index = ChannelIndexCache.GetValue(this, static clip =>
+        {
+            var grouped = new Dictionary<(uint, string), List<AnimationChannel>>();
+            foreach (var ch in clip.Channels)
+            {
+                var key = (ch.Target, ch.Component);
+                if (!grouped.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    grouped[key] = list;
+                }
+                list.Add(ch);
+            }
+            var result = new Dictionary<(uint, string), AnimationChannel[]>(grouped.Count);
+            foreach (var (k, list) in grouped) result[k] = [.. list];
+            return result;
+        });
+        return index.TryGetValue((target, component), out var arr) ? arr : [];
+    }
+}
 
 /// <summary>Built-in skeleton, skinning, morph, and animation playback components.</summary>
 public static class AnimationComponents
@@ -1006,6 +1032,89 @@ public static class AnimationPlugin
     public const string AdvanceSystemId = "icicle.animation.advance";
     public const string EndInvalidPreviewSystemId = "icicle.animation.endInvalidPreview";
 
+    private static readonly int TargetPlayerOff = AnimationComponents.AnimationTarget.Schema.GetField("player").WordOffset;
+    private static readonly uint TargetPlayerMask0 = AnimationComponents.AnimationTarget.Schema.GetField("player").Field.Mask is { } pm ? pm[0] : 0u;
+    private static readonly uint TargetPlayerMask1 = AnimationComponents.AnimationTarget.Schema.GetField("player").Field.Mask is { } pm ? pm[1] : 0u;
+    private static readonly int TargetIdOff = AnimationComponents.AnimationTarget.Schema.GetField("id").WordOffset;
+    private static readonly int ChildOfParentOff = CoreComponents.ChildOf.Schema.GetField("parent").WordOffset;
+
+    private static readonly int PlayerClipOff = AnimationComponents.AnimationPlayer.Schema.GetField("clip").WordOffset;
+    private static readonly int PlayerTimeOff = AnimationComponents.AnimationPlayer.Schema.GetField("time").WordOffset;
+    private static readonly int PlayerSpeedOff = AnimationComponents.AnimationPlayer.Schema.GetField("speed").WordOffset;
+    private static readonly uint[] PlayerSpeedMask = AnimationComponents.AnimationPlayer.Schema.GetField("speed").Field.Mask!;
+    private static readonly int PlayerWeightOff = AnimationComponents.AnimationPlayer.Schema.GetField("weight").WordOffset;
+    private static readonly int PlayerRateOff = AnimationComponents.AnimationPlayer.Schema.GetField("weightRate").WordOffset;
+    private static readonly int PlayerModeOff = AnimationComponents.AnimationPlayer.Schema.GetField("mode").WordOffset;
+
+    private struct BlendEntry
+    {
+        public SchemaField Field;
+        public int Start;
+        public int Stride;
+        public bool IsRotation;
+        public bool IsInteger;
+        public float WeightSum;
+        public float BestWeight;
+        public float V0, V1, V2, V3;
+        public int PoolOffset;
+    }
+
+    private sealed class BlendScratch
+    {
+        public readonly List<BlendEntry> Entries = [];
+        public float[] Pool = new float[256];
+        public int PoolLen;
+
+        public void Reset()
+        {
+            Entries.Clear();
+            PoolLen = 0;
+        }
+
+        public int Alloc(int count)
+        {
+            var off = PoolLen;
+            var need = off + count;
+            if (need > Pool.Length) Array.Resize(ref Pool, Math.Max(Pool.Length * 2, need));
+            PoolLen = need;
+            return off;
+        }
+    }
+
+    [ThreadStatic]
+    private static BlendScratch? t_blendScratch;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint EncodeScalarWord(FieldSchema field, float v) => field.Kind switch
+    {
+        FieldKind.F32 => FieldSchema.FloatToCanonicalBits(v),
+        FieldKind.I32 => unchecked((uint)(int)MathF.Round(v)),
+        FieldKind.U32 => (uint)MathF.Max(0f, MathF.Round(v)),
+        FieldKind.Enum => (uint)Math.Clamp((int)MathF.Round(v), 0, field.EnumNames!.Count - 1),
+        _ => FieldSchema.FloatToCanonicalBits(v),
+    };
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WriteAnimatedField(Span<uint> words, int rowBase, SchemaField sf, int start, ReadOnlySpan<float> values)
+    {
+        var field = sf.Field;
+        var fieldBase = rowBase + sf.WordOffset;
+        var mask = field.Mask;
+        if (field.Element is null)
+        {
+            var encoded = EncodeScalarWord(field, values[0]);
+            words[fieldBase] = mask is not null ? encoded ^ mask[0] : encoded;
+            return;
+        }
+        var elem = field.Element;
+        for (var i = 0; i < values.Length; i++)
+        {
+            var itemWord = field.ItemWordOffset(start + i);
+            var encoded = EncodeScalarWord(elem, values[i]);
+            words[fieldBase + itemWord] = mask is not null ? encoded ^ mask[itemWord] : encoded;
+        }
+    }
+
     public static SystemSetDefinition AnimationSet { get; } = new(
         AnimationSetId,
         new Anchors(Before: [TransformPlugin.TransformSetId]));
@@ -1026,23 +1135,37 @@ public static class AnimationPlugin
             var players = ctx.Query("players");
             var parents = ctx.Query("parents");
             var world = ctx.InternalWorld;
-            ctx.Query("targets").ForEach((e, row) =>
+            var pLoc = new RowLocation();
+
+            ctx.Query("targets").ForEachChunk((chunk, from, to) =>
             {
-                var curPlayer = row.GetField<Entity>(AnimationComponents.AnimationTarget, "player");
-                if (!curPlayer.IsNone && world.Alive(curPlayer) && players.Has(curPlayer)) return;
-                var scan = e;
-                while (true)
+                if (!chunk.TryGetColumn(AnimationComponents.AnimationTarget, out var tCol)) return;
+                var tWords = tCol.Words;
+                var tStride = tCol.StrideWords;
+                var entities = chunk.Entities;
+
+                for (var row = from; row < to; row++)
                 {
-                    if (players.Has(scan))
+                    var pAt = row * tStride + TargetPlayerOff;
+                    var curPlayer = new Entity((tWords[pAt] ^ TargetPlayerMask0) | ((ulong)(tWords[pAt + 1] ^ TargetPlayerMask1) << 32));
+                    if (!curPlayer.IsNone && world.Alive(curPlayer) && players.Has(curPlayer)) continue;
+
+                    var scan = entities[row];
+                    while (true)
                     {
-                        row.SetField(AnimationComponents.AnimationTarget, "player", scan);
-                        return;
+                        if (players.Has(scan))
+                        {
+                            tWords[pAt] = (uint)(scan.Raw & 0xFFFF_FFFFUL) ^ TargetPlayerMask0;
+                            tWords[pAt + 1] = (uint)(scan.Raw >> 32) ^ TargetPlayerMask1;
+                            break;
+                        }
+                        if (!parents.Locate(scan, ref pLoc) || pLoc.Chunk is null) break;
+                        var pCol = pLoc.Chunk.GetColumn(pLoc.Chunk.Archetype.ChildOfSlot);
+                        var cAt = pLoc.Row * pCol.StrideWords + ChildOfParentOff;
+                        var next = new Entity(pCol.Words[cAt] | ((ulong)pCol.Words[cAt + 1] << 32));
+                        if (next.IsNone || !world.Alive(next)) break;
+                        scan = next;
                     }
-                    var pRow = parents.Get(scan);
-                    if (pRow is null) break;
-                    var next = pRow.GetField<Entity>(CoreComponents.ChildOf, "parent");
-                    if (next.IsNone || !world.Alive(next)) break;
-                    scan = next;
                 }
             });
         });
@@ -1062,95 +1185,93 @@ public static class AnimationPlugin
         },
         run: static ctx =>
         {
-            var dt = (float)ctx.ReadResource("time")["dt"]!;
+            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
             var assets = ctx.Resource<AssetStore>("assets");
             var finished = ctx.MessagesWriter("finished");
 
-            ctx.Query("players").ForEach((e, row) =>
+            ctx.Query("players").ForEachChunk((chunk, from, to) =>
             {
-                var rec = row.Read(AnimationComponents.AnimationPlayer)!;
-                var clips = AnimationCodec.ToUIntArray(rec["clip"]!);
-                var times = AnimationCodec.ToFloatArray(rec["time"]!);
-                var speeds = AnimationCodec.ToFloatArray(rec["speed"]!);
-                var weights = AnimationCodec.ToFloatArray(rec["weight"]!);
-                var rates = AnimationCodec.ToFloatArray(rec["weightRate"]!);
-                var modes = AnimationCodec.ToStringArray(rec["mode"]!);
-                var dirty = false;
+                if (!chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var col)) return;
+                var words = col.Words;
+                var floats = col.Floats;
+                var stride = col.StrideWords;
+                var entities = chunk.Entities;
 
-                for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
+                for (var row = from; row < to; row++)
                 {
-                    if (clips[s] == 0u) continue;
-                    if (rates[s] != 0f)
+                    var baseW = row * stride;
+                    var e = entities[row];
+
+                    for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
                     {
-                        var nextW = weights[s] + rates[s] * dt;
-                        if (nextW <= 0f && rates[s] <= 0f)
+                        var clipHandle = words[baseW + PlayerClipOff + s];
+                        if (clipHandle == 0u) continue;
+
+                        var rate = floats[baseW + PlayerRateOff + s];
+                        if (rate != 0f)
                         {
-                            clips[s] = 0u;
-                            times[s] = 0f;
-                            weights[s] = 0f;
-                            rates[s] = 0f;
-                            dirty = true;
-                            continue;
+                            var nextW = floats[baseW + PlayerWeightOff + s] + rate * dt;
+                            if (nextW <= 0f && rate <= 0f)
+                            {
+                                words[baseW + PlayerClipOff + s] = 0u;
+                                words[baseW + PlayerTimeOff + s] = 0u;
+                                words[baseW + PlayerWeightOff + s] = 0u;
+                                words[baseW + PlayerRateOff + s] = 0u;
+                                continue;
+                            }
+                            if (nextW >= 1f && rate > 0f)
+                            {
+                                words[baseW + PlayerWeightOff + s] = FieldSchema.FloatToCanonicalBits(1f);
+                                words[baseW + PlayerRateOff + s] = 0u;
+                            }
+                            else
+                            {
+                                words[baseW + PlayerWeightOff + s] = FieldSchema.FloatToCanonicalBits(nextW);
+                            }
                         }
-                        if (nextW >= 1f && rates[s] > 0f)
+
+                        var clip = assets.GetData<AnimationClip>(clipHandle);
+                        if (clip is null) continue;
+                        var dur = clip.Duration;
+                        var curT = floats[baseW + PlayerTimeOff + s];
+                        var speed = BitConverter.UInt32BitsToSingle(words[baseW + PlayerSpeedOff + s] ^ PlayerSpeedMask[s]);
+                        var nextT = curT + speed * dt;
+                        var isLoop = words[baseW + PlayerModeOff + s] == 0u;
+                        if (isLoop)
                         {
-                            weights[s] = 1f;
-                            rates[s] = 0f;
+                            if (dur > 0f)
+                            {
+                                nextT %= dur;
+                                if (nextT < 0f) nextT += dur;
+                            }
+                            else
+                            {
+                                nextT = 0f;
+                            }
                         }
                         else
                         {
-                            weights[s] = nextW;
+                            if (speed >= 0f && curT < dur && nextT >= dur)
+                            {
+                                nextT = dur;
+                                finished.Write(("player", e), ("slot", (uint)s));
+                            }
+                            else if (speed < 0f && curT > 0f && nextT <= 0f)
+                            {
+                                nextT = 0f;
+                                finished.Write(("player", e), ("slot", (uint)s));
+                            }
+                            else
+                            {
+                                nextT = Math.Clamp(nextT, 0f, MathF.Max(0f, dur));
+                            }
                         }
-                        dirty = true;
-                    }
 
-                    var clip = assets.GetData<AnimationClip>(clips[s]);
-                    if (clip is null) continue;
-                    var dur = clip.Duration;
-                    var nextT = times[s] + speeds[s] * dt;
-                    if (modes[s] == "loop")
-                    {
-                        if (dur > 0f)
+                        if (nextT != curT)
                         {
-                            nextT %= dur;
-                            if (nextT < 0f) nextT += dur;
-                        }
-                        else
-                        {
-                            nextT = 0f;
+                            words[baseW + PlayerTimeOff + s] = FieldSchema.FloatToCanonicalBits(nextT);
                         }
                     }
-                    else
-                    {
-                        if (speeds[s] >= 0f && times[s] < dur && nextT >= dur)
-                        {
-                            nextT = dur;
-                            finished.Write(("player", e), ("slot", (uint)s));
-                        }
-                        else if (speeds[s] < 0f && times[s] > 0f && nextT <= 0f)
-                        {
-                            nextT = 0f;
-                            finished.Write(("player", e), ("slot", (uint)s));
-                        }
-                        else
-                        {
-                            nextT = Math.Clamp(nextT, 0f, MathF.Max(0f, dur));
-                        }
-                    }
-
-                    if (nextT != times[s])
-                    {
-                        times[s] = nextT;
-                        dirty = true;
-                    }
-                }
-
-                if (dirty)
-                {
-                    row.SetField(AnimationComponents.AnimationPlayer, "clip", AnimationCodec.BoxArray(clips));
-                    row.SetField(AnimationComponents.AnimationPlayer, "time", AnimationCodec.BoxArray(times));
-                    row.SetField(AnimationComponents.AnimationPlayer, "weight", AnimationCodec.BoxArray(weights));
-                    row.SetField(AnimationComponents.AnimationPlayer, "weightRate", AnimationCodec.BoxArray(rates));
                 }
             });
         });
@@ -1165,8 +1286,11 @@ public static class AnimationPlugin
 
     private static SystemDefinition CreateApplySystem(ComponentDefinition component)
     {
+        var compId = component.Id;
+        var compSchema = component.Schema;
+
         return SystemDefinition.Define(
-            $"icicle.animation.apply.{component.Id}",
+            $"icicle.animation.apply.{compId}",
             on: CoreSchedules.PostUpdate,
             @in: [AnimationSetId],
             after: [AdvanceSystemId],
@@ -1183,100 +1307,264 @@ public static class AnimationPlugin
                 var assets = ctx.Resource<AssetStore>("assets");
                 var world = ctx.InternalWorld;
 
-                ctx.Query("targets").ForEach((_, row) =>
+                ctx.Query("targets").ForEachChunk((chunk, from, to) =>
                 {
-                    var playerEntity = row.GetField<Entity>(AnimationComponents.AnimationTarget, "player");
-                    if (playerEntity.IsNone || !world.Alive(playerEntity)) return;
-                    var pRow = players.Get(playerEntity);
-                    if (pRow is null) return;
-                    var targetId = row.GetField<uint>(AnimationComponents.AnimationTarget, "id");
+                    if (!chunk.TryGetColumn(AnimationComponents.AnimationTarget, out var tCol) ||
+                        !chunk.TryGetColumn(component, out var cCol))
+                        return;
 
-                    var pRec = pRow.Read(AnimationComponents.AnimationPlayer)!;
-                    var clips = AnimationCodec.ToUIntArray(pRec["clip"]!);
-                    var times = AnimationCodec.ToFloatArray(pRec["time"]!);
-                    var weights = AnimationCodec.ToFloatArray(pRec["weight"]!);
+                    var tWords = tCol.Words;
+                    var tStride = tCol.StrideWords;
+                    var cWords = cCol.Words;
+                    var cStride = cCol.StrideWords;
+                    var pLoc = new RowLocation();
 
-                    // Collect active slot contributions targeting this component on this entity.
-                    Dictionary<(string Field, int Start, int Stride, bool IsRot, bool IsInt), (float[] Accum, float WeightSum, float BestWeight)>? blends = null;
+                    Span<float> sampleSmall = stackalloc float[4];
+                    Span<float> sampleMed = stackalloc float[AnimationComponents.MaxMorphWeights];
+                    Span<float> slotTimes = stackalloc float[AnimationComponents.PlayerSlots];
+                    Span<float> slotWeights = stackalloc float[AnimationComponents.PlayerSlots];
+                    AnimationClip? clip0 = null, clip1 = null, clip2 = null, clip3 = null;
 
-                    for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
+                    for (var row = from; row < to; row++)
                     {
-                        var w = weights[s];
-                        if (clips[s] == 0u || w <= 0f) continue;
-                        var clip = assets.GetData<AnimationClip>(clips[s]);
-                        if (clip is null) continue;
+                        var tBase = row * tStride;
+                        var pAt = tBase + TargetPlayerOff;
+                        var playerEntity = new Entity(
+                            (tWords[pAt] ^ TargetPlayerMask0) |
+                            ((ulong)(tWords[pAt + 1] ^ TargetPlayerMask1) << 32));
+                        if (playerEntity.IsNone || !world.Alive(playerEntity)) continue;
+                        if (!players.Locate(playerEntity, ref pLoc) || pLoc.Chunk is null) continue;
+                        if (!pLoc.Chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var pCol)) continue;
 
-                        foreach (var ch in clip.Channels)
+                        var pBase = pLoc.Row * pCol.StrideWords;
+                        var pWords = pCol.Words;
+                        var pFloats = pCol.Floats;
+
+                        var activeCount = 0;
+                        clip0 = clip1 = clip2 = clip3 = null;
+                        for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
                         {
-                            if (ch.Target != targetId || !string.Equals(ch.Component, component.Id, StringComparison.Ordinal))
-                                continue;
-                            blends ??= [];
-                            var key = (ch.Field, ch.Start, ch.Stride, ch.IsRotation, ch.IsInteger);
-                            var sample = new float[ch.Stride];
-                            AnimationCodec.SampleChannel(ch, times[s], sample);
-
-                            if (!blends.TryGetValue(key, out var acc))
+                            var chHandle = pWords[pBase + PlayerClipOff + s];
+                            var w = pFloats[pBase + PlayerWeightOff + s];
+                            if (chHandle == 0u || w <= 0f) continue;
+                            var clip = assets.GetData<AnimationClip>(chHandle);
+                            if (clip is null) continue;
+                            slotTimes[activeCount] = pFloats[pBase + PlayerTimeOff + s];
+                            slotWeights[activeCount] = w;
+                            switch (activeCount)
                             {
-                                var buf = new float[ch.Stride];
-                                if (ch.IsInteger)
+                                case 0: clip0 = clip; break;
+                                case 1: clip1 = clip; break;
+                                case 2: clip2 = clip; break;
+                                case 3: clip3 = clip; break;
+                            }
+                            activeCount++;
+                        }
+                        if (activeCount == 0) continue;
+
+                        var targetId = tWords[tBase + TargetIdOff];
+                        var cBase = row * cStride;
+
+                        // Fast path: single active clip writes directly into the target column without blending scratch.
+                        if (activeCount == 1)
+                        {
+                            var channels = clip0!.GetChannelsFor(targetId, compId);
+                            if (channels.Length == 0) continue;
+                            var time = slotTimes[0];
+                            for (var ci = 0; ci < channels.Length; ci++)
+                            {
+                                var ch = channels[ci];
+                                var sf = compSchema.GetField(ch.Field);
+                                var stride = ch.Stride;
+                                if (stride <= 4)
                                 {
-                                    sample.CopyTo(buf, 0);
+                                    var dst = sampleSmall[..stride];
+                                    AnimationCodec.SampleChannel(ch, time, dst);
+                                    WriteAnimatedField(cWords, cBase, sf, ch.Start, dst);
+                                }
+                                else if (stride <= AnimationComponents.MaxMorphWeights)
+                                {
+                                    var dst = sampleMed[..stride];
+                                    AnimationCodec.SampleChannel(ch, time, dst);
+                                    WriteAnimatedField(cWords, cBase, sf, ch.Start, dst);
                                 }
                                 else
                                 {
-                                    for (var i = 0; i < ch.Stride; i++) buf[i] = sample[i] * w;
+                                    var rented = ArrayPool<float>.Shared.Rent(stride);
+                                    try
+                                    {
+                                        var dst = rented.AsSpan(0, stride);
+                                        AnimationCodec.SampleChannel(ch, time, dst);
+                                        WriteAnimatedField(cWords, cBase, sf, ch.Start, dst);
+                                    }
+                                    finally
+                                    {
+                                        ArrayPool<float>.Shared.Return(rented);
+                                    }
                                 }
-                                blends[key] = (buf, w, w);
                             }
-                            else if (ch.IsInteger)
+                            continue;
+                        }
+
+                        // Multi-slot blend path using thread-static reusable scratch.
+                        var scratch = t_blendScratch ??= new BlendScratch();
+                        scratch.Reset();
+                        var entries = scratch.Entries;
+
+                        for (var a = 0; a < activeCount; a++)
+                        {
+                            var clip = a switch { 0 => clip0!, 1 => clip1!, 2 => clip2!, _ => clip3! };
+                            var channels = clip.GetChannelsFor(targetId, compId);
+                            if (channels.Length == 0) continue;
+                            var time = slotTimes[a];
+                            var w = slotWeights[a];
+
+                            for (var ci = 0; ci < channels.Length; ci++)
                             {
-                                // Integers and enums pick the heaviest slot (earliest breaks ties).
-                                if (w > acc.BestWeight)
+                                var ch = channels[ci];
+                                var stride = ch.Stride;
+                                float[]? rented = null;
+                                Span<float> sample = stride <= 4
+                                    ? sampleSmall[..stride]
+                                    : stride <= AnimationComponents.MaxMorphWeights
+                                        ? sampleMed[..stride]
+                                        : (rented = ArrayPool<float>.Shared.Rent(stride)).AsSpan(0, stride);
+                                try
                                 {
-                                    sample.CopyTo(acc.Accum, 0);
-                                    blends[key] = (acc.Accum, acc.WeightSum + w, w);
+                                    AnimationCodec.SampleChannel(ch, time, sample);
+                                    var sf = compSchema.GetField(ch.Field);
+
+                                    var foundIdx = -1;
+                                    for (var ei = 0; ei < entries.Count; ei++)
+                                    {
+                                        ref var ex = ref CollectionsMarshal.AsSpan(entries)[ei];
+                                        if (ReferenceEquals(ex.Field, sf) && ex.Start == ch.Start && ex.Stride == stride)
+                                        {
+                                            foundIdx = ei;
+                                            break;
+                                        }
+                                    }
+
+                                    if (foundIdx < 0)
+                                    {
+                                        var entry = new BlendEntry
+                                        {
+                                            Field = sf,
+                                            Start = ch.Start,
+                                            Stride = stride,
+                                            IsRotation = ch.IsRotation,
+                                            IsInteger = ch.IsInteger,
+                                            WeightSum = w,
+                                            BestWeight = w,
+                                            PoolOffset = -1,
+                                        };
+                                        if (stride <= 4)
+                                        {
+                                            var mult = ch.IsInteger ? 1f : w;
+                                            entry.V0 = sample[0] * mult;
+                                            if (stride > 1) entry.V1 = sample[1] * mult;
+                                            if (stride > 2) entry.V2 = sample[2] * mult;
+                                            if (stride > 3) entry.V3 = sample[3] * mult;
+                                        }
+                                        else
+                                        {
+                                            var off = scratch.Alloc(stride);
+                                            entry.PoolOffset = off;
+                                            var dst = scratch.Pool.AsSpan(off, stride);
+                                            if (ch.IsInteger) sample.CopyTo(dst);
+                                            else for (var k = 0; k < stride; k++) dst[k] = sample[k] * w;
+                                        }
+                                        entries.Add(entry);
+                                    }
+                                    else
+                                    {
+                                        ref var acc = ref CollectionsMarshal.AsSpan(entries)[foundIdx];
+                                        if (ch.IsInteger)
+                                        {
+                                            if (w > acc.BestWeight)
+                                            {
+                                                acc.BestWeight = w;
+                                                acc.WeightSum += w;
+                                                if (stride <= 4)
+                                                {
+                                                    acc.V0 = sample[0];
+                                                    if (stride > 1) acc.V1 = sample[1];
+                                                    if (stride > 2) acc.V2 = sample[2];
+                                                    if (stride > 3) acc.V3 = sample[3];
+                                                }
+                                                else
+                                                {
+                                                    sample.CopyTo(scratch.Pool.AsSpan(acc.PoolOffset, stride));
+                                                }
+                                            }
+                                        }
+                                        else if (ch.IsRotation)
+                                        {
+                                            var dot = acc.V0 * sample[0] + acc.V1 * sample[1] + acc.V2 * sample[2] + acc.V3 * sample[3];
+                                            var sign = dot < 0f ? -w : w;
+                                            acc.V0 += sample[0] * sign;
+                                            acc.V1 += sample[1] * sign;
+                                            acc.V2 += sample[2] * sign;
+                                            acc.V3 += sample[3] * sign;
+                                            acc.WeightSum += w;
+                                        }
+                                        else
+                                        {
+                                            if (stride <= 4)
+                                            {
+                                                acc.V0 += sample[0] * w;
+                                                if (stride > 1) acc.V1 += sample[1] * w;
+                                                if (stride > 2) acc.V2 += sample[2] * w;
+                                                if (stride > 3) acc.V3 += sample[3] * w;
+                                            }
+                                            else
+                                            {
+                                                var dst = scratch.Pool.AsSpan(acc.PoolOffset, stride);
+                                                for (var k = 0; k < stride; k++) dst[k] += sample[k] * w;
+                                            }
+                                            acc.WeightSum += w;
+                                        }
+                                    }
+                                }
+                                finally
+                                {
+                                    if (rented is not null) ArrayPool<float>.Shared.Return(rented);
                                 }
                             }
-                            else if (ch.IsRotation)
+                        }
+
+                        var spanEntries = CollectionsMarshal.AsSpan(entries);
+                        for (var ei = 0; ei < spanEntries.Length; ei++)
+                        {
+                            ref var acc = ref spanEntries[ei];
+                            if (acc.Stride <= 4)
                             {
-                                // Align quaternion to the same hemisphere before summing.
-                                var dot = acc.Accum[0] * sample[0] + acc.Accum[1] * sample[1] + acc.Accum[2] * sample[2] + acc.Accum[3] * sample[3];
-                                var sign = dot < 0f ? -w : w;
-                                for (var i = 0; i < 4; i++) acc.Accum[i] += sample[i] * sign;
-                                blends[key] = (acc.Accum, acc.WeightSum + w, acc.BestWeight);
+                                sampleSmall[0] = acc.V0;
+                                if (acc.Stride > 1) sampleSmall[1] = acc.V1;
+                                if (acc.Stride > 2) sampleSmall[2] = acc.V2;
+                                if (acc.Stride > 3) sampleSmall[3] = acc.V3;
+                                var dst = sampleSmall[..acc.Stride];
+                                if (!acc.IsInteger)
+                                {
+                                    if (acc.IsRotation) AnimationCodec.NormalizeQuat(dst);
+                                    else if (acc.WeightSum > 0f)
+                                    {
+                                        var inv = 1f / acc.WeightSum;
+                                        for (var k = 0; k < acc.Stride; k++) dst[k] *= inv;
+                                    }
+                                }
+                                WriteAnimatedField(cWords, cBase, acc.Field, acc.Start, dst);
                             }
                             else
                             {
-                                for (var i = 0; i < ch.Stride; i++) acc.Accum[i] += sample[i] * w;
-                                blends[key] = (acc.Accum, acc.WeightSum + w, acc.BestWeight);
+                                var dst = scratch.Pool.AsSpan(acc.PoolOffset, acc.Stride);
+                                if (!acc.IsInteger && acc.WeightSum > 0f)
+                                {
+                                    var inv = 1f / acc.WeightSum;
+                                    for (var k = 0; k < acc.Stride; k++) dst[k] *= inv;
+                                }
+                                WriteAnimatedField(cWords, cBase, acc.Field, acc.Start, dst);
                             }
-                        }
-                    }
-
-                    if (blends is null) return;
-                    foreach (var ((fieldName, start, stride, isRot, isInt), (accum, wSum, _)) in blends)
-                    {
-                        if (!isInt)
-                        {
-                            if (isRot)
-                            {
-                                AnimationCodec.NormalizeQuat(accum);
-                            }
-                            else if (wSum > 0f)
-                            {
-                                var inv = 1f / wSum;
-                                for (var i = 0; i < stride; i++) accum[i] *= inv;
-                            }
-                        }
-                        var sf = component.Schema.GetField(fieldName);
-                        if (sf.Field.Element is null)
-                        {
-                            row.SetField(component, fieldName, PosePreview.ScalarFromFloat(sf.Field, accum[0]));
-                        }
-                        else
-                        {
-                            var cur = row.GetField(component, fieldName);
-                            row.SetField(component, fieldName, PosePreview.CopyAndPatchArray(sf.Field, cur, start, accum));
                         }
                     }
                 });

@@ -84,9 +84,11 @@ public static class PhysicsVolumes
         {
             var sync = ctx.Resource<PhysicsSyncState>("state");
             sync.VolumeOverrides.Clear();
+            var volQuery = ctx.Query("volumes");
+            if (!volQuery.Any()) return;
 
             var active = new List<ActivePhysicsVolume>();
-            ctx.Query("volumes").ForEach((e, r) =>
+            volQuery.ForEach((e, r) =>
             {
                 var vol = VolumeData.FromRecord(r.Read(VolumeComponents.Volume)!);
                 if (!vol.IsEnabled) return;
@@ -219,7 +221,7 @@ public static class PhysicsVolumes
                     QueryTerm.Write(PhysicsComponents.RigidBody),
                     QueryTerm.Write(PhysicsComponents.Collider),
                 ],
-                new QueryFilter(With: [PhysicsComponents.BlockingVolume])),
+                new QueryFilter(With: [PhysicsComponents.BlockingVolume], Changed: [VolumeComponents.Volume])),
         },
         run: static ctx =>
         {

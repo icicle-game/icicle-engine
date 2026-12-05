@@ -94,8 +94,56 @@ public sealed class AudioRuntime : IDisposable
     private readonly Dictionary<uint, int> _uploadedClips = [];
     private readonly Dictionary<ulong, EntityVoiceRecord> _entityVoices = [];
     private readonly Dictionary<int, TransientVoiceRecord> _transientVoices = [];
+    private readonly HashSet<ulong> _newlyAddedScratch = [];
+    private readonly List<int> _transientIdsScratch = [];
     private int _nextVoiceId = 1;
     private bool _hadListener;
+
+    private static readonly int SrcClipOff = AudioComponents.AudioSource.Schema.GetField("clip").WordOffset;
+    private static readonly int SrcBusOff = AudioComponents.AudioSource.Schema.GetField("bus").WordOffset;
+    private static readonly uint SrcBusMask = AudioComponents.AudioSource.Schema.GetField("bus").Field.Mask![0];
+    private static readonly int SrcStateOff = AudioComponents.AudioSource.Schema.GetField("state").WordOffset;
+    private static readonly int SrcTimeOff = AudioComponents.AudioSource.Schema.GetField("time").WordOffset;
+    private static readonly int SrcGainOff = AudioComponents.AudioSource.Schema.GetField("gain").WordOffset;
+    private static readonly uint SrcGainMask = AudioComponents.AudioSource.Schema.GetField("gain").Field.Mask![0];
+    private static readonly int SrcPitchOff = AudioComponents.AudioSource.Schema.GetField("pitch").WordOffset;
+    private static readonly uint SrcPitchMask = AudioComponents.AudioSource.Schema.GetField("pitch").Field.Mask![0];
+    private static readonly int SrcFlagsOff = AudioComponents.AudioSource.Schema.GetField("flags").WordOffset;
+    private static readonly int SrcRefDistOff = AudioComponents.AudioSource.Schema.GetField("refDistance").WordOffset;
+    private static readonly uint SrcRefDistMask = AudioComponents.AudioSource.Schema.GetField("refDistance").Field.Mask![0];
+    private static readonly int SrcMaxDistOff = AudioComponents.AudioSource.Schema.GetField("maxDistance").WordOffset;
+    private static readonly uint SrcMaxDistMask = AudioComponents.AudioSource.Schema.GetField("maxDistance").Field.Mask![0];
+    private static readonly int SrcRolloffOff = AudioComponents.AudioSource.Schema.GetField("rolloff").WordOffset;
+    private static readonly uint SrcRolloffMask = AudioComponents.AudioSource.Schema.GetField("rolloff").Field.Mask![0];
+
+    private static readonly int LstGainOff = AudioComponents.AudioListener.Schema.GetField("gain").WordOffset;
+    private static readonly uint LstGainMask = AudioComponents.AudioListener.Schema.GetField("gain").Field.Mask![0];
+    private static readonly int LstActiveOff = AudioComponents.AudioListener.Schema.GetField("active").WordOffset;
+    private static readonly uint LstActiveMask = AudioComponents.AudioListener.Schema.GetField("active").Field.Mask![0];
+    private static readonly int LstPriorityOff = AudioComponents.AudioListener.Schema.GetField("priority").WordOffset;
+
+    private static readonly int MixMasterOff = AudioResources.AudioMixer.Schema.GetField("master").WordOffset;
+    private static readonly uint MixMasterMask = AudioResources.AudioMixer.Schema.GetField("master").Field.Mask![0];
+    private static readonly int MixMusicOff = AudioResources.AudioMixer.Schema.GetField("music").WordOffset;
+    private static readonly uint MixMusicMask = AudioResources.AudioMixer.Schema.GetField("music").Field.Mask![0];
+    private static readonly int MixSfxOff = AudioResources.AudioMixer.Schema.GetField("sfx").WordOffset;
+    private static readonly uint MixSfxMask = AudioResources.AudioMixer.Schema.GetField("sfx").Field.Mask![0];
+    private static readonly int MixVoiceOff = AudioResources.AudioMixer.Schema.GetField("voice").WordOffset;
+    private static readonly uint MixVoiceMask = AudioResources.AudioMixer.Schema.GetField("voice").Field.Mask![0];
+    private static readonly int MixUiOff = AudioResources.AudioMixer.Schema.GetField("ui").WordOffset;
+    private static readonly uint MixUiMask = AudioResources.AudioMixer.Schema.GetField("ui").Field.Mask![0];
+    private static readonly int MixMutedOff = AudioResources.AudioMixer.Schema.GetField("muted").WordOffset;
+
+    internal static AudioMixerData ReadMixer(ReadOnlySpan<uint> words) => new(
+        BitConverter.UInt32BitsToSingle(words[MixMasterOff] ^ MixMasterMask),
+        BitConverter.UInt32BitsToSingle(words[MixMusicOff] ^ MixMusicMask),
+        BitConverter.UInt32BitsToSingle(words[MixSfxOff] ^ MixSfxMask),
+        BitConverter.UInt32BitsToSingle(words[MixVoiceOff] ^ MixVoiceMask),
+        BitConverter.UInt32BitsToSingle(words[MixUiOff] ^ MixUiMask),
+        words[MixMutedOff]);
+
+    private static int GenerationOf(AssetStore store, uint handle) =>
+        store.TryGetGeneration(handle, out var gen) ? gen : 1;
 
     public AudioRuntime(IHostAudio? backend = null)
     {
@@ -154,6 +202,323 @@ public sealed class AudioRuntime : IDisposable
         return best;
     }
 
+    /// <summary>Zero-closure, zero-yield direct ECS Step synchronization using compact byte enums and <see cref="AssetStore.TryGetGeneration"/>.</summary>
+    internal void SyncStepDirect(
+        float dt,
+        in AudioMixerData mixer,
+        AssetStore store,
+        MessageReader assetEvents,
+        MessageReader addedSources,
+        MessageReader removedSources,
+        Query listeners,
+        Query sources,
+        Query audioVolumes,
+        MessageWriter finished)
+    {
+        var (aeFrom, aeTo) = assetEvents.Window;
+        if (aeFrom < aeTo)
+        {
+            foreach (var m in assetEvents.Read())
+            {
+                var evName = (string)m["event"]!;
+                var asset = (uint)m["asset"]!;
+                var kind = evName switch
+                {
+                    "released" => AudioAssetEventKind.Released,
+                    "reloaded" => AudioAssetEventKind.Reloaded,
+                    "failed" => AudioAssetEventKind.Failed,
+                    _ => AudioAssetEventKind.Loaded,
+                };
+                if (kind == AudioAssetEventKind.Released)
+                {
+                    UnloadClip(asset);
+                }
+                else if (kind == AudioAssetEventKind.Reloaded)
+                {
+                    var clip = store.GetData<AudioClip>(asset);
+                    if (clip is not null) UploadClip(asset, clip, GenerationOf(store, asset));
+                }
+            }
+        }
+        else
+        {
+            assetEvents.MarkIteratedElsewhere();
+        }
+
+        var (rmFrom, rmTo) = removedSources.Window;
+        if (rmFrom < rmTo)
+        {
+            foreach (var m in removedSources.Read())
+            {
+                var e = (Entity)m["entity"]!;
+                if (_entityVoices.Remove(e.Raw, out var voice) && voice.PlayingOnBackend)
+                    _backend.StopVoice(voice.VoiceId);
+            }
+        }
+        else
+        {
+            removedSources.MarkIteratedElsewhere();
+        }
+
+        var newlyAdded = _newlyAddedScratch;
+        newlyAdded.Clear();
+        var (adFrom, adTo) = addedSources.Window;
+        if (adFrom < adTo)
+        {
+            foreach (var m in addedSources.Read())
+            {
+                newlyAdded.Add(((Entity)m["entity"]!).Raw);
+            }
+        }
+        else
+        {
+            addedSources.MarkIteratedElsewhere();
+        }
+
+        ListenerCandidate? bestListener = null;
+        if (listeners.Any())
+        {
+            listeners.ForEachChunk((chunk, from, to) =>
+            {
+                if (!chunk.TryGetColumn(AudioComponents.AudioListener, out var lCol) ||
+                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol))
+                    return;
+                var lWords = lCol.Words; var lStride = lCol.StrideWords;
+                var gtFloats = gtCol.Floats; var gtStride = gtCol.StrideWords;
+                var entities = chunk.Entities;
+                for (var row = from; row < to; row++)
+                {
+                    var lb = row * lStride;
+                    var activeFlag = (AudioListenerActive)(lWords[lb + LstActiveOff] ^ LstActiveMask);
+                    if (activeFlag != AudioListenerActive.Active) continue;
+                    var priority = unchecked((int)lWords[lb + LstPriorityOff]);
+                    var e = entities[row];
+                    if (bestListener is not { } cur ||
+                        priority > cur.Priority ||
+                        (priority == cur.Priority && e.Raw < cur.Entity.Raw))
+                    {
+                        var gain = BitConverter.UInt32BitsToSingle(lWords[lb + LstGainOff] ^ LstGainMask);
+                        var mat = gtFloats.Slice(row * gtStride, 12);
+                        var pos = (mat[3], mat[7], mat[11]);
+                        var fwd = AudioMath.Normalize3(-mat[2], -mat[6], -mat[10], DefaultForward);
+                        var up = AudioMath.Normalize3(mat[1], mat[5], mat[9], DefaultUp);
+                        bestListener = new ListenerCandidate(e, priority, gain, pos, fwd, up);
+                    }
+                }
+            });
+        }
+
+        if (bestListener is { } active)
+        {
+            _hadListener = true;
+            _backend.SetListener(new AudioListenerPose(active.Position, active.Forward, active.Up, active.Gain));
+        }
+        else if (_hadListener)
+        {
+            _hadListener = false;
+            _backend.SetListener(in DefaultPose);
+        }
+
+        AudioBusMultipliers? busMult = null;
+        if (audioVolumes.Any())
+        {
+            var listenerPos = bestListener is { } l
+                ? new Vector3(l.Position.X, l.Position.Y, l.Position.Z)
+                : Vector3.Zero;
+            busMult = AudioVolumes.EvaluateEntries(listenerPos, visit => audioVolumes.ForEach((e, row) =>
+            {
+                var av = AudioVolumeData.FromRecord(row.Read(AudioComponents.AudioVolume)!);
+                var vol = VolumeData.FromRecord(row.Read(VolumeComponents.Volume)!);
+                var m = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
+                visit(in av, in vol, m, e);
+            }));
+        }
+
+        var mixerCopy = mixer;
+        var hasNewlyAdded = newlyAdded.Count > 0;
+        if (sources.Any())
+        {
+            sources.ForEachChunk((chunk, from, to) =>
+            {
+                if (!chunk.TryGetColumn(AudioComponents.AudioSource, out var sCol)) return;
+                ColumnView gtCol = default;
+                var hasGt = chunk.TryGetColumn(CoreComponents.GlobalTransform, out gtCol);
+                var sWords = sCol.Words; var sFloats = sCol.Floats; var sStride = sCol.StrideWords;
+                var gtFloats = hasGt ? gtCol.Floats : Span<float>.Empty;
+                var gtStride = hasGt ? gtCol.StrideWords : 0;
+                var entities = chunk.Entities;
+
+                for (var row = from; row < to; row++)
+                {
+                    var e = entities[row];
+                    var sb = row * sStride;
+                    var clipHandle = sWords[sb + SrcClipOff];
+                    var state = (AudioPlayState)sWords[sb + SrcStateOff];
+                    var flags = sWords[sb + SrcFlagsOff];
+
+                    if (hasNewlyAdded &&
+                        newlyAdded.Contains(e.Raw) &&
+                        (flags & (uint)AudioSourceFlags.Autoplay) != 0u &&
+                        state == AudioPlayState.Stopped &&
+                        clipHandle != 0u)
+                    {
+                        state = AudioPlayState.Playing;
+                        sWords[sb + SrcStateOff] = (uint)AudioPlayState.Playing;
+                    }
+
+                    _entityVoices.TryGetValue(e.Raw, out var voice);
+                    if (state != AudioPlayState.Playing || clipHandle == 0u)
+                    {
+                        if (voice is { PlayingOnBackend: true })
+                        {
+                            _backend.StopVoice(voice.VoiceId);
+                            voice.PlayingOnBackend = false;
+                        }
+                        continue;
+                    }
+
+                    var clip = store.GetData<AudioClip>(clipHandle);
+                    var rawPitch = BitConverter.UInt32BitsToSingle(sWords[sb + SrcPitchOff] ^ SrcPitchMask);
+                    var pitch = MathF.Max(0.01f, rawPitch);
+                    var loop = (flags & (uint)AudioSourceFlags.Loop) != 0u;
+                    var spatial = (flags & (uint)AudioSourceFlags.Spatial) != 0u;
+                    var muted = (flags & (uint)AudioSourceFlags.Muted) != 0u;
+
+                    var curTime = sFloats[sb + SrcTimeOff];
+                    var time = (double)curTime + (double)dt * pitch;
+                    if (clip is not null && clip.Duration > 0.0)
+                    {
+                        if (loop)
+                        {
+                            time %= clip.Duration;
+                        }
+                        else if (time >= clip.Duration)
+                        {
+                            sWords[sb + SrcStateOff] = (uint)AudioPlayState.Stopped;
+                            sWords[sb + SrcTimeOff] = 0u;
+                            finished.Write(("entity", e), ("clip", clipHandle));
+                            if (voice is { PlayingOnBackend: true })
+                            {
+                                _backend.StopVoice(voice.VoiceId);
+                                voice.PlayingOnBackend = false;
+                            }
+                            continue;
+                        }
+                    }
+                    sWords[sb + SrcTimeOff] = FieldSchema.FloatToCanonicalBits((float)time);
+
+                    if (clip is null) continue;
+                    UploadClip(clipHandle, clip, GenerationOf(store, clipHandle));
+                    var bus = (AudioBus)(sWords[sb + SrcBusOff] ^ SrcBusMask);
+                    var gain = BitConverter.UInt32BitsToSingle(sWords[sb + SrcGainOff] ^ SrcGainMask);
+                    var refDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRefDistOff] ^ SrcRefDistMask);
+                    var maxDist = BitConverter.UInt32BitsToSingle(sWords[sb + SrcMaxDistOff] ^ SrcMaxDistMask);
+                    var rolloff = BitConverter.UInt32BitsToSingle(sWords[sb + SrcRolloffOff] ^ SrcRolloffMask);
+                    var voiceGain = muted ? 0f : gain * ComputeEffectiveBusGain(in mixerCopy, in busMult, bus);
+                    (float X, float Y, float Z)? pos = null;
+                    if (spatial && hasGt)
+                    {
+                        var gb = row * gtStride;
+                        pos = (gtFloats[gb + 3], gtFloats[gb + 7], gtFloats[gb + 11]);
+                    }
+
+                    var rec = EnsureEntityVoice(e);
+                    if (!rec.PlayingOnBackend || rec.ClipHandle != clipHandle)
+                    {
+                        if (rec.PlayingOnBackend) _backend.StopVoice(rec.VoiceId);
+                        rec.ClipHandle = clipHandle;
+                        rec.PlayingOnBackend = true;
+                        var voiceParams = new AudioVoiceParams(
+                            unchecked((int)clipHandle),
+                            voiceGain,
+                            pitch,
+                            loop,
+                            MathF.Max(0f, (float)(time - (double)dt * pitch)),
+                            spatial,
+                            pos,
+                            refDist,
+                            maxDist,
+                            rolloff);
+                        _backend.PlayVoice(rec.VoiceId, in voiceParams);
+                    }
+                    else
+                    {
+                        var voiceUpdate = new AudioVoiceUpdate(
+                            voiceGain,
+                            pitch,
+                            loop,
+                            spatial,
+                            pos,
+                            refDist,
+                            maxDist,
+                            rolloff);
+                        _backend.UpdateVoice(rec.VoiceId, in voiceUpdate);
+                    }
+                }
+            });
+        }
+
+        StepTransients(dt, in mixerCopy, in busMult, store);
+    }
+
+    private static float ComputeEffectiveBusGain(in AudioMixerData mixer, in AudioBusMultipliers? busMult, AudioBus bus)
+    {
+        var baseGain = (double)AudioMath.BusGainOf(in mixer, bus);
+        if (busMult is not { } m) return (float)baseGain;
+        var factor = (double)m.Master * (bus == AudioBus.Master ? 1.0 : m.GainOf(bus));
+        return (float)(baseGain * factor);
+    }
+
+    private void StepTransients(float dt, in AudioMixerData mixer, in AudioBusMultipliers? busMult, AssetStore store)
+    {
+        if (_transientVoices.Count == 0) return;
+        _transientIdsScratch.Clear();
+        foreach (var id in _transientVoices.Keys) _transientIdsScratch.Add(id);
+
+        for (var i = 0; i < _transientIdsScratch.Count; i++)
+        {
+            var id = _transientIdsScratch[i];
+            if (!_transientVoices.TryGetValue(id, out var v)) continue;
+            var clip = store.GetData<AudioClip>(v.ClipHandle);
+            var time = (double)v.Time + (double)dt * v.Pitch;
+            v.Time = (float)time;
+            if (clip is null) continue;
+
+            UploadClip(v.ClipHandle, clip, GenerationOf(store, v.ClipHandle));
+            var voiceGain = v.Gain * ComputeEffectiveBusGain(in mixer, in busMult, AudioBuses.Parse(v.Bus));
+            if (!v.StartedOnBackend)
+            {
+                v.StartedOnBackend = true;
+                var voiceParams = new AudioVoiceParams(
+                    unchecked((int)v.ClipHandle),
+                    voiceGain,
+                    v.Pitch,
+                    v.Loop,
+                    MathF.Max(0f, (float)(time - (double)dt * v.Pitch)),
+                    Spatial: false);
+                _backend.PlayVoice(id, in voiceParams);
+            }
+            else
+            {
+                var voiceUpdate = new AudioVoiceUpdate(voiceGain, v.Pitch, v.Loop, Spatial: false);
+                _backend.UpdateVoice(id, in voiceUpdate);
+            }
+
+            if (clip.Duration > 0.0)
+            {
+                if (v.Loop)
+                {
+                    v.Time = (float)(time % clip.Duration);
+                }
+                else if (time >= clip.Duration)
+                {
+                    _backend.StopVoice(id);
+                    _transientVoices.Remove(id);
+                }
+            }
+        }
+    }
+
     /// <summary>Advances clip residency, active listener pose, Entity AudioSources, and transient voices by one Step.</summary>
     public void SyncStep(AudioStepInputs inputs)
     {
@@ -172,7 +537,7 @@ public sealed class AudioRuntime : IDisposable
             {
                 var clip = store.GetData<AudioClip>(ev.Asset);
                 if (clip is not null)
-                    UploadClip(ev.Asset, clip, store.GetInfo(ev.Asset)?.Generation ?? 1);
+                    UploadClip(ev.Asset, clip, GenerationOf(store, ev.Asset));
             }
         }
 
@@ -269,7 +634,7 @@ public sealed class AudioRuntime : IDisposable
             setTime(timeF);
 
             if (clip is null) return;
-            UploadClip(src.Clip, clip, store.GetInfo(src.Clip)?.Generation ?? 1);
+            UploadClip(src.Clip, clip, GenerationOf(store, src.Clip));
             var voiceGain = muted ? 0f : src.Gain * EffectiveBusGain(src.Bus);
             var pos = spatial ? worldPos : null;
 
@@ -307,48 +672,7 @@ public sealed class AudioRuntime : IDisposable
             }
         });
 
-        if (_transientVoices.Count == 0) return;
-
-        foreach (var (id, v) in _transientVoices.ToArray())
-        {
-            var clip = store.GetData<AudioClip>(v.ClipHandle);
-            var time = (double)v.Time + (double)dt * v.Pitch;
-            v.Time = (float)time;
-            if (clip is null) continue;
-
-            UploadClip(v.ClipHandle, clip, store.GetInfo(v.ClipHandle)?.Generation ?? 1);
-            var voiceGain = v.Gain * EffectiveBusGain(v.Bus);
-            if (!v.StartedOnBackend)
-            {
-                v.StartedOnBackend = true;
-                var voiceParams = new AudioVoiceParams(
-                    unchecked((int)v.ClipHandle),
-                    voiceGain,
-                    v.Pitch,
-                    v.Loop,
-                    MathF.Max(0f, (float)(time - (double)dt * v.Pitch)),
-                    Spatial: false);
-                _backend.PlayVoice(id, in voiceParams);
-            }
-            else
-            {
-                var voiceUpdate = new AudioVoiceUpdate(voiceGain, v.Pitch, v.Loop, Spatial: false);
-                _backend.UpdateVoice(id, in voiceUpdate);
-            }
-
-            if (clip.Duration > 0.0)
-            {
-                if (v.Loop)
-                {
-                    v.Time = (float)(time % clip.Duration);
-                }
-                else if (time >= clip.Duration)
-                {
-                    _backend.StopVoice(id);
-                    _transientVoices.Remove(id);
-                }
-            }
-        }
+        StepTransients(dt, in mixer, in busMult, store);
     }
 
     /// <summary>Starts a transient one-shot audition voice on the Host backend.</summary>

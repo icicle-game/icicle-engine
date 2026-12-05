@@ -1031,8 +1031,8 @@ public sealed partial class AssetStore : IDisposable
     public const string ApplySystemId = "icicle.applyAssetLoads";
     public const int ChangesKept = 2000;
 
-    public static ResourceDefinition Resource { get; } =
-        ResourceDefinition.DefineObject<AssetStore>("icicle.Assets", state: false);
+    public static ObjectResourceDefinition<AssetStore> Resource { get; } =
+        ResourceDefinition.DefineObject<AssetStore>("icicle.Assets", state: false, threadSafe: true);
 
     public static SystemDefinition ApplyLoadsSystem { get; } = SystemDefinition.Define(
         ApplySystemId,

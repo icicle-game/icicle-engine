@@ -81,15 +81,14 @@ internal sealed class BepuSharedState
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool TryGetMeta(CollidableReference r, out CollidableMeta meta)
+    public ref readonly CollidableMeta TryGetMeta(CollidableReference r)
     {
         if (r.Mobility == CollidableMobility.Static)
         {
             var idx = r.StaticHandle.Value;
             if ((uint)idx < (uint)StaticMeta.Length && StaticMeta[idx].Active)
             {
-                meta = StaticMeta[idx];
-                return true;
+                return ref StaticMeta[idx];
             }
         }
         else
@@ -97,12 +96,10 @@ internal sealed class BepuSharedState
             var idx = r.BodyHandle.Value;
             if ((uint)idx < (uint)BodyMeta.Length && BodyMeta[idx].Active)
             {
-                meta = BodyMeta[idx];
-                return true;
+                return ref BodyMeta[idx];
             }
         }
-        meta = default;
-        return false;
+        return ref Unsafe.NullRef<CollidableMeta>();
     }
 
     public Vector3 GetCollidablePosition(CollidableReference r) =>
@@ -147,7 +144,10 @@ internal struct BepuNarrowPhaseCallbacks(BepuSharedState state) : INarrowPhaseCa
     public bool AllowContactGeneration(int workerIndex, CollidableReference a, CollidableReference b, ref float speculativeMargin)
     {
         if (a.Mobility == CollidableMobility.Static && b.Mobility == CollidableMobility.Static) return false;
-        if (!_state.TryGetMeta(a, out var ma) || !_state.TryGetMeta(b, out var mb)) return false;
+        ref readonly var ma = ref _state.TryGetMeta(a);
+        if (Unsafe.IsNullRef(in ma)) return false;
+        ref readonly var mb = ref _state.TryGetMeta(b);
+        if (Unsafe.IsNullRef(in mb)) return false;
         if (ma.IsPlanar != mb.IsPlanar) return false;
         return ma.Layers.InteractsWith(in mb.Layers);
     }
@@ -162,7 +162,9 @@ internal struct BepuNarrowPhaseCallbacks(BepuSharedState state) : INarrowPhaseCa
         out PairMaterialProperties pairMaterial)
         where TManifold : unmanaged, IContactManifold<TManifold>
     {
-        if (!_state.TryGetMeta(pair.A, out var ma) || !_state.TryGetMeta(pair.B, out var mb))
+        ref readonly var ma = ref _state.TryGetMeta(pair.A);
+        ref readonly var mb = ref _state.TryGetMeta(pair.B);
+        if (Unsafe.IsNullRef(in ma) || Unsafe.IsNullRef(in mb))
         {
             pairMaterial = default;
             return false;
@@ -269,6 +271,59 @@ internal struct BepuPoseIntegratorCallbacks(BepuSharedState state) : IPoseIntegr
         var metas = _state.BodyMeta;
         var worldGravity = _state.Gravity;
         var laneCount = Vector<float>.Count;
+
+        // Fast vectorized path when every active lane is a standard 3D dynamic body sharing uniform dynamic properties and dt.
+        var canVectorize = true;
+        var hasAny = false;
+        float sharedGravScale = 0f, sharedLinDamp = 0f, sharedAngDamp = 0f, sharedDt = 0f;
+        for (var lane = 0; lane < laneCount; lane++)
+        {
+            if (integrationMask[lane] == 0) continue;
+            var bodyIndex = bodyIndices[lane];
+            var handle = activeSet.IndexToHandle[bodyIndex].Value;
+            if ((uint)handle >= (uint)metas.Length) { canVectorize = false; break; }
+            ref readonly var meta = ref metas[handle];
+            if (!meta.Active || meta.Kind != RigidBodyKind.Dynamic || meta.IsPlanar) { canVectorize = false; break; }
+            var laneDt = dt[lane];
+            if (laneDt <= 0f) { canVectorize = false; break; }
+            ref readonly var dyn = ref meta.Dynamic;
+            if (dyn.OverrideGravity || dyn.ExtraAcceleration != Vector3.Zero) { canVectorize = false; break; }
+            if (!hasAny)
+            {
+                sharedGravScale = dyn.GravityScale;
+                sharedLinDamp = dyn.LinearDamping;
+                sharedAngDamp = dyn.AngularDamping;
+                sharedDt = laneDt;
+                hasAny = true;
+            }
+            else if (dyn.GravityScale != sharedGravScale ||
+                     dyn.LinearDamping != sharedLinDamp ||
+                     dyn.AngularDamping != sharedAngDamp ||
+                     laneDt != sharedDt)
+            {
+                canVectorize = false;
+                break;
+            }
+        }
+
+        if (canVectorize)
+        {
+            if (!hasAny) return;
+            var accel = worldGravity * sharedGravScale;
+            var dvX = new Vector<float>(accel.X * sharedDt);
+            var dvY = new Vector<float>(accel.Y * sharedDt);
+            var dvZ = new Vector<float>(accel.Z * sharedDt);
+            var linDecay = new Vector<float>(sharedLinDamp > 0f ? MathF.Exp(-sharedLinDamp * sharedDt) : 1f);
+            var angDecay = new Vector<float>(sharedAngDamp > 0f ? MathF.Exp(-sharedAngDamp * sharedDt) : 1f);
+            var mask = Vector.AsVectorSingle(integrationMask);
+            velocity.Linear.X = Vector.ConditionalSelect(mask, (velocity.Linear.X + dvX) * linDecay, velocity.Linear.X);
+            velocity.Linear.Y = Vector.ConditionalSelect(mask, (velocity.Linear.Y + dvY) * linDecay, velocity.Linear.Y);
+            velocity.Linear.Z = Vector.ConditionalSelect(mask, (velocity.Linear.Z + dvZ) * linDecay, velocity.Linear.Z);
+            velocity.Angular.X = Vector.ConditionalSelect(mask, velocity.Angular.X * angDecay, velocity.Angular.X);
+            velocity.Angular.Y = Vector.ConditionalSelect(mask, velocity.Angular.Y * angDecay, velocity.Angular.Y);
+            velocity.Angular.Z = Vector.ConditionalSelect(mask, velocity.Angular.Z * angDecay, velocity.Angular.Z);
+            return;
+        }
 
         for (var lane = 0; lane < laneCount; lane++)
         {

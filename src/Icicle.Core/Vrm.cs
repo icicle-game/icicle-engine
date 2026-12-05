@@ -140,6 +140,18 @@ public static class VrmPlugin
     private static readonly HashSet<string> BlinkPresets = new(StringComparer.Ordinal) { "blink", "blinkLeft", "blinkRight" };
     private static readonly HashSet<string> LookAtPresets = new(StringComparer.Ordinal) { "lookUp", "lookDown", "lookLeft", "lookRight" };
     private static readonly int LookUpIndex = 13; // index of "lookUp" in PresetExpressions
+    private static readonly int ModelVrmOff = VrmComponents.Model.Schema.GetField("vrm").WordOffset;
+    private static readonly int ExprWeightsOff = VrmComponents.Expressions.Schema.GetField("weights").WordOffset;
+    private static readonly int MorphWeightsOff = AnimationComponents.MorphWeights.Schema.GetField("weights").WordOffset;
+    private static readonly int TargetIdOff = AnimationComponents.AnimationTarget.Schema.GetField("id").WordOffset;
+
+    private sealed class ExprScratch
+    {
+        public readonly Dictionary<uint, Entity> TargetsById = [];
+    }
+
+    [ThreadStatic]
+    private static ExprScratch? t_exprScratch;
 
     public static AssetKindDefinition VrmKind { get; } = AssetKindDefinition.DefineSync(
         "icicle.vrm",
@@ -388,8 +400,14 @@ public static class VrmPlugin
     /// <summary>Evaluates VRM 1.0 expression weights applying <c>isBinary</c> and mouth/blink/lookAt override suppression.</summary>
     public static float[] EvaluateExpressions(VrmModelData model, ReadOnlySpan<float> inputWeights)
     {
+        var output = new float[model.Expressions.Count];
+        EvaluateExpressions(model, inputWeights, output);
+        return output;
+    }
+
+    internal static int EvaluateExpressions(VrmModelData model, ReadOnlySpan<float> inputWeights, Span<float> output)
+    {
         var count = model.Expressions.Count;
-        var output = new float[count];
         for (var i = 0; i < count; i++)
         {
             var raw = i < inputWeights.Length ? Math.Clamp(inputWeights[i], 0f, 1f) : 0f;
@@ -427,7 +445,7 @@ public static class VrmPlugin
             var w = (float)(output[i] * factor);
             output[i] = e.IsBinary && w < 1f ? 0f : w;
         }
-        return output;
+        return count;
     }
 
     public static void SetExpression(World world, Entity root, string presetName, float weight)
@@ -733,12 +751,12 @@ public static class VrmPlugin
 
                 if (data.LookAt.Type == "expression")
                 {
-                    var weights = AnimationCodec.ToFloatArray(row.GetField(VrmComponents.Expressions, "weights"));
-                    weights[LookUpIndex] = pitch < 0 ? MapRange(pitch, data.LookAt.VerticalUp) : 0f;
-                    weights[LookUpIndex + 1] = pitch > 0 ? MapRange(pitch, data.LookAt.VerticalDown) : 0f;
-                    weights[LookUpIndex + 2] = yaw > 0 ? MapRange(yaw, data.LookAt.HorizontalOuter) : 0f;
-                    weights[LookUpIndex + 3] = yaw < 0 ? MapRange(yaw, data.LookAt.HorizontalOuter) : 0f;
-                    row.SetField(VrmComponents.Expressions, "weights", AnimationCodec.BoxArray(weights));
+                    var exprCol = row.GetColumn(VrmComponents.Expressions);
+                    var wSpan = exprCol.Floats.Slice(row.Row * exprCol.StrideWords + ExprWeightsOff, VrmComponents.MaxExpressions);
+                    wSpan[LookUpIndex] = pitch < 0 ? MapRange(pitch, data.LookAt.VerticalUp) : 0f;
+                    wSpan[LookUpIndex + 1] = pitch > 0 ? MapRange(pitch, data.LookAt.VerticalDown) : 0f;
+                    wSpan[LookUpIndex + 2] = yaw > 0 ? MapRange(yaw, data.LookAt.HorizontalOuter) : 0f;
+                    wSpan[LookUpIndex + 3] = yaw < 0 ? MapRange(yaw, data.LookAt.HorizontalOuter) : 0f;
                 }
                 else
                 {
@@ -1091,23 +1109,67 @@ public static class VrmPlugin
             var targets = ctx.Query("targets");
             var morphs = ctx.Query("morphs");
             var hier = ctx.Hierarchy;
+            var world = hier as World;
+            var scratch = t_exprScratch ??= new ExprScratch();
+            var mLoc = new RowLocation();
+            var tLoc = new RowLocation();
 
-            ctx.Query("roots").ForEach((root, row) =>
+            ctx.Query("roots").ForEachChunk((chunk, from, to) =>
             {
-                var vh = row.GetField<uint>(VrmComponents.Model, "vrm");
-                var data = assets.GetData<VrmModelData>(vh);
-                if (data is null) return;
-                var weights = AnimationCodec.ToFloatArray(row.GetField(VrmComponents.Expressions, "weights"));
-                var byId = IndexTargets(root, hier, targets);
+                if (!chunk.TryGetColumn(VrmComponents.Model, out var modelCol) ||
+                    !chunk.TryGetColumn(VrmComponents.Expressions, out var exprCol))
+                    return;
 
-                foreach (var (nodeId, sumMap) in ComputeMorphBinds(data, weights))
+                var modelWords = modelCol.Words;
+                var modelStride = modelCol.StrideWords;
+                var exprFloats = exprCol.Floats;
+                var exprStride = exprCol.StrideWords;
+                var entities = chunk.Entities;
+                Span<float> evalBuf = stackalloc float[VrmComponents.MaxExpressions];
+
+                for (var row = from; row < to; row++)
                 {
-                    if (!byId.TryGetValue(nodeId, out var te)) continue;
-                    var mRow = morphs.Get(te);
-                    if (mRow is null) continue;
-                    var mw = AnimationCodec.ToFloatArray(mRow.GetField(AnimationComponents.MorphWeights, "weights"));
-                    foreach (var (idx, val) in sumMap) mw[idx] = val;
-                    mRow.SetField(AnimationComponents.MorphWeights, "weights", AnimationCodec.BoxArray(mw));
+                    var vh = modelWords[row * modelStride + ModelVrmOff];
+                    var data = assets.GetData<VrmModelData>(vh);
+                    if (data is null || data.Expressions.Count == 0) continue;
+
+                    var inputWeights = exprFloats.Slice(row * exprStride + ExprWeightsOff, VrmComponents.MaxExpressions);
+                    var exprCount = Math.Min(data.Expressions.Count, VrmComponents.MaxExpressions);
+                    EvaluateExpressions(data, inputWeights, evalBuf[..exprCount]);
+
+                    var byId = scratch.TargetsById;
+                    byId.Clear();
+                    IndexTargetsInto(entities[row], hier, world, targets, ref tLoc, byId);
+
+                    // Pass 1: zero every bound morph target index so unbound morph weights stay untouched.
+                    for (var i = 0; i < exprCount; i++)
+                    {
+                        var binds = data.Expressions[i].MorphTargetBinds;
+                        for (var bi = 0; bi < binds.Count; bi++)
+                        {
+                            var b = binds[bi];
+                            if (!byId.TryGetValue(b.Node, out var te)) continue;
+                            if (!morphs.Locate(te, ref mLoc) || mLoc.Chunk is null) continue;
+                            if (!mLoc.Chunk.TryGetColumn(AnimationComponents.MorphWeights, out var mwCol)) continue;
+                            mwCol.Floats[mLoc.Row * mwCol.StrideWords + MorphWeightsOff + b.Index] = 0f;
+                        }
+                    }
+
+                    // Pass 2: accumulate weighted expression contributions directly into MorphWeights float column.
+                    for (var i = 0; i < exprCount; i++)
+                    {
+                        var ew = evalBuf[i];
+                        if (ew == 0f) continue;
+                        var binds = data.Expressions[i].MorphTargetBinds;
+                        for (var bi = 0; bi < binds.Count; bi++)
+                        {
+                            var b = binds[bi];
+                            if (!byId.TryGetValue(b.Node, out var te)) continue;
+                            if (!morphs.Locate(te, ref mLoc) || mLoc.Chunk is null) continue;
+                            if (!mLoc.Chunk.TryGetColumn(AnimationComponents.MorphWeights, out var mwCol)) continue;
+                            mwCol.Floats[mLoc.Row * mwCol.StrideWords + MorphWeightsOff + b.Index] += b.Weight * ew;
+                        }
+                    }
                 }
             });
         });
@@ -1202,6 +1264,35 @@ public static class VrmPlugin
                 ["cursor"] = cursor,
             };
         });
+
+    private static void IndexTargetsInto(
+        Entity e,
+        IHierarchy hierarchy,
+        World? world,
+        Query targets,
+        ref RowLocation loc,
+        Dictionary<uint, Entity> map)
+    {
+        if (targets.Locate(e, ref loc) && loc.Chunk is not null &&
+            loc.Chunk.TryGetColumn(AnimationComponents.AnimationTarget, out var tCol))
+        {
+            map.TryAdd(tCol.Words[loc.Row * tCol.StrideWords + TargetIdOff], e);
+        }
+        if (world is not null && world.Alive(e))
+        {
+            for (var link = world.FirstChildLink(e.Index); link != 0; link = world.NextSiblingLink(link - 1))
+            {
+                var idx = link - 1;
+                if (world.TryGetLocationByIndex(idx, out var gen, out _, out _, out _))
+                    IndexTargetsInto(Entity.FromParts(idx, gen), hierarchy, world, targets, ref loc, map);
+            }
+        }
+        else
+        {
+            foreach (var child in hierarchy.Children(e))
+                IndexTargetsInto(child, hierarchy, world, targets, ref loc, map);
+        }
+    }
 
     private static Dictionary<uint, Entity> IndexTargets(Entity root, IHierarchy hierarchy, Query targets)
     {

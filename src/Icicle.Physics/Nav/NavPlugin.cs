@@ -14,10 +14,33 @@ public enum NavAgentStatus : uint
     Unreachable = 3,
 }
 
+internal readonly record struct CachedAgentPath(
+    NavMesh Mesh,
+    Vector3 Start,
+    Vector3 Target,
+    Vector3[] Path,
+    int WaypointIndex);
+
 /// <summary>Runtime NavMesh resource holder inserted by <see cref="NavPlugin"/>.</summary>
 public sealed class NavMeshStore
 {
-    public NavMesh? Mesh { get; set; }
+    internal readonly NavQueryScratch Scratch = new();
+    internal readonly List<Entity> AgentEntities = [];
+    internal readonly Dictionary<Entity, CachedAgentPath> PathCache = [];
+    private NavMesh? _mesh;
+
+    public NavMesh? Mesh
+    {
+        get => _mesh;
+        set
+        {
+            if (!ReferenceEquals(_mesh, value))
+            {
+                _mesh = value;
+                PathCache.Clear();
+            }
+        }
+    }
 
     public void Set(NavMesh? mesh) => Mesh = mesh;
 
@@ -199,7 +222,30 @@ public static class NavPlugin
     public const string StepSystemId = "icicle.nav.step";
     public const string BackendName = "managed-csharp";
 
+    private static readonly int AgentTargetOff = NavComponents.NavAgent.Schema.GetField("target").WordOffset;
+    private static readonly int AgentSpeedOff = NavComponents.NavAgent.Schema.GetField("speed").WordOffset;
+    private static readonly uint AgentSpeedMask = NavComponents.NavAgent.Schema.GetField("speed").Field.Mask![0];
+    private static readonly int AgentStopOff = NavComponents.NavAgent.Schema.GetField("stoppingDistance").WordOffset;
+    private static readonly uint AgentStopMask = NavComponents.NavAgent.Schema.GetField("stoppingDistance").Field.Mask![0];
+    private static readonly int AgentActiveOff = NavComponents.NavAgent.Schema.GetField("active").WordOffset;
+
+    private static readonly int StateStatusOff = NavComponents.NavAgentState.Schema.GetField("status").WordOffset;
+    private static readonly int StateRemOff = NavComponents.NavAgentState.Schema.GetField("remainingDistance").WordOffset;
+    private static readonly int StateWpOff = NavComponents.NavAgentState.Schema.GetField("nextWaypoint").WordOffset;
+
+    private static readonly int TfTransOff = CoreComponents.Transform.Schema.GetField("translation").WordOffset;
+    private static readonly int CmVelOff = PhysicsComponents.CharacterMove.Schema.GetField("velocity").WordOffset;
+
     private static float Hypot2(float x, float z) => MathF.Sqrt(x * x + z * z);
+
+    private static void WriteAgentState(Span<uint> words, int baseW, NavAgentStatus status, float remaining, float wx, float wy, float wz)
+    {
+        words[baseW + StateStatusOff] = (uint)status;
+        words[baseW + StateRemOff] = FieldSchema.FloatToCanonicalBits(remaining);
+        words[baseW + StateWpOff] = FieldSchema.FloatToCanonicalBits(wx);
+        words[baseW + StateWpOff + 1] = FieldSchema.FloatToCanonicalBits(wy);
+        words[baseW + StateWpOff + 2] = FieldSchema.FloatToCanonicalBits(wz);
+    }
 
     public static NavMesh BakeFromWorld(World world, NavBakeParams? parameters = null)
     {
@@ -214,7 +260,6 @@ public static class NavPlugin
         StepSystemId,
         on: CoreSchedules.FixedUpdate,
         edit: EditPolicy.Skip,
-        pinned: true,
         paramsMap: new()
         {
             ["store"] = SystemParam.Res(NavResources.NavMeshResource),
@@ -228,104 +273,145 @@ public static class NavPlugin
         },
         run: static ctx =>
         {
-            var store = ctx.Resource<NavMeshStore>("store");
-            var dt = (float)ctx.ReadResource("fixed")["step"]!;
             var agents = ctx.Query("agents");
+            if (!agents.Any()) return;
+
+            var store = ctx.Resource<NavMeshStore>("store");
+            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("fixed")[0]);
             var moves = ctx.Query("moves");
 
-            var entities = new List<Entity>();
-            agents.ForEach((e, _) => entities.Add(e));
-            entities.Sort(static (a, b) => a.Raw.CompareTo(b.Raw));
-
-            foreach (var entity in entities)
+            var entities = store.AgentEntities;
+            entities.Clear();
+            agents.ForEachChunk((chunk, from, to) =>
             {
-                var row = agents.Get(entity);
-                if (row is null) continue;
-                var agentRec = row.Read(NavComponents.NavAgent)!;
-                var posArr = row.GetField<float[]>(CoreComponents.Transform, "translation");
-                var targetArr = (float[])agentRec["target"]!;
-                var speed = (float)agentRec["speed"]!;
-                var stopDist = (float)agentRec["stoppingDistance"]!;
-                var active = (uint)agentRec["active"]!;
-                var moveRow = moves.Get(entity);
+                var ents = chunk.Entities;
+                for (var r = from; r < to; r++) entities.Add(ents[r]);
+            });
+            if (entities.Count > 1) entities.Sort(static (a, b) => a.Raw.CompareTo(b.Raw));
+
+            var aLoc = new RowLocation();
+            var mLoc = new RowLocation();
+            var mesh = store.Mesh;
+
+            for (var ei = 0; ei < entities.Count; ei++)
+            {
+                var entity = entities[ei];
+                if (!agents.Locate(entity, ref aLoc) || aLoc.Chunk is null) continue;
+                var aChunk = aLoc.Chunk;
+                var aRow = aLoc.Row;
+                if (!aChunk.TryGetColumn(NavComponents.NavAgent, out var agCol) ||
+                    !aChunk.TryGetColumn(NavComponents.NavAgentState, out var stCol) ||
+                    !aChunk.TryGetColumn(CoreComponents.Transform, out var tfCol))
+                    continue;
+
+                var agBase = aRow * agCol.StrideWords;
+                var stBase = aRow * stCol.StrideWords;
+                var tfBase = aRow * tfCol.StrideWords;
+                var agWords = agCol.Words;
+                var agFloats = agCol.Floats;
+                var stWords = stCol.Words;
+                var tfWords = tfCol.Words;
+                var tfFloats = tfCol.Floats;
+
+                var pos = new Vector3(tfFloats[tfBase + TfTransOff], tfFloats[tfBase + TfTransOff + 1], tfFloats[tfBase + TfTransOff + 2]);
+                var target = new Vector3(agFloats[agBase + AgentTargetOff], agFloats[agBase + AgentTargetOff + 1], agFloats[agBase + AgentTargetOff + 2]);
+                var speed = BitConverter.UInt32BitsToSingle(agWords[agBase + AgentSpeedOff] ^ AgentSpeedMask);
+                var stopDist = BitConverter.UInt32BitsToSingle(agWords[agBase + AgentStopOff] ^ AgentStopMask);
+                var active = agWords[agBase + AgentActiveOff];
+
+                var hasMove = moves.Locate(entity, ref mLoc) && mLoc.Chunk is not null;
 
                 if (active == 0u)
                 {
-                    row.SetField(NavComponents.NavAgentState, "status", "idle");
-                    row.SetField(NavComponents.NavAgentState, "remainingDistance", 0f);
-                    row.SetField(NavComponents.NavAgentState, "nextWaypoint", posArr);
+                    store.PathCache.Remove(entity);
+                    WriteAgentState(stWords, stBase, NavAgentStatus.Idle, 0f, pos.X, pos.Y, pos.Z);
                     continue;
                 }
 
-                var distToGoal = Hypot2(targetArr[0] - posArr[0], targetArr[2] - posArr[2]);
+                var distToGoal = Hypot2(target.X - pos.X, target.Z - pos.Z);
                 if (distToGoal <= stopDist)
                 {
-                    row.SetField(NavComponents.NavAgentState, "status", "arrived");
-                    row.SetField(NavComponents.NavAgentState, "remainingDistance", distToGoal);
-                    row.SetField(NavComponents.NavAgentState, "nextWaypoint", targetArr);
-                    if (moveRow is not null)
+                    store.PathCache.Remove(entity);
+                    WriteAgentState(stWords, stBase, NavAgentStatus.Arrived, distToGoal, target.X, target.Y, target.Z);
+                    if (hasMove && mLoc.Chunk!.TryGetColumn(PhysicsComponents.CharacterMove, out var mvCol))
                     {
-                        var mv = moveRow.GetField<float[]>(PhysicsComponents.CharacterMove, "velocity");
-                        moveRow.SetField(PhysicsComponents.CharacterMove, "velocity", new[] { 0f, mv[1], 0f });
+                        var mb = mLoc.Row * mvCol.StrideWords + CmVelOff;
+                        mvCol.Words[mb] = 0u;
+                        mvCol.Words[mb + 2] = 0u;
                     }
                     continue;
                 }
 
-                var mesh = store.Mesh;
                 if (mesh is null || mesh.Polys.Count == 0)
                 {
-                    row.SetField(NavComponents.NavAgentState, "status", "unreachable");
-                    row.SetField(NavComponents.NavAgentState, "remainingDistance", 0f);
-                    row.SetField(NavComponents.NavAgentState, "nextWaypoint", posArr);
+                    store.PathCache.Remove(entity);
+                    WriteAgentState(stWords, stBase, NavAgentStatus.Unreachable, 0f, pos.X, pos.Y, pos.Z);
                     continue;
                 }
 
-                var path = mesh.FindPath(posArr[0], posArr[1], posArr[2], targetArr[0], targetArr[1], targetArr[2]);
+                Vector3[] path;
+                int wpIdx;
+                if (store.PathCache.TryGetValue(entity, out var cached) &&
+                    ReferenceEquals(cached.Mesh, mesh) &&
+                    cached.Target == target &&
+                    cached.Start == pos)
+                {
+                    path = cached.Path;
+                    wpIdx = cached.WaypointIndex;
+                }
+                else
+                {
+                    path = mesh.FindPath(pos.X, pos.Y, pos.Z, target.X, target.Y, target.Z, 512, store.Scratch);
+                    wpIdx = 1;
+                }
+
                 if (path.Length < 2)
                 {
-                    row.SetField(NavComponents.NavAgentState, "status", "unreachable");
-                    row.SetField(NavComponents.NavAgentState, "remainingDistance", 0f);
-                    row.SetField(NavComponents.NavAgentState, "nextWaypoint", posArr);
+                    store.PathCache[entity] = new CachedAgentPath(mesh, pos, target, path, 0);
+                    WriteAgentState(stWords, stBase, NavAgentStatus.Unreachable, 0f, pos.X, pos.Y, pos.Z);
                     continue;
                 }
 
-                var wpIdx = 1;
-                var wp = path[1];
+                var wp = path[wpIdx];
                 while (wpIdx + 1 < path.Length)
                 {
-                    if (Hypot2(wp.X - posArr[0], wp.Z - posArr[2]) > 0.05f) break;
+                    if (Hypot2(wp.X - pos.X, wp.Z - pos.Z) > 0.05f) break;
                     wpIdx++;
                     wp = path[wpIdx];
                 }
 
-                var remaining = Hypot2(wp.X - posArr[0], wp.Z - posArr[2]);
+                var remaining = Hypot2(wp.X - pos.X, wp.Z - pos.Z);
                 for (var i = wpIdx; i + 1 < path.Length; i++)
                 {
                     remaining += Hypot2(path[i + 1].X - path[i].X, path[i + 1].Z - path[i].Z);
                 }
 
-                var dx = wp.X - posArr[0];
-                var dz = wp.Z - posArr[2];
+                var dx = wp.X - pos.X;
+                var dz = wp.Z - pos.Z;
                 var len = Hypot2(dx, dz);
                 var vx = len > 1e-5f ? (dx / len) * speed : 0f;
                 var vz = len > 1e-5f ? (dz / len) * speed : 0f;
 
-                if (moveRow is not null)
+                var nextStart = pos;
+                if (hasMove && mLoc.Chunk!.TryGetColumn(PhysicsComponents.CharacterMove, out var moveCol))
                 {
-                    var mv = moveRow.GetField<float[]>(PhysicsComponents.CharacterMove, "velocity");
-                    moveRow.SetField(PhysicsComponents.CharacterMove, "velocity", new[] { vx, mv[1], vz });
+                    var mb = mLoc.Row * moveCol.StrideWords + CmVelOff;
+                    moveCol.Words[mb] = FieldSchema.FloatToCanonicalBits(vx);
+                    moveCol.Words[mb + 2] = FieldSchema.FloatToCanonicalBits(vz);
                 }
                 else
                 {
                     var stepDist = MathF.Min(len, speed * dt);
-                    var nx = len > 1e-5f ? posArr[0] + (dx / len) * stepDist : posArr[0];
-                    var nz = len > 1e-5f ? posArr[2] + (dz / len) * stepDist : posArr[2];
-                    row.SetField(CoreComponents.Transform, "translation", new[] { nx, wp.Y, nz });
+                    var nx = len > 1e-5f ? pos.X + (dx / len) * stepDist : pos.X;
+                    var nz = len > 1e-5f ? pos.Z + (dz / len) * stepDist : pos.Z;
+                    tfWords[tfBase + TfTransOff] = FieldSchema.FloatToCanonicalBits(nx);
+                    tfWords[tfBase + TfTransOff + 1] = FieldSchema.FloatToCanonicalBits(wp.Y);
+                    tfWords[tfBase + TfTransOff + 2] = FieldSchema.FloatToCanonicalBits(nz);
+                    nextStart = new Vector3(nx, wp.Y, nz);
                 }
 
-                row.SetField(NavComponents.NavAgentState, "status", "moving");
-                row.SetField(NavComponents.NavAgentState, "remainingDistance", remaining);
-                row.SetField(NavComponents.NavAgentState, "nextWaypoint", new[] { wp.X, wp.Y, wp.Z });
+                store.PathCache[entity] = new CachedAgentPath(mesh, nextStart, target, path, wpIdx);
+                WriteAgentState(stWords, stBase, NavAgentStatus.Moving, remaining, wp.X, wp.Y, wp.Z);
             }
         });
 

@@ -3,6 +3,40 @@ using Icicle.Core;
 
 namespace Icicle.Audio;
 
+/// <summary>Compact mixer bus identifier matching <see cref="AudioBuses.AllNames"/> schema indices.</summary>
+public enum AudioBus : byte
+{
+    Master = 0,
+    Music = 1,
+    Sfx = 2,
+    Voice = 3,
+    Ui = 4,
+}
+
+/// <summary>Compact playback state matching <c>icicle.AudioSource.state</c> schema enum indices.</summary>
+public enum AudioPlayState : byte
+{
+    Stopped = 0,
+    Playing = 1,
+    Paused = 2,
+}
+
+/// <summary>Compact listener state matching <c>icicle.AudioListener.active</c> schema enum indices.</summary>
+public enum AudioListenerActive : byte
+{
+    Inactive = 0,
+    Active = 1,
+}
+
+/// <summary>Compact asset event identifier matching <c>icicle.AssetEvent.event</c> schema enum indices.</summary>
+public enum AudioAssetEventKind : byte
+{
+    Loaded = 0,
+    Failed = 1,
+    Reloaded = 2,
+    Released = 3,
+}
+
 /// <summary>Built-in mixer bus names and bitmask mapping.</summary>
 public static class AudioBuses
 {
@@ -16,15 +50,30 @@ public static class AudioBuses
 
     public static IReadOnlyList<string> All => AllNames;
 
-    public static AudioBusMask MaskOf(string bus) => bus switch
+    public static AudioBusMask MaskOf(AudioBus bus) => bus switch
     {
-        Master => AudioBusMask.Master,
-        Music => AudioBusMask.Music,
-        Sfx => AudioBusMask.Sfx,
-        Voice => AudioBusMask.Voice,
-        Ui => AudioBusMask.Ui,
+        AudioBus.Master => AudioBusMask.Master,
+        AudioBus.Music => AudioBusMask.Music,
+        AudioBus.Sfx => AudioBusMask.Sfx,
+        AudioBus.Voice => AudioBusMask.Voice,
+        AudioBus.Ui => AudioBusMask.Ui,
+        _ => AudioBusMask.Master,
+    };
+
+    public static AudioBus Parse(string bus) => bus switch
+    {
+        Master => AudioBus.Master,
+        Music => AudioBus.Music,
+        Sfx => AudioBus.Sfx,
+        Voice => AudioBus.Voice,
+        Ui => AudioBus.Ui,
         _ => throw new ArgumentOutOfRangeException(nameof(bus), bus, "Unknown audio bus."),
     };
+
+    public static string ToWireName(this AudioBus bus) =>
+        (uint)bus < (uint)AllNames.Length ? AllNames[(int)bus] : Master;
+
+    public static AudioBusMask MaskOf(string bus) => MaskOf(Parse(bus));
 
     public static bool IsValid(string bus) =>
         bus is Master or Music or Sfx or Voice or Ui;
@@ -114,15 +163,17 @@ public readonly record struct AudioMixerData(
 {
     public static AudioMixerData Default => new(1f, 1f, 1f, 1f, 1f, 0u);
 
-    public float GainOf(string bus) => bus switch
+    public float GainOf(AudioBus bus) => bus switch
     {
-        AudioBuses.Master => Master,
-        AudioBuses.Music => Music,
-        AudioBuses.Sfx => Sfx,
-        AudioBuses.Voice => Voice,
-        AudioBuses.Ui => Ui,
-        _ => throw new ArgumentOutOfRangeException(nameof(bus), bus, "Unknown audio bus."),
+        AudioBus.Master => Master,
+        AudioBus.Music => Music,
+        AudioBus.Sfx => Sfx,
+        AudioBus.Voice => Voice,
+        AudioBus.Ui => Ui,
+        _ => Master,
     };
+
+    public float GainOf(string bus) => GainOf(AudioBuses.Parse(bus));
 
     public AudioMixerData WithBusGain(string bus, float gain) => bus switch
     {
@@ -229,12 +280,16 @@ public static class AudioMessages
 public static class AudioMath
 {
     /// <summary>Effective gain for <paramref name="bus"/>, accounting for master and per-bus mute and gain.</summary>
-    public static float BusGainOf(in AudioMixerData mixer, string bus)
+    public static float BusGainOf(in AudioMixerData mixer, AudioBus bus)
     {
         if ((mixer.Muted & (uint)AudioBusMask.Master) != 0u) return 0f;
         if ((mixer.Muted & (uint)AudioBuses.MaskOf(bus)) != 0u) return 0f;
-        return bus == AudioBuses.Master ? mixer.Master : mixer.Master * mixer.GainOf(bus);
+        return bus == AudioBus.Master ? mixer.Master : mixer.Master * mixer.GainOf(bus);
     }
+
+    /// <summary>Effective gain for <paramref name="bus"/>, accounting for master and per-bus mute and gain.</summary>
+    public static float BusGainOf(in AudioMixerData mixer, string bus) =>
+        BusGainOf(in mixer, AudioBuses.Parse(bus));
 
     /// <summary>
     /// Clamped inverse-distance attenuation matching Web Audio <c>inverse</c> and miniaudio inverse models.

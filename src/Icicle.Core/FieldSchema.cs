@@ -10,6 +10,7 @@ namespace Icicle.Core;
 public enum FieldKind
 {
     F32,
+    F64,
     I32,
     U32,
     Bool,
@@ -29,6 +30,7 @@ public enum FieldKind
 public sealed class FieldSchema
 {
     private const uint CanonicalNanBits = 0x7fc00000u;
+    private const ulong CanonicalNanBits64 = 0x7ff8_0000_0000_0000UL;
 
     public delegate void WriteDelegate(Span<uint> words, int wordOffset, object value);
     public delegate object ReadDelegate(ReadOnlySpan<uint> words, int wordOffset);
@@ -224,6 +226,17 @@ public sealed class FieldSchema
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int RoundUp(int align, int n) => ((n + align - 1) / align) * align;
 
+    private static double ToDouble(object v) => v switch
+    {
+        double d => d,
+        float f => f,
+        int i => i,
+        uint u => u,
+        long l => l,
+        ulong ul => ul,
+        _ => Convert.ToDouble(v, System.Globalization.CultureInfo.InvariantCulture),
+    };
+
     private static float ToFloat(object v) => v switch
     {
         float f => f,
@@ -265,8 +278,12 @@ public sealed class FieldSchema
     };
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static uint FloatToCanonicalBits(float f) =>
+    public static uint FloatToCanonicalBits(float f) =>
         float.IsNaN(f) ? CanonicalNanBits : BitConverter.SingleToUInt32Bits(f);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static ulong DoubleToCanonicalBits(double d) =>
+        double.IsNaN(d) ? CanonicalNanBits64 : BitConverter.DoubleToUInt64Bits(d);
 
     public static FieldSchema F32 { get; } = new(
         FieldKind.F32,
@@ -275,6 +292,19 @@ public sealed class FieldSchema
         new JsonObject { ["type"] = "number" },
         (words, at, value) => words[at] = FloatToCanonicalBits(ToFloat(value)),
         (words, at) => BitConverter.UInt32BitsToSingle(words[at]));
+
+    public static FieldSchema F64 { get; } = new(
+        FieldKind.F64,
+        8,
+        8,
+        new JsonObject { ["type"] = "number" },
+        (words, at, value) =>
+        {
+            var bits = DoubleToCanonicalBits(ToDouble(value));
+            words[at] = (uint)(bits & 0xFFFF_FFFFUL);
+            words[at + 1] = (uint)(bits >> 32);
+        },
+        (words, at) => BitConverter.UInt64BitsToDouble(words[at] | ((ulong)words[at + 1] << 32)));
 
     public static FieldSchema I32 { get; } = new(
         FieldKind.I32,
@@ -665,6 +695,8 @@ public sealed class FieldSchema
     }
 }
 
+internal readonly record struct HandleLeaf(int WordOffset, bool IsEntity, uint Mask0, uint Mask1);
+
 public sealed record SchemaField(string Name, FieldSchema Field, int ByteOffset, int WordOffset);
 
 /// <summary>WGSL host-shareable struct layout for a Component, Resource, or Message.</summary>
@@ -680,7 +712,60 @@ public sealed class ComponentSchema
         Size = size;
         Align = align;
         _byName = new Dictionary<string, SchemaField>(fields.Length, StringComparer.Ordinal);
-        foreach (var f in fields) _byName[f.Name] = f;
+        uint[]? fullMask = null;
+        List<HandleLeaf>? leaves = null;
+        var hasEntities = false;
+        foreach (var f in fields)
+        {
+            _byName[f.Name] = f;
+            if (f.Field.Mask is { } m)
+            {
+                for (var i = 0; i < m.Length; i++)
+                {
+                    if (m[i] == 0u) continue;
+                    fullMask ??= new uint[size / 4];
+                    fullMask[f.WordOffset + i] = m[i];
+                }
+            }
+            CollectHandleLeaves(f.Field, f.WordOffset, f.Field.Mask, 0, ref leaves, ref hasEntities);
+        }
+        FullMask = fullMask;
+        HandleLeaves = leaves is null ? [] : [.. leaves];
+        HasEntityLeaves = hasEntities;
+    }
+
+    private static void CollectHandleLeaves(
+        FieldSchema field,
+        int baseWord,
+        uint[]? outerMask,
+        int maskOffset,
+        ref List<HandleLeaf>? leaves,
+        ref bool hasEntities)
+    {
+        if (field.IsEntity)
+        {
+            var m0 = outerMask is not null && maskOffset < outerMask.Length ? outerMask[maskOffset] : 0u;
+            var m1 = outerMask is not null && maskOffset + 1 < outerMask.Length ? outerMask[maskOffset + 1] : 0u;
+            leaves ??= [];
+            leaves.Add(new HandleLeaf(baseWord, IsEntity: true, m0, m1));
+            hasEntities = true;
+            return;
+        }
+        if (field.IsAsset)
+        {
+            var m0 = outerMask is not null && maskOffset < outerMask.Length ? outerMask[maskOffset] : 0u;
+            leaves ??= [];
+            leaves.Add(new HandleLeaf(baseWord, IsEntity: false, m0, 0u));
+            return;
+        }
+        if (field.Kind == FieldKind.Array && field.Element is { } elem)
+        {
+            for (var i = 0; i < field.ElementCount; i++)
+            {
+                var itemOff = field.ItemWordOffset(i);
+                CollectHandleLeaves(elem, baseWord + itemOff, outerMask ?? field.Mask, maskOffset + itemOff, ref leaves, ref hasEntities);
+            }
+        }
     }
 
     public IReadOnlyList<SchemaField> Fields { get; }
@@ -688,6 +773,57 @@ public sealed class ComponentSchema
     public int Align { get; }
     public int StrideWords => Size / 4;
     public bool IsEmpty => Fields.Count == 0;
+    internal uint[]? FullMask { get; }
+    internal HandleLeaf[] HandleLeaves { get; }
+    internal bool HasEntityLeaves { get; }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal T ReadBlittable<T>(ReadOnlySpan<uint> words, int baseWord) where T : unmanaged
+    {
+        if (Unsafe.SizeOf<T>() != Size)
+        {
+            throw new InvalidOperationException(
+                $"Size of {typeof(T).Name} ({Unsafe.SizeOf<T>()}B) does not match schema size ({Size}B); supply explicit ReadRow/WriteRow delegates or use [IcicleComponent].");
+        }
+        var stride = StrideWords;
+        if (stride == 0) return default;
+        var src = words.Slice(baseWord, stride);
+        T value = default;
+        var dst = System.Runtime.InteropServices.MemoryMarshal.Cast<T, uint>(
+            System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref value, 1));
+        if (FullMask is { } mask)
+        {
+            for (var i = 0; i < stride; i++) dst[i] = src[i] ^ mask[i];
+        }
+        else
+        {
+            src.CopyTo(dst);
+        }
+        return value;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void WriteBlittable<T>(Span<uint> words, int baseWord, in T value) where T : unmanaged
+    {
+        if (Unsafe.SizeOf<T>() != Size)
+        {
+            throw new InvalidOperationException(
+                $"Size of {typeof(T).Name} ({Unsafe.SizeOf<T>()}B) does not match schema size ({Size}B); supply explicit ReadRow/WriteRow delegates or use [IcicleComponent].");
+        }
+        var stride = StrideWords;
+        if (stride == 0) return;
+        var dst = words.Slice(baseWord, stride);
+        var src = System.Runtime.InteropServices.MemoryMarshal.Cast<T, uint>(
+            System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref Unsafe.AsRef(in value), 1));
+        if (FullMask is { } mask)
+        {
+            for (var i = 0; i < stride; i++) dst[i] = src[i] ^ mask[i];
+        }
+        else
+        {
+            src.CopyTo(dst);
+        }
+    }
 
     public bool TryGetField(string name, out SchemaField field) => _byName.TryGetValue(name, out field!);
 

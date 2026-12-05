@@ -149,6 +149,7 @@ public static partial class ValueCodec
         return field.Kind switch
         {
             FieldKind.F32 => JsonValue.Create(ShortestF32((float)value)),
+            FieldKind.F64 => JsonValue.Create((double)value),
             FieldKind.I32 => JsonValue.Create((int)value),
             FieldKind.U32 => JsonValue.Create((uint)value),
             FieldKind.Bool => JsonValue.Create((bool)value),
@@ -449,7 +450,7 @@ public static partial class ValueCodec
             return field.Kind == FieldKind.I32 ? (object)(int)(long)iv : (uint)(long)iv;
         }
 
-        // F32
+        // F32 / F64
         if (!JsonSchemaValidator.TryGetDouble(raw, out var fv))
             throw new SceneError(at, "must be a number");
         if ((hasMin && fv < min) || (hasMax && fv > max))
@@ -462,7 +463,7 @@ public static partial class ValueCodec
                 at,
                 $"must be a number from {min.ToString(CultureInfo.InvariantCulture)} to {max.ToString(CultureInfo.InvariantCulture)}");
         }
-        return (float)fv;
+        return field.Kind == FieldKind.F64 ? (object)fv : (float)fv;
     }
 
     /// <summary>Validates a version map against known state Components, ensuring every chained <c>v -&gt; v+1</c> migration exists.</summary>

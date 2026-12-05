@@ -29,15 +29,17 @@ public readonly record struct AudioBusMultipliers(
 {
     public static AudioBusMultipliers Identity => new(1f, 1f, 1f, 1f, 1f);
 
-    public float GainOf(string bus) => bus switch
+    public float GainOf(AudioBus bus) => bus switch
     {
-        AudioBuses.Master => Master,
-        AudioBuses.Music => Music,
-        AudioBuses.Sfx => Sfx,
-        AudioBuses.Voice => Voice,
-        AudioBuses.Ui => Ui,
-        _ => throw new ArgumentOutOfRangeException(nameof(bus), bus, "Unknown audio bus."),
+        AudioBus.Master => Master,
+        AudioBus.Music => Music,
+        AudioBus.Sfx => Sfx,
+        AudioBus.Voice => Voice,
+        AudioBus.Ui => Ui,
+        _ => Master,
     };
+
+    public float GainOf(string bus) => GainOf(AudioBuses.Parse(bus));
 }
 
 public delegate void AudioVolumeVisitor(

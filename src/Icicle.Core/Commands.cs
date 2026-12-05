@@ -11,6 +11,7 @@ public sealed class Commands
     {
         Spawn,
         Insert,
+        SetWords,
         Remove,
         Despawn,
         Mark,
@@ -21,9 +22,14 @@ public sealed class Commands
         Entity Target,
         ComponentDefinition? Component,
         object? Value,
-        ComponentInit[]? Inits);
+        ComponentInit[]? Inits,
+        int WordOffset = 0,
+        int WordCount = 0);
 
     private readonly List<Record> _records = [];
+    private readonly List<Entity> _reals = [];
+    private uint[] _wordSlab = [];
+    private int _wordLen;
     private uint _nextTemp;
 
     public bool IsEmpty => _records.Count == 0;
@@ -43,6 +49,27 @@ public sealed class Commands
     public void Insert(Entity entity, ComponentDefinition component, object? value = null) =>
         _records.Add(new Record(OpKind.Insert, entity, component, value, null));
 
+    /// <summary>Records a zero-boxing deferred typed component write (inserts if absent on replay).</summary>
+    public void Set<T>(Entity entity, ComponentDefinition<T> component, in T value) where T : unmanaged
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        var stride = component.Schema.StrideWords;
+        var offset = _wordLen;
+        if (stride > 0)
+        {
+            var needed = offset + stride;
+            if (needed > _wordSlab.Length)
+            {
+                Array.Resize(ref _wordSlab, Math.Max(Math.Max(64, _wordSlab.Length * 2), needed));
+            }
+            var dst = _wordSlab.AsSpan(offset, stride);
+            dst.Clear();
+            component.WriteRow(dst, 0, in value);
+            _wordLen = needed;
+        }
+        _records.Add(new Record(OpKind.SetWords, entity, component, null, null, offset, stride));
+    }
+
     public void Remove(Entity entity, ComponentDefinition component) =>
         _records.Add(new Record(OpKind.Remove, entity, component, null, null));
 
@@ -60,7 +87,8 @@ public sealed class Commands
     public void Replay(World world)
     {
         if (_records.Count == 0) return;
-        var reals = new List<Entity>();
+        _reals.Clear();
+        var reals = _reals;
         var realBase = 0;
 
         Entity Resolve(Entity e)
@@ -74,10 +102,35 @@ public sealed class Commands
             return reals[idx];
         }
 
-        // shortcut: resolves scalar EntityRef fields only; arrays of EntityRef remain unchanged.
+        void ResolveEntityWords(ComponentSchema schema, Span<uint> words)
+        {
+            if (!schema.HasEntityLeaves) return;
+            foreach (var leaf in schema.HandleLeaves)
+            {
+                if (!leaf.IsEntity) continue;
+                var lo = words[leaf.WordOffset] ^ leaf.Mask0;
+                var hi = words[leaf.WordOffset + 1] ^ leaf.Mask1;
+                var ent = new Entity(lo | ((ulong)hi << 32));
+                if (!ent.IsTemporary) continue;
+                var resolved = Resolve(ent);
+                words[leaf.WordOffset] = (uint)(resolved.Raw & 0xFFFF_FFFFUL) ^ leaf.Mask0;
+                words[leaf.WordOffset + 1] = (uint)(resolved.Raw >> 32) ^ leaf.Mask1;
+            }
+        }
+
         object? ResolveValue(ComponentDefinition c, object? value)
         {
-            if (c.IsObject || c.IsTag || value is not IReadOnlyDictionary<string, object?> dict)
+            if (c.IsObject || c.IsTag) return value;
+            if (value is ITypedComponentInit typedInit)
+            {
+                if (!c.Schema.HasEntityLeaves) return value;
+                var buf = new uint[c.Schema.StrideWords];
+                typedInit.WriteTo(buf, 0);
+                ResolveEntityWords(c.Schema, buf);
+                return new RawWordsComponentInit(buf);
+            }
+            // shortcut: resolves scalar EntityRef fields only; arrays of EntityRef remain unchanged for untyped dicts.
+            if (value is not IReadOnlyDictionary<string, object?> dict)
                 return value;
             Dictionary<string, object?>? cloned = null;
             foreach (var field in c.Schema.Fields)
@@ -121,6 +174,15 @@ public sealed class Commands
                         world.Insert(target, rec.Component!, ResolveValue(rec.Component!, rec.Value));
                         break;
                     }
+                    case OpKind.SetWords:
+                    {
+                        var target = Resolve(rec.Target);
+                        if (!world.Alive(target)) break;
+                        var span = rec.WordCount > 0 ? _wordSlab.AsSpan(rec.WordOffset, rec.WordCount) : Span<uint>.Empty;
+                        ResolveEntityWords(rec.Component!.Schema, span);
+                        world.SetRawWords(target, rec.Component, span);
+                        break;
+                    }
                     case OpKind.Remove:
                     {
                         var target = Resolve(rec.Target);
@@ -147,6 +209,8 @@ public sealed class Commands
     public void Clear()
     {
         _records.Clear();
+        _reals.Clear();
+        _wordLen = 0;
         _nextTemp = 0;
     }
 }

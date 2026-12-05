@@ -108,6 +108,9 @@ public sealed class Query
     /// <summary>Target slice count beyond which Chunks are not split further.</summary>
     public const int EnoughSlices = 512;
 
+    /// <summary>Minimum row alignment for parallel chunk splits (16 rows &gt;= 64 bytes per column to avoid cache-line false sharing).</summary>
+    public const int MinSliceRows = 16;
+
     private sealed record ArchetypeMatch(
         Archetype Archetype,
         int[] WriteSlots,
@@ -121,10 +124,11 @@ public sealed class Query
     private readonly ComponentDefinition[] _excluded;
     private readonly ComponentDefinition[] _changed;
     private readonly RowCursor _sharedCursor;
+    private readonly bool _isFork;
 
     private int _matchedArchetypeCount;
-    private readonly List<ArchetypeMatch> _matches = [];
-    private readonly Dictionary<Archetype, ArchetypeMatch?> _matchCache = new(ReferenceEqualityComparer.Instance);
+    private readonly List<ArchetypeMatch> _matches;
+    private readonly Dictionary<Archetype, ArchetypeMatch?> _matchCache;
 
     private bool _hasRun;
     private uint _tick;
@@ -158,6 +162,28 @@ public sealed class Query
         _excluded = spec.Filter?.Without is null ? [] : [.. spec.Filter.Without];
         _changed = spec.Filter?.Changed is null ? [] : [.. spec.Filter.Changed];
         _sharedCursor = new RowCursor(_writable);
+        _matches = [];
+        _matchCache = new Dictionary<Archetype, ArchetypeMatch?>(ReferenceEqualityComparer.Instance);
+    }
+
+    private Query(Query parent, uint tick, uint? lastRun, QuerySlice? only)
+    {
+        parent.SyncMatches();
+        _world = parent._world;
+        _spec = parent._spec;
+        _writable = parent._writable;
+        _required = parent._required;
+        _excluded = parent._excluded;
+        _changed = parent._changed;
+        _sharedCursor = new RowCursor(_writable);
+        _isFork = true;
+        _matchedArchetypeCount = parent._matchedArchetypeCount;
+        _matches = parent._matches;
+        _matchCache = parent._matchCache;
+        _hasRun = true;
+        _tick = tick;
+        _lastRun = lastRun;
+        Only = only;
     }
 
     internal World World => _world;
@@ -165,17 +191,18 @@ public sealed class Query
     public uint? LastRun => _lastRun;
     internal QuerySlice? Only { get; set; }
 
-    /// <summary>Creates an independent thread-local view over the same <see cref="World"/> and <see cref="QuerySpec"/>.</summary>
-    internal Query Fork(uint tick, uint? lastRun, QuerySlice? only = null)
+    /// <summary>Creates a lightweight thread-local view sharing the parent's matched archetype tables without rescanning.</summary>
+    internal Query Fork(uint tick, uint? lastRun, QuerySlice? only = null) =>
+        new(this, tick, lastRun, only);
+
+    /// <summary>Rebinds an existing forked view to a new tick/slice window without allocating.</summary>
+    internal void ResetFork(Query parent, uint tick, uint? lastRun, QuerySlice? only = null)
     {
-        var copy = new Query(_world, _spec)
-        {
-            _hasRun = true,
-            _tick = tick,
-            _lastRun = lastRun,
-            Only = only,
-        };
-        return copy;
+        _matchedArchetypeCount = parent._matchedArchetypeCount;
+        _hasRun = true;
+        _tick = tick;
+        _lastRun = lastRun;
+        Only = only;
     }
 
     public void Begin()
@@ -201,9 +228,11 @@ public sealed class Query
         _lastRun = previousLastRun;
     }
 
-    private void SyncMatches()
+    internal void SyncMatches()
     {
         var all = _world.Archetypes;
+        if (_matchedArchetypeCount >= all.Count) return;
+        if (_isFork) return;
         while (_matchedArchetypeCount < all.Count)
         {
             var a = all[_matchedArchetypeCount++];
@@ -259,7 +288,7 @@ public sealed class Query
         var ticks = chunk.Ticks;
         foreach (var slot in match.ChangedSlots)
         {
-            if (unchecked((int)(ticks[slot] - last)) <= 0) return false;
+            if (unchecked((int)(Volatile.Read(ref ticks[slot]) - last)) <= 0) return false;
         }
         return true;
     }
@@ -270,18 +299,15 @@ public sealed class Query
         if (match.WriteSlots.Length > 0)
         {
             var ticks = chunk.Ticks;
-            var stamped = false;
             for (var i = 0; i < match.WriteSlots.Length; i++)
             {
                 var slot = match.WriteSlots[i];
-                if (ticks[slot] != _tick)
+                ref var cell = ref ticks[slot];
+                if (Volatile.Read(ref cell) != _tick && Interlocked.Exchange(ref cell, _tick) != _tick)
                 {
-                    ticks[slot] = _tick;
                     _world.BumpStamp(match.WriteComponents[i]);
-                    stamped = true;
                 }
             }
-            _ = stamped;
         }
         return true;
     }
@@ -433,7 +459,7 @@ public sealed class Query
             return _slices;
         }
 
-        if (parts == 1 || nonEmpty.Count >= EnoughSlices)
+        if (parts == 1 || nonEmpty.Count >= EnoughSlices || totalChunks >= parts)
         {
             var whole = new List<QuerySlice>(totalChunks);
             foreach (var arch in nonEmpty)
@@ -455,8 +481,9 @@ public sealed class Query
         {
             var arch = nonEmpty[i];
             var chunkCount = arch.ChunkList.Count;
+            var maxBlocks = Math.Max(1, (arch.ChunkRows + MinSliceRows - 1) / MinSliceRows);
             var ceilShare = (EnoughSlices + nonEmpty.Count * chunkCount - 1) / (nonEmpty.Count * chunkCount);
-            var n = Math.Min(parts, Math.Min(arch.ChunkRows, ceilShare));
+            var n = Math.Min(parts, Math.Min(maxBlocks, ceilShare));
             n = Math.Max(1, n);
             archParts[i] = n;
             if (n > maxRounds) maxRounds = n;
@@ -472,12 +499,15 @@ public sealed class Query
             var n = archParts[a];
             foreach (var chunk in arch.ChunkList)
             {
-                var first = n < maxRounds ? turn++ : 0;
-                for (var part = 0; part < n; part++)
+                if (chunk.Length == 0) continue;
+                var blocks = (chunk.Length + MinSliceRows - 1) / MinSliceRows;
+                var chunkParts = Math.Max(1, Math.Min(n, blocks));
+                var first = chunkParts < maxRounds ? turn++ : 0;
+                for (var part = 0; part < chunkParts; part++)
                 {
-                    var from = (part * chunk.Length) / n;
-                    var to = ((part + 1) * chunk.Length) / n;
-                    var round = (first + (part * maxRounds) / n) % maxRounds;
+                    var from = ((part * blocks) / chunkParts) * MinSliceRows;
+                    var to = Math.Min(chunk.Length, (((part + 1) * blocks) / chunkParts) * MinSliceRows);
+                    var round = (first + (part * maxRounds) / chunkParts) % maxRounds;
                     if (to > from) rounds[round].Add(new QuerySlice(arch, chunk, from, to));
                 }
             }
@@ -497,6 +527,7 @@ public sealed class Query
     {
         var all = Slices(partitions);
         if (from >= to) return [];
+        if (from == 0 && to == all.Count) return all;
         var count = to - from;
         var result = new QuerySlice[count];
         for (var i = 0; i < count; i++) result[i] = all[from + i];

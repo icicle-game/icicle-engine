@@ -47,58 +47,68 @@ public static unsafe class TransformMath
         return (float)(w < 0.0 ? 2.0 * Math.Atan2(-z, -w) : 2.0 * Math.Atan2(z, w));
     }
 
-    /// <summary>Computes a row-major 3x4 affine global matrix in double precision, narrowed to float.</summary>
+    /// <summary>Computes a row-major 3x4 affine global matrix in deterministic IEEE-754 float precision (no FMA).</summary>
     public static float[] GlobalMatrix(in TransformData transform, ReadOnlySpan<float> parent = default)
     {
-        double x = transform.Rotation.X;
-        double y = transform.Rotation.Y;
-        double z = transform.Rotation.Z;
-        double w = transform.Rotation.W;
-        double sx = transform.Scale.X;
-        double sy = transform.Scale.Y;
-        double sz = transform.Scale.Z;
-        double tx = transform.Translation.X;
-        double ty = transform.Translation.Y;
-        double tz = transform.Translation.Z;
+        var x = transform.Rotation.X;
+        var y = transform.Rotation.Y;
+        var z = transform.Rotation.Z;
+        var w = transform.Rotation.W;
+        var sx = transform.Scale.X;
+        var sy = transform.Scale.Y;
+        var sz = transform.Scale.Z;
+        var tx = transform.Translation.X;
+        var ty = transform.Translation.Y;
+        var tz = transform.Translation.Z;
 
-        var b0 = (1.0 - 2.0 * (y * y + z * z)) * sx;
-        var b1 = 2.0 * (x * y - w * z) * sy;
-        var b2 = 2.0 * (x * z + w * y) * sz;
-        var b4 = 2.0 * (x * y + w * z) * sx;
-        var b5 = (1.0 - 2.0 * (x * x + z * z)) * sy;
-        var b6 = 2.0 * (y * z - w * x) * sz;
-        var b8 = 2.0 * (x * z - w * y) * sx;
-        var b9 = 2.0 * (y * z + w * x) * sy;
-        var b10 = (1.0 - 2.0 * (x * x + y * y)) * sz;
+        var xx = x * x;
+        var yy = y * y;
+        var zz = z * z;
+        var xy = x * y;
+        var xz = x * z;
+        var yz = y * z;
+        var wx = w * x;
+        var wy = w * y;
+        var wz = w * z;
+
+        var b0 = (1f - 2f * (yy + zz)) * sx;
+        var b1 = (2f * (xy - wz)) * sy;
+        var b2 = (2f * (xz + wy)) * sz;
+        var b4 = (2f * (xy + wz)) * sx;
+        var b5 = (1f - 2f * (xx + zz)) * sy;
+        var b6 = (2f * (yz - wx)) * sz;
+        var b8 = (2f * (xz - wy)) * sx;
+        var b9 = (2f * (yz + wx)) * sy;
+        var b10 = (1f - 2f * (xx + yy)) * sz;
 
         if (parent.IsEmpty)
         {
             return
             [
-                (float)b0, (float)b1, (float)b2, (float)tx,
-                (float)b4, (float)b5, (float)b6, (float)ty,
-                (float)b8, (float)b9, (float)b10, (float)tz,
+                b0, b1, b2, tx,
+                b4, b5, b6, ty,
+                b8, b9, b10, tz,
             ];
         }
 
-        double p0 = parent[0], p1 = parent[1], p2 = parent[2], p3 = parent[3];
-        double p4 = parent[4], p5 = parent[5], p6 = parent[6], p7 = parent[7];
-        double p8 = parent[8], p9 = parent[9], p10 = parent[10], p11 = parent[11];
+        float p0 = parent[0], p1 = parent[1], p2 = parent[2], p3 = parent[3];
+        float p4 = parent[4], p5 = parent[5], p6 = parent[6], p7 = parent[7];
+        float p8 = parent[8], p9 = parent[9], p10 = parent[10], p11 = parent[11];
 
         return
         [
-            (float)(p0 * b0 + p1 * b4 + p2 * b8),
-            (float)(p0 * b1 + p1 * b5 + p2 * b9),
-            (float)(p0 * b2 + p1 * b6 + p2 * b10),
-            (float)(p0 * tx + p1 * ty + p2 * tz + p3),
-            (float)(p4 * b0 + p5 * b4 + p6 * b8),
-            (float)(p4 * b1 + p5 * b5 + p6 * b9),
-            (float)(p4 * b2 + p5 * b6 + p6 * b10),
-            (float)(p4 * tx + p5 * ty + p6 * tz + p7),
-            (float)(p8 * b0 + p9 * b4 + p10 * b8),
-            (float)(p8 * b1 + p9 * b5 + p10 * b9),
-            (float)(p8 * b2 + p9 * b6 + p10 * b10),
-            (float)(p8 * tx + p9 * ty + p10 * tz + p11),
+            p0 * b0 + p1 * b4 + p2 * b8,
+            p0 * b1 + p1 * b5 + p2 * b9,
+            p0 * b2 + p1 * b6 + p2 * b10,
+            p0 * tx + p1 * ty + p2 * tz + p3,
+            p4 * b0 + p5 * b4 + p6 * b8,
+            p4 * b1 + p5 * b5 + p6 * b9,
+            p4 * b2 + p5 * b6 + p6 * b10,
+            p4 * tx + p5 * ty + p6 * tz + p7,
+            p8 * b0 + p9 * b4 + p10 * b8,
+            p8 * b1 + p9 * b5 + p10 * b9,
+            p8 * b2 + p9 * b6 + p10 * b10,
+            p8 * tx + p9 * ty + p10 * tz + p11,
         ];
     }
 
@@ -240,32 +250,105 @@ public static unsafe class TransformMath
         r3 = a3;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector256<double> WidenToDouble(Vector128<float> v)
-    {
-        var (lo, hi) = Vector128.Widen(v);
-        return Vector256.Create(lo, hi);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<float> NarrowToFloat(Vector256<double> v) =>
-        Vector128.Narrow(v.GetLower(), v.GetUpper());
-
     /// <summary>
     /// Computes <paramref name="count"/> root GlobalTransform 3x4 matrices directly from XOR-masked
-    /// Transform columns (12 floats/row), processing 4 roots per iteration via Vector128/Vector256 SIMD
-    /// in double precision before narrowing to float.
+    /// Transform columns (12 floats/row), using deterministic non-FMA IEEE-754 float SIMD
+    /// (8-wide <see cref="Vector256{T}"/> when hardware-accelerated, 4-wide <see cref="Vector128{T}"/>, scalar tail).
     /// </summary>
     public static void PlaceRootsSimd(float* transforms, float* globals, int count)
     {
+        var i = 0;
+
+        if (Vector256.IsHardwareAccelerated && count >= 8)
+        {
+            var rotWMask256 = Vector256.Create(RotationWMask);
+            var sxMask256 = Vector256.Create(ScaleXMask);
+            var syMask256 = Vector256.Create(ScaleYMask);
+            var szMask256 = Vector256.Create(ScaleZMask);
+            var one256 = Vector256.Create(1f);
+            var two256 = Vector256.Create(2f);
+
+            for (; i + 8 <= count; i += 8)
+            {
+                var tLo = transforms + i * 12;
+                var tHi = tLo + 48;
+                var gLo = globals + i * 12;
+                var gHi = gLo + 48;
+
+                var txLo = Vector128.Load(tLo + 0); var tyLo = Vector128.Load(tLo + 12); var tzLo = Vector128.Load(tLo + 24); var tpLo = Vector128.Load(tLo + 36);
+                Transpose4x4(ref txLo, ref tyLo, ref tzLo, ref tpLo);
+                var txHi = Vector128.Load(tHi + 0); var tyHi = Vector128.Load(tHi + 12); var tzHi = Vector128.Load(tHi + 24); var tpHi = Vector128.Load(tHi + 36);
+                Transpose4x4(ref txHi, ref tyHi, ref tzHi, ref tpHi);
+
+                var rxLo = Vector128.Load(tLo + 4); var ryLo = Vector128.Load(tLo + 16); var rzLo = Vector128.Load(tLo + 28); var rwLo = Vector128.Load(tLo + 40);
+                Transpose4x4(ref rxLo, ref ryLo, ref rzLo, ref rwLo);
+                var rxHi = Vector128.Load(tHi + 4); var ryHi = Vector128.Load(tHi + 16); var rzHi = Vector128.Load(tHi + 28); var rwHi = Vector128.Load(tHi + 40);
+                Transpose4x4(ref rxHi, ref ryHi, ref rzHi, ref rwHi);
+
+                var sxLo = Vector128.Load(tLo + 8); var syLo = Vector128.Load(tLo + 20); var szLo = Vector128.Load(tLo + 32); var spLo = Vector128.Load(tLo + 44);
+                Transpose4x4(ref sxLo, ref syLo, ref szLo, ref spLo);
+                var sxHi = Vector128.Load(tHi + 8); var syHi = Vector128.Load(tHi + 20); var szHi = Vector128.Load(tHi + 32); var spHi = Vector128.Load(tHi + 44);
+                Transpose4x4(ref sxHi, ref syHi, ref szHi, ref spHi);
+
+                var x = Vector256.Create(rxLo, rxHi);
+                var y = Vector256.Create(ryLo, ryHi);
+                var z = Vector256.Create(rzLo, rzHi);
+                var w = (Vector256.Create(rwLo, rwHi).AsUInt32() ^ rotWMask256).AsSingle();
+                var sx = (Vector256.Create(sxLo, sxHi).AsUInt32() ^ sxMask256).AsSingle();
+                var sy = (Vector256.Create(syLo, syHi).AsUInt32() ^ syMask256).AsSingle();
+                var sz = (Vector256.Create(szLo, szHi).AsUInt32() ^ szMask256).AsSingle();
+
+                var xx = x * x;
+                var yy = y * y;
+                var zz = z * z;
+                var xy = x * y;
+                var xz = x * z;
+                var yz = y * z;
+                var wx = w * x;
+                var wy = w * y;
+                var wz = w * z;
+
+                var m0 = (one256 - two256 * (yy + zz)) * sx;
+                var m1 = (two256 * (xy - wz)) * sy;
+                var m2 = (two256 * (xz + wy)) * sz;
+                var m4 = (two256 * (xy + wz)) * sx;
+                var m5 = (one256 - two256 * (xx + zz)) * sy;
+                var m6 = (two256 * (yz - wx)) * sz;
+                var m8 = (two256 * (xz - wy)) * sx;
+                var m9 = (two256 * (yz + wx)) * sy;
+                var m10 = (one256 - two256 * (xx + yy)) * sz;
+
+                var o0 = m0.GetLower(); var o1 = m1.GetLower(); var o2 = m2.GetLower(); var o3 = txLo;
+                Transpose4x4(ref o0, ref o1, ref o2, ref o3);
+                var o4 = m4.GetLower(); var o5 = m5.GetLower(); var o6 = m6.GetLower(); var o7 = tyLo;
+                Transpose4x4(ref o4, ref o5, ref o6, ref o7);
+                var o8 = m8.GetLower(); var o9 = m9.GetLower(); var o10 = m10.GetLower(); var o11 = tzLo;
+                Transpose4x4(ref o8, ref o9, ref o10, ref o11);
+                o0.Store(gLo + 0); o4.Store(gLo + 4); o8.Store(gLo + 8);
+                o1.Store(gLo + 12); o5.Store(gLo + 16); o9.Store(gLo + 20);
+                o2.Store(gLo + 24); o6.Store(gLo + 28); o10.Store(gLo + 32);
+                o3.Store(gLo + 36); o7.Store(gLo + 40); o11.Store(gLo + 44);
+
+                o0 = m0.GetUpper(); o1 = m1.GetUpper(); o2 = m2.GetUpper(); o3 = txHi;
+                Transpose4x4(ref o0, ref o1, ref o2, ref o3);
+                o4 = m4.GetUpper(); o5 = m5.GetUpper(); o6 = m6.GetUpper(); o7 = tyHi;
+                Transpose4x4(ref o4, ref o5, ref o6, ref o7);
+                o8 = m8.GetUpper(); o9 = m9.GetUpper(); o10 = m10.GetUpper(); o11 = tzHi;
+                Transpose4x4(ref o8, ref o9, ref o10, ref o11);
+                o0.Store(gHi + 0); o4.Store(gHi + 4); o8.Store(gHi + 8);
+                o1.Store(gHi + 12); o5.Store(gHi + 16); o9.Store(gHi + 20);
+                o2.Store(gHi + 24); o6.Store(gHi + 28); o10.Store(gHi + 32);
+                o3.Store(gHi + 36); o7.Store(gHi + 40); o11.Store(gHi + 44);
+            }
+        }
+
         var rotWMask = Vector128.Create(RotationWMask);
         var sxMask = Vector128.Create(ScaleXMask);
         var syMask = Vector128.Create(ScaleYMask);
         var szMask = Vector128.Create(ScaleZMask);
-        var one = Vector256.Create(1.0);
-        var two = Vector256.Create(2.0);
+        var one = Vector128.Create(1f);
+        var two = Vector128.Create(2f);
 
-        var i = 0;
         for (; i + 4 <= count; i += 4)
         {
             var t = transforms + i * 12;
@@ -277,29 +360,21 @@ public static unsafe class TransformMath
             var tp = Vector128.Load(t + 36);
             Transpose4x4(ref tx, ref ty, ref tz, ref tp);
 
-            var rx = Vector128.Load(t + 4);
-            var ry = Vector128.Load(t + 16);
-            var rz = Vector128.Load(t + 28);
-            var rw = Vector128.Load(t + 40);
-            Transpose4x4(ref rx, ref ry, ref rz, ref rw);
-            rw = (rw.AsUInt32() ^ rotWMask).AsSingle();
+            var x = Vector128.Load(t + 4);
+            var y = Vector128.Load(t + 16);
+            var z = Vector128.Load(t + 28);
+            var w = Vector128.Load(t + 40);
+            Transpose4x4(ref x, ref y, ref z, ref w);
+            w = (w.AsUInt32() ^ rotWMask).AsSingle();
 
-            var sxv = Vector128.Load(t + 8);
-            var syv = Vector128.Load(t + 20);
-            var szv = Vector128.Load(t + 32);
-            var spv = Vector128.Load(t + 44);
-            Transpose4x4(ref sxv, ref syv, ref szv, ref spv);
-            sxv = (sxv.AsUInt32() ^ sxMask).AsSingle();
-            syv = (syv.AsUInt32() ^ syMask).AsSingle();
-            szv = (szv.AsUInt32() ^ szMask).AsSingle();
-
-            var x = WidenToDouble(rx);
-            var y = WidenToDouble(ry);
-            var z = WidenToDouble(rz);
-            var w = WidenToDouble(rw);
-            var sx = WidenToDouble(sxv);
-            var sy = WidenToDouble(syv);
-            var sz = WidenToDouble(szv);
+            var sx = Vector128.Load(t + 8);
+            var sy = Vector128.Load(t + 20);
+            var sz = Vector128.Load(t + 32);
+            var sp = Vector128.Load(t + 44);
+            Transpose4x4(ref sx, ref sy, ref sz, ref sp);
+            sx = (sx.AsUInt32() ^ sxMask).AsSingle();
+            sy = (sy.AsUInt32() ^ syMask).AsSingle();
+            sz = (sz.AsUInt32() ^ szMask).AsSingle();
 
             var xx = x * x;
             var yy = y * y;
@@ -311,21 +386,21 @@ public static unsafe class TransformMath
             var wy = w * y;
             var wz = w * z;
 
-            var o0 = NarrowToFloat((one - two * (yy + zz)) * sx);
-            var o1 = NarrowToFloat(two * (xy - wz) * sy);
-            var o2 = NarrowToFloat(two * (xz + wy) * sz);
+            var o0 = (one - two * (yy + zz)) * sx;
+            var o1 = (two * (xy - wz)) * sy;
+            var o2 = (two * (xz + wy)) * sz;
             var o3 = tx;
             Transpose4x4(ref o0, ref o1, ref o2, ref o3);
 
-            var o4 = NarrowToFloat(two * (xy + wz) * sx);
-            var o5 = NarrowToFloat((one - two * (xx + zz)) * sy);
-            var o6 = NarrowToFloat(two * (yz - wx) * sz);
+            var o4 = (two * (xy + wz)) * sx;
+            var o5 = (one - two * (xx + zz)) * sy;
+            var o6 = (two * (yz - wx)) * sz;
             var o7 = ty;
             Transpose4x4(ref o4, ref o5, ref o6, ref o7);
 
-            var o8 = NarrowToFloat(two * (xz - wy) * sx);
-            var o9 = NarrowToFloat(two * (yz + wx) * sy);
-            var o10 = NarrowToFloat((one - two * (xx + yy)) * sz);
+            var o8 = (two * (xz - wy)) * sx;
+            var o9 = (two * (yz + wx)) * sy;
+            var o10 = (one - two * (xx + yy)) * sz;
             var o11 = tz;
             Transpose4x4(ref o8, ref o9, ref o10, ref o11);
 
@@ -345,25 +420,35 @@ public static unsafe class TransformMath
     internal static void PlaceRootScalar(float* t, float* g)
     {
         var u = (uint*)t;
-        double x = t[4];
-        double y = t[5];
-        double z = t[6];
-        double w = BitConverter.UInt32BitsToSingle(u[7] ^ RotationWMask);
-        double sx = BitConverter.UInt32BitsToSingle(u[8] ^ ScaleXMask);
-        double sy = BitConverter.UInt32BitsToSingle(u[9] ^ ScaleYMask);
-        double sz = BitConverter.UInt32BitsToSingle(u[10] ^ ScaleZMask);
+        var x = t[4];
+        var y = t[5];
+        var z = t[6];
+        var w = BitConverter.UInt32BitsToSingle(u[7] ^ RotationWMask);
+        var sx = BitConverter.UInt32BitsToSingle(u[8] ^ ScaleXMask);
+        var sy = BitConverter.UInt32BitsToSingle(u[9] ^ ScaleYMask);
+        var sz = BitConverter.UInt32BitsToSingle(u[10] ^ ScaleZMask);
 
-        g[0] = (float)((1.0 - 2.0 * (y * y + z * z)) * sx);
-        g[1] = (float)(2.0 * (x * y - w * z) * sy);
-        g[2] = (float)(2.0 * (x * z + w * y) * sz);
+        var xx = x * x;
+        var yy = y * y;
+        var zz = z * z;
+        var xy = x * y;
+        var xz = x * z;
+        var yz = y * z;
+        var wx = w * x;
+        var wy = w * y;
+        var wz = w * z;
+
+        g[0] = (1f - 2f * (yy + zz)) * sx;
+        g[1] = (2f * (xy - wz)) * sy;
+        g[2] = (2f * (xz + wy)) * sz;
         g[3] = t[0];
-        g[4] = (float)(2.0 * (x * y + w * z) * sx);
-        g[5] = (float)((1.0 - 2.0 * (x * x + z * z)) * sy);
-        g[6] = (float)(2.0 * (y * z - w * x) * sz);
+        g[4] = (2f * (xy + wz)) * sx;
+        g[5] = (1f - 2f * (xx + zz)) * sy;
+        g[6] = (2f * (yz - wx)) * sz;
         g[7] = t[1];
-        g[8] = (float)(2.0 * (x * z - w * y) * sx);
-        g[9] = (float)(2.0 * (y * z + w * x) * sy);
-        g[10] = (float)((1.0 - 2.0 * (x * x + y * y)) * sz);
+        g[8] = (2f * (xz - wy)) * sx;
+        g[9] = (2f * (yz + wx)) * sy;
+        g[10] = (1f - 2f * (xx + yy)) * sz;
         g[11] = t[2];
     }
 
@@ -371,34 +456,44 @@ public static unsafe class TransformMath
     internal static void PlaceChildScalar(float* parent, float* t, float* g)
     {
         var u = (uint*)t;
-        double x = t[4];
-        double y = t[5];
-        double z = t[6];
-        double w = BitConverter.UInt32BitsToSingle(u[7] ^ RotationWMask);
-        double sx = BitConverter.UInt32BitsToSingle(u[8] ^ ScaleXMask);
-        double sy = BitConverter.UInt32BitsToSingle(u[9] ^ ScaleYMask);
-        double sz = BitConverter.UInt32BitsToSingle(u[10] ^ ScaleZMask);
+        var x = t[4];
+        var y = t[5];
+        var z = t[6];
+        var w = BitConverter.UInt32BitsToSingle(u[7] ^ RotationWMask);
+        var sx = BitConverter.UInt32BitsToSingle(u[8] ^ ScaleXMask);
+        var sy = BitConverter.UInt32BitsToSingle(u[9] ^ ScaleYMask);
+        var sz = BitConverter.UInt32BitsToSingle(u[10] ^ ScaleZMask);
 
-        var b0 = (1.0 - 2.0 * (y * y + z * z)) * sx;
-        var b1 = 2.0 * (x * y - w * z) * sy;
-        var b2 = 2.0 * (x * z + w * y) * sz;
-        double b3 = t[0];
-        var b4 = 2.0 * (x * y + w * z) * sx;
-        var b5 = (1.0 - 2.0 * (x * x + z * z)) * sy;
-        var b6 = 2.0 * (y * z - w * x) * sz;
-        double b7 = t[1];
-        var b8 = 2.0 * (x * z - w * y) * sx;
-        var b9 = 2.0 * (y * z + w * x) * sy;
-        var b10 = (1.0 - 2.0 * (x * x + y * y)) * sz;
-        double b11 = t[2];
+        var xx = x * x;
+        var yy = y * y;
+        var zz = z * z;
+        var xy = x * y;
+        var xz = x * z;
+        var yz = y * z;
+        var wx = w * x;
+        var wy = w * y;
+        var wz = w * z;
+
+        var b0 = (1f - 2f * (yy + zz)) * sx;
+        var b1 = (2f * (xy - wz)) * sy;
+        var b2 = (2f * (xz + wy)) * sz;
+        var b3 = t[0];
+        var b4 = (2f * (xy + wz)) * sx;
+        var b5 = (1f - 2f * (xx + zz)) * sy;
+        var b6 = (2f * (yz - wx)) * sz;
+        var b7 = t[1];
+        var b8 = (2f * (xz - wy)) * sx;
+        var b9 = (2f * (yz + wx)) * sy;
+        var b10 = (1f - 2f * (xx + yy)) * sz;
+        var b11 = t[2];
 
         for (var r = 0; r < 12; r += 4)
         {
-            double a0 = parent[r], a1 = parent[r + 1], a2 = parent[r + 2], a3 = parent[r + 3];
-            g[r] = (float)(a0 * b0 + a1 * b4 + a2 * b8);
-            g[r + 1] = (float)(a0 * b1 + a1 * b5 + a2 * b9);
-            g[r + 2] = (float)(a0 * b2 + a1 * b6 + a2 * b10);
-            g[r + 3] = (float)(a0 * b3 + a1 * b7 + a2 * b11 + a3);
+            float a0 = parent[r], a1 = parent[r + 1], a2 = parent[r + 2], a3 = parent[r + 3];
+            g[r] = a0 * b0 + a1 * b4 + a2 * b8;
+            g[r + 1] = a0 * b1 + a1 * b5 + a2 * b9;
+            g[r + 2] = a0 * b2 + a1 * b6 + a2 * b10;
+            g[r + 3] = a0 * b3 + a1 * b7 + a2 * b11 + a3;
         }
     }
 
@@ -407,6 +502,28 @@ public static unsafe class TransformMath
         public Entity[] Entities = new Entity[64];
         public int[] ParentSlots = new int[64];
         public float[] ParentMatrices = new float[12 * 64];
+        public int Top;
+        public int PushParentSlot;
+        public readonly Action<Entity> PushChildCallback;
+
+        public SubtreeScratch()
+        {
+            PushChildCallback = child => Push(child, PushParentSlot);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Push(Entity e, int parentSlot)
+        {
+            var top = Top;
+            if (top == Entities.Length)
+            {
+                Array.Resize(ref Entities, top * 2);
+                Array.Resize(ref ParentSlots, top * 2);
+            }
+            Entities[top] = e;
+            ParentSlots[top] = parentSlot;
+            Top = top + 1;
+        }
     }
 
     [ThreadStatic]
@@ -414,7 +531,7 @@ public static unsafe class TransformMath
 
     /// <summary>
     /// Recomputes GlobalTransforms of <paramref name="root"/> and all descendants without per-node heap allocations.
-    /// Thread-safe via thread-static scratch buffers.
+    /// Thread-safe via thread-static scratch buffers and intrusive sibling links.
     /// </summary>
     public static void PlaceSubtree(
         Entity root,
@@ -426,39 +543,26 @@ public static unsafe class TransformMath
         ArgumentNullException.ThrowIfNull(hierarchy);
 
         var s = t_scratch ??= new SubtreeScratch();
-        var top = 0;
-        var parentCount = 0;
-
-        void Push(Entity e, int parentSlot)
-        {
-            if (top == s.Entities.Length)
-            {
-                Array.Resize(ref s.Entities, top * 2);
-                Array.Resize(ref s.ParentSlots, top * 2);
-            }
-            s.Entities[top] = e;
-            s.ParentSlots[top] = parentSlot;
-            top++;
-        }
+        s.Top = 0;
+        var world = hierarchy as World;
 
         if (!parent.IsEmpty)
         {
             parent[..12].CopyTo(s.ParentMatrices);
-            parentCount = 1;
-            Push(root, 0);
+            s.Push(root, 0);
         }
         else
         {
-            Push(root, -1);
+            s.Push(root, -1);
         }
 
         var loc = new RowLocation();
-        while (top > 0)
+        while (s.Top > 0)
         {
-            top--;
-            var entity = s.Entities[top];
-            var parentSlot = s.ParentSlots[top];
-            parentCount = parentSlot + 1;
+            var idxTop = --s.Top;
+            var entity = s.Entities[idxTop];
+            var parentSlot = s.ParentSlots[idxTop];
+            var parentCount = parentSlot + 1;
 
             if (!nodes.Locate(entity, ref loc) || loc.Chunk is null) continue;
             var chunk = loc.Chunk;
@@ -480,15 +584,38 @@ public static unsafe class TransformMath
                 }
             }
 
-            if (!hierarchy.HasChildren(entity)) continue;
-            var dst = parentCount * 12;
-            if (s.ParentMatrices.Length < dst + 12)
+            if (world is not null)
             {
-                Array.Resize(ref s.ParentMatrices, dst * 2 + 12);
+                var first = world.FirstChildLink(entity.Index);
+                if (first == 0) continue;
+                var dst = parentCount * 12;
+                if (s.ParentMatrices.Length < dst + 12)
+                {
+                    Array.Resize(ref s.ParentMatrices, dst * 2 + 12);
+                }
+                new ReadOnlySpan<float>(gPtr, 12).CopyTo(s.ParentMatrices.AsSpan(dst, 12));
+                var mySlot = parentCount;
+                for (var link = first; link != 0; link = world.NextSiblingLink(link - 1))
+                {
+                    var childIdx = link - 1;
+                    if (world.TryGetLocationByIndex(childIdx, out var gen, out _, out _, out _))
+                    {
+                        s.Push(Entity.FromParts(childIdx, gen), mySlot);
+                    }
+                }
             }
-            new ReadOnlySpan<float>(gPtr, 12).CopyTo(s.ParentMatrices.AsSpan(dst, 12));
-            var mySlot = parentCount++;
-            hierarchy.ForEachChild(entity, child => Push(child, mySlot));
+            else
+            {
+                if (!hierarchy.HasChildren(entity)) continue;
+                var dst = parentCount * 12;
+                if (s.ParentMatrices.Length < dst + 12)
+                {
+                    Array.Resize(ref s.ParentMatrices, dst * 2 + 12);
+                }
+                new ReadOnlySpan<float>(gPtr, 12).CopyTo(s.ParentMatrices.AsSpan(dst, 12));
+                s.PushParentSlot = parentCount;
+                hierarchy.ForEachChild(entity, s.PushChildCallback);
+            }
         }
     }
 }
@@ -561,7 +688,7 @@ public static unsafe class TransformPlugin
         void MarkGlobal(Chunk chunk, int gSlot)
         {
             var ticks = chunk.TicksPtr();
-            if (ticks[gSlot] != tick) ticks[gSlot] = tick;
+            if (Volatile.Read(ref ticks[gSlot]) != tick) Volatile.Write(ref ticks[gSlot], tick);
             placedAny = true;
         }
 
