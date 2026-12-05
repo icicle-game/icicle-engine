@@ -50,18 +50,21 @@ public sealed class BrowserAppHost : IAsyncDisposable
     private readonly List<Action<string>> _listeners = [];
     private readonly List<Action<IReadOnlyList<string>>> _fileWatchers = [];
     private readonly IReadOnlyList<HostMethodDefinition> _hostMethods;
+    private readonly bool _readOnly;
     private BrowserRelayClient? _relay;
     private bool _disposed;
 
     public BrowserAppHost(
         IBrowserBridge bridge,
         Func<Task<ProjectInfo?>>? projectProvider = null,
-        Func<string, AppMode, ExecutorMode, BrowserHost, App>? defaultAppFactory = null)
+        Func<string, AppMode, ExecutorMode, BrowserHost, App>? defaultAppFactory = null,
+        bool readOnly = false)
     {
         ArgumentNullException.ThrowIfNull(bridge);
         _bridge = bridge;
         _projectProvider = projectProvider;
         _defaultAppFactory = defaultAppFactory;
+        _readOnly = readOnly;
         _hostMethods = HostMethods.Create(new HostHandlers
         {
             Apps = HandleAppsAsync,
@@ -76,6 +79,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
 
     public IBrowserBridge Bridge => _bridge;
     public BrowserRelayClient? Relay => _relay;
+    public bool IsReadOnly => _readOnly;
 
     public IDisposable OnFilesChanged(Action<IReadOnlyList<string>> listener)
     {
@@ -85,11 +89,11 @@ public sealed class BrowserAppHost : IAsyncDisposable
     }
 
     /// <summary>Connects a WebSocket Relay client that announces inspectable apps, routes RPC, and forwards file changes.</summary>
-    public BrowserRelayClient ConnectRelay(string url)
+    public BrowserRelayClient ConnectRelay(string url, bool readOnly = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _relay?.Dispose();
-        var relay = new BrowserRelayClient(_bridge);
+        var relay = new BrowserRelayClient(_bridge, _readOnly || readOnly);
         AttachRelay(relay);
         relay.Connect(url);
         return relay;
@@ -103,7 +107,11 @@ public sealed class BrowserAppHost : IAsyncDisposable
         relay.Connected += AnnounceRelay;
         relay.RpcRequested += HandleRelayRpcAsync;
         relay.FilesChanged += BroadcastFilesChanged;
-        relay.GameChanged += () => _ = RebuildEditAppsAsync();
+        relay.GameChanged += () =>
+        {
+            if (!_readOnly && !relay.IsReadOnly)
+                _ = RebuildEditAppsAsync();
+        };
     }
 
     public async Task<HostAppInfo> MountAsync(BrowserAppMountOptions options)
@@ -194,6 +202,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
     public ProtocolSend Connect(string? appId = null, BrowserConnectOptions? options = null)
     {
         var opts = options ?? new BrowserConnectOptions();
+        var effectiveReadOnly = _readOnly || opts.ReadOnly;
         var targetId = string.IsNullOrEmpty(appId) ? "main" : appId;
 
         if (opts.Notify is not null)
@@ -209,7 +218,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
                 return Task.FromException<string?>(new IcicleError(IcicleErrorCodes.Disconnected, "The BrowserAppHost is closed."));
             if (!_apps.TryGetValue(targetId, out var entry) || entry.App.Inspection is null)
                 return Task.FromException<string?>(IcicleError.UnknownName("App", targetId, _apps.Keys, "appId"));
-            var handler = entry.App.Inspection.CreateHandler(new InspectionServeOptions(opts.ReadOnly, opts.Notify, opts.CancellationToken));
+            var handler = entry.App.Inspection.CreateHandler(new InspectionServeOptions(effectiveReadOnly, opts.Notify, opts.CancellationToken));
             return handler(message, ct);
         };
 
@@ -218,7 +227,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
             if (_disposed)
                 return Task.FromException<string?>(new IcicleError(IcicleErrorCodes.Disconnected, "The BrowserAppHost is closed."));
             var hasApp = _apps.TryGetValue(targetId, out var entry) && entry.App.Inspection is not null;
-            var router = HostMethods.ServeHost(_hostMethods, hasApp ? dynamicApp : null, opts.ReadOnly, opts.CancellationToken);
+            var router = HostMethods.ServeHost(_hostMethods, hasApp ? dynamicApp : null, effectiveReadOnly, opts.CancellationToken);
             return router(message, ct);
         };
     }
@@ -343,7 +352,8 @@ public sealed class BrowserAppHost : IAsyncDisposable
 
     private Task<string?> HandleRelayRpcAsync(RelayRpcRequest request)
     {
-        var send = Connect(request.AppId, new BrowserConnectOptions(ReadOnly: request.ReadOnly));
+        var effectiveReadOnly = _readOnly || (_relay?.IsReadOnly ?? false) || request.ReadOnly;
+        var send = Connect(request.AppId, new BrowserConnectOptions(ReadOnly: effectiveReadOnly));
         return send(request.Message);
     }
 

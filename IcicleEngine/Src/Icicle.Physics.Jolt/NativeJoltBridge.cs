@@ -36,44 +36,8 @@ internal static unsafe partial class NativeJoltBindings
         return loaded;
     }
 
-    private static nint LoadLibrary()
-    {
-        var fileName = NativeLibSearch.PlatformFileName(LibraryName);
-        var fromEnv = Environment.GetEnvironmentVariable(EnvVar);
-        if (!string.IsNullOrEmpty(fromEnv))
-        {
-            var envPath = Directory.Exists(fromEnv) ? Path.Combine(fromEnv, fileName) : fromEnv;
-            if (File.Exists(envPath) && NativeLibrary.TryLoad(envPath, out var envHandle))
-                return envHandle;
-        }
-
-        var baseDir = AppContext.BaseDirectory;
-        var besideExe = Path.Combine(baseDir, fileName);
-        if (File.Exists(besideExe) && NativeLibrary.TryLoad(besideExe, out var baseHandle))
-            return baseHandle;
-
-        var ridPath = Path.Combine(baseDir, "runtimes", RuntimeInformation.RuntimeIdentifier, "native", fileName);
-        if (File.Exists(ridPath) && NativeLibrary.TryLoad(ridPath, out var ridHandle))
-            return ridHandle;
-
-        var dir = new DirectoryInfo(baseDir);
-        for (var i = 0; i < 10 && dir is not null; i++, dir = dir.Parent)
-        {
-            foreach (var candidate in new[]
-            {
-                Path.Combine(dir.FullName, "Native", "Build", fileName),
-                Path.Combine(dir.FullName, "Native", "Build", "Release", fileName),
-                Path.Combine(dir.FullName, "IcicleEngine", "Native", "Build", fileName),
-                Path.Combine(dir.FullName, "IcicleEngine", "Native", "Build", "Release", fileName),
-            })
-            {
-                if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out var devHandle))
-                    return devHandle;
-            }
-        }
-
-        return NativeLibSearch.Load(LibraryName, EnvVar);
-    }
+    private static nint LoadLibrary() =>
+        NativeLibSearch.Load(LibraryName, EnvVar, typeof(NativeJoltBindings).Assembly, includeRidNative: true, allowEnvDirectory: true);
 
     [LibraryImport(LibraryName)]
     internal static partial uint ij_version();
