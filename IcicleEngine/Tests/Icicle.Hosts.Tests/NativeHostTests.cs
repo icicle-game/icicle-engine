@@ -162,18 +162,18 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal("icicle.content", bakedMounts[0].Id);
         var bakedDir = Path.Combine(root, "content");
         await ContentPackStore.WritePackAtomicAsync(
-            Path.Combine(bakedDir, "base-1.0.0.icpak"),
+            Path.Combine(bakedDir, "base-1796507438000.icpak"),
             new ContentPackWriteRequest
             {
-                Version = new ContentPackVersion(1, 0, 0),
+                BuildTimestamp = 1_796_507_438_000L,
                 Assets = new Dictionary<string, byte[]> { ["assets/main.scene"] = "base-bytes"u8.ToArray() },
                 Ids = new Dictionary<string, string> { ["assets/main.scene"] = id },
             });
         await ContentPackStore.WritePackAtomicAsync(
-            Path.Combine(bakedDir, "patch-1.0.1.icpak"),
+            Path.Combine(bakedDir, "patch-1796507439000.icpak"),
             new ContentPackWriteRequest
             {
-                Version = new ContentPackVersion(1, 0, 1),
+                BuildTimestamp = 1_796_507_439_000L,
                 Assets = new Dictionary<string, byte[]> { ["assets/main.scene"] = "baked-bytes"u8.ToArray() },
             });
 
@@ -939,28 +939,33 @@ public sealed class NativeHostTests : IDisposable
 
         var outDir = MakeDir("bake-out");
         var bakedDir = Path.Combine(outDir, "content");
-        Directory.CreateDirectory(bakedDir);
-        await File.WriteAllTextAsync(
-            Path.Combine(bakedDir, "manifest.json"),
-            "{\"format\":\"icicle.assetManifest@1\",\"game\":\"game.js\",\"assets\":{},\"ids\":{}}");
-
-        var bake = await ProjectBaker.BakeAsync(proj, outDir, gamePlugin: game);
+        const long bakeTs = 1_796_507_438_123L;
+        var bake = await ProjectBaker.BakeAsync(proj, outDir, gamePlugin: game, buildTimestamp: bakeTs);
         Assert.Empty(bake.Problems);
         Assert.Equal(2, bake.Assets);
+        Assert.Equal(bakeTs, bake.BuildTimestamp);
+        var packPath = Path.Combine(bakedDir, $"base-{bakeTs}.icpak");
+        Assert.Equal(packPath, bake.PackPath);
+        Assert.True(File.Exists(packPath));
+        Assert.True(AssetManifest.IsValidSha256Hex(bake.HeaderSha256));
+        Assert.False(File.Exists(Path.Combine(bakedDir, "manifest.json")));
+        Assert.Empty(Directory.GetFiles(bakedDir, "*.bin"));
 
-        var manifest = AssetManifest.Parse(await File.ReadAllTextAsync(Path.Combine(bakedDir, "manifest.json")));
-        Assert.Equal("game.js", manifest.Game);
-        var expectedHash = Convert.ToHexStringLower(SHA256.HashData(rawData))[..32] + ".bin";
-        Assert.Equal(expectedHash, manifest.Assets["assets/data.bin"]);
-        Assert.True(File.Exists(Path.Combine(bakedDir, expectedHash)));
-        Assert.True(manifest.Ids.ContainsKey("assets/main.scene"));
+        using (var openedPack = OpenedContentPack.Open(packPath))
+        {
+            Assert.Equal(bakeTs, openedPack.Toc.BuildTimestamp);
+            var expectedHash = Convert.ToHexStringLower(SHA256.HashData(rawData));
+            Assert.Equal(expectedHash, openedPack.Toc.Assets["assets/data.bin"]);
+            Assert.Equal(rawData, await openedPack.Layer.ReadEntryAsync(expectedHash));
+            Assert.True(openedPack.Toc.Ids.ContainsKey("assets/main.scene"));
+        }
 
         // Bundled project entry reads manifest cleanly without Roslyn.
         var bundled = await GameLoader.OpenBundledProjectAsync(proj, game);
         Assert.Same(game, bundled.Game);
         Assert.Equal(Path.GetFullPath(proj), bundled.Project.Root);
 
-        // Broken reference blocks bake and leaves manifest unwritten.
+        // Broken reference blocks bake and leaves pack unwritten.
         var brokenProj = CreateCsProject(
             "broken-proj",
             "public sealed class Game {}\n",
@@ -968,7 +973,8 @@ public sealed class NativeHostTests : IDisposable
         var brokenOut = MakeDir("broken-out");
         var brokenRes = await ProjectBaker.BakeAsync(brokenProj, brokenOut, gamePlugin: game);
         Assert.NotEmpty(brokenRes.Problems);
-        Assert.False(File.Exists(Path.Combine(brokenOut, "content", "manifest.json")));
+        Assert.Null(brokenRes.PackPath);
+        Assert.False(ContentPackStore.HasPacks(Path.Combine(brokenOut, "content")));
     }
 
     [Fact]

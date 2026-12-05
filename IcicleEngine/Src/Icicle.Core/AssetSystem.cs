@@ -671,7 +671,7 @@ public sealed partial record AssetManifest(
     internal static bool IsSafeManifestPath(string path, bool allowSubAsset) =>
         AssetPath.TryNormalize(path, out var canonical) &&
         (allowSubAsset || !canonical.Contains('#', StringComparison.Ordinal));
-    internal static bool IsDeletedKey(HashSet<string>? deleted, string key)
+    public static bool IsDeletedKey(IReadOnlySet<string>? deleted, string key)
     {
         if (deleted is null) return false;
         if (deleted.Contains(key)) return true;

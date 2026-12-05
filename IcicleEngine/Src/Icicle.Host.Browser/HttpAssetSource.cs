@@ -223,14 +223,14 @@ public sealed class BrowserContentAssets
         if (layers.Count == 0)
             throw new InvalidDataException("At least one content pack is required.");
         RootUrl = HttpFileFetcher.EnsureTrailingSlash(rootUrl);
-        _layers = layers.OrderBy(static l => l.Toc.Version).ToArray();
+        _layers = layers.OrderBy(static l => l.Toc.BuildTimestamp).ToArray();
         Manifest = ContentPackToc.MergeToManifest(_layers.Select(static l => l.Toc).ToArray());
-        HighestVersion = _layers[^1].Toc.Version;
+        HighestBuildTimestamp = _layers[^1].Toc.BuildTimestamp;
     }
 
     public string RootUrl { get; }
     public AssetManifest Manifest { get; }
-    public ContentPackVersion HighestVersion { get; }
+    public long HighestBuildTimestamp { get; }
 
     public static async Task<BrowserContentAssets> LoadAsync(
         IBrowserBridge bridge,

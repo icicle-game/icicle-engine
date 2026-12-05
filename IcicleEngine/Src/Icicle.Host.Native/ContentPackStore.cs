@@ -28,8 +28,8 @@ public sealed class OpenedContentPack : IDisposable
     public ContentPackLayer Layer { get; }
 
     /// <summary>
-    /// Opens an <c>.icpak</c> file, rejecting symlinks, verifying its 56-byte header, optional ECDSA NIST P-256 signature,
-    /// TOC SHA-256, slice bounds, and optional engine version range.
+    /// Opens an <c>.icpak</c> file, rejecting symlinks, verifying its 64-byte header, optional ECDSA NIST P-256 signature,
+    /// TOC SHA-256, slice bounds, build timestamp consistency, and optional engine version range.
     /// </summary>
     public static OpenedContentPack Open(
         string filePath,
@@ -78,7 +78,7 @@ public sealed class OpenedContentPack : IDisposable
             var toc = ContentPack.VerifyAndParseToc(header, tocBytes);
 
             if (!string.IsNullOrWhiteSpace(engineVersion) && !toc.IsEngineCompatible(engineVersion))
-                throw new InvalidDataException($"Content pack \"{info.Name}\" (v{toc.Version}) is incompatible with engine version \"{engineVersion}\".");
+                throw new InvalidDataException($"Content pack \"{info.Name}\" (ts={toc.BuildTimestamp}) is incompatible with engine version \"{engineVersion}\".");
 
             return new OpenedContentPack(full, handle, header, toc);
         }
@@ -139,8 +139,8 @@ public sealed class OpenedContentPack : IDisposable
 }
 
 /// <summary>
-/// A validated, version-ordered collection of mounted <see cref="OpenedContentPack"/> archives.
-/// Higher versions override lower versions; duplicate versions fail closed.
+/// A validated collection of mounted <see cref="OpenedContentPack"/> archives ordered by 64-bit build timestamp.
+/// Newer packs override older packs; duplicate timestamps fail closed.
 /// </summary>
 public sealed class ContentPackSet : IDisposable
 {
@@ -164,8 +164,8 @@ public sealed class ContentPackSet : IDisposable
 
     public IReadOnlyList<OpenedContentPack> PacksAscending => _ascending;
     public IReadOnlyList<OpenedContentPack> PacksDescending => _descending;
-    public ContentPackVersion HighestVersion => _descending[0].Toc.Version;
-    public IReadOnlyList<ContentPackVersion> Versions => _ascending.Select(static p => p.Toc.Version).ToArray();
+    public long HighestBuildTimestamp => _descending[0].Toc.BuildTimestamp;
+    public IReadOnlyList<long> BuildTimestamps => _ascending.Select(static p => p.Toc.BuildTimestamp).ToArray();
     public AssetManifest MergedManifest { get; }
 
     /// <summary>Opens all top-level <c>*.icpak</c> files across <paramref name="directories"/> (rejecting symlinks and duplicate versions).</summary>
@@ -283,12 +283,12 @@ public sealed class ContentPackSet : IDisposable
         if (opened.Count == 0)
             throw new InvalidDataException($"No \"{ContentPack.FileExtension}\" content packs found.");
 
-        var ordered = opened.OrderBy(static p => p.Toc.Version).ToArray();
+        var ordered = opened.OrderBy(static p => p.Toc.BuildTimestamp).ToArray();
         var tocs = new ContentPackToc[ordered.Length];
         for (var i = 0; i < ordered.Length; i++)
             tocs[i] = ordered[i].Toc;
 
-        // Validates strictly unique versions and computes effective merged manifest.
+        // Validates strictly unique 64-bit build timestamps and computes effective merged manifest.
         var merged = ContentPackToc.MergeToManifest(tocs);
         return new ContentPackSet(ordered, merged);
     }
@@ -312,7 +312,7 @@ public sealed record SplitBundleOptions
     public required string EngineVersion { get; init; }
     /// <summary>Optional ECDSA NIST P-256 SPKI public key PEM. When supplied, every pack other than the pinned base pack must pass <c>.icpak.sig</c> verification.</summary>
     public string? PublicKeyPem { get; init; }
-    /// <summary>Optional 64-char SHA-256 of the base pack's 56-byte header embedded during <c>icicle publish --pub-key</c>.</summary>
+    /// <summary>Optional 64-char SHA-256 of the base pack's 64-byte header embedded during <c>icicle publish --pub-key</c>.</summary>
     public string? BasePackHeaderSha256 { get; init; }
     /// <summary>Enforces the no-JIT guard (always enforced on iOS, tvOS, and MacCatalyst).</summary>
     public bool NoJit { get; init; }
@@ -350,8 +350,8 @@ public sealed class OpenedSplitBundle : IDisposable
     public IReadOnlyList<LayeredPackAssetSource> Sources { get; }
     public IPlugin AssetPlugin { get; }
     public string? StartSceneAssetPath { get; }
-    public IReadOnlyList<ContentPackVersion> LoadedVersions => _packSet.Versions;
-    public ContentPackVersion HighestVersion => _packSet.HighestVersion;
+    public IReadOnlyList<long> LoadedBuildTimestamps => _packSet.BuildTimestamps;
+    public long HighestBuildTimestamp => _packSet.HighestBuildTimestamp;
 
     /// <summary>Reads and parses a Scene document directly from the highest-version pack containing it (SHA-256 verified).</summary>
     public Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default) =>
@@ -393,8 +393,8 @@ public sealed class OpenedPackBundle : IDisposable
     public IReadOnlyList<LayeredPackAssetSource> Sources { get; }
     public IPlugin AssetPlugin { get; }
     public string? StartSceneAssetPath { get; }
-    public IReadOnlyList<ContentPackVersion> LoadedVersions => _packSet.Versions;
-    public ContentPackVersion HighestVersion => _packSet.HighestVersion;
+    public IReadOnlyList<long> LoadedBuildTimestamps => _packSet.BuildTimestamps;
+    public long HighestBuildTimestamp => _packSet.HighestBuildTimestamp;
 
     public Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default) =>
         ContentPackStore.ReadSceneFromSourcesAsync(Sources, string.IsNullOrEmpty(sceneAssetPath) ? StartSceneAssetPath : sceneAssetPath, cancellationToken);
@@ -421,7 +421,7 @@ public static class ContentPackStore
         return info.EnumerateFiles($"*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly).Any();
     }
 
-    /// <summary>Atomically writes an <c>.icpak</c> archive (and optional <c>.icpak.sig</c> over its 56-byte header).</summary>
+    /// <summary>Atomically writes an <c>.icpak</c> archive (and optional <c>.icpak.sig</c> over its 64-byte header).</summary>
     public static async Task<(ContentPackHeader Header, ContentPackToc Toc)> WritePackAtomicAsync(
         string destFilePath,
         ContentPackWriteRequest request,

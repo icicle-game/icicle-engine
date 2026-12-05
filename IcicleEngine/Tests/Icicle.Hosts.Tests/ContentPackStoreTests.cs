@@ -87,11 +87,15 @@ public sealed class ContentPackStoreTests : IDisposable
             code = "Src"
             """);
 
-        // Write unsigned base-1.0.0.icpak pinned by its 56-byte header SHA-256.
-        var basePackPath = Path.Combine(contentDir, "base-1.0.0.icpak");
+        const long ts1 = 1_796_507_438_000L;
+        const long ts2 = 1_796_507_439_000L;
+        const long ts3 = 1_796_507_440_000L;
+
+        // Write unsigned base pack pinned by its 64-byte header SHA-256.
+        var basePackPath = Path.Combine(contentDir, $"base-{ts1}.icpak");
         var (baseHeader, _) = await ContentPackStore.WritePackAtomicAsync(basePackPath, new ContentPackWriteRequest
         {
-            Version = new ContentPackVersion(1, 0, 0),
+            BuildTimestamp = ts1,
             Assets = new Dictionary<string, byte[]>
             {
                 ["Assets/Scenes/main.scene"] = Encoding.UTF8.GetBytes("format = \"icicle.scene@1\"\nid = \"sc00000001\"\nname = \"scene-v1\"\n"),
@@ -122,17 +126,17 @@ public sealed class ContentPackStoreTests : IDisposable
             BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
         }))
         {
-            Assert.Equal(new ContentPackVersion(1, 0, 0), open1.HighestVersion);
+            Assert.Equal(ts1, open1.HighestBuildTimestamp);
             Assert.Equal("game-v1", open1.Game.Name);
             Assert.Equal("hello-v1", Encoding.UTF8.GetString(await open1.PrimarySource.ReadAsync("msg.txt")));
             Assert.Equal("scene-v1", (await open1.ReadSceneAsync())!["name"]?.GetValue<string>());
         }
 
-        // 2. Drop signed patch-1.0.1.icpak into content/ and signed patch-1.0.2.icpak into ext-patches/.
-        var p101 = Path.Combine(contentDir, "patch-1.0.1.icpak");
+        // 2. Drop signed patch ts2 into content/ and signed patch ts3 into ext-patches/.
+        var p101 = Path.Combine(contentDir, $"patch-{ts2}.icpak");
         await ContentPackStore.WritePackAtomicAsync(p101, new ContentPackWriteRequest
         {
-            Version = new ContentPackVersion(1, 0, 1),
+            BuildTimestamp = ts2,
             Assets = new Dictionary<string, byte[]>
             {
                 ["Assets/msg.txt"] = "hello-v2"u8.ToArray(),
@@ -146,10 +150,10 @@ public sealed class ContentPackStoreTests : IDisposable
             MinEngineVersion = "1.3.0",
         }, privateKeyPem: privPem);
 
-        var p102 = Path.Combine(extPatchDir, "patch-1.0.2.icpak");
+        var p102 = Path.Combine(extPatchDir, $"patch-{ts3}.icpak");
         await ContentPackStore.WritePackAtomicAsync(p102, new ContentPackWriteRequest
         {
-            Version = new ContentPackVersion(1, 0, 2),
+            BuildTimestamp = ts3,
             Assets = new Dictionary<string, byte[]>
             {
                 ["Assets/msg.txt"] = "hello-v3"u8.ToArray(),
@@ -171,10 +175,8 @@ public sealed class ContentPackStoreTests : IDisposable
             BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
         }))
         {
-            Assert.Equal(
-                [new ContentPackVersion(1, 0, 0), new ContentPackVersion(1, 0, 1), new ContentPackVersion(1, 0, 2)],
-                open3.LoadedVersions);
-            Assert.Equal(new ContentPackVersion(1, 0, 2), open3.HighestVersion);
+            Assert.Equal([ts1, ts2, ts3], open3.LoadedBuildTimestamps);
+            Assert.Equal(ts3, open3.HighestBuildTimestamp);
             Assert.Equal("game-v3", open3.Game.Name);
             Assert.Equal("hello-v3", Encoding.UTF8.GetString(await open3.PrimarySource.ReadAsync("msg.txt")));
             Assert.Equal("scene-v2", (await open3.ReadSceneAsync())!["name"]?.GetValue<string>());
@@ -209,11 +211,11 @@ public sealed class ContentPackStoreTests : IDisposable
             EngineVersion = "1.3.0",
         }));
 
-        // 6. Duplicate version across content/ and ext-patches/ fails closed.
-        var dupPath = Path.Combine(extPatchDir, "dup-1.0.1.icpak");
+        // 6. Duplicate build timestamp across content/ and ext-patches/ fails closed.
+        var dupPath = Path.Combine(extPatchDir, $"dup-{ts2}.icpak");
         await ContentPackStore.WritePackAtomicAsync(dupPath, new ContentPackWriteRequest
         {
-            Version = new ContentPackVersion(1, 0, 1),
+            BuildTimestamp = ts2,
             Assets = new Dictionary<string, byte[]>(),
         }, privateKeyPem: privPem);
         await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
@@ -228,10 +230,10 @@ public sealed class ContentPackStoreTests : IDisposable
         File.Delete(dupPath + ".sig");
 
         // 7. Unsigned extra pack dropped directly into content/ fails closed when PublicKeyPem is set.
-        var rogue = Path.Combine(contentDir, "rogue-9.9.9.icpak");
+        var rogue = Path.Combine(contentDir, "rogue-9999999999999.icpak");
         await ContentPackStore.WritePackAtomicAsync(rogue, new ContentPackWriteRequest
         {
-            Version = new ContentPackVersion(9, 9, 9),
+            BuildTimestamp = 9_999_999_999_999L,
             Assets = new Dictionary<string, byte[]> { ["Assets/msg.txt"] = "hacked"u8.ToArray() },
         });
         await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
@@ -267,16 +269,16 @@ public sealed class ContentPackStoreTests : IDisposable
     {
         var dir = Path.Combine(_tempRoot, "sym");
         Directory.CreateDirectory(dir);
-        var realPack = Path.Combine(_tempRoot, "real-1.0.0.icpak");
+        var realPack = Path.Combine(_tempRoot, "real-1796507438000.icpak");
         await ContentPackStore.WritePackAtomicAsync(realPack, new ContentPackWriteRequest
         {
-            Version = new ContentPackVersion(1, 0, 0),
+            BuildTimestamp = 1_796_507_438_000L,
             Assets = new Dictionary<string, byte[]> { ["Assets/a.txt"] = "ok"u8.ToArray() },
         });
 
         if (!OperatingSystem.IsWindows())
         {
-            var link = Path.Combine(dir, "link-1.0.0.icpak");
+            var link = Path.Combine(dir, "link-1796507438000.icpak");
             File.CreateSymbolicLink(link, realPack);
             Assert.Throws<InvalidDataException>(() => ContentPackSet.OpenFromDirectories([dir]));
         }
@@ -287,9 +289,9 @@ public sealed class ContentPackStoreTests : IDisposable
         Directory.CreateDirectory(badContent);
         await File.WriteAllTextAsync(Path.Combine(badBundle, ProjectManifestCodec.FileName),
             "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nassets = \"Assets\"\ncode = \"Src\"\n");
-        await ContentPackStore.WritePackAtomicAsync(Path.Combine(badContent, "base-1.0.0.icpak"), new ContentPackWriteRequest
+        await ContentPackStore.WritePackAtomicAsync(Path.Combine(badContent, "base-1796507438000.icpak"), new ContentPackWriteRequest
         {
-            Version = new ContentPackVersion(1, 0, 0),
+            BuildTimestamp = 1_796_507_438_000L,
             Assets = new Dictionary<string, byte[]>(),
             Assemblies = new Dictionary<string, byte[]> { ["Bad.Game.dll"] = new byte[128] },
             GameEntry = new ContentGameEntry("Bad.Game.dll", "Bad", "CreatePlugin"),

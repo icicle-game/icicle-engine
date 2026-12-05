@@ -10,62 +10,12 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
-/// <summary>Strict <c>Major.Minor.Patch</c> version embedded in each immutable <c>.icpak</c> content pack.</summary>
-public readonly record struct ContentPackVersion(int Major, int Minor, int Patch) : IComparable<ContentPackVersion>
-{
-    public int CompareTo(ContentPackVersion other)
-    {
-        var c = Major.CompareTo(other.Major);
-        if (c != 0) return c;
-        c = Minor.CompareTo(other.Minor);
-        return c != 0 ? c : Patch.CompareTo(other.Patch);
-    }
-
-    public static bool operator <(ContentPackVersion left, ContentPackVersion right) => left.CompareTo(right) < 0;
-    public static bool operator >(ContentPackVersion left, ContentPackVersion right) => left.CompareTo(right) > 0;
-    public static bool operator <=(ContentPackVersion left, ContentPackVersion right) => left.CompareTo(right) <= 0;
-    public static bool operator >=(ContentPackVersion left, ContentPackVersion right) => left.CompareTo(right) >= 0;
-
-    public static bool TryParse(string? text, out ContentPackVersion version)
-    {
-        version = default;
-        if (string.IsNullOrEmpty(text))
-            return false;
-        var span = text.AsSpan();
-        var p1 = span.IndexOf('.');
-        if (p1 <= 0) return false;
-        var rest = span[(p1 + 1)..];
-        var p2 = rest.IndexOf('.');
-        if (p2 <= 0) return false;
-        var majorSpan = span[..p1];
-        var minorSpan = rest[..p2];
-        var patchSpan = rest[(p2 + 1)..];
-        if (patchSpan.Length == 0 || patchSpan.IndexOf('.') >= 0)
-            return false;
-        if (!int.TryParse(majorSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var major) ||
-            !int.TryParse(minorSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var minor) ||
-            !int.TryParse(patchSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var patch))
-        {
-            return false;
-        }
-        version = new ContentPackVersion(major, minor, patch);
-        return true;
-    }
-
-    public static ContentPackVersion Parse(string text) =>
-        TryParse(text, out var v)
-            ? v
-            : throw new FormatException($"Invalid content pack version \"{text}\" (expected Major.Minor.Patch).");
-
-    public override string ToString() =>
-        string.Create(CultureInfo.InvariantCulture, $"{Major}.{Minor}.{Patch}");
-}
-
 /// <summary>Byte slice of a deduplicated content payload inside an <c>.icpak</c> file.</summary>
 public readonly record struct ContentPackSlice(long Offset, long Length);
 
-/// <summary>Parsed 56-byte fixed little-endian <c>.icpak</c> header.</summary>
+/// <summary>Parsed 64-byte fixed little-endian <c>.icpak</c> header.</summary>
 public sealed record ContentPackHeader(
+    long BuildTimestamp,
     long TocOffset,
     int TocLength,
     uint Flags,
@@ -78,7 +28,7 @@ public sealed record ContentPackHeader(
 /// <summary>Parsed self-describing table of contents (<c>icicle.contentPack@1</c>) at the end of an <c>.icpak</c> file.</summary>
 public sealed record ContentPackToc(
     string Format,
-    ContentPackVersion Version,
+    long BuildTimestamp,
     IReadOnlyDictionary<string, ContentPackSlice> Entries,
     IReadOnlyDictionary<string, string> Assets,
     IReadOnlyDictionary<string, string> Ids,
@@ -119,8 +69,10 @@ public sealed record ContentPackToc(
 
         if (!JsonSchemaValidator.TryGetString(root["format"], out var format) ||
             format != CurrentFormat ||
-            !JsonSchemaValidator.TryGetString(root["version"], out var versionText) ||
-            !ContentPackVersion.TryParse(versionText, out var version) ||
+            root["buildTimestamp"] is not JsonValue tsNode ||
+            tsNode.GetValueKind() != JsonValueKind.Number ||
+            !tsNode.TryGetValue<long>(out var buildTimestamp) ||
+            buildTimestamp <= 0 ||
             root["entries"] is not JsonObject entriesObj ||
             root["assets"] is not JsonObject assetsObj ||
             root["ids"] is not JsonObject idsObj)
@@ -194,7 +146,7 @@ public sealed record ContentPackToc(
 
         return new ContentPackToc(
             format,
-            version,
+            buildTimestamp,
             entries,
             assets,
             ids,
@@ -212,7 +164,7 @@ public sealed record ContentPackToc(
         var obj = new JsonObject
         {
             ["format"] = Format,
-            ["version"] = Version.ToString(),
+            ["buildTimestamp"] = BuildTimestamp,
         };
         if (MinEngineVersion is not null) obj["minEngineVersion"] = MinEngineVersion;
         if (MaxEngineVersion is not null) obj["maxEngineVersion"] = MaxEngineVersion;
@@ -271,8 +223,8 @@ public sealed record ContentPackToc(
     public string ToJsonString() => JsonUtil.ToCompactJson(ToJson());
 
     /// <summary>
-    /// Merges one or more pack TOCs strictly from lowest to highest <see cref="Version"/>.
-    /// Higher versions override lower versions; duplicate versions fail closed with <see cref="InvalidDataException"/>.
+    /// Merges one or more pack TOCs strictly from lowest to highest 64-bit <see cref="BuildTimestamp"/>.
+    /// Newer packs override older packs; duplicate timestamps fail closed with <see cref="InvalidDataException"/>.
     /// </summary>
     public static AssetManifest MergeToManifest(IReadOnlyList<ContentPackToc> packs)
     {
@@ -280,11 +232,11 @@ public sealed record ContentPackToc(
         if (packs.Count == 0)
             throw new InvalidDataException("At least one content pack is required.");
 
-        var ordered = packs.OrderBy(static p => p.Version).ToArray();
+        var ordered = packs.OrderBy(static p => p.BuildTimestamp).ToArray();
         for (var i = 1; i < ordered.Length; i++)
         {
-            if (ordered[i].Version == ordered[i - 1].Version)
-                throw new InvalidDataException($"Duplicate content pack version \"{ordered[i].Version}\".");
+            if (ordered[i].BuildTimestamp == ordered[i - 1].BuildTimestamp)
+                throw new InvalidDataException($"Duplicate content pack build timestamp {ordered[i].BuildTimestamp}.");
         }
 
         var assets = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -451,7 +403,8 @@ public sealed record ContentPackToc(
 /// <summary>Inputs for writing a deterministic, self-describing <c>.icpak</c> content pack.</summary>
 public sealed record ContentPackWriteRequest
 {
-    public required ContentPackVersion Version { get; init; }
+    /// <summary>Positive 64-bit integer build timestamp (e.g. UTC Unix epoch milliseconds).</summary>
+    public required long BuildTimestamp { get; init; }
     public required IReadOnlyDictionary<string, byte[]> Assets { get; init; }
     public IReadOnlyDictionary<string, string>? Ids { get; init; }
     public IReadOnlyDictionary<string, byte[]>? Chunks { get; init; }
@@ -463,18 +416,35 @@ public sealed record ContentPackWriteRequest
     public string? MaxEngineVersion { get; init; }
 }
 
-/// <summary>Binary reader/writer and verification primitives for immutable versioned <c>.icpak</c> content packs.</summary>
+/// <summary>Binary reader/writer and verification primitives for immutable <c>.icpak</c> content packs ordered by 64-bit build timestamp.</summary>
 public static partial class ContentPack
 {
     public const string FileExtension = ".icpak";
     public const string SignatureExtension = ".sig";
     public const string IndexFileName = "packs.json";
     public const string IndexFormat = "icicle.packIndex@1";
-    public const int HeaderSize = 56;
+    public const int HeaderSize = 64;
     public const int MaxTocBytes = 64 * 1024 * 1024;
 
     private static ReadOnlySpan<byte> Magic => "ICPAK\0\0\x01"u8;
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+    /// <summary>Returns the current UTC Unix epoch timestamp in milliseconds as a positive 64-bit integer.</summary>
+    public static long CurrentBuildTimestamp() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    /// <summary>Strictly parses a positive base-10 64-bit integer build timestamp (no whitespace, sign, or decimals).</summary>
+    public static bool TryParseBuildTimestamp(string? text, out long timestamp)
+    {
+        timestamp = 0;
+        return !string.IsNullOrEmpty(text) &&
+               long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out timestamp) &&
+               timestamp > 0;
+    }
+
+    public static long ParseBuildTimestamp(string text) =>
+        TryParseBuildTimestamp(text, out var ts)
+            ? ts
+            : throw new FormatException($"Invalid 64-bit build timestamp \"{text}\" (expected positive Int64 integer).");
 
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.icpak$", RegexOptions.CultureInvariant)]
     private static partial Regex SafePackFileNameRegex();
@@ -484,7 +454,7 @@ public static partial class ContentPack
         !name.Contains("..", StringComparison.Ordinal) &&
         SafePackFileNameRegex().IsMatch(name);
 
-    /// <summary>Writes a deterministic <c>.icpak</c> archive (56B header + deduplicated payloads + tail UTF-8 TOC) to a seekable stream.</summary>
+    /// <summary>Writes a deterministic <c>.icpak</c> archive (64B header + deduplicated payloads + tail UTF-8 TOC) to a seekable stream.</summary>
     public static async Task<(ContentPackHeader Header, ContentPackToc Toc)> WriteAsync(
         Stream output,
         ContentPackWriteRequest request,
@@ -494,6 +464,8 @@ public static partial class ContentPack
         ArgumentNullException.ThrowIfNull(request);
         if (!output.CanWrite || !output.CanSeek)
             throw new ArgumentException("Content pack output stream must be writable and seekable.", nameof(output));
+        if (request.BuildTimestamp <= 0)
+            throw new FormatException($"Invalid 64-bit build timestamp {request.BuildTimestamp} (must be positive).");
 
         if (request.Game is not null && !AssetManifest.IsSafeManifestPath(request.Game, allowSubAsset: false))
             throw new FormatException($"Invalid game path \"{request.Game}\".");
@@ -589,7 +561,7 @@ public static partial class ContentPack
 
         var toc = new ContentPackToc(
             ContentPackToc.CurrentFormat,
-            request.Version,
+            request.BuildTimestamp,
             entries,
             assets,
             ids,
@@ -610,20 +582,21 @@ public static partial class ContentPack
 
         var rawHeader = new byte[HeaderSize];
         Magic.CopyTo(rawHeader);
-        BinaryPrimitives.WriteInt64LittleEndian(rawHeader.AsSpan(8, 8), cursor);
-        BinaryPrimitives.WriteInt32LittleEndian(rawHeader.AsSpan(16, 4), tocBytes.Length);
-        BinaryPrimitives.WriteUInt32LittleEndian(rawHeader.AsSpan(20, 4), 0u);
-        tocSha.CopyTo(rawHeader.AsSpan(24, 32));
+        BinaryPrimitives.WriteInt64LittleEndian(rawHeader.AsSpan(8, 8), request.BuildTimestamp);
+        BinaryPrimitives.WriteInt64LittleEndian(rawHeader.AsSpan(16, 8), cursor);
+        BinaryPrimitives.WriteInt32LittleEndian(rawHeader.AsSpan(24, 4), tocBytes.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(rawHeader.AsSpan(28, 4), 0u);
+        tocSha.CopyTo(rawHeader.AsSpan(32, 32));
 
         output.Seek(startPos, SeekOrigin.Begin);
         await output.WriteAsync(rawHeader, cancellationToken).ConfigureAwait(false);
         output.Seek(startPos + cursor + tocBytes.Length, SeekOrigin.Begin);
         await output.FlushAsync(cancellationToken).ConfigureAwait(false);
 
-        return (new ContentPackHeader(cursor, tocBytes.Length, 0u, tocSha, rawHeader), toc);
+        return (new ContentPackHeader(request.BuildTimestamp, cursor, tocBytes.Length, 0u, tocSha, rawHeader), toc);
     }
 
-    /// <summary>Parses and strictly validates the 56-byte <c>.icpak</c> header.</summary>
+    /// <summary>Parses and strictly validates the 64-byte <c>.icpak</c> header.</summary>
     public static ContentPackHeader ParseHeader(ReadOnlySpan<byte> headerBytes, long? fileLength = null)
     {
         if (headerBytes.Length < HeaderSize)
@@ -631,9 +604,12 @@ public static partial class ContentPack
         if (!headerBytes[..8].SequenceEqual(Magic))
             throw new InvalidDataException("Invalid content pack magic header.");
 
-        var tocOffset = BinaryPrimitives.ReadInt64LittleEndian(headerBytes.Slice(8, 8));
-        var tocLength = BinaryPrimitives.ReadInt32LittleEndian(headerBytes.Slice(16, 4));
-        var flags = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes.Slice(20, 4));
+        var buildTimestamp = BinaryPrimitives.ReadInt64LittleEndian(headerBytes.Slice(8, 8));
+        var tocOffset = BinaryPrimitives.ReadInt64LittleEndian(headerBytes.Slice(16, 8));
+        var tocLength = BinaryPrimitives.ReadInt32LittleEndian(headerBytes.Slice(24, 4));
+        var flags = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes.Slice(28, 4));
+        if (buildTimestamp <= 0)
+            throw new InvalidDataException($"Invalid content pack build timestamp: {buildTimestamp}.");
         if (flags != 0u)
             throw new InvalidDataException($"Unsupported content pack flags: 0x{flags:X8}.");
         if (tocOffset < HeaderSize)
@@ -648,12 +624,12 @@ public static partial class ContentPack
         if (fileLength is { } len && expectedEnd != len)
             throw new InvalidDataException($"Content pack size mismatch (header declares {expectedEnd} bytes, actual {len} bytes).");
 
-        var tocSha = headerBytes.Slice(24, 32).ToArray();
+        var tocSha = headerBytes.Slice(32, 32).ToArray();
         var raw = headerBytes[..HeaderSize].ToArray();
-        return new ContentPackHeader(tocOffset, tocLength, flags, tocSha, raw);
+        return new ContentPackHeader(buildTimestamp, tocOffset, tocLength, flags, tocSha, raw);
     }
 
-    /// <summary>Verifies the TOC SHA-256 in constant time against <paramref name="header"/> and parses the TOC with slice bounds checks.</summary>
+    /// <summary>Verifies the TOC SHA-256 in constant time against <paramref name="header"/> and parses the TOC with slice bounds and timestamp checks.</summary>
     public static ContentPackToc VerifyAndParseToc(ContentPackHeader header, ReadOnlySpan<byte> tocBytes)
     {
         ArgumentNullException.ThrowIfNull(header);
@@ -664,14 +640,18 @@ public static partial class ContentPack
         if (!CryptographicOperations.FixedTimeEquals(actual, header.TocSha256))
             throw new InvalidDataException("Content pack TOC SHA-256 mismatch.");
 
+        ContentPackToc toc;
         try
         {
-            return ContentPackToc.Parse(Encoding.UTF8.GetString(tocBytes), header.TocOffset);
+            toc = ContentPackToc.Parse(Encoding.UTF8.GetString(tocBytes), header.TocOffset);
         }
         catch (FormatException ex)
         {
             throw new InvalidDataException($"Invalid content pack TOC: {ex.Message}", ex);
         }
+        if (toc.BuildTimestamp != header.BuildTimestamp)
+            throw new InvalidDataException($"Content pack header buildTimestamp ({header.BuildTimestamp}) does not match TOC buildTimestamp ({toc.BuildTimestamp}).");
+        return toc;
     }
 
     /// <summary>Verifies <paramref name="payload"/> matches <paramref name="expectedSha256Hex"/> in constant time.</summary>
@@ -701,7 +681,7 @@ public static partial class ContentPack
         }
         var toc = VerifyAndParseToc(header, span.Slice((int)header.TocOffset, header.TocLength));
         if (!string.IsNullOrWhiteSpace(engineVersion) && !toc.IsEngineCompatible(engineVersion))
-            throw new InvalidDataException($"Content pack version \"{toc.Version}\" is incompatible with engine version \"{engineVersion}\".");
+            throw new InvalidDataException($"Content pack (ts={toc.BuildTimestamp}) is incompatible with engine version \"{engineVersion}\".");
 
         return new ContentPackLayer(
             toc,
@@ -792,14 +772,14 @@ public sealed class ContentPackLayer
     public Task<byte[]> ReadEntryAsync(string sha256, CancellationToken cancellationToken = default)
     {
         if (!Toc.Entries.TryGetValue(sha256, out var slice))
-            return Task.FromException<byte[]>(new InvalidDataException($"Missing entry \"{sha256}\" in pack version \"{Toc.Version}\"."));
+            return Task.FromException<byte[]>(new InvalidDataException($"Missing entry \"{sha256}\" in content pack (ts={Toc.BuildTimestamp})."));
         return _readSlice(slice, sha256, cancellationToken);
     }
 }
 
 /// <summary>
-/// Read-only <see cref="IAssetSource"/> mounting multiple versioned <see cref="ContentPackLayer"/> archives.
-/// Higher <see cref="ContentPackVersion"/> entries override lower ones; duplicate versions fail closed.
+/// Read-only <see cref="IAssetSource"/> mounting multiple <see cref="ContentPackLayer"/> archives ordered by 64-bit build timestamp.
+/// Newer <see cref="ContentPackToc.BuildTimestamp"/> entries override older ones; duplicate timestamps fail closed.
 /// </summary>
 public sealed class LayeredPackAssetSource : IAssetSource
 {
@@ -814,11 +794,11 @@ public sealed class LayeredPackAssetSource : IAssetSource
         if (layers.Count == 0)
             throw new InvalidDataException("At least one content pack layer is required.");
 
-        var asc = layers.OrderBy(static l => l.Toc.Version).ToArray();
+        var asc = layers.OrderBy(static l => l.Toc.BuildTimestamp).ToArray();
         for (var i = 1; i < asc.Length; i++)
         {
-            if (asc[i].Toc.Version == asc[i - 1].Toc.Version)
-                throw new InvalidDataException($"Duplicate content pack version \"{asc[i].Toc.Version}\".");
+            if (asc[i].Toc.BuildTimestamp == asc[i - 1].Toc.BuildTimestamp)
+                throw new InvalidDataException($"Duplicate content pack build timestamp {asc[i].Toc.BuildTimestamp}.");
         }
 
         Id = id;
@@ -832,7 +812,7 @@ public sealed class LayeredPackAssetSource : IAssetSource
     public string Id { get; }
     public string Prefix { get; }
     public bool IsBaked => true;
-    public ContentPackVersion HighestVersion => _descending[0].Toc.Version;
+    public long HighestBuildTimestamp => _descending[0].Toc.BuildTimestamp;
 
     public Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
     {

@@ -41,6 +41,7 @@ public sealed class PreviewServer : IAsyncDisposable
         [".glb"] = "model/gltf-binary",
         [".gltf"] = "model/gltf+json",
         [".bin"] = "application/octet-stream",
+        [".icpak"] = "application/octet-stream",
         [".dat"] = "application/octet-stream",
         [".dll"] = "application/octet-stream",
         [".pdb"] = "application/octet-stream",
