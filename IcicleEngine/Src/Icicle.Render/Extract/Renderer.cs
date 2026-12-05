@@ -27,7 +27,11 @@ public sealed class RenderWindow
     public IGpuTexture? OwnTexture { get; set; }
     public IGpuTexture? LastTarget { get; set; }
 
-    public IGpuTexture? TryEnsureTexture(GpuSession session)
+    public IGpuTexture? TryEnsureTexture(GpuSession session) => EnsureTextureCore(session, allowSkip: true);
+
+    public IGpuTexture EnsureTexture(GpuSession session) => EnsureTextureCore(session, allowSkip: false)!;
+
+    private IGpuTexture? EnsureTextureCore(GpuSession session, bool allowSkip)
     {
         if (PendingResize is { } r)
         {
@@ -36,30 +40,12 @@ public sealed class RenderWindow
         }
         if (Presented is not null)
         {
-            var tex = Presented.TryGetCurrentTexture();
+            var tex = allowSkip ? Presented.TryGetCurrentTexture() : Presented.GetCurrentTexture();
             if (tex is null)
             {
                 LastTarget = null;
                 return null;
             }
-            if (Presented.Width > 0 && Presented.Height > 0)
-                Size = new WindowSize((int)Presented.Width, (int)Presented.Height);
-            LastTarget = tex;
-            return tex;
-        }
-        return EnsureOffscreenTexture(session);
-    }
-
-    public IGpuTexture EnsureTexture(GpuSession session)
-    {
-        if (PendingResize is { } r)
-        {
-            Size = r;
-            PendingResize = null;
-        }
-        if (Presented is not null)
-        {
-            var tex = Presented.GetCurrentTexture();
             if (Presented.Width > 0 && Presented.Height > 0)
                 Size = new WindowSize((int)Presented.Width, (int)Presented.Height);
             LastTarget = tex;

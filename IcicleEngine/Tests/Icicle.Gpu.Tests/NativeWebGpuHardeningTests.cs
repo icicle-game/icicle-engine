@@ -30,6 +30,37 @@ public sealed class NativeWebGpuUnitHardeningTests
     }
 
     [Fact]
+    public void ClassifyAcquireStatus_DrainsPendingDeviceLostBeforeClassifyingSameFrameFailure()
+    {
+        var state = new DeviceCallbackState();
+        using var device = new NativeGpuDevice(
+            handle: 0,
+            adapterHandle: 0,
+            callbackState: state,
+            callbackGcHandle: default,
+            queueHandle: 0,
+            timestampPeriod: 1.0,
+            features: [],
+            limits: new GpuLimits(),
+            info: new GpuAdapterInfo(),
+            label: "same-frame-lost-test");
+
+        Assert.Equal(
+            GpuSurfaceAcquireStatus.Lost,
+            NativeCanvasContext.ClassifyAcquireStatus(WgpuSurfaceGetCurrentTextureStatus.Lost, device));
+
+        state.RecordLost(WgpuDeviceLostReason.Unknown, "adapter-reset-same-frame");
+        Assert.False(device.Lost.IsCompleted);
+
+        var status = NativeCanvasContext.ClassifyAcquireStatus(WgpuSurfaceGetCurrentTextureStatus.Lost, device);
+        Assert.Equal(GpuSurfaceAcquireStatus.DeviceLost, status);
+        Assert.True(device.Lost.IsCompleted);
+        Assert.Equal(
+            GpuSurfaceAcquireStatus.SuccessOptimal,
+            NativeCanvasContext.ClassifyAcquireStatus(WgpuSurfaceGetCurrentTextureStatus.SuccessOptimal, device));
+    }
+
+    [Fact]
     public async Task NativeMappedMemoryInvalidateThrowsAndNeverReturnsTornLength()
     {
         const int ByteCount = 64;

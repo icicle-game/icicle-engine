@@ -9,5 +9,6 @@
     <ProjectReference Include="../Icicle.Render/Icicle.Render.csproj" />
     <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />
     <ProjectReference Include="../Icicle.WebGpu.Native/Icicle.WebGpu.Native.csproj" />
+    <InternalsVisibleTo Include="Icicle.Hosts.Tests" />
   </ItemGroup>
 </Project>

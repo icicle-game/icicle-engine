@@ -279,6 +279,6 @@ public interface IPresentationTarget
     void Configure(IGpuDevice device, GpuTextureUsage usage = GpuTextureUsage.RenderAttachment);
     void Unconfigure();
     IGpuTexture GetCurrentTexture();
-    IGpuTexture? TryGetCurrentTexture() => GetCurrentTexture();
+    IGpuTexture? TryGetCurrentTexture() => Width == 0u || Height == 0u ? null : GetCurrentTexture();
     void Present();
 }

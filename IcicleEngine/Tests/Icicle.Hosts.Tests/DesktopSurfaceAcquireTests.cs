@@ -7,6 +7,60 @@ using Icicle.WebGpu.Native;
 
 namespace Icicle.Hosts.Tests;
 
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class DesktopConsoleErrorCollection
+{
+    public const string Name = "DesktopConsoleError";
+}
+
+[Collection(DesktopConsoleErrorCollection.Name)]
+public sealed class DesktopSurfaceAcquireLoggingTests
+{
+    [Fact]
+    public void TryGetCurrentTexture_EdgeTriggersSkipWarningLogs()
+    {
+        var prevErr = Console.Error;
+        using var sw = new StringWriter();
+        using var syncErr = TextWriter.Synchronized(sw);
+        Console.SetError(syncErr);
+        try
+        {
+            var (win, addon, surface) = DesktopSurfaceAcquireTests.CreateWindow(120, 80);
+            using (win)
+            {
+                addon.Metrics = new WindowMetricsInfo(120, 80, 120, 80, 1.0);
+                surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Timeout));
+                surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Timeout));
+                surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Occluded));
+                surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Occluded));
+
+                Assert.Null(win.Target.TryGetCurrentTexture());
+                Assert.Null(win.Target.TryGetCurrentTexture());
+                Assert.Null(win.Target.TryGetCurrentTexture());
+                Assert.Null(win.Target.TryGetCurrentTexture());
+
+                // Success clears last skipped status so a subsequent Timeout logs again.
+                Assert.NotNull(win.Target.TryGetCurrentTexture());
+                surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Timeout));
+                Assert.Null(win.Target.TryGetCurrentTexture());
+            }
+        }
+        finally
+        {
+            Console.SetError(prevErr);
+        }
+
+        var lines = sw.ToString()
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(l => l.Contains("window 'main' skipped frame:", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Equal(3, lines.Length);
+        Assert.Contains("status=Timeout (0x3)", lines[0], StringComparison.Ordinal);
+        Assert.Contains("status=Occluded (0x30001)", lines[1], StringComparison.Ordinal);
+        Assert.Contains("status=Timeout (0x3)", lines[2], StringComparison.Ordinal);
+    }
+}
+
 public sealed class DesktopSurfaceAcquireTests
 {
     [Theory]
@@ -108,49 +162,6 @@ public sealed class DesktopSurfaceAcquireTests
             Assert.Equal(0, addon.GetMetricsCount);
             Assert.Equal(1, surface.AcquireCount);
         }
-    }
-
-    [Fact]
-    public void TryGetCurrentTexture_EdgeTriggersSkipWarningLogs()
-    {
-        var prevErr = Console.Error;
-        using var sw = new StringWriter();
-        Console.SetError(sw);
-        try
-        {
-            var (win, addon, surface) = CreateWindow(120, 80);
-            using (win)
-            {
-                addon.Metrics = new WindowMetricsInfo(120, 80, 120, 80, 1.0);
-                surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Timeout));
-                surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Timeout));
-                surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Occluded));
-                surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Occluded));
-
-                Assert.Null(win.Target.TryGetCurrentTexture());
-                Assert.Null(win.Target.TryGetCurrentTexture());
-                Assert.Null(win.Target.TryGetCurrentTexture());
-                Assert.Null(win.Target.TryGetCurrentTexture());
-
-                // Success clears last skipped status so a subsequent Timeout logs again.
-                Assert.NotNull(win.Target.TryGetCurrentTexture());
-                surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Timeout));
-                Assert.Null(win.Target.TryGetCurrentTexture());
-            }
-        }
-        finally
-        {
-            Console.SetError(prevErr);
-        }
-
-        var lines = sw.ToString()
-            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(l => l.Contains("window 'main' skipped frame:", StringComparison.Ordinal))
-            .ToArray();
-        Assert.Equal(3, lines.Length);
-        Assert.Contains("status=Timeout (0x3)", lines[0], StringComparison.Ordinal);
-        Assert.Contains("status=Occluded (0x30001)", lines[1], StringComparison.Ordinal);
-        Assert.Contains("status=Timeout (0x3)", lines[2], StringComparison.Ordinal);
     }
 
     [Theory]
@@ -347,6 +358,112 @@ public sealed class DesktopSurfaceAcquireTests
         }
     }
 
+    [Fact]
+    public async Task RenderPlugin_RecoversFromZeroByZeroMinimization_WithoutWindowResizedEvent()
+    {
+        var addon = new StubDesktopAddon { Metrics = new WindowMetricsInfo(120, 80, 120, 80, 1.0) };
+        using var surface = new ScriptedCanvasContext();
+        using var win = DesktopWindow.Create(addon, new DesktopWindowOptions
+        {
+            Width = 120,
+            Height = 80,
+            Headless = false,
+            CreateSurface = _ => surface,
+        });
+        var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new StubRenderHost(gpu, win.Target);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        await app.StartAsync();
+        try
+        {
+            app.Step(1.0 / 60.0);
+            Assert.Equal(1, surface.PresentCount);
+
+            addon.Metrics = new WindowMetricsInfo(0, 0, 0, 0, 1.0);
+            surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Outdated));
+            app.Step(1.0 / 60.0);
+            Assert.Equal(1, surface.PresentCount);
+            Assert.Equal(1, surface.UnconfigureCount);
+            Assert.Equal(0u, win.Target.Width);
+
+            // Still minimized: stays skipped without reconfiguring.
+            app.Step(1.0 / 60.0);
+            Assert.Equal(1, surface.PresentCount);
+
+            // Restore metrics with NO WindowResizedEvent / Input.Drain().
+            addon.Metrics = new WindowMetricsInfo(240, 160, 240, 160, 1.0);
+            app.Step(1.0 / 60.0);
+            Assert.Equal(2, surface.PresentCount);
+            Assert.Equal(2, win.Presentation.PresentedFrames);
+            Assert.Equal(240u, surface.LastConfig!.Width);
+            Assert.Equal(160u, surface.LastConfig.Height);
+            Assert.Equal(240u, win.Target.Width);
+            Assert.Equal(160u, win.Target.Height);
+        }
+        finally
+        {
+            surface.Dispose();
+            await app.DisposeAsync();
+            (gpu as IDisposable)?.Dispose();
+        }
+    }
+
+    [Fact]
+    public void PresentationTargetDefaultTryGetCurrentTexture_ReturnsNullWhenZeroSized()
+    {
+        IPresentationTarget target = new ZeroSizedDefaultTarget();
+        Assert.Null(target.TryGetCurrentTexture());
+    }
+
+    [Fact]
+    public void Present_AfterSkippedFrameOrWithoutAcquire_DoesNotPresentOrIncrementCounter()
+    {
+        var (win, addon, surface) = CreateWindow(120, 80);
+        using (win)
+        {
+            // No texture acquired yet.
+            win.Target.Present();
+            Assert.Equal(0, surface.PresentCount);
+            Assert.Equal(0, win.Presentation.PresentedFrames);
+
+            // Skipped frame (Timeout).
+            addon.Metrics = new WindowMetricsInfo(120, 80, 120, 80, 1.0);
+            surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Timeout));
+            Assert.Null(win.Target.TryGetCurrentTexture());
+            win.Target.Present();
+            Assert.Equal(0, surface.PresentCount);
+            Assert.Equal(0, win.Presentation.PresentedFrames);
+
+            // Normal acquire followed by Present increments once; duplicate Present is ignored.
+            Assert.NotNull(win.Target.TryGetCurrentTexture());
+            win.Target.Present();
+            Assert.Equal(1, surface.PresentCount);
+            Assert.Equal(1, win.Presentation.PresentedFrames);
+            win.Target.Present();
+            Assert.Equal(1, surface.PresentCount);
+            Assert.Equal(1, win.Presentation.PresentedFrames);
+
+            // Skipped frame (Occluded) leaves counters untouched.
+            surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Occluded));
+            Assert.Null(win.Target.TryGetCurrentTexture());
+            win.Target.Present();
+            Assert.Equal(1, surface.PresentCount);
+            Assert.Equal(1, win.Presentation.PresentedFrames);
+        }
+    }
+
+    private sealed class ZeroSizedDefaultTarget : IPresentationTarget
+    {
+        public uint Width => 0u;
+        public uint Height => 80u;
+        public float ScaleFactor => 1f;
+        public GpuTextureFormat Format => GpuTextureFormat.Bgra8Unorm;
+        public void Configure(IGpuDevice device, GpuTextureUsage usage = GpuTextureUsage.RenderAttachment) { }
+        public void Unconfigure() { }
+        public IGpuTexture GetCurrentTexture() => throw new InvalidOperationException("should not be called for 0x0 target");
+        public void Present() { }
+    }
+
     private sealed class StubRenderHost(IGpu gpu, IPresentationTarget mainTarget) : IRenderHost
     {
         public string Name => "test-desktop";
@@ -360,7 +477,7 @@ public sealed class DesktopSurfaceAcquireTests
             new Dictionary<string, IPresentationTarget>(StringComparer.Ordinal) { ["main"] = mainTarget };
     }
 
-    private static (DesktopWindow Window, StubDesktopAddon Addon, ScriptedCanvasContext Surface) CreateWindow(int width, int height)
+    internal static (DesktopWindow Window, StubDesktopAddon Addon, ScriptedCanvasContext Surface) CreateWindow(int width, int height)
     {
         var addon = new StubDesktopAddon { Metrics = new WindowMetricsInfo(width, height, width, height, 1.0) };
         var surface = new ScriptedCanvasContext();
@@ -375,7 +492,7 @@ public sealed class DesktopSurfaceAcquireTests
         return (win, addon, surface);
     }
 
-    private sealed class ScriptedCanvasContext : IGpuCanvasContext
+    internal sealed class ScriptedCanvasContext : IGpuCanvasContext
     {
         private readonly Queue<Exception?> _outcomes = new();
         private readonly List<IGpuTexture> _created = [];
@@ -430,7 +547,7 @@ public sealed class DesktopSurfaceAcquireTests
         }
     }
 
-    private sealed class StubDesktopAddon : IDesktopNativeAddon
+    internal sealed class StubDesktopAddon : IDesktopNativeAddon
     {
         public PollEventsResult NextPoll { get; set; } = new([], [], [], []);
         public WindowMetricsInfo Metrics { get; set; } = new(120, 80, 120, 80, 1.0);

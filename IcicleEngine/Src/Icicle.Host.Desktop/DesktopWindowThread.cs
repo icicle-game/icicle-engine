@@ -1,7 +1,7 @@
 namespace Icicle.Host.Desktop;
 
 /// <summary>Dedicated single OS thread and FIFO work queue for native window and surface operations.</summary>
-public sealed class DesktopWindowThread : IDisposable
+internal sealed class DesktopWindowThread : IDisposable
 {
     private abstract class WorkItem
     {

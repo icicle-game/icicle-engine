@@ -431,6 +431,197 @@ public sealed class DesktopThreadAffinityTests
         Assert.Equal(secondCreateTid, allDestroys[1].ThreadId);
     }
 
+    [Fact]
+    public async Task DesktopAppHost_AudioAndUpscaler_ExecuteAllNativeCallsOnWindowThreadAndTolerateLateDeviceLost()
+    {
+        var addon = new RecordingDesktopAddon();
+        IHostAudio? lentAudio = null;
+        DesktopUpscaler? lentUpscaler = null;
+        var dev1 = new AsyncFlushGpuDevice();
+        var dev2 = new AsyncFlushGpuDevice();
+        var color = new FakeTexture(GpuTextureFormat.Rgba16Float, GpuTextureUsage.TextureBinding);
+        var output = new FakeTexture(GpuTextureFormat.Rgba16Float, GpuTextureUsage.RenderAttachment);
+
+        var plugin = new PluginDefinition(
+            "test.audio_upscaler",
+            start: (ctx, _, _) =>
+            {
+                var nh = (NativeHost)ctx.Host;
+                lentAudio = nh.Audio;
+                lentUpscaler = Assert.IsType<DesktopUpscaler>(nh.Upscaler);
+                return ValueTask.CompletedTask;
+            });
+
+        var host = await DesktopAppHost.CreateAsync(new DesktopAppHostOptions
+        {
+            Addon = addon,
+            App = new AppLaunchInputs { GamePlugin = plugin, GpuAdapter = GpuAdapterPreference.Software },
+            Window = new DesktopWindowOptions { Title = "Audio Upscaler Test", Width = 320, Height = 200, Headless = true },
+            Upscaler = "auto",
+            WatchCode = false,
+        });
+
+        Assert.NotNull(lentAudio);
+        Assert.NotNull(lentUpscaler);
+        var desktopAudio = Assert.IsType<DesktopAudio>(lentAudio);
+
+        DesktopUpscalerContext? lateCtx = null;
+        await Task.Run(() =>
+        {
+            _ = desktopAudio.State;
+            _ = desktopAudio.SampleRate;
+            desktopAudio.LoadClip(1, [1, 2, 3, 4], AudioFormat.Wav);
+            Assert.True(desktopAudio.TryLoadClip(2, [5, 6, 7, 8], AudioFormat.Wav));
+            desktopAudio.PlayVoice(10, new AudioVoiceParams(1, 0.8f, 1.0f, false, 0f, false));
+            Assert.True(desktopAudio.TryPlayVoice(11, new AudioVoiceParams(2, 0.5f, 1.1f, true, 0f, true, (1f, 2f, 3f))));
+            desktopAudio.UpdateVoice(10, new AudioVoiceUpdate(0.4f, 0.9f, false, false));
+            desktopAudio.SetListener(new AudioListenerPose((0f, 0f, 0f), (0f, 0f, -1f), (0f, 1f, 0f), 1f));
+            desktopAudio.StopVoice(10);
+            desktopAudio.UnloadClip(1);
+
+            var ctx1 = lentUpscaler.CreateContext(dev1, new NativeUpscalerConfig((160, 100), (320, 200), UpscaleQuality.Quality));
+            Assert.True(ctx1.Evaluate(new NativeUpscalerInputs(
+                (160, 100), (320, 200), (0f, 0f), (1f, 1f), 16f, 1f, 1f, true, 0.1f, 100f, 1f, color, output)));
+            dev1.TriggerLost();
+            Assert.True(SpinWait.SpinUntil(() => ctx1.IsDisposed, TimeSpan.FromSeconds(2)));
+
+            lateCtx = lentUpscaler.CreateContext(dev2, new NativeUpscalerConfig((160, 100), (320, 200), UpscaleQuality.Quality));
+        });
+
+        await host.CloseAsync();
+
+        // Late device.Lost after DesktopWindowThread shutdown must not throw or leave unobserved faults.
+        Exception? unobserved = null;
+        void OnUnobserved(object? _, UnobservedTaskExceptionEventArgs e)
+        {
+            unobserved = e.Exception;
+            e.SetObserved();
+        }
+        TaskScheduler.UnobservedTaskException += OnUnobserved;
+        try
+        {
+            dev2.TriggerLost();
+            Assert.True(SpinWait.SpinUntil(() => lateCtx!.IsDisposed, TimeSpan.FromSeconds(2)));
+            lateCtx!.Dispose();
+            desktopAudio.StopVoice(11);
+            desktopAudio.Dispose();
+            await Task.Delay(20);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= OnUnobserved;
+        }
+        Assert.Null(unobserved);
+
+        var calls = addon.Calls.ToArray();
+        Assert.Contains(calls, c => c.Op == "AudioGetState");
+        Assert.Contains(calls, c => c.Op == "AudioGetSampleRate");
+        Assert.Contains(calls, c => c.Op == "AudioLoadClip");
+        Assert.Contains(calls, c => c.Op == "AudioUnloadClip");
+        Assert.Contains(calls, c => c.Op == "AudioPlayVoice");
+        Assert.Contains(calls, c => c.Op == "AudioUpdateVoice");
+        Assert.Contains(calls, c => c.Op == "AudioStopVoice");
+        Assert.Contains(calls, c => c.Op == "AudioSetListener");
+        Assert.Contains(calls, c => c.Op == "AudioDestroy");
+        Assert.Contains(calls, c => c.Op == "CreateUpscalerContext");
+        Assert.Contains(calls, c => c.Op == "EvaluateUpscaler");
+        Assert.Contains(calls, c => c.Op == "DestroyUpscalerContext");
+        AssertSingleThread(calls);
+    }
+
+    [Fact]
+    public async Task DesktopAppHost_ConcurrentCloseAsync_WaitsForInFlightAppDisposeBeforeTeardown()
+    {
+        var addon = new RecordingDesktopAddon();
+        var disposeEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseDispose = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        IHostAudio? lentAudio = null;
+
+        var plugin = new PluginDefinition(
+            "test.slow_dispose",
+            start: (ctx, _, _) =>
+            {
+                lentAudio = ((NativeHost)ctx.Host).Audio;
+                return ValueTask.CompletedTask;
+            },
+            dispose: async (_, _) =>
+            {
+                disposeEntered.TrySetResult();
+                await releaseDispose.Task.ConfigureAwait(false);
+                lentAudio!.StopVoice(7);
+            });
+
+        var host = await DesktopAppHost.CreateAsync(new DesktopAppHostOptions
+        {
+            Addon = addon,
+            App = new AppLaunchInputs { GamePlugin = plugin, GpuAdapter = GpuAdapterPreference.Software },
+            Window = new DesktopWindowOptions { Title = "Concurrent Close", Width = 320, Height = 200, Headless = true },
+            Upscaler = "none",
+            WatchCode = false,
+        });
+
+        var close1 = Task.Run(host.CloseAsync);
+        await disposeEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        var close2 = Task.Run(host.CloseAsync);
+        try
+        {
+            await Task.Delay(50);
+            Assert.False(close2.IsCompleted, "Concurrent CloseAsync returned before in-flight app disposal finished.");
+            var midCalls = addon.Calls.ToArray();
+            Assert.DoesNotContain(midCalls, c => c.Op == "AudioDestroy");
+            Assert.DoesNotContain(midCalls, c => c.Op == "DestroyWindow");
+        }
+        finally
+        {
+            releaseDispose.TrySetResult();
+        }
+
+        await Task.WhenAll(close1, close2).WaitAsync(TimeSpan.FromSeconds(2));
+
+        var calls = addon.Calls.ToArray();
+        var stopIdx = Array.FindIndex(calls, c => c.Op == "AudioStopVoice");
+        var audioDestroyIdx = Array.FindIndex(calls, c => c.Op == "AudioDestroy");
+        var windowDestroyIdx = Array.FindIndex(calls, c => c.Op == "DestroyWindow");
+        Assert.True(stopIdx >= 0, "Expected AudioStopVoice during app disposal.");
+        Assert.True(stopIdx < audioDestroyIdx, "AudioDestroy ran before app disposal stopped voice.");
+        Assert.True(stopIdx < windowDestroyIdx, "DestroyWindow ran before app disposal finished.");
+        Assert.Single(calls, c => c.Op == "AudioDestroy");
+        Assert.Single(calls, c => c.Op == "DestroyWindow");
+        AssertSingleThread(calls);
+    }
+
+    [Fact]
+    public async Task DesktopWindow_DisposeAndInputAfterWindowThreadStopped_AreIdempotentWithoutThrowing()
+    {
+        var addon = new RecordingDesktopAddon();
+        var thread = new DesktopWindowThread();
+        var win = DesktopWindow.Create(addon, new DesktopWindowOptions
+        {
+            Title = "Stopped Thread Test",
+            Width = 320,
+            Height = 200,
+            Headless = true,
+        }, thread);
+
+        // Stop thread before window disposal to simulate shutdown TOCTOU race.
+        thread.Dispose();
+
+        win.Input.SetCursor("main", "pointer");
+        win.Input.SetPointerLock("main", true);
+        win.Input.SetImeState("main", null);
+        Assert.Empty(win.Input.Drain());
+        Assert.Equal(string.Empty, await win.Input.ReadClipboardAsync());
+        await win.Input.WriteClipboardAsync("ignored");
+
+        await Task.WhenAll(
+            Task.Run(win.Dispose),
+            Task.Run(win.Dispose));
+        win.Dispose();
+    }
+
     private static void AssertSingleThread(IReadOnlyList<(string Op, int ThreadId)> calls)
     {
         var create = calls.First(c => c.Op == "CreateWindow");
@@ -485,19 +676,19 @@ public sealed class DesktopThreadAffinityTests
         public bool SetCursor(string windowId, string cursor) { Record("SetCursor"); return true; }
         public bool SetPointerLock(string windowId, bool locked) { Record("SetPointerLock"); return true; }
         public uint PollGamepads(Span<int> outIds, Span<uint> outButtons, Span<float> outAxes) { Record("PollGamepads"); return 0; }
-        public ulong CreateUpscalerContext(UpscalerContextCreateRequest request) => 1UL;
-        public UpscalerEvaluateResult EvaluateUpscaler(ulong contextId, UpscalerEvaluateRequest request) => new(true, true, "ok");
-        public bool DestroyUpscalerContext(ulong contextId) => true;
+        public ulong CreateUpscalerContext(UpscalerContextCreateRequest request) { Record("CreateUpscalerContext"); return 1UL; }
+        public UpscalerEvaluateResult EvaluateUpscaler(ulong contextId, UpscalerEvaluateRequest request) { Record("EvaluateUpscaler"); return new(true, true, "ok"); }
+        public bool DestroyUpscalerContext(ulong contextId) { Record("DestroyUpscalerContext"); return true; }
         public ulong AudioCreate(bool headlessNull) { Record("AudioCreate"); return 42UL; }
         public void AudioDestroy(ulong handle) => Record("AudioDestroy");
-        public int AudioGetState(ulong handle) => 1;
-        public uint AudioGetSampleRate(ulong handle) => 48000;
-        public bool AudioLoadClip(ulong handle, uint clipId, ReadOnlySpan<byte> data) => true;
-        public void AudioUnloadClip(ulong handle, uint clipId) { }
-        public bool AudioPlayVoice(ulong handle, uint voiceId, uint clipId, float gain, float pitch, bool loop, float offsetSeconds, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => true;
-        public void AudioUpdateVoice(ulong handle, uint voiceId, float gain, float pitch, bool loop, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) { }
-        public void AudioStopVoice(ulong handle, uint voiceId) { }
-        public void AudioSetListener(ulong handle, float px, float py, float pz, float fx, float fy, float fz, float ux, float uy, float uz, float gain) { }
+        public int AudioGetState(ulong handle) { Record("AudioGetState"); return 1; }
+        public uint AudioGetSampleRate(ulong handle) { Record("AudioGetSampleRate"); return 48000; }
+        public bool AudioLoadClip(ulong handle, uint clipId, ReadOnlySpan<byte> data) { Record("AudioLoadClip"); return true; }
+        public void AudioUnloadClip(ulong handle, uint clipId) => Record("AudioUnloadClip");
+        public bool AudioPlayVoice(ulong handle, uint voiceId, uint clipId, float gain, float pitch, bool loop, float offsetSeconds, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) { Record("AudioPlayVoice"); return true; }
+        public void AudioUpdateVoice(ulong handle, uint voiceId, float gain, float pitch, bool loop, bool spatial, float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) => Record("AudioUpdateVoice");
+        public void AudioStopVoice(ulong handle, uint voiceId) => Record("AudioStopVoice");
+        public void AudioSetListener(ulong handle, float px, float py, float pz, float fx, float fy, float fz, float ux, float uy, float uz, float gain) => Record("AudioSetListener");
     }
 
     private sealed class RecordingCanvasContext(RecordingDesktopAddon addon) : IGpuCanvasContext
@@ -517,7 +708,8 @@ public sealed class DesktopThreadAffinityTests
 
     private sealed class AsyncFlushGpuDevice : INativeGpuDevice, IGpuQueue
     {
-        private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new();
+        private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void TriggerLost() => _lost.TrySetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Unknown, "test-lost"));
         public string Label { get; set; } = string.Empty;
         public IReadOnlySet<string> Features { get; } = new HashSet<string>();
         public GpuLimits Limits { get; } = new();

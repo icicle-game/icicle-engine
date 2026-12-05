@@ -256,7 +256,6 @@ public static partial class RenderPlugin
             {
                 if (!w.Enabled) continue;
                 if (w.Id != "main" && !views.HasOverride(w.Id)) continue;
-                if (w.Presented is not null && (w.Presented.Width == 0u || w.Presented.Height == 0u)) continue;
                 if (w.TryEnsureTexture(state.Session) is { } tex)
                     winTextures[w.Id] = tex;
             }

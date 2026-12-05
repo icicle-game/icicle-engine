@@ -106,14 +106,15 @@ public sealed class DesktopWindow : IDisposable
     private readonly uint[] _gpButtons = new uint[MaxGamepads];
     private readonly float[] _gpAxes = new float[MaxGamepads * 6];
 
-    private int _pixelWidth;
-    private int _pixelHeight;
+    private volatile int _pixelWidth;
+    private volatile int _pixelHeight;
     private float _scaleFactor;
     private volatile int _presentedFrames;
     private volatile bool _closeRequested;
     private volatile bool _disposed;
     private bool _surfaceConfigured;
-    private ConfiguredState? _configured;
+    private bool _hasCurrentTexture;
+    private volatile ConfiguredState? _configured;
     private (double X, double Y, int Buttons) _lastPointer;
     private GpuSurfaceAcquireStatus? _lastSkipStatus;
 
@@ -164,7 +165,7 @@ public sealed class DesktopWindow : IDisposable
         DesktopWindowOptions? options,
         DesktopWindowThread? thread)
     {
-        var native = addon ?? DesktopNativeAddon.Load();
+        var native = addon ?? (thread is not null ? thread.Invoke(DesktopNativeAddon.Load) : DesktopNativeAddon.Load());
         var opts = options ?? new DesktopWindowOptions();
 
         DesktopWindow? previous = null;
@@ -218,8 +219,11 @@ public sealed class DesktopWindow : IDisposable
     public void ResizeOffscreen(int width, int height)
     {
         if (_surface is not null) return;
-        _pixelWidth = Math.Max(0, width);
-        _pixelHeight = Math.Max(0, height);
+        RunOnThread(() =>
+        {
+            _pixelWidth = Math.Max(0, width);
+            _pixelHeight = Math.Max(0, height);
+        });
     }
 
     public DesktopWindowState State() => RunOnThread(() =>
@@ -263,9 +267,6 @@ public sealed class DesktopWindow : IDisposable
                 return _addon.GetWindowState(WindowId).Fullscreen
                     ? _addon.SetWindowFullscreen(WindowId, false)
                     : _addon.RestoreWindow(WindowId);
-            case "close":
-                _closeRequested = true;
-                return true;
             case "resize":
                 return _addon.SetWindowSize(
                     WindowId,
@@ -306,7 +307,14 @@ public sealed class DesktopWindow : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        RunOnThread(DisposeOnThread);
+        try
+        {
+            RunOnThread(DisposeOnThread);
+        }
+        catch (ObjectDisposedException)
+        {
+            _disposed = true;
+        }
     }
 
     private void DisposeOnThread()
@@ -318,7 +326,7 @@ public sealed class DesktopWindow : IDisposable
             if (ActiveWindows.TryGetValue(_addon, out var current) && ReferenceEquals(current, this))
                 ActiveWindows.Remove(_addon);
         }
-        Target.Unconfigure();
+        UnconfigureTarget();
         _surface?.Dispose();
         _addon.DestroyWindow(WindowId);
     }
@@ -329,20 +337,34 @@ public sealed class DesktopWindow : IDisposable
         else action();
     }
 
+    private void TryRunOnThread(Action action)
+    {
+        try
+        {
+            RunOnThread(action);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Window thread already stopped during shutdown.
+        }
+    }
+
     private T RunOnThread<T>(Func<T> func) =>
         _thread is not null ? _thread.Invoke(func) : func();
 
     private void UnconfigureSurface()
     {
+        _hasCurrentTexture = false;
         if (_surface is not null && _surfaceConfigured)
         {
             _surface.Unconfigure();
             _surfaceConfigured = false;
         }
-        if (_configured is not null)
+        var configured = _configured;
+        if (configured is not null)
         {
-            _configured.Width = 0;
-            _configured.Height = 0;
+            configured.Width = 0;
+            configured.Height = 0;
         }
     }
 
@@ -377,11 +399,13 @@ public sealed class DesktopWindow : IDisposable
         var effectiveUsage = usage == GpuTextureUsage.None
             ? (GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc)
             : usage;
-        _configured = new ConfiguredState(device, _defaultFormat, effectiveUsage, _defaultViewFormats);
+        var state = new ConfiguredState(device, _defaultFormat, effectiveUsage, _defaultViewFormats);
+        _configured = state;
+        _hasCurrentTexture = false;
         if (_surface is not null)
         {
             if (_pixelWidth > 0 && _pixelHeight > 0)
-                ConfigureSurface(_configured, (uint)_pixelWidth, (uint)_pixelHeight);
+                ConfigureSurface(state, (uint)_pixelWidth, (uint)_pixelHeight);
             else
                 UnconfigureSurface();
         }
@@ -403,7 +427,7 @@ public sealed class DesktopWindow : IDisposable
         var m = _addon.GetWindowMetrics(WindowId);
         _pixelWidth = Math.Max(0, m.PixelWidth);
         _pixelHeight = Math.Max(0, m.PixelHeight);
-        if (m.ScaleFactor > 0) _scaleFactor = (float)m.ScaleFactor;
+        if (m.ScaleFactor > 0) Volatile.Write(ref _scaleFactor, (float)m.ScaleFactor);
     }
 
     private IGpuTexture? RecordSkip(GpuSurfaceException ex)
@@ -422,9 +446,11 @@ public sealed class DesktopWindow : IDisposable
 
     private IGpuTexture? AcquireCurrentTextureCore(bool allowSkip)
     {
-        if (_disposed || _configured is null)
+        var configured = _configured;
+        if (_disposed || configured is null)
             throw new InvalidOperationException("Desktop PresentationTarget has not been configured with a GPUDevice.");
 
+        _hasCurrentTexture = false;
         if (_pixelWidth <= 0 || _pixelHeight <= 0)
         {
             if (_surface is not null && !_surfaceConfigured)
@@ -441,12 +467,13 @@ public sealed class DesktopWindow : IDisposable
         var h = (uint)_pixelHeight;
         if (_surface is not null)
         {
-            if (!_surfaceConfigured || _configured.Width != w || _configured.Height != h)
-                ConfigureSurface(_configured, w, h);
+            if (!_surfaceConfigured || configured.Width != w || configured.Height != h)
+                ConfigureSurface(configured, w, h);
             try
             {
                 var tex = _surface.GetCurrentTexture();
                 _lastSkipStatus = null;
+                _hasCurrentTexture = true;
                 return tex;
             }
             catch (GpuSurfaceException ex) when (ex.IsTransient)
@@ -473,11 +500,12 @@ public sealed class DesktopWindow : IDisposable
                     throw;
                 }
 
-                ConfigureSurface(_configured, (uint)_pixelWidth, (uint)_pixelHeight);
+                ConfigureSurface(configured, (uint)_pixelWidth, (uint)_pixelHeight);
                 try
                 {
                     var tex = _surface.GetCurrentTexture();
                     _lastSkipStatus = null;
+                    _hasCurrentTexture = true;
                     return tex;
                 }
                 catch (GpuSurfaceException retryEx) when (retryEx.IsTransient)
@@ -493,31 +521,33 @@ public sealed class DesktopWindow : IDisposable
             }
         }
 
-        if (_configured.Offscreen is null || _configured.Width != w || _configured.Height != h)
+        if (configured.Offscreen is null || configured.Width != w || configured.Height != h)
         {
-            if (_configured.Offscreen is { } prev)
+            if (configured.Offscreen is { } prev)
             {
                 prev.Destroy();
                 prev.Dispose();
             }
-            _configured.Offscreen = _configured.Device.CreateTexture(new GpuTextureDescriptor
+            configured.Offscreen = configured.Device.CreateTexture(new GpuTextureDescriptor
             {
                 Label = "desktop.present.headless",
                 Size = new GpuExtent3D(w, h, 1),
-                Format = _configured.Format,
-                Usage = _configured.Usage,
-                ViewFormats = _configured.ViewFormats,
+                Format = configured.Format,
+                Usage = configured.Usage,
+                ViewFormats = configured.ViewFormats,
             });
-            _configured.Width = w;
-            _configured.Height = h;
+            configured.Width = w;
+            configured.Height = h;
         }
         _lastSkipStatus = null;
-        return _configured.Offscreen;
+        _hasCurrentTexture = true;
+        return configured.Offscreen;
     }
 
     private void PresentFrame()
     {
-        if (_disposed || _configured is null || _pixelWidth <= 0 || _pixelHeight <= 0) return;
+        if (_disposed || _configured is null || !_hasCurrentTexture || _pixelWidth <= 0 || _pixelHeight <= 0) return;
+        _hasCurrentTexture = false;
         _surface?.Present();
         _presentedFrames++;
     }
@@ -536,7 +566,7 @@ public sealed class DesktopWindow : IDisposable
             if (!string.Equals(r.Window, WindowId, StringComparison.Ordinal)) continue;
             _pixelWidth = Math.Max(0, r.PixelWidth);
             _pixelHeight = Math.Max(0, r.PixelHeight);
-            if (r.ScaleFactor > 0) _scaleFactor = (float)r.ScaleFactor;
+            if (r.ScaleFactor > 0) Volatile.Write(ref _scaleFactor, (float)r.ScaleFactor);
             if (_pixelWidth == 0 || _pixelHeight == 0)
                 UnconfigureSurface();
         }
@@ -594,7 +624,7 @@ public sealed class DesktopWindow : IDisposable
     {
         public uint Width => (uint)Math.Max(0, owner._pixelWidth);
         public uint Height => (uint)Math.Max(0, owner._pixelHeight);
-        public float ScaleFactor => owner._scaleFactor;
+        public float ScaleFactor => Volatile.Read(ref owner._scaleFactor);
         public GpuTextureFormat Format => owner._configured?.Format ?? owner._defaultFormat;
         public void Configure(IGpuDevice device, GpuTextureUsage usage = GpuTextureUsage.RenderAttachment) =>
             owner.RunOnThread(() => owner.ConfigureTarget(device, usage));
@@ -606,31 +636,41 @@ public sealed class DesktopWindow : IDisposable
 
     private sealed class WindowHostInput(DesktopWindow owner) : IHostInput
     {
-        public IReadOnlyList<HostInputEvent> Drain() => owner.RunOnThread<IReadOnlyList<HostInputEvent>>(() =>
+        public IReadOnlyList<HostInputEvent> Drain()
         {
-            if (!owner._disposed) owner.PollNativeEvents();
-            if (owner._queue.Count == 0) return [];
-            var result = owner._queue.ToArray();
-            owner._queue.Clear();
-            return result;
-        });
+            try
+            {
+                return owner.RunOnThread<IReadOnlyList<HostInputEvent>>(() =>
+                {
+                    if (!owner._disposed) owner.PollNativeEvents();
+                    if (owner._queue.Count == 0) return [];
+                    var result = owner._queue.ToArray();
+                    owner._queue.Clear();
+                    return result;
+                });
+            }
+            catch (ObjectDisposedException)
+            {
+                return [];
+            }
+        }
 
         public void SetImeState(string window, HostImeState? state)
         {
             if (owner._disposed) return;
-            owner.RunOnThread(() => { if (!owner._disposed) owner._addon.SetImeState(WindowId, state); });
+            owner.TryRunOnThread(() => { if (!owner._disposed) owner._addon.SetImeState(WindowId, state); });
         }
 
         public void SetCursor(string window, string cursor)
         {
             if (owner._disposed) return;
-            owner.RunOnThread(() => { if (!owner._disposed) owner._addon.SetCursor(WindowId, cursor); });
+            owner.TryRunOnThread(() => { if (!owner._disposed) owner._addon.SetCursor(WindowId, cursor); });
         }
 
         public void SetPointerLock(string window, bool locked)
         {
             if (owner._disposed) return;
-            owner.RunOnThread(() => { if (!owner._disposed) owner._addon.SetPointerLock(WindowId, locked); });
+            owner.TryRunOnThread(() => { if (!owner._disposed) owner._addon.SetPointerLock(WindowId, locked); });
         }
 
         public Task<string> ReadClipboardAsync(CancellationToken ct = default)
@@ -638,7 +678,7 @@ public sealed class DesktopWindow : IDisposable
             if (ct.IsCancellationRequested) return Task.FromCanceled<string>(ct);
             if (owner._disposed) return Task.FromResult(string.Empty);
             return owner._thread is { } thread
-                ? thread.InvokeAsync(() => owner._disposed ? string.Empty : owner._addon.GetClipboardText(WindowId))
+                ? ReadClipboardOnThreadAsync(thread)
                 : Task.FromResult(owner._addon.GetClipboardText(WindowId));
         }
 
@@ -647,9 +687,33 @@ public sealed class DesktopWindow : IDisposable
             if (ct.IsCancellationRequested) return Task.FromCanceled(ct);
             if (owner._disposed) return Task.CompletedTask;
             if (owner._thread is { } thread)
-                return thread.InvokeAsync(() => { if (!owner._disposed) owner._addon.SetClipboardText(WindowId, text); });
+                return WriteClipboardOnThreadAsync(thread, text);
             owner._addon.SetClipboardText(WindowId, text);
             return Task.CompletedTask;
+        }
+
+        private async Task<string> ReadClipboardOnThreadAsync(DesktopWindowThread thread)
+        {
+            try
+            {
+                return await thread.InvokeAsync(() => owner._disposed ? string.Empty : owner._addon.GetClipboardText(WindowId)).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                return string.Empty;
+            }
+        }
+
+        private async Task WriteClipboardOnThreadAsync(DesktopWindowThread thread, string text)
+        {
+            try
+            {
+                await thread.InvokeAsync(() => { if (!owner._disposed) owner._addon.SetClipboardText(WindowId, text); }).ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            {
+                // Window thread already stopped during shutdown.
+            }
         }
     }
 }

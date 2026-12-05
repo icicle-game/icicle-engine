@@ -5,5 +5,6 @@
     <Compile Include="../../Native/NativeLibSearch.cs" Link="NativeLibSearch.cs" />
     <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
     <InternalsVisibleTo Include="Icicle.Gpu.Tests" />
+    <InternalsVisibleTo Include="Icicle.Hosts.Tests" />
   </ItemGroup>
 </Project>

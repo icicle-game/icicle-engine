@@ -49,8 +49,9 @@ public sealed class DesktopAppHost : IAsyncDisposable
     private readonly DesktopAudio? _audio;
     private readonly InputFocusRouter _input;
     private readonly DesktopWindowThread _thread;
+    private readonly Lock _closeGate = new();
     private Action<double>? _pendingFrame;
-    private int _closed;
+    private Task? _closeTask;
 
     private DesktopAppHost(
         NativeAppHost appHost,
@@ -104,6 +105,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         var thread = sharedThread ?? new DesktopWindowThread();
+        NativeAppHost? appHost = null;
         DesktopWindow? window = null;
         DesktopAudio? audio = null;
 
@@ -111,7 +113,6 @@ public sealed class DesktopAppHost : IAsyncDisposable
         {
             var addon = options.Addon ?? thread.Invoke(DesktopNativeAddon.Load);
             var gpuPref = options.App.GpuAdapter;
-            NativeAppHost? appHost = null;
 
             async Task RequestEditorQuitAsync()
             {
@@ -126,7 +127,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
             var upscalerPref = string.IsNullOrEmpty(options.Upscaler) ? "auto" : options.Upscaler;
             var upscaler = DesktopUpscaler.IsWgslOrNone(upscalerPref)
                 ? null
-                : thread.Invoke(() => DesktopUpscaler.Create(upscalerPref, addon));
+                : DesktopUpscaler.Create(upscalerPref, addon, thread);
 
             window = DesktopWindow.Create(addon, options.Window with
             {
@@ -151,7 +152,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
                 ["main"] = window.Target,
             };
             var fontFallback = SystemFontFallback.Create();
-            audio = thread.Invoke(() => DesktopAudio.Create(addon, headlessNull: options.Window.Headless));
+            audio = DesktopAudio.Create(addon, headlessNull: options.Window.Headless, thread);
             var storage = new NativeStorage(appName: DefaultDesktopAppName(options.Window.Title, options.App));
             var input = new InputFocusRouter(presenter, window.Input, (appId, winId) =>
             {
@@ -257,20 +258,16 @@ public sealed class DesktopAppHost : IAsyncDisposable
         {
             try
             {
-                if (audio is not null)
-                    thread.Invoke(audio.Dispose);
+                if (appHost is not null)
+                    await appHost.CloseAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Preserve the original CreateAsync failure.
             }
             finally
             {
-                try
-                {
-                    window?.Dispose();
-                }
-                finally
-                {
-                    if (sharedThread is null)
-                        thread.Dispose();
-                }
+                DisposeResources(audio, window, thread, disposeThread: sharedThread is null);
             }
             throw;
         }
@@ -284,7 +281,13 @@ public sealed class DesktopAppHost : IAsyncDisposable
         next?.Invoke(nowMs);
     });
 
-    public async Task CloseAsync()
+    public Task CloseAsync()
+    {
+        lock (_closeGate)
+            return _closeTask ??= CloseCoreAsync();
+    }
+
+    private async Task CloseCoreAsync()
     {
         try
         {
@@ -292,24 +295,30 @@ public sealed class DesktopAppHost : IAsyncDisposable
         }
         finally
         {
-            if (Interlocked.Exchange(ref _closed, 1) == 0)
+            DisposeResources(_audio, Window, _thread, disposeThread: true);
+        }
+    }
+
+    private static void DisposeResources(
+        DesktopAudio? audio,
+        DesktopWindow? window,
+        DesktopWindowThread thread,
+        bool disposeThread)
+    {
+        try
+        {
+            audio?.Dispose();
+        }
+        finally
+        {
+            try
             {
-                try
-                {
-                    if (_audio is not null)
-                        _thread.Invoke(_audio.Dispose);
-                }
-                finally
-                {
-                    try
-                    {
-                        Window.Dispose();
-                    }
-                    finally
-                    {
-                        _thread.Dispose();
-                    }
-                }
+                window?.Dispose();
+            }
+            finally
+            {
+                if (disposeThread)
+                    thread.Dispose();
             }
         }
     }
