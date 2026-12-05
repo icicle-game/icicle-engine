@@ -972,28 +972,22 @@ public static class LightmapBaker
                 if (texelIrr.Length < tCount) texelIrr = new double[tCount];
                 var irrBuf = texelIrr;
                 var linear = wa.Linear;
-                Parallel.For(
-                    0,
-                    tCount,
-                    () => new int[stackLen],
-                    (k, _, localStack) =>
+                ForWithStack(tCount, stackLen, (k, localStack) =>
+                {
+                    var bt = chartTexels[k];
+                    var localHit = default(RayHit);
+                    var (outR, outG, outB) = EvalIndirect(bt.Wx, bt.Wy, bt.Wz, bt.Nx, bt.Ny, bt.Nz, seedId, bt.Ty * atlasSize + bt.Tx, samples, localStack, ref localHit);
+                    if (bakeDirect)
                     {
-                        var bt = chartTexels[k];
-                        var localHit = default(RayHit);
-                        var (outR, outG, outB) = EvalIndirect(bt.Wx, bt.Wy, bt.Wz, bt.Nx, bt.Ny, bt.Nz, seedId, bt.Ty * atlasSize + bt.Tx, samples, localStack, ref localHit);
-                        if (bakeDirect)
-                        {
-                            var dir = EvalDirect(bt.Wx, bt.Wy, bt.Wz, bt.Nx, bt.Ny, bt.Nz, localStack, ref localHit);
-                            outR += dir.R; outG += dir.G; outB += dir.B;
-                        }
-                        var o = bt.AtlasIdx * 3;
-                        linear[o] = (float)Math.Clamp(outR, 0.0, maxRange);
-                        linear[o + 1] = (float)Math.Clamp(outG, 0.0, maxRange);
-                        linear[o + 2] = (float)Math.Clamp(outB, 0.0, maxRange);
-                        irrBuf[k] = (outR + outG + outB) / 3.0;
-                        return localStack;
-                    },
-                    static _ => { });
+                        var dir = EvalDirect(bt.Wx, bt.Wy, bt.Wz, bt.Nx, bt.Ny, bt.Nz, localStack, ref localHit);
+                        outR += dir.R; outG += dir.G; outB += dir.B;
+                    }
+                    var o = bt.AtlasIdx * 3;
+                    linear[o] = (float)Math.Clamp(outR, 0.0, maxRange);
+                    linear[o + 1] = (float)Math.Clamp(outG, 0.0, maxRange);
+                    linear[o + 2] = (float)Math.Clamp(outB, 0.0, maxRange);
+                    irrBuf[k] = (outR + outG + outB) / 3.0;
+                });
 
                 for (var k = 0; k < tCount; k++) irrSum += texelIrr[k];
                 irrCount += tCount;
@@ -1059,49 +1053,43 @@ public static class LightmapBaker
             var probeRays = Math.Clamp(samples, 8, 32);
             var goldenAngle = Math.PI * (3.0 - Math.Sqrt(5.0));
 
-            Parallel.For(
-                0,
-                probeCount,
-                () => new int[stackLen],
-                (pi, _, localStack) =>
+            ForWithStack(probeCount, stackLen, (pi, localStack) =>
+            {
+                var ix = pi % nx;
+                var rem = pi / nx;
+                var iy = rem % ny;
+                var iz = rem / ny;
+                var px = pMinX + ix * sx;
+                var py = pMinY + iy * sy;
+                var pz = pMinZ + iz * sz;
+                var localHit = default(RayHit);
+                double sr = 0, sg = 0, sb = 0;
+                for (var r = 0; r < probeRays; r++)
                 {
-                    var ix = pi % nx;
-                    var rem = pi / nx;
-                    var iy = rem % ny;
-                    var iz = rem / ny;
-                    var px = pMinX + ix * sx;
-                    var py = pMinY + iy * sy;
-                    var pz = pMinZ + iz * sz;
-                    var localHit = default(RayHit);
-                    double sr = 0, sg = 0, sb = 0;
-                    for (var r = 0; r < probeRays; r++)
+                    var dy = 1.0 - ((r + 0.5) / probeRays) * 2.0;
+                    var rad = Math.Sqrt(Math.Max(0.0, 1.0 - dy * dy));
+                    var phi = goldenAngle * r;
+                    double dx = Math.Cos(phi) * rad, dz = Math.Sin(phi) * rad;
+                    if (!TraceBvh(rayTris, nodes, order, px, py, pz, dx, dy, dz, 1e6, false, localStack, ref localHit))
                     {
-                        var dy = 1.0 - ((r + 0.5) / probeRays) * 2.0;
-                        var rad = Math.Sqrt(Math.Max(0.0, 1.0 - dy * dy));
-                        var phi = goldenAngle * r;
-                        double dx = Math.Cos(phi) * rad, dz = Math.Sin(phi) * rad;
-                        if (!TraceBvh(rayTris, nodes, order, px, py, pz, dx, dy, dz, 1e6, false, localStack, ref localHit))
-                        {
-                            var sky = EvalHemisphereSky(dy, input.SkyColor, input.GroundColor);
-                            sr += sky.R; sg += sky.G; sb += sky.B;
-                            continue;
-                        }
-                        ref readonly var hTri = ref allTrisArr[localHit.TriIndex];
-                        double hx = px + dx * localHit.T, hy = py + dy * localHit.T, hz = pz + dz * localHit.T;
-                        double hnx = hTri.Fnx, hny = hTri.Fny, hnz = hTri.Fnz;
-                        if (hnx * dx + hny * dy + hnz * dz > 0.0) { hnx = -hnx; hny = -hny; hnz = -hnz; }
-                        var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, localStack, ref localHit);
-                        sr += hTri.Er + hTri.Ar * dir.R;
-                        sg += hTri.Eg + hTri.Ag * dir.G;
-                        sb += hTri.Eb + hTri.Ab * dir.B;
+                        var sky = EvalHemisphereSky(dy, input.SkyColor, input.GroundColor);
+                        sr += sky.R; sg += sky.G; sb += sky.B;
+                        continue;
                     }
-                    var off = pi * 3;
-                    data[off] = (float)Math.Clamp(sr / probeRays, 0.0, maxRange);
-                    data[off + 1] = (float)Math.Clamp(sg / probeRays, 0.0, maxRange);
-                    data[off + 2] = (float)Math.Clamp(sb / probeRays, 0.0, maxRange);
-                    return localStack;
-                },
-                static _ => { });
+                    ref readonly var hTri = ref allTrisArr[localHit.TriIndex];
+                    double hx = px + dx * localHit.T, hy = py + dy * localHit.T, hz = pz + dz * localHit.T;
+                    double hnx = hTri.Fnx, hny = hTri.Fny, hnz = hTri.Fnz;
+                    if (hnx * dx + hny * dy + hnz * dz > 0.0) { hnx = -hnx; hny = -hny; hnz = -hnz; }
+                    var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, localStack, ref localHit);
+                    sr += hTri.Er + hTri.Ar * dir.R;
+                    sg += hTri.Eg + hTri.Ag * dir.G;
+                    sb += hTri.Eb + hTri.Ab * dir.B;
+                }
+                var off = pi * 3;
+                data[off] = (float)Math.Clamp(sr / probeRays, 0.0, maxRange);
+                data[off + 1] = (float)Math.Clamp(sg / probeRays, 0.0, maxRange);
+                data[off + 2] = (float)Math.Clamp(sb / probeRays, 0.0, maxRange);
+            });
             probes = new LightmapProbeGrid(((float)pMinX, (float)pMinY, (float)pMinZ), ((float)sx, (float)sy, (float)sz), (nx, ny, nz), data);
         }
 
@@ -1118,5 +1106,26 @@ public static class LightmapBaker
                 irrCount,
                 irrCount > 0 ? irrSum / irrCount : 0.0,
                 bakeDirect));
+    }
+
+    private static void ForWithStack(int count, int stackLen, Action<int, int[]> body)
+    {
+        if (count <= 1 || !System.Runtime.CompilerServices.RuntimeFeature.IsMultithreadingSupported || Environment.ProcessorCount <= 1)
+        {
+            var stack = new int[stackLen];
+            for (var i = 0; i < count; i++)
+                body(i, stack);
+            return;
+        }
+        Parallel.For(
+            0,
+            count,
+            () => new int[stackLen],
+            (i, _, localStack) =>
+            {
+                body(i, localStack);
+                return localStack;
+            },
+            static _ => { });
     }
 }
