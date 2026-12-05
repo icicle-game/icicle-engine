@@ -15,20 +15,26 @@ struct DirectSrApi {
 
 bool tryLoadDirectSr(DirectSrApi& api, std::string& reasonOut) {
 #if defined(_WIN32)
-  std::vector<std::string> candidates;
-  if (const char* envPath = std::getenv("ICICLE_DIRECTSR_DLL"); envPath && envPath[0] != '\0') {
-    candidates.emplace_back(envPath);
+  const char* envLib = std::getenv("ICICLE_DIRECTSR_DLL");
+  const char* envSha = std::getenv("ICICLE_DIRECTSR_SHA256");
+  if (!envLib || envLib[0] == '\0') {
+    reasonOut = "No pinned external DirectSR DLL configured (set ICICLE_DIRECTSR_DLL + ICICLE_DIRECTSR_SHA256)";
+    return false;
   }
-  candidates.emplace_back("DirectSR.dll");
-  for (const auto& path : candidates) {
-    api.lib = openDynLib(path.c_str());
-    if (api.lib) {
-      api.loadedPath = path;
-      return true;
-    }
+  std::string canonical;
+  std::string sha;
+  if (!verifyTrustedSharedLibrary(
+          "DirectSR", "ICICLE_DIRECTSR_SHA256",
+          envLib, envSha ? std::string(envSha) : std::string(), canonical, sha, reasonOut)) {
+    return false;
   }
-  reasonOut = "Microsoft DirectSR runtime (DirectSR.dll) not found (" + lastDynLibError() + ")";
-  return false;
+  api.lib = openDynLib(canonical.c_str());
+  if (!api.lib) {
+    reasonOut = "Failed to load verified DirectSR library (" + canonical + "): " + lastDynLibError();
+    return false;
+  }
+  api.loadedPath = canonical;
+  return true;
 #else
   (void)api;
   reasonOut = "Microsoft DirectSR is Windows DX12-only; falling back to WGSL FSR";
@@ -109,6 +115,11 @@ class DirectSrBackend final : public INativeUpscalerBackend {
     e.preservesAlpha = false;
     e.requiresCameraParams = true;
     e.hardwareDetails = summarizeDirectSrHardware(vk, e.hardwareMatch);
+    if (!e.hardwareMatch) {
+      e.available = false;
+      e.reason = e.hardwareDetails;
+      return e;
+    }
 
     DirectSrApi api{};
     std::string reason;
