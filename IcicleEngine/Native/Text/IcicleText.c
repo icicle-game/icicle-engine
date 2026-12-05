@@ -56,19 +56,29 @@ static int instance_count;
 
 static hb_buffer_t* shape_buf;
 static int32_t* shape_out;
-static uint32_t shape_cap;
+static size_t shape_cap;
 static uint8_t* raster_out;
-static uint32_t raster_cap;
+static size_t raster_cap;
+
+#define ITX_MAX_BUFFER_BYTES ((size_t)256u * 1024u * 1024u)
 
 static Instance* get_instance(int inst) {
   if (inst < 0 || inst >= instance_count || instances[inst].face < 0) return NULL;
   return &instances[inst];
 }
 
-static void* grow(void* buffer, uint32_t* cap, uint32_t need) {
+static void* grow(void* buffer, size_t* cap, size_t need) {
+  if (need > ITX_MAX_BUFFER_BYTES) return NULL;
   if (need <= *cap) return buffer;
-  uint32_t next = *cap ? *cap : 256;
-  while (next < need) next *= 2;
+  size_t next = *cap ? *cap : 256u;
+  while (next < need) {
+    if (next >= ITX_MAX_BUFFER_BYTES / 2u) {
+      next = ITX_MAX_BUFFER_BYTES;
+      break;
+    }
+    next *= 2u;
+  }
+  if (next < need) return NULL;
   void* grown = realloc(buffer, next);
   if (!grown) return NULL;
   *cap = next;
@@ -212,7 +222,9 @@ static int run_shape(int inst, const uint16_t* utf16, uint32_t len, const char* 
   } else {
     hb_buffer_reset(shape_buf);
   }
+  if ((len > 0 && !utf16) || len > (uint32_t)INT32_MAX) return -1;
   hb_buffer_add_utf16(shape_buf, utf16, (int)len, 0, (int)len);
+  if (!hb_buffer_allocation_successful(shape_buf)) return -1;
   if (script) hb_buffer_set_script(shape_buf, (hb_script_t)script);
   hb_buffer_set_language(shape_buf, hb_language_from_string(lang ? lang : "en", -1));
   hb_buffer_guess_segment_properties(shape_buf);
@@ -232,6 +244,8 @@ static int run_shape(int inst, const uint16_t* utf16, uint32_t len, const char* 
   unsigned glyphs = 0;
   *out_info = hb_buffer_get_glyph_infos(shape_buf, &glyphs);
   *out_pos = hb_buffer_get_glyph_positions(shape_buf, NULL);
+  if (glyphs > 0 && (!*out_info || !*out_pos)) return -1;
+  if (glyphs > (unsigned)INT32_MAX) return -1;
   return (int)glyphs;
 }
 
@@ -256,7 +270,8 @@ ITX_API int EXPORT(itx_shape)(int inst, const uint16_t* utf16, uint32_t len, con
   hb_glyph_position_t* pos;
   int glyphs = run_shape(inst, utf16, len, features, script, lang, &info, &pos);
   if (glyphs <= 0) return glyphs;
-  int32_t* next_out = grow(shape_out, &shape_cap, (uint32_t)glyphs * 5 * sizeof(int32_t));
+  if ((size_t)glyphs > ITX_MAX_BUFFER_BYTES / (5u * sizeof(int32_t))) return -1;
+  int32_t* next_out = grow(shape_out, &shape_cap, (size_t)glyphs * 5u * sizeof(int32_t));
   if (!next_out) return -1;
   shape_out = next_out;
   write_glyphs(shape_out, info, pos, (unsigned)glyphs);
@@ -278,7 +293,8 @@ ITX_API int EXPORT(itx_shape_into)(int inst, const uint16_t* utf16, uint32_t len
     write_glyphs(out, info, pos, n);
   }
   if (!out || total > out_cap) {
-    int32_t* next_out = grow(shape_out, &shape_cap, total * 5 * sizeof(int32_t));
+    if ((size_t)total > ITX_MAX_BUFFER_BYTES / (5u * sizeof(int32_t))) return -1;
+    int32_t* next_out = grow(shape_out, &shape_cap, (size_t)total * 5u * sizeof(int32_t));
     if (!next_out) return -1;
     shape_out = next_out;
     write_glyphs(shape_out, info, pos, total);
@@ -330,6 +346,7 @@ ITX_API int32_t EXPORT(itx_analyze_codepoints)(const uint32_t* codepoints, uint3
 
 // upem, ascender, descender (negative below the baseline), lineGap, xHeight, capHeight.
 ITX_API void EXPORT(itx_metrics)(int inst, int32_t* out) {
+  if (!out) return;
   Instance* it = get_instance(inst);
   if (!it) return;
   hb_font_t* hb = it->hb;
@@ -362,13 +379,19 @@ ITX_API const uint8_t* EXPORT(itx_raster)(int inst, uint32_t glyph_id, uint32_t 
 
   FT_Bitmap* bitmap = &slot->bitmap;
   uint32_t w = bitmap->width, h = bitmap->rows;
-  uint8_t* next_raster = grow(raster_out, &raster_cap, 16 + w * h);
+  if (h > 0 && (size_t)w > (ITX_MAX_BUFFER_BYTES - 16u) / (size_t)h) return NULL;
+  size_t need = 16u + (size_t)w * (size_t)h;
+  uint8_t* next_raster = grow(raster_out, &raster_cap, need);
   if (!next_raster) return NULL;
   raster_out = next_raster;
   int32_t header[4] = {(int32_t)w, (int32_t)h, slot->bitmap_left, slot->bitmap_top};
   memcpy(raster_out, header, 16);
+  if (w > 0 && h > 0 && !bitmap->buffer) return NULL;
   for (uint32_t y = 0; y < h; y++) {
-    memcpy(raster_out + 16 + y * w, bitmap->buffer + (int)y * bitmap->pitch, w);
+    const uint8_t* src_row = bitmap->pitch >= 0
+        ? bitmap->buffer + (size_t)y * (size_t)bitmap->pitch
+        : bitmap->buffer + (size_t)(h - 1u - y) * (size_t)(-(ptrdiff_t)bitmap->pitch);
+    memcpy(raster_out + 16u + (size_t)y * (size_t)w, src_row, (size_t)w);
   }
   return raster_out;
 }

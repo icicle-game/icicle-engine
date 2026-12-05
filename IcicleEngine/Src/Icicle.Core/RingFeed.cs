@@ -9,6 +9,7 @@ public readonly record struct FeedReadResult<T>(IReadOnlyList<T> Records, long C
 /// </summary>
 public sealed class RingFeed<T>
 {
+    private readonly Lock _sync = new();
     private readonly Optional<T>[] _slots;
     private long _end;
 
@@ -22,34 +23,46 @@ public sealed class RingFeed<T>
     public int Capacity { get; }
 
     /// <summary>Cursor of the oldest slot still retained.</summary>
-    public long Start => Math.Max(0, _end - Capacity);
+    public long Start
+    {
+        get { lock (_sync) return Math.Max(0, _end - Capacity); }
+    }
 
     /// <summary>Cursor immediately past the newest slot.</summary>
-    public long End => _end;
+    public long End
+    {
+        get { lock (_sync) return _end; }
+    }
 
     /// <summary>Most recently pushed record, or <see cref="Optional{T}.None"/> when empty or latest is a gap.</summary>
     public Optional<T> Latest
     {
         get
         {
-            for (var c = _end - 1; c >= Start; c--)
+            lock (_sync)
             {
-                var slot = _slots[c % Capacity];
-                if (slot.HasValue) return slot;
+                var start = Math.Max(0, _end - Capacity);
+                for (var c = _end - 1; c >= start; c--)
+                {
+                    var slot = _slots[c % Capacity];
+                    if (slot.HasValue) return slot;
+                }
+                return Optional<T>.None;
             }
-            return Optional<T>.None;
         }
     }
 
     public void Push(T record)
     {
-        _slots[_end++ % Capacity] = Optional<T>.Some(record);
+        lock (_sync)
+            _slots[_end++ % Capacity] = Optional<T>.Some(record);
     }
 
     /// <summary>Advances the cursor by one without storing a record.</summary>
     public void PushGap()
     {
-        _slots[_end++ % Capacity] = Optional<T>.None;
+        lock (_sync)
+            _slots[_end++ % Capacity] = Optional<T>.None;
     }
 
     /// <summary>
@@ -62,22 +75,28 @@ public sealed class RingFeed<T>
         Func<T, bool>? where = null)
     {
         var list = new List<T>();
-        var start = Start;
-        var pos = cursor > _end ? start : Math.Max(cursor, start);
-        for (; pos < _end && list.Count < limit; pos++)
+        lock (_sync)
         {
-            var slot = _slots[pos % Capacity];
-            if (slot.HasValue && (where is null || where(slot.Value)))
+            var start = Math.Max(0, _end - Capacity);
+            var pos = cursor > _end ? start : Math.Max(cursor, start);
+            for (; pos < _end && list.Count < limit; pos++)
             {
-                list.Add(slot.Value);
+                var slot = _slots[pos % Capacity];
+                if (slot.HasValue && (where is null || where(slot.Value)))
+                {
+                    list.Add(slot.Value);
+                }
             }
+            return new FeedReadResult<T>(list, pos);
         }
-        return new FeedReadResult<T>(list, pos);
     }
 
     public void Clear()
     {
-        Array.Clear(_slots);
-        _end = 0;
+        lock (_sync)
+        {
+            Array.Clear(_slots);
+            _end = 0;
+        }
     }
 }

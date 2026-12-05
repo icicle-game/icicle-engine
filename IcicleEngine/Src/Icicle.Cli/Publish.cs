@@ -198,6 +198,9 @@ public static partial class Publish
                 {
                     return dir.FullName;
                 }
+                var nested = Path.Combine(dir.FullName, "IcicleEngine");
+                if (File.Exists(Path.Combine(nested, "IcicleEngine.slnx")))
+                    return nested;
             }
         }
         return null;
@@ -620,11 +623,13 @@ public static partial class Publish
         sb.AppendLine("    <EventSourceSupport>false</EventSourceSupport>");
         if (profile == PublishProfile.Release)
         {
+            sb.AppendLine("    <PublishTrimmed>true</PublishTrimmed>");
             sb.AppendLine("    <RunAOTCompilation>true</RunAOTCompilation>");
             sb.AppendLine("    <WasmStripILAfterAOT>true</WasmStripILAfterAOT>");
         }
         else
         {
+            sb.AppendLine("    <PublishTrimmed>true</PublishTrimmed>");
             sb.AppendLine("    <RunAOTCompilation>false</RunAOTCompilation>");
         }
         if (threads)
@@ -662,7 +667,7 @@ public static partial class Publish
             AppendProjectRef(sb, repoRoot, "Icicle.Importers");
 
         var genPath = Path.Combine(repoRoot, "Src", "Icicle.Generators", "Icicle.Generators.csproj");
-        sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(genPath)}\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" />");
+        sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(genPath)}\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" GlobalPropertiesToRemove=\"PublishAot;PublishTrimmed;PublishSingleFile;RunAOTCompilation;WasmEnableThreads;SelfContained;RuntimeIdentifier;TargetFramework\" />");
     }
 
     private static void AppendProjectRef(StringBuilder sb, string repoRoot, string proj)
@@ -751,7 +756,8 @@ public static partial class Publish
                         ],
                         Host: new BrowserRenderHostAdapter(browserHost),
                         Mode: mode,
-                        ExecutorMode: exec)),
+                        ExecutorMode: exec,
+                        Profile: false)),
                         Mode: AppMode.Play,
                         ExecutorMode: ExecutorMode.Auto,
                         CanvasSelector: "#icicle-canvas",
@@ -948,7 +954,7 @@ public static partial class Publish
                         csprojPath,
                         "-c", "Release",
                         "-r", rid,
-                        useAot ? "-p:PublishAot=true" : "-p:SelfContained=true",
+                        "-p:IcicleExcludeRoslyn=true",
                         "-p:UseArtifactsOutput=true",
                         $"-p:ArtifactsPath={artifactsDir}",
                         "-o", publishOut,
@@ -956,8 +962,8 @@ public static partial class Publish
                     var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
                     if (proc.ExitCode != 0)
                     {
-                        var detail = string.IsNullOrWhiteSpace(proc.Stderr) ? proc.Stdout : proc.Stderr;
-                        throw new IcicleError("icicle.build_failed", $"Failed to publish desktop executable: {detail.Trim()}");
+                        var detail = FormatProcessFailure(proc);
+                        throw new IcicleError("icicle.build_failed", $"Failed to publish desktop executable: {detail}");
                     }
 
                     var exeName = rid.StartsWith("win", StringComparison.OrdinalIgnoreCase)
@@ -1088,7 +1094,7 @@ public static partial class Publish
                     }
                     var bakedAssets = await stage.BakeIntoAsync(stage.OutputDir, ct).ConfigureAwait(false);
 
-                    var artifactsDir = PublishCacheDir(stage.ProjectDir, "web", profile);
+                    var artifactsDir = PublishCacheDir(stage.ProjectDir, options.Threads ? "web-mt" : "web", profile);
                     var pubArgs = new[]
                     {
                         "publish",
@@ -1101,8 +1107,8 @@ public static partial class Publish
                     var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
                     if (proc.ExitCode != 0)
                     {
-                        var detail = string.IsNullOrWhiteSpace(proc.Stderr) ? proc.Stdout : proc.Stderr;
-                        throw new IcicleError("icicle.build_failed", $"Failed to publish web bundle: {detail.Trim()}");
+                        var detail = FormatProcessFailure(proc);
+                        throw new IcicleError("icicle.build_failed", $"Failed to publish web bundle: {detail}");
                     }
 
                     CopyDirectoryRecursive(wwwroot, stage.OutputDir, ct);
@@ -1197,6 +1203,15 @@ public static partial class Publish
             else if (entry is FileInfo)
                 File.Copy(entry.FullName, target, overwrite: true);
         }
+    }
+
+    private static string FormatProcessFailure(PublishProcessResult proc)
+    {
+        var err = proc.Stderr.Trim();
+        var std = proc.Stdout.Trim();
+        if (err.Length == 0) return std;
+        if (std.Length == 0) return err;
+        return $"{err}\n{std}";
     }
 
     private static string CreateTempStagingDir()

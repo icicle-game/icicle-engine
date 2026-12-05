@@ -1110,7 +1110,10 @@ public static class LightmapBaker
 
     private static void ForWithStack(int count, int stackLen, Action<int, int[]> body)
     {
-        if (count <= 1 || !System.Runtime.CompilerServices.RuntimeFeature.IsMultithreadingSupported || Environment.ProcessorCount <= 1)
+        if (count <= 1
+            || OperatingSystem.IsBrowser()
+            || !System.Runtime.CompilerServices.RuntimeFeature.IsMultithreadingSupported
+            || Environment.ProcessorCount <= 1)
         {
             var stack = new int[stackLen];
             for (var i = 0; i < count; i++)

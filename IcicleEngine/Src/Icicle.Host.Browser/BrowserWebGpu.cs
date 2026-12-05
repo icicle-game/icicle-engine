@@ -595,26 +595,102 @@ internal sealed class BrowserGpuTexture : BrowserGpuObject, IGpuTexture
     public GpuTextureFormat Format { get; }
     public GpuTextureUsage Usage { get; }
 
+    private BrowserGpuTextureView? _defaultView;
+
     public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null)
     {
+        if (IsDefaultViewDescriptor(descriptor))
+        {
+            var cached = Volatile.Read(ref _defaultView);
+            if (cached is not null)
+                return cached;
+            var hDefault = Bridge.GpuTextureCreateView(RequireHandle(), BrowserGpuJson.WriteTextureViewDescriptor(null));
+            var created = new BrowserGpuTextureView(Bridge, hDefault, string.Empty, ownedByParent: true);
+            var existing = Interlocked.CompareExchange(ref _defaultView, created, null);
+            if (existing is not null)
+            {
+                created.DisposeOwned();
+                return existing;
+            }
+            return created;
+        }
         var h = Bridge.GpuTextureCreateView(RequireHandle(), BrowserGpuJson.WriteTextureViewDescriptor(descriptor));
         return new BrowserGpuTextureView(Bridge, h, descriptor?.Label ?? string.Empty);
     }
 
+    private static bool IsDefaultViewDescriptor(GpuTextureViewDescriptor? d) =>
+        d is null || (string.IsNullOrEmpty(d.Label) && d.Format is null && d.Dimension is null
+            && d.Aspect == GpuTextureAspect.All && d.BaseMipLevel == 0 && d.MipLevelCount is null
+            && d.BaseArrayLayer == 0 && d.ArrayLayerCount is null && d.Usage == GpuTextureUsage.None);
+
     public void Destroy()
     {
+        Interlocked.Exchange(ref _defaultView, null)?.DisposeOwned();
         if (Handle != 0) Bridge.GpuTextureDestroy(Handle);
+    }
+
+    public override void Dispose()
+    {
+        Interlocked.Exchange(ref _defaultView, null)?.DisposeOwned();
+        base.Dispose();
     }
 }
 
-internal sealed class BrowserGpuTextureView(IBrowserBridge bridge, int handle, string label)
-    : BrowserGpuObject(bridge, handle, label), IGpuTextureView;
+internal sealed class BrowserGpuTextureView(IBrowserBridge bridge, int handle, string label, bool ownedByParent = false)
+    : BrowserGpuObject(bridge, handle, label), IGpuTextureView
+{
+    public override void Dispose()
+    {
+        if (!ownedByParent) base.Dispose();
+    }
+
+    internal void DisposeOwned() => base.Dispose();
+}
 
 internal sealed class BrowserGpuSampler(IBrowserBridge bridge, int handle, string label)
     : BrowserGpuObject(bridge, handle, label), IGpuSampler;
 
-internal sealed class BrowserGpuBindGroupLayout(IBrowserBridge bridge, int handle, string label)
-    : BrowserGpuObject(bridge, handle, label), IGpuBindGroupLayout;
+internal sealed class BrowserGpuBindGroupLayout(IBrowserBridge bridge, int handle, string label, bool ownedByParent = false)
+    : BrowserGpuObject(bridge, handle, label), IGpuBindGroupLayout
+{
+    public override void Dispose()
+    {
+        if (!ownedByParent) base.Dispose();
+    }
+
+    internal void DisposeOwned() => base.Dispose();
+}
+
+internal struct BrowserBindGroupLayoutCache
+{
+    private BrowserGpuBindGroupLayout?[]? _items;
+
+    public BrowserGpuBindGroupLayout GetOrAdd(IBrowserBridge bridge, int pipelineHandle, uint index)
+    {
+        if (index >= 64)
+            return new BrowserGpuBindGroupLayout(bridge, bridge.GpuPipelineGetBindGroupLayout(pipelineHandle, unchecked((int)index)), string.Empty);
+        if (_items is not null && index < (uint)_items.Length && _items[index] is { } hit)
+            return hit;
+        var bgl = new BrowserGpuBindGroupLayout(bridge, bridge.GpuPipelineGetBindGroupLayout(pipelineHandle, unchecked((int)index)), string.Empty, ownedByParent: true);
+        var need = (int)index + 1;
+        if (_items is null || _items.Length < need)
+        {
+            var next = new BrowserGpuBindGroupLayout?[Math.Max(4, need)];
+            _items?.CopyTo(next, 0);
+            _items = next;
+        }
+        _items[index] = bgl;
+        return bgl;
+    }
+
+    public void DisposeAll()
+    {
+        var items = Interlocked.Exchange(ref _items, null);
+        if (items is null) return;
+        for (var i = 0; i < items.Length; i++)
+            Interlocked.Exchange(ref items[i], null)?.DisposeOwned();
+    }
+}
 
 internal sealed class BrowserGpuPipelineLayout(IBrowserBridge bridge, int handle, string label)
     : BrowserGpuObject(bridge, handle, label), IGpuPipelineLayout;
@@ -635,15 +711,31 @@ internal sealed class BrowserGpuShaderModule(IBrowserBridge bridge, int handle, 
 internal sealed class BrowserGpuComputePipeline(IBrowserBridge bridge, int handle, string label)
     : BrowserGpuObject(bridge, handle, label), IGpuComputePipeline
 {
+    private BrowserBindGroupLayoutCache _bgls;
+
     public IGpuBindGroupLayout GetBindGroupLayout(uint index) =>
-        new BrowserGpuBindGroupLayout(Bridge, Bridge.GpuPipelineGetBindGroupLayout(RequireHandle(), unchecked((int)index)), string.Empty);
+        _bgls.GetOrAdd(Bridge, RequireHandle(), index);
+
+    public override void Dispose()
+    {
+        _bgls.DisposeAll();
+        base.Dispose();
+    }
 }
 
 internal sealed class BrowserGpuRenderPipeline(IBrowserBridge bridge, int handle, string label)
     : BrowserGpuObject(bridge, handle, label), IGpuRenderPipeline
 {
+    private BrowserBindGroupLayoutCache _bgls;
+
     public IGpuBindGroupLayout GetBindGroupLayout(uint index) =>
-        new BrowserGpuBindGroupLayout(Bridge, Bridge.GpuPipelineGetBindGroupLayout(RequireHandle(), unchecked((int)index)), string.Empty);
+        _bgls.GetOrAdd(Bridge, RequireHandle(), index);
+
+    public override void Dispose()
+    {
+        _bgls.DisposeAll();
+        base.Dispose();
+    }
 }
 
 internal sealed class BrowserGpuCommandBuffer(IBrowserBridge bridge, int handle, string label)

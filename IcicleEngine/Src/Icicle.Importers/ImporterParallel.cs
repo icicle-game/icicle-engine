@@ -3,7 +3,10 @@ namespace Icicle.Importers;
 /// <summary>Browser-Wasm-safe parallel loop helpers (runs sequentially on single-threaded runtimes).</summary>
 internal static class ImporterParallel
 {
-    public static bool CanParallelize => !OperatingSystem.IsBrowser() && Environment.ProcessorCount > 1;
+    public static bool CanParallelize =>
+        !OperatingSystem.IsBrowser()
+        && System.Runtime.CompilerServices.RuntimeFeature.IsMultithreadingSupported
+        && Environment.ProcessorCount > 1;
 
     public static void For(int fromInclusive, int toExclusive, Action<int> body)
     {

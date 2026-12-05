@@ -169,7 +169,7 @@ public sealed unsafe class NativeTextBackend : ITextRasterBackend
         var feat = features ?? string.Empty;
         var language = lang ?? "en";
         var cap = destination.Length;
-        int[]? rented = cap > StackShapeGlyphCap ? ArrayPool<int>.Shared.Rent(cap * 5) : null;
+        int[]? rented = cap > StackShapeGlyphCap ? ArrayPool<int>.Shared.Rent(checked(cap * 5)) : null;
         Span<int> stackBuf = rented is null && cap > 0 ? stackalloc int[cap * 5] : default;
 
         try

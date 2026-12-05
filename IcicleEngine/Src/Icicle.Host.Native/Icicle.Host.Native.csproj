@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <DefineConstants Condition="'$(PublishAot)' != 'true' AND '$(PublishSingleFile)' != 'true'">$(DefineConstants);ICICLE_ROSLYN</DefineConstants>
+    <DefineConstants Condition="'$(IcicleExcludeRoslyn)' != 'true' AND '$(PublishAot)' != 'true' AND '$(PublishSingleFile)' != 'true'">$(DefineConstants);ICICLE_ROSLYN</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
@@ -9,7 +9,7 @@
     <ProjectReference Include="../Icicle.Render/Icicle.Render.csproj" />
     <ProjectReference Include="../Icicle.WebGpu.Native/Icicle.WebGpu.Native.csproj" />
   </ItemGroup>
-  <ItemGroup Condition="'$(PublishAot)' != 'true' AND '$(PublishSingleFile)' != 'true'">
+  <ItemGroup Condition="'$(IcicleExcludeRoslyn)' != 'true' AND '$(PublishAot)' != 'true' AND '$(PublishSingleFile)' != 'true'">
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <ProjectReference Include="../Icicle.Generators/Icicle.Generators.csproj" />
   </ItemGroup>

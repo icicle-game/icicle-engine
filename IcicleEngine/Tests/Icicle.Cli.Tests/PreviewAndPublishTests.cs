@@ -149,6 +149,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("<DebuggerSupport>false</DebuggerSupport>", aotCsproj);
         Assert.Contains("<EventSourceSupport>false</EventSourceSupport>", aotCsproj);
         Assert.Contains("Icicle.Generators.csproj", aotCsproj);
+        Assert.Contains("GlobalPropertiesToRemove=\"PublishAot;", aotCsproj);
         Assert.DoesNotContain("Icicle.Importers.csproj", aotCsproj);
         Assert.Contains("<AssemblyName>MyGame</AssemblyName>", aotCsproj);
         Assert.Contains("Link=\"game/sub/Helper.cs\"", aotCsproj);
@@ -347,7 +348,10 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(Directory.Exists(Path.Combine(result.OutputDir, "LICENSES")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "GLFW-Zlib.txt")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "FTL.txt")));
-        Assert.Contains("-p:PublishAot=true", capturedArgs!);
+        // PublishAot is scoped to the generated entry .csproj so NuGet restore does not propagate it to netstandard2.0 analyzers.
+        Assert.DoesNotContain("-p:PublishAot=true", capturedArgs!);
+        Assert.Contains("-p:IcicleExcludeRoslyn=true", capturedArgs!);
+        Assert.Contains("<PublishAot>true</PublishAot>", capturedCsproj);
         Assert.Contains("-p:UseArtifactsOutput=true", capturedArgs!);
         var expectedCache = Path.Combine(projDir, ".icicle", "publish-cache", "desktop-release");
         Assert.Contains($"-p:ArtifactsPath={expectedCache}", capturedArgs!);

@@ -564,6 +564,10 @@ ICICLE_API int32_t icicle_desktop_poll_events_bin(
     totalText += w.size();
   }
 
+  if (totalEvents > static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
+      totalText > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+    return -2;
+  }
   const auto needEvents = static_cast<int32_t>(totalEvents);
   const auto needText = static_cast<int32_t>(totalText);
   if (outTotalEvents) *outTotalEvents = needEvents;

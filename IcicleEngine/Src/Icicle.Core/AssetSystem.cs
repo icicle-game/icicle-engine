@@ -1698,7 +1698,6 @@ public sealed partial class AssetStore : IDisposable
                     else
                     {
                         var wasReady = slot.State == AssetState.Ready;
-                        slot.State = AssetState.Ready;
                         slot.Data = item.Data;
                         slot.Encoded = item.Encoded;
                         slot.Error = null;
@@ -1707,6 +1706,8 @@ public sealed partial class AssetStore : IDisposable
                         slot.Previewed = item.Previewed;
                         if (item.Encoded is not null) _encodedPages[slot.Handle] = item.Encoded;
                         else _encodedPages.TryRemove(slot.Handle, out _);
+                        // Publish Ready state after payload/encoded bytes so lock-free GetState readers never observe stale data.
+                        slot.State = AssetState.Ready;
                         eventName = wasReady ? "reloaded" : "loaded";
                     }
                 }
@@ -2111,14 +2112,19 @@ public sealed partial class AssetStore : IDisposable
 
     public void Dispose()
     {
+        IDisposable[]? subs;
         lock (_gate)
         {
             if (_disposed) return;
             _disposed = true;
-            foreach (var sub in _watchSubs) sub.Dispose();
+            subs = _watchSubs.Count > 0 ? [.. _watchSubs] : null;
             _watchSubs.Clear();
             _commitQueue.Clear();
             _encodedPages.Clear();
+        }
+        if (subs is not null)
+        {
+            foreach (var sub in subs) sub.Dispose();
         }
     }
 }

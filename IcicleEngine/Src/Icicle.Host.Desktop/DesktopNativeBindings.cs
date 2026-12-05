@@ -897,11 +897,24 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
                 if (count == 0) return EmptyPoll;
                 if (count > 0)
                     return DecodeBinaryEvents(_eventBuf.AsSpan(0, count), _textBuf.AsSpan(0, textLen));
+                if (count < -1)
+                    throw new InvalidOperationException($"Native desktop event poll failed with code {count}.");
 
+                var grew = false;
                 if (totalEvents > _eventBuf.Length)
-                    _eventBuf = new IcicleDesktopEvent[Math.Max(totalEvents, _eventBuf.Length * 2)];
+                {
+                    var next = _eventBuf.Length <= int.MaxValue / 2 ? Math.Max(totalEvents, _eventBuf.Length * 2) : totalEvents;
+                    _eventBuf = new IcicleDesktopEvent[next];
+                    grew = true;
+                }
                 if (textLen > _textBuf.Length)
-                    _textBuf = new byte[Math.Max(textLen, _textBuf.Length * 2)];
+                {
+                    var next = _textBuf.Length <= int.MaxValue / 2 ? Math.Max(textLen, _textBuf.Length * 2) : textLen;
+                    _textBuf = new byte[next];
+                    grew = true;
+                }
+                if (!grew)
+                    throw new InvalidOperationException($"Native desktop event poll requested retry without larger buffer (events={totalEvents}, text={textLen}).");
             }
         }
     }

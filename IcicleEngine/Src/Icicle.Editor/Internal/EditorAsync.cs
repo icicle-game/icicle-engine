@@ -113,6 +113,8 @@ public sealed class EditorTaskPump
             SynchronizationContext.SetSynchronizationContext(prev);
         }
         FlushFailures();
+        if (!_continuations.IsEmpty)
+            _requestFrame?.Invoke();
         return executed;
     }
 

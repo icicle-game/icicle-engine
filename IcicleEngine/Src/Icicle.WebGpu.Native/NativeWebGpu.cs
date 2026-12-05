@@ -861,6 +861,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
     private nint _handle;
     private nint _adapterHandle;
     private GCHandle _callbackGcHandle;
+    private int _callbackRefs = 1;
     private bool _destroyed;
     private bool _disposed;
     private bool _timerArmed;
@@ -879,6 +880,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
     internal nint Handle => Volatile.Read(ref _handle);
     internal nint AdapterHandle => Volatile.Read(ref _adapterHandle);
     internal AsyncOpBox RentAsyncBox() => _boxPool.Rent();
+    internal void ReturnAsyncBox(AsyncOpBox box) => _boxPool.Return(box);
 
     internal NativeGpuDevice(
         nint handle,
@@ -1774,28 +1776,53 @@ public sealed class NativeGpuDevice : INativeGpuDevice
         GC.SuppressFinalize(this);
     }
 
+    internal bool TryAddCallbackRef()
+    {
+        while (true)
+        {
+            var cur = Volatile.Read(ref _callbackRefs);
+            if (cur <= 0) return false;
+            if (Interlocked.CompareExchange(ref _callbackRefs, cur + 1, cur) == cur)
+                return true;
+        }
+    }
+
+    internal void ReleaseCallbackRef()
+    {
+        if (Interlocked.Decrement(ref _callbackRefs) != 0)
+            return;
+        GCHandle cbHandle;
+        lock (_pollLock)
+        {
+            cbHandle = _callbackGcHandle;
+            _callbackGcHandle = default;
+        }
+        if (cbHandle.IsAllocated)
+            cbHandle.Free();
+    }
+
     private void ReleaseNativeHandles()
     {
         nint dev;
         nint adapter;
-        GCHandle cbHandle;
+        bool hadOwnerRef;
         lock (_pollLock)
         {
+            hadOwnerRef = !_disposed;
             _disposed = true;
             _timerArmed = false;
             dev = _handle;
             adapter = _adapterHandle;
-            cbHandle = _callbackGcHandle;
             _handle = 0;
             _adapterHandle = 0;
-            _callbackGcHandle = default;
         }
         _boxPool.Dispose();
-        // Release WGPUDevice before freeing callback state so any drop callbacks observe a valid GCHandle.
+        // Release WGPUDevice before dropping callback ref so any drop callbacks observe a valid GCHandle
+        // until the last managed holder (including NativeCanvasContext) releases its WGPUDevice ref.
         if (dev != 0)
             wgpuDeviceRelease(dev);
-        if (cbHandle.IsAllocated)
-            cbHandle.Free();
+        if (hadOwnerRef)
+            ReleaseCallbackRef();
         if (adapter != 0)
             wgpuAdapterRelease(adapter);
     }
@@ -1974,16 +2001,22 @@ public sealed class NativeGpuBuffer : IGpuBuffer
             if (MapState != GpuBufferMapState.Unmapped)
                 throw new GpuException("Buffer is already mapped or pending.");
 
+            if (offset > Size)
+                throw new GpuException($"MapAsync offset ({offset}) exceeds buffer size ({Size}).");
             actualSize = size ?? (Size - offset);
+            if (actualSize > Size - offset)
+                throw new GpuException($"MapAsync range ({offset}..+{actualSize}) exceeds buffer size ({Size}).");
             gen = ++_mapGen;
             MapState = GpuBufferMapState.Pending;
             handle = _handle;
         }
 
         var box = _device.RentAsyncBox();
-        StartBufferMap(handle, mode, offset, actualSize, box);
+        var handedToWait = false;
         try
         {
+            StartBufferMap(handle, mode, offset, actualSize, box);
+            handedToWait = true;
             var res = await _device.WaitAsyncOp(box, () =>
             {
                 lock (_mapLock)
@@ -2015,6 +2048,8 @@ public sealed class NativeGpuBuffer : IGpuBuffer
         }
         catch
         {
+            if (!handedToWait)
+                _device.ReturnAsyncBox(box);
             lock (_mapLock)
             {
                 if (_mapGen == gen && MapState == GpuBufferMapState.Pending)
@@ -2065,7 +2100,12 @@ public sealed class NativeGpuBuffer : IGpuBuffer
         {
             if (MapState != GpuBufferMapState.Mapped)
                 throw new GpuException("Buffer is not mapped.");
-            actualSize = size ?? (_mapOffset + _mapSize - offset);
+            if (offset < _mapOffset || offset - _mapOffset > _mapSize)
+                throw new GpuException($"Mapped range offset ({offset}) is outside mapped region ({_mapOffset}..+{_mapSize}).");
+            var avail = _mapSize - (offset - _mapOffset);
+            actualSize = size ?? avail;
+            if (actualSize > avail)
+                throw new GpuException($"Mapped range ({offset}..+{actualSize}) exceeds mapped region ({_mapOffset}..+{_mapSize}).");
             if (actualSize == 0)
             {
                 length = 0;
@@ -2447,7 +2487,17 @@ internal struct BindGroupLayoutCache
 
     public void DisposeAll()
     {
-        var items = Interlocked.Exchange(ref _items, null);
+        NativeGpuBindGroupLayout?[]? items;
+        var sync = Volatile.Read(ref _lock);
+        if (sync is not null)
+        {
+            lock (sync)
+                items = Interlocked.Exchange(ref _items, null);
+        }
+        else
+        {
+            items = Interlocked.Exchange(ref _items, null);
+        }
         if (items is null) return;
         for (var i = 0; i < items.Length; i++)
             Interlocked.Exchange(ref items[i], null)?.DisposeOwned();
@@ -3079,6 +3129,7 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
     private readonly List<NativeGpuTextureView> _frameViews = [];
     private nint _surface;
     private nint _surfaceDevice;
+    private NativeGpuDevice? _surfaceDeviceOwner;
     private nint _currentTexHandle;
     private uint[] _viewFormats = [];
     private WgpuSurfaceConfiguration _surfaceConfig;
@@ -3153,9 +3204,15 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
         ReleaseSurfaceTextureHandle();
         if (devHandle != _surfaceDevice)
         {
+            if (!dev.TryAddCallbackRef())
+                throw new GpuException("configure: device has been disposed");
             wgpuDeviceAddRef(devHandle);
-            if (_surfaceDevice != 0) wgpuDeviceRelease(_surfaceDevice);
+            var prevHandle = _surfaceDevice;
+            var prevOwner = _surfaceDeviceOwner;
             _surfaceDevice = devHandle;
+            _surfaceDeviceOwner = dev;
+            if (prevHandle != 0) wgpuDeviceRelease(prevHandle);
+            prevOwner?.ReleaseCallbackRef();
         }
 
         _surfaceConfig = new WgpuSurfaceConfiguration
@@ -3200,6 +3257,9 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
         var surf = Volatile.Read(ref _surface);
         if (surf == 0)
             throw new GpuException("getCurrentTexture: surface has been destroyed");
+
+        if (_currentTexHandle != 0 && _currentTexture is not null)
+            return _currentTexture;
 
         if (_currentTexHandle == 0)
         {
@@ -3299,7 +3359,9 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
         _configured = false;
         _needsReconfigure = false;
         var d = Interlocked.Exchange(ref _surfaceDevice, 0);
+        var owner = Interlocked.Exchange(ref _surfaceDeviceOwner, null);
         if (d != 0) wgpuDeviceRelease(d);
+        owner?.ReleaseCallbackRef();
         _surfaceConfig.Device = 0;
     }
 
