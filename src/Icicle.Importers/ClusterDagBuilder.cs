@@ -1,3 +1,4 @@
+using System.Buffers;
 using Icicle.Render.Pools;
 
 namespace Icicle.Importers;
@@ -104,8 +105,8 @@ public static class ClusterDagBuilder
         public required int LodLevel { get; init; }
         public required bool IsLeaf { get; init; }
         public bool IsRoot = true;
-        public required int GroupId { get; init; }
-        public required int CreatedGroupId { get; init; }
+        public required int GroupId { get; set; }
+        public required int CreatedGroupId { get; set; }
         public int ParentGroupId;
         public int LocalPageId;
         public int ChildPageId = PageChildNone;
@@ -406,39 +407,59 @@ public static class ClusterDagBuilder
     private static double Hypot3(double dx, double dy, double dz) =>
         Math.Sqrt(dx * dx + dy * dy + dz * dz);
 
+    private readonly record struct GroupSimplifyOutput(
+        DagCluster[] Children,
+        Sphere GroupSphere,
+        float GroupError,
+        List<DagCluster> Parents);
+
     private static (uint[] Indices, float[] Positions, uint[] Vertices) CompactTriangles(
         ReadOnlySpan<uint> meshIndices,
-        DagVertices mesh)
+        float[] meshPositions,
+        uint[] localOf)
     {
         uint[] indices = new uint[meshIndices.Length];
-        uint[] used = new uint[meshIndices.Length];
-        uint[] localOf = mesh.LocalOf;
-        int count = 0;
-        for (int i = 0; i < meshIndices.Length; i++)
+        uint[] used = ArrayPool<uint>.Shared.Rent(meshIndices.Length);
+        try
         {
-            uint v = meshIndices[i];
-            if (localOf[v] == 0)
+            int count = 0;
+            for (int i = 0; i < meshIndices.Length; i++)
             {
-                used[count++] = v;
-                localOf[v] = (uint)count;
+                uint v = meshIndices[i];
+                if (localOf[v] == 0)
+                {
+                    used[count++] = v;
+                    localOf[v] = (uint)count;
+                }
+                indices[i] = localOf[v] - 1u;
             }
-            indices[i] = localOf[v] - 1u;
-        }
 
-        float[] positions = new float[count * 3];
-        uint[] vertices = new uint[count];
-        for (int i = 0; i < count; i++)
-        {
-            uint v = used[i];
-            vertices[i] = v;
-            localOf[v] = 0;
-            int src = (int)v * 3;
-            int dst = i * 3;
-            positions[dst] = mesh.Positions[src];
-            positions[dst + 1] = mesh.Positions[src + 1];
-            positions[dst + 2] = mesh.Positions[src + 2];
+            float[] positions = new float[count * 3];
+            uint[] vertices = new uint[count];
+            for (int i = 0; i < count; i++)
+            {
+                uint v = used[i];
+                vertices[i] = v;
+                localOf[v] = 0;
+                int src = (int)v * 3;
+                int dst = i * 3;
+                positions[dst] = meshPositions[src];
+                positions[dst + 1] = meshPositions[src + 1];
+                positions[dst + 2] = meshPositions[src + 2];
+            }
+            return (indices, positions, vertices);
         }
-        return (indices, positions, vertices);
+        finally
+        {
+            ArrayPool<uint>.Shared.Return(used);
+        }
+    }
+
+    private static int GetSharedWeight(int[] offsets, int[] neighbors, int[] weights, int u, int v)
+    {
+        int start = offsets[u], end = offsets[u + 1];
+        int idx = Array.BinarySearch(neighbors, start, end - start, v);
+        return idx >= 0 ? weights[idx] : 0;
     }
 
     private static List<List<int>> PartitionClusters(List<DagCluster> frontier, uint[] posRemap)
@@ -453,52 +474,107 @@ public static class ClusterDagBuilder
 
         int corners = 0;
         for (int i = 0; i < n; i++) corners += frontier[i].Triangles.Length;
-        int[] edges = new int[corners * 2];
-        int[] owners = new int[corners];
-        int edgeCount = 0;
-
-        for (int fi = 0; fi < n; fi++)
+        int[] edges = ArrayPool<int>.Shared.Rent(corners * 2);
+        int[] owners = ArrayPool<int>.Shared.Rent(corners);
+        int[] adjOffsets = new int[n + 1];
+        int[] adjNeighbors;
+        int[] adjWeights;
+        try
         {
-            uint[] verts = frontier[fi].Vertices;
-            byte[] tris = frontier[fi].Triangles;
-            for (int i = 0; i < tris.Length; i++)
+            int edgeCount = 0;
+            for (int fi = 0; fi < n; fi++)
             {
-                uint a = posRemap[verts[tris[i]]];
-                uint b = posRemap[verts[tris[i % 3 == 2 ? i - 2 : i + 1]]];
-                if (a == b) continue;
-                edges[edgeCount * 2] = (int)(a < b ? a : b);
-                edges[edgeCount * 2 + 1] = (int)(a < b ? b : a);
-                owners[edgeCount++] = fi;
+                uint[] verts = frontier[fi].Vertices;
+                byte[] tris = frontier[fi].Triangles;
+                for (int i = 0; i < tris.Length; i++)
+                {
+                    uint a = posRemap[verts[tris[i]]];
+                    uint b = posRemap[verts[tris[i % 3 == 2 ? i - 2 : i + 1]]];
+                    if (a == b) continue;
+                    edges[edgeCount * 2] = (int)(a < b ? a : b);
+                    edges[edgeCount * 2 + 1] = (int)(a < b ? b : a);
+                    owners[edgeCount++] = fi;
+                }
+            }
+
+            (uint[] ids, uint[] first) = RowIds.Compute(edges.AsSpan(0, edgeCount * 2), 2);
+            int[] last = ArrayPool<int>.Shared.Rent(first.Length);
+            int[] before = ArrayPool<int>.Shared.Rent(edgeCount);
+            ulong[] pairs = ArrayPool<ulong>.Shared.Rent(Math.Max(16, edgeCount * 2));
+            try
+            {
+                Array.Fill(last, -1, 0, first.Length);
+                int pairCount = 0;
+                for (int e = 0; e < edgeCount; e++)
+                {
+                    int v = owners[e];
+                    uint eid = ids[e];
+                    int tail = last[eid];
+                    if (tail >= 0 && owners[tail] == v) continue;
+                    for (int o = tail; o >= 0; o = before[o])
+                    {
+                        int u = owners[o];
+                        if (pairCount + 2 > pairs.Length)
+                        {
+                            ulong[] grown = ArrayPool<ulong>.Shared.Rent(pairs.Length * 2);
+                            Array.Copy(pairs, grown, pairCount);
+                            ArrayPool<ulong>.Shared.Return(pairs);
+                            pairs = grown;
+                        }
+                        pairs[pairCount++] = ((ulong)(uint)v << 32) | (uint)u;
+                        pairs[pairCount++] = ((ulong)(uint)u << 32) | (uint)v;
+                    }
+                    before[e] = tail;
+                    last[eid] = e;
+                }
+
+                if (pairCount == 0)
+                {
+                    adjNeighbors = [];
+                    adjWeights = [];
+                }
+                else
+                {
+                    Array.Sort(pairs, 0, pairCount);
+                    int unique = 1;
+                    for (int i = 1; i < pairCount; i++)
+                    {
+                        if (pairs[i] != pairs[i - 1])
+                            unique++;
+                    }
+                    adjNeighbors = new int[unique];
+                    adjWeights = new int[unique];
+                    int wIdx = 0;
+                    int cur = 0;
+                    while (cur < pairCount)
+                    {
+                        ulong key = pairs[cur];
+                        int end = cur + 1;
+                        while (end < pairCount && pairs[end] == key)
+                            end++;
+                        int u = (int)(key >> 32);
+                        int v = (int)key;
+                        adjOffsets[u + 1]++;
+                        adjNeighbors[wIdx] = v;
+                        adjWeights[wIdx] = end - cur;
+                        wIdx++;
+                        cur = end;
+                    }
+                    for (int i = 0; i < n; i++)
+                        adjOffsets[i + 1] += adjOffsets[i];
+                }
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(last);
+                ArrayPool<int>.Shared.Return(before);
+                ArrayPool<ulong>.Shared.Return(pairs);
             }
         }
-
-        if (edgeCount * 2 != edges.Length)
-            Array.Resize(ref edges, edgeCount * 2);
-
-        (uint[] ids, uint[] first) = RowIds.Compute(edges, 2);
-        var adj = new Dictionary<int, int>[n];
-        for (int i = 0; i < n; i++) adj[i] = [];
-
-        int[] last = new int[first.Length];
-        Array.Fill(last, -1);
-        int[] before = new int[edgeCount];
-
-        for (int e = 0; e < edgeCount; e++)
+        finally
         {
-            int v = owners[e];
-            uint eid = ids[e];
-            int tail = last[eid];
-            if (tail >= 0 && owners[tail] == v) continue;
-            var adjV = adj[v];
-            for (int o = tail; o >= 0; o = before[o])
-            {
-                int u = owners[o];
-                int shared = adjV.GetValueOrDefault(u) + 1;
-                adjV[u] = shared;
-                adj[u][v] = shared;
-            }
-            before[e] = tail;
-            last[eid] = e;
+            ArrayPool<int>.Shared.Return(edges);
+            ArrayPool<int>.Shared.Return(owners);
         }
 
         double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
@@ -517,108 +593,171 @@ public static class ClusterDagBuilder
         double extX = Math.Max(maxX - minX, 1e-6);
         double extY = Math.Max(maxY - minY, 1e-6);
         double extZ = Math.Max(maxZ - minZ, 1e-6);
-        double aabbDiag = Math.Max(Hypot3(maxX - minX, maxY - minY, maxZ - minZ), 1e-6);
 
-        uint[] morton = new uint[n];
-        int[] order = new int[n];
+        ulong[] mortonKeys = new ulong[n];
         for (int i = 0; i < n; i++)
         {
             var s = frontier[i].CullSphere;
-            morton[i] = Morton30((s.X - minX) / extX, (s.Y - minY) / extY, (s.Z - minZ) / extZ);
-            order[i] = i;
+            uint code = Morton30((s.X - minX) / extX, (s.Y - minY) / extY, (s.Z - minZ) / extZ);
+            mortonKeys[i] = ((ulong)code << 32) | (uint)i;
         }
-        Array.Sort(order, (a, b) =>
-        {
-            int cmp = morton[a].CompareTo(morton[b]);
-            return cmp != 0 ? cmp : a.CompareTo(b);
-        });
+        Array.Sort(mortonKeys);
+
+        int[] order = new int[n];
         int[] rank = new int[n];
-        for (int i = 0; i < n; i++) rank[order[i]] = i;
+        int[] prevAlive = new int[n];
+        int[] nextAlive = new int[n];
+        for (int i = 0; i < n; i++)
+        {
+            int idx = (int)mortonKeys[i];
+            order[i] = idx;
+            rank[idx] = i;
+            prevAlive[i] = i - 1;
+            nextAlive[i] = i + 1 < n ? i + 1 : -1;
+        }
 
         bool[] assigned = new bool[n];
         int[] remainingDeg = new int[n];
-        for (int i = 0; i < n; i++) remainingDeg[i] = adj[i].Count;
+        var seedQueue = new PriorityQueue<int, long>(n);
+        for (int i = 0; i < n; i++)
+        {
+            int deg = adjOffsets[i + 1] - adjOffsets[i];
+            remainingDeg[i] = deg;
+            seedQueue.Enqueue(i, ((long)deg << 32) | (uint)rank[i]);
+        }
 
-        var groups = new List<List<int>>();
-        var candidateShared = new Dictionary<int, int>();
+        int[] candShared = new int[n];
+        int[] candStamp = new int[n];
+        var candList = new List<int>(16);
+        int stamp = 0;
+        var groups = new List<List<int>>((n + TargetGroupSize - 1) / TargetGroupSize);
         int remaining = n;
+        int lastRank = 0;
+        const int FallbackWindow = 64;
+
+        void MarkAssigned(int idx)
+        {
+            assigned[idx] = true;
+            remaining--;
+            int r = rank[idx];
+            int prev = prevAlive[r];
+            int next = nextAlive[r];
+            if (prev >= 0) nextAlive[prev] = next;
+            if (next >= 0) prevAlive[next] = prev;
+            lastRank = r;
+            int aStart = adjOffsets[idx], aEnd = adjOffsets[idx + 1];
+            for (int k = aStart; k < aEnd; k++)
+            {
+                int nb = adjNeighbors[k];
+                if (assigned[nb]) continue;
+                int nd = --remainingDeg[nb];
+                seedQueue.Enqueue(nb, ((long)nd << 32) | (uint)rank[nb]);
+            }
+        }
+
         while (remaining > 0)
         {
-            int seed = -1;
-            int bestDeg = int.MaxValue;
-            for (int oi = 0; oi < n; oi++)
+            int seed;
+            while (true)
             {
-                int idx = order[oi];
-                if (assigned[idx]) continue;
-                int deg = remainingDeg[idx];
-                if (deg < bestDeg)
+                seedQueue.TryDequeue(out int idx, out long prio);
+                if (!assigned[idx] && (int)(prio >> 32) == remainingDeg[idx])
                 {
-                    bestDeg = deg;
                     seed = idx;
-                    if (deg <= 1) break;
+                    break;
                 }
             }
 
             var group = new List<int>(TargetGroupSize) { seed };
-            assigned[seed] = true;
-            remaining--;
-            foreach (int nb in adj[seed].Keys) remainingDeg[nb]--;
+            MarkAssigned(seed);
 
             var seedSphere = frontier[seed].CullSphere;
             double sumX = seedSphere.X, sumY = seedSphere.Y, sumZ = seedSphere.Z;
 
             while (group.Count < TargetGroupSize && remaining > 0)
             {
-                double cx = sumX / group.Count;
-                double cy = sumY / group.Count;
-                double cz = sumZ / group.Count;
+                double invCount = 1.0 / group.Count;
+                double cx = sumX * invCount;
+                double cy = sumY * invCount;
+                double cz = sumZ * invCount;
 
-                candidateShared.Clear();
-                foreach (int u in group)
+                stamp++;
+                candList.Clear();
+                for (int gi = 0; gi < group.Count; gi++)
                 {
-                    foreach (var (nb, w) in adj[u])
+                    int u = group[gi];
+                    int aStart = adjOffsets[u], aEnd = adjOffsets[u + 1];
+                    for (int k = aStart; k < aEnd; k++)
                     {
-                        if (!assigned[nb])
-                            candidateShared[nb] = candidateShared.GetValueOrDefault(nb) + w;
+                        int nb = adjNeighbors[k];
+                        if (assigned[nb]) continue;
+                        if (candStamp[nb] != stamp)
+                        {
+                            candStamp[nb] = stamp;
+                            candShared[nb] = adjWeights[k];
+                            candList.Add(nb);
+                        }
+                        else
+                        {
+                            candShared[nb] += adjWeights[k];
+                        }
                     }
                 }
 
                 int best = -1;
-                if (candidateShared.Count > 0)
+                if (candList.Count > 0)
                 {
-                    double bestScore = double.NegativeInfinity;
-                    foreach (var (cand, shared) in candidateShared)
+                    int bestShared = -1;
+                    double bestDistSq = double.PositiveInfinity;
+                    for (int ci = 0; ci < candList.Count; ci++)
                     {
+                        int cand = candList[ci];
+                        int shared = candShared[cand];
+                        if (shared < bestShared) continue;
                         var p = frontier[cand].CullSphere;
-                        double score = 1000.0 * shared - Hypot3(p.X - cx, p.Y - cy, p.Z - cz) / aabbDiag;
-                        if (score > bestScore || (score == bestScore && cand < best))
+                        double dx = p.X - cx, dy = p.Y - cy, dz = p.Z - cz;
+                        double dSq = dx * dx + dy * dy + dz * dz;
+                        if (shared > bestShared || dSq < bestDistSq || (dSq == bestDistSq && cand < best))
                         {
-                            bestScore = score;
+                            bestShared = shared;
+                            bestDistSq = dSq;
                             best = cand;
                         }
                     }
                 }
                 else
                 {
-                    double bestDist = double.PositiveInfinity;
-                    for (int oi = 0; oi < n; oi++)
+                    double bestDistSq = double.PositiveInfinity;
+                    int step = 0;
+                    for (int r = prevAlive[lastRank]; r >= 0 && step < FallbackWindow; r = prevAlive[r], step++)
                     {
-                        int cand = order[oi];
-                        if (assigned[cand]) continue;
+                        int cand = order[r];
                         var p = frontier[cand].CullSphere;
-                        double d = Hypot3(p.X - cx, p.Y - cy, p.Z - cz);
-                        if (d < bestDist || (d == bestDist && rank[cand] < rank[best]))
+                        double dx = p.X - cx, dy = p.Y - cy, dz = p.Z - cz;
+                        double dSq = dx * dx + dy * dy + dz * dz;
+                        if (dSq < bestDistSq || (dSq == bestDistSq && r < rank[best]))
                         {
-                            bestDist = d;
+                            bestDistSq = dSq;
+                            best = cand;
+                        }
+                    }
+                    step = 0;
+                    for (int r = nextAlive[lastRank]; r >= 0 && step < FallbackWindow; r = nextAlive[r], step++)
+                    {
+                        int cand = order[r];
+                        var p = frontier[cand].CullSphere;
+                        double dx = p.X - cx, dy = p.Y - cy, dz = p.Z - cz;
+                        double dSq = dx * dx + dy * dy + dz * dz;
+                        if (dSq < bestDistSq || (dSq == bestDistSq && r < rank[best]))
+                        {
+                            bestDistSq = dSq;
                             best = cand;
                         }
                     }
                 }
 
                 group.Add(best);
-                assigned[best] = true;
-                remaining--;
-                foreach (int nb in adj[best].Keys) remainingDeg[nb]--;
+                MarkAssigned(best);
                 var bs = frontier[best].CullSphere;
                 sumX += bs.X; sumY += bs.Y; sumZ += bs.Z;
             }
@@ -641,7 +780,7 @@ public static class ClusterDagBuilder
                 {
                     int bestG = 0;
                     int bestShared = -1;
-                    double bestDist = double.PositiveInfinity;
+                    double bestDistSq = double.PositiveInfinity;
                     var sc = frontier[s].CullSphere;
                     for (int gi = 0; gi < merged.Count; gi++)
                     {
@@ -650,15 +789,17 @@ public static class ClusterDagBuilder
                         double gx = 0, gy = 0, gz = 0;
                         foreach (int u in g)
                         {
-                            shared += adj[s].GetValueOrDefault(u);
+                            shared += GetSharedWeight(adjOffsets, adjNeighbors, adjWeights, s, u);
                             var c = frontier[u].CullSphere;
                             gx += c.X; gy += c.Y; gz += c.Z;
                         }
-                        double d = Hypot3(sc.X - gx / g.Count, sc.Y - gy / g.Count, sc.Z - gz / g.Count);
-                        if (shared > bestShared || (shared == bestShared && d < bestDist))
+                        double inv = 1.0 / g.Count;
+                        double dx = sc.X - gx * inv, dy = sc.Y - gy * inv, dz = sc.Z - gz * inv;
+                        double dSq = dx * dx + dy * dy + dz * dz;
+                        if (shared > bestShared || (shared == bestShared && dSq < bestDistSq))
                         {
                             bestShared = shared;
-                            bestDist = d;
+                            bestDistSq = dSq;
                             bestG = gi;
                         }
                     }
@@ -673,7 +814,8 @@ public static class ClusterDagBuilder
 
     private static List<DagCluster> BuildSectionClusters(
         ReadOnlySpan<uint> meshIndices,
-        DagVertices mesh,
+        float[] meshPositions,
+        uint[] localOf,
         int lodLevel,
         bool isLeaf,
         Sphere? lodSphere,
@@ -683,7 +825,7 @@ public static class ClusterDagBuilder
         if (meshIndices.Length == 0)
             return [];
 
-        var (indices, positions, vertices) = CompactTriangles(meshIndices, mesh);
+        var (indices, positions, vertices) = CompactTriangles(meshIndices, meshPositions, localOf);
         var built = MeshOptimizer.BuildMeshletsFlex(
             indices,
             positions,
@@ -731,11 +873,11 @@ public static class ClusterDagBuilder
         return result;
     }
 
-    private static Sphere MergeLodSpheres(List<DagCluster> children)
+    private static Sphere MergeLodSpheres(ReadOnlySpan<DagCluster> children)
     {
-        float[] centers = new float[children.Count * 3];
-        float[] radii = new float[children.Count];
-        for (int i = 0; i < children.Count; i++)
+        float[] centers = new float[children.Length * 3];
+        float[] radii = new float[children.Length];
+        for (int i = 0; i < children.Length; i++)
         {
             var s = children[i].LodSphere;
             centers[i * 3] = s.X;
@@ -744,8 +886,8 @@ public static class ClusterDagBuilder
             radii[i] = s.R;
         }
 
-        var (cx, cy, cz, r) = MeshOptimizer.ComputeSphereBounds(centers, radii, children.Count);
-        for (int i = 0; i < children.Count; i++)
+        var (cx, cy, cz, r) = MeshOptimizer.ComputeSphereBounds(centers, radii, children.Length);
+        for (int i = 0; i < children.Length; i++)
         {
             var cs = children[i].LodSphere;
             double needed = Hypot3((double)cs.X - cx, (double)cs.Y - cy, (double)cs.Z - cz) + cs.R;
@@ -759,7 +901,8 @@ public static class ClusterDagBuilder
         MeshSourceSection section,
         DagVertices mesh)
     {
-        var leaves = BuildSectionClusters(section.Indices, mesh, 0, isLeaf: true, lodSphere: null, lodError: 0f, rawGroupId: 0);
+        float[] meshPositions = mesh.Positions;
+        var leaves = BuildSectionClusters(section.Indices, meshPositions, mesh.LocalOf, 0, isLeaf: true, lodSphere: null, lodError: 0f, rawGroupId: 0);
         int leafCount = leaves.Count;
         if (leafCount <= 1)
             return (leaves, leafCount);
@@ -767,6 +910,7 @@ public static class ClusterDagBuilder
         var allClusters = new List<DagCluster>(leaves);
         var frontier = leaves;
         uint[] posRemap = mesh.PosRemap;
+        int vertexCount = posRemap.Length;
         byte[] crossSectionPos = mesh.CrossSectionPos;
         int[] posGroupCount = mesh.PosGroupCount;
         int[] posLastGroup = mesh.PosLastGroup;
@@ -795,28 +939,42 @@ public static class ClusterDagBuilder
                 }
             }
 
-            var nextFrontier = new List<DagCluster>();
-            foreach (var g in groups)
+            int childLod = level + 1;
+            var currentFrontier = frontier;
+            var outputs = new GroupSimplifyOutput?[groups.Count];
+
+            GroupSimplifyOutput? SimplifyGroup(int gi, uint[] localOf)
             {
-                var children = new List<DagCluster>(g.Count);
+                var g = groups[gi];
+                var children = new DagCluster[g.Count];
                 int totalIdx = 0;
-                foreach (int fi in g)
+                for (int i = 0; i < g.Count; i++)
                 {
-                    var c = frontier[fi];
-                    children.Add(c);
+                    var c = currentFrontier[g[i]];
+                    children[i] = c;
                     totalIdx += c.Triangles.Length;
                 }
-                if (totalIdx == 0) continue;
+                if (totalIdx == 0) return null;
 
-                uint[] groupIndices = new uint[totalIdx];
-                int at = 0;
-                foreach (var c in children)
+                uint[] groupIndices = ArrayPool<uint>.Shared.Rent(totalIdx);
+                uint[] compIndices;
+                float[] compPositions;
+                uint[] compVertices;
+                try
                 {
-                    for (int i = 0; i < c.Triangles.Length; i++)
-                        groupIndices[at++] = c.Vertices[c.Triangles[i]];
+                    int at = 0;
+                    foreach (var c in children)
+                    {
+                        for (int i = 0; i < c.Triangles.Length; i++)
+                            groupIndices[at++] = c.Vertices[c.Triangles[i]];
+                    }
+                    (compIndices, compPositions, compVertices) = CompactTriangles(groupIndices.AsSpan(0, totalIdx), meshPositions, localOf);
+                }
+                finally
+                {
+                    ArrayPool<uint>.Shared.Return(groupIndices);
                 }
 
-                var (compIndices, compPositions, compVertices) = CompactTriangles(groupIndices, mesh);
                 byte[] locked = new byte[compVertices.Length];
                 for (int i = 0; i < locked.Length; i++)
                 {
@@ -825,7 +983,7 @@ public static class ClusterDagBuilder
                         locked[i] = 1;
                 }
 
-                int targetIndices = Math.Max(3, (int)Math.Floor((groupIndices.Length / 3.0) * SimplifyRatio) * 3);
+                int targetIndices = Math.Max(3, (int)Math.Floor((totalIdx / 3.0) * SimplifyRatio) * 3);
                 var (simplified, rawError) = MeshOptimizer.SimplifyWithAttributes(
                     compIndices,
                     compPositions,
@@ -837,8 +995,8 @@ public static class ClusterDagBuilder
                     lockBorder: true,
                     regularize: true);
 
-                if (simplified.Length == 0 || simplified.Length >= (int)Math.Floor(groupIndices.Length * StallRatio))
-                    continue;
+                if (simplified.Length == 0 || simplified.Length >= (int)Math.Floor(totalIdx * StallRatio))
+                    return null;
 
                 Sphere groupSphere = MergeLodSpheres(children);
                 float maxChildError = 0f;
@@ -850,29 +1008,75 @@ public static class ClusterDagBuilder
                 float simplifyError = float.IsFinite(rawError) && rawError > 0f ? rawError : 0f;
                 float groupError = (float)Math.Max((double)maxChildError + simplifyError, maxChildError);
 
-                int rawGroupId = nextGroupId++;
-                foreach (var child in children)
+                uint[] remapped = ArrayPool<uint>.Shared.Rent(simplified.Length);
+                List<DagCluster> parents;
+                try
                 {
-                    child.ParentSphere = groupSphere;
-                    child.ParentError = groupError;
+                    for (int i = 0; i < simplified.Length; i++)
+                        remapped[i] = compVertices[simplified[i]];
+                    parents = BuildSectionClusters(
+                        remapped.AsSpan(0, simplified.Length),
+                        meshPositions,
+                        localOf,
+                        childLod,
+                        isLeaf: false,
+                        lodSphere: groupSphere,
+                        lodError: groupError,
+                        rawGroupId: 0);
+                }
+                finally
+                {
+                    ArrayPool<uint>.Shared.Return(remapped);
+                }
+
+                return new GroupSimplifyOutput(children, groupSphere, groupError, parents);
+            }
+
+            if (ImporterParallel.CanParallelize && groups.Count > 1)
+            {
+                ImporterParallel.For(
+                    0,
+                    groups.Count,
+                    () =>
+                    {
+                        uint[] buf = ArrayPool<uint>.Shared.Rent(vertexCount);
+                        Array.Clear(buf, 0, vertexCount);
+                        return buf;
+                    },
+                    (gi, localOf) =>
+                    {
+                        outputs[gi] = SimplifyGroup(gi, localOf);
+                        return localOf;
+                    },
+                    static buf => ArrayPool<uint>.Shared.Return(buf));
+            }
+            else
+            {
+                for (int gi = 0; gi < groups.Count; gi++)
+                    outputs[gi] = SimplifyGroup(gi, mesh.LocalOf);
+            }
+
+            var nextFrontier = new List<DagCluster>();
+            for (int gi = 0; gi < outputs.Length; gi++)
+            {
+                if (outputs[gi] is not GroupSimplifyOutput res)
+                    continue;
+                int rawGroupId = nextGroupId++;
+                foreach (var child in res.Children)
+                {
+                    child.ParentSphere = res.GroupSphere;
+                    child.ParentError = res.GroupError;
                     child.IsRoot = false;
                     child.ParentGroupId = rawGroupId;
                 }
-
-                uint[] remapped = new uint[simplified.Length];
-                for (int i = 0; i < simplified.Length; i++)
-                    remapped[i] = compVertices[simplified[i]];
-
-                var parents = BuildSectionClusters(
-                    remapped,
-                    mesh,
-                    level + 1,
-                    isLeaf: false,
-                    lodSphere: groupSphere,
-                    lodError: groupError,
-                    rawGroupId: rawGroupId);
-                allClusters.AddRange(parents);
-                nextFrontier.AddRange(parents);
+                int maskedGroup = rawGroupId & 0xffff;
+                foreach (var parent in res.Parents)
+                {
+                    parent.GroupId = maskedGroup;
+                    parent.CreatedGroupId = rawGroupId;
+                }
+                allClusters.AddRange(res.Parents);
+                nextFrontier.AddRange(res.Parents);
             }
 
             foreach (uint pid in touchedPos)

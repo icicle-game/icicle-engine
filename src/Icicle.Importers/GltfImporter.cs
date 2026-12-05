@@ -271,28 +271,42 @@ public static partial class GltfImporter
             return (true, tc);
         }
 
-        // Bake requested PNG/JPEG textures as full-page wrapped mipmapped textures.
-        foreach (var (index, colorSpaceStr, texName) in textureOrder)
+        // Bake requested PNG/JPEG textures as full-page wrapped mipmapped textures (parallelized when multiple).
+        if (textureOrder.Count > 0)
         {
-            GltfTexture? tex = index >= 0 && index < doc.Textures.Count ? doc.Textures[index] : null;
-            GltfImage? img = tex?.Source is int si && si >= 0 && si < doc.Images.Count ? doc.Images[si] : null;
-            if (img?.Bytes is null || (img.MimeType != "image/png" && img.MimeType != "image/jpeg"))
+            var bakedTextures = new byte[]?[textureOrder.Count];
+            var invalidTexture = new bool[textureOrder.Count];
+            ImporterParallel.For(0, textureOrder.Count, ti =>
             {
-                Warn($"texture/{index} is not a PNG or JPEG image; not imported.");
-                continue;
+                var (index, colorSpaceStr, texName) = textureOrder[ti];
+                GltfTexture? tex = index >= 0 && index < doc.Textures.Count ? doc.Textures[index] : null;
+                GltfImage? img = tex?.Source is int si && si >= 0 && si < doc.Images.Count ? doc.Images[si] : null;
+                if (img?.Bytes is not ReadOnlyMemory<byte> imgBytes || (img.MimeType != "image/png" && img.MimeType != "image/jpeg"))
+                {
+                    invalidTexture[ti] = true;
+                    return;
+                }
+                GltfSampler? samp = tex?.Sampler is int smi && smi >= 0 && smi < doc.Samplers.Count ? doc.Samplers[smi] : null;
+                bool clamp = samp is not null && samp.WrapS == WrapClampToEdge && samp.WrapT == WrapClampToEdge;
+                bool nearest = samp?.MagFilter == FilterNearest;
+                SamplerKind samplerKind = (nearest, clamp) switch
+                {
+                    (true, true) => SamplerKind.NearestClamp,
+                    (true, false) => SamplerKind.NearestRepeat,
+                    (false, true) => SamplerKind.LinearClamp,
+                    (false, false) => SamplerKind.LinearRepeat,
+                };
+                TextureColorSpace cs = BakedTextureCodec.ParseColorSpace(colorSpaceStr);
+                bakedTextures[ti] = ImageImporter.BakeWrappedTexture(texName, imgBytes.Span, cs, samplerKind);
+            });
+            for (int ti = 0; ti < textureOrder.Count; ti++)
+            {
+                var (index, _, texName) = textureOrder[ti];
+                if (invalidTexture[ti])
+                    Warn($"texture/{index} is not a PNG or JPEG image; not imported.");
+                else if (bakedTextures[ti] is byte[] baked)
+                    assets[texName] = baked;
             }
-            GltfSampler? samp = tex?.Sampler is int smi && smi >= 0 && smi < doc.Samplers.Count ? doc.Samplers[smi] : null;
-            bool clamp = samp is not null && samp.WrapS == WrapClampToEdge && samp.WrapT == WrapClampToEdge;
-            bool nearest = samp?.MagFilter == FilterNearest;
-            SamplerKind samplerKind = (nearest, clamp) switch
-            {
-                (true, true) => SamplerKind.NearestClamp,
-                (true, false) => SamplerKind.NearestRepeat,
-                (false, true) => SamplerKind.LinearClamp,
-                (false, false) => SamplerKind.LinearRepeat,
-            };
-            TextureColorSpace cs = BakedTextureCodec.ParseColorSpace(colorSpaceStr);
-            assets[texName] = ImageImporter.BakeWrappedTexture(texName, img.Bytes, cs, samplerKind);
         }
 
         var (orderedSceneNodes, ids) = BuildSceneIds(doc);

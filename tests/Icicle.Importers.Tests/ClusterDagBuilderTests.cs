@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Icicle.Render.Pools;
 
 namespace Icicle.Importers.Tests;
@@ -292,6 +293,56 @@ public sealed class ClusterDagBuilderTests
         ClusterDagResult b = ClusterDagBuilder.Build(source, new ClusterDagOptions(Streaming: true, PageClusterTarget: 8, RootPageClusterLimit: 8));
 
         Assert.Equal(a.Clusters, b.Clusters);
+        Assert.Equal(a.ClusterLod, b.ClusterLod);
+        Assert.Equal(a.ClusterVertices, b.ClusterVertices);
+        Assert.Equal(a.ClusterTriangles, b.ClusterTriangles);
+    }
+
+    [Fact]
+    public void BuildsDisconnectedMultiComponentMeshFastAndDeterministically()
+    {
+        const int triCount = 12_000;
+        var next = TestHelpers.CreateRng(9001);
+        float Rand() => next() / 4294967296f * 50f;
+
+        var positions = new float[triCount * 9];
+        var indices = new uint[triCount * 3];
+        for (int t = 0; t < triCount; t++)
+        {
+            float ox = Rand(), oy = Rand(), oz = Rand();
+            int p = t * 9;
+            positions[p] = ox; positions[p + 1] = oy; positions[p + 2] = oz;
+            positions[p + 3] = ox + 0.1f; positions[p + 4] = oy; positions[p + 5] = oz;
+            positions[p + 6] = ox; positions[p + 7] = oy + 0.1f; positions[p + 8] = oz;
+            uint v = (uint)(t * 3);
+            indices[t * 3] = v; indices[t * 3 + 1] = v + 1; indices[t * 3 + 2] = v + 2;
+        }
+
+        var source = new MeshSource(positions, [new MeshSourceSection("foliage", indices)]);
+        var sw = Stopwatch.StartNew();
+        ClusterDagResult a = ClusterDagBuilder.Build(source);
+        sw.Stop();
+
+        Assert.True(sw.ElapsedMilliseconds < 1_000, $"12k disconnected triangles DAG took {sw.ElapsedMilliseconds} ms.");
+        Assert.Single(a.Sections);
+        Assert.True(a.Sections[0].LeafClusterCount >= triCount / 42);
+        for (int c = 0; c < a.Sections[0].ClusterCount; c++)
+        {
+            uint vOff = a.Clusters[c * 4];
+            uint tOff = a.Clusters[c * 4 + 1];
+            uint vCount = a.Clusters[c * 4 + 2];
+            uint tCount = a.Clusters[c * 4 + 3];
+            Assert.InRange(vCount, 3u, (uint)ClusterDagBuilder.MaxClusterVertices);
+            Assert.InRange(tCount, 1u, (uint)ClusterDagBuilder.MaxClusterTriangles);
+            for (int t = 0; t < (int)tCount * 3; t++)
+                Assert.True(a.ClusterTriangles[tOff + t] < vCount);
+            float radius = a.ClusterBounds[c * 8 + 3];
+            Assert.True(float.IsFinite(radius) && radius > 0f);
+        }
+
+        ClusterDagResult b = ClusterDagBuilder.Build(source);
+        Assert.Equal(a.Clusters, b.Clusters);
+        Assert.Equal(a.ClusterBounds, b.ClusterBounds);
         Assert.Equal(a.ClusterLod, b.ClusterLod);
         Assert.Equal(a.ClusterVertices, b.ClusterVertices);
         Assert.Equal(a.ClusterTriangles, b.ClusterTriangles);

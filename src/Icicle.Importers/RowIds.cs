@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace Icicle.Importers;
 
 /// <summary>Deterministic hashing (with O(n log n) sort fallback) for integer rows of fixed width.</summary>
@@ -16,7 +18,7 @@ internal static class RowIds
     /// Numbers distinct rows of <paramref name="width"/> integers in order of first appearance.
     /// Returns per-row <c>Ids</c> and <c>First</c> (the row index where each id first appeared).
     /// </summary>
-    public static (uint[] Ids, uint[] First) Compute(int[] rows, int width)
+    public static (uint[] Ids, uint[] First) Compute(ReadOnlySpan<int> rows, int width)
     {
         int count = rows.Length / width;
         if (count == 0)
@@ -28,50 +30,59 @@ internal static class RowIds
         long needed = (long)count * 2L;
         while (size < needed)
             size <<= 1;
-        uint[] slots = new uint[size];
-        int mask = (int)(size - 1);
-        uint next = 0;
-        long collisions = 0;
-        long maxCollisions = (long)count * 8L;
-
-        for (int row = 0; row < count; row++)
+        int slotLen = (int)size;
+        uint[] slots = ArrayPool<uint>.Shared.Rent(slotLen);
+        try
         {
-            int at = row * width;
-            uint hash = 0;
-            for (int k = 0; k < width; k++)
-            {
-                hash = unchecked((hash ^ (uint)rows[at + k]) * 0x9e3779b1u);
-                hash ^= hash >> 15;
-            }
-            for (int slot = (int)(hash & (uint)mask); ; slot = (slot + 1) & mask)
-            {
-                uint stored = slots[slot];
-                if (stored == 0)
-                {
-                    ids[row] = next;
-                    first[next++] = (uint)row;
-                    slots[slot] = next;
-                    break;
-                }
-                uint id = stored - 1u;
-                int other = (int)first[id] * width;
-                int k = 0;
-                while (k < width && rows[other + k] == rows[at + k])
-                    k++;
-                if (k == width)
-                {
-                    ids[row] = id;
-                    break;
-                }
-                if (++collisions > maxCollisions)
-                    return ComputeBySorting(rows, width);
-            }
-        }
+            Array.Clear(slots, 0, slotLen);
+            int mask = slotLen - 1;
+            uint next = 0;
+            long collisions = 0;
+            long maxCollisions = (long)count * 8L;
 
-        if (next == (uint)first.Length)
+            for (int row = 0; row < count; row++)
+            {
+                int at = row * width;
+                uint hash = 0;
+                for (int k = 0; k < width; k++)
+                {
+                    hash = unchecked((hash ^ (uint)rows[at + k]) * 0x9e3779b1u);
+                    hash ^= hash >> 15;
+                }
+                for (int slot = (int)(hash & (uint)mask); ; slot = (slot + 1) & mask)
+                {
+                    uint stored = slots[slot];
+                    if (stored == 0)
+                    {
+                        ids[row] = next;
+                        first[next++] = (uint)row;
+                        slots[slot] = next;
+                        break;
+                    }
+                    uint id = stored - 1u;
+                    int other = (int)first[id] * width;
+                    int k = 0;
+                    while (k < width && rows[other + k] == rows[at + k])
+                        k++;
+                    if (k == width)
+                    {
+                        ids[row] = id;
+                        break;
+                    }
+                    if (++collisions > maxCollisions)
+                        return ComputeBySorting(rows.ToArray(), width);
+                }
+            }
+
+            if (next == (uint)first.Length)
+                return (ids, first);
+            Array.Resize(ref first, (int)next);
             return (ids, first);
-        Array.Resize(ref first, (int)next);
-        return (ids, first);
+        }
+        finally
+        {
+            ArrayPool<uint>.Shared.Return(slots);
+        }
     }
 
     private static (uint[] Ids, uint[] First) ComputeBySorting(int[] rows, int width)

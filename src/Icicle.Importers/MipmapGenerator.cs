@@ -1,4 +1,8 @@
+using System.Buffers;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Icicle.Importers;
 
@@ -56,44 +60,79 @@ public static class MipmapGenerator
         if (half == 0)
             return levels;
 
-        float[] light = new float[checked(half * half * 4)];
-        int levelIdx = 1;
-        for (int s = half; s > 0; s >>= 1, levelIdx++)
+        float[] lightA = ArrayPool<float>.Shared.Rent(checked(half * half * 4));
+        float[] lightB = half > 1 ? ArrayPool<float>.Shared.Rent(checked((half >> 1) * (half >> 1) * 4)) : [];
+        try
         {
-            byte[] dst = new byte[s * s * 4];
-            levels[levelIdx] = dst;
-            int rowStride = s * 8;
-            for (int y = 0; y < s; y++)
+            float[] srcLight = lightA;
+            float[] dstLight = lightA;
+            byte[] baseLevel = levels[0];
+            int levelIdx = 1;
+            for (int s = half; s > 0; s >>= 1, levelIdx++)
             {
-                for (int x = 0; x < s; x++)
+                byte[] dst = new byte[s * s * 4];
+                levels[levelIdx] = dst;
+                int size = s;
+                int rowStride = size * 8;
+                bool fromBase = size == half;
+                float[] curSrc = srcLight;
+                float[] curDst = dstLight;
+
+                void ProcessRow(int y)
                 {
-                    int from = (y * 2 * (s * 2) + x * 2) * 4;
-                    int below = from + rowStride;
-                    float r, g, b, a;
-                    if (s == half)
+                    ref float dstRef = ref MemoryMarshal.GetArrayDataReference(curDst);
+                    int srcRow = y * 2 * (size * 2) * 4;
+                    int dstRow = y * size * 4;
+                    if (fromBase)
                     {
-                        byte[] p = levels[0];
-                        r = Avg4(colorLut[p[from]], colorLut[p[from + 4]], colorLut[p[below]], colorLut[p[below + 4]]);
-                        g = Avg4(colorLut[p[from + 1]], colorLut[p[from + 5]], colorLut[p[below + 1]], colorLut[p[below + 5]]);
-                        b = Avg4(colorLut[p[from + 2]], colorLut[p[from + 6]], colorLut[p[below + 2]], colorLut[p[below + 6]]);
-                        a = Avg4(alphaLut[p[from + 3]], alphaLut[p[from + 7]], alphaLut[p[below + 3]], alphaLut[p[below + 7]]);
+                        for (int x = 0; x < size; x++)
+                        {
+                            int from = srcRow + x * 8;
+                            int below = from + rowStride;
+                            var v00 = Vector128.Create(colorLut[baseLevel[from]], colorLut[baseLevel[from + 1]], colorLut[baseLevel[from + 2]], alphaLut[baseLevel[from + 3]]);
+                            var v10 = Vector128.Create(colorLut[baseLevel[from + 4]], colorLut[baseLevel[from + 5]], colorLut[baseLevel[from + 6]], alphaLut[baseLevel[from + 7]]);
+                            var v01 = Vector128.Create(colorLut[baseLevel[below]], colorLut[baseLevel[below + 1]], colorLut[baseLevel[below + 2]], alphaLut[baseLevel[below + 3]]);
+                            var v11 = Vector128.Create(colorLut[baseLevel[below + 4]], colorLut[baseLevel[below + 5]], colorLut[baseLevel[below + 6]], alphaLut[baseLevel[below + 7]]);
+                            var avg = Avg4Simd(v00, v10, v01, v11);
+                            int outAt = dstRow + x * 4;
+                            avg.StoreUnsafe(ref dstRef, (nuint)outAt);
+                            WriteTexel(avg.GetElement(0), avg.GetElement(1), avg.GetElement(2), avg.GetElement(3), srgb, dst, outAt);
+                        }
                     }
                     else
                     {
-                        // Overwrites the previous level from behind.
-                        r = Avg4(light[from], light[from + 4], light[below], light[below + 4]);
-                        g = Avg4(light[from + 1], light[from + 5], light[below + 1], light[below + 5]);
-                        b = Avg4(light[from + 2], light[from + 6], light[below + 2], light[below + 6]);
-                        a = Avg4(light[from + 3], light[from + 7], light[below + 3], light[below + 7]);
+                        ref float srcRef = ref MemoryMarshal.GetArrayDataReference(curSrc);
+                        for (int x = 0; x < size; x++)
+                        {
+                            int from = srcRow + x * 8;
+                            int below = from + rowStride;
+                            var v00 = Vector128.LoadUnsafe(ref srcRef, (nuint)from);
+                            var v10 = Vector128.LoadUnsafe(ref srcRef, (nuint)(from + 4));
+                            var v01 = Vector128.LoadUnsafe(ref srcRef, (nuint)below);
+                            var v11 = Vector128.LoadUnsafe(ref srcRef, (nuint)(below + 4));
+                            var avg = Avg4Simd(v00, v10, v01, v11);
+                            int outAt = dstRow + x * 4;
+                            avg.StoreUnsafe(ref dstRef, (nuint)outAt);
+                            WriteTexel(avg.GetElement(0), avg.GetElement(1), avg.GetElement(2), avg.GetElement(3), srgb, dst, outAt);
+                        }
                     }
-                    int outAt = (y * s + x) * 4;
-                    light[outAt] = r;
-                    light[outAt + 1] = g;
-                    light[outAt + 2] = b;
-                    light[outAt + 3] = a;
-                    WriteTexel(r, g, b, a, srgb, dst, outAt);
                 }
+
+                if (size >= 64)
+                    ImporterParallel.For(0, size, ProcessRow);
+                else
+                    for (int y = 0; y < size; y++)
+                        ProcessRow(y);
+
+                srcLight = curDst;
+                dstLight = ReferenceEquals(curDst, lightA) ? lightB : lightA;
             }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(lightA);
+            if (lightB.Length > 0)
+                ArrayPool<float>.Shared.Return(lightB);
         }
 
         return levels;
@@ -171,58 +210,100 @@ public static class MipmapGenerator
 
         if (nearest)
         {
-            int[] cols = new int[size];
-            for (int x = 0; x < size; x++)
-                cols[x] = Math.Min((int)(uint)Math.Floor((x + 0.5) * width / size), width - 1) * 4;
-            for (int y = 0; y < size; y++)
+            int[] cols = ArrayPool<int>.Shared.Rent(size);
+            try
             {
-                int srcRow = Math.Min((int)(uint)Math.Floor((y + 0.5) * height / size), height - 1) * width * 4;
-                int dstRow = y * size * 4;
                 for (int x = 0; x < size; x++)
+                    cols[x] = Math.Min((int)(uint)Math.Floor((x + 0.5) * width / size), width - 1) * 4;
+                unsafe
                 {
-                    int s = srcRow + cols[x];
-                    int d = dstRow + x * 4;
-                    dst[d] = rgba[s];
-                    dst[d + 1] = rgba[s + 1];
-                    dst[d + 2] = rgba[s + 2];
-                    dst[d + 3] = rgba[s + 3];
+                    fixed (byte* pRgba = rgba)
+                    {
+                        nint srcPtr = (nint)pRgba;
+                        void NearestRow(int y)
+                        {
+                            byte* src = (byte*)srcPtr;
+                            int srcRow = Math.Min((int)(uint)Math.Floor((y + 0.5) * height / size), height - 1) * width * 4;
+                            int dstRow = y * size * 4;
+                            for (int x = 0; x < size; x++)
+                            {
+                                int s = srcRow + cols[x];
+                                int d = dstRow + x * 4;
+                                dst[d] = src[s];
+                                dst[d + 1] = src[s + 1];
+                                dst[d + 2] = src[s + 2];
+                                dst[d + 3] = src[s + 3];
+                            }
+                        }
+                        if (size >= 64) ImporterParallel.For(0, size, NearestRow);
+                        else for (int y = 0; y < size; y++) NearestRow(y);
+                    }
                 }
+            }
+            finally
+            {
+                ArrayPool<int>.Shared.Return(cols);
             }
             return;
         }
 
-        var columns = new Between[size];
-        for (int x = 0; x < size; x++)
-            columns[x] = new Between(x, width, size);
-
-        for (int y = 0; y < size; y++)
+        Between[] columns = ArrayPool<Between>.Shared.Rent(size);
+        try
         {
-            var ry = new Between(y, height, size);
-            int top = ry.A * width * 4;
-            int bottom = ry.B * width * 4;
-            double wy0 = 1.0 - ry.T;
-            double wy1 = ry.T;
-            int dstRow = y * size * 4;
             for (int x = 0; x < size; x++)
-            {
-                Between cx = columns[x];
-                int ca = cx.A * 4;
-                int cb = cx.B * 4;
-                double wx0 = 1.0 - cx.T;
-                double wx1 = cx.T;
-                int p00 = top + ca, p10 = top + cb, p01 = bottom + ca, p11 = bottom + cb;
+                columns[x] = new Between(x, width, size);
 
-                float r = Bilerp(colorLut[rgba[p00]], colorLut[rgba[p10]], colorLut[rgba[p01]], colorLut[rgba[p11]], wx0, wx1, wy0, wy1);
-                float g = Bilerp(colorLut[rgba[p00 + 1]], colorLut[rgba[p10 + 1]], colorLut[rgba[p01 + 1]], colorLut[rgba[p11 + 1]], wx0, wx1, wy0, wy1);
-                float b = Bilerp(colorLut[rgba[p00 + 2]], colorLut[rgba[p10 + 2]], colorLut[rgba[p01 + 2]], colorLut[rgba[p11 + 2]], wx0, wx1, wy0, wy1);
-                float a = Bilerp(alphaLut[rgba[p00 + 3]], alphaLut[rgba[p10 + 3]], alphaLut[rgba[p01 + 3]], alphaLut[rgba[p11 + 3]], wx0, wx1, wy0, wy1);
-                WriteTexel(r, g, b, a, srgb, dst, dstRow + x * 4);
+            unsafe
+            {
+                fixed (byte* pRgba = rgba)
+                {
+                    nint srcPtr = (nint)pRgba;
+                    void BilinearRow(int y)
+                    {
+                        byte* src = (byte*)srcPtr;
+                        var ry = new Between(y, height, size);
+                        int top = ry.A * width * 4;
+                        int bottom = ry.B * width * 4;
+                        double wy0 = 1.0 - ry.T;
+                        double wy1 = ry.T;
+                        int dstRow = y * size * 4;
+                        for (int x = 0; x < size; x++)
+                        {
+                            Between cx = columns[x];
+                            int ca = cx.A * 4;
+                            int cb = cx.B * 4;
+                            double wx0 = 1.0 - cx.T;
+                            double wx1 = cx.T;
+                            int p00 = top + ca, p10 = top + cb, p01 = bottom + ca, p11 = bottom + cb;
+
+                            float r = Bilerp(colorLut[src[p00]], colorLut[src[p10]], colorLut[src[p01]], colorLut[src[p11]], wx0, wx1, wy0, wy1);
+                            float g = Bilerp(colorLut[src[p00 + 1]], colorLut[src[p10 + 1]], colorLut[src[p01 + 1]], colorLut[src[p11 + 1]], wx0, wx1, wy0, wy1);
+                            float b = Bilerp(colorLut[src[p00 + 2]], colorLut[src[p10 + 2]], colorLut[src[p01 + 2]], colorLut[src[p11 + 2]], wx0, wx1, wy0, wy1);
+                            float a = Bilerp(alphaLut[src[p00 + 3]], alphaLut[src[p10 + 3]], alphaLut[src[p01 + 3]], alphaLut[src[p11 + 3]], wx0, wx1, wy0, wy1);
+                            WriteTexel(r, g, b, a, srgb, dst, dstRow + x * 4);
+                        }
+                    }
+                    if (size >= 64) ImporterParallel.For(0, size, BilinearRow);
+                    else for (int y = 0; y < size; y++) BilinearRow(y);
+                }
             }
+        }
+        finally
+        {
+            ArrayPool<Between>.Shared.Return(columns);
         }
     }
 
-    private static float Avg4(float a, float b, float c, float d) =>
-        (float)(((double)a + b + c + d) * 0.25);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<float> Avg4Simd(Vector128<float> a, Vector128<float> b, Vector128<float> c, Vector128<float> d)
+    {
+        var quarter = Vector128.Create(0.25);
+        (Vector128<double> aLo, Vector128<double> aHi) = Vector128.Widen(a);
+        (Vector128<double> bLo, Vector128<double> bHi) = Vector128.Widen(b);
+        (Vector128<double> cLo, Vector128<double> cHi) = Vector128.Widen(c);
+        (Vector128<double> dLo, Vector128<double> dHi) = Vector128.Widen(d);
+        return Vector128.Narrow((((aLo + bLo) + cLo) + dLo) * quarter, (((aHi + bHi) + cHi) + dHi) * quarter);
+    }
 
     private static float Bilerp(float a, float b, float d, float e, double wx0, double wx1, double wy0, double wy1)
     {

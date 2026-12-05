@@ -294,21 +294,30 @@ public static class MeshOptimizer
         double extX = Math.Max(maxX - minX, 1e-6);
         double extY = Math.Max(maxY - minY, 1e-6);
         double extZ = Math.Max(maxZ - minZ, 1e-6);
-        uint[] morton = new uint[triCount];
-        int[] seedOrder = new int[triCount];
+        ulong[] mortonKeys = new ulong[triCount];
         for (int t = 0; t < triCount; t++)
         {
-            seedOrder[t] = t;
-            morton[t] = Morton30(
+            uint code = Morton30(
                 (triCenter[t * 3] - minX) / extX,
                 (triCenter[t * 3 + 1] - minY) / extY,
                 (triCenter[t * 3 + 2] - minZ) / extZ);
+            mortonKeys[t] = ((ulong)code << 32) | (uint)t;
         }
-        Array.Sort(seedOrder, (a, b) =>
+        Array.Sort(mortonKeys);
+        int[] seedOrder = new int[triCount];
+        int[] seedPos = new int[triCount];
+        int[] prevAlive = new int[triCount];
+        int[] nextAlive = new int[triCount];
+        for (int i = 0; i < triCount; i++)
         {
-            int c = morton[a].CompareTo(morton[b]);
-            return c != 0 ? c : a.CompareTo(b);
-        });
+            int t = (int)mortonKeys[i];
+            seedOrder[i] = t;
+            seedPos[t] = i;
+            prevAlive[i] = i - 1;
+            nextAlive[i] = i + 1 < triCount ? i + 1 : -1;
+        }
+        int firstAlive = 0;
+        const int FallbackWindow = 64;
 
         double avgArea = totalArea > 0.0 ? totalArea / triCount : 1e-6;
         double expectedRadius = Math.Max(Math.Sqrt(avgArea * maxTriangles) * 0.5, 1e-6);
@@ -329,9 +338,9 @@ public static class MeshOptimizer
         var localVerts = new uint[maxVertices];
         var candidates = new List<int>(maxTriangles * 4);
         var boundaryVerts = new List<uint>(maxVertices);
-        int seedCursor = 0;
         int meshletStamp = 0;
         int remaining = triCount;
+        int lastEmittedPos = -1;
         double lastCx = 0.0, lastCy = 0.0, lastCz = 0.0;
 
         while (remaining > 0)
@@ -365,11 +374,7 @@ public static class MeshOptimizer
             }
 
             if (seed < 0)
-            {
-                while (seedCursor < triCount && emitted[seedOrder[seedCursor]])
-                    seedCursor++;
-                seed = seedOrder[seedCursor];
-            }
+                seed = seedOrder[firstAlive];
 
             meshletStamp++;
             int vCount = 0;
@@ -384,6 +389,12 @@ public static class MeshOptimizer
             {
                 emitted[t] = true;
                 remaining--;
+                int sp = seedPos[t];
+                int prev = prevAlive[sp];
+                int next = nextAlive[sp];
+                if (prev >= 0) nextAlive[prev] = next; else firstAlive = next;
+                if (next >= 0) prevAlive[next] = prev;
+                lastEmittedPos = sp;
                 uint i0 = idxSpan[t * 3], i1 = idxSpan[t * 3 + 1], i2 = idxSpan[t * 3 + 2];
 
                 byte AddVert(uint v)
@@ -481,14 +492,26 @@ public static class MeshOptimizer
 
                 if (bestTri < 0 && remaining > 0 && vCount + 3 <= maxVertices)
                 {
-                    while (seedCursor < triCount && emitted[seedOrder[seedCursor]])
-                        seedCursor++;
                     double bestFallbackSq = checkSplit ? splitDistSq : double.PositiveInfinity;
-                    for (int si = seedCursor; si < triCount; si++)
+                    // Bounded window around the just-unlinked Morton slot keeps disconnected meshes O(T log T).
+                    int step = 0;
+                    for (int p = prevAlive[lastEmittedPos]; p >= 0 && step < FallbackWindow; p = prevAlive[p], step++)
                     {
-                        int t = seedOrder[si];
-                        if (emitted[t])
-                            continue;
+                        int t = seedOrder[p];
+                        double dx = triCenter[t * 3] - avgCx;
+                        double dy = triCenter[t * 3 + 1] - avgCy;
+                        double dz = triCenter[t * 3 + 2] - avgCz;
+                        double d = dx * dx + dy * dy + dz * dz;
+                        if (d < bestFallbackSq || (d == bestFallbackSq && !double.IsInfinity(d) && (bestTri < 0 || t < bestTri)))
+                        {
+                            bestFallbackSq = d;
+                            bestTri = t;
+                        }
+                    }
+                    step = 0;
+                    for (int p = nextAlive[lastEmittedPos]; p >= 0 && step < FallbackWindow; p = nextAlive[p], step++)
+                    {
+                        int t = seedOrder[p];
                         double dx = triCenter[t * 3] - avgCx;
                         double dy = triCenter[t * 3 + 1] - avgCy;
                         double dz = triCenter[t * 3 + 2] - avgCz;

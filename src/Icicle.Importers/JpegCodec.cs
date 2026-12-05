@@ -1,3 +1,8 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+
 namespace Icicle.Importers;
 
 /// <summary>Pure managed 8-bit Baseline, Extended, and Progressive Huffman JPEG decoder to RGBA8.</summary>
@@ -19,9 +24,11 @@ public static class JpegCodec
         58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
     ];
 
-    private static readonly short[] RedLut = BuildRedLut();
-    private static readonly short[] BlueLut = BuildBlueLut();
-    private static readonly short[] GreenLut = BuildGreenLut();
+    // Fixed-point YCbCr coefficients verified exact against floor(coeff * (c - 128)) for all 65,536 (Cb, Cr) pairs.
+    private const int RedCrCoeff = 91879;       // >> 16
+    private const int BlueCbCoeff = 116128;     // >> 16
+    private const int GreenCbCoeff = -1443410;  // >> 22
+    private const int GreenCrCoeff = -2995307;  // >> 22
 
     public static bool IsJpeg(ReadOnlySpan<byte> bytes) =>
         bytes.Length >= 2 && bytes[0] == 0xff && bytes[1] == 0xd8;
@@ -29,49 +36,52 @@ public static class JpegCodec
     public static DecodedImage Decode(ReadOnlySpan<byte> bytes)
     {
         var decoder = new Decoder();
-        decoder.Read(bytes);
-        if (decoder.Count == 0)
-            throw new InvalidDataException("it has no frame header");
-        if (decoder.Count == 4 && !decoder.Adobe)
-            throw new InvalidDataException("it has 4 color components without Adobe's marker, whose colors are unknown");
-
-        for (int i = 0; i < decoder.Count; i++)
-            decoder.DecodeSamples(decoder.Components[i]);
-
-        ulong pixelBytes = (ulong)decoder.Width * decoder.Height * 4ul;
-        if (pixelBytes > (ulong)Array.MaxLength)
-            throw new InvalidDataException("it needs more memory than there is");
-
-        byte[] pixels = new byte[(int)pixelBytes];
-        decoder.ToRgba(pixels);
-        return new DecodedImage((int)decoder.Width, (int)decoder.Height, pixels);
-    }
-
-    private static short[] BuildRedLut()
-    {
-        var lut = new short[256];
-        for (int i = 0; i < 256; i++)
-            lut[i] = (short)Math.Floor(1.402 * (i - 128));
-        return lut;
-    }
-
-    private static short[] BuildBlueLut()
-    {
-        var lut = new short[256];
-        for (int i = 0; i < 256; i++)
-            lut[i] = (short)Math.Floor(1.772 * (i - 128));
-        return lut;
-    }
-
-    private static short[] BuildGreenLut()
-    {
-        var lut = new short[65536];
-        for (int i = 0; i < 256; i++)
+        try
         {
-            for (int k = 0; k < 256; k++)
-                lut[(i << 8) | k] = (short)(Math.Floor(1000.0 - 0.3441363 * (i - 128) - 0.71413636 * (k - 128)) - 1000.0);
+            decoder.Read(bytes);
+            if (decoder.Count == 0)
+                throw new InvalidDataException("it has no frame header");
+            if (decoder.Count == 4 && !decoder.Adobe)
+                throw new InvalidDataException("it has 4 color components without Adobe's marker, whose colors are unknown");
+
+            for (int i = 0; i < decoder.Count; i++)
+                decoder.DecodeSamples(decoder.Components[i]);
+
+            ulong pixelBytes = (ulong)decoder.Width * decoder.Height * 4ul;
+            if (pixelBytes > (ulong)Array.MaxLength)
+                throw new InvalidDataException("it needs more memory than there is");
+
+            byte[] pixels = new byte[(int)pixelBytes];
+            decoder.ToRgba(pixels);
+            return new DecodedImage((int)decoder.Width, (int)decoder.Height, pixels);
         }
-        return lut;
+        finally
+        {
+            decoder.Dispose();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int YCbCrRedDelta(int dcr) => (RedCrCoeff * dcr) >> 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int YCbCrGreenDelta(int dcb, int dcr) => (GreenCbCoeff * dcb + GreenCrCoeff * dcr) >> 22;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int YCbCrBlueDelta(int dcb) => (BlueCbCoeff * dcb) >> 16;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<uint> YCbCrToRgba4(Vector128<int> vy, Vector128<int> vcb, Vector128<int> vcr)
+    {
+        var c128 = Vector128.Create(128);
+        var zero = Vector128<int>.Zero;
+        var c255 = Vector128.Create(255);
+        var dcb = vcb - c128;
+        var dcr = vcr - c128;
+        var r = Vector128.Min(Vector128.Max(vy + Vector128.ShiftRightArithmetic(dcr * RedCrCoeff, 16), zero), c255).AsUInt32();
+        var g = Vector128.Min(Vector128.Max(vy + Vector128.ShiftRightArithmetic(dcb * GreenCbCoeff + dcr * GreenCrCoeff, 22), zero), c255).AsUInt32();
+        var b = Vector128.Min(Vector128.Max(vy + Vector128.ShiftRightArithmetic(dcb * BlueCbCoeff, 16), zero), c255).AsUInt32();
+        return r | Vector128.ShiftLeft(g, 8) | Vector128.ShiftLeft(b, 16) | Vector128.Create(0xff000000u);
     }
 
     private static int ClampByte(int v) => v < 0 ? 0 : v > 255 ? 255 : v;
@@ -207,6 +217,24 @@ public static class JpegCodec
         public uint Dc, Ac;
         public short[] Coefficients = [];
         public byte[] Pixels = [];
+
+        public void ReturnCoefficients()
+        {
+            if (Coefficients.Length > 0)
+            {
+                ArrayPool<short>.Shared.Return(Coefficients);
+                Coefficients = [];
+            }
+        }
+
+        public void ReturnPixels()
+        {
+            if (Pixels.Length > 0)
+            {
+                ArrayPool<byte>.Shared.Return(Pixels);
+                Pixels = [];
+            }
+        }
 
         public Span<short> Block(uint row, uint column) =>
             Coefficients.AsSpan((int)(((ulong)row * AcrossMcus + column) * 64ul), 64);
@@ -458,7 +486,8 @@ public static class JpegCodec
                 ulong coeffs = (ulong)c.AcrossMcus * c.DownMcus * 64ul;
                 if (coeffs > (ulong)Array.MaxLength)
                     throw new InvalidDataException("it needs more memory than there is");
-                c.Coefficients = new short[(int)coeffs];
+                c.Coefficients = ArrayPool<short>.Shared.Rent((int)coeffs);
+                Array.Clear(c.Coefficients, 0, (int)coeffs);
             }
         }
 
@@ -801,6 +830,15 @@ public static class JpegCodec
             }
         }
 
+        public void Dispose()
+        {
+            for (int i = 0; i < Components.Length; i++)
+            {
+                Components[i].ReturnCoefficients();
+                Components[i].ReturnPixels();
+            }
+        }
+
         public void DecodeSamples(Component c)
         {
             if (c.Table > 15 || !_hasTable[c.Table])
@@ -809,15 +847,29 @@ public static class JpegCodec
             ulong pixelCount = (ulong)stride * c.Down * 8ul;
             if (pixelCount > (ulong)Array.MaxLength)
                 throw new InvalidDataException("it needs more memory than there is");
-            c.Pixels = new byte[(int)pixelCount];
+            c.Pixels = ArrayPool<byte>.Shared.Rent((int)pixelCount);
             int[] table = _tables[c.Table];
-            for (uint y = 0; y < c.Down; y++)
+            int down = (int)c.Down;
+            int across = (int)c.Across;
+            if ((long)down * across >= 64)
             {
-                int rowOffset = (int)(y * 8) * stride;
-                for (uint x = 0; x < c.Across; x++)
-                    InverseDct(c.Block(y, x), table, c.Pixels.AsSpan(rowOffset + (int)(x * 8)), stride);
+                ImporterParallel.For(0, down, y =>
+                {
+                    int rowOffset = y * 8 * stride;
+                    for (uint x = 0; x < (uint)across; x++)
+                        InverseDct(c.Block((uint)y, x), table, c.Pixels.AsSpan(rowOffset + (int)(x * 8)), stride);
+                });
             }
-            c.Coefficients = [];
+            else
+            {
+                for (uint y = 0; y < c.Down; y++)
+                {
+                    int rowOffset = (int)(y * 8) * stride;
+                    for (uint x = 0; x < c.Across; x++)
+                        InverseDct(c.Block(y, x), table, c.Pixels.AsSpan(rowOffset + (int)(x * 8)), stride);
+                }
+            }
+            c.ReturnCoefficients();
         }
 
         private bool IsRgb()
@@ -829,121 +881,167 @@ public static class JpegCodec
             return Components[0].Id == 'R' && Components[1].Id == 'G' && Components[2].Id == 'B';
         }
 
-        public void ToRgba(Span<byte> output)
+        public void ToRgba(byte[] output)
         {
             int count = (int)Count;
             int width = (int)Width;
             int height = (int)Height;
             bool rgb = count == 3 && IsRgb();
 
-            Span<double> scaleX = stackalloc double[4];
-            Span<double> scaleY = stackalloc double[4];
+            double[] scaleY = new double[count];
             int[][] columns = new int[count][];
-            for (int i = 0; i < count; i++)
+            try
             {
-                scaleX[i] = (double)Components[i].H / _maxH;
-                scaleY[i] = (double)Components[i].V / _maxV;
-                int[] col = new int[width];
-                double sx = scaleX[i];
-                for (int x = 0; x < width; x++)
-                    col[x] = (int)(uint)(x * sx);
-                columns[i] = col;
-            }
+                for (int i = 0; i < count; i++)
+                {
+                    double sx = (double)Components[i].H / _maxH;
+                    scaleY[i] = (double)Components[i].V / _maxV;
+                    int[] col = ArrayPool<int>.Shared.Rent(width);
+                    for (int x = 0; x < width; x++)
+                        col[x] = (int)(uint)(x * sx);
+                    columns[i] = col;
+                }
 
-            short[] red = RedLut;
-            short[] green = GreenLut;
-            short[] blue = BlueLut;
-            int outPos = 0;
+                bool ycbcr444 = count == 3 && !rgb &&
+                    Components[0].H == _maxH && Components[1].H == _maxH && Components[2].H == _maxH;
+                bool ycbcrHalfChromaX = count == 3 && !rgb &&
+                    Components[0].H == _maxH && Components[1].H * 2 == _maxH && Components[2].H * 2 == _maxH;
 
-            for (int y = 0; y < height; y++)
-            {
-                if (count == 1)
+                void ConvertRow(int y)
                 {
-                    Component c0 = Components[0];
-                    int line0 = (int)(uint)(y * scaleY[0]) * (int)(c0.Across * 8);
-                    byte[] p0 = c0.Pixels;
-                    int[] col0 = columns[0];
-                    for (int x = 0; x < width; x++, outPos += 4)
+                    int outPos = y * width * 4;
+                    if (count == 1)
                     {
-                        byte g = p0[line0 + col0[x]];
-                        output[outPos] = g;
-                        output[outPos + 1] = g;
-                        output[outPos + 2] = g;
-                        output[outPos + 3] = 255;
+                        Component c0 = Components[0];
+                        int line0 = (int)(uint)(y * scaleY[0]) * (int)(c0.Across * 8);
+                        byte[] p0 = c0.Pixels;
+                        int[] col0 = columns[0];
+                        for (int x = 0; x < width; x++, outPos += 4)
+                        {
+                            byte g = p0[line0 + col0[x]];
+                            output[outPos] = g;
+                            output[outPos + 1] = g;
+                            output[outPos + 2] = g;
+                            output[outPos + 3] = 255;
+                        }
+                    }
+                    else if (rgb)
+                    {
+                        Component c0 = Components[0], c1 = Components[1], c2 = Components[2];
+                        int l0 = (int)(uint)(y * scaleY[0]) * (int)(c0.Across * 8);
+                        int l1 = (int)(uint)(y * scaleY[1]) * (int)(c1.Across * 8);
+                        int l2 = (int)(uint)(y * scaleY[2]) * (int)(c2.Across * 8);
+                        byte[] p0 = c0.Pixels, p1 = c1.Pixels, p2 = c2.Pixels;
+                        int[] col0 = columns[0], col1 = columns[1], col2 = columns[2];
+                        for (int x = 0; x < width; x++, outPos += 4)
+                        {
+                            output[outPos] = p0[l0 + col0[x]];
+                            output[outPos + 1] = p1[l1 + col1[x]];
+                            output[outPos + 2] = p2[l2 + col2[x]];
+                            output[outPos + 3] = 255;
+                        }
+                    }
+                    else if (count == 3)
+                    {
+                        Component c0 = Components[0], c1 = Components[1], c2 = Components[2];
+                        int l0 = (int)(uint)(y * scaleY[0]) * (int)(c0.Across * 8);
+                        int l1 = (int)(uint)(y * scaleY[1]) * (int)(c1.Across * 8);
+                        int l2 = (int)(uint)(y * scaleY[2]) * (int)(c2.Across * 8);
+                        byte[] p0 = c0.Pixels, p1 = c1.Pixels, p2 = c2.Pixels;
+                        int x = 0;
+                        if (Vector128.IsHardwareAccelerated && BitConverter.IsLittleEndian && width >= 4 && (ycbcr444 || ycbcrHalfChromaX))
+                        {
+                            ref byte dstRef = ref MemoryMarshal.GetArrayDataReference(output);
+                            int limit = width - 3;
+                            if (ycbcr444)
+                            {
+                                for (; x < limit; x += 4, outPos += 16)
+                                {
+                                    int i0 = l0 + x, i1 = l1 + x, i2 = l2 + x;
+                                    var vy = Vector128.Create((int)p0[i0], p0[i0 + 1], p0[i0 + 2], p0[i0 + 3]);
+                                    var vcb = Vector128.Create((int)p1[i1], p1[i1 + 1], p1[i1 + 2], p1[i1 + 3]);
+                                    var vcr = Vector128.Create((int)p2[i2], p2[i2 + 1], p2[i2 + 2], p2[i2 + 3]);
+                                    YCbCrToRgba4(vy, vcb, vcr).AsByte().StoreUnsafe(ref dstRef, (nuint)outPos);
+                                }
+                            }
+                            else
+                            {
+                                for (; x < limit; x += 4, outPos += 16)
+                                {
+                                    int i0 = l0 + x, cx = x >> 1;
+                                    int cb0 = p1[l1 + cx], cb1 = p1[l1 + cx + 1];
+                                    int cr0 = p2[l2 + cx], cr1 = p2[l2 + cx + 1];
+                                    var vy = Vector128.Create((int)p0[i0], p0[i0 + 1], p0[i0 + 2], p0[i0 + 3]);
+                                    var vcb = Vector128.Create(cb0, cb0, cb1, cb1);
+                                    var vcr = Vector128.Create(cr0, cr0, cr1, cr1);
+                                    YCbCrToRgba4(vy, vcb, vcr).AsByte().StoreUnsafe(ref dstRef, (nuint)outPos);
+                                }
+                            }
+                        }
+                        int[] col0 = columns[0], col1 = columns[1], col2 = columns[2];
+                        for (; x < width; x++, outPos += 4)
+                        {
+                            int luma = p0[l0 + col0[x]];
+                            int dcb = p1[l1 + col1[x]] - 128;
+                            int dcr = p2[l2 + col2[x]] - 128;
+                            output[outPos] = (byte)ClampByte(luma + YCbCrRedDelta(dcr));
+                            output[outPos + 1] = (byte)ClampByte(luma + YCbCrGreenDelta(dcb, dcr));
+                            output[outPos + 2] = (byte)ClampByte(luma + YCbCrBlueDelta(dcb));
+                            output[outPos + 3] = 255;
+                        }
+                    }
+                    else
+                    {
+                        Component c0 = Components[0], c1 = Components[1], c2 = Components[2], c3 = Components[3];
+                        int l0 = (int)(uint)(y * scaleY[0]) * (int)(c0.Across * 8);
+                        int l1 = (int)(uint)(y * scaleY[1]) * (int)(c1.Across * 8);
+                        int l2 = (int)(uint)(y * scaleY[2]) * (int)(c2.Across * 8);
+                        int l3 = (int)(uint)(y * scaleY[3]) * (int)(c3.Across * 8);
+                        byte[] p0 = c0.Pixels, p1 = c1.Pixels, p2 = c2.Pixels, p3 = c3.Pixels;
+                        int[] col0 = columns[0], col1 = columns[1], col2 = columns[2], col3 = columns[3];
+                        for (int x = 0; x < width; x++, outPos += 4)
+                        {
+                            byte s0 = p0[l0 + col0[x]];
+                            byte s1 = p1[l1 + col1[x]];
+                            byte s2 = p2[l2 + col2[x]];
+                            byte ink3 = (byte)(255 - p3[l3 + col3[x]]);
+                            byte ink0, ink1, ink2;
+                            if (_adobeTransform)
+                            {
+                                double luma = s0;
+                                double cb = s1 - 128.0;
+                                double cr = s2 - 128.0;
+                                ink0 = (byte)(255.0 - (255.0 - ClampByte(luma + 1.402 * cr)));
+                                ink1 = (byte)(255.0 - (255.0 - ClampByte(luma - 0.3441363 * cb - 0.71413636 * cr)));
+                                ink2 = (byte)(255.0 - (255.0 - ClampByte(luma + 1.772 * cb)));
+                            }
+                            else
+                            {
+                                ink0 = (byte)(255 - s0);
+                                ink1 = (byte)(255 - s1);
+                                ink2 = (byte)(255 - s2);
+                            }
+                            double kScale = 1.0 - ink3 / 255.0;
+                            output[outPos] = (byte)(255.0 - ClampByte(ink0 * kScale + ink3));
+                            output[outPos + 1] = (byte)(255.0 - ClampByte(ink1 * kScale + ink3));
+                            output[outPos + 2] = (byte)(255.0 - ClampByte(ink2 * kScale + ink3));
+                            output[outPos + 3] = 255;
+                        }
                     }
                 }
-                else if (rgb)
-                {
-                    Component c0 = Components[0], c1 = Components[1], c2 = Components[2];
-                    int l0 = (int)(uint)(y * scaleY[0]) * (int)(c0.Across * 8);
-                    int l1 = (int)(uint)(y * scaleY[1]) * (int)(c1.Across * 8);
-                    int l2 = (int)(uint)(y * scaleY[2]) * (int)(c2.Across * 8);
-                    byte[] p0 = c0.Pixels, p1 = c1.Pixels, p2 = c2.Pixels;
-                    int[] col0 = columns[0], col1 = columns[1], col2 = columns[2];
-                    for (int x = 0; x < width; x++, outPos += 4)
-                    {
-                        output[outPos] = p0[l0 + col0[x]];
-                        output[outPos + 1] = p1[l1 + col1[x]];
-                        output[outPos + 2] = p2[l2 + col2[x]];
-                        output[outPos + 3] = 255;
-                    }
-                }
-                else if (count == 3)
-                {
-                    Component c0 = Components[0], c1 = Components[1], c2 = Components[2];
-                    int l0 = (int)(uint)(y * scaleY[0]) * (int)(c0.Across * 8);
-                    int l1 = (int)(uint)(y * scaleY[1]) * (int)(c1.Across * 8);
-                    int l2 = (int)(uint)(y * scaleY[2]) * (int)(c2.Across * 8);
-                    byte[] p0 = c0.Pixels, p1 = c1.Pixels, p2 = c2.Pixels;
-                    int[] col0 = columns[0], col1 = columns[1], col2 = columns[2];
-                    for (int x = 0; x < width; x++, outPos += 4)
-                    {
-                        int luma = p0[l0 + col0[x]];
-                        int cb = p1[l1 + col1[x]];
-                        int cr = p2[l2 + col2[x]];
-                        output[outPos] = (byte)ClampByte(luma + red[cr]);
-                        output[outPos + 1] = (byte)ClampByte(luma + green[(cb << 8) | cr]);
-                        output[outPos + 2] = (byte)ClampByte(luma + blue[cb]);
-                        output[outPos + 3] = 255;
-                    }
-                }
+
+                if (height >= 64)
+                    ImporterParallel.For(0, height, ConvertRow);
                 else
+                    for (int y = 0; y < height; y++)
+                        ConvertRow(y);
+            }
+            finally
+            {
+                for (int i = 0; i < count; i++)
                 {
-                    Component c0 = Components[0], c1 = Components[1], c2 = Components[2], c3 = Components[3];
-                    int l0 = (int)(uint)(y * scaleY[0]) * (int)(c0.Across * 8);
-                    int l1 = (int)(uint)(y * scaleY[1]) * (int)(c1.Across * 8);
-                    int l2 = (int)(uint)(y * scaleY[2]) * (int)(c2.Across * 8);
-                    int l3 = (int)(uint)(y * scaleY[3]) * (int)(c3.Across * 8);
-                    byte[] p0 = c0.Pixels, p1 = c1.Pixels, p2 = c2.Pixels, p3 = c3.Pixels;
-                    int[] col0 = columns[0], col1 = columns[1], col2 = columns[2], col3 = columns[3];
-                    for (int x = 0; x < width; x++, outPos += 4)
-                    {
-                        byte s0 = p0[l0 + col0[x]];
-                        byte s1 = p1[l1 + col1[x]];
-                        byte s2 = p2[l2 + col2[x]];
-                        byte ink3 = (byte)(255 - p3[l3 + col3[x]]);
-                        byte ink0, ink1, ink2;
-                        if (_adobeTransform)
-                        {
-                            double luma = s0;
-                            double cb = s1 - 128.0;
-                            double cr = s2 - 128.0;
-                            ink0 = (byte)(255.0 - (255.0 - ClampByte(luma + 1.402 * cr)));
-                            ink1 = (byte)(255.0 - (255.0 - ClampByte(luma - 0.3441363 * cb - 0.71413636 * cr)));
-                            ink2 = (byte)(255.0 - (255.0 - ClampByte(luma + 1.772 * cb)));
-                        }
-                        else
-                        {
-                            ink0 = (byte)(255 - s0);
-                            ink1 = (byte)(255 - s1);
-                            ink2 = (byte)(255 - s2);
-                        }
-                        double kScale = 1.0 - ink3 / 255.0;
-                        output[outPos] = (byte)(255.0 - ClampByte(ink0 * kScale + ink3));
-                        output[outPos + 1] = (byte)(255.0 - ClampByte(ink1 * kScale + ink3));
-                        output[outPos + 2] = (byte)(255.0 - ClampByte(ink2 * kScale + ink3));
-                        output[outPos + 3] = 255;
-                    }
+                    if (columns[i] is int[] col)
+                        ArrayPool<int>.Shared.Return(col);
                 }
             }
         }

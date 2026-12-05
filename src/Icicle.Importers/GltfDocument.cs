@@ -1,5 +1,8 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -33,7 +36,7 @@ public enum GltfVrmVersion
     Vrm1,
 }
 
-public sealed record GltfBuffer(byte[] Data, int ByteLength, string? Uri);
+public sealed record GltfBuffer(ReadOnlyMemory<byte> Data, int ByteLength, string? Uri);
 
 public sealed record GltfBufferView(int Buffer, int ByteOffset, int ByteLength, int? ByteStride, int? Target);
 
@@ -112,7 +115,7 @@ public sealed record GltfTexture(string? Name, int? Source, int? Sampler);
 
 public sealed record GltfSampler(int? MagFilter, int? MinFilter, int WrapS, int WrapT);
 
-public sealed record GltfImage(string? Name, string? Uri, string? MimeType, int? BufferView, byte[]? Bytes);
+public sealed record GltfImage(string? Name, string? Uri, string? MimeType, int? BufferView, ReadOnlyMemory<byte>? Bytes);
 
 public sealed record GltfMaterial(
     string? Name,
@@ -177,6 +180,7 @@ public sealed class GltfDocument
     private const int DefaultWrap = 10497; // REPEAT
     private const int DefaultPrimitiveMode = 4; // TRIANGLES
     private const long MaxZeroInitAccessorValues = 64L * 1024 * 1024;
+    private const int MaxConcurrentExternalReads = 8;
 
     private static readonly JsonDocumentOptions StrictJsonOptions = new()
     {
@@ -215,7 +219,6 @@ public sealed class GltfDocument
     };
 
     private GltfDocument(
-        JsonObject rootJson,
         int? defaultScene,
         IReadOnlyList<GltfBuffer> buffers,
         IReadOnlyList<GltfBufferView> bufferViews,
@@ -231,7 +234,6 @@ public sealed class GltfDocument
         IReadOnlyList<GltfMaterial> materials,
         GltfVrmExtension? vrm)
     {
-        RootJson = rootJson;
         DefaultScene = defaultScene;
         Buffers = buffers;
         BufferViews = bufferViews;
@@ -248,8 +250,6 @@ public sealed class GltfDocument
         Vrm = vrm;
     }
 
-    public JsonObject RootJson { get; }
-    public JsonObject? Extensions => RootJson["extensions"] as JsonObject;
     public int? DefaultScene { get; }
     public IReadOnlyList<GltfBuffer> Buffers { get; }
     public IReadOnlyList<GltfBufferView> BufferViews { get; }
@@ -269,17 +269,20 @@ public sealed class GltfDocument
         bytes.Length >= 4 && BinaryPrimitives.ReadUInt32LittleEndian(bytes) == GlbMagic;
 
     public static GltfDocument Parse(
-        ReadOnlySpan<byte> bytes,
+        ReadOnlyMemory<byte> bytes,
         IReadOnlyDictionary<string, byte[]>? externalResources = null)
     {
-        var (root, binChunk) = ExtractRootAndBin(bytes);
-        var resources = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        if (externalResources is not null)
+        var (jsonDoc, binChunk) = ExtractRootAndBin(bytes);
+        using (jsonDoc)
         {
-            foreach (var (k, v) in externalResources)
-                resources[k] = v;
+            var resources = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            if (externalResources is not null)
+            {
+                foreach (var (k, v) in externalResources)
+                    resources[k] = v;
+            }
+            return BuildDocument(jsonDoc.RootElement, binChunk, resources);
         }
-        return BuildDocument(root, binChunk, resources);
     }
 
     public static async Task<GltfDocument> ParseAsync(
@@ -288,38 +291,84 @@ public sealed class GltfDocument
         Func<string, Task<byte[]>>? readExternalAsync = null)
     {
         ArgumentNullException.ThrowIfNull(bytes);
-        var (root, binChunk) = ExtractRootAndBin(bytes);
-        var resources = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        if (readExternalAsync is not null)
+        var (jsonDoc, binChunk) = ExtractRootAndBin(bytes.AsMemory());
+        using (jsonDoc)
         {
-            int slash = basePath.LastIndexOf('/');
-            string dir = slash >= 0 ? basePath[..(slash + 1)] : string.Empty;
-            await LoadExternalUrisAsync(root["buffers"] as JsonArray, dir, readExternalAsync, resources).ConfigureAwait(false);
-            await LoadExternalUrisAsync(root["images"] as JsonArray, dir, readExternalAsync, resources).ConfigureAwait(false);
+            JsonElement root = jsonDoc.RootElement;
+            var resources = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            if (readExternalAsync is not null)
+            {
+                int slash = basePath.LastIndexOf('/');
+                string dir = slash >= 0 ? basePath[..(slash + 1)] : string.Empty;
+                var uris = new List<string>();
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                CollectExternalUris(root, "buffers", seen, uris);
+                CollectExternalUris(root, "images", seen, uris);
+                await LoadExternalUrisAsync(uris, dir, readExternalAsync, resources).ConfigureAwait(false);
+            }
+            return BuildDocument(root, binChunk, resources);
         }
-        return BuildDocument(root, binChunk, resources);
+    }
+
+    private static void CollectExternalUris(JsonElement root, string prop, HashSet<string> seen, List<string> uris)
+    {
+        if (!TryGetArray(root, prop, out JsonElement list))
+            return;
+        foreach (JsonElement item in list.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            if (!TryGetStringProp(item, "uri", out string uri) || uri.Length == 0 || uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (seen.Add(uri))
+                uris.Add(uri);
+        }
     }
 
     private static async Task LoadExternalUrisAsync(
-        JsonArray? list,
+        List<string> uris,
         string dir,
         Func<string, Task<byte[]>> readExternalAsync,
         Dictionary<string, byte[]> resources)
     {
-        if (list is null) return;
-        foreach (var item in list)
+        if (uris.Count == 0)
+            return;
+        if (uris.Count == 1)
         {
-            if (item is not JsonObject obj) continue;
-            if (!TryGetString(obj["uri"], out string uri) || uri.Length == 0 || uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (resources.ContainsKey(uri)) continue;
-            string decoded = Uri.UnescapeDataString(uri);
-            resources[uri] = await readExternalAsync(dir + decoded).ConfigureAwait(false);
+            string uri = uris[0];
+            resources[uri] = await readExternalAsync(dir + Uri.UnescapeDataString(uri)).ConfigureAwait(false);
+            return;
+        }
+
+        byte[][] loaded = new byte[uris.Count][];
+        using var gate = new SemaphoreSlim(Math.Min(MaxConcurrentExternalReads, uris.Count));
+        var tasks = new Task[uris.Count];
+        for (int i = 0; i < uris.Count; i++)
+        {
+            int idx = i;
+            string fullPath = dir + Uri.UnescapeDataString(uris[idx]);
+            tasks[idx] = FetchAsync(idx, fullPath);
+        }
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        for (int i = 0; i < uris.Count; i++)
+            resources[uris[i]] = loaded[i];
+
+        async Task FetchAsync(int idx, string fullPath)
+        {
+            await gate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                loaded[idx] = await readExternalAsync(fullPath).ConfigureAwait(false);
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
     }
 
-    private static (JsonObject Root, byte[]? BinChunk) ExtractRootAndBin(ReadOnlySpan<byte> bytes)
+    private static (JsonDocument Doc, ReadOnlyMemory<byte>? BinChunk) ExtractRootAndBin(ReadOnlyMemory<byte> memory)
     {
+        ReadOnlySpan<byte> bytes = memory.Span;
         if (bytes.Length == 0)
             throw new InvalidDataException("glTF payload is empty.");
 
@@ -345,50 +394,67 @@ public sealed class GltfDocument
             if (jsonEnd > totalLength)
                 throw new InvalidDataException($"GLB JSON chunk length {jsonLen} extends past total length {totalLength}.");
 
-            JsonObject root = ParseRootJson(bytes.Slice(20, (int)jsonLen));
-            byte[]? binChunk = null;
-            ulong offset = jsonEnd;
-            while (offset < totalLength)
+            JsonDocument doc = ParseRootJson(memory.Slice(20, (int)jsonLen));
+            try
             {
-                if (offset + 8ul > totalLength)
-                    throw new InvalidDataException($"GLB chunk header at offset {offset} is truncated.");
-                uint chunkLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice((int)offset, 4));
-                uint chunkType = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice((int)offset + 4, 4));
-                ulong dataStart = offset + 8ul;
-                ulong dataEnd = dataStart + chunkLen;
-                if (dataEnd > totalLength)
-                    throw new InvalidDataException($"GLB chunk 0x{chunkType:X8} at offset {offset} length {chunkLen} extends past total length {totalLength}.");
-
-                if (chunkType == GlbChunkBin)
+                ReadOnlyMemory<byte>? binChunk = null;
+                ulong offset = jsonEnd;
+                while (offset < totalLength)
                 {
-                    if (binChunk is not null)
-                        throw new InvalidDataException("GLB contains multiple BIN chunks.");
-                    binChunk = bytes.Slice((int)dataStart, (int)chunkLen).ToArray();
+                    if (offset + 8ul > totalLength)
+                        throw new InvalidDataException($"GLB chunk header at offset {offset} is truncated.");
+                    uint chunkLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice((int)offset, 4));
+                    uint chunkType = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice((int)offset + 4, 4));
+                    ulong dataStart = offset + 8ul;
+                    ulong dataEnd = dataStart + chunkLen;
+                    if (dataEnd > totalLength)
+                        throw new InvalidDataException($"GLB chunk 0x{chunkType:X8} at offset {offset} length {chunkLen} extends past total length {totalLength}.");
+
+                    if (chunkType == GlbChunkBin)
+                    {
+                        if (binChunk.HasValue)
+                            throw new InvalidDataException("GLB contains multiple BIN chunks.");
+                        binChunk = memory.Slice((int)dataStart, (int)chunkLen);
+                    }
+                    offset = dataEnd;
                 }
-                offset = dataEnd;
+                return (doc, binChunk);
             }
-            return (root, binChunk);
+            catch
+            {
+                doc.Dispose();
+                throw;
+            }
         }
 
-        return (ParseRootJson(bytes), null);
+        return (ParseRootJson(memory), null);
     }
 
-    private static JsonObject ParseRootJson(ReadOnlySpan<byte> utf8)
+    private static JsonDocument ParseRootJson(ReadOnlyMemory<byte> utf8)
     {
-        // Strip UTF-8 BOM if present.
-        if (utf8.Length >= 3 && utf8[0] == 0xEF && utf8[1] == 0xBB && utf8[2] == 0xBF)
+        ReadOnlySpan<byte> span = utf8.Span;
+        if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
             utf8 = utf8[3..];
         try
         {
-            var node = JsonNode.Parse(utf8, documentOptions: StrictJsonOptions);
-            if (node is not JsonObject obj)
-                throw new InvalidDataException("glTF root JSON must be an object.");
-            if (obj["asset"] is JsonObject asset && TryGetString(asset["version"], out string ver))
+            JsonDocument doc = JsonDocument.Parse(utf8, StrictJsonOptions);
+            try
             {
-                if (ver != "2" && !ver.StartsWith("2.", StringComparison.Ordinal))
-                    throw new InvalidDataException($"Unsupported glTF asset version \"{ver}\"; expected 2.x.");
+                JsonElement root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("glTF root JSON must be an object.");
+                if (TryGetObj(root, "asset", out JsonElement asset) && TryGetStringProp(asset, "version", out string ver))
+                {
+                    if (ver != "2" && !ver.StartsWith("2.", StringComparison.Ordinal))
+                        throw new InvalidDataException($"Unsupported glTF asset version \"{ver}\"; expected 2.x.");
+                }
+                return doc;
             }
-            return obj;
+            catch
+            {
+                doc.Dispose();
+                throw;
+            }
         }
         catch (JsonException ex)
         {
@@ -397,28 +463,29 @@ public sealed class GltfDocument
     }
 
     private static GltfDocument BuildDocument(
-        JsonObject root,
-        byte[]? binChunk,
+        JsonElement root,
+        ReadOnlyMemory<byte>? binChunk,
         Dictionary<string, byte[]> resources)
     {
-        var buffers = ParseBuffers(root["buffers"] as JsonArray, binChunk, resources);
-        var bufferViews = ParseBufferViews(root["bufferViews"] as JsonArray, buffers);
-        var accessors = ParseAccessors(root["accessors"] as JsonArray, bufferViews);
-        var samplers = ParseSamplers(root["samplers"] as JsonArray);
-        var images = ParseImages(root["images"] as JsonArray, buffers, bufferViews, resources);
-        var textures = ParseTextures(root["textures"] as JsonArray, images.Count, samplers.Count);
-        var materials = ParseMaterials(root["materials"] as JsonArray);
-        var meshes = ParseMeshes(root["meshes"] as JsonArray, accessors.Count, materials.Count);
-        var nodes = ParseNodes(root["nodes"] as JsonArray, meshes.Count);
-        var skins = ParseSkins(root["skins"] as JsonArray, nodes.Count, accessors.Count);
+        var buffers = ParseBuffers(root, binChunk, resources);
+        var bufferViews = ParseBufferViews(root, buffers);
+        var accessors = ParseAccessors(root, bufferViews);
+        var samplers = ParseSamplers(root);
+        var images = ParseImages(root, buffers, bufferViews, resources);
+        var textures = ParseTextures(root, images.Count, samplers.Count);
+        var materials = ParseMaterials(root);
+        var meshes = ParseMeshes(root, accessors.Count, materials.Count);
+        var nodes = ParseNodes(root, meshes.Count);
+        var skins = ParseSkins(root, nodes.Count, accessors.Count);
         ValidateNodeSkins(nodes, skins.Count);
-        var scenes = ParseScenes(root["scenes"] as JsonArray, nodes.Count);
-        int? defaultScene = OptIndex(root["scene"], scenes.Count, "scene");
-        var animations = ParseAnimations(root["animations"] as JsonArray, accessors.Count, nodes.Count);
-        var vrm = ParseVrmExtension(root["extensions"] as JsonObject, nodes, materials);
+        var scenes = ParseScenes(root, nodes.Count);
+        int? defaultScene = OptIndex(root, "scene", scenes.Count, "scene");
+        var animations = ParseAnimations(root, accessors.Count, nodes.Count);
+        var vrm = TryGetObj(root, "extensions", out JsonElement exts)
+            ? ParseVrmExtension(exts, nodes, materials)
+            : null;
 
         return new GltfDocument(
-            root,
             defaultScene,
             buffers,
             bufferViews,
@@ -436,28 +503,31 @@ public sealed class GltfDocument
     }
 
     private static List<GltfBuffer> ParseBuffers(
-        JsonArray? arr,
-        byte[]? binChunk,
+        JsonElement root,
+        ReadOnlyMemory<byte>? binChunk,
         Dictionary<string, byte[]> resources)
     {
-        var list = new List<GltfBuffer>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
+        if (!TryGetArray(root, "buffers", out JsonElement arr))
+            return [];
+        var list = new List<GltfBuffer>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"buffers[{i}]");
-            int byteLength = RequireNonNegativeInt(obj["byteLength"], $"buffers[{i}].byteLength");
-            string? uri = TryGetString(obj["uri"], out string u) ? u : null;
-            byte[] data;
+            JsonElement obj = RequireObj(item, $"buffers[{i}]");
+            int byteLength = RequireNonNegativeIntProp(obj, "byteLength", $"buffers[{i}].byteLength");
+            string? uri = TryGetStringProp(obj, "uri", out string u) ? u : null;
+            ReadOnlyMemory<byte> data;
             if (uri is null)
             {
-                if (i == 0 && binChunk is not null)
-                    data = binChunk;
+                if (i == 0 && binChunk is ReadOnlyMemory<byte> bin)
+                    data = bin;
                 else
                     throw new InvalidDataException($"buffers[{i}] has no uri and no GLB BIN chunk.");
             }
             else if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
-                (data, _) = DecodeDataUri(uri, $"buffers[{i}].uri");
+                (byte[] decoded, _) = DecodeDataUri(uri, $"buffers[{i}].uri");
+                data = decoded;
             }
             else if (resources.TryGetValue(uri, out byte[]? ext))
             {
@@ -471,52 +541,58 @@ public sealed class GltfDocument
             if (data.Length < byteLength)
                 throw new InvalidDataException($"buffers[{i}] has {data.Length} bytes, fewer than declared byteLength {byteLength}.");
             list.Add(new GltfBuffer(data, byteLength, uri));
+            i++;
         }
         return list;
     }
 
-    private static List<GltfBufferView> ParseBufferViews(JsonArray? arr, List<GltfBuffer> buffers)
+    private static List<GltfBufferView> ParseBufferViews(JsonElement root, List<GltfBuffer> buffers)
     {
-        var list = new List<GltfBufferView>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
+        if (!TryGetArray(root, "bufferViews", out JsonElement arr))
+            return [];
+        var list = new List<GltfBufferView>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"bufferViews[{i}]");
-            int buffer = RequireIndex(obj["buffer"], buffers.Count, $"bufferViews[{i}].buffer");
-            int byteOffset = OptNonNegativeInt(obj["byteOffset"], $"bufferViews[{i}].byteOffset");
-            int byteLength = RequireNonNegativeInt(obj["byteLength"], $"bufferViews[{i}].byteLength");
+            JsonElement obj = RequireObj(item, $"bufferViews[{i}]");
+            int buffer = RequireIndexProp(obj, "buffer", buffers.Count, $"bufferViews[{i}].buffer");
+            int byteOffset = OptNonNegativeInt(obj, "byteOffset", $"bufferViews[{i}].byteOffset");
+            int byteLength = RequireNonNegativeIntProp(obj, "byteLength", $"bufferViews[{i}].byteLength");
             if ((long)byteOffset + byteLength > buffers[buffer].ByteLength)
             {
                 throw new InvalidDataException(
                     $"bufferViews[{i}] ({byteOffset}..{(long)byteOffset + byteLength}) exceeds buffers[{buffer}] length {buffers[buffer].ByteLength}.");
             }
             int? byteStride = null;
-            if (obj["byteStride"] is not null)
+            if (TryGetProp(obj, "byteStride", out JsonElement strideEl))
             {
-                int stride = RequireNonNegativeInt(obj["byteStride"], $"bufferViews[{i}].byteStride");
+                int stride = RequireNonNegativeInt(strideEl, $"bufferViews[{i}].byteStride");
                 if (stride is < 1 or > 252)
                     throw new InvalidDataException($"bufferViews[{i}].byteStride {stride} is out of range [1, 252].");
                 byteStride = stride;
             }
-            int? target = TryGetInt(obj["target"], out int tgt) ? tgt : null;
+            int? target = TryGetIntProp(obj, "target", out int tgt) ? tgt : null;
             list.Add(new GltfBufferView(buffer, byteOffset, byteLength, byteStride, target));
+            i++;
         }
         return list;
     }
 
-    private static List<GltfAccessor> ParseAccessors(JsonArray? arr, List<GltfBufferView> bufferViews)
+    private static List<GltfAccessor> ParseAccessors(JsonElement root, List<GltfBufferView> bufferViews)
     {
-        var list = new List<GltfAccessor>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
+        if (!TryGetArray(root, "accessors", out JsonElement arr))
+            return [];
+        var list = new List<GltfAccessor>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"accessors[{i}]");
-            int? bufferView = OptIndex(obj["bufferView"], bufferViews.Count, $"accessors[{i}].bufferView");
-            int byteOffset = OptNonNegativeInt(obj["byteOffset"], $"accessors[{i}].byteOffset");
-            var componentType = ParseComponentType(RequireNonNegativeInt(obj["componentType"], $"accessors[{i}].componentType"), $"accessors[{i}].componentType");
-            bool normalized = TryGetBool(obj["normalized"], out bool norm) && norm;
-            int count = RequireNonNegativeInt(obj["count"], $"accessors[{i}].count");
-            string typeStr = RequireString(obj["type"], $"accessors[{i}].type");
+            JsonElement obj = RequireObj(item, $"accessors[{i}]");
+            int? bufferView = OptIndex(obj, "bufferView", bufferViews.Count, $"accessors[{i}].bufferView");
+            int byteOffset = OptNonNegativeInt(obj, "byteOffset", $"accessors[{i}].byteOffset");
+            var componentType = ParseComponentType(RequireNonNegativeIntProp(obj, "componentType", $"accessors[{i}].componentType"), $"accessors[{i}].componentType");
+            bool normalized = TryGetBoolProp(obj, "normalized", out bool norm) && norm;
+            int count = RequireNonNegativeIntProp(obj, "count", $"accessors[{i}].count");
+            string typeStr = RequireStringProp(obj, "type", $"accessors[{i}].type");
             var type = ParseAccessorType(typeStr, $"accessors[{i}].type");
 
             int elemBytes = PackedElementByteSize(type, componentType);
@@ -543,25 +619,25 @@ public sealed class GltfDocument
             }
 
             GltfSparseAccessor? sparse = null;
-            if (obj["sparse"] is JsonObject spObj)
+            if (TryGetObj(obj, "sparse", out JsonElement spObj))
             {
-                int spCount = RequireNonNegativeInt(spObj["count"], $"accessors[{i}].sparse.count");
+                int spCount = RequireNonNegativeIntProp(spObj, "count", $"accessors[{i}].sparse.count");
                 if (spCount > count)
                     throw new InvalidDataException($"accessors[{i}].sparse.count {spCount} exceeds accessor count {count}.");
 
-                var idxObj = RequireObj(spObj["indices"], $"accessors[{i}].sparse.indices");
-                int idxBv = RequireIndex(idxObj["bufferView"], bufferViews.Count, $"accessors[{i}].sparse.indices.bufferView");
-                int idxOff = OptNonNegativeInt(idxObj["byteOffset"], $"accessors[{i}].sparse.indices.byteOffset");
-                var idxType = ParseComponentType(RequireNonNegativeInt(idxObj["componentType"], $"accessors[{i}].sparse.indices.componentType"), $"accessors[{i}].sparse.indices.componentType");
+                JsonElement idxObj = RequireObjProp(spObj, "indices", $"accessors[{i}].sparse.indices");
+                int idxBv = RequireIndexProp(idxObj, "bufferView", bufferViews.Count, $"accessors[{i}].sparse.indices.bufferView");
+                int idxOff = OptNonNegativeInt(idxObj, "byteOffset", $"accessors[{i}].sparse.indices.byteOffset");
+                var idxType = ParseComponentType(RequireNonNegativeIntProp(idxObj, "componentType", $"accessors[{i}].sparse.indices.componentType"), $"accessors[{i}].sparse.indices.componentType");
                 if (idxType is not (GltfComponentType.UnsignedByte or GltfComponentType.UnsignedShort or GltfComponentType.UnsignedInt))
                     throw new InvalidDataException($"accessors[{i}].sparse.indices.componentType {idxType} must be unsigned integer.");
                 long idxEnd = (long)idxOff + (long)spCount * ComponentByteSize(idxType);
                 if (idxEnd > bufferViews[idxBv].ByteLength)
                     throw new InvalidDataException($"accessors[{i}].sparse.indices exceeds bufferViews[{idxBv}] bounds.");
 
-                var valObj = RequireObj(spObj["values"], $"accessors[{i}].sparse.values");
-                int valBv = RequireIndex(valObj["bufferView"], bufferViews.Count, $"accessors[{i}].sparse.values.bufferView");
-                int valOff = OptNonNegativeInt(valObj["byteOffset"], $"accessors[{i}].sparse.values.byteOffset");
+                JsonElement valObj = RequireObjProp(spObj, "values", $"accessors[{i}].sparse.values");
+                int valBv = RequireIndexProp(valObj, "bufferView", bufferViews.Count, $"accessors[{i}].sparse.values.bufferView");
+                int valOff = OptNonNegativeInt(valObj, "byteOffset", $"accessors[{i}].sparse.values.byteOffset");
                 long valEnd = (long)valOff + (long)spCount * elemBytes;
                 if (valEnd > bufferViews[valBv].ByteLength)
                     throw new InvalidDataException($"accessors[{i}].sparse.values exceeds bufferViews[{valBv}] bounds.");
@@ -570,53 +646,60 @@ public sealed class GltfDocument
             }
 
             list.Add(new GltfAccessor(bufferView, byteOffset, componentType, normalized, count, type, sparse));
+            i++;
         }
         return list;
     }
 
-    private static List<GltfSampler> ParseSamplers(JsonArray? arr)
+    private static List<GltfSampler> ParseSamplers(JsonElement root)
     {
-        var list = new List<GltfSampler>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
+        if (!TryGetArray(root, "samplers", out JsonElement arr))
+            return [];
+        var list = new List<GltfSampler>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"samplers[{i}]");
-            int? mag = TryGetInt(obj["magFilter"], out int mg) ? mg : null;
-            int? min = TryGetInt(obj["minFilter"], out int mn) ? mn : null;
-            int wrapS = TryGetInt(obj["wrapS"], out int ws) ? ws : DefaultWrap;
-            int wrapT = TryGetInt(obj["wrapT"], out int wt) ? wt : DefaultWrap;
+            JsonElement obj = RequireObj(item, $"samplers[{i}]");
+            int? mag = TryGetIntProp(obj, "magFilter", out int mg) ? mg : null;
+            int? min = TryGetIntProp(obj, "minFilter", out int mn) ? mn : null;
+            int wrapS = TryGetIntProp(obj, "wrapS", out int ws) ? ws : DefaultWrap;
+            int wrapT = TryGetIntProp(obj, "wrapT", out int wt) ? wt : DefaultWrap;
             list.Add(new GltfSampler(mag, min, wrapS, wrapT));
+            i++;
         }
         return list;
     }
 
     private static List<GltfImage> ParseImages(
-        JsonArray? arr,
+        JsonElement root,
         List<GltfBuffer> buffers,
         List<GltfBufferView> bufferViews,
         Dictionary<string, byte[]> resources)
     {
-        var list = new List<GltfImage>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
+        if (!TryGetArray(root, "images", out JsonElement arr))
+            return [];
+        var list = new List<GltfImage>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"images[{i}]");
-            string? name = TryGetString(obj["name"], out string n) ? n : null;
-            string? uri = TryGetString(obj["uri"], out string u) ? u : null;
-            string? mime = TryGetString(obj["mimeType"], out string mt) ? mt : null;
-            int? bvIdx = OptIndex(obj["bufferView"], bufferViews.Count, $"images[{i}].bufferView");
-            byte[]? bytes = null;
+            JsonElement obj = RequireObj(item, $"images[{i}]");
+            string? name = TryGetStringProp(obj, "name", out string n) ? n : null;
+            string? uri = TryGetStringProp(obj, "uri", out string u) ? u : null;
+            string? mime = TryGetStringProp(obj, "mimeType", out string mt) ? mt : null;
+            int? bvIdx = OptIndex(obj, "bufferView", bufferViews.Count, $"images[{i}].bufferView");
+            ReadOnlyMemory<byte>? bytes = null;
 
             if (bvIdx is int bi)
             {
                 var bv = bufferViews[bi];
-                bytes = buffers[bv.Buffer].Data.AsSpan(bv.ByteOffset, bv.ByteLength).ToArray();
+                bytes = buffers[bv.Buffer].Data.Slice(bv.ByteOffset, bv.ByteLength);
             }
             else if (uri is not null)
             {
                 if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
                 {
-                    (bytes, string? dataMime) = DecodeDataUri(uri, $"images[{i}].uri");
+                    (byte[] decoded, string? dataMime) = DecodeDataUri(uri, $"images[{i}].uri");
+                    bytes = decoded;
                     mime ??= dataMime;
                 }
                 else if (resources.TryGetValue(uri, out byte[]? ext))
@@ -625,150 +708,181 @@ public sealed class GltfDocument
                 }
             }
 
-            if (mime is null && bytes is not null)
+            if (mime is null && bytes is ReadOnlyMemory<byte> imgMem)
             {
-                if (PngCodec.IsPng(bytes)) mime = "image/png";
-                else if (JpegCodec.IsJpeg(bytes)) mime = "image/jpeg";
+                ReadOnlySpan<byte> imgSpan = imgMem.Span;
+                if (PngCodec.IsPng(imgSpan)) mime = "image/png";
+                else if (JpegCodec.IsJpeg(imgSpan)) mime = "image/jpeg";
             }
 
             list.Add(new GltfImage(name, uri, mime, bvIdx, bytes));
+            i++;
         }
         return list;
     }
 
-    private static List<GltfTexture> ParseTextures(JsonArray? arr, int imageCount, int samplerCount)
+    private static List<GltfTexture> ParseTextures(JsonElement root, int imageCount, int samplerCount)
     {
-        var list = new List<GltfTexture>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
+        if (!TryGetArray(root, "textures", out JsonElement arr))
+            return [];
+        var list = new List<GltfTexture>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"textures[{i}]");
-            string? name = TryGetString(obj["name"], out string n) ? n : null;
-            int? source = OptIndex(obj["source"], imageCount, $"textures[{i}].source");
-            int? sampler = OptIndex(obj["sampler"], samplerCount, $"textures[{i}].sampler");
+            JsonElement obj = RequireObj(item, $"textures[{i}]");
+            string? name = TryGetStringProp(obj, "name", out string n) ? n : null;
+            int? source = OptIndex(obj, "source", imageCount, $"textures[{i}].source");
+            int? sampler = OptIndex(obj, "sampler", samplerCount, $"textures[{i}].sampler");
             list.Add(new GltfTexture(name, source, sampler));
+            i++;
         }
         return list;
     }
 
-    private static List<GltfMaterial> ParseMaterials(JsonArray? arr)
+    private static List<GltfMaterial> ParseMaterials(JsonElement root)
     {
-        var list = new List<GltfMaterial>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
+        if (!TryGetArray(root, "materials", out JsonElement arr))
+            return [];
+        var list = new List<GltfMaterial>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"materials[{i}]");
-            string? name = TryGetString(obj["name"], out string n) ? n : null;
-            var nt = obj["normalTexture"] as JsonObject;
-            int? ntIdx = nt is not null && TryGetInt(nt["index"], out int idx) ? idx : null;
-            int ntTc = nt is not null && TryGetInt(nt["texCoord"], out int tc) ? tc : 0;
-            list.Add(new GltfMaterial(name, obj, ntIdx, ntTc));
-        }
-        return list;
-    }
-
-    private static List<GltfMesh> ParseMeshes(JsonArray? arr, int accessorCount, int materialCount)
-    {
-        var list = new List<GltfMesh>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
-        {
-            var obj = RequireObj(arr[i], $"meshes[{i}]");
-            string? name = TryGetString(obj["name"], out string n) ? n : null;
-            float[] weights = ReadFloatArrayOrEmpty(obj["weights"]);
-            string[]? targetNames = null;
-            if ((obj["extras"] as JsonObject)?["targetNames"] is JsonArray tnArr)
+            JsonElement obj = RequireObj(item, $"materials[{i}]");
+            string? name = TryGetStringProp(obj, "name", out string n) ? n : null;
+            int? ntIdx = null;
+            int ntTc = 0;
+            if (TryGetObj(obj, "normalTexture", out JsonElement nt))
             {
-                targetNames = new string[tnArr.Count];
-                for (int t = 0; t < tnArr.Count; t++)
-                    targetNames[t] = TryGetString(tnArr[t], out string tn) ? tn : string.Empty;
+                if (TryGetIntProp(nt, "index", out int idx)) ntIdx = idx;
+                if (TryGetIntProp(nt, "texCoord", out int tc)) ntTc = tc;
+            }
+            list.Add(new GltfMaterial(name, ToDetachedJsonObject(obj), ntIdx, ntTc));
+            i++;
+        }
+        return list;
+    }
+
+    private static List<GltfMesh> ParseMeshes(JsonElement root, int accessorCount, int materialCount)
+    {
+        if (!TryGetArray(root, "meshes", out JsonElement arr))
+            return [];
+        var list = new List<GltfMesh>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
+        {
+            JsonElement obj = RequireObj(item, $"meshes[{i}]");
+            string? name = TryGetStringProp(obj, "name", out string n) ? n : null;
+            float[] weights = TryGetArray(obj, "weights", out JsonElement wArr) ? ReadFloatArray(wArr) : [];
+            string[]? targetNames = null;
+            if (TryGetObj(obj, "extras", out JsonElement extras) && TryGetArray(extras, "targetNames", out JsonElement tnArr))
+            {
+                targetNames = new string[tnArr.GetArrayLength()];
+                int t = 0;
+                foreach (JsonElement tnEl in tnArr.EnumerateArray())
+                    targetNames[t++] = TryGetString(tnEl, out string tn) ? tn : string.Empty;
             }
 
-            var primArr = obj["primitives"] as JsonArray;
-            var primitives = new List<GltfPrimitive>(primArr?.Count ?? 0);
-            if (primArr is not null)
+            List<GltfPrimitive> primitives;
+            if (TryGetArray(obj, "primitives", out JsonElement primArr))
             {
-                for (int pi = 0; pi < primArr.Count; pi++)
+                primitives = new List<GltfPrimitive>(primArr.GetArrayLength());
+                int pi = 0;
+                foreach (JsonElement pItem in primArr.EnumerateArray())
                 {
-                    var pObj = RequireObj(primArr[pi], $"meshes[{i}].primitives[{pi}]");
+                    JsonElement pObj = RequireObj(pItem, $"meshes[{i}].primitives[{pi}]");
                     var attrs = new Dictionary<string, int>(StringComparer.Ordinal);
-                    if (pObj["attributes"] is JsonObject aObj)
+                    if (TryGetObj(pObj, "attributes", out JsonElement aObj))
                     {
-                        foreach (var (semantic, val) in aObj)
-                            attrs[semantic] = RequireIndex(val, accessorCount, $"meshes[{i}].primitives[{pi}].attributes.{semantic}");
+                        foreach (JsonProperty prop in aObj.EnumerateObject())
+                            attrs[prop.Name] = RequireIndex(prop.Value, accessorCount, $"meshes[{i}].primitives[{pi}].attributes.{prop.Name}");
                     }
-                    int? indices = OptIndex(pObj["indices"], accessorCount, $"meshes[{i}].primitives[{pi}].indices");
-                    int? material = OptIndex(pObj["material"], materialCount, $"meshes[{i}].primitives[{pi}].material");
-                    int mode = TryGetInt(pObj["mode"], out int md) ? md : DefaultPrimitiveMode;
+                    int? indices = OptIndex(pObj, "indices", accessorCount, $"meshes[{i}].primitives[{pi}].indices");
+                    int? material = OptIndex(pObj, "material", materialCount, $"meshes[{i}].primitives[{pi}].material");
+                    int mode = TryGetIntProp(pObj, "mode", out int md) ? md : DefaultPrimitiveMode;
 
                     var targets = new List<IReadOnlyDictionary<string, int>>();
-                    if (pObj["targets"] is JsonArray tArr)
+                    if (TryGetArray(pObj, "targets", out JsonElement tArr))
                     {
-                        for (int ti = 0; ti < tArr.Count; ti++)
+                        int ti = 0;
+                        foreach (JsonElement tItem in tArr.EnumerateArray())
                         {
-                            var tObj = RequireObj(tArr[ti], $"meshes[{i}].primitives[{pi}].targets[{ti}]");
+                            JsonElement tObj = RequireObj(tItem, $"meshes[{i}].primitives[{pi}].targets[{ti}]");
                             var tMap = new Dictionary<string, int>(StringComparer.Ordinal);
-                            foreach (var (semantic, val) in tObj)
-                                tMap[semantic] = RequireIndex(val, accessorCount, $"meshes[{i}].primitives[{pi}].targets[{ti}].{semantic}");
+                            foreach (JsonProperty prop in tObj.EnumerateObject())
+                                tMap[prop.Name] = RequireIndex(prop.Value, accessorCount, $"meshes[{i}].primitives[{pi}].targets[{ti}].{prop.Name}");
                             targets.Add(tMap);
+                            ti++;
                         }
                     }
                     primitives.Add(new GltfPrimitive(attrs, indices, material, mode, targets));
+                    pi++;
                 }
             }
+            else
+            {
+                primitives = [];
+            }
+
             list.Add(new GltfMesh(name, weights, targetNames, primitives));
+            i++;
         }
         return list;
     }
 
-    private static List<GltfNode> ParseNodes(JsonArray? arr, int meshCount)
+    private static List<GltfNode> ParseNodes(JsonElement root, int meshCount)
     {
-        int count = arr?.Count ?? 0;
+        if (!TryGetArray(root, "nodes", out JsonElement arr))
+            return [];
+        int count = arr.GetArrayLength();
         var list = new List<GltfNode>(count);
-        if (arr is null) return list;
 
-        for (int i = 0; i < count; i++)
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"nodes[{i}]");
-            string? name = TryGetString(obj["name"], out string n) ? n : null;
+            JsonElement obj = RequireObj(item, $"nodes[{i}]");
+            string? name = TryGetStringProp(obj, "name", out string n) ? n : null;
             int[] children = [];
-            if (obj["children"] is JsonArray cArr)
+            if (TryGetArray(obj, "children", out JsonElement cArr))
             {
-                children = new int[cArr.Count];
-                for (int ci = 0; ci < cArr.Count; ci++)
-                    children[ci] = RequireIndex(cArr[ci], count, $"nodes[{i}].children[{ci}]");
+                children = new int[cArr.GetArrayLength()];
+                int ci = 0;
+                foreach (JsonElement cEl in cArr.EnumerateArray())
+                {
+                    children[ci] = RequireIndex(cEl, count, $"nodes[{i}].children[{ci}]");
+                    ci++;
+                }
             }
-            int? mesh = OptIndex(obj["mesh"], meshCount, $"nodes[{i}].mesh");
-            int? skin = TryGetInt(obj["skin"], out int sk) ? sk : null;
-            float[]? weights = obj["weights"] is JsonArray ? ReadFloatArrayOrEmpty(obj["weights"]) : null;
+            int? mesh = OptIndex(obj, "mesh", meshCount, $"nodes[{i}].mesh");
+            int? skin = TryGetIntProp(obj, "skin", out int sk) ? sk : null;
+            float[]? weights = TryGetArray(obj, "weights", out JsonElement wArr) ? ReadFloatArray(wArr) : null;
 
             Vector3 translation = Vector3.Zero;
             Vector4 rotation = new(0f, 0f, 0f, 1f);
             Vector3 scale = Vector3.One;
             float[]? matrix = null;
 
-            if (obj["matrix"] is JsonArray mArr)
+            if (TryGetArray(obj, "matrix", out JsonElement mArr))
             {
-                if (mArr.Count != 16)
+                if (mArr.GetArrayLength() != 16)
                     throw new InvalidDataException($"nodes[{i}].matrix must have 16 numbers.");
-                matrix = ReadFloatArrayOrEmpty(mArr);
+                matrix = ReadFloatArray(mArr);
                 (translation, rotation, scale) = DecomposeColumnMajorMatrix(matrix);
             }
             else
             {
-                if (obj["translation"] is JsonArray tArr)
+                if (TryGetArray(obj, "translation", out JsonElement tArr))
                 {
-                    if (tArr.Count != 3) throw new InvalidDataException($"nodes[{i}].translation must have 3 numbers.");
+                    if (tArr.GetArrayLength() != 3) throw new InvalidDataException($"nodes[{i}].translation must have 3 numbers.");
                     translation = new Vector3(ReadFloat(tArr[0]), ReadFloat(tArr[1]), ReadFloat(tArr[2]));
                 }
-                if (obj["rotation"] is JsonArray rArr)
+                if (TryGetArray(obj, "rotation", out JsonElement rArr))
                 {
-                    if (rArr.Count != 4) throw new InvalidDataException($"nodes[{i}].rotation must have 4 numbers.");
+                    if (rArr.GetArrayLength() != 4) throw new InvalidDataException($"nodes[{i}].rotation must have 4 numbers.");
                     rotation = new Vector4(ReadFloat(rArr[0]), ReadFloat(rArr[1]), ReadFloat(rArr[2]), ReadFloat(rArr[3]));
                 }
-                if (obj["scale"] is JsonArray sArr)
+                if (TryGetArray(obj, "scale", out JsonElement sArr))
                 {
-                    if (sArr.Count != 3) throw new InvalidDataException($"nodes[{i}].scale must have 3 numbers.");
+                    if (sArr.GetArrayLength() != 3) throw new InvalidDataException($"nodes[{i}].scale must have 3 numbers.");
                     scale = new Vector3(ReadFloat(sArr[0]), ReadFloat(sArr[1]), ReadFloat(sArr[2]));
                 }
             }
@@ -786,26 +900,27 @@ public sealed class GltfDocument
                 Scale = scale,
                 Matrix = matrix,
             });
+            i++;
         }
 
         // Assign parents and reject duplicate parents or cycles.
-        for (int i = 0; i < count; i++)
+        for (int ni = 0; ni < count; ni++)
         {
-            foreach (int child in list[i].Children)
+            foreach (int child in list[ni].Children)
             {
-                if (child == i)
-                    throw new InvalidDataException($"nodes[{i}] cannot be a child of itself.");
+                if (child == ni)
+                    throw new InvalidDataException($"nodes[{ni}] cannot be a child of itself.");
                 if (list[child].Parent is not null)
                     throw new InvalidDataException($"nodes[{child}] has multiple parents.");
-                list[child].Parent = i;
+                list[child].Parent = ni;
             }
         }
 
         byte[] state = new byte[count]; // 0 = unvisited, 1 = visiting, 2 = done
-        for (int i = 0; i < count; i++)
+        for (int ni = 0; ni < count; ni++)
         {
-            if (state[i] != 0) continue;
-            int cur = i;
+            if (state[ni] != 0) continue;
+            int cur = ni;
             while (cur >= 0 && state[cur] == 0)
             {
                 state[cur] = 1;
@@ -813,7 +928,7 @@ public sealed class GltfDocument
             }
             if (cur >= 0 && state[cur] == 1)
                 throw new InvalidDataException($"Node hierarchy contains a cycle involving nodes[{cur}].");
-            cur = i;
+            cur = ni;
             while (cur >= 0 && state[cur] == 1)
             {
                 state[cur] = 2;
@@ -824,22 +939,29 @@ public sealed class GltfDocument
         return list;
     }
 
-    private static List<GltfSkin> ParseSkins(JsonArray? arr, int nodeCount, int accessorCount)
+    private static List<GltfSkin> ParseSkins(JsonElement root, int nodeCount, int accessorCount)
     {
-        var list = new List<GltfSkin>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
+        if (!TryGetArray(root, "skins", out JsonElement arr))
+            return [];
+        var list = new List<GltfSkin>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"skins[{i}]");
-            string? name = TryGetString(obj["name"], out string n) ? n : null;
-            if (obj["joints"] is not JsonArray jArr)
+            JsonElement obj = RequireObj(item, $"skins[{i}]");
+            string? name = TryGetStringProp(obj, "name", out string n) ? n : null;
+            if (!TryGetArray(obj, "joints", out JsonElement jArr))
                 throw new InvalidDataException($"skins[{i}].joints is required.");
-            int[] joints = new int[jArr.Count];
-            for (int ji = 0; ji < jArr.Count; ji++)
-                joints[ji] = RequireIndex(jArr[ji], nodeCount, $"skins[{i}].joints[{ji}]");
-            int? ibm = OptIndex(obj["inverseBindMatrices"], accessorCount, $"skins[{i}].inverseBindMatrices");
-            int? skel = OptIndex(obj["skeleton"], nodeCount, $"skins[{i}].skeleton");
+            int[] joints = new int[jArr.GetArrayLength()];
+            int ji = 0;
+            foreach (JsonElement jEl in jArr.EnumerateArray())
+            {
+                joints[ji] = RequireIndex(jEl, nodeCount, $"skins[{i}].joints[{ji}]");
+                ji++;
+            }
+            int? ibm = OptIndex(obj, "inverseBindMatrices", accessorCount, $"skins[{i}].inverseBindMatrices");
+            int? skel = OptIndex(obj, "skeleton", nodeCount, $"skins[{i}].skeleton");
             list.Add(new GltfSkin(name, joints, ibm, skel));
+            i++;
         }
         return list;
     }
@@ -853,231 +975,276 @@ public sealed class GltfDocument
         }
     }
 
-    private static List<GltfScene> ParseScenes(JsonArray? arr, int nodeCount)
+    private static List<GltfScene> ParseScenes(JsonElement root, int nodeCount)
     {
-        var list = new List<GltfScene>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
+        if (!TryGetArray(root, "scenes", out JsonElement arr))
+            return [];
+        var list = new List<GltfScene>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"scenes[{i}]");
-            string? name = TryGetString(obj["name"], out string n) ? n : null;
+            JsonElement obj = RequireObj(item, $"scenes[{i}]");
+            string? name = TryGetStringProp(obj, "name", out string n) ? n : null;
             int[] nodes = [];
-            if (obj["nodes"] is JsonArray nArr)
+            if (TryGetArray(obj, "nodes", out JsonElement nArr))
             {
-                nodes = new int[nArr.Count];
-                for (int ni = 0; ni < nArr.Count; ni++)
-                    nodes[ni] = RequireIndex(nArr[ni], nodeCount, $"scenes[{i}].nodes[{ni}]");
+                nodes = new int[nArr.GetArrayLength()];
+                int ni = 0;
+                foreach (JsonElement nEl in nArr.EnumerateArray())
+                {
+                    nodes[ni] = RequireIndex(nEl, nodeCount, $"scenes[{i}].nodes[{ni}]");
+                    ni++;
+                }
             }
             list.Add(new GltfScene(name, nodes));
+            i++;
         }
         return list;
     }
 
-    private static List<GltfAnimation> ParseAnimations(JsonArray? arr, int accessorCount, int nodeCount)
+    private static List<GltfAnimation> ParseAnimations(JsonElement root, int accessorCount, int nodeCount)
     {
-        var list = new List<GltfAnimation>(arr?.Count ?? 0);
-        if (arr is null) return list;
-        for (int i = 0; i < arr.Count; i++)
+        if (!TryGetArray(root, "animations", out JsonElement arr))
+            return [];
+        var list = new List<GltfAnimation>(arr.GetArrayLength());
+        int i = 0;
+        foreach (JsonElement item in arr.EnumerateArray())
         {
-            var obj = RequireObj(arr[i], $"animations[{i}]");
-            string? name = TryGetString(obj["name"], out string n) ? n : null;
+            JsonElement obj = RequireObj(item, $"animations[{i}]");
+            string? name = TryGetStringProp(obj, "name", out string n) ? n : null;
 
-            var sArr = obj["samplers"] as JsonArray;
-            var samplers = new List<GltfAnimationSampler>(sArr?.Count ?? 0);
-            if (sArr is not null)
+            List<GltfAnimationSampler> samplers;
+            if (TryGetArray(obj, "samplers", out JsonElement sArr))
             {
-                for (int si = 0; si < sArr.Count; si++)
+                samplers = new List<GltfAnimationSampler>(sArr.GetArrayLength());
+                int si = 0;
+                foreach (JsonElement sItem in sArr.EnumerateArray())
                 {
-                    var sObj = RequireObj(sArr[si], $"animations[{i}].samplers[{si}]");
-                    int input = RequireIndex(sObj["input"], accessorCount, $"animations[{i}].samplers[{si}].input");
-                    int output = RequireIndex(sObj["output"], accessorCount, $"animations[{i}].samplers[{si}].output");
-                    string interp = TryGetString(sObj["interpolation"], out string it) ? it : "LINEAR";
+                    JsonElement sObj = RequireObj(sItem, $"animations[{i}].samplers[{si}]");
+                    int input = RequireIndexProp(sObj, "input", accessorCount, $"animations[{i}].samplers[{si}].input");
+                    int output = RequireIndexProp(sObj, "output", accessorCount, $"animations[{i}].samplers[{si}].output");
+                    string interp = TryGetStringProp(sObj, "interpolation", out string it) ? it : "LINEAR";
                     if (interp is not ("STEP" or "LINEAR" or "CUBICSPLINE"))
                         throw new InvalidDataException($"animations[{i}].samplers[{si}] has unsupported interpolation \"{interp}\".");
                     samplers.Add(new GltfAnimationSampler(input, output, interp));
+                    si++;
                 }
             }
-
-            var cArr = obj["channels"] as JsonArray;
-            var channels = new List<GltfAnimationChannel>(cArr?.Count ?? 0);
-            if (cArr is not null)
+            else
             {
-                for (int ci = 0; ci < cArr.Count; ci++)
+                samplers = [];
+            }
+
+            List<GltfAnimationChannel> channels;
+            if (TryGetArray(obj, "channels", out JsonElement cArr))
+            {
+                channels = new List<GltfAnimationChannel>(cArr.GetArrayLength());
+                int ci = 0;
+                foreach (JsonElement cItem in cArr.EnumerateArray())
                 {
-                    var cObj = RequireObj(cArr[ci], $"animations[{i}].channels[{ci}]");
-                    int sampler = RequireIndex(cObj["sampler"], samplers.Count, $"animations[{i}].channels[{ci}].sampler");
-                    var targetObj = cObj["target"] as JsonObject;
-                    int? targetNode = OptIndex(targetObj?["node"], nodeCount, $"animations[{i}].channels[{ci}].target.node");
-                    string? targetPath = TryGetString(targetObj?["path"], out string tp) ? tp : null;
+                    JsonElement cObj = RequireObj(cItem, $"animations[{i}].channels[{ci}]");
+                    int sampler = RequireIndexProp(cObj, "sampler", samplers.Count, $"animations[{i}].channels[{ci}].sampler");
+                    int? targetNode = null;
+                    string? targetPath = null;
+                    if (TryGetObj(cObj, "target", out JsonElement targetObj))
+                    {
+                        targetNode = OptIndex(targetObj, "node", nodeCount, $"animations[{i}].channels[{ci}].target.node");
+                        if (TryGetStringProp(targetObj, "path", out string tp)) targetPath = tp;
+                    }
                     channels.Add(new GltfAnimationChannel(sampler, targetNode, targetPath));
+                    ci++;
                 }
+            }
+            else
+            {
+                channels = [];
             }
 
             list.Add(new GltfAnimation(name, samplers, channels));
+            i++;
         }
         return list;
     }
 
     private static GltfVrmExtension? ParseVrmExtension(
-        JsonObject? extensions,
+        JsonElement extensions,
         List<GltfNode> nodes,
         List<GltfMaterial> materials)
     {
-        if (extensions is null) return null;
-        if (extensions["VRMC_vrm"] is JsonObject vrm1)
+        if (TryGetObj(extensions, "VRMC_vrm", out JsonElement vrm1))
             return ParseVrm1(extensions, vrm1);
-        if (extensions["VRM"] is JsonObject vrm0)
+        if (TryGetObj(extensions, "VRM", out JsonElement vrm0))
             return ParseVrm0(vrm0, nodes, materials);
         return null;
     }
 
-    private static GltfVrmExtension ParseVrm1(JsonObject extensions, JsonObject vrm1)
+    private static GltfVrmExtension ParseVrm1(JsonElement extensions, JsonElement vrm1)
     {
-        string specVersion = TryGetString(vrm1["specVersion"], out string sv) ? sv : "1.0";
+        string specVersion = TryGetStringProp(vrm1, "specVersion", out string sv) ? sv : "1.0";
         var humanoid = new Dictionary<string, int>(StringComparer.Ordinal);
-        if ((vrm1["humanoid"] as JsonObject)?["humanBones"] is JsonObject hbObj)
+        if (TryGetObj(vrm1, "humanoid", out JsonElement humObj) && TryGetObj(humObj, "humanBones", out JsonElement hbObj))
         {
-            foreach (var (bone, val) in hbObj)
+            foreach (JsonProperty prop in hbObj.EnumerateObject())
             {
-                if (val is JsonObject bo && TryGetInt(bo["node"], out int nodeIdx))
-                    humanoid[bone] = nodeIdx;
+                if (prop.Value.ValueKind == JsonValueKind.Object && TryGetIntProp(prop.Value, "node", out int nodeIdx))
+                    humanoid[prop.Name] = nodeIdx;
             }
         }
 
         var expressions = new List<GltfVrmExpression>();
-        var exprRoot = vrm1["expressions"] as JsonObject;
-        ParseVrm1ExprGroup(exprRoot?["preset"] as JsonObject, isPreset: true, expressions);
-        ParseVrm1ExprGroup(exprRoot?["custom"] as JsonObject, isPreset: false, expressions);
-
-        var lookObj = vrm1["lookAt"] as JsonObject;
-        string lookType = TryGetString(lookObj?["type"], out string lt) && lt == "expression" ? "expression" : "bone";
-        float defScale = lookType == "bone" ? 10f : 1f;
-        GltfVrmRangeMap ReadRange(JsonNode? node)
+        if (TryGetObj(vrm1, "expressions", out JsonElement exprRoot))
         {
-            var ro = node as JsonObject;
-            float inMax = TryGetDouble(ro?["inputMaxValue"], out double im) ? (float)im : 90f;
-            float outSc = TryGetDouble(ro?["outputScale"], out double os) ? (float)os : defScale;
+            if (TryGetObj(exprRoot, "preset", out JsonElement preset))
+                ParseVrm1ExprGroup(preset, isPreset: true, expressions);
+            if (TryGetObj(exprRoot, "custom", out JsonElement custom))
+                ParseVrm1ExprGroup(custom, isPreset: false, expressions);
+        }
+
+        bool hasLook = TryGetObj(vrm1, "lookAt", out JsonElement lookObj);
+        string lookType = hasLook && TryGetStringProp(lookObj, "type", out string lt) && lt == "expression" ? "expression" : "bone";
+        float defScale = lookType == "bone" ? 10f : 1f;
+        GltfVrmRangeMap ReadRange(string propName)
+        {
+            if (!hasLook || !TryGetObj(lookObj, propName, out JsonElement ro))
+                return new GltfVrmRangeMap(90f, defScale);
+            float inMax = TryGetDoubleProp(ro, "inputMaxValue", out double im) ? (float)im : 90f;
+            float outSc = TryGetDoubleProp(ro, "outputScale", out double os) ? (float)os : defScale;
             return new GltfVrmRangeMap(inMax, outSc);
         }
         var lookAt = new GltfVrmLookAt(
             lookType,
-            ReadVec3Array(lookObj?["offsetFromHeadBone"], Vector3.Zero),
-            ReadRange(lookObj?["rangeMapHorizontalInner"]),
-            ReadRange(lookObj?["rangeMapHorizontalOuter"]),
-            ReadRange(lookObj?["rangeMapVerticalDown"]),
-            ReadRange(lookObj?["rangeMapVerticalUp"]));
+            hasLook ? ReadVec3ArrayProp(lookObj, "offsetFromHeadBone", Vector3.Zero) : Vector3.Zero,
+            ReadRange("rangeMapHorizontalInner"),
+            ReadRange("rangeMapHorizontalOuter"),
+            ReadRange("rangeMapVerticalDown"),
+            ReadRange("rangeMapVerticalUp"));
 
         GltfVrmSpringBone? springBone = null;
-        if (extensions["VRMC_springBone"] is JsonObject sbObj)
+        if (TryGetObj(extensions, "VRMC_springBone", out JsonElement sbObj))
             springBone = ParseVrm1SpringBone(sbObj);
 
         var vrmc = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-        foreach (var (key, val) in extensions)
+        foreach (JsonProperty prop in extensions.EnumerateObject())
         {
-            if (key.StartsWith("VRMC_", StringComparison.Ordinal) && val is JsonObject vo)
-                vrmc[key] = (JsonObject)vo.DeepClone();
+            if (prop.Name.StartsWith("VRMC_", StringComparison.Ordinal) && prop.Value.ValueKind == JsonValueKind.Object)
+                vrmc[prop.Name] = ToDetachedJsonObject(prop.Value);
         }
 
         return new GltfVrmExtension(GltfVrmVersion.Vrm1, specVersion, humanoid, expressions, lookAt, springBone, vrmc);
     }
 
-    private static void ParseVrm1ExprGroup(JsonObject? group, bool isPreset, List<GltfVrmExpression> output)
+    private static void ParseVrm1ExprGroup(JsonElement group, bool isPreset, List<GltfVrmExpression> output)
     {
-        if (group is null) return;
-        foreach (var (name, node) in group)
+        foreach (JsonProperty prop in group.EnumerateObject())
         {
-            if (node is not JsonObject eo) continue;
-            bool isBinary = TryGetBool(eo["isBinary"], out bool b) && b;
-            string ParseOverride(JsonNode? n) => TryGetString(n, out string s) && s is "block" or "blend" ? s : "none";
+            if (prop.Value.ValueKind != JsonValueKind.Object) continue;
+            JsonElement eo = prop.Value;
+            bool isBinary = TryGetBoolProp(eo, "isBinary", out bool b) && b;
+            static string ParseOverride(JsonElement obj, string key) =>
+                TryGetStringProp(obj, key, out string s) && s is "block" or "blend" ? s : "none";
 
             var morphs = new List<GltfVrmMorphBind>();
-            if (eo["morphTargetBinds"] is JsonArray mbArr)
+            if (TryGetArray(eo, "morphTargetBinds", out JsonElement mbArr))
             {
-                foreach (var item in mbArr)
+                foreach (JsonElement mo in mbArr.EnumerateArray())
                 {
-                    if (item is not JsonObject mo) continue;
-                    if (TryGetInt(mo["node"], out int ni) && TryGetInt(mo["index"], out int ti))
+                    if (mo.ValueKind != JsonValueKind.Object) continue;
+                    if (TryGetIntProp(mo, "node", out int ni) && TryGetIntProp(mo, "index", out int ti))
                     {
-                        float w = TryGetDouble(mo["weight"], out double wv) ? (float)wv : 0f;
+                        float w = TryGetDoubleProp(mo, "weight", out double wv) ? (float)wv : 0f;
                         morphs.Add(new GltfVrmMorphBind(ni, ti, w));
                     }
                 }
             }
 
             var colors = new List<GltfVrmMaterialColorBind>();
-            if (eo["materialColorBinds"] is JsonArray cbArr)
+            if (TryGetArray(eo, "materialColorBinds", out JsonElement cbArr))
             {
-                foreach (var item in cbArr)
+                foreach (JsonElement co in cbArr.EnumerateArray())
                 {
-                    if (item is not JsonObject co) continue;
-                    if (TryGetInt(co["material"], out int mi) && TryGetString(co["type"], out string ct))
+                    if (co.ValueKind != JsonValueKind.Object) continue;
+                    if (TryGetIntProp(co, "material", out int mi) && TryGetStringProp(co, "type", out string ct))
                     {
-                        float[] tv = ReadFloatArrayOrDefault(co["targetValue"], [0f, 0f, 0f, 0f]);
+                        float[] tv = ReadFloatArrayPropOrDefault(co, "targetValue", [0f, 0f, 0f, 0f]);
                         colors.Add(new GltfVrmMaterialColorBind(mi, ct, tv));
                     }
                 }
             }
 
             var texs = new List<GltfVrmTextureTransformBind>();
-            if (eo["textureTransformBinds"] is JsonArray tbArr)
+            if (TryGetArray(eo, "textureTransformBinds", out JsonElement tbArr))
             {
-                foreach (var item in tbArr)
+                foreach (JsonElement to in tbArr.EnumerateArray())
                 {
-                    if (item is not JsonObject to) continue;
-                    if (TryGetInt(to["material"], out int mi))
+                    if (to.ValueKind != JsonValueKind.Object) continue;
+                    if (TryGetIntProp(to, "material", out int mi))
                     {
-                        float[] sc = ReadFloatArrayOrDefault(to["scale"], [1f, 1f]);
-                        float[] of = ReadFloatArrayOrDefault(to["offset"], [0f, 0f]);
+                        float[] sc = ReadFloatArrayPropOrDefault(to, "scale", [1f, 1f]);
+                        float[] of = ReadFloatArrayPropOrDefault(to, "offset", [0f, 0f]);
                         texs.Add(new GltfVrmTextureTransformBind(mi, sc, of));
                     }
                 }
             }
 
             output.Add(new GltfVrmExpression(
-                name,
+                prop.Name,
                 isPreset,
                 isBinary,
-                ParseOverride(eo["overrideMouth"]),
-                ParseOverride(eo["overrideBlink"]),
-                ParseOverride(eo["overrideLookAt"]),
+                ParseOverride(eo, "overrideMouth"),
+                ParseOverride(eo, "overrideBlink"),
+                ParseOverride(eo, "overrideLookAt"),
                 morphs,
                 colors,
                 texs));
         }
     }
 
-    private static GltfVrmSpringBone ParseVrm1SpringBone(JsonObject sbObj)
+    private static GltfVrmSpringBone ParseVrm1SpringBone(JsonElement sbObj)
     {
         var colliders = new List<GltfVrmSpringCollider>();
-        if (sbObj["colliders"] is JsonArray cArr)
+        if (TryGetArray(sbObj, "colliders", out JsonElement cArr))
         {
-            foreach (var item in cArr)
+            foreach (JsonElement co in cArr.EnumerateArray())
             {
-                if (item is not JsonObject co) continue;
-                int node = TryGetInt(co["node"], out int ni) ? ni : -1;
-                var shapeObj = co["shape"] as JsonObject;
-                var cap = shapeObj?["capsule"] as JsonObject;
-                var sph = shapeObj?["sphere"] as JsonObject;
-                var active = cap ?? sph;
-                float radius = TryGetDouble(active?["radius"], out double rv) ? (float)rv : 0f;
+                if (co.ValueKind != JsonValueKind.Object) continue;
+                int node = TryGetIntProp(co, "node", out int ni) ? ni : -1;
+                bool hasCap = false;
+                bool hasActive = false;
+                JsonElement cap = default;
+                JsonElement active = default;
+                if (TryGetObj(co, "shape", out JsonElement shapeObj))
+                {
+                    if (TryGetObj(shapeObj, "capsule", out cap))
+                    {
+                        hasCap = true;
+                        hasActive = true;
+                        active = cap;
+                    }
+                    else if (TryGetObj(shapeObj, "sphere", out JsonElement sph))
+                    {
+                        hasActive = true;
+                        active = sph;
+                    }
+                }
+                float radius = hasActive && TryGetDoubleProp(active, "radius", out double rv) ? (float)rv : 0f;
                 colliders.Add(new GltfVrmSpringCollider(
                     node,
-                    cap is not null ? "capsule" : "sphere",
-                    ReadVec3Array(active?["offset"], Vector3.Zero),
-                    ReadVec3Array(cap?["tail"], Vector3.Zero),
+                    hasCap ? "capsule" : "sphere",
+                    hasActive ? ReadVec3ArrayProp(active, "offset", Vector3.Zero) : Vector3.Zero,
+                    hasCap ? ReadVec3ArrayProp(cap, "tail", Vector3.Zero) : Vector3.Zero,
                     radius));
             }
         }
 
         var groups = new List<IReadOnlyList<int>>();
-        if (sbObj["colliderGroups"] is JsonArray cgArr)
+        if (TryGetArray(sbObj, "colliderGroups", out JsonElement cgArr))
         {
-            foreach (var item in cgArr)
+            foreach (JsonElement item in cgArr.EnumerateArray())
             {
                 var ids = new List<int>();
-                if ((item as JsonObject)?["colliders"] is JsonArray ga)
+                if (item.ValueKind == JsonValueKind.Object && TryGetArray(item, "colliders", out JsonElement ga))
                 {
-                    foreach (var g in ga)
+                    foreach (JsonElement g in ga.EnumerateArray())
                         if (TryGetInt(g, out int gi)) ids.Add(gi);
                 }
                 groups.Add(ids);
@@ -1085,33 +1252,33 @@ public sealed class GltfDocument
         }
 
         var springs = new List<GltfVrmSpring>();
-        if (sbObj["springs"] is JsonArray sArr)
+        if (TryGetArray(sbObj, "springs", out JsonElement sArr))
         {
-            foreach (var item in sArr)
+            foreach (JsonElement so in sArr.EnumerateArray())
             {
-                if (item is not JsonObject so) continue;
+                if (so.ValueKind != JsonValueKind.Object) continue;
                 var joints = new List<GltfVrmSpringJoint>();
-                if (so["joints"] is JsonArray jArr)
+                if (TryGetArray(so, "joints", out JsonElement jArr))
                 {
-                    foreach (var ji in jArr)
+                    foreach (JsonElement jo in jArr.EnumerateArray())
                     {
-                        if (ji is not JsonObject jo) continue;
+                        if (jo.ValueKind != JsonValueKind.Object) continue;
                         joints.Add(new GltfVrmSpringJoint(
-                            TryGetInt(jo["node"], out int jn) ? jn : -1,
-                            TryGetDouble(jo["stiffness"], out double st) ? (float)st : 1f,
-                            TryGetDouble(jo["gravityPower"], out double gp) ? (float)gp : 0f,
-                            ReadVec3Array(jo["gravityDir"], new Vector3(0f, -1f, 0f)),
-                            TryGetDouble(jo["dragForce"], out double df) ? (float)df : 0.5f,
-                            TryGetDouble(jo["hitRadius"], out double hr) ? (float)hr : 0f));
+                            TryGetIntProp(jo, "node", out int jn) ? jn : -1,
+                            TryGetDoubleProp(jo, "stiffness", out double st) ? (float)st : 1f,
+                            TryGetDoubleProp(jo, "gravityPower", out double gp) ? (float)gp : 0f,
+                            ReadVec3ArrayProp(jo, "gravityDir", new Vector3(0f, -1f, 0f)),
+                            TryGetDoubleProp(jo, "dragForce", out double df) ? (float)df : 0.5f,
+                            TryGetDoubleProp(jo, "hitRadius", out double hr) ? (float)hr : 0f));
                     }
                 }
                 var sg = new List<int>();
-                if (so["colliderGroups"] is JsonArray sga)
+                if (TryGetArray(so, "colliderGroups", out JsonElement sga))
                 {
-                    foreach (var g in sga)
+                    foreach (JsonElement g in sga.EnumerateArray())
                         if (TryGetInt(g, out int gi)) sg.Add(gi);
                 }
-                int? center = TryGetInt(so["center"], out int cn) ? cn : null;
+                int? center = TryGetIntProp(so, "center", out int cn) ? cn : null;
                 springs.Add(new GltfVrmSpring(joints, sg, center));
             }
         }
@@ -1120,19 +1287,19 @@ public sealed class GltfDocument
     }
 
     private static GltfVrmExtension ParseVrm0(
-        JsonObject vrm0,
+        JsonElement vrm0,
         List<GltfNode> nodes,
         List<GltfMaterial> materials)
     {
-        string specVersion = TryGetString(vrm0["specVersion"], out string sv) ? sv : "0.0";
+        string specVersion = TryGetStringProp(vrm0, "specVersion", out string sv) ? sv : "0.0";
         var humanoid = new Dictionary<string, int>(StringComparer.Ordinal);
         var hbOut = new JsonObject();
-        if ((vrm0["humanoid"] as JsonObject)?["humanBones"] is JsonArray hbArr)
+        if (TryGetObj(vrm0, "humanoid", out JsonElement humObj) && TryGetArray(humObj, "humanBones", out JsonElement hbArr))
         {
-            foreach (var item in hbArr)
+            foreach (JsonElement bo in hbArr.EnumerateArray())
             {
-                if (item is not JsonObject bo) continue;
-                if (TryGetString(bo["bone"], out string bone) && TryGetInt(bo["node"], out int nodeIdx) && nodeIdx >= 0 && nodeIdx < nodes.Count)
+                if (bo.ValueKind != JsonValueKind.Object) continue;
+                if (TryGetStringProp(bo, "bone", out string bone) && TryGetIntProp(bo, "node", out int nodeIdx) && nodeIdx >= 0 && nodeIdx < nodes.Count)
                 {
                     humanoid[bone] = nodeIdx;
                     hbOut[bone] = new JsonObject { ["node"] = nodeIdx };
@@ -1160,27 +1327,27 @@ public sealed class GltfDocument
         var expressions = new List<GltfVrmExpression>();
         var presetOut = new JsonObject();
         var customOut = new JsonObject();
-        if ((vrm0["blendShapeMaster"] as JsonObject)?["blendShapeGroups"] is JsonArray bsgArr)
+        if (TryGetObj(vrm0, "blendShapeMaster", out JsonElement bsmObj) && TryGetArray(bsmObj, "blendShapeGroups", out JsonElement bsgArr))
         {
-            foreach (var item in bsgArr)
+            foreach (JsonElement go in bsgArr.EnumerateArray())
             {
-                if (item is not JsonObject go) continue;
-                string rawPreset = TryGetString(go["presetName"], out string pn) ? pn : string.Empty;
-                string rawName = TryGetString(go["name"], out string gn) ? gn : rawPreset;
+                if (go.ValueKind != JsonValueKind.Object) continue;
+                string rawPreset = TryGetStringProp(go, "presetName", out string pn) ? pn : string.Empty;
+                string rawName = TryGetStringProp(go, "name", out string gn) ? gn : rawPreset;
                 bool isPreset = Vrm0PresetMap.TryGetValue(rawPreset, out string? mappedPreset);
                 string exprName = isPreset ? mappedPreset! : rawName;
                 if (exprName.Length == 0) continue;
 
-                bool isBinary = TryGetBool(go["isBinary"], out bool bin) && bin;
+                bool isBinary = TryGetBoolProp(go, "isBinary", out bool bin) && bin;
                 var morphs = new List<GltfVrmMorphBind>();
                 var morphJson = new JsonArray();
-                if (go["binds"] is JsonArray bArr)
+                if (TryGetArray(go, "binds", out JsonElement bArr))
                 {
-                    foreach (var b in bArr)
+                    foreach (JsonElement bo in bArr.EnumerateArray())
                     {
-                        if (b is not JsonObject bo) continue;
-                        if (!TryGetInt(bo["mesh"], out int meshIdx) || !TryGetInt(bo["index"], out int tIdx)) continue;
-                        float weight = TryGetDouble(bo["weight"], out double wv) ? (float)(wv / 100.0) : 0f;
+                        if (bo.ValueKind != JsonValueKind.Object) continue;
+                        if (!TryGetIntProp(bo, "mesh", out int meshIdx) || !TryGetIntProp(bo, "index", out int tIdx)) continue;
+                        float weight = TryGetDoubleProp(bo, "weight", out double wv) ? (float)(wv / 100.0) : 0f;
                         if (meshToNodes.TryGetValue(meshIdx, out var hostNodes))
                         {
                             foreach (int nodeIdx in hostNodes)
@@ -1199,14 +1366,14 @@ public sealed class GltfDocument
 
                 var colors = new List<GltfVrmMaterialColorBind>();
                 var colorJson = new JsonArray();
-                if (go["materialValues"] is JsonArray mvArr)
+                if (TryGetArray(go, "materialValues", out JsonElement mvArr))
                 {
-                    foreach (var mv in mvArr)
+                    foreach (JsonElement mo in mvArr.EnumerateArray())
                     {
-                        if (mv is not JsonObject mo) continue;
-                        if (!TryGetString(mo["materialName"], out string matName) || !matByName.TryGetValue(matName, out int matIdx)) continue;
-                        if (!TryGetString(mo["propertyName"], out string propName) || !Vrm0ColorPropMap.TryGetValue(propName, out string? colorType)) continue;
-                        float[] tv = ReadFloatArrayOrDefault(mo["targetValue"], [0f, 0f, 0f, 1f]);
+                        if (mo.ValueKind != JsonValueKind.Object) continue;
+                        if (!TryGetStringProp(mo, "materialName", out string matName) || !matByName.TryGetValue(matName, out int matIdx)) continue;
+                        if (!TryGetStringProp(mo, "propertyName", out string propName) || !Vrm0ColorPropMap.TryGetValue(propName, out string? colorType)) continue;
+                        float[] tv = ReadFloatArrayPropOrDefault(mo, "targetValue", [0f, 0f, 0f, 1f]);
                         colors.Add(new GltfVrmMaterialColorBind(matIdx, colorType, tv));
                         var tvArr = new JsonArray();
                         foreach (float v in tv) tvArr.Add((JsonNode?)JsonValue.Create((double)v));
@@ -1234,24 +1401,25 @@ public sealed class GltfDocument
             }
         }
 
-        var fpObj = vrm0["firstPerson"] as JsonObject;
-        string lookType = TryGetString(fpObj?["lookAtTypeName"], out string lat) &&
+        bool hasFp = TryGetObj(vrm0, "firstPerson", out JsonElement fpObj);
+        string lookType = hasFp && TryGetStringProp(fpObj, "lookAtTypeName", out string lat) &&
                           string.Equals(lat, "BlendShape", StringComparison.OrdinalIgnoreCase)
             ? "expression"
             : "bone";
         float defScale = lookType == "bone" ? 10f : 1f;
-        GltfVrmRangeMap ReadVrm0Range(JsonNode? node)
+        GltfVrmRangeMap ReadVrm0Range(string propName)
         {
-            var ro = node as JsonObject;
-            float xr = TryGetDouble(ro?["xRange"], out double x) ? (float)x : 90f;
-            float yr = TryGetDouble(ro?["yRange"], out double y) ? (float)y : defScale;
+            if (!hasFp || !TryGetObj(fpObj, propName, out JsonElement ro))
+                return new GltfVrmRangeMap(90f, defScale);
+            float xr = TryGetDoubleProp(ro, "xRange", out double x) ? (float)x : 90f;
+            float yr = TryGetDoubleProp(ro, "yRange", out double y) ? (float)y : defScale;
             return new GltfVrmRangeMap(xr, yr);
         }
-        var offset = ReadVec3Object(fpObj?["firstPersonBoneOffset"], Vector3.Zero);
-        var hInner = ReadVrm0Range(fpObj?["lookAtHorizontalInner"]);
-        var hOuter = ReadVrm0Range(fpObj?["lookAtHorizontalOuter"]);
-        var vDown = ReadVrm0Range(fpObj?["lookAtVerticalDown"]);
-        var vUp = ReadVrm0Range(fpObj?["lookAtVerticalUp"]);
+        var offset = hasFp ? ReadVec3ObjectProp(fpObj, "firstPersonBoneOffset", Vector3.Zero) : Vector3.Zero;
+        var hInner = ReadVrm0Range("lookAtHorizontalInner");
+        var hOuter = ReadVrm0Range("lookAtHorizontalOuter");
+        var vDown = ReadVrm0Range("lookAtVerticalDown");
+        var vUp = ReadVrm0Range("lookAtVerticalUp");
         var lookAt = new GltfVrmLookAt(lookType, offset, hInner, hOuter, vDown, vUp);
 
         static JsonObject RangeJson(GltfVrmRangeMap rm) => new()
@@ -1279,7 +1447,7 @@ public sealed class GltfDocument
         var vrmc = new Dictionary<string, JsonObject>(StringComparer.Ordinal) { ["VRMC_vrm"] = normVrm };
 
         GltfVrmSpringBone? springBone = null;
-        if (vrm0["secondaryAnimation"] is JsonObject saObj)
+        if (TryGetObj(vrm0, "secondaryAnimation", out JsonElement saObj))
         {
             var colliders = new List<GltfVrmSpringCollider>();
             var groups = new List<IReadOnlyList<int>>();
@@ -1288,19 +1456,19 @@ public sealed class GltfDocument
             var grpJson = new JsonArray();
             var sprJson = new JsonArray();
 
-            if (saObj["colliderGroups"] is JsonArray cgArr)
+            if (TryGetArray(saObj, "colliderGroups", out JsonElement cgArr))
             {
-                foreach (var item in cgArr)
+                foreach (JsonElement cgo in cgArr.EnumerateArray())
                 {
                     var groupIds = new List<int>();
                     var gIdsJson = new JsonArray();
-                    if (item is JsonObject cgo && TryGetInt(cgo["node"], out int nodeIdx) && cgo["colliders"] is JsonArray ca)
+                    if (cgo.ValueKind == JsonValueKind.Object && TryGetIntProp(cgo, "node", out int nodeIdx) && TryGetArray(cgo, "colliders", out JsonElement ca))
                     {
-                        foreach (var ci in ca)
+                        foreach (JsonElement cio in ca.EnumerateArray())
                         {
-                            if (ci is not JsonObject cio) continue;
-                            var off = ReadVec3Object(cio["offset"], Vector3.Zero);
-                            float rad = TryGetDouble(cio["radius"], out double rv) ? (float)rv : 0f;
+                            if (cio.ValueKind != JsonValueKind.Object) continue;
+                            var off = ReadVec3ObjectProp(cio, "offset", Vector3.Zero);
+                            float rad = TryGetDoubleProp(cio, "radius", out double rv) ? (float)rv : 0f;
                             int idx = colliders.Count;
                             colliders.Add(new GltfVrmSpringCollider(nodeIdx, "sphere", off, Vector3.Zero, rad));
                             colJson.Add((JsonNode?)new JsonObject
@@ -1324,23 +1492,23 @@ public sealed class GltfDocument
                 }
             }
 
-            if (saObj["boneGroups"] is JsonArray bgArr)
+            if (TryGetArray(saObj, "boneGroups", out JsonElement bgArr))
             {
-                foreach (var item in bgArr)
+                foreach (JsonElement bgo in bgArr.EnumerateArray())
                 {
-                    if (item is not JsonObject bgo || bgo["bones"] is not JsonArray rootBones) continue;
-                    float stiff = TryGetDouble(bgo["stiffness"], out double st) ? (float)st : 1f;
-                    float gravPow = TryGetDouble(bgo["gravityPower"], out double gp) ? (float)gp : 0f;
-                    var gravDir = ReadVec3Object(bgo["gravityDir"], new Vector3(0f, -1f, 0f));
-                    float drag = TryGetDouble(bgo["dragForce"], out double df) ? (float)df : 0.4f;
-                    float hitRad = TryGetDouble(bgo["hitRadius"], out double hr) ? (float)hr : 0.02f;
-                    int? center = TryGetInt(bgo["center"], out int cn) && cn >= 0 && cn < nodes.Count ? cn : null;
+                    if (bgo.ValueKind != JsonValueKind.Object || !TryGetArray(bgo, "bones", out JsonElement rootBones)) continue;
+                    float stiff = TryGetDoubleProp(bgo, "stiffness", out double st) ? (float)st : 1f;
+                    float gravPow = TryGetDoubleProp(bgo, "gravityPower", out double gp) ? (float)gp : 0f;
+                    var gravDir = ReadVec3ObjectProp(bgo, "gravityDir", new Vector3(0f, -1f, 0f));
+                    float drag = TryGetDoubleProp(bgo, "dragForce", out double df) ? (float)df : 0.4f;
+                    float hitRad = TryGetDoubleProp(bgo, "hitRadius", out double hr) ? (float)hr : 0.02f;
+                    int? center = TryGetIntProp(bgo, "center", out int cn) && cn >= 0 && cn < nodes.Count ? cn : null;
 
                     var sg = new List<int>();
                     var sgJson = new JsonArray();
-                    if (bgo["colliderGroups"] is JsonArray sga)
+                    if (TryGetArray(bgo, "colliderGroups", out JsonElement sga))
                     {
-                        foreach (var g in sga)
+                        foreach (JsonElement g in sga.EnumerateArray())
                         {
                             if (TryGetInt(g, out int gi) && gi >= 0 && gi < groups.Count)
                             {
@@ -1350,7 +1518,7 @@ public sealed class GltfDocument
                         }
                     }
 
-                    foreach (var rb in rootBones)
+                    foreach (JsonElement rb in rootBones.EnumerateArray())
                     {
                         if (!TryGetInt(rb, out int rootIdx) || rootIdx < 0 || rootIdx >= nodes.Count) continue;
                         var joints = new List<GltfVrmSpringJoint>();
@@ -1400,11 +1568,11 @@ public sealed class GltfDocument
         }
 
         List<JsonObject>? matProps = null;
-        if (vrm0["materialProperties"] is JsonArray mpArr)
+        if (TryGetArray(vrm0, "materialProperties", out JsonElement mpArr))
         {
-            matProps = new List<JsonObject>(mpArr.Count);
-            foreach (var item in mpArr)
-                matProps.Add(item is JsonObject mo ? (JsonObject)mo.DeepClone() : new JsonObject());
+            matProps = new List<JsonObject>(mpArr.GetArrayLength());
+            foreach (JsonElement item in mpArr.EnumerateArray())
+                matProps.Add(item.ValueKind == JsonValueKind.Object ? ToDetachedJsonObject(item) : new JsonObject());
         }
 
         return new GltfVrmExtension(GltfVrmVersion.Vrm0, specVersion, humanoid, expressions, lookAt, springBone, vrmc, matProps);
@@ -1425,10 +1593,42 @@ public sealed class GltfDocument
         {
             var bv = BufferViews[bvIdx];
             int stride = bv.ByteStride ?? elemBytes;
-            ReadOnlySpan<byte> data = Buffers[bv.Buffer].Data.AsSpan(bv.ByteOffset + acc.ByteOffset);
+            ReadOnlySpan<byte> data = Buffers[bv.Buffer].Data.Span.Slice(bv.ByteOffset + acc.ByteOffset);
+            bool tightlyPacked = stride == compCount * compSize && !NeedsMatrixPadding(acc.Type, compSize);
 
-            // Fast path for tightly packed float accessors.
-            if (acc.ComponentType == GltfComponentType.Float && stride == compCount * 4 && !NeedsMatrixPadding(acc.Type, compSize))
+            if (tightlyPacked && BitConverter.IsLittleEndian && acc.ComponentType == GltfComponentType.Float)
+            {
+                MemoryMarshal.Cast<byte, float>(data.Slice(0, total * 4)).CopyTo(output);
+            }
+            else if (tightlyPacked && BitConverter.IsLittleEndian && acc.ComponentType == GltfComponentType.UnsignedShort)
+            {
+                ReadOnlySpan<ushort> src = MemoryMarshal.Cast<byte, ushort>(data.Slice(0, total * 2));
+                if (acc.Normalized)
+                {
+                    for (int i = 0; i < total; i++)
+                        output[i] = (float)(src[i] / 65535.0);
+                }
+                else
+                {
+                    for (int i = 0; i < total; i++)
+                        output[i] = src[i];
+                }
+            }
+            else if (tightlyPacked && BitConverter.IsLittleEndian && acc.ComponentType == GltfComponentType.UnsignedInt)
+            {
+                ReadOnlySpan<uint> src = MemoryMarshal.Cast<byte, uint>(data.Slice(0, total * 4));
+                if (acc.Normalized)
+                {
+                    for (int i = 0; i < total; i++)
+                        output[i] = (float)(src[i] / 4294967295.0);
+                }
+                else
+                {
+                    for (int i = 0; i < total; i++)
+                        output[i] = src[i];
+                }
+            }
+            else if (tightlyPacked && acc.ComponentType == GltfComponentType.Float)
             {
                 for (int i = 0; i < total; i++)
                     output[i] = BinaryPrimitives.ReadSingleLittleEndian(data.Slice(i * 4, 4));
@@ -1452,8 +1652,8 @@ public sealed class GltfDocument
         {
             var idxBv = BufferViews[sp.IndicesBufferView];
             var valBv = BufferViews[sp.ValuesBufferView];
-            ReadOnlySpan<byte> idxData = Buffers[idxBv.Buffer].Data.AsSpan(idxBv.ByteOffset + sp.IndicesByteOffset);
-            ReadOnlySpan<byte> valData = Buffers[valBv.Buffer].Data.AsSpan(valBv.ByteOffset + sp.ValuesByteOffset);
+            ReadOnlySpan<byte> idxData = Buffers[idxBv.Buffer].Data.Span.Slice(idxBv.ByteOffset + sp.IndicesByteOffset);
+            ReadOnlySpan<byte> valData = Buffers[valBv.Buffer].Data.Span.Slice(valBv.ByteOffset + sp.ValuesByteOffset);
             int idxStep = ComponentByteSize(sp.IndicesComponentType);
 
             for (int s = 0; s < sp.Count; s++)
@@ -1489,15 +1689,24 @@ public sealed class GltfDocument
         {
             var bv = BufferViews[bvIdx];
             int stride = bv.ByteStride ?? elemBytes;
-            ReadOnlySpan<byte> data = Buffers[bv.Buffer].Data.AsSpan(bv.ByteOffset + acc.ByteOffset);
-            for (int i = 0; i < acc.Count; i++)
+            ReadOnlySpan<byte> data = Buffers[bv.Buffer].Data.Span.Slice(bv.ByteOffset + acc.ByteOffset);
+            if (BitConverter.IsLittleEndian && acc.ComponentType == GltfComponentType.Float && stride == compCount * 4 && !NeedsMatrixPadding(acc.Type, compSize))
             {
-                int rowOff = i * stride;
-                int dst = i * compCount;
-                for (int c = 0; c < compCount; c++)
+                ReadOnlySpan<float> src = MemoryMarshal.Cast<byte, float>(data.Slice(0, total * 4));
+                for (int i = 0; i < total; i++)
+                    output[i] = src[i];
+            }
+            else
+            {
+                for (int i = 0; i < acc.Count; i++)
                 {
-                    int off = rowOff + ComponentOffsetInElement(acc.Type, compSize, c);
-                    output[dst + c] = ReadComponentDouble(data, off, acc.ComponentType, acc.Normalized);
+                    int rowOff = i * stride;
+                    int dst = i * compCount;
+                    for (int c = 0; c < compCount; c++)
+                    {
+                        int off = rowOff + ComponentOffsetInElement(acc.Type, compSize, c);
+                        output[dst + c] = ReadComponentDouble(data, off, acc.ComponentType, acc.Normalized);
+                    }
                 }
             }
         }
@@ -1506,8 +1715,8 @@ public sealed class GltfDocument
         {
             var idxBv = BufferViews[sp.IndicesBufferView];
             var valBv = BufferViews[sp.ValuesBufferView];
-            ReadOnlySpan<byte> idxData = Buffers[idxBv.Buffer].Data.AsSpan(idxBv.ByteOffset + sp.IndicesByteOffset);
-            ReadOnlySpan<byte> valData = Buffers[valBv.Buffer].Data.AsSpan(valBv.ByteOffset + sp.ValuesByteOffset);
+            ReadOnlySpan<byte> idxData = Buffers[idxBv.Buffer].Data.Span.Slice(idxBv.ByteOffset + sp.IndicesByteOffset);
+            ReadOnlySpan<byte> valData = Buffers[valBv.Buffer].Data.Span.Slice(valBv.ByteOffset + sp.ValuesByteOffset);
             int idxStep = ComponentByteSize(sp.IndicesComponentType);
 
             for (int s = 0; s < sp.Count; s++)
@@ -1546,15 +1755,49 @@ public sealed class GltfDocument
         {
             var bv = BufferViews[bvIdx];
             int stride = bv.ByteStride ?? elemBytes;
-            ReadOnlySpan<byte> data = Buffers[bv.Buffer].Data.AsSpan(bv.ByteOffset + acc.ByteOffset);
-            for (int i = 0; i < acc.Count; i++)
+            ReadOnlySpan<byte> data = Buffers[bv.Buffer].Data.Span.Slice(bv.ByteOffset + acc.ByteOffset);
+            bool tightlyPacked = stride == compCount * compSize && !NeedsMatrixPadding(acc.Type, compSize);
+
+            if (tightlyPacked && BitConverter.IsLittleEndian && acc.ComponentType == GltfComponentType.UnsignedInt)
             {
-                int rowOff = i * stride;
-                int dst = i * compCount;
-                for (int c = 0; c < compCount; c++)
+                MemoryMarshal.Cast<byte, uint>(data.Slice(0, total * 4)).CopyTo(output);
+            }
+            else if (tightlyPacked && BitConverter.IsLittleEndian && acc.ComponentType == GltfComponentType.UnsignedShort)
+            {
+                ReadOnlySpan<ushort> src = MemoryMarshal.Cast<byte, ushort>(data.Slice(0, total * 2));
+                int i = 0;
+                if (Vector128.IsHardwareAccelerated && total >= 8)
                 {
-                    int off = rowOff + ComponentOffsetInElement(acc.Type, compSize, c);
-                    output[dst + c] = ReadNonNegativeIntComponent(data, off, acc.ComponentType, accessorIndex);
+                    ref ushort srcRef = ref MemoryMarshal.GetReference(src);
+                    ref uint dstRef = ref MemoryMarshal.GetArrayDataReference(output);
+                    int limit = total - 7;
+                    for (; i < limit; i += 8)
+                    {
+                        var v = Vector128.LoadUnsafe(ref srcRef, (nuint)i);
+                        (Vector128<uint> lo, Vector128<uint> hi) = Vector128.Widen(v);
+                        lo.StoreUnsafe(ref dstRef, (nuint)i);
+                        hi.StoreUnsafe(ref dstRef, (nuint)(i + 4));
+                    }
+                }
+                for (; i < total; i++)
+                    output[i] = src[i];
+            }
+            else if (tightlyPacked && acc.ComponentType == GltfComponentType.UnsignedByte)
+            {
+                for (int i = 0; i < total; i++)
+                    output[i] = data[i];
+            }
+            else
+            {
+                for (int i = 0; i < acc.Count; i++)
+                {
+                    int rowOff = i * stride;
+                    int dst = i * compCount;
+                    for (int c = 0; c < compCount; c++)
+                    {
+                        int off = rowOff + ComponentOffsetInElement(acc.Type, compSize, c);
+                        output[dst + c] = ReadNonNegativeIntComponent(data, off, acc.ComponentType, accessorIndex);
+                    }
                 }
             }
         }
@@ -1563,8 +1806,8 @@ public sealed class GltfDocument
         {
             var idxBv = BufferViews[sp.IndicesBufferView];
             var valBv = BufferViews[sp.ValuesBufferView];
-            ReadOnlySpan<byte> idxData = Buffers[idxBv.Buffer].Data.AsSpan(idxBv.ByteOffset + sp.IndicesByteOffset);
-            ReadOnlySpan<byte> valData = Buffers[valBv.Buffer].Data.AsSpan(valBv.ByteOffset + sp.ValuesByteOffset);
+            ReadOnlySpan<byte> idxData = Buffers[idxBv.Buffer].Data.Span.Slice(idxBv.ByteOffset + sp.IndicesByteOffset);
+            ReadOnlySpan<byte> valData = Buffers[valBv.Buffer].Data.Span.Slice(valBv.ByteOffset + sp.ValuesByteOffset);
             int idxStep = ComponentByteSize(sp.IndicesComponentType);
 
             for (int s = 0; s < sp.Count; s++)
@@ -1799,58 +2042,97 @@ public sealed class GltfDocument
         _ => throw new InvalidDataException($"{path} has unsupported accessor type \"{raw}\"."),
     };
 
-    private static JsonObject RequireObj(JsonNode? node, string path) =>
-        node as JsonObject ?? throw new InvalidDataException($"{path} must be a JSON object.");
+    private static JsonObject ToDetachedJsonObject(JsonElement element) =>
+        JsonObject.Create(element.Clone())!;
 
-    private static string RequireString(JsonNode? node, string path) =>
-        TryGetString(node, out string s) ? s : throw new InvalidDataException($"{path} must be a string.");
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryGetProp(JsonElement obj, string name, out JsonElement value) =>
+        obj.TryGetProperty(name, out value) && value.ValueKind != JsonValueKind.Null;
 
-    private static int RequireNonNegativeInt(JsonNode? node, string path) =>
-        TryGetInt(node, out int v) && v >= 0 ? v : throw new InvalidDataException($"{path} must be a non-negative integer.");
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryGetObj(JsonElement obj, string name, out JsonElement value) =>
+        obj.TryGetProperty(name, out value) && value.ValueKind == JsonValueKind.Object;
 
-    private static int OptNonNegativeInt(JsonNode? node, string path) =>
-        node is null ? 0 : RequireNonNegativeInt(node, path);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool TryGetArray(JsonElement obj, string name, out JsonElement value) =>
+        obj.TryGetProperty(name, out value) && value.ValueKind == JsonValueKind.Array;
 
-    private static int RequireIndex(JsonNode? node, int count, string path)
+    private static JsonElement RequireObj(JsonElement el, string path) =>
+        el.ValueKind == JsonValueKind.Object ? el : throw new InvalidDataException($"{path} must be a JSON object.");
+
+    private static JsonElement RequireObjProp(JsonElement obj, string name, string path) =>
+        TryGetObj(obj, name, out JsonElement el) ? el : throw new InvalidDataException($"{path} must be a JSON object.");
+
+    private static string RequireStringProp(JsonElement obj, string name, string path) =>
+        TryGetStringProp(obj, name, out string s) ? s : throw new InvalidDataException($"{path} must be a string.");
+
+    private static int RequireNonNegativeInt(JsonElement el, string path) =>
+        TryGetInt(el, out int v) && v >= 0 ? v : throw new InvalidDataException($"{path} must be a non-negative integer.");
+
+    private static int RequireNonNegativeIntProp(JsonElement obj, string name, string path) =>
+        TryGetProp(obj, name, out JsonElement el)
+            ? RequireNonNegativeInt(el, path)
+            : throw new InvalidDataException($"{path} must be a non-negative integer.");
+
+    private static int OptNonNegativeInt(JsonElement obj, string name, string path) =>
+        TryGetProp(obj, name, out JsonElement el) ? RequireNonNegativeInt(el, path) : 0;
+
+    private static int RequireIndex(JsonElement el, int count, string path)
     {
-        int v = RequireNonNegativeInt(node, path);
+        int v = RequireNonNegativeInt(el, path);
         if (v >= count)
             throw new InvalidDataException($"{path} index {v} is out of range [0, {count}).");
         return v;
     }
 
-    private static int? OptIndex(JsonNode? node, int count, string path) =>
-        node is null ? null : RequireIndex(node, count, path);
+    private static int RequireIndexProp(JsonElement obj, string name, int count, string path) =>
+        TryGetProp(obj, name, out JsonElement el)
+            ? RequireIndex(el, count, path)
+            : throw new InvalidDataException($"{path} must be a non-negative integer.");
 
-    private static bool TryGetString(JsonNode? node, out string value)
+    private static int? OptIndex(JsonElement obj, string name, int count, string path) =>
+        TryGetProp(obj, name, out JsonElement el) ? RequireIndex(el, count, path) : null;
+
+    private static bool TryGetString(JsonElement el, out string value)
     {
-        if (node is JsonValue v && v.GetValueKind() == JsonValueKind.String && v.TryGetValue<string>(out string? s))
+        if (el.ValueKind == JsonValueKind.String)
         {
-            value = s;
+            value = el.GetString()!;
             return true;
         }
         value = string.Empty;
         return false;
     }
 
-    private static bool TryGetBool(JsonNode? node, out bool value)
+    private static bool TryGetStringProp(JsonElement obj, string name, out string value)
     {
-        if (node is JsonValue v && v.GetValueKind() is JsonValueKind.True or JsonValueKind.False && v.TryGetValue<bool>(out bool b))
+        if (obj.TryGetProperty(name, out JsonElement el) && el.ValueKind == JsonValueKind.String)
         {
-            value = b;
+            value = el.GetString()!;
+            return true;
+        }
+        value = string.Empty;
+        return false;
+    }
+
+    private static bool TryGetBoolProp(JsonElement obj, string name, out bool value)
+    {
+        if (obj.TryGetProperty(name, out JsonElement el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            value = el.GetBoolean();
             return true;
         }
         value = false;
         return false;
     }
 
-    private static bool TryGetInt(JsonNode? node, out int value)
+    private static bool TryGetInt(JsonElement el, out int value)
     {
-        if (node is JsonValue v && v.GetValueKind() == JsonValueKind.Number)
+        if (el.ValueKind == JsonValueKind.Number)
         {
-            if (v.TryGetValue<int>(out int i)) { value = i; return true; }
-            if (v.TryGetValue<long>(out long l) && l is >= int.MinValue and <= int.MaxValue) { value = (int)l; return true; }
-            if (v.TryGetValue<double>(out double d) && double.IsFinite(d) && Math.Truncate(d) == d && d is >= int.MinValue and <= int.MaxValue)
+            if (el.TryGetInt32(out int i)) { value = i; return true; }
+            if (el.TryGetInt64(out long l) && l is >= int.MinValue and <= int.MaxValue) { value = (int)l; return true; }
+            if (el.TryGetDouble(out double d) && double.IsFinite(d) && Math.Truncate(d) == d && d is >= int.MinValue and <= int.MaxValue)
             {
                 value = (int)d;
                 return true;
@@ -1860,53 +2142,78 @@ public sealed class GltfDocument
         return false;
     }
 
-    private static bool TryGetDouble(JsonNode? node, out double value)
+    private static bool TryGetIntProp(JsonElement obj, string name, out int value)
     {
-        if (node is JsonValue v && v.GetValueKind() == JsonValueKind.Number)
+        if (obj.TryGetProperty(name, out JsonElement el))
+            return TryGetInt(el, out value);
+        value = 0;
+        return false;
+    }
+
+    private static bool TryGetDouble(JsonElement el, out double value)
+    {
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d))
         {
-            if (v.TryGetValue<double>(out double d)) { value = d; return true; }
-            if (v.TryGetValue<long>(out long l)) { value = l; return true; }
-            if (v.TryGetValue<int>(out int i)) { value = i; return true; }
+            value = d;
+            return true;
         }
         value = 0.0;
         return false;
     }
 
-    private static float ReadFloat(JsonNode? node) =>
-        TryGetDouble(node, out double d) ? (float)d : float.NaN;
-
-    private static float[] ReadFloatArrayOrEmpty(JsonNode? node)
+    private static bool TryGetDoubleProp(JsonElement obj, string name, out double value)
     {
-        if (node is not JsonArray arr) return [];
-        float[] result = new float[arr.Count];
-        for (int i = 0; i < arr.Count; i++) result[i] = ReadFloat(arr[i]);
+        if (obj.TryGetProperty(name, out JsonElement el) && el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out double d))
+        {
+            value = d;
+            return true;
+        }
+        value = 0.0;
+        return false;
+    }
+
+    private static float ReadFloat(JsonElement el) =>
+        TryGetDouble(el, out double d) ? (float)d : float.NaN;
+
+    private static float[] ReadFloatArray(JsonElement arr)
+    {
+        float[] result = new float[arr.GetArrayLength()];
+        int i = 0;
+        foreach (JsonElement el in arr.EnumerateArray())
+            result[i++] = ReadFloat(el);
         return result;
     }
 
-    private static float[] ReadFloatArrayOrDefault(JsonNode? node, float[] fallback)
+    private static float[] ReadFloatArrayPropOrDefault(JsonElement obj, string name, float[] fallback)
     {
-        if (node is not JsonArray arr || arr.Count == 0) return fallback;
-        float[] result = new float[arr.Count];
-        for (int i = 0; i < arr.Count; i++)
-            result[i] = TryGetDouble(arr[i], out double d) ? (float)d : (i < fallback.Length ? fallback[i] : 0f);
+        if (!TryGetArray(obj, name, out JsonElement arr)) return fallback;
+        int len = arr.GetArrayLength();
+        if (len == 0) return fallback;
+        float[] result = new float[len];
+        int i = 0;
+        foreach (JsonElement el in arr.EnumerateArray())
+        {
+            result[i] = TryGetDouble(el, out double d) ? (float)d : (i < fallback.Length ? fallback[i] : 0f);
+            i++;
+        }
         return result;
     }
 
-    private static Vector3 ReadVec3Array(JsonNode? node, Vector3 fallback)
+    private static Vector3 ReadVec3ArrayProp(JsonElement obj, string name, Vector3 fallback)
     {
-        if (node is not JsonArray arr || arr.Count < 3) return fallback;
+        if (!TryGetArray(obj, name, out JsonElement arr) || arr.GetArrayLength() < 3) return fallback;
         return new Vector3(
             TryGetDouble(arr[0], out double x) ? (float)x : fallback.X,
             TryGetDouble(arr[1], out double y) ? (float)y : fallback.Y,
             TryGetDouble(arr[2], out double z) ? (float)z : fallback.Z);
     }
 
-    private static Vector3 ReadVec3Object(JsonNode? node, Vector3 fallback)
+    private static Vector3 ReadVec3ObjectProp(JsonElement obj, string name, Vector3 fallback)
     {
-        if (node is not JsonObject obj) return fallback;
+        if (!TryGetObj(obj, name, out JsonElement child)) return fallback;
         return new Vector3(
-            TryGetDouble(obj["x"], out double x) ? (float)x : fallback.X,
-            TryGetDouble(obj["y"], out double y) ? (float)y : fallback.Y,
-            TryGetDouble(obj["z"], out double z) ? (float)z : fallback.Z);
+            TryGetDoubleProp(child, "x", out double x) ? (float)x : fallback.X,
+            TryGetDoubleProp(child, "y", out double y) ? (float)y : fallback.Y,
+            TryGetDoubleProp(child, "z", out double z) ? (float)z : fallback.Z);
     }
 }

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Icicle.Importers.Tests;
@@ -207,7 +208,8 @@ public sealed class GltfDocumentTests
 
         Assert.Equal([1f, 2f, 3f], doc.ReadAccessorAsFloats(0));
         Assert.Equal("image/png", doc.Images[0].MimeType);
-        Assert.Equal(png, doc.Images[0].Bytes);
+        Assert.True(doc.Images[0].Bytes.HasValue);
+        Assert.Equal(png, doc.Images[0].Bytes!.Value.ToArray());
     }
 
     [Fact]
@@ -325,5 +327,97 @@ public sealed class GltfDocumentTests
         }
         """;
         Assert.Throws<InvalidDataException>(() => GltfDocument.Parse(Encoding.UTF8.GetBytes(badBv)));
+    }
+
+    [Fact]
+    public async Task LoadsMultipleExternalUrisConcurrently()
+    {
+        byte[] bin = new byte[12];
+        byte[] png1 = PngCodec.EncodeRgba8(1, 1, [255, 0, 0, 255]);
+        byte[] png2 = PngCodec.EncodeRgba8(1, 1, [0, 255, 0, 255]);
+        string gltf = """
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "uri": "a.bin", "byteLength": 12 }],
+          "images": [{ "uri": "t1.png" }, { "uri": "t2.png" }]
+        }
+        """;
+        var files = new Dictionary<string, byte[]>
+        {
+            ["m/a.bin"] = bin,
+            ["m/t1.png"] = png1,
+            ["m/t2.png"] = png2,
+        };
+
+        int inFlight = 0;
+        var allStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task<byte[]> ReadAsync(string path)
+        {
+            if (Interlocked.Increment(ref inFlight) == 3)
+                allStarted.TrySetResult();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await allStarted.Task.WaitAsync(cts.Token);
+            return files[path];
+        }
+
+        GltfDocument doc = await GltfDocument.ParseAsync(Encoding.UTF8.GetBytes(gltf), "m/scene.gltf", ReadAsync);
+        Assert.Equal(3, inFlight);
+        Assert.Equal(2, doc.Images.Count);
+    }
+
+    [Fact]
+    public void GlbBinChunkAndBufferViewImagesAreZeroCopySlicesAndPackedAccessorsMatch()
+    {
+        byte[] png = PngCodec.EncodeRgba8(1, 1, [10, 20, 30, 255]);
+        // Layout: 11 floats (44B) + 11 ushorts (22B) + 2B pad + 5 uints (20B) + png
+        int floatOff = 0;
+        int ushortOff = 44;
+        int uintOff = 68;
+        int pngOff = 88;
+        byte[] bin = new byte[pngOff + png.Length];
+        float[] expectedFloats = [1.5f, -2.25f, 3.75f, 0f, 4.5f, 5.5f, -6.5f, 7.25f, 8f, 9.5f, 10.125f];
+        ushort[] expectedUshorts = [0, 1, 2, 3, 4, 5, 6, 7, 512, 4095, 65535];
+        uint[] expectedUints = [0u, 70_000u, 123_456u, uint.MaxValue - 1u, 42u];
+
+        for (int i = 0; i < expectedFloats.Length; i++)
+            BinaryPrimitives.WriteSingleLittleEndian(bin.AsSpan(floatOff + i * 4), expectedFloats[i]);
+        for (int i = 0; i < expectedUshorts.Length; i++)
+            BinaryPrimitives.WriteUInt16LittleEndian(bin.AsSpan(ushortOff + i * 2), expectedUshorts[i]);
+        for (int i = 0; i < expectedUints.Length; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(bin.AsSpan(uintOff + i * 4), expectedUints[i]);
+        png.CopyTo(bin, pngOff);
+
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": {{bin.Length}} }],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": {{floatOff}}, "byteLength": 44 },
+            { "buffer": 0, "byteOffset": {{ushortOff}}, "byteLength": 22 },
+            { "buffer": 0, "byteOffset": {{uintOff}}, "byteLength": 20 },
+            { "buffer": 0, "byteOffset": {{pngOff}}, "byteLength": {{png.Length}} }
+          ],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 11, "type": "SCALAR" },
+            { "bufferView": 1, "componentType": 5123, "count": 11, "type": "SCALAR" },
+            { "bufferView": 2, "componentType": 5125, "count": 5, "type": "SCALAR" }
+          ],
+          "images": [{ "bufferView": 3, "mimeType": "image/png" }]
+        }
+        """;
+
+        byte[] glb = BuildGlb(json, bin);
+        GltfDocument doc = GltfDocument.Parse(glb);
+
+        Assert.True(MemoryMarshal.TryGetArray(doc.Buffers[0].Data, out ArraySegment<byte> bufSeg));
+        Assert.Same(glb, bufSeg.Array);
+        Assert.True(doc.Images[0].Bytes.HasValue);
+        Assert.True(MemoryMarshal.TryGetArray(doc.Images[0].Bytes!.Value, out ArraySegment<byte> imgSeg));
+        Assert.Same(glb, imgSeg.Array);
+        Assert.Equal(png, doc.Images[0].Bytes!.Value.ToArray());
+
+        Assert.Equal(expectedFloats, doc.ReadAccessorAsFloats(0));
+        Assert.Equal(expectedUshorts.Select(static u => (uint)u).ToArray(), doc.ReadAccessorAsUInt32(1));
+        Assert.Equal(expectedUints, doc.ReadAccessorAsUInt32(2));
     }
 }

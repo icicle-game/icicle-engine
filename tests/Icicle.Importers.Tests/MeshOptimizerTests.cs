@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 
 namespace Icicle.Importers.Tests;
@@ -196,6 +197,63 @@ public sealed class MeshOptimizerTests
         Assert.InRange(res.Meshlets.Length, 8, 9);
         int undersized = res.Meshlets.Count(m => m.TriangleCount < 64);
         Assert.True(undersized <= 1, $"Expected at most one trailing undersized meshlet, got {undersized} across {res.Meshlets.Length} meshlets.");
+    }
+
+    [Fact]
+    public void BuildMeshletsFlexHandlesManyDisconnectedTrianglesDeterministicallyInSubLinearFallbackTime()
+    {
+        const int triCount = 40_000;
+        var next = TestHelpers.CreateRng(1337);
+        float Rand() => next() / 4294967296f * 100f;
+
+        var pos = new float[triCount * 9];
+        var idx = new uint[triCount * 3];
+        for (int t = 0; t < triCount; t++)
+        {
+            float ox = Rand(), oy = Rand(), oz = Rand();
+            int p = t * 9;
+            pos[p] = ox; pos[p + 1] = oy; pos[p + 2] = oz;
+            pos[p + 3] = ox + 0.1f; pos[p + 4] = oy; pos[p + 5] = oz;
+            pos[p + 6] = ox; pos[p + 7] = oy + 0.1f; pos[p + 8] = oz;
+            uint v = (uint)(t * 3);
+            idx[t * 3] = v; idx[t * 3 + 1] = v + 1; idx[t * 3 + 2] = v + 2;
+        }
+
+        // Warm up JIT on tiny input.
+        _ = MeshOptimizer.BuildMeshletsFlex(idx.AsSpan(0, 9), pos, 9, 128, 64, 128, 0.25f, 2.0f);
+
+        var sw = Stopwatch.StartNew();
+        MeshletBuildResult first = MeshOptimizer.BuildMeshletsFlex(idx, pos, triCount * 3, 128, 64, 128, 0.25f, 2.0f);
+        sw.Stop();
+
+        Assert.True(sw.ElapsedMilliseconds < 1_000, $"40k disconnected triangles took {sw.ElapsedMilliseconds} ms.");
+        Assert.Equal(triCount, first.Meshlets.Sum(static m => (int)m.TriangleCount));
+
+        // Deterministic across runs and valid local indices/bounds.
+        MeshletBuildResult second = MeshOptimizer.BuildMeshletsFlex(idx, pos, triCount * 3, 128, 64, 128, 0.25f, 2.0f);
+        Assert.Equal(first.Meshlets, second.Meshlets);
+        Assert.Equal(first.Vertices, second.Vertices);
+        Assert.Equal(first.Triangles, second.Triangles);
+
+        var seen = new bool[triCount];
+        foreach (Meshlet m in first.Meshlets)
+        {
+            Assert.InRange(m.VertexCount, 3u, 128u);
+            Assert.InRange(m.TriangleCount, 1u, 128u);
+            ReadOnlySpan<uint> mv = first.Vertices.AsSpan((int)m.VertexOffset, (int)m.VertexCount);
+            ReadOnlySpan<byte> mt = first.Triangles.AsSpan((int)m.TriangleOffset, (int)m.TriangleCount * 3);
+            for (int t = 0; t < (int)m.TriangleCount; t++)
+            {
+                uint v0 = mv[mt[t * 3]];
+                Assert.Equal(0u, v0 % 3u);
+                int triIdx = (int)(v0 / 3u);
+                Assert.False(seen[triIdx]);
+                seen[triIdx] = true;
+            }
+            MeshletBounds b = MeshOptimizer.ComputeMeshletBounds(mv, mt, (int)m.TriangleCount, pos);
+            Assert.True(float.IsFinite(b.Radius) && b.Radius > 0f);
+        }
+        Assert.All(seen, Assert.True);
     }
 
     [Fact]

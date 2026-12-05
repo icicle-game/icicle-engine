@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Icicle.Importers;
 
@@ -122,44 +124,8 @@ public static class MeshSdfBaker
         uint[] weld = new uint[count * 3];
         uint[] edge = new uint[count * 3];
 
-        double Place(uint corner, int k) => JsRound(vertices[(int)corner * 3 + k] * weldScale) + 0.0;
-
-        uint vertexCount = Number(
-            weld,
-            (ulong)count * 3ul / 4ul,
-            corner =>
-            {
-                ulong h = 0;
-                h = Mix(h, BitConverter.DoubleToUInt64Bits(Place(corner, 0)));
-                h = Mix(h, BitConverter.DoubleToUInt64Bits(Place(corner, 1)));
-                h = Mix(h, BitConverter.DoubleToUInt64Bits(Place(corner, 2)));
-                return h;
-            },
-            (a, b) =>
-            {
-                int k = 0;
-                while (k < 2 && Place(a, k) == Place(b, k))
-                    k++;
-                double pa = Place(a, k), pb = Place(b, k);
-                return (pa > pb ? 1 : 0) - (pa < pb ? 1 : 0);
-            });
-
-        ulong Ends(uint side)
-        {
-            uint a = weld[side];
-            uint b = weld[side % 3 == 2 ? side - 2 : side + 1];
-            return a < b ? ((ulong)a << 32) | b : ((ulong)b << 32) | a;
-        }
-
-        uint edgeCount = Number(
-            edge,
-            (ulong)count * 3ul / 2ul,
-            side => Mix(0, Ends(side)),
-            (a, b) =>
-            {
-                ulong ea = Ends(a), eb = Ends(b);
-                return (ea > eb ? 1 : 0) - (ea < eb ? 1 : 0);
-            });
+        uint vertexCount = Number(weld, (ulong)count * 3ul / 4ul, new CornerKey(vertices, weldScale));
+        uint edgeCount = Number(edge, (ulong)count * 3ul / 2ul, new EdgeKey(weld));
 
         uint open = 0;
         {
@@ -237,7 +203,7 @@ public static class MeshSdfBaker
         double maxDistance = JsHypot(spanX, spanY, spanZ);
 
         double slack = farthest * Math.ScaleB(1.0, -46);
-        var wholeTree = new BvhTree(vertices, slack);
+        var wholeTree = new BvhTree(vertices, slack, farthest);
         wholeTree.Grow(double.PositiveInfinity);
         BvhTree tree = wholeTree;
 
@@ -247,7 +213,7 @@ public static class MeshSdfBaker
             double looks = LooksOf(wholeTree, sizeX, sizeY, sizeZ, minX, minY, minZ, spanX, spanY, spanZ);
             if (looks > ManyLooks)
             {
-                var cutTree = new BvhTree(vertices, slack);
+                var cutTree = new BvhTree(vertices, slack, farthest);
                 cutTree.Grow(pieceLen);
                 if (LooksOf(cutTree, sizeX, sizeY, sizeZ, minX, minY, minZ, spanX, spanY, spanZ) < looks)
                     tree = cutTree;
@@ -255,74 +221,85 @@ public static class MeshSdfBaker
         }
 
         uint[] voxels = new uint[sizeX * sizeY * sizeZ];
-        uint near = 0;
         bool hasUvs = !uvs.IsEmpty;
-        for (int iz = 0; iz < sizeZ; iz++)
+        unsafe
         {
-            double pz = minZ + ((iz + 0.5) / sizeZ) * spanZ;
-            for (int iy = 0; iy < sizeY; iy++)
+            fixed (uint* pIndices = indices)
+            fixed (float* pUvs = uvs)
             {
-                double py = minY + ((iy + 0.5) / sizeY) * spanY;
-                int rowBase = (iz * sizeY + iy) * sizeX;
-                for (int ix = 0; ix < sizeX; ix++)
+                nint indicesPtr = (nint)pIndices;
+                nint uvsPtr = (nint)pUvs;
+                ImporterParallel.For(0, sizeZ, iz =>
                 {
-                    double px = minX + ((ix + 0.5) / sizeX) * spanX;
-                    Hit hit = tree.Nearest(px, py, pz, near);
-                    if (hit.Triangle == None)
+                    uint* idxPtr = (uint*)indicesPtr;
+                    float* uvPtr = (float*)uvsPtr;
+                    uint near = 0;
+                    double pz = minZ + ((iz + 0.5) / sizeZ) * spanZ;
+                    for (int iy = 0; iy < sizeY; iy++)
                     {
-                        voxels[rowBase + ix] = PackVoxel(maxDistance, maxDistance, 0.0, 0.0);
-                        continue;
-                    }
+                        double py = minY + ((iy + 0.5) / sizeY) * spanY;
+                        int rowBase = (iz * sizeY + iy) * sizeX;
+                        for (int ix = 0; ix < sizeX; ix++)
+                        {
+                            double px = minX + ((ix + 0.5) / sizeX) * spanX;
+                            Hit hit = tree.Nearest(px, py, pz, near, out _);
+                            if (hit.Triangle == None)
+                            {
+                                voxels[rowBase + ix] = PackVoxel(maxDistance, maxDistance, 0.0, 0.0);
+                                continue;
+                            }
 
-                    uint t = near = hit.Triangle;
-                    double distance = Math.Sqrt(hit.Squared);
-                    double value = distance - shell;
-                    if (!single)
-                    {
-                        double nx, ny, nz;
-                        if (hit.Feature == 0)
-                        {
-                            int vAt = (int)t * 9;
-                            FaceNormal(vertices, vAt, vAt + 3, vAt + 6, out nx, out ny, out nz);
-                            nx = (float)nx;
-                            ny = (float)ny;
-                            nz = (float)nz;
-                        }
-                        else if (hit.Feature <= 3)
-                        {
-                            int eAt = (int)edge[t * 3 + hit.Feature - 1] * 3;
-                            nx = edgeNormals[eAt];
-                            ny = edgeNormals[eAt + 1];
-                            nz = edgeNormals[eAt + 2];
-                        }
-                        else
-                        {
-                            int wAt = (int)weld[t * 3 + hit.Feature - 4] * 3;
-                            nx = vertexNormals[wAt];
-                            ny = vertexNormals[wAt + 1];
-                            nz = vertexNormals[wAt + 2];
-                        }
-                        double side = (px - hit.Qx) * nx + (py - hit.Qy) * ny + (pz - hit.Qz) * nz;
-                        bool doubtful = openRatio > 0.0 || Math.Abs(side) <= 1e-6 * distance * JsHypot(nx, ny, nz);
-                        bool inside = count <= MaxWound && doubtful ? IsWound(px, py, pz, vertices) : side < 0.0;
-                        value = inside ? -distance : distance;
-                    }
+                            uint t = near = hit.Triangle;
+                            double distance = Math.Sqrt(hit.Squared);
+                            double value = distance - shell;
+                            if (!single)
+                            {
+                                double nx, ny, nz;
+                                if (hit.Feature == 0)
+                                {
+                                    int vAt = (int)t * 9;
+                                    FaceNormal(vertices, vAt, vAt + 3, vAt + 6, out nx, out ny, out nz);
+                                    nx = (float)nx;
+                                    ny = (float)ny;
+                                    nz = (float)nz;
+                                }
+                                else if (hit.Feature <= 3)
+                                {
+                                    int eAt = (int)edge[t * 3 + hit.Feature - 1] * 3;
+                                    nx = edgeNormals[eAt];
+                                    ny = edgeNormals[eAt + 1];
+                                    nz = edgeNormals[eAt + 2];
+                                }
+                                else
+                                {
+                                    int wAt = (int)weld[t * 3 + hit.Feature - 4] * 3;
+                                    nx = vertexNormals[wAt];
+                                    ny = vertexNormals[wAt + 1];
+                                    nz = vertexNormals[wAt + 2];
+                                }
+                                double side = (px - hit.Qx) * nx + (py - hit.Qy) * ny + (pz - hit.Qz) * nz;
+                                bool doubtful = openRatio > 0.0 || Math.Abs(side) <= 1e-6 * distance * JsHypot(nx, ny, nz);
+                                bool inside = count <= MaxWound && doubtful ? IsWound(px, py, pz, vertices) : side < 0.0;
+                                value = inside ? -distance : distance;
+                            }
 
-                    double u = 0.0, v = 0.0;
-                    if (hasUvs)
-                    {
-                        int srcBase = (int)source[t] * 3;
-                        uint i0 = indices[srcBase], i1 = indices[srcBase + 1], i2 = indices[srcBase + 2];
-                        if (i0 < uvCount && i1 < uvCount && i2 < uvCount)
-                        {
-                            int u0 = (int)i0 * 2, u1 = (int)i1 * 2, u2 = (int)i2 * 2;
-                            u = hit.W0 * uvs[u0] + hit.W1 * uvs[u1] + hit.W2 * uvs[u2];
-                            v = hit.W0 * uvs[u0 + 1] + hit.W1 * uvs[u1 + 1] + hit.W2 * uvs[u2 + 1];
+                            double u = 0.0, v = 0.0;
+                            if (hasUvs)
+                            {
+                                int srcBase = (int)source[t] * 3;
+                                uint i0 = idxPtr[srcBase], i1 = idxPtr[srcBase + 1], i2 = idxPtr[srcBase + 2];
+                                if (i0 < uvCount && i1 < uvCount && i2 < uvCount)
+                                {
+                                    int u0 = (int)i0 * 2, u1 = (int)i1 * 2, u2 = (int)i2 * 2;
+                                    u = hit.W0 * uvPtr[u0] + hit.W1 * uvPtr[u1] + hit.W2 * uvPtr[u2];
+                                    v = hit.W0 * uvPtr[u0 + 1] + hit.W1 * uvPtr[u1 + 1] + hit.W2 * uvPtr[u2 + 1];
+                                }
+                            }
+
+                            voxels[rowBase + ix] = PackVoxel(value, maxDistance, u, v);
                         }
                     }
-
-                    voxels[rowBase + ix] = PackVoxel(value, maxDistance, u, v);
-                }
+                });
             }
         }
 
@@ -357,13 +334,12 @@ public static class MeshSdfBaker
                 for (int ix = 0; ix < nx; ix += SampleStep, points++)
                 {
                     double px = minX + ((ix + 0.5) / nx) * spanX;
-                    uint t = tree.Nearest(px, py, pz, near).Triangle;
+                    uint t = tree.Nearest(px, py, pz, near, out _).Triangle;
                     if (t == None)
                         continue;
                     near = t;
-                    ulong before = tree.Looked;
-                    tree.Nearest(px, py, pz, near);
-                    looks += tree.Looked - before;
+                    tree.Nearest(px, py, pz, near, out ulong stepLooks);
+                    looks += stepLooks;
                 }
             }
         }
@@ -427,58 +403,135 @@ public static class MeshSdfBaker
         return h ^ (h >> 32);
     }
 
-    private static void HeapSort<T>(int start, int count, T[] items, Func<int, int, bool> before)
+    private interface IIndexLess
     {
-        void Sift(int at, int end)
+        bool Less(int a, int b);
+    }
+
+    private interface IItemKey
+    {
+        ulong Hash(uint item);
+        int Compare(uint a, uint b);
+    }
+
+    private readonly struct CornerKey(float[] vertices, double weldScale) : IItemKey
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private double Place(uint corner, int k) => JsRound(vertices[(int)corner * 3 + k] * weldScale) + 0.0;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ulong Hash(uint corner)
         {
-            for (; ; )
-            {
-                int child = 2 * at + 1;
-                if (child >= end)
-                    return;
-                if (child + 1 < end && before(start + child, start + child + 1))
-                    child++;
-                if (!before(start + at, start + child))
-                    return;
-                (items[start + at], items[start + child]) = (items[start + child], items[start + at]);
-                at = child;
-            }
+            ulong h = 0;
+            h = Mix(h, BitConverter.DoubleToUInt64Bits(Place(corner, 0)));
+            h = Mix(h, BitConverter.DoubleToUInt64Bits(Place(corner, 1)));
+            h = Mix(h, BitConverter.DoubleToUInt64Bits(Place(corner, 2)));
+            return h;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Compare(uint a, uint b)
+        {
+            int k = 0;
+            while (k < 2 && Place(a, k) == Place(b, k))
+                k++;
+            double pa = Place(a, k), pb = Place(b, k);
+            return (pa > pb ? 1 : 0) - (pa < pb ? 1 : 0);
+        }
+    }
+
+    private readonly struct EdgeKey(uint[] weld) : IItemKey
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private ulong Ends(uint side)
+        {
+            uint a = weld[side];
+            uint b = weld[side % 3 == 2 ? side - 2 : side + 1];
+            return a < b ? ((ulong)a << 32) | b : ((ulong)b << 32) | a;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public ulong Hash(uint side) => Mix(0, Ends(side));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Compare(uint a, uint b)
+        {
+            ulong ea = Ends(a), eb = Ends(b);
+            return (ea > eb ? 1 : 0) - (ea < eb ? 1 : 0);
+        }
+    }
+
+    private readonly struct SortedItemLess<TKey>(uint[] sorted, TKey key) : IIndexLess
+        where TKey : struct, IItemKey
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Less(int a, int b)
+        {
+            uint sa = sorted[a], sb = sorted[b];
+            int way = key.Compare(sa, sb);
+            return way != 0 ? way < 0 : sa < sb;
+        }
+    }
+
+    private static void SiftDown<T, TLess>(int start, int at, int end, T[] items, in TLess before)
+        where TLess : struct, IIndexLess
+    {
+        for (; ; )
+        {
+            int child = 2 * at + 1;
+            if (child >= end)
+                return;
+            if (child + 1 < end && before.Less(start + child, start + child + 1))
+                child++;
+            if (!before.Less(start + at, start + child))
+                return;
+            (items[start + at], items[start + child]) = (items[start + child], items[start + at]);
+            at = child;
+        }
+    }
+
+    private static void HeapSort<T, TLess>(int start, int count, T[] items, TLess before)
+        where TLess : struct, IIndexLess
+    {
         for (int i = count / 2; i-- > 0;)
-            Sift(i, count);
+            SiftDown(start, i, count, items, in before);
         for (int i = count; i-- > 1;)
         {
             (items[start], items[start + i]) = (items[start + i], items[start]);
-            Sift(0, i);
+            SiftDown(start, 0, i, items, in before);
         }
     }
 
-    private static uint NumberBySorting(uint[] ids, Func<uint, uint, int> compare)
+    private static uint NumberBySorting<TKey>(uint[] ids, TKey key)
+        where TKey : struct, IItemKey
     {
         int n = ids.Length;
-        uint[] sorted = new uint[n];
-        for (int i = 0; i < n; i++)
-            sorted[i] = (uint)i;
-
-        HeapSort(0, n, sorted, (a, b) =>
+        uint[] sorted = ArrayPool<uint>.Shared.Rent(n);
+        try
         {
-            int way = compare(sorted[a], sorted[b]);
-            return way != 0 ? way < 0 : sorted[a] < sorted[b];
-        });
+            for (int i = 0; i < n; i++)
+                sorted[i] = (uint)i;
 
-        for (int i = 0; i < n; i++)
-        {
-            bool same = i > 0 && compare(sorted[i - 1], sorted[i]) == 0;
-            ids[sorted[i]] = same ? ids[sorted[i - 1]] : sorted[i];
+            HeapSort(0, n, sorted, new SortedItemLess<TKey>(sorted, key));
+
+            for (int i = 0; i < n; i++)
+            {
+                bool same = i > 0 && key.Compare(sorted[i - 1], sorted[i]) == 0;
+                ids[sorted[i]] = same ? ids[sorted[i - 1]] : sorted[i];
+            }
+            uint count = 0;
+            for (uint item = 0; item < (uint)n; item++)
+                ids[item] = ids[item] == item ? count++ : ids[ids[item]];
+            return count;
         }
-        uint count = 0;
-        for (uint item = 0; item < (uint)n; item++)
-            ids[item] = ids[item] == item ? count++ : ids[ids[item]];
-        return count;
+        finally
+        {
+            ArrayPool<uint>.Shared.Return(sorted);
+        }
     }
 
-    private static uint Number(uint[] ids, ulong expected, Func<uint, ulong> hash, Func<uint, uint, int> compare)
+    private static uint Number<TKey>(uint[] ids, ulong expected, TKey key)
+        where TKey : struct, IItemKey
     {
         ulong capacity = 16;
         ulong target = expected * 2ul;
@@ -486,55 +539,66 @@ public static class MeshSdfBaker
             capacity *= 2ul;
         if (capacity > (ulong)Array.MaxLength)
             throw new InvalidDataException("it needs more memory than there is");
-        uint[] slots = new uint[capacity];
-        Array.Fill(slots, None);
-        ulong collisions = 0;
-        ulong maxCollisions = (ulong)ids.Length * 8ul;
-        uint count = 0;
-
-        for (uint item = 0; item < (uint)ids.Length; item++)
+        int cap = (int)capacity;
+        uint[] slots = ArrayPool<uint>.Shared.Rent(cap);
+        try
         {
-            if ((ulong)count * 2ul >= (ulong)slots.Length)
+            Array.Fill(slots, None, 0, cap);
+            ulong collisions = 0;
+            ulong maxCollisions = (ulong)ids.Length * 8ul;
+            uint count = 0;
+
+            for (uint item = 0; item < (uint)ids.Length; item++)
             {
-                uint[] old = slots;
-                slots = new uint[old.Length * 2];
-                Array.Fill(slots, None);
-                ulong mask = (ulong)(slots.Length - 1);
-                for (int i = 0; i < old.Length; i++)
+                if ((ulong)count * 2ul >= (ulong)cap)
                 {
-                    uint existing = old[i];
-                    if (existing == None)
-                        continue;
-                    int s = (int)(hash(existing) & mask);
-                    while (slots[s] != None)
+                    int oldCap = cap;
+                    uint[] old = slots;
+                    cap = oldCap * 2;
+                    slots = ArrayPool<uint>.Shared.Rent(cap);
+                    Array.Fill(slots, None, 0, cap);
+                    ulong mask = (ulong)(cap - 1);
+                    for (int i = 0; i < oldCap; i++)
                     {
-                        collisions++;
-                        s = (s + 1) & (slots.Length - 1);
+                        uint existing = old[i];
+                        if (existing == None)
+                            continue;
+                        int s = (int)(key.Hash(existing) & mask);
+                        while (slots[s] != None)
+                        {
+                            collisions++;
+                            s = (s + 1) & (cap - 1);
+                        }
+                        slots[s] = existing;
                     }
-                    slots[s] = existing;
+                    ArrayPool<uint>.Shared.Return(old);
+                }
+
+                int slot = (int)(key.Hash(item) & (ulong)(cap - 1));
+                while (slots[slot] != None && key.Compare(slots[slot], item) != 0)
+                {
+                    collisions++;
+                    slot = (slot + 1) & (cap - 1);
+                }
+                if (collisions > maxCollisions)
+                    return NumberBySorting(ids, key);
+
+                if (slots[slot] == None)
+                {
+                    slots[slot] = item;
+                    ids[item] = count++;
+                }
+                else
+                {
+                    ids[item] = ids[slots[slot]];
                 }
             }
-
-            int slot = (int)(hash(item) & (ulong)(slots.Length - 1));
-            while (slots[slot] != None && compare(slots[slot], item) != 0)
-            {
-                collisions++;
-                slot = (slot + 1) & (slots.Length - 1);
-            }
-            if (collisions > maxCollisions)
-                return NumberBySorting(ids, compare);
-
-            if (slots[slot] == None)
-            {
-                slots[slot] = item;
-                ids[item] = count++;
-            }
-            else
-            {
-                ids[item] = ids[slots[slot]];
-            }
+            return count;
         }
-        return count;
+        finally
+        {
+            ArrayPool<uint>.Shared.Return(slots);
+        }
     }
 
     private static bool FaceNormal(
@@ -832,7 +896,7 @@ public static class MeshSdfBaker
         public readonly int End => Start + Count;
     }
 
-    private sealed class BvhTree(float[] vertices, double slack)
+    private sealed class BvhTree(float[] vertices, double slack, double farthest)
     {
         private const int FewTriangles = 16;
         private const int MaxHalvings = 48;
@@ -844,13 +908,13 @@ public static class MeshSdfBaker
 
         private readonly float[] _vertices = vertices;
         private readonly double _slack = slack;
+        private readonly bool _useFloatSimd = Vector128.IsHardwareAccelerated && farthest >= 1e-4 && farthest <= 1e7;
         private uint[] _order = [];
         private readonly float[][] _corners = new float[9][];
         private Node[] _nodes = [];
         private int _nodeCount;
         private int _root = NoChild;
         private Entry[] _entries = [];
-        public ulong Looked;
 
         private static int LeafOf(int start, int count) => ~((start << 2) | (count - 1));
         private static int CornerOffset(uint triangle, int c) => ((int)triangle * 3 + c) * 3;
@@ -986,13 +1050,30 @@ public static class MeshSdfBaker
             return ba.SequenceCompareTo(bb);
         }
 
+        private readonly struct EntryLess(BvhTree tree) : IIndexLess
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool Less(int a, int b)
+            {
+                int way = tree.CompareEntries(a, b);
+                return way != 0 ? way < 0 : tree._entries[a].Triangle < tree._entries[b].Triangle;
+            }
+        }
+
+        private readonly struct AxisMiddleLess(Entry[] entries, int axis) : IIndexLess
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool Less(int a, int b)
+            {
+                double x = (double)entries[a].Box.GetMin(axis) + entries[a].Box.GetMax(axis);
+                double y = (double)entries[b].Box.GetMin(axis) + entries[b].Box.GetMax(axis);
+                return x != y ? x < y : entries[a].Triangle < entries[b].Triangle;
+            }
+        }
+
         private void Distinct(ref Part part)
         {
-            HeapSort(part.Start, part.Count, _entries, (a, b) =>
-            {
-                int way = CompareEntries(a, b);
-                return way != 0 ? way < 0 : _entries[a].Triangle < _entries[b].Triangle;
-            });
+            HeapSort(part.Start, part.Count, _entries, new EntryLess(this));
             int last = part.Start;
             int end = part.End;
             for (int i = part.Start + 1; i < end; i++)
@@ -1006,12 +1087,28 @@ public static class MeshSdfBaker
             part.Count = last + 1 - part.Start;
         }
 
-        private int Halve(in Part part, double half, Func<int, double> value)
+        private int HalveAxis(in Part part, int axis, double half)
         {
             int left = part.Start, right = part.End;
             while (left < right)
             {
-                if (value(left) < half)
+                if (Middle(left, axis) < half)
+                    left++;
+                else
+                {
+                    right--;
+                    (_entries[left], _entries[right]) = (_entries[right], _entries[left]);
+                }
+            }
+            return left < part.End ? left - part.Start : 0;
+        }
+
+        private int HalveTilted(in Part part, in Frame frame, int corner, double half)
+        {
+            int left = part.Start, right = part.End;
+            while (left < right)
+            {
+                if (frame.Height(_vertices, CornerOffset(_entries[left].Triangle, corner)) < half)
                     left++;
                 else
                 {
@@ -1076,20 +1173,16 @@ public static class MeshSdfBaker
                         half = 0.5 * (low + high);
                         by = c;
                     }
-                    int tiltedFirst = Halve(in part, half, i => frame.Height(_vertices, CornerOffset(_entries[i].Triangle, by)));
+                    int tiltedFirst = HalveTilted(in part, in frame, by, half);
                     if (tiltedFirst != 0)
                         return tiltedFirst;
                 }
-                int axisFirst = Halve(in part, leastAxis + 0.5 * eAxis, i => Middle(i, axis));
+                int axisFirst = HalveAxis(in part, axis, leastAxis + 0.5 * eAxis);
                 if (axisFirst != 0)
                     return axisFirst;
             }
 
-            HeapSort(part.Start, part.Count, _entries, (a, b) =>
-            {
-                double x = Middle(a, axis), y = Middle(b, axis);
-                return x != y ? x < y : _entries[a].Triangle < _entries[b].Triangle;
-            });
+            HeapSort(part.Start, part.Count, _entries, new AxisMiddleLess(_entries, axis));
             return part.Count > FewTriangles ? part.Count / 2 : (part.Count / 2 + 3) / 4 * 4;
         }
 
@@ -1253,6 +1346,88 @@ public static class MeshSdfBaker
         private uint OpenMask(int start, int count, double px, double py, double pz,
             double most, double behindMinusSq, double toX, double toY, double toZ)
         {
+            if (_useFloatSimd && most > 0.0 && most < 1e14)
+                return OpenMaskSimd(start, count, px, py, pz, most, behindMinusSq, toX, toY, toZ);
+            return OpenMaskScalar(start, count, px, py, pz, most, behindMinusSq, toX, toY, toZ);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private uint OpenMaskSimd(int start, int count, double px, double py, double pz,
+            double most, double behindMinusSq, double toX, double toY, double toZ)
+        {
+            // Conservative IEEE-754 float32 4-wide SoA filter (+3 padded arrays); exact double Closest breaks ties.
+            uint validMask = (1u << count) - 1u;
+            float fpx = (float)px, fpy = (float)py, fpz = (float)pz;
+            float ex = (float)(Math.Abs(px - fpx) * 1.5);
+            float ey = (float)(Math.Abs(py - fpy) * 1.5);
+            float ez = (float)(Math.Abs(pz - fpz) * 1.5);
+            var vpx = Vector128.Create(fpx);
+            var vpy = Vector128.Create(fpy);
+            var vpz = Vector128.Create(fpz);
+            var vErrX = Vector128.Create(ex);
+            var vErrY = Vector128.Create(ey);
+            var vErrZ = Vector128.Create(ez);
+            var zero = Vector128<float>.Zero;
+            var vMostUp = Vector128.Create((float)(most * (1.0 + 1e-5)) + float.Epsilon);
+
+            var a0 = Vector128.LoadUnsafe(ref _corners[0][start]);
+            var b0 = Vector128.LoadUnsafe(ref _corners[3][start]);
+            var d0 = Vector128.LoadUnsafe(ref _corners[6][start]);
+            var a1 = Vector128.LoadUnsafe(ref _corners[1][start]);
+            var b1 = Vector128.LoadUnsafe(ref _corners[4][start]);
+            var d1 = Vector128.LoadUnsafe(ref _corners[7][start]);
+            var a2 = Vector128.LoadUnsafe(ref _corners[2][start]);
+            var b2 = Vector128.LoadUnsafe(ref _corners[5][start]);
+            var d2 = Vector128.LoadUnsafe(ref _corners[8][start]);
+
+            var r00 = a0 - vpx; var r10 = b0 - vpx; var r20 = d0 - vpx;
+            var r01 = a1 - vpy; var r11 = b1 - vpy; var r21 = d1 - vpy;
+            var r02 = a2 - vpz; var r12 = b2 - vpz; var r22 = d2 - vpz;
+
+            var dx = Vector128.Max(Vector128.Max(Vector128.Min(Vector128.Min(r00, r10), r20), -Vector128.Max(Vector128.Max(r00, r10), r20)) - vErrX, zero);
+            var dy = Vector128.Max(Vector128.Max(Vector128.Min(Vector128.Min(r01, r11), r21), -Vector128.Max(Vector128.Max(r01, r11), r21)) - vErrY, zero);
+            var dz = Vector128.Max(Vector128.Max(Vector128.Min(Vector128.Min(r02, r12), r22), -Vector128.Max(Vector128.Max(r02, r12), r22)) - vErrZ, zero);
+            var sq = (dx * dx) + (dy * dy) + (dz * dz);
+            uint alive = validMask & ~Vector128.ExtractMostSignificantBits(Vector128.GreaterThan(sq, vMostUp));
+            if (alive == 0)
+                return 0u;
+
+            var ftoX = Vector128.Create((float)toX);
+            var ftoY = Vector128.Create((float)toY);
+            var ftoZ = Vector128.Create((float)toZ);
+            var atoX = Vector128.Abs(ftoX);
+            var atoY = Vector128.Abs(ftoY);
+            var atoZ = Vector128.Abs(ftoZ);
+            var baseDotErr = vErrX * atoX + vErrY * atoY + vErrZ * atoZ;
+            var epsDot = Vector128.Create(1e-5f);
+            var f0 = (r00 * ftoX + r01 * ftoY + r02 * ftoZ) + (Vector128.Abs(r00) * atoX + Vector128.Abs(r01) * atoY + Vector128.Abs(r02) * atoZ) * epsDot;
+            var f1 = (r10 * ftoX + r11 * ftoY + r12 * ftoZ) + (Vector128.Abs(r10) * atoX + Vector128.Abs(r11) * atoY + Vector128.Abs(r12) * atoZ) * epsDot;
+            var f2 = (r20 * ftoX + r21 * ftoY + r22 * ftoZ) + (Vector128.Abs(r20) * atoX + Vector128.Abs(r21) * atoY + Vector128.Abs(r22) * atoZ) * epsDot;
+            var maxF = Vector128.Max(Vector128.Max(f0, f1), f2) + baseDotErr;
+            var vBehindDown = Vector128.Create((float)(behindMinusSq - Math.Abs(behindMinusSq) * 1e-5));
+            alive &= ~Vector128.ExtractMostSignificantBits(Vector128.LessThan(maxF, vBehindDown));
+            if (alive == 0)
+                return 0u;
+
+            var ab0 = b0 - a0; var ab1 = b1 - a1; var ab2 = b2 - a2;
+            var ac0 = d0 - a0; var ac1 = d1 - a1; var ac2 = d2 - a2;
+            var sides = (ab0 * ab0 + ac0 * ac0) + (ab1 * ab1 + ac1 * ac1) + (ab2 * ab2 + ac2 * ac2);
+            var n0 = ab1 * ac2 - ab2 * ac1;
+            var n1 = ab2 * ac0 - ab0 * ac2;
+            var n2 = ab0 * ac1 - ab1 * ac0;
+            var normal = n0 * n0 + n1 * n1 + n2 * n2;
+            var height = Vector128.Abs(n0 * r00 + n1 * r01 + n2 * r02);
+            var maxR = Vector128.Max(Vector128.Abs(r00), Vector128.Max(Vector128.Abs(r01), Vector128.Abs(r02)));
+            var maxErr = Vector128.Create((float)_slack + MathF.Max(ex, MathF.Max(ey, ez)) * 2f);
+            var planeSlack = maxErr + maxR * Vector128.Create(1e-4f);
+            height = Vector128.Max(height - planeSlack * sides, zero);
+            alive &= ~Vector128.ExtractMostSignificantBits(Vector128.GreaterThan(height * height, normal * vMostUp));
+            return alive;
+        }
+
+        private uint OpenMaskScalar(int start, int count, double px, double py, double pz,
+            double most, double behindMinusSq, double toX, double toY, double toZ)
+        {
             uint result = 0;
             float[] c0 = _corners[0], c1 = _corners[1], c2 = _corners[2];
             float[] c3 = _corners[3], c4 = _corners[4], c5 = _corners[5];
@@ -1295,7 +1470,7 @@ public static class MeshSdfBaker
             return result;
         }
 
-        public Hit Nearest(double px, double py, double pz, uint near)
+        public Hit Nearest(double px, double py, double pz, uint near, out ulong looks)
         {
             Hit hit = Hit.Empty;
             Closest(px, py, pz, _vertices, (int)near * 9, near, ref hit);
@@ -1306,7 +1481,7 @@ public static class MeshSdfBaker
             int top = 0;
             stack[top] = _root;
             bound[top++] = 0.0;
-            ulong looks = 0;
+            looks = 0;
 
             Span<double> sq = stackalloc double[4];
             while (top > 0)
@@ -1324,15 +1499,45 @@ public static class MeshSdfBaker
                         node.Frame.To(px, py, pz, out fx, out fy, out fz);
 
                     uint open = 0;
-                    for (int i = 0; i < 4; i++)
+                    if (_useFloatSimd && most > 0.0 && most < 1e14)
                     {
-                        double dx = Largest(Largest(node.Min0[i] - fx, fx - node.Max0[i]), 0.0);
-                        double dy = Largest(Largest(node.Min1[i] - fy, fy - node.Max1[i]), 0.0);
-                        double dz = Largest(Largest(node.Min2[i] - fz, fz - node.Max2[i]), 0.0);
-                        double d = dx * dx + dy * dy + dz * dz;
-                        sq[i] = d;
-                        if (!(d > most))
-                            open |= 1u << i;
+                        float ffx = (float)fx, ffy = (float)fy, ffz = (float)fz;
+                        var vfx = Vector128.Create(ffx);
+                        var vfy = Vector128.Create(ffy);
+                        var vfz = Vector128.Create(ffz);
+                        var zero = Vector128<float>.Zero;
+                        var min0 = Vector128.LoadUnsafe(ref Unsafe.As<Float4, float>(ref Unsafe.AsRef(in node.Min0)));
+                        var max0 = Vector128.LoadUnsafe(ref Unsafe.As<Float4, float>(ref Unsafe.AsRef(in node.Max0)));
+                        var min1 = Vector128.LoadUnsafe(ref Unsafe.As<Float4, float>(ref Unsafe.AsRef(in node.Min1)));
+                        var max1 = Vector128.LoadUnsafe(ref Unsafe.As<Float4, float>(ref Unsafe.AsRef(in node.Max1)));
+                        var min2 = Vector128.LoadUnsafe(ref Unsafe.As<Float4, float>(ref Unsafe.AsRef(in node.Min2)));
+                        var max2 = Vector128.LoadUnsafe(ref Unsafe.As<Float4, float>(ref Unsafe.AsRef(in node.Max2)));
+                        var dx = Vector128.Max(Vector128.Max(min0 - vfx, vfx - max0) - Vector128.Create((float)(Math.Abs(fx - ffx) * 1.5)), zero);
+                        var dy = Vector128.Max(Vector128.Max(min1 - vfy, vfy - max1) - Vector128.Create((float)(Math.Abs(fy - ffy) * 1.5)), zero);
+                        var dz = Vector128.Max(Vector128.Max(min2 - vfz, vfz - max2) - Vector128.Create((float)(Math.Abs(fz - ffz) * 1.5)), zero);
+                        var dVec = (dx * dx) + (dy * dy) + (dz * dz);
+                        var vMostUp = Vector128.Create((float)(most * (1.0 + 1e-5)) + float.Epsilon);
+                        open = 0xfu & ~Vector128.ExtractMostSignificantBits(Vector128.GreaterThan(dVec, vMostUp));
+                        if (open != 0)
+                        {
+                            sq[0] = dVec.GetElement(0) * (1.0 - 1e-5);
+                            sq[1] = dVec.GetElement(1) * (1.0 - 1e-5);
+                            sq[2] = dVec.GetElement(2) * (1.0 - 1e-5);
+                            sq[3] = dVec.GetElement(3) * (1.0 - 1e-5);
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < 4; i++)
+                        {
+                            double dx = Largest(Largest(node.Min0[i] - fx, fx - node.Max0[i]), 0.0);
+                            double dy = Largest(Largest(node.Min1[i] - fy, fy - node.Max1[i]), 0.0);
+                            double dz = Largest(Largest(node.Min2[i] - fz, fz - node.Max2[i]), 0.0);
+                            double d = dx * dx + dy * dy + dz * dz;
+                            sq[i] = d;
+                            if (!(d > most))
+                                open |= 1u << i;
+                        }
                     }
 
                     int from = top;
@@ -1375,7 +1580,6 @@ public static class MeshSdfBaker
                 }
             }
 
-            Looked += looks;
             return hit;
         }
 
