@@ -191,6 +191,15 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal(2, decoded.Height);
         Assert.Equal(pixels, decoded.Data);
 
+        Assert.True(Icicle.Core.PngCodec.TryReadInfo(encoded, out var info));
+        Assert.Equal((2, 2, (byte)8, (byte)6, 4), (info.Width, info.Height, info.BitDepth, info.ColorType, info.Channels));
+        var badCrc = (byte[])encoded.Clone();
+        badCrc[32] ^= 0xFF; // flip IHDR CRC byte
+        Assert.Throws<InvalidDataException>(() => NativePng.Decode(badCrc));
+        var badIdatCrc = (byte[])encoded.Clone();
+        badIdatCrc[^13] ^= 0xFF; // flip IDAT CRC byte right before 12-byte IEND
+        Assert.Throws<InvalidDataException>(() => NativePng.Decode(badIdatCrc));
+
         var goldenPath = Path.Combine(MakeDir("golden"), "shot.png");
         var missing = await GoldenCompare.ExpectGoldenAsync(img, goldenPath);
         Assert.Equal(GoldenStatus.Missing, missing.Status);

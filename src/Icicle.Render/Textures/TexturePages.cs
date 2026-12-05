@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -283,6 +284,7 @@ public sealed class TexturePages : IDisposable
                 Usage = old.Usage,
             });
             old.Destroy();
+            old.Dispose();
             _pagesVersion++;
         }
         var inv = 1f / size;
@@ -369,20 +371,34 @@ public sealed class TexturePages : IDisposable
             entries.Add(GpuBindGroupEntry.FromSampler((uint)(1 + i), _samplers[i]));
 
         var arrayView = new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array };
-        for (var i = 0; i < _pages.Length; i++)
+        var tempViews = new IGpuTextureView[_pages.Length + 1];
+        IGpuBindGroup group;
+        try
         {
-            var tex = _pages[i].Texture ?? _emptyPage;
-            entries.Add(GpuBindGroupEntry.FromTextureView((uint)(FirstPageBinding + i), tex.CreateView(arrayView)));
-        }
-        var rtTex = sampleRenderTargets ? _renderTargets : _emptyPage;
-        entries.Add(GpuBindGroupEntry.FromTextureView((uint)(FirstPageBinding + _pages.Length), rtTex.CreateView(arrayView)));
+            for (var i = 0; i < _pages.Length; i++)
+            {
+                var tex = _pages[i].Texture ?? _emptyPage;
+                var view = tex.CreateView(arrayView);
+                tempViews[i] = view;
+                entries.Add(GpuBindGroupEntry.FromTextureView((uint)(FirstPageBinding + i), view));
+            }
+            var rtTex = sampleRenderTargets ? _renderTargets : _emptyPage;
+            var rtView = rtTex.CreateView(arrayView);
+            tempViews[_pages.Length] = rtView;
+            entries.Add(GpuBindGroupEntry.FromTextureView((uint)(FirstPageBinding + _pages.Length), rtView));
 
-        var group = _session.Device.CreateBindGroup(new GpuBindGroupDescriptor
+            group = _session.Device.CreateBindGroup(new GpuBindGroupDescriptor
+            {
+                Label = PublishedResources.TexturePages,
+                Layout = Layout,
+                Entries = entries,
+            });
+        }
+        finally
         {
-            Label = PublishedResources.TexturePages,
-            Layout = Layout,
-            Entries = entries,
-        });
+            for (var i = 0; i < tempViews.Length; i++)
+                tempViews[i]?.Dispose();
+        }
         if (sampleRenderTargets) pair.WithRenderTargets = group;
         else pair.WithoutRenderTargets = group;
         return group;
@@ -513,6 +529,7 @@ public sealed class TexturePages : IDisposable
             using var cmd = encoder.Finish();
             device.Queue.Submit([cmd]);
             old.Destroy();
+            old.Dispose();
         }
         pages.Texture = texture;
         pages.Capacity = capacity;
@@ -583,7 +600,11 @@ public sealed class TexturePages : IDisposable
         }
         using var cmd = encoder.Finish();
         _session.Device.Queue.Submit([cmd]);
-        pages.Texture?.Destroy();
+        if (pages.Texture is { } prevTex)
+        {
+            prevTex.Destroy();
+            prevTex.Dispose();
+        }
         pages.Texture = texture;
         _pagesVersion++;
 
@@ -649,7 +670,12 @@ public sealed class TexturePages : IDisposable
             (int)MathF.Round(rect.Height * size) + 2 * border);
     }
 
-    private static ShaderLibrary BuildSampleLibrary(int groupCount, int bindGroup)
+    private static readonly ConcurrentDictionary<(int GroupCount, int BindGroup), ShaderLibrary> SampleLibraries = new();
+
+    private static ShaderLibrary BuildSampleLibrary(int groupCount, int bindGroup) =>
+        SampleLibraries.GetOrAdd((groupCount, bindGroup), static key => BuildSampleLibraryCore(key.GroupCount, key.BindGroup));
+
+    private static ShaderLibrary BuildSampleLibraryCore(int groupCount, int bindGroup)
     {
         var sb = new StringBuilder();
         sb.AppendLine($"@group({bindGroup}) @binding(0) var<storage, read> texture_table: array<vec4u>;");
@@ -693,9 +719,18 @@ public sealed class TexturePages : IDisposable
 
     public void Dispose()
     {
-        foreach (var p in _pages) p.Texture?.Destroy();
+        foreach (var p in _pages)
+        {
+            if (p.Texture is { } pt)
+            {
+                pt.Destroy();
+                pt.Dispose();
+            }
+        }
         _renderTargets.Destroy();
+        _renderTargets.Dispose();
         _emptyPage.Destroy();
+        _emptyPage.Dispose();
         foreach (var s in _samplers) s.Dispose();
         Layout.Dispose();
     }

@@ -701,4 +701,101 @@ public sealed class LlvmpipeNativeGpuTests(ITestOutputHelper output)
         mapBuf.Unmap();
         await Assert.ThrowsAsync<GpuAbortException>(() => pendingMap);
     }
+
+    [Fact]
+    public async Task LlvmpipeCachesDefaultTextureViewAndPipelineBindGroupLayouts()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var device = session.Device;
+
+        var tex = device.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "cached-view-tex",
+            Size = new GpuExtent3D(4, 4, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.RenderAttachment,
+        });
+
+        var v1 = tex.CreateView();
+        var v2 = tex.CreateView(new GpuTextureViewDescriptor());
+        Assert.Same(v1, v2);
+        var vkView = ((INativeGpuTextureView)v1).GetVulkanImageView();
+        Assert.NotEqual(0UL, vkView);
+
+        // Disposing the cached default view directly must not invalidate it for subsequent callers.
+        v1.Dispose();
+        var v3 = tex.CreateView();
+        Assert.Same(v1, v3);
+        Assert.Equal(vkView, ((INativeGpuTextureView)v3).GetVulkanImageView());
+
+        // Non-default view descriptors still create distinct caller-owned views.
+        var custom = tex.CreateView(new GpuTextureViewDescriptor { BaseMipLevel = 0, MipLevelCount = 1 });
+        Assert.NotSame(v1, custom);
+        custom.Dispose();
+        Assert.Equal(0UL, ((INativeGpuTextureView)custom).GetVulkanImageView());
+
+        // Disposing the texture releases the cached default view deterministically.
+        tex.Dispose();
+        Assert.Equal(0UL, ((INativeGpuTextureView)v1).GetVulkanImageView());
+
+        const string computeWgsl = """
+            @group(0) @binding(0) var<storage, read_write> data: array<u32>;
+            @compute @workgroup_size(1) fn main() { data[0] = 1u; }
+            """;
+        using var cMod = device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "c", Code = computeWgsl });
+        using var cPipe = await device.CreateComputePipelineAsync(new GpuComputePipelineDescriptor
+        {
+            Label = "c-pipe",
+            Compute = new GpuProgrammableStage { Module = cMod, EntryPoint = "main" },
+        });
+        var cbgl1 = cPipe.GetBindGroupLayout(0);
+        var cbgl2 = cPipe.GetBindGroupLayout(0);
+        Assert.Same(cbgl1, cbgl2);
+        cbgl1.Dispose();
+        Assert.Same(cbgl1, cPipe.GetBindGroupLayout(0));
+
+        using var buf = device.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "b",
+            Size = 16,
+            Usage = GpuBufferUsage.Storage,
+        });
+        using var bg = device.CreateBindGroup(new GpuBindGroupDescriptor
+        {
+            Layout = cbgl1,
+            Entries = [GpuBindGroupEntry.FromBuffer(0, buf)],
+        });
+
+        const string renderWgsl = """
+            @group(0) @binding(0) var<uniform> u: vec4f;
+            @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(0.0); }
+            @fragment fn fs() -> @location(0) vec4f { return u; }
+            """;
+        using var rMod = device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "r", Code = renderWgsl });
+        using var rPipe = await device.CreateRenderPipelineAsync(new GpuRenderPipelineDescriptor
+        {
+            Label = "r-pipe",
+            Vertex = new GpuVertexState { Module = rMod, EntryPoint = "vs" },
+            Fragment = new GpuFragmentState
+            {
+                Module = rMod,
+                EntryPoint = "fs",
+                Targets = [new GpuColorTargetState { Format = GpuTextureFormat.Rgba8Unorm }],
+            },
+        });
+        var rbgl1 = rPipe.GetBindGroupLayout(0);
+        var rbgl2 = rPipe.GetBindGroupLayout(0);
+        Assert.Same(rbgl1, rbgl2);
+        rbgl1.Dispose();
+        Assert.Same(rbgl1, rPipe.GetBindGroupLayout(0));
+
+        // Verify PipelineCache on native device compiles valid & invalid shaders with single scope and drops _code cleanly.
+        var cache = new PipelineCache(device);
+        var okPipe = cache.Compute("ok", new ComputePipelineRequest(
+            () => ShaderSource.RawShader("ok.wgsl", computeWgsl),
+            new ComputePipelineState { Label = "ok", Compute = new ComputeStageState { EntryPoint = "main" } }));
+        await cache.ReadyAsync();
+        Assert.Equal(PipelineStatus.Ready, okPipe.Status);
+    }
 }

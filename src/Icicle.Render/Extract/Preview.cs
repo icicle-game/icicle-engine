@@ -1,84 +1,17 @@
-using System.Buffers.Binary;
 using System.IO.Compression;
+using Icicle.Core;
 
 namespace Icicle.Render.Extract;
 
 /// <summary>Raw RGBA8 pixel buffer (top-down row order).</summary>
 public sealed record RgbaImage(int Width, int Height, byte[] Pixels);
 
-/// <summary>Pure C# RGBA8 PNG encoder and image downscale/hash helpers (zero third-party dependencies).</summary>
+/// <summary>RGBA8 PNG encoding (via <see cref="PngCodec"/>) and image downscale/hash helpers.</summary>
 public static class PngEncoder
 {
-    private static readonly byte[] Signature = [137, 80, 78, 71, 13, 10, 26, 10];
-    private static readonly uint[] CrcTable = BuildCrcTable();
-
-    private static uint[] BuildCrcTable()
-    {
-        var table = new uint[256];
-        for (uint n = 0; n < 256; n++)
-        {
-            var c = n;
-            for (var k = 0; k < 8; k++)
-                c = (c & 1u) != 0u ? 0xedb88320u ^ (c >>> 1) : c >>> 1;
-            table[n] = c;
-        }
-        return table;
-    }
-
-    private static uint Crc32(ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
-    {
-        var c = 0xffffffffu;
-        for (var i = 0; i < type.Length; i++) c = CrcTable[(c ^ type[i]) & 0xffu] ^ (c >>> 8);
-        for (var i = 0; i < data.Length; i++) c = CrcTable[(c ^ data[i]) & 0xffu] ^ (c >>> 8);
-        return c ^ 0xffffffffu;
-    }
-
-    private static void WriteChunk(Stream output, ReadOnlySpan<byte> type, ReadOnlySpan<byte> data)
-    {
-        Span<byte> lenBuf = stackalloc byte[4];
-        BinaryPrimitives.WriteUInt32BigEndian(lenBuf, (uint)data.Length);
-        output.Write(lenBuf);
-        output.Write(type);
-        output.Write(data);
-        BinaryPrimitives.WriteUInt32BigEndian(lenBuf, Crc32(type, data));
-        output.Write(lenBuf);
-    }
-
-    /// <summary>Encodes an RGBA8 image into a valid PNG byte stream (8-bit RGBA, color type 6).</summary>
-    public static byte[] Encode(RgbaImage image)
-    {
-        var rowBytes = image.Width * 4;
-        var raw = new byte[(rowBytes + 1) * image.Height];
-        for (var y = 0; y < image.Height; y++)
-        {
-            raw[y * (rowBytes + 1)] = 0; // filter None
-            image.Pixels.AsSpan(y * rowBytes, rowBytes).CopyTo(raw.AsSpan(y * (rowBytes + 1) + 1));
-        }
-
-        byte[] compressed;
-        using (var zms = new MemoryStream())
-        {
-            using (var zs = new ZLibStream(zms, CompressionLevel.Fastest, leaveOpen: true))
-                zs.Write(raw);
-            compressed = zms.ToArray();
-        }
-
-        Span<byte> ihdr = stackalloc byte[13];
-        BinaryPrimitives.WriteUInt32BigEndian(ihdr, (uint)image.Width);
-        BinaryPrimitives.WriteUInt32BigEndian(ihdr[4..], (uint)image.Height);
-        ihdr[8] = 8;  // bit depth
-        ihdr[9] = 6;  // RGBA
-        ihdr[10] = 0; // deflate
-        ihdr[11] = 0; // adaptive filter
-        ihdr[12] = 0; // no interlace
-
-        using var ms = new MemoryStream(Signature.Length + 25 + compressed.Length + 24);
-        ms.Write(Signature);
-        WriteChunk(ms, "IHDR"u8, ihdr);
-        WriteChunk(ms, "IDAT"u8, compressed);
-        WriteChunk(ms, "IEND"u8, []);
-        return ms.ToArray();
-    }
+    /// <summary>Encodes an RGBA8 image into a valid PNG byte stream (8-bit RGBA, color type 6) without copying the full pixel buffer.</summary>
+    public static byte[] Encode(RgbaImage image) =>
+        PngCodec.EncodeRgba8(image.Width, image.Height, image.Pixels, CompressionLevel.Fastest);
 
     /// <summary>Converts premultiplied RGBA8 pixels to straight alpha in a new buffer.</summary>
     public static byte[] StraightAlpha(ReadOnlySpan<byte> premul)

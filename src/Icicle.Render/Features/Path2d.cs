@@ -273,7 +273,7 @@ struct Out {
             modules[$"./{PassName}/{MaterialSchema.SnakeCase(model.Id)}.wesl"] =
                 $"import {model.Shader.Module} as model;\nimport {model.ParamsLibrary.Name} as params;\n{EntryWesl}";
         }
-        return new ShaderLibrary("icicle_sprite", modules);
+        return ShaderLibrary.GetOrAdd("icicle_sprite", modules);
     }
 
     private static ulong BasesAt(int segments) => (ulong)(((16 * segments + 255) / 256) * 256);
@@ -523,8 +523,8 @@ struct Out {
         return cached;
     }
 
-    private IGpuBindGroup BindBuffers(IGpuBindGroupLayout layout, params GpuBindGroupEntry[] entries) =>
-        _session.Device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = layout, Entries = entries });
+    private IGpuBindGroup BindBuffers(IPassResources r, IGpuBindGroupLayout layout, params GpuBindGroupEntry[] entries) =>
+        r.TrackTransient(_session.Device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = layout, Entries = entries }));
 
     private int[] SampledImages(CameraView view)
     {
@@ -613,7 +613,7 @@ struct Out {
                 var writeDraws = _culling[3].Pipeline;
                 if (mark is null || scan is null || pack is null || writeDraws is null || segments == 0) return;
 
-                pass.SetBindGroup(0, BindBuffers(_cullLayout,
+                pass.SetBindGroup(0, BindBuffers(r, _cullLayout,
                     GpuBindGroupEntry.FromBuffer(0, r.Buffer(records)),
                     GpuBindGroupEntry.FromBuffer(1, r.Buffer(sorted)),
                     GpuBindGroupEntry.FromBuffer(2, r.Buffer(segmentTable)),
@@ -689,7 +689,7 @@ struct Out {
                     if (_culling[i].Pipeline is null) return;
                 }
                 pass.SetBindGroup(1, _pages.GetBindGroup(tableBuf));
-                pass.SetBindGroup(0, BindBuffers(_spritesLayout,
+                pass.SetBindGroup(0, BindBuffers(r, _spritesLayout,
                     GpuBindGroupEntry.FromBuffer(0, r.Buffer(records)),
                     GpuBindGroupEntry.FromBuffer(1, r.Buffer(visible)),
                     GpuBindGroupEntry.FromBuffer(2, r.Buffer(uniform)),
@@ -707,7 +707,7 @@ struct Out {
                     if (tier == CapabilityTier.T0)
                     {
                         var offset = basesOffset + 256ul * (ulong)s;
-                        pass.SetBindGroup(2, BindBuffers(_baseLayout, GpuBindGroupEntry.FromBuffer(0, args, offset, 4)));
+                        pass.SetBindGroup(2, BindBuffers(r, _baseLayout, GpuBindGroupEntry.FromBuffer(0, args, offset, 4)));
                     }
                     r.DrawBucket(Materials.DrawBuckets[segments[s].Bucket]);
                     pass.DrawIndirect(args, 16ul * (ulong)s);

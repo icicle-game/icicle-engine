@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Icicle.Render.Sprites;
 
 /// <summary>A run of <see cref="Count"/> sorted slots from index <see cref="First"/> sharing one Draw Bucket.</summary>
@@ -13,11 +15,22 @@ public sealed class SortedSprites
 
     private readonly List<Entry> _entries = [];
     private readonly HashSet<int> _changed = [];
-    private int[] _slots = [];
-    private SpriteSegment[] _segments = [];
+    private readonly List<int> _kept = [];
+    private readonly List<int> _moved = [];
+    private readonly List<int> _slots = [];
+    private readonly List<SpriteSegment> _segments = [];
+    private readonly Comparison<int> _compareSlots;
+
+    public SortedSprites()
+    {
+        _compareSlots = CompareSlots;
+    }
 
     /// <summary>Slot indices in draw order: by <see cref="SortKeyValue"/>, then by slot.</summary>
     public IReadOnlyList<int> Slots => _slots;
+
+    /// <summary>Zero-copy view of <see cref="Slots"/> reinterpreted as unsigned 32-bit GPU words.</summary>
+    public ReadOnlySpan<uint> SlotWords => MemoryMarshal.Cast<int, uint>(CollectionsMarshal.AsSpan(_slots));
 
     /// <summary>Contiguous runs of <see cref="Slots"/> sharing a Draw Bucket.</summary>
     public IReadOnlyList<SpriteSegment> Segments => _segments;
@@ -43,62 +56,61 @@ public sealed class SortedSprites
     {
         if (_changed.Count == 0) return false;
 
-        int CompareSlots(int a, int b)
+        _kept.Clear();
+        if (_kept.Capacity < _slots.Count) _kept.Capacity = _slots.Count;
+        for (var idx = 0; idx < _slots.Count; idx++)
         {
-            var x = _entries[a];
-            var y = _entries[b];
-            var cmp = x.Hi.CompareTo(y.Hi);
-            if (cmp != 0) return cmp;
-            cmp = x.Lo.CompareTo(y.Lo);
-            return cmp != 0 ? cmp : a.CompareTo(b);
+            var s = _slots[idx];
+            if (!_changed.Contains(s)) _kept.Add(s);
         }
 
-        var kept = new List<int>(_slots.Length);
-        foreach (var s in _slots)
-        {
-            if (!_changed.Contains(s)) kept.Add(s);
-        }
-
-        var moved = new List<int>(_changed.Count);
+        _moved.Clear();
+        if (_moved.Capacity < _changed.Count) _moved.Capacity = _changed.Count;
         foreach (var s in _changed)
         {
-            if (s >= 0 && s < _entries.Count && _entries[s].Present) moved.Add(s);
+            if (s >= 0 && s < _entries.Count && _entries[s].Present) _moved.Add(s);
         }
-        moved.Sort(CompareSlots);
+        _moved.Sort(_compareSlots);
 
-        var merged = new int[kept.Count + moved.Count];
-        int i = 0, j = 0, k = 0;
-        while (i < kept.Count || j < moved.Count)
+        _slots.Clear();
+        var total = _kept.Count + _moved.Count;
+        if (_slots.Capacity < total) _slots.Capacity = total;
+        int i = 0, j = 0;
+        while (i < _kept.Count || j < _moved.Count)
         {
-            if (j >= moved.Count || (i < kept.Count && CompareSlots(kept[i], moved[j]) < 0))
-                merged[k++] = kept[i++];
+            if (j >= _moved.Count || (i < _kept.Count && CompareSlots(_kept[i], _moved[j]) < 0))
+                _slots.Add(_kept[i++]);
             else
-                merged[k++] = moved[j++];
+                _slots.Add(_moved[j++]);
         }
 
         _changed.Clear();
-        _slots = merged;
-
-        if (merged.Length == 0)
-        {
-            _segments = [];
+        _segments.Clear();
+        if (_slots.Count == 0)
             return true;
-        }
 
-        var segments = new List<SpriteSegment>();
         var first = 0;
-        var firstBucket = _entries[merged[0]].Bucket;
-        for (var idx = 1; idx <= merged.Length; idx++)
+        var firstBucket = _entries[_slots[0]].Bucket;
+        for (var idx = 1; idx <= _slots.Count; idx++)
         {
-            if (idx < merged.Length && _entries[merged[idx]].Bucket == firstBucket) continue;
-            segments.Add(new SpriteSegment(first, idx - first, firstBucket));
-            if (idx < merged.Length)
+            if (idx < _slots.Count && _entries[_slots[idx]].Bucket == firstBucket) continue;
+            _segments.Add(new SpriteSegment(first, idx - first, firstBucket));
+            if (idx < _slots.Count)
             {
                 first = idx;
-                firstBucket = _entries[merged[idx]].Bucket;
+                firstBucket = _entries[_slots[idx]].Bucket;
             }
         }
-        _segments = [.. segments];
         return true;
+    }
+
+    private int CompareSlots(int a, int b)
+    {
+        var x = _entries[a];
+        var y = _entries[b];
+        var cmp = x.Hi.CompareTo(y.Hi);
+        if (cmp != 0) return cmp;
+        cmp = x.Lo.CompareTo(y.Lo);
+        return cmp != 0 ? cmp : a.CompareTo(b);
     }
 }

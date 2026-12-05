@@ -319,7 +319,7 @@ import icicle_draw::view_mode::{
             modules[$"./raster/{id}.wesl"] = DrawShaders.ModelEntry(model, VisRasterEntry);
             modules[$"./resolve/{id}.wesl"] = DrawShaders.ModelEntry(model, ResolveEntry);
         }
-        return new ShaderLibrary("icicle_vis", modules);
+        return ShaderLibrary.GetOrAdd("icicle_vis", modules);
     }
 
     public VisibilityBufferRenderer(OpaqueGeometryOptions options)
@@ -541,7 +541,7 @@ import icicle_draw::view_mode::{
                 var resetPipe = _resetDispatchPipe.Pipeline;
                 var clsPipe = _classifyPipe.Pipeline;
                 if (resetPipe is null || clsPipe is null) return;
-                var classifyGroup = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var classifyGroup = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = _classifyLayout,
                     Entries =
@@ -555,7 +555,7 @@ import icicle_draw::view_mode::{
                         GpuBindGroupEntry.FromBuffer(6, r.Buffer(resolveDispatch)),
                         GpuBindGroupEntry.FromTextureView(7, r.Texture(sceneId).CreateView()),
                     ],
-                });
+                }));
                 Span<uint> dyn = stackalloc uint[1];
                 dyn[0] = 0u;
                 pass.SetPipeline(resetPipe);
@@ -601,7 +601,7 @@ import icicle_draw::view_mode::{
             (pass, r) =>
             {
                 if (_resetDispatchPipe.Pipeline is null || _classifyPipe.Pipeline is null) return;
-                var resolveGroup = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var resolveGroup = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = _resolveLayout,
                     Entries =
@@ -617,7 +617,7 @@ import icicle_draw::view_mode::{
                         GpuBindGroupEntry.FromTextureView(8, r.Texture(sceneColor).CreateView()),
                         GpuBindGroupEntry.FromTextureView(9, r.Texture(sceneNormal).CreateView()),
                     ],
-                });
+                }));
                 shading.Bind(pass, r);
                 var dispatchBuf = r.Buffer(resolveDispatch);
                 Span<uint> dyn = stackalloc uint[1];

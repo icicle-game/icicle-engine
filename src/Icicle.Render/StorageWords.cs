@@ -32,7 +32,11 @@ public static class StorageWords
         var target = buffer;
         if (target is null || target.Size < byteLen)
         {
-            target?.Destroy();
+            if (target is not null)
+            {
+                target.Destroy();
+                target.Dispose();
+            }
             var most = session.Device.Limits.MaxStorageBufferBindingSize;
             var doubled = byteLen > most / 2 ? most : byteLen * 2;
             var size = Math.Max(16UL, Math.Max(byteLen, doubled));

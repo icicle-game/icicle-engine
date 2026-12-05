@@ -68,6 +68,7 @@ public sealed class SpritePool : IDisposable
     private readonly DirtyBitset _dirty = new();
     private uint[] _words = [];
     private readonly uint[] _scratch = new uint[RecordWords];
+    private uint[] _segWords = [];
     private bool _reordered = true;
     private GrowableBuffer? _records;
     private IGpuBuffer? _sortedBuffer;
@@ -195,14 +196,14 @@ public sealed class SpritePool : IDisposable
 
         if (_dirty.HasDirty && _entities.Count > 0)
         {
-            _dirty.DrainRuns(_entities.Count, (first, end) =>
+            foreach (var (first, end) in _dirty.DrainRuns(_entities.Count))
             {
                 var run = _words.AsSpan(first * RecordWords, (end - first) * RecordWords);
                 session.Device.Queue.WriteBuffer(
                     storage.Buffer,
                     (ulong)(first * RecordBytes),
                     MemoryMarshal.AsBytes(run));
-            });
+            }
         }
         else
         {
@@ -211,19 +212,17 @@ public sealed class SpritePool : IDisposable
 
         if (_reordered || _sortedBuffer is null || _segmentsBuffer is null)
         {
-            var slots = Sorted.Slots;
-            var slotWords = new uint[slots.Count];
-            for (var i = 0; i < slots.Count; i++) slotWords[i] = (uint)slots[i];
-            _sortedBuffer = StorageWords.Upload(session, PublishedResources.SortedSprites, _sortedBuffer, slotWords);
+            _sortedBuffer = StorageWords.Upload(session, PublishedResources.SortedSprites, _sortedBuffer, Sorted.SlotWords);
 
             var segs = Sorted.Segments;
-            var segWords = new uint[segs.Count * 2];
+            var segWordCount = segs.Count * 2;
+            if (_segWords.Length < segWordCount) _segWords = new uint[segWordCount];
             for (var i = 0; i < segs.Count; i++)
             {
-                segWords[i * 2] = (uint)segs[i].First;
-                segWords[i * 2 + 1] = (uint)segs[i].Count;
+                _segWords[i * 2] = (uint)segs[i].First;
+                _segWords[i * 2 + 1] = (uint)segs[i].Count;
             }
-            _segmentsBuffer = StorageWords.Upload(session, PublishedResources.SpriteSegments, _segmentsBuffer, segWords);
+            _segmentsBuffer = StorageWords.Upload(session, PublishedResources.SpriteSegments, _segmentsBuffer, _segWords.AsSpan(0, segWordCount));
             _reordered = false;
         }
 

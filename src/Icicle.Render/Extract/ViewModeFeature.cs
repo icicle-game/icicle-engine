@@ -448,7 +448,7 @@ struct ProbeOut {
                     if (pipeline is null) return;
                     pass.SetViewport(view.Viewport.X, view.Viewport.Y, view.Viewport.Width, view.Viewport.Height, 0f, 1f);
                     pass.SetPipeline(pipeline);
-                    pass.SetBindGroup(0, r.Device.CreateBindGroup(new GpuBindGroupDescriptor
+                    pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
                     {
                         Layout = pipeline.GetBindGroupLayout(0),
                         Entries =
@@ -456,11 +456,11 @@ struct ProbeOut {
                             GpuBindGroupEntry.FromBuffer(0, r.Buffer(buffer)),
                             GpuBindGroupEntry.FromBuffer(1, r.Buffer(ddgiUniforms.Value)),
                             GpuBindGroupEntry.FromBuffer(2, r.Buffer(ddgiProbes.Value)),
-                            GpuBindGroupEntry.FromTextureView(3, r.Texture(ddgiIrrad.Value).CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array })),
+                            GpuBindGroupEntry.FromTextureView(3, r.TrackTransient(r.Texture(ddgiIrrad.Value).CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array }))),
                             GpuBindGroupEntry.FromSampler(4, LinearSamplerFor(r.Device)),
                             GpuBindGroupEntry.FromTextureView(5, r.Texture(depthTex.Value).CreateView()),
                         ],
-                    }));
+                    })));
                     pass.Draw(24, (uint)totalProbes);
                 });
             return;

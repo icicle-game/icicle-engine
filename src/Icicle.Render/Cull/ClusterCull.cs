@@ -728,6 +728,15 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     private readonly CachedPipeline<IGpuComputePipeline> _pass2Pipe;
     private readonly Dictionary<string, WorkBuffer> _workBuffers = new(StringComparer.Ordinal);
 
+    private static readonly ShaderLibrary CullLibrary = new(
+        "icicle_cluster_cull",
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["./lib.wesl"] = CullLibShader,
+            ["./pass1.wesl"] = Pass1Shader,
+            ["./pass2.wesl"] = Pass2Shader,
+        });
+
     public ClusterCuller(
         GpuSession session,
         GeometryPool geometry,
@@ -750,14 +759,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         libs.Add(GeometryPool.Library);
         libs.Add(InstancePool.Library);
         libs.Add(MaterialTable.Library);
-        libs.Add(new ShaderLibrary(
-            "icicle_cluster_cull",
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["./lib.wesl"] = CullLibShader,
-                ["./pass1.wesl"] = Pass1Shader,
-                ["./pass2.wesl"] = Pass2Shader,
-            }));
+        libs.Add(CullLibrary);
 
         static GpuBindGroupLayoutEntry Ro(uint b) => new() { Binding = b, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.ReadOnlyStorage } };
         static GpuBindGroupLayoutEntry Rw(uint b) => new() { Binding = b, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Storage } };
@@ -994,7 +996,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             (pass, r) =>
             {
                 if (_resetPipe.Pipeline is null || _instPipe.Pipeline is null) return;
-                var bg = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = _stageALayout,
                     Entries =
@@ -1008,7 +1010,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
                         GpuBindGroupEntry.FromBuffer(6, r.Buffer(prevWorlds)),
                         GpuBindGroupEntry.FromTextureView(7, r.Texture(hzbHist.Previous).CreateView()),
                     ],
-                });
+                }));
                 pass.SetBindGroup(0, bg);
                 pass.SetPipeline(_resetPipe.Pipeline);
                 var resetItems = (uint)Math.Max(bucketCount * 2, feedbackPages);
@@ -1044,7 +1046,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             {
                 if (_pass1Pipe.Pipeline is null || instanceCount == 0 || bucketCount == 0) return;
                 pass.SetPipeline(_pass1Pipe.Pipeline);
-                pass.SetBindGroup(0, device.CreateBindGroup(new GpuBindGroupDescriptor
+                pass.SetBindGroup(0, r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = _pass1Layout,
                     Entries =
@@ -1060,7 +1062,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
                         GpuBindGroupEntry.FromBuffer(8, r.Buffer(cullWork)),
                         GpuBindGroupEntry.FromTextureView(9, r.Texture(hzbHist.Previous).CreateView()),
                     ],
-                }));
+                })));
                 pass.DispatchWorkgroupsIndirect(r.Buffer(cullDispatch), 0);
             });
 
@@ -1120,7 +1122,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             {
                 if (_prep2Pipe.Pipeline is null || instanceCount == 0 || bucketCount == 0) return;
                 pass.SetPipeline(_prep2Pipe.Pipeline);
-                pass.SetBindGroup(0, device.CreateBindGroup(new GpuBindGroupDescriptor
+                pass.SetBindGroup(0, r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = _stageALayout,
                     Entries =
@@ -1134,7 +1136,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
                         GpuBindGroupEntry.FromBuffer(6, r.Buffer(state.PrevWorlds)),
                         GpuBindGroupEntry.FromTextureView(7, r.Texture(midHzb).CreateView()),
                     ],
-                }));
+                })));
                 pass.DispatchWorkgroups(1);
             });
 
@@ -1163,7 +1165,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             {
                 if (_pass2Pipe.Pipeline is null || instanceCount == 0 || bucketCount == 0) return;
                 pass.SetPipeline(_pass2Pipe.Pipeline);
-                pass.SetBindGroup(0, device.CreateBindGroup(new GpuBindGroupDescriptor
+                pass.SetBindGroup(0, r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = _pass2Layout,
                     Entries =
@@ -1178,7 +1180,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
                         GpuBindGroupEntry.FromBuffer(7, r.Buffer(state.CullWork)),
                         GpuBindGroupEntry.FromTextureView(8, r.Texture(midHzb).CreateView()),
                     ],
-                }));
+                })));
                 pass.DispatchWorkgroupsIndirect(r.Buffer(state.CullDispatch), 16);
             });
     }

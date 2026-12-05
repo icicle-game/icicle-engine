@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Extract;
@@ -925,6 +926,27 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
     public GpuTextureFormat DistanceFormat => _distanceFormat;
     public IGpuBuffer UniformBuffer => _uniformBuffer;
 
+    private static readonly ShaderLibrary CommonLibrary = new(
+        "icicle_ddgi_common",
+        new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = DdgiBinding.DdgiCommonWesl });
+
+    private static readonly ShaderLibrary SdfLibrary = new(
+        "icicle_ddgi_sdf",
+        new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl });
+
+    private static readonly ConcurrentDictionary<string, ShaderLibrary> PassesLibraries = new(StringComparer.Ordinal);
+
+    private static ShaderLibrary GetPassesLibrary(string distFmtWgsl) =>
+        PassesLibraries.GetOrAdd(distFmtWgsl, static fmt => new ShaderLibrary(
+            "icicle_ddgi_passes",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["./trace.wesl"] = TraceShader,
+                ["./update.wesl"] = BuildUpdateShader(fmt),
+                ["./relocate.wesl"] = RelocateShader,
+                ["./fallback.wesl"] = FallbackShader,
+            }));
+
     public DdgiCascade(GpuSession session, IFrameInputs frame, GiPreset preset = GiPreset.Test, ReadOnlySpan<float> cascadeRadii = default)
     {
         _session = session;
@@ -943,15 +965,9 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
         libraries.Add(InstancePool.Library);
         libraries.Add(MeshSdfPool.Library);
         libraries.Add(InstanceSdf.Library);
-        libraries.Add(new ShaderLibrary("icicle_ddgi_common", new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = DdgiBinding.DdgiCommonWesl }));
-        libraries.Add(new ShaderLibrary("icicle_ddgi_sdf", new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl }));
-        libraries.Add(new ShaderLibrary("icicle_ddgi_passes", new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["./trace.wesl"] = TraceShader,
-            ["./update.wesl"] = BuildUpdateShader(distFmtWgsl),
-            ["./relocate.wesl"] = RelocateShader,
-            ["./fallback.wesl"] = FallbackShader,
-        }));
+        libraries.Add(CommonLibrary);
+        libraries.Add(SdfLibrary);
+        libraries.Add(GetPassesLibrary(distFmtWgsl));
 
         static GpuBindGroupLayoutEntry C(uint b, GpuBufferBindingLayout? buf = null, GpuTextureBindingLayout? tex = null, GpuSamplerBindingLayout? smp = null, GpuStorageTextureBindingLayout? st = null) =>
             new() { Binding = b, Visibility = GpuShaderStage.Compute, Buffer = buf, Texture = tex, Sampler = smp, StorageTexture = st };
@@ -1078,8 +1094,11 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
     private void DestroyProbeBuffers()
     {
         _res.Fallback0.Destroy();
+        _res.Fallback0.Dispose();
         _res.Fallback1.Destroy();
+        _res.Fallback1.Dispose();
         _res.Rays.Destroy();
+        _res.Rays.Dispose();
     }
 
     public DdgiStats Stats() => new(
@@ -1271,7 +1290,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
             (pass, r) =>
             {
                 if (!allReady) return;
-                var bg = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.gi.ddgiRelocate",
                     Layout = _relocateLayout,
@@ -1284,7 +1303,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
                         GpuBindGroupEntry.FromBuffer(4, r.Buffer(probeHist.Current)),
                         GpuBindGroupEntry.FromBuffer(5, r.Buffer(probeHist.Previous)),
                     ],
-                });
+                }));
                 pass.SetPipeline(relocateP!);
                 pass.SetBindGroup(0, bg);
                 pass.DispatchWorkgroups(probeGroups);
@@ -1303,7 +1322,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
                 var uBuf = r.Buffer(uniforms);
                 var pBuf = r.Buffer(probeHist.Current);
                 IGpuBindGroup MakeBg(int step, IGpuBuffer src, IGpuBuffer dst) =>
-                    device.CreateBindGroup(new GpuBindGroupDescriptor
+                    r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                     {
                         Label = $"icicle.gi.ddgiFallback.{step}",
                         Layout = _fallbackLayout,
@@ -1315,7 +1334,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
                             GpuBindGroupEntry.FromBuffer(3, dst),
                             GpuBindGroupEntry.FromBuffer(4, pBuf),
                         ],
-                    });
+                    }));
 
                 pass.SetPipeline(fbInitP!);
                 pass.SetBindGroup(0, MakeBg(1, fb1, fb0));
@@ -1360,7 +1379,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
             (pass, r) =>
             {
                 if (!allReady) return;
-                var bg = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.gi.ddgiTrace",
                     Layout = _traceLayout,
@@ -1371,8 +1390,8 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
                         GpuBindGroupEntry.FromTextureView(2, r.Texture(sdfTex).CreateView()),
                         GpuBindGroupEntry.FromTextureView(3, r.Texture(surfTex).CreateView()),
                         GpuBindGroupEntry.FromSampler(4, _sdfSampler),
-                        GpuBindGroupEntry.FromTextureView(5, r.Texture(irrad.Previous).CreateView(ArrayView)),
-                        GpuBindGroupEntry.FromTextureView(6, r.Texture(dist.Previous).CreateView(ArrayView)),
+                        GpuBindGroupEntry.FromTextureView(5, r.TrackTransient(r.Texture(irrad.Previous).CreateView(ArrayView))),
+                        GpuBindGroupEntry.FromTextureView(6, r.TrackTransient(r.Texture(dist.Previous).CreateView(ArrayView))),
                         GpuBindGroupEntry.FromSampler(7, _ddgiSampler),
                         GpuBindGroupEntry.FromBuffer(8, r.Buffer(probeHist.Current)),
                         GpuBindGroupEntry.FromBuffer(9, r.Buffer(rays)),
@@ -1380,7 +1399,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
                         GpuBindGroupEntry.FromBuffer(11, r.Buffer(instBuf)),
                         GpuBindGroupEntry.FromBuffer(12, r.Buffer(meshSdfBuf)),
                     ],
-                });
+                }));
                 pass.SetPipeline(traceP!);
                 pass.SetBindGroup(0, bg);
                 pass.DispatchWorkgroups(rayGroups);
@@ -1407,7 +1426,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
             (pass, r) =>
             {
                 if (!allReady) return;
-                var bg = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.gi.ddgiUpdate",
                     Layout = _updateLayout,
@@ -1416,12 +1435,12 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
                         GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniforms)),
                         GpuBindGroupEntry.FromBuffer(1, r.Buffer(rays)),
                         GpuBindGroupEntry.FromBuffer(2, r.Buffer(probeHist.Current)),
-                        GpuBindGroupEntry.FromTextureView(3, r.Texture(irrad.Previous).CreateView(ArrayView)),
-                        GpuBindGroupEntry.FromTextureView(4, r.Texture(dist.Previous).CreateView(ArrayView)),
-                        GpuBindGroupEntry.FromTextureView(5, r.Texture(irrad.Current).CreateView(ArrayView)),
-                        GpuBindGroupEntry.FromTextureView(6, r.Texture(dist.Current).CreateView(ArrayView)),
+                        GpuBindGroupEntry.FromTextureView(3, r.TrackTransient(r.Texture(irrad.Previous).CreateView(ArrayView))),
+                        GpuBindGroupEntry.FromTextureView(4, r.TrackTransient(r.Texture(dist.Previous).CreateView(ArrayView))),
+                        GpuBindGroupEntry.FromTextureView(5, r.TrackTransient(r.Texture(irrad.Current).CreateView(ArrayView))),
+                        GpuBindGroupEntry.FromTextureView(6, r.TrackTransient(r.Texture(dist.Current).CreateView(ArrayView))),
                     ],
-                });
+                }));
                 pass.SetBindGroup(0, bg);
                 pass.SetPipeline(updIrradP!);
                 pass.DispatchWorkgroups(cols, rows, cascades);
@@ -1440,9 +1459,14 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
     public void Dispose()
     {
         DestroyProbeBuffers();
-        foreach (var b in _jfaStepBuffers.Values) b.Destroy();
+        foreach (var b in _jfaStepBuffers.Values)
+        {
+            b.Destroy();
+            b.Dispose();
+        }
         _jfaStepBuffers.Clear();
         _uniformBuffer.Destroy();
+        _uniformBuffer.Dispose();
         _traceLayout.Dispose();
         _updateLayout.Dispose();
         _relocateLayout.Dispose();

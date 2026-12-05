@@ -132,6 +132,8 @@ public interface IPassResources
     /// Consecutive calls with no draw between share the next draws.
     /// </summary>
     void DrawBucket(string key);
+    /// <summary>Tracks a transient GPU resource created during this pass and disposes it after frame submission.</summary>
+    T TrackTransient<T>(T resource) where T : IDisposable;
 }
 
 public sealed record ViewContext(
@@ -974,7 +976,7 @@ public sealed class RenderGraph : IDisposable
             counts[i] = new PassCount();
 
         var encoder = _device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "render graph" });
-        var tempViews = new List<IGpuTextureView>();
+        var transients = new List<IDisposable>();
 
         IGpuCommandEncoder Encode(Func<TimedPassInfo, GpuPassTimestampWrites?>? passTiming)
         {
@@ -983,7 +985,7 @@ public sealed class RenderGraph : IDisposable
                 if (!compiled.Live[i]) continue;
                 var p = frame.Passes[i];
                 var count = counts[i];
-                var passResources = new PassResourcesImpl(_device, p, frame.Resources, objects, count, _validate);
+                var passResources = new PassResourcesImpl(_device, p, frame.Resources, objects, count, transients, _validate);
 
                 if (p.Kind == PassKind.Copy)
                 {
@@ -1007,7 +1009,7 @@ public sealed class RenderGraph : IDisposable
                 var tw = passTiming?.Invoke(new TimedPassInfo(p.Id, p.Feature, p.View));
                 if (p.Kind == PassKind.Raster)
                 {
-                    var rpDesc = BuildRenderPassDescriptor(p, frame.Resources, objects, compiled.Ops[i], tw, tempViews);
+                    var rpDesc = BuildRenderPassDescriptor(p, frame.Resources, objects, compiled.Ops[i], tw, transients);
                     using var pass = encoder.BeginRenderPass(rpDesc);
                     p.Execute(new CountingRenderPassEncoder(pass, count), passResources);
                     pass.End();
@@ -1053,8 +1055,8 @@ public sealed class RenderGraph : IDisposable
         finally
         {
             encoder.Dispose();
-            for (var i = 0; i < tempViews.Count; i++)
-                tempViews[i].Dispose();
+            for (var i = 0; i < transients.Count; i++)
+                transients[i].Dispose();
         }
 
         List<string>? emptyPoolKeys = null;
@@ -1136,7 +1138,7 @@ public sealed class RenderGraph : IDisposable
         object?[] objects,
         AttachmentOp?[] ops,
         GpuPassTimestampWrites? timestampWrites,
-        List<IGpuTextureView> tempViews)
+        List<IDisposable> transients)
     {
         var colors = new GpuRenderPassColorAttachment[p.Color.Length];
         for (var k = 0; k < p.Color.Length; k++)
@@ -1148,7 +1150,7 @@ public sealed class RenderGraph : IDisposable
             var view = (node.MipLevelCount ?? 1u) > 1u
                 ? tex.CreateView(new GpuTextureViewDescriptor { BaseMipLevel = 0, MipLevelCount = 1 })
                 : tex.CreateView();
-            tempViews.Add(view);
+            transients.Add(view);
             colors[k] = new GpuRenderPassColorAttachment
             {
                 View = view,
@@ -1167,7 +1169,7 @@ public sealed class RenderGraph : IDisposable
             var view = (node.MipLevelCount ?? 1u) > 1u
                 ? tex.CreateView(new GpuTextureViewDescriptor { BaseMipLevel = 0, MipLevelCount = 1 })
                 : tex.CreateView();
-            tempViews.Add(view);
+            transients.Add(view);
             if (p.DepthReadOnly)
             {
                 depthAtt = new GpuRenderPassDepthStencilAttachment
@@ -1919,12 +1921,19 @@ public sealed class RenderGraph : IDisposable
         List<ResourceNode> resources,
         object?[] objects,
         PassCount count,
+        List<IDisposable> transients,
         bool validate) : IPassResources
     {
         public IGpuDevice Device => device;
 
         public IGpuTexture Texture(GraphTexture handle) => (IGpuTexture)Get(handle.Index)!;
         public IGpuBuffer Buffer(GraphBuffer handle) => (IGpuBuffer)Get(handle.Index)!;
+
+        public T TrackTransient<T>(T resource) where T : IDisposable
+        {
+            transients.Add(resource);
+            return resource;
+        }
 
         public void DrawBucket(string key)
         {

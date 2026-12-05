@@ -282,6 +282,7 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
             {
                 try { buffer.Unmap(); } catch { }
                 buffer.Destroy();
+                buffer.Dispose();
                 return;
             }
             copy = new uint[words];

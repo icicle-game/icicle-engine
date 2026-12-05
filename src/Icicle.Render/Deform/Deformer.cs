@@ -301,6 +301,14 @@ var<workgroup> hi: array<vec3f, 64>;
 
     public IReadOnlyList<IFrameFeature> Features { get; }
 
+    private static readonly ShaderLibrary DeformLibrary = new(
+        "icicle_deform",
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["./deform.wesl"] = DeformWesl,
+            ["./bounds.wesl"] = BoundsWesl,
+        });
+
     public Deformer(GpuSession session, GeometryPool geometry, InstancePool instances)
     {
         _session = session;
@@ -310,13 +318,7 @@ var<workgroup> hi: array<vec3f, 64>;
         var libs = new ShaderLibraries();
         libs.Add(GeometryPool.Library);
         libs.Add(InstancePool.Library);
-        libs.Add(new ShaderLibrary(
-            "icicle_deform",
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["./deform.wesl"] = DeformWesl,
-                ["./bounds.wesl"] = BoundsWesl,
-            }));
+        libs.Add(DeformLibrary);
 
         var linkConstants = new Dictionary<string, int>(StringComparer.Ordinal)
         {
@@ -416,11 +418,11 @@ var<workgroup> hi: array<vec3f, 64>;
         var entries = new GpuBindGroupEntry[handles.Length];
         for (var i = 0; i < handles.Length; i++)
             entries[i] = GpuBindGroupEntry.FromBuffer((uint)i, r.Buffer(handles[i]));
-        return _session.Device.CreateBindGroup(new GpuBindGroupDescriptor
+        return r.TrackTransient(_session.Device.CreateBindGroup(new GpuBindGroupDescriptor
         {
             Layout = pipeline.GetBindGroupLayout(0),
             Entries = entries,
-        });
+        }));
     }
 
     public uint? Place(Entity entity, GeometryMesh mesh)

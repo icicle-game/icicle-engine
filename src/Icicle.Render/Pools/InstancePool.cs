@@ -156,10 +156,10 @@ struct Instance {
             var material = (int)_words[at + 18];
             if (_words[at + 17] == 0 || found.Contains(material) || !materials.Contains(material)) continue;
 
-            var sx = MathF.Sqrt(f32[at] * f32[at] + f32[at + 4] * f32[at + 4] + f32[at + 8] * f32[at + 8]);
-            var sy = MathF.Sqrt(f32[at + 1] * f32[at + 1] + f32[at + 5] * f32[at + 5] + f32[at + 9] * f32[at + 9]);
-            var sz = MathF.Sqrt(f32[at + 2] * f32[at + 2] + f32[at + 6] * f32[at + 6] + f32[at + 10] * f32[at + 10]);
-            var scale = MathF.Max(sx, MathF.Max(sy, sz));
+            var sx2 = f32[at] * f32[at] + f32[at + 4] * f32[at + 4] + f32[at + 8] * f32[at + 8];
+            var sy2 = f32[at + 1] * f32[at + 1] + f32[at + 5] * f32[at + 5] + f32[at + 9] * f32[at + 9];
+            var sz2 = f32[at + 2] * f32[at + 2] + f32[at + 6] * f32[at + 6] + f32[at + 10] * f32[at + 10];
+            var scale = MathF.Sqrt(MathF.Max(sx2, MathF.Max(sy2, sz2)));
 
             var bx = f32[at + 12];
             var by = f32[at + 13];
@@ -393,10 +393,7 @@ struct Instance {
         {
             var buf = storage.Buffer;
             var queue = session.Device.Queue;
-            // Capture array copy span via local helper inside loop using DrainRuns
-            var runs = new List<(int Start, int End)>();
-            dirty.DrainRuns(maxSlot, (s, e) => runs.Add((s, e)));
-            foreach (var (s, e) in runs)
+            foreach (var (s, e) in dirty.DrainRuns(maxSlot))
             {
                 var off = s * strideBytes;
                 var len = (e - s) * strideBytes;

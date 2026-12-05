@@ -33,7 +33,7 @@ internal sealed class FakeGpuAdapter(params string[] features) : IGpuAdapter
     public void Dispose() { }
 }
 
-internal sealed class FakeGpuDevice : IGpuDevice
+internal class FakeGpuDevice : IGpuDevice
 {
     private readonly HashSet<string> _features;
     private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -134,8 +134,15 @@ internal sealed class FakeGpuDevice : IGpuDevice
     public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) =>
         new FakeQuerySet(descriptor);
 
-    public void PushErrorScope(GpuErrorFilter filter) { }
-    public Task<GpuError?> PopErrorScopeAsync() => Task.FromResult<GpuError?>(null);
+    public int PushErrorScopeCount { get; private set; }
+    public int PopErrorScopeCount { get; private set; }
+
+    public void PushErrorScope(GpuErrorFilter filter) => PushErrorScopeCount++;
+    public Task<GpuError?> PopErrorScopeAsync()
+    {
+        PopErrorScopeCount++;
+        return Task.FromResult<GpuError?>(null);
+    }
 
     public void Destroy()
     {

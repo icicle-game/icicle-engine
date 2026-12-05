@@ -52,16 +52,16 @@ public sealed class SunShadow : IDisposable
         });
 
     public IGpuBindGroup CreateBindGroup(IPassResources resources, GraphTexture shadowMap, GraphBuffer? lights = null) =>
-        _device.CreateBindGroup(new GpuBindGroupDescriptor
+        resources.TrackTransient(_device.CreateBindGroup(new GpuBindGroupDescriptor
         {
             Layout = Layout,
             Entries =
             [
-                GpuBindGroupEntry.FromTextureView(0, resources.Texture(shadowMap).CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array })),
+                GpuBindGroupEntry.FromTextureView(0, resources.TrackTransient(resources.Texture(shadowMap).CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array }))),
                 GpuBindGroupEntry.FromSampler(1, _sampler),
                 GpuBindGroupEntry.FromBuffer(2, lights is { } lb ? resources.Buffer(lb) : _fallbackLights),
             ],
-        });
+        }));
 
     public void Dispose()
     {

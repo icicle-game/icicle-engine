@@ -615,7 +615,7 @@ public sealed class OpaqueGeometry : IDisposable
                 };
                 if (offsetsBuf is { } ob2)
                     bgEntries.Add(GpuBindGroupEntry.FromBuffer(5, r.Buffer(ob2), 0, 16));
-                var group0 = device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = _drawLayout, Entries = bgEntries });
+                var group0 = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = _drawLayout, Entries = bgEntries }));
                 shading.Bind(enc, r);
 
                 var order = _drawOrder;

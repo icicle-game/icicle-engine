@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using Icicle.Gpu;
 
@@ -25,6 +28,29 @@ public sealed record ShaderLibrary
         Name = name;
         Modules = modules;
         Edition = edition;
+    }
+
+    private static readonly ConcurrentDictionary<string, ShaderLibrary> Interned = new(StringComparer.Ordinal);
+
+    internal static ShaderLibrary GetOrAdd(string name, IReadOnlyDictionary<string, string> modules)
+    {
+        var keys = new string[modules.Count];
+        var i = 0;
+        foreach (var k in modules.Keys) keys[i++] = k;
+        Array.Sort(keys, StringComparer.Ordinal);
+        using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hasher.AppendData(Encoding.UTF8.GetBytes(name));
+        for (var j = 0; j < keys.Length; j++)
+        {
+            hasher.AppendData("\0"u8);
+            hasher.AppendData(Encoding.UTF8.GetBytes(keys[j]));
+            hasher.AppendData("\0"u8);
+            hasher.AppendData(Encoding.UTF8.GetBytes(modules[keys[j]]));
+        }
+        Span<byte> digest = stackalloc byte[32];
+        hasher.GetHashAndReset(digest);
+        var cacheKey = $"{name}:{Convert.ToHexStringLower(digest)}";
+        return Interned.GetOrAdd(cacheKey, _ => new ShaderLibrary(name, modules));
     }
 }
 

@@ -392,6 +392,6 @@ struct Outline {
             if (model.HasFunction("outline_extent") && model.HasFunction("outline_color"))
                 modules[$"./outline/{id}.wesl"] = ModelEntry(model, OutlineEntryWesl);
         }
-        return new ShaderLibrary("icicle_draw", modules);
+        return ShaderLibrary.GetOrAdd("icicle_draw", modules);
     }
 }

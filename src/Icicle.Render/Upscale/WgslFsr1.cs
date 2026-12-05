@@ -129,7 +129,7 @@ fn rcas(
                 var pipe = pipeline.Pipeline;
                 if (pipe is null) return;
                 pass.SetPipeline(pipe);
-                pass.SetBindGroup(0, r.Device.CreateBindGroup(new GpuBindGroupDescriptor
+                pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = pipe.GetBindGroupLayout(0),
                     Entries =
@@ -138,7 +138,7 @@ fn rcas(
                         GpuBindGroupEntry.FromTextureView(1, r.Texture(input).CreateView()),
                         GpuBindGroupEntry.FromTextureView(2, r.Texture(output).CreateView()),
                     ],
-                }));
+                })));
                 pass.DispatchWorkgroups((dw + 7u) / 8u, (dh + 7u) / 8u);
             });
     }
@@ -370,23 +370,25 @@ fn easu(@builtin(global_invocation_id) gid: vec3u) {
         });
         device.Queue.WriteBuffer(_fallbackUniform, 0, paramBytes);
         using var encoder = device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "upscale.native.fallback" });
+        using var bg = device.CreateBindGroup(new GpuBindGroupDescriptor
+        {
+            Layout = pipe.GetBindGroupLayout(0),
+            Entries =
+            [
+                GpuBindGroupEntry.FromBuffer(0, _fallbackUniform),
+                GpuBindGroupEntry.FromTextureView(1, input.CreateView()),
+                GpuBindGroupEntry.FromTextureView(2, output.CreateView()),
+            ],
+        });
         using (var pass = encoder.BeginComputePass())
         {
             pass.SetPipeline(pipe);
-            pass.SetBindGroup(0, device.CreateBindGroup(new GpuBindGroupDescriptor
-            {
-                Layout = pipe.GetBindGroupLayout(0),
-                Entries =
-                [
-                    GpuBindGroupEntry.FromBuffer(0, _fallbackUniform),
-                    GpuBindGroupEntry.FromTextureView(1, input.CreateView()),
-                    GpuBindGroupEntry.FromTextureView(2, output.CreateView()),
-                ],
-            }));
+            pass.SetBindGroup(0, bg);
             pass.DispatchWorkgroups((displaySize.Width + 7u) / 8u, (displaySize.Height + 7u) / 8u);
             pass.End();
         }
-        device.Queue.Submit([encoder.Finish()]);
+        using var cmd = encoder.Finish();
+        device.Queue.Submit([cmd]);
     }
 
     public GraphTexture Encode(
@@ -420,7 +422,7 @@ fn easu(@builtin(global_invocation_id) gid: vec3u) {
                 var pipe = easuPipe.Pipeline;
                 if (pipe is null) return;
                 pass.SetPipeline(pipe);
-                pass.SetBindGroup(0, r.Device.CreateBindGroup(new GpuBindGroupDescriptor
+                pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = pipe.GetBindGroupLayout(0),
                     Entries =
@@ -429,7 +431,7 @@ fn easu(@builtin(global_invocation_id) gid: vec3u) {
                         GpuBindGroupEntry.FromTextureView(1, r.Texture(input).CreateView()),
                         GpuBindGroupEntry.FromTextureView(2, r.Texture(easuOut).CreateView()),
                     ],
-                }));
+                })));
                 pass.DispatchWorkgroups((dw + 7u) / 8u, (dh + 7u) / 8u);
             });
 

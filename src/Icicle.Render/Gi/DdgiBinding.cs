@@ -60,22 +60,22 @@ public static class DdgiBinding
         var arrayView = new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array };
         return new DdgiGraphBind(
             reads,
-            r => device.CreateBindGroup(new GpuBindGroupDescriptor
+            r => r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
             {
                 Label = label,
                 Layout = giRes.Layout,
                 Entries =
                 [
                     GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniforms.Value)),
-                    GpuBindGroupEntry.FromTextureView(1, r.Texture(irrad.Value).CreateView(arrayView)),
-                    GpuBindGroupEntry.FromTextureView(2, r.Texture(dist.Value).CreateView(arrayView)),
+                    GpuBindGroupEntry.FromTextureView(1, r.TrackTransient(r.Texture(irrad.Value).CreateView(arrayView))),
+                    GpuBindGroupEntry.FromTextureView(2, r.TrackTransient(r.Texture(dist.Value).CreateView(arrayView))),
                     GpuBindGroupEntry.FromSampler(3, giRes.Sampler),
                     GpuBindGroupEntry.FromBuffer(4, r.Buffer(probes.Value)),
                     GpuBindGroupEntry.FromBuffer(5, r.Buffer(sdfUniforms.Value)),
                     GpuBindGroupEntry.FromTextureView(6, r.Texture(sdf.Value).CreateView()),
                     GpuBindGroupEntry.FromTextureView(7, r.Texture(surface.Value).CreateView()),
                 ],
-            }));
+            })));
     }
 
     /// <summary>Deterministic per-frame 3x3 ray rotation matrix (row-major 9 floats) keyed by <paramref name="frameIndex"/>.</summary>
@@ -180,6 +180,8 @@ public static class DdgiBinding
             Usage = GpuTextureUsage.TextureBinding,
         });
         var arrayView = new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array };
+        using var dummyIrradView = dummyIrrad.CreateView(arrayView);
+        using var dummyDistView = dummyDist.CreateView(arrayView);
         var dummyGroup = device.CreateBindGroup(new GpuBindGroupDescriptor
         {
             Label = "icicle.gi.dummyGroup",
@@ -187,8 +189,8 @@ public static class DdgiBinding
             Entries =
             [
                 GpuBindGroupEntry.FromBuffer(0, uniformBuf),
-                GpuBindGroupEntry.FromTextureView(1, dummyIrrad.CreateView(arrayView)),
-                GpuBindGroupEntry.FromTextureView(2, dummyDist.CreateView(arrayView)),
+                GpuBindGroupEntry.FromTextureView(1, dummyIrradView),
+                GpuBindGroupEntry.FromTextureView(2, dummyDistView),
                 GpuBindGroupEntry.FromSampler(3, sampler),
                 GpuBindGroupEntry.FromBuffer(4, probeBuf),
                 GpuBindGroupEntry.FromBuffer(5, sdfUniformBuf),

@@ -10,7 +10,9 @@ namespace Icicle.Render.Shaders;
 /// <summary>Pure C# WESL 2026_pre shader linker producing WGSL <see cref="ShaderSource"/> with source maps.</summary>
 public static partial class WeslLinker
 {
+    private const int MaxCachedLinksPerRoot = 512;
     private static readonly ConditionalWeakTable<ShaderLibrary, LibraryCacheEntry> LibraryCache = [];
+    private static long _nextLibraryId;
 
     [GeneratedRegex(@"^[a-z][a-z0-9]*_[A-Za-z0-9_]+$", RegexOptions.CultureInvariant)]
     private static partial Regex ConditionNameRegex();
@@ -28,8 +30,75 @@ public static partial class WeslLinker
         var constants = options.Constants;
         var constantsKey = BuildConstantsKey(constants);
 
+        var sep = options.Root.IndexOf("::", StringComparison.Ordinal);
+        var rootLibName = sep < 0 ? options.Root : options.Root[..sep];
+        LibraryCacheEntry? rootEntry = null;
+        string? linkKey = null;
+        if (libraries.TryGetValue(rootLibName, out var rootLib))
+        {
+            rootEntry = LibraryCache.GetValue(rootLib, static lib => new LibraryCacheEntry(lib));
+            linkKey = BuildLinkKey(options.Root, libraries, conditions, constantsKey, options.EntryPoints);
+            if (rootEntry.LinkResults.TryGetValue(linkKey, out var cached))
+                return cached;
+        }
+
         var session = new LinkSession(libraries, conditions, constants, constantsKey);
-        return session.Link(options.Root, options.EntryPoints);
+        var result = session.Link(options.Root, options.EntryPoints);
+        if (rootEntry is not null && linkKey is not null && rootEntry.LinkResults.Count < MaxCachedLinksPerRoot)
+            rootEntry.LinkResults.TryAdd(linkKey, result);
+        return result;
+    }
+
+    private static string BuildLinkKey(
+        string root,
+        Dictionary<string, ShaderLibrary> libraries,
+        Dictionary<string, bool> conditions,
+        string constantsKey,
+        IReadOnlyCollection<string>? entryPoints)
+    {
+        var sb = new StringBuilder(128);
+        sb.Append(root).Append('\0');
+
+        var libIds = new KeyValuePair<string, long>[libraries.Count];
+        var li = 0;
+        foreach (var (name, lib) in libraries)
+        {
+            var entry = LibraryCache.GetValue(lib, static l => new LibraryCacheEntry(l));
+            libIds[li++] = new KeyValuePair<string, long>(name, entry.Id);
+        }
+        Array.Sort(libIds, static (a, b) => string.CompareOrdinal(a.Key, b.Key));
+        for (var i = 0; i < libIds.Length; i++)
+            sb.Append(libIds[i].Key).Append('#').Append(libIds[i].Value.ToString(CultureInfo.InvariantCulture)).Append(';');
+        sb.Append('\0');
+
+        if (conditions.Count > 0)
+        {
+            var sortedConds = new KeyValuePair<string, bool>[conditions.Count];
+            var ci = 0;
+            foreach (var kvp in conditions)
+                sortedConds[ci++] = kvp;
+            Array.Sort(sortedConds, static (a, b) => string.CompareOrdinal(a.Key, b.Key));
+            for (var i = 0; i < sortedConds.Length; i++)
+                sb.Append(sortedConds[i].Key).Append(sortedConds[i].Value ? "=1;" : "=0;");
+        }
+        sb.Append('\0').Append(constantsKey).Append('\0');
+
+        if (entryPoints is { Count: > 0 })
+        {
+            var sortedEps = new string[entryPoints.Count];
+            var ei = 0;
+            foreach (var ep in entryPoints)
+                sortedEps[ei++] = ep;
+            Array.Sort(sortedEps, StringComparer.Ordinal);
+            string? prev = null;
+            for (var i = 0; i < sortedEps.Length; i++)
+            {
+                if (string.Equals(sortedEps[i], prev, StringComparison.Ordinal)) continue;
+                prev = sortedEps[i];
+                sb.Append(prev).Append(';');
+            }
+        }
+        return sb.ToString();
     }
 
     private static Dictionary<string, bool> BuildConditions(LinkShaderOptions options)
@@ -123,19 +192,23 @@ public static partial class WeslLinker
     {
         var entry = LibraryCache.GetValue(library, static lib => new LibraryCacheEntry(lib));
         var key = entry.UsesConstants ? constantsKey : string.Empty;
-        return entry.ByConstants.GetOrAdd(key, _ => new ParsedLibrary(library, entry.ModuleDescriptors, constants));
+        return entry.ByConstants.GetOrAdd(key, _ => new ParsedLibrary(library, entry.ModuleDescriptors, entry.ConstantFreeModules, constants));
     }
 
     private readonly record struct ModuleDescriptor(
         string RawKey,
         string CanonicalPath,
-        string[] PackageRelSegments);
+        string[] PackageRelSegments,
+        bool UsesConstants);
 
     private sealed class LibraryCacheEntry
     {
+        public long Id { get; } = Interlocked.Increment(ref _nextLibraryId);
         public bool UsesConstants { get; }
         public Dictionary<string, ModuleDescriptor> ModuleDescriptors { get; }
+        public ConcurrentDictionary<string, ParsedModule> ConstantFreeModules { get; } = new(StringComparer.Ordinal);
         public ConcurrentDictionary<string, ParsedLibrary> ByConstants { get; } = new(StringComparer.Ordinal);
+        public ConcurrentDictionary<string, ShaderSource> LinkResults { get; } = new(StringComparer.Ordinal);
 
         public LibraryCacheEntry(ShaderLibrary library)
         {
@@ -143,7 +216,8 @@ public static partial class WeslLinker
             var descriptors = new Dictionary<string, ModuleDescriptor>(StringComparer.Ordinal);
             foreach (var (rawKey, source) in library.Modules)
             {
-                if (!uses && source.Contains("constants::", StringComparison.Ordinal))
+                var moduleUsesConstants = source.Contains("constants::", StringComparison.Ordinal);
+                if (moduleUsesConstants)
                     uses = true;
 
                 var rel = NormalizeModuleKey(rawKey);
@@ -153,7 +227,7 @@ public static partial class WeslLinker
                     : $"{library.Name}::{string.Join("::", segs)}";
                 var isRootLib = segs.Length == 1 && string.Equals(segs[0], "lib", StringComparison.Ordinal);
                 var pkgRel = isRootLib ? [] : segs;
-                var desc = new ModuleDescriptor(rawKey, canonical, pkgRel);
+                var desc = new ModuleDescriptor(rawKey, canonical, pkgRel, moduleUsesConstants);
 
                 descriptors[canonical] = desc;
                 if (isRootLib)
@@ -181,6 +255,7 @@ public static partial class WeslLinker
     private sealed class ParsedLibrary(
         ShaderLibrary library,
         Dictionary<string, ModuleDescriptor> descriptors,
+        ConcurrentDictionary<string, ParsedModule> constantFreeModules,
         IReadOnlyDictionary<string, int>? constants)
     {
         private readonly ConcurrentDictionary<string, ParsedModule> _modules = new(StringComparer.Ordinal);
@@ -205,13 +280,14 @@ public static partial class WeslLinker
                 return false;
             }
 
-            module = _modules.GetOrAdd(desc.CanonicalPath, _ =>
+            var target = desc.UsesConstants ? _modules : constantFreeModules;
+            module = target.GetOrAdd(desc.CanonicalPath, _ =>
                 WeslParser.Parse(
                     desc.CanonicalPath,
                     library.Name,
                     desc.PackageRelSegments,
                     library.Modules[desc.RawKey],
-                    constants));
+                    desc.UsesConstants ? constants : null));
             return true;
         }
     }

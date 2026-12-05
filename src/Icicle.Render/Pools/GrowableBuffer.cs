@@ -50,14 +50,22 @@ public sealed class GrowableBuffer : IDisposable
             using var cmd = encoder.Finish();
             _session.Device.Queue.Submit([cmd]);
         }
-        old?.Destroy();
+        if (old is not null)
+        {
+            old.Destroy();
+            old.Dispose();
+        }
         _buffer = next;
         return next;
     }
 
     public void Destroy()
     {
-        _buffer?.Destroy();
+        if (_buffer is not null)
+        {
+            _buffer.Destroy();
+            _buffer.Dispose();
+        }
         _buffer = null;
     }
 

@@ -743,6 +743,7 @@ public sealed class ParticleBitonicSorter : IDisposable
     public void Dispose()
     {
         DummySortEntries.Destroy();
+        DummySortEntries.Dispose();
         _prepareGroup0Layout.Dispose();
         _initGroup0Layout.Dispose();
         _mergeGroup0Layout.Dispose();

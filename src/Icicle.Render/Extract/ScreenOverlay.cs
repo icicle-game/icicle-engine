@@ -295,7 +295,11 @@ public sealed class ScreenOverlay : IDisposable
         var key = BuildCacheKey(messages, target.Width, target.Height, effective, engine?.Revision ?? -1);
         if (last is not null && string.Equals(last.Key, key, StringComparison.Ordinal)) return last.Picture;
 
-        last?.Picture?.Texture.Destroy();
+        if (last?.Picture is { } oldPic)
+        {
+            oldPic.Texture.Destroy();
+            oldPic.Texture.Dispose();
+        }
         Shown? shown = null;
         if (engine is not null && messages.Count > 0)
         {
@@ -330,43 +334,64 @@ public sealed class ScreenOverlay : IDisposable
     public void Draw(IEnumerable<(RenderWindow Window, IGpuTexture Target, bool Rendered)> targets)
     {
         IGpuCommandEncoder? encoder = null;
+        List<IDisposable>? transients = null;
         var device = _session.Device;
-        foreach (var (window, target, rendered) in targets)
+        try
         {
-            var shown = PictureOf(window, target);
-            if (shown is null) continue;
-            var pipeline = PipelineOf(target.Format);
-            encoder ??= device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "screen messages" });
-            var pass = encoder.BeginRenderPass(new GpuRenderPassDescriptor
+            foreach (var (window, target, rendered) in targets)
             {
-                ColorAttachments =
-                [
-                    new GpuRenderPassColorAttachment
-                    {
-                        View = target.CreateView(),
-                        LoadOp = rendered ? GpuLoadOp.Load : GpuLoadOp.Clear,
-                        StoreOp = GpuStoreOp.Store,
-                    },
-                ],
-            });
-            pass.SetViewport(shown.X, shown.Y, shown.Texture.Width, shown.Texture.Height, 0f, 1f);
-            pass.SetPipeline(pipeline);
-            pass.SetBindGroup(0, device.CreateBindGroup(new GpuBindGroupDescriptor
+                var shown = PictureOf(window, target);
+                if (shown is null) continue;
+                var pipeline = PipelineOf(target.Format);
+                encoder ??= device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "screen messages" });
+                using var pass = encoder.BeginRenderPass(new GpuRenderPassDescriptor
+                {
+                    ColorAttachments =
+                    [
+                        new GpuRenderPassColorAttachment
+                        {
+                            View = target.CreateView(),
+                            LoadOp = rendered ? GpuLoadOp.Load : GpuLoadOp.Clear,
+                            StoreOp = GpuStoreOp.Store,
+                        },
+                    ],
+                });
+                pass.SetViewport(shown.X, shown.Y, shown.Texture.Width, shown.Texture.Height, 0f, 1f);
+                pass.SetPipeline(pipeline);
+                var bg = device.CreateBindGroup(new GpuBindGroupDescriptor
+                {
+                    Layout = pipeline.GetBindGroupLayout(0),
+                    Entries = [GpuBindGroupEntry.FromTextureView(0, shown.Texture.CreateView())],
+                });
+                (transients ??= []).Add(bg);
+                pass.SetBindGroup(0, bg);
+                pass.Draw(3);
+                pass.End();
+            }
+            if (encoder is not null)
             {
-                Layout = pipeline.GetBindGroupLayout(0),
-                Entries = [GpuBindGroupEntry.FromTextureView(0, shown.Texture.CreateView())],
-            }));
-            pass.Draw(3);
-            pass.End();
+                using var cmd = encoder.Finish();
+                device.Queue.Submit([cmd]);
+            }
         }
-        if (encoder is not null)
-            device.Queue.Submit([encoder.Finish()]);
+        finally
+        {
+            encoder?.Dispose();
+            if (transients is not null)
+            {
+                for (var i = 0; i < transients.Count; i++)
+                    transients[i].Dispose();
+            }
+        }
     }
 
     public void Forget(string windowId)
     {
-        if (_made.Remove(windowId, out var c))
-            c.Picture?.Texture.Destroy();
+        if (_made.Remove(windowId, out var c) && c.Picture is { } pic)
+        {
+            pic.Texture.Destroy();
+            pic.Texture.Dispose();
+        }
     }
 
     public async Task ReadyAsync()
@@ -379,9 +404,18 @@ public sealed class ScreenOverlay : IDisposable
 
     public void Dispose()
     {
-        foreach (var c in _made.Values) c.Picture?.Texture.Destroy();
+        foreach (var c in _made.Values)
+        {
+            if (c.Picture is { } pic)
+            {
+                pic.Texture.Destroy();
+                pic.Texture.Dispose();
+            }
+        }
         _made.Clear();
+        foreach (var p in _pipelines.Values) p.Dispose();
         _pipelines.Clear();
+        _shaderModule?.Dispose();
         _shaderModule = null;
     }
 

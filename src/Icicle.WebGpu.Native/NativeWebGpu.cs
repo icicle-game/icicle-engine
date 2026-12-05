@@ -1020,14 +1020,16 @@ public sealed class NativeGpuBuffer : IGpuBuffer
 
 public sealed class NativeGpuTextureView : INativeGpuTextureView
 {
+    private readonly bool _ownedByParent;
     private ulong _handle;
     public string Label { get; set; }
     internal ulong Handle => Volatile.Read(ref _handle);
 
-    internal NativeGpuTextureView(ulong handle, string label)
+    internal NativeGpuTextureView(ulong handle, string label, bool ownedByParent = false)
     {
         _handle = handle;
         Label = label;
+        _ownedByParent = ownedByParent;
     }
 
     ~NativeGpuTextureView() => ReleaseHandle();
@@ -1039,6 +1041,13 @@ public sealed class NativeGpuTextureView : INativeGpuTextureView
     }
 
     public void Dispose()
+    {
+        if (_ownedByParent) return;
+        ReleaseHandle();
+        GC.SuppressFinalize(this);
+    }
+
+    internal void DisposeOwned()
     {
         ReleaseHandle();
         GC.SuppressFinalize(this);
@@ -1057,6 +1066,7 @@ public sealed class NativeGpuTexture : INativeGpuTexture
     private readonly NativeGpuDevice _device;
     private readonly bool _owned;
     private readonly List<NativeGpuTextureView>? _ephemeralViews;
+    private NativeGpuTextureView? _defaultView;
     private ulong _handle;
     private bool _destroyed;
 
@@ -1098,9 +1108,39 @@ public sealed class NativeGpuTexture : INativeGpuTexture
 
     ~NativeGpuTexture() => ReleaseHandle();
 
+    private static bool IsDefaultDescriptor(GpuTextureViewDescriptor? d) =>
+        d is null || (string.IsNullOrEmpty(d.Label) && d.Format is null && d.Dimension is null &&
+            d.BaseMipLevel == 0 && d.MipLevelCount is null && d.BaseArrayLayer == 0 &&
+            d.ArrayLayerCount is null && d.Aspect == GpuTextureAspect.All && d.Usage == GpuTextureUsage.None);
+
     public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null)
     {
         var h = Handle;
+        if (IsDefaultDescriptor(descriptor) && !Volatile.Read(ref _destroyed) && h != 0)
+        {
+            var cached = Volatile.Read(ref _defaultView);
+            if (cached is not null)
+                return cached;
+
+            var defaultH = icicle_wgpu_texture_create_view_default(h);
+            _device.ScheduleErrorDrain();
+            var created = new NativeGpuTextureView(defaultH, string.Empty, ownedByParent: true);
+            var existing = Interlocked.CompareExchange(ref _defaultView, created, null);
+            if (existing is not null)
+            {
+                created.DisposeOwned();
+                return existing;
+            }
+            if (Volatile.Read(ref _destroyed) || Handle == 0)
+            {
+                if (Interlocked.CompareExchange(ref _defaultView, null, created) == created)
+                    created.DisposeOwned();
+                return created;
+            }
+            _ephemeralViews?.Add(created);
+            return created;
+        }
+
         ulong viewH;
         if (descriptor is null)
         {
@@ -1137,11 +1177,13 @@ public sealed class NativeGpuTexture : INativeGpuTexture
     {
         Volatile.Write(ref _destroyed, true);
         Interlocked.Exchange(ref _handle, 0);
+        ReleaseDefaultView();
     }
 
     public void Destroy()
     {
         Volatile.Write(ref _destroyed, true);
+        ReleaseDefaultView();
         var h = Handle;
         if (h != 0 && _owned)
             icicle_wgpu_texture_destroy(h);
@@ -1161,8 +1203,14 @@ public sealed class NativeGpuTexture : INativeGpuTexture
         }
     }
 
+    private void ReleaseDefaultView()
+    {
+        Interlocked.Exchange(ref _defaultView, null)?.DisposeOwned();
+    }
+
     private void ReleaseHandle()
     {
+        ReleaseDefaultView();
         if (!_owned) return;
         var h = Interlocked.Exchange(ref _handle, 0);
         if (h != 0)
@@ -1189,18 +1237,94 @@ public sealed class NativeGpuSampler : IGpuSampler
 
 public sealed class NativeGpuBindGroupLayout : IGpuBindGroupLayout
 {
+    private readonly bool _ownedByParent;
     private ulong _handle;
     public string Label { get; set; }
     internal ulong Handle => Volatile.Read(ref _handle);
 
-    internal NativeGpuBindGroupLayout(ulong handle, string label) { _handle = handle; Label = label; }
+    internal NativeGpuBindGroupLayout(ulong handle, string label, bool ownedByParent = false)
+    {
+        _handle = handle;
+        Label = label;
+        _ownedByParent = ownedByParent;
+    }
+
     ~NativeGpuBindGroupLayout() => ReleaseHandle();
 
-    public void Dispose() { ReleaseHandle(); GC.SuppressFinalize(this); }
+    public void Dispose()
+    {
+        if (_ownedByParent) return;
+        ReleaseHandle();
+        GC.SuppressFinalize(this);
+    }
+
+    internal void DisposeOwned()
+    {
+        ReleaseHandle();
+        GC.SuppressFinalize(this);
+    }
+
     private void ReleaseHandle()
     {
         var h = Interlocked.Exchange(ref _handle, 0);
         if (h != 0) icicle_wgpu_bgl_release(h);
+    }
+}
+
+internal struct BindGroupLayoutCache
+{
+    private Lock? _lock;
+    private NativeGpuBindGroupLayout?[]? _items;
+
+    public NativeGpuBindGroupLayout GetOrAdd(ulong pipelineHandle, uint index, Func<ulong, uint, ulong> fetch)
+    {
+        if (pipelineHandle == 0 || index >= 64)
+            return new NativeGpuBindGroupLayout(fetch(pipelineHandle, index), string.Empty);
+
+        var items = Volatile.Read(ref _items);
+        if (items is not null && index < (uint)items.Length)
+        {
+            var fast = Volatile.Read(ref items[index]);
+            if (fast is not null)
+                return fast;
+        }
+
+        var sync = Volatile.Read(ref _lock);
+        if (sync is null)
+        {
+            var created = new Lock();
+            sync = Interlocked.CompareExchange(ref _lock, created, null) ?? created;
+        }
+
+        lock (sync)
+        {
+            items = _items;
+            if (items is not null && index < (uint)items.Length && items[index] is { } hit)
+                return hit;
+
+            var bgl = new NativeGpuBindGroupLayout(fetch(pipelineHandle, index), string.Empty, ownedByParent: true);
+            var need = (int)index + 1;
+            if (items is null || items.Length < need)
+            {
+                var next = new NativeGpuBindGroupLayout?[Math.Max(4, need)];
+                items?.CopyTo(next, 0);
+                next[index] = bgl;
+                Volatile.Write(ref _items, next);
+            }
+            else
+            {
+                Volatile.Write(ref items[index], bgl);
+            }
+            return bgl;
+        }
+    }
+
+    public void DisposeAll()
+    {
+        var items = Interlocked.Exchange(ref _items, null);
+        if (items is null) return;
+        for (var i = 0; i < items.Length; i++)
+            Interlocked.Exchange(ref items[i], null)?.DisposeOwned();
     }
 }
 
@@ -1243,8 +1367,7 @@ public sealed partial class NativeGpuShaderModule : IGpuShaderModule
     [GeneratedRegex(@"┌─ [^:\s]*:(\d+):(\d+)", RegexOptions.CultureInvariant)]
     private static partial Regex NagaLocationRegex();
 
-    private readonly string _code;
-    private readonly Task<GpuError?> _errorTask;
+    private readonly Task<GpuCompilationInfo> _infoTask;
     private ulong _handle;
 
     public string Label { get; set; }
@@ -1254,18 +1377,19 @@ public sealed partial class NativeGpuShaderModule : IGpuShaderModule
     {
         _handle = handle;
         Label = label;
-        _code = code;
-        _errorTask = errorTask;
+        _infoTask = ResolveCompilationInfoAsync(errorTask, code);
     }
 
     ~NativeGpuShaderModule() => ReleaseHandle();
 
-    public async Task<GpuCompilationInfo> GetCompilationInfoAsync()
+    public Task<GpuCompilationInfo> GetCompilationInfoAsync() => _infoTask;
+
+    private static async Task<GpuCompilationInfo> ResolveCompilationInfoAsync(Task<GpuError?> errorTask, string code)
     {
-        var err = await _errorTask.ConfigureAwait(false);
+        var err = await errorTask.ConfigureAwait(false);
         if (err is null || string.IsNullOrEmpty(err.Message))
             return GpuCompilationInfo.Empty;
-        return new GpuCompilationInfo(ParseNagaMessages(err.Message, _code));
+        return new GpuCompilationInfo(ParseNagaMessages(err.Message, code));
     }
 
     internal static IReadOnlyList<GpuCompilationMessage> ParseNagaMessages(string errorMsg, string code)
@@ -1311,6 +1435,7 @@ public sealed partial class NativeGpuShaderModule : IGpuShaderModule
 public sealed class NativeGpuComputePipeline : IGpuComputePipeline
 {
     private ulong _handle;
+    private BindGroupLayoutCache _bgls;
     public string Label { get; set; }
     internal ulong Handle => Volatile.Read(ref _handle);
 
@@ -1318,11 +1443,12 @@ public sealed class NativeGpuComputePipeline : IGpuComputePipeline
     ~NativeGpuComputePipeline() => ReleaseHandle();
 
     public IGpuBindGroupLayout GetBindGroupLayout(uint index) =>
-        new NativeGpuBindGroupLayout(icicle_wgpu_compute_pipeline_get_bgl(Handle, index), string.Empty);
+        _bgls.GetOrAdd(Handle, index, static (h, i) => icicle_wgpu_compute_pipeline_get_bgl(h, i));
 
     public void Dispose() { ReleaseHandle(); GC.SuppressFinalize(this); }
     private void ReleaseHandle()
     {
+        _bgls.DisposeAll();
         var h = Interlocked.Exchange(ref _handle, 0);
         if (h != 0) icicle_wgpu_compute_pipeline_release(h);
     }
@@ -1331,6 +1457,7 @@ public sealed class NativeGpuComputePipeline : IGpuComputePipeline
 public sealed class NativeGpuRenderPipeline : IGpuRenderPipeline
 {
     private ulong _handle;
+    private BindGroupLayoutCache _bgls;
     public string Label { get; set; }
     internal ulong Handle => Volatile.Read(ref _handle);
 
@@ -1338,11 +1465,12 @@ public sealed class NativeGpuRenderPipeline : IGpuRenderPipeline
     ~NativeGpuRenderPipeline() => ReleaseHandle();
 
     public IGpuBindGroupLayout GetBindGroupLayout(uint index) =>
-        new NativeGpuBindGroupLayout(icicle_wgpu_render_pipeline_get_bgl(Handle, index), string.Empty);
+        _bgls.GetOrAdd(Handle, index, static (h, i) => icicle_wgpu_render_pipeline_get_bgl(h, i));
 
     public void Dispose() { ReleaseHandle(); GC.SuppressFinalize(this); }
     private void ReleaseHandle()
     {
+        _bgls.DisposeAll();
         var h = Interlocked.Exchange(ref _handle, 0);
         if (h != 0) icicle_wgpu_render_pipeline_release(h);
     }
@@ -1918,7 +2046,7 @@ public sealed class NativeCanvasContext : IGpuCanvasContext
         _currentTexture?.DetachSwapchain();
         _currentTexture = null;
         for (var i = 0; i < _frameViews.Count; i++)
-            _frameViews[i].Dispose();
+            _frameViews[i].DisposeOwned();
         _frameViews.Clear();
     }
 

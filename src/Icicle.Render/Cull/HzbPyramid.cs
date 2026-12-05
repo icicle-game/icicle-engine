@@ -82,6 +82,14 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
         return new HzbDimensions(w, h, mips);
     }
 
+    private static readonly ShaderLibrary HzbLibrary = new(
+        "icicle_hzb",
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["./mip0.wesl"] = Mip0Shader,
+            ["./reduce.wesl"] = ReduceShader,
+        });
+
     public HzbBuilder(GpuSession session)
     {
         _session = session;
@@ -107,13 +115,7 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
         });
 
         var libs = new ShaderLibraries();
-        libs.Add(new ShaderLibrary(
-            "icicle_hzb",
-            new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                ["./mip0.wesl"] = Mip0Shader,
-                ["./reduce.wesl"] = ReduceShader,
-            }));
+        libs.Add(HzbLibrary);
 
         _mip0Pipeline = session.Pipelines.Compute(
             $"icicle.hzb.mip0/{tier}",
@@ -191,8 +193,12 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
                     GpuBindGroupEntry.FromTextureView(1, next),
                 ],
             });
+            if (!ReferenceEquals(prev, mip0View))
+                prev.Dispose();
             prev = next;
         }
+        if (!ReferenceEquals(prev, mip0View))
+            prev.Dispose();
         return new HzbEntry(mip0View, groups);
     }
 

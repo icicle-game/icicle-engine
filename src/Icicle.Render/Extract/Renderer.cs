@@ -45,6 +45,7 @@ public sealed class RenderWindow
         if (OwnTexture is null || OwnTexture.Width != w || OwnTexture.Height != h)
         {
             OwnTexture?.Destroy();
+            OwnTexture?.Dispose();
             OwnTexture = session.CreateTexture(new GpuTextureDescriptor
             {
                 Label = $"icicle.window.{Id}",
@@ -60,6 +61,7 @@ public sealed class RenderWindow
     public void DisposeTexture()
     {
         OwnTexture?.Destroy();
+        OwnTexture?.Dispose();
         OwnTexture = null;
         LastTarget = null;
     }
@@ -289,6 +291,7 @@ internal sealed class RendererState : IDisposable
         foreach (var k in toRemove)
         {
             _images[k].Destroy();
+            _images[k].Dispose();
             _images.Remove(k);
         }
         var orderedIds = sizes.Keys.Order().ToArray();
@@ -301,6 +304,7 @@ internal sealed class RendererState : IDisposable
             if (!_images.TryGetValue(id, out var existing) || existing.Width != w || existing.Height != h)
             {
                 existing?.Destroy();
+                existing?.Dispose();
                 _images[id] = Session.CreateTexture(new GpuTextureDescriptor
                 {
                     Label = $"icicle.image.{id}",
@@ -324,7 +328,11 @@ internal sealed class RendererState : IDisposable
         if (_disposed) return;
         _disposed = true;
         ScreenOverlay?.Dispose();
-        foreach (var tex in _images.Values) tex.Destroy();
+        foreach (var tex in _images.Values)
+        {
+            tex.Destroy();
+            tex.Dispose();
+        }
         _images.Clear();
         Windows.DisposeOwnTextures();
         _graph?.Dispose();

@@ -107,11 +107,11 @@ struct Fullscreen { @builtin(position) position: vec4f, @location(0) uv: vec2f }
                     }
                 }
                 var layout = pipeline.GetBindGroupLayout(0);
-                pass.SetBindGroup(0, r.Device.CreateBindGroup(new GpuBindGroupDescriptor
+                pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = layout,
                     Entries = entries,
-                }));
+                })));
                 pass.Draw(3);
             });
     }

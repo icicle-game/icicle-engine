@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
@@ -433,75 +434,99 @@ fn uv1(v: u32) -> vec2f {
 
         var (at, reusedStaticVertices) = Take(need);
 
-        var clusters = mesh.Clusters.ToArray();
-        for (var c = 0; c < need[CounterClusters]; c++)
+        var clusterWordCount = mesh.Clusters.Length;
+        var lodWordCount = 12 * need[CounterClusters];
+        var pageWordCount = streamed ? 4 * need[CounterPages] : 0;
+        var rentedClusters = clusterWordCount > 0 ? ArrayPool<uint>.Shared.Rent(clusterWordCount) : null;
+        uint[]? rentedLod = null;
+        uint[]? rentedPages = null;
+        try
         {
-            if (streamed && mesh.ClusterLod is not null && (mesh.ClusterLod[12 * c + 11] & 0xffffu) != 0u)
-                continue;
-            clusters[4 * c] += (uint)at[CounterSlots];
-            clusters[4 * c + 1] += (uint)(4 * at[CounterTriangleWords]);
-        }
-
-        uint[] clusterLod;
-        if (mesh.ClusterLod is not null)
-        {
-            clusterLod = mesh.ClusterLod;
-        }
-        else
-        {
-            clusterLod = new uint[12 * need[CounterClusters]];
-            var lodF32 = MemoryMarshal.Cast<uint, float>(clusterLod.AsSpan());
+            var clustersSpan = rentedClusters is not null ? rentedClusters.AsSpan(0, clusterWordCount) : Span<uint>.Empty;
+            mesh.Clusters.AsSpan().CopyTo(clustersSpan);
             for (var c = 0; c < need[CounterClusters]; c++)
             {
-                var b = 8 * c;
-                var o = 12 * c;
-                var cx = mesh.ClusterBounds[b];
-                var cy = mesh.ClusterBounds[b + 1];
-                var cz = mesh.ClusterBounds[b + 2];
-                var r = mesh.ClusterBounds[b + 3];
-                lodF32[o] = cx;
-                lodF32[o + 1] = cy;
-                lodF32[o + 2] = cz;
-                lodF32[o + 3] = r;
-                lodF32[o + 4] = cx;
-                lodF32[o + 5] = cy;
-                lodF32[o + 6] = cz;
-                lodF32[o + 7] = r;
-                lodF32[o + 8] = 0f;
-                lodF32[o + 9] = -1f;
-                clusterLod[o + 10] = 0x300u;
-                clusterLod[o + 11] = 0u;
+                if (streamed && mesh.ClusterLod is not null && (mesh.ClusterLod[12 * c + 11] & 0xffffu) != 0u)
+                    continue;
+                clustersSpan[4 * c] += (uint)at[CounterSlots];
+                clustersSpan[4 * c + 1] += (uint)(4 * at[CounterTriangleWords]);
+            }
+
+            ReadOnlySpan<uint> clusterLodSpan;
+            if (mesh.ClusterLod is not null)
+            {
+                clusterLodSpan = mesh.ClusterLod.AsSpan();
+            }
+            else if (lodWordCount == 0)
+            {
+                clusterLodSpan = ReadOnlySpan<uint>.Empty;
+            }
+            else
+            {
+                rentedLod = ArrayPool<uint>.Shared.Rent(lodWordCount);
+                var lodSpan = rentedLod.AsSpan(0, lodWordCount);
+                var lodF32 = MemoryMarshal.Cast<uint, float>(lodSpan);
+                for (var c = 0; c < need[CounterClusters]; c++)
+                {
+                    var b = 8 * c;
+                    var o = 12 * c;
+                    var cx = mesh.ClusterBounds[b];
+                    var cy = mesh.ClusterBounds[b + 1];
+                    var cz = mesh.ClusterBounds[b + 2];
+                    var r = mesh.ClusterBounds[b + 3];
+                    lodF32[o] = cx;
+                    lodF32[o + 1] = cy;
+                    lodF32[o + 2] = cz;
+                    lodF32[o + 3] = r;
+                    lodF32[o + 4] = cx;
+                    lodF32[o + 5] = cy;
+                    lodF32[o + 6] = cz;
+                    lodF32[o + 7] = r;
+                    lodF32[o + 8] = 0f;
+                    lodF32[o + 9] = -1f;
+                    lodSpan[o + 10] = 0x300u;
+                    lodSpan[o + 11] = 0u;
+                }
+                clusterLodSpan = lodSpan;
+            }
+
+            WriteGeometryStreams(
+                at[CounterVertices],
+                at[CounterStaticVertices],
+                at[CounterSlots],
+                at[CounterTriangleWords],
+                vertexCount,
+                need[CounterTriangleWords],
+                reusedStaticVertices,
+                mesh.Positions,
+                mesh.Normals,
+                mesh.OutlineNormals,
+                mesh.Attributes,
+                mesh.Uv1,
+                mesh.ClusterVertices,
+                mesh.ClusterTriangles);
+            WriteStream(4, 4 * at[CounterClusters], clusterWordCount, MemoryMarshal.AsBytes(clustersSpan));
+            WriteStream(5, 8 * at[CounterClusters], mesh.ClusterBounds.Length, MemoryMarshal.AsBytes(mesh.ClusterBounds.AsSpan()));
+            if (mesh.Deform is not null && need[CounterDeformWords] > 0)
+                WriteStream(8, at[CounterDeformWords], need[CounterDeformWords], MemoryMarshal.AsBytes(mesh.Deform.AsSpan()));
+            WriteStream(10, 12 * at[CounterClusters], clusterLodSpan.Length, MemoryMarshal.AsBytes(clusterLodSpan));
+            if (pageWordCount > 0)
+            {
+                rentedPages = ArrayPool<uint>.Shared.Rent(pageWordCount);
+                var pageSpan = rentedPages.AsSpan(0, pageWordCount);
+                pageSpan.Clear();
+                pageSpan[0] = (uint)at[CounterVertices];
+                pageSpan[1] = (uint)at[CounterStaticVertices];
+                pageSpan[2] = PageFlagResident | PageFlagPinned;
+                pageSpan[3] = 0u;
+                WriteStream(11, 4 * at[CounterPages], pageWordCount, MemoryMarshal.AsBytes(pageSpan));
             }
         }
-
-        WriteGeometryStreams(
-            at[CounterVertices],
-            at[CounterStaticVertices],
-            at[CounterSlots],
-            at[CounterTriangleWords],
-            vertexCount,
-            need[CounterTriangleWords],
-            reusedStaticVertices,
-            mesh.Positions,
-            mesh.Normals,
-            mesh.OutlineNormals,
-            mesh.Attributes,
-            mesh.Uv1,
-            mesh.ClusterVertices,
-            mesh.ClusterTriangles);
-        WriteStream(4, 4 * at[CounterClusters], clusters.Length, MemoryMarshal.AsBytes(clusters.AsSpan()));
-        WriteStream(5, 8 * at[CounterClusters], mesh.ClusterBounds.Length, MemoryMarshal.AsBytes(mesh.ClusterBounds.AsSpan()));
-        if (mesh.Deform is not null && need[CounterDeformWords] > 0)
-            WriteStream(8, at[CounterDeformWords], need[CounterDeformWords], MemoryMarshal.AsBytes(mesh.Deform.AsSpan()));
-        WriteStream(10, 12 * at[CounterClusters], clusterLod.Length, MemoryMarshal.AsBytes(clusterLod.AsSpan()));
-        if (streamed && need[CounterPages] > 0)
+        finally
         {
-            var pageWords = new uint[4 * need[CounterPages]];
-            pageWords[0] = (uint)at[CounterVertices];
-            pageWords[1] = (uint)at[CounterStaticVertices];
-            pageWords[2] = PageFlagResident | PageFlagPinned;
-            pageWords[3] = 0u;
-            WriteStream(11, 4 * at[CounterPages], pageWords.Length, MemoryMarshal.AsBytes(pageWords.AsSpan()));
+            if (rentedClusters is not null) ArrayPool<uint>.Shared.Return(rentedClusters);
+            if (rentedLod is not null) ArrayPool<uint>.Shared.Return(rentedLod);
+            if (rentedPages is not null) ArrayPool<uint>.Shared.Return(rentedPages);
         }
 
         var b0 = mesh.Bounds;
@@ -563,31 +588,41 @@ fn uv1(v: u32) -> vec2f {
         ValidateVertexStreams(page.Normals, page.OutlineNormals, page.Attributes, page.Uv1, vertexCount, $"Page {localPage} ");
 
         var (at, reusedStaticVertices) = Take(need);
-        var relocated = page.ClusterOffsets.ToArray();
-        for (var i = 0; i < relocated.Length; i += 4)
+        var relocLen = page.ClusterOffsets.Length;
+        var rentedReloc = relocLen > 0 ? ArrayPool<uint>.Shared.Rent(relocLen) : null;
+        try
         {
-            relocated[i] += (uint)at[CounterSlots];
-            relocated[i + 1] += (uint)(4 * at[CounterTriangleWords]);
-        }
+            var relocated = rentedReloc is not null ? rentedReloc.AsSpan(0, relocLen) : Span<uint>.Empty;
+            page.ClusterOffsets.AsSpan().CopyTo(relocated);
+            for (var i = 0; i < relocated.Length; i += 4)
+            {
+                relocated[i] += (uint)at[CounterSlots];
+                relocated[i + 1] += (uint)(4 * at[CounterTriangleWords]);
+            }
 
-        WriteGeometryStreams(
-            at[CounterVertices],
-            at[CounterStaticVertices],
-            at[CounterSlots],
-            at[CounterTriangleWords],
-            vertexCount,
-            need[CounterTriangleWords],
-            reusedStaticVertices,
-            page.Positions,
-            page.Normals,
-            page.OutlineNormals,
-            page.Attributes,
-            page.Uv1,
-            page.ClusterVertices,
-            page.ClusterTriangles);
-        WriteStream(4, 4 * (firstCluster + meta.ClusterOffset), relocated.Length, MemoryMarshal.AsBytes(relocated.AsSpan()));
-        uint[] descriptor = [(uint)at[CounterVertices], (uint)at[CounterStaticVertices], PageFlagResident, 0u];
-        WriteStream(11, 4 * (pageBase + localPage), 4, MemoryMarshal.AsBytes(descriptor.AsSpan()));
+            WriteGeometryStreams(
+                at[CounterVertices],
+                at[CounterStaticVertices],
+                at[CounterSlots],
+                at[CounterTriangleWords],
+                vertexCount,
+                need[CounterTriangleWords],
+                reusedStaticVertices,
+                page.Positions,
+                page.Normals,
+                page.OutlineNormals,
+                page.Attributes,
+                page.Uv1,
+                page.ClusterVertices,
+                page.ClusterTriangles);
+            WriteStream(4, 4 * (firstCluster + meta.ClusterOffset), relocLen, MemoryMarshal.AsBytes(relocated));
+            Span<uint> descriptor = [(uint)at[CounterVertices], (uint)at[CounterStaticVertices], PageFlagResident, 0u];
+            WriteStream(11, 4 * (pageBase + localPage), 4, MemoryMarshal.AsBytes(descriptor));
+        }
+        finally
+        {
+            if (rentedReloc is not null) ArrayPool<uint>.Shared.Return(rentedReloc);
+        }
 
         var bytes = 4 * (11 * need[CounterVertices] + 5 * need[CounterStaticVertices] + need[CounterSlots] + need[CounterTriangleWords]);
         return new GeometryPageAllocation(
@@ -606,8 +641,8 @@ fn uv1(v: u32) -> vec2f {
         if (mesh.PageBase is not int pageBase || mesh.PageCount is not int pageCount) return;
         if (localPage < 1 || localPage >= pageCount)
             throw new ArgumentOutOfRangeException(nameof(localPage), $"Cannot unmount streaming page {localPage}.");
-        uint[] cleared = [0u, 0u, 0u, 0u];
-        WriteStream(11, 4 * (pageBase + localPage), 4, MemoryMarshal.AsBytes(cleared.AsSpan()));
+        Span<uint> cleared = [0u, 0u, 0u, 0u];
+        WriteStream(11, 4 * (pageBase + localPage), 4, MemoryMarshal.AsBytes(cleared));
     }
 
     public void ReleasePage(GeometryPageAllocation alloc)
@@ -670,30 +705,42 @@ fn uv1(v: u32) -> vec2f {
         uint[] clusterVertices,
         byte[] clusterTriangles)
     {
-        byte[] triangles;
-        if (clusterTriangles.Length == 4 * triangleWordCount)
+        var triBytes = 4 * triangleWordCount;
+        byte[]? rentedTriangles = null;
+        try
         {
-            triangles = clusterTriangles;
-        }
-        else
-        {
-            triangles = new byte[4 * triangleWordCount];
-            clusterTriangles.CopyTo(triangles, 0);
-        }
+            ReadOnlySpan<byte> triangles;
+            if (clusterTriangles.Length == triBytes)
+            {
+                triangles = clusterTriangles;
+            }
+            else
+            {
+                rentedTriangles = ArrayPool<byte>.Shared.Rent(triBytes);
+                var triSpan = rentedTriangles.AsSpan(0, triBytes);
+                clusterTriangles.AsSpan().CopyTo(triSpan);
+                triSpan[clusterTriangles.Length..].Clear();
+                triangles = triSpan;
+            }
 
-        WriteStream(0, 3 * atVertices, 3 * vertexCount, MemoryMarshal.AsBytes(positions.AsSpan()));
-        WriteStream(1, 7 * atVertices, 7 * vertexCount, MemoryMarshal.AsBytes(normals.AsSpan()));
-        if (outlineNormals is not null)
-            WriteStream(2, atVertices, vertexCount, MemoryMarshal.AsBytes(outlineNormals.AsSpan()));
-        else
-            FillStream(2, atVertices, vertexCount, Octahedral.NoOutlineNormal);
-        WriteStream(3, 3 * atStaticVertices, 3 * vertexCount, MemoryMarshal.AsBytes(attributes.AsSpan()));
-        WriteStream(6, atSlots, clusterVertices.Length, MemoryMarshal.AsBytes(clusterVertices.AsSpan()));
-        WriteStream(7, atTriangleWords, triangleWordCount, triangles);
-        if (uv1 is not null)
-            WriteStream(9, 2 * atStaticVertices, 2 * vertexCount, MemoryMarshal.AsBytes(uv1.AsSpan()));
-        else if (reusedStaticVertices)
-            FillStream(9, 2 * atStaticVertices, 2 * vertexCount, 0u);
+            WriteStream(0, 3 * atVertices, 3 * vertexCount, MemoryMarshal.AsBytes(positions.AsSpan()));
+            WriteStream(1, 7 * atVertices, 7 * vertexCount, MemoryMarshal.AsBytes(normals.AsSpan()));
+            if (outlineNormals is not null)
+                WriteStream(2, atVertices, vertexCount, MemoryMarshal.AsBytes(outlineNormals.AsSpan()));
+            else
+                FillStream(2, atVertices, vertexCount, Octahedral.NoOutlineNormal);
+            WriteStream(3, 3 * atStaticVertices, 3 * vertexCount, MemoryMarshal.AsBytes(attributes.AsSpan()));
+            WriteStream(6, atSlots, clusterVertices.Length, MemoryMarshal.AsBytes(clusterVertices.AsSpan()));
+            WriteStream(7, atTriangleWords, triangleWordCount, triangles);
+            if (uv1 is not null)
+                WriteStream(9, 2 * atStaticVertices, 2 * vertexCount, MemoryMarshal.AsBytes(uv1.AsSpan()));
+            else if (reusedStaticVertices)
+                FillStream(9, 2 * atStaticVertices, 2 * vertexCount, 0u);
+        }
+        finally
+        {
+            if (rentedTriangles is not null) ArrayPool<byte>.Shared.Return(rentedTriangles);
+        }
     }
 
     private void WriteStream(int stream, int offsetWords, int words, ReadOnlySpan<byte> data)
@@ -701,7 +748,9 @@ fn uv1(v: u32) -> vec2f {
         if (words == 0) return;
         if (_batchDepth > 0)
         {
-            _pending[stream].Add(new PendingWrite(offsetWords, words, data.ToArray(), 0u));
+            var rented = ArrayPool<byte>.Shared.Rent(data.Length);
+            data.CopyTo(rented);
+            _pending[stream].Add(new PendingWrite(offsetWords, words, rented, 0u));
             return;
         }
         var byteOffset = 4UL * (_bases[stream] + (ulong)offsetWords);
@@ -726,59 +775,84 @@ fn uv1(v: u32) -> vec2f {
     private void Flush()
     {
         var queue = _session.Device.Queue;
-        uint[] staging = [];
-        for (var s = 0; s < _pending.Length; s++)
+        uint[]? staging = null;
+        try
         {
-            var list = _pending[s];
-            if (list.Count == 0) continue;
-            var sorted = true;
-            for (var i = 1; i < list.Count; i++)
+            for (var s = 0; s < _pending.Length; s++)
             {
-                if (list[i].OffsetWords < list[i - 1].OffsetWords)
+                var list = _pending[s];
+                if (list.Count == 0) continue;
+                try
                 {
-                    sorted = false;
-                    break;
-                }
-            }
-            if (!sorted) list.Sort((a, b) => a.OffsetWords.CompareTo(b.OffsetWords));
-            var baseWord = _bases[s];
-            for (var i = 0; i < list.Count;)
-            {
-                var first = list[i];
-                var runStart = first.OffsetWords;
-                var runEnd = runStart + first.Words;
-                var j = i + 1;
-                while (j < list.Count && list[j].OffsetWords == runEnd)
-                {
-                    runEnd += list[j].Words;
-                    j++;
-                }
-                if (j == i + 1 && first.Data is not null)
-                {
-                    queue.WriteBuffer(_storage.Buffer, 4UL * (baseWord + (ulong)runStart), first.Data);
-                }
-                else
-                {
-                    var totalWords = runEnd - runStart;
-                    if (staging.Length < totalWords) staging = new uint[totalWords];
-                    var stagingBytes = MemoryMarshal.AsBytes(staging.AsSpan());
-                    for (var k = i; k < j; k++)
+                    var sorted = true;
+                    for (var i = 1; i < list.Count; i++)
                     {
-                        var w = list[k];
-                        var rel = w.OffsetWords - runStart;
-                        if (w.Data is not null)
-                            w.Data.CopyTo(stagingBytes.Slice(4 * rel));
-                        else
-                            staging.AsSpan(rel, w.Words).Fill(w.Fill);
+                        if (list[i].OffsetWords < list[i - 1].OffsetWords)
+                        {
+                            sorted = false;
+                            break;
+                        }
                     }
-                    queue.WriteBuffer(
-                        _storage.Buffer,
-                        4UL * (baseWord + (ulong)runStart),
-                        MemoryMarshal.AsBytes(staging.AsSpan(0, totalWords)));
+                    if (!sorted) list.Sort((a, b) => a.OffsetWords.CompareTo(b.OffsetWords));
+                    var baseWord = _bases[s];
+                    for (var i = 0; i < list.Count;)
+                    {
+                        var first = list[i];
+                        var runStart = first.OffsetWords;
+                        var runEnd = runStart + first.Words;
+                        var j = i + 1;
+                        while (j < list.Count && list[j].OffsetWords == runEnd)
+                        {
+                            runEnd += list[j].Words;
+                            j++;
+                        }
+                        if (j == i + 1 && first.Data is not null)
+                        {
+                            queue.WriteBuffer(
+                                _storage.Buffer,
+                                4UL * (baseWord + (ulong)runStart),
+                                first.Data.AsSpan(0, first.Words * 4));
+                        }
+                        else
+                        {
+                            var totalWords = runEnd - runStart;
+                            if (staging is null || staging.Length < totalWords)
+                            {
+                                if (staging is not null) ArrayPool<uint>.Shared.Return(staging);
+                                staging = ArrayPool<uint>.Shared.Rent(totalWords);
+                            }
+                            var stagingBytes = MemoryMarshal.AsBytes(staging.AsSpan(0, totalWords));
+                            for (var k = i; k < j; k++)
+                            {
+                                var w = list[k];
+                                var rel = w.OffsetWords - runStart;
+                                if (w.Data is not null)
+                                    w.Data.AsSpan(0, w.Words * 4).CopyTo(stagingBytes.Slice(4 * rel));
+                                else
+                                    staging.AsSpan(rel, w.Words).Fill(w.Fill);
+                            }
+                            queue.WriteBuffer(
+                                _storage.Buffer,
+                                4UL * (baseWord + (ulong)runStart),
+                                stagingBytes);
+                        }
+                        i = j;
+                    }
                 }
-                i = j;
+                finally
+                {
+                    for (var k = 0; k < list.Count; k++)
+                    {
+                        if (list[k].Data is { } rented)
+                            ArrayPool<byte>.Shared.Return(rented);
+                    }
+                    list.Clear();
+                }
             }
-            list.Clear();
+        }
+        finally
+        {
+            if (staging is not null) ArrayPool<uint>.Shared.Return(staging);
         }
     }
 
@@ -852,5 +926,18 @@ fn uv1(v: u32) -> vec2f {
         _capacity = capacity;
     }
 
-    public void Dispose() => _storage.Dispose();
+    public void Dispose()
+    {
+        for (var s = 0; s < _pending.Length; s++)
+        {
+            var list = _pending[s];
+            for (var k = 0; k < list.Count; k++)
+            {
+                if (list[k].Data is { } rented)
+                    ArrayPool<byte>.Shared.Return(rented);
+            }
+            list.Clear();
+        }
+        _storage.Dispose();
+    }
 }

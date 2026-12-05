@@ -70,6 +70,17 @@ public sealed class RenderUnitTests
         bits.DrainRuns(100, (first, end) => runs.Add((first, end)));
         Assert.Equal([(2, 5), (31, 34), (70, 71)], runs);
         Assert.False(bits.HasDirty);
+
+        // Zero-alloc enumerator handles multi-word full runs, slot 31 -> gap -> slot 33, and maxSlot clamping.
+        bits.MarkDirty(31);
+        bits.MarkDirty(33);
+        for (var s = 63; s <= 128; s++) bits.MarkDirty(s);
+        bits.MarkDirty(160);
+        runs.Clear();
+        foreach (var run in bits.DrainRuns(120))
+            runs.Add(run);
+        Assert.Equal([(31, 32), (33, 34), (63, 120)], runs);
+        Assert.False(bits.HasDirty);
     }
 
     [Fact]
@@ -342,7 +353,12 @@ public sealed class RenderUnitTests
         sorted.Set(0, SortKeyPacker.Pack(0, -1, 0f), bucket: 1);
         Assert.True(sorted.Update());
         Assert.Equal([0, 1, 2], sorted.Slots);
+        Assert.Equal([0u, 1u, 2u], sorted.SlotWords.ToArray());
         Assert.Equal([new SpriteSegment(0, 1, 1), new SpriteSegment(1, 2, 0)], sorted.Segments);
+
+        sorted.Delete(1);
+        Assert.True(sorted.Update());
+        Assert.Equal([0u, 2u], sorted.SlotWords.ToArray());
     }
 
     [Fact]

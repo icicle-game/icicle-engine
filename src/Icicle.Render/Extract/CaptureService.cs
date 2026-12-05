@@ -179,6 +179,7 @@ fn picked(position: vec4f) -> u32 {
             await RenderSettledAsync(state.Session, () =>
             {
                 texture?.Destroy();
+                texture?.Dispose();
                 var target = LastTarget(state, window);
                 var rv = app.World.GetObjectResource<RenderViews>(RenderViews.Resource);
                 var views = rv?.Views ?? [];
@@ -230,6 +231,7 @@ fn picked(position: vec4f) -> u32 {
         finally
         {
             texture?.Destroy();
+            texture?.Dispose();
         }
     }
 
@@ -279,6 +281,7 @@ fn picked(position: vec4f) -> u32 {
         finally
         {
             into.Destroy();
+            into.Dispose();
         }
     }
 

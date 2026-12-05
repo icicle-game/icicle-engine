@@ -227,14 +227,23 @@ public sealed class GpuSession : IDisposable
 
         if (_borrowed)
         {
-            foreach (var b in liveBuffers) b.Destroy();
-            foreach (var t in liveTextures) t.Destroy();
+            foreach (var b in liveBuffers)
+            {
+                b.Destroy();
+                b.Dispose();
+            }
+            foreach (var t in liveTextures)
+            {
+                t.Destroy();
+                t.Dispose();
+            }
             return;
         }
 
         foreach (var b in liveBuffers) b.Untrack();
         foreach (var t in liveTextures) t.Untrack();
         Device.Destroy();
+        Device.Dispose();
         _ownedAdapter?.Dispose();
     }
 

@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -91,21 +93,75 @@ public sealed class PipelineCache
         public IReadOnlyList<ShaderDiagnostic> Diagnostics { get; } = diagnostics;
     }
 
+    private readonly struct ShaderHash(ulong h0, ulong h1, ulong h2, ulong h3) : IEquatable<ShaderHash>
+    {
+        private readonly ulong _h0 = h0;
+        private readonly ulong _h1 = h1;
+        private readonly ulong _h2 = h2;
+        private readonly ulong _h3 = h3;
+
+        public static ShaderHash Compute(ReadOnlySpan<char> text)
+        {
+            var maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
+            if (maxBytes <= 1024)
+            {
+                Span<byte> stack = stackalloc byte[maxBytes];
+                var written = Encoding.UTF8.GetBytes(text, stack);
+                return ComputeUtf8(stack[..written]);
+            }
+
+            var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
+            try
+            {
+                var written = Encoding.UTF8.GetBytes(text, rented);
+                return ComputeUtf8(rented.AsSpan(0, written));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        public static ShaderHash ComputeUtf8(ReadOnlySpan<byte> utf8)
+        {
+            Span<byte> digest = stackalloc byte[32];
+            SHA256.HashData(utf8, digest);
+            return new ShaderHash(
+                BinaryPrimitives.ReadUInt64LittleEndian(digest[0..8]),
+                BinaryPrimitives.ReadUInt64LittleEndian(digest[8..16]),
+                BinaryPrimitives.ReadUInt64LittleEndian(digest[16..24]),
+                BinaryPrimitives.ReadUInt64LittleEndian(digest[24..32]));
+        }
+
+        public bool Equals(ShaderHash other) =>
+            _h0 == other._h0 && _h1 == other._h1 && _h2 == other._h2 && _h3 == other._h3;
+
+        public override bool Equals(object? obj) => obj is ShaderHash other && Equals(other);
+
+        public override int GetHashCode() => HashCode.Combine(_h0, _h1, _h2, _h3);
+    }
+
+    private readonly record struct PipelineIdentity(
+        ShaderHash Shader,
+        ShaderHash Fallback,
+        bool HasFallback,
+        ShaderHash Descriptor);
+
     private sealed class Bucket<TState, TPipeline>(
         Func<TState, IGpuShaderModule, Task<TPipeline>> create,
-        Func<TState, string> fingerprint)
+        Func<TState, ShaderHash> fingerprint)
         where TPipeline : class
     {
         public Dictionary<string, CachedPipeline<TPipeline>> Entries { get; } = new(StringComparer.Ordinal);
         public List<KeyValuePair<string, CachedPipeline<TPipeline>>> Order { get; } = [];
-        public Dictionary<string, CachedPipeline<TPipeline>> Shared { get; } = new(StringComparer.Ordinal);
+        public Dictionary<PipelineIdentity, CachedPipeline<TPipeline>> Shared { get; } = [];
         public Func<TState, IGpuShaderModule, Task<TPipeline>> Create { get; } = create;
-        public Func<TState, string> Fingerprint { get; } = fingerprint;
+        public Func<TState, ShaderHash> Fingerprint { get; } = fingerprint;
     }
 
     private readonly IGpuDevice _device;
     private readonly Lock _sync = new();
-    private readonly Dictionary<string, IGpuShaderModule> _modules = new(StringComparer.Ordinal);
+    private readonly Dictionary<ShaderHash, IGpuShaderModule> _modules = [];
     private readonly ConditionalWeakTable<object, IdentityBox> _ids = new();
     private readonly HashSet<Task> _pending = [];
     private long _nextId;
@@ -208,11 +264,16 @@ public sealed class PipelineCache
 
         ShaderSource? source = null;
         Exception? linkError = null;
-        string? identity = null;
+        PipelineIdentity? identity = null;
+        ShaderHash sourceHash = default;
+        ShaderHash fallbackHash = default;
         try
         {
             source = shaderFactory();
-            identity = string.Concat(source.Code, "\0", fallback?.Code ?? string.Empty, "\0", bucket.Fingerprint(descriptor));
+            sourceHash = ShaderHash.Compute(source.Code);
+            if (fallback is not null)
+                fallbackHash = ShaderHash.Compute(fallback.Code);
+            identity = new PipelineIdentity(sourceHash, fallbackHash, fallback is not null, bucket.Fingerprint(descriptor));
         }
         catch (Exception ex)
         {
@@ -225,7 +286,7 @@ public sealed class PipelineCache
             if (bucket.Entries.TryGetValue(key, out var existing))
                 return existing;
 
-            if (identity is not null && bucket.Shared.TryGetValue(identity, out var twin))
+            if (identity is { } id && bucket.Shared.TryGetValue(id, out var twin))
             {
                 bucket.Entries.Add(key, twin);
                 bucket.Order.Add(new KeyValuePair<string, CachedPipeline<TPipeline>>(key, twin));
@@ -235,11 +296,11 @@ public sealed class PipelineCache
             entry = new CachedPipeline<TPipeline>();
             bucket.Entries.Add(key, entry);
             bucket.Order.Add(new KeyValuePair<string, CachedPipeline<TPipeline>>(key, entry));
-            if (identity is not null)
-                bucket.Shared.Add(identity, entry);
+            if (identity is { } idToAdd)
+                bucket.Shared.Add(idToAdd, entry);
         }
 
-        var job = BuildAsync(bucket, entry, source, linkError, descriptor, fallback);
+        var job = BuildAsync(bucket, entry, source, sourceHash, linkError, descriptor, fallback, fallbackHash);
         var added = false;
         lock (_sync)
         {
@@ -267,16 +328,18 @@ public sealed class PipelineCache
         Bucket<TState, TPipeline> bucket,
         CachedPipeline<TPipeline> entry,
         ShaderSource? source,
+        ShaderHash sourceHash,
         Exception? linkError,
         TState descriptor,
-        ShaderSource? fallback)
+        ShaderSource? fallback,
+        ShaderHash fallbackHash)
         where TPipeline : class
     {
         try
         {
             if (linkError is not null)
                 throw linkError;
-            var module = await CompileAsync(source!).ConfigureAwait(false);
+            var module = await CompileAsync(source!, sourceHash).ConfigureAwait(false);
             entry.Pipeline = await bucket.Create(descriptor, module).ConfigureAwait(false);
             entry.Status = PipelineStatus.Ready;
         }
@@ -289,7 +352,7 @@ public sealed class PipelineCache
                 return;
             try
             {
-                var fbModule = await CompileAsync(fallback).ConfigureAwait(false);
+                var fbModule = await CompileAsync(fallback, fallbackHash).ConfigureAwait(false);
                 entry.Pipeline = await bucket.Create(descriptor, fbModule).ConfigureAwait(false);
             }
             catch (Exception fbEx)
@@ -302,17 +365,25 @@ public sealed class PipelineCache
         }
     }
 
-    private async Task<IGpuShaderModule> CompileAsync(ShaderSource shader)
+    private async Task<IGpuShaderModule> CompileAsync(ShaderSource shader, ShaderHash hash)
     {
         IGpuShaderModule module;
         lock (_sync)
         {
-            if (!_modules.TryGetValue(shader.Code, out var cached))
+            if (!_modules.TryGetValue(hash, out var cached))
             {
-                _device.PushErrorScope(GpuErrorFilter.Validation);
-                cached = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
-                _ = SuppressScopeAsync(_device.PopErrorScopeAsync());
-                _modules.Add(shader.Code, cached);
+                // Native devices push their own validation error scope inside CreateShaderModule to feed GetCompilationInfoAsync.
+                if (GpuUnwrap.Unwrap<IGpuDevice>(_device) is INativeGpuDevice)
+                {
+                    cached = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
+                }
+                else
+                {
+                    _device.PushErrorScope(GpuErrorFilter.Validation);
+                    cached = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
+                    _ = SuppressScopeAsync(_device.PopErrorScopeAsync());
+                }
+                _modules.Add(hash, cached);
             }
             module = cached;
         }
@@ -362,7 +433,7 @@ public sealed class PipelineCache
         return $"#{box.Id}";
     }
 
-    private string FingerprintCompute(ComputePipelineState state)
+    private ShaderHash FingerprintCompute(ComputePipelineState state)
     {
         var buffer = new ArrayBufferWriter<byte>(128);
         using var w = new Utf8JsonWriter(buffer);
@@ -378,10 +449,10 @@ public sealed class PipelineCache
         }
         w.WriteEndObject();
         w.Flush();
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        return ShaderHash.ComputeUtf8(buffer.WrittenSpan);
     }
 
-    private string FingerprintRender(RenderPipelineState state)
+    private ShaderHash FingerprintRender(RenderPipelineState state)
     {
         var buffer = new ArrayBufferWriter<byte>(256);
         using var w = new Utf8JsonWriter(buffer);
@@ -487,7 +558,7 @@ public sealed class PipelineCache
 
         w.WriteEndObject();
         w.Flush();
-        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+        return ShaderHash.ComputeUtf8(buffer.WrittenSpan);
     }
 
     private static void WriteConstants(Utf8JsonWriter w, IReadOnlyDictionary<string, double>? constants)

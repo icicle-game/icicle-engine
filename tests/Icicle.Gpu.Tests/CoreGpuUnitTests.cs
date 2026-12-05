@@ -160,4 +160,62 @@ public sealed class CoreGpuUnitTests
         Assert.Equal(2, diag.Line);
         Assert.Equal(5, diag.Column);
     }
+
+    private sealed class FakeNativeGpuDevice() : FakeGpuDevice([]), INativeGpuDevice
+    {
+        public bool Poll() => false;
+        public NativeVulkanHandles? GetVulkanHandles() => null;
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference<string> RequestLargeShader(PipelineCache cache, string key, ComputePipelineState desc)
+    {
+        var code = string.Concat("// large ", new string('x', 4096), "\nfn main() {}");
+        cache.Compute(key, new ComputePipelineRequest(() => ShaderSource.RawShader("large.wgsl", code), desc));
+        return new WeakReference<string>(code);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static bool IsAlive<T>(WeakReference<T> weak) where T : class => weak.TryGetTarget(out _);
+
+    [Fact]
+    public async Task PipelineCacheAvoidsNestedNativeErrorScopeAndDoesNotRetainShaderStrings()
+    {
+        var nativeDevice = new FakeNativeGpuDevice();
+        var cache = new PipelineCache(nativeDevice);
+        var desc = new ComputePipelineState { Label = "c", Compute = new ComputeStageState { EntryPoint = "main" } };
+
+        var weakCode = RequestLargeShader(cache, "large-1", desc);
+        await cache.ReadyAsync();
+
+        // Native device owns its single validation error scope inside CreateShaderModule, so PipelineCache must not push a nested one.
+        Assert.Equal(0, nativeDevice.PushErrorScopeCount);
+        Assert.Equal(0, nativeDevice.PopErrorScopeCount);
+
+        // Identical content in a fresh string instance deduplicates via 256-bit SHA-256 hash.
+        var copy = string.Concat("// large ", new string('x', 4096), "\nfn main() {}");
+        var twin = cache.Compute("large-2", new ComputePipelineRequest(() => ShaderSource.RawShader("large.wgsl", copy), desc));
+        await cache.ReadyAsync();
+        Assert.Equal(1, nativeDevice.ComputePipelineCreates);
+        Assert.Equal(PipelineStatus.Ready, twin.Status);
+
+        // Original WGSL string is not retained as a dictionary key after compilation settles.
+        for (var i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            if (!IsAlive(weakCode)) break;
+        }
+        Assert.False(IsAlive(weakCode));
+        GC.KeepAlive(cache);
+
+        // Non-native devices (such as browser WebGPU) still receive a single validation scope per unique module.
+        var nonNative = new FakeGpuDevice([]);
+        var nonNativeCache = new PipelineCache(nonNative);
+        nonNativeCache.Compute("a", new ComputePipelineRequest(() => ShaderSource.RawShader("a.wgsl", "fn main() {}"), desc));
+        await nonNativeCache.ReadyAsync();
+        Assert.Equal(1, nonNative.PushErrorScopeCount);
+        Assert.Equal(1, nonNative.PopErrorScopeCount);
+    }
 }

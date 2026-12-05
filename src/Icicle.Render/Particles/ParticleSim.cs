@@ -1245,6 +1245,7 @@ public sealed class ParticleSimulator : IDisposable
             ],
         });
 
+        using var dummySdfView = _dummySdfTex.CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D3 });
         _dummySdfGroup = device.CreateBindGroup(new GpuBindGroupDescriptor
         {
             Label = "icicle.particles.dummySdfGroup",
@@ -1252,7 +1253,7 @@ public sealed class ParticleSimulator : IDisposable
             Entries =
             [
                 GpuBindGroupEntry.FromBuffer(0, _dummySdfUniform),
-                GpuBindGroupEntry.FromTextureView(1, _dummySdfTex.CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D3 })),
+                GpuBindGroupEntry.FromTextureView(1, dummySdfView),
                 GpuBindGroupEntry.FromSampler(2, _sdfSampler),
             ],
         });
@@ -1628,7 +1629,7 @@ public sealed class ParticleSimulator : IDisposable
                         Entries =
                         [
                             GpuBindGroupEntry.FromBuffer(0, res.Buffer(sUni)),
-                            GpuBindGroupEntry.FromTextureView(1, res.Texture(sTex).CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D3 })),
+                            GpuBindGroupEntry.FromTextureView(1, res.TrackTransient(res.Texture(sTex).CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D3 }))),
                             GpuBindGroupEntry.FromSampler(2, _sdfSampler),
                         ],
                     }))
@@ -1811,13 +1812,20 @@ public sealed class ParticleSimulator : IDisposable
         _bufEvents.Dispose();
         _bufDispatchUniforms.Dispose();
         _simFrameUniform.Destroy();
+        _simFrameUniform.Dispose();
         _controlUniforms.Destroy();
+        _controlUniforms.Dispose();
         _forceFieldsBuf.Destroy();
+        _forceFieldsBuf.Dispose();
         _dummySdfUniform.Destroy();
+        _dummySdfUniform.Dispose();
         _dummySdfTex.Destroy();
+        _dummySdfTex.Dispose();
         _sdfSampler.Dispose();
         _depthCollisionUniform.Destroy();
+        _depthCollisionUniform.Dispose();
         _dummyDepthTex.Destroy();
+        _dummyDepthTex.Dispose();
         _dummySdfGroup.Dispose();
         _dummyDepthGroup.Dispose();
         _controlGroupLayout.Dispose();

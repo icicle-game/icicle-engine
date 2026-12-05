@@ -965,7 +965,7 @@ public sealed class ParticleRenderer : IDisposable
                         GpuBindGroupEntry.FromBuffer(4, res.Buffer(hCounters)),
                         GpuBindGroupEntry.FromBuffer(5, geomH is { } g ? res.Buffer(g) : _dummyGeom),
                         GpuBindGroupEntry.FromTextureView(6, (sceneDepth is { } sd ? res.Texture(sd) : _dummyDepth).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(7, (shadowMap is { } sm ? res.Texture(sm) : _dummyShadow).CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array })),
+                        GpuBindGroupEntry.FromTextureView(7, res.TrackTransient((shadowMap is { } sm ? res.Texture(sm) : _dummyShadow).CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array }))),
                         GpuBindGroupEntry.FromSampler(8, _shadowCompare),
                         GpuBindGroupEntry.FromBuffer(9, sortRes is not null ? res.Buffer(sortRes.SortEntries) : _sorter.DummySortEntries),
                         GpuBindGroupEntry.FromBuffer(10, sceneView is { } sv ? res.Buffer(sv) : _dummyView),
@@ -1022,9 +1022,13 @@ public sealed class ParticleRenderer : IDisposable
     {
         _sorter.Dispose();
         _dummyDepth.Destroy();
+        _dummyDepth.Dispose();
         _dummyShadow.Destroy();
+        _dummyShadow.Dispose();
         _dummyGeom.Destroy();
+        _dummyGeom.Dispose();
         _dummyView.Destroy();
+        _dummyView.Dispose();
         _shadowCompare.Dispose();
         _pipelineLayout.Dispose();
         _renderGroup0Layout.Dispose();

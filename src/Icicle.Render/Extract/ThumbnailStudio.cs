@@ -195,6 +195,7 @@ public static class ThumbnailStudio
         finally
         {
             target.Destroy();
+            target.Dispose();
         }
     }
 

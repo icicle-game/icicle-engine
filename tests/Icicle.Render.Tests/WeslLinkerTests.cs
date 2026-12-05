@@ -1132,4 +1132,100 @@ public sealed class WeslLinkerGpuTests
                 "\n--- WGSL ---\n" + linked.Code);
         }
     }
+
+    [Fact]
+    public void LinkCachesIdenticalVariantsAndSeparatesConstantsConditionsAndLibraries()
+    {
+        var helper = new ShaderLibrary(
+            "helper",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["./lib.wesl"] = "fn base_val() -> u32 { return 7u; }",
+            });
+        var root = new ShaderLibrary(
+            "app",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["./main.wesl"] = """
+                    import helper::base_val;
+                    @if(app_flag)
+                    fn extra() -> u32 { return 1u; }
+                    @else
+                    fn extra() -> u32 { return 2u; }
+                    fn entry_a() -> u32 { return base_val() + extra() + u32(constants::k_a) + u32(constants::k_b); }
+                    fn entry_b() -> u32 { return base_val(); }
+                    """,
+            });
+
+        var first = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [helper, root],
+            Root = "app::main",
+            Tier = CapabilityTier.T1,
+            Features = ["feat-b", "feat-a"],
+            Conditions = new Dictionary<string, bool> { ["app_flag"] = true, ["app_other"] = false },
+            Constants = new Dictionary<string, int> { ["k_b"] = 20, ["k_a"] = 10 },
+            EntryPoints = ["entry_b", "entry_a"],
+        });
+        var second = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [root, helper],
+            Root = "app::main",
+            Tier = CapabilityTier.T1,
+            Features = ["feat-a", "feat-b"],
+            Conditions = new Dictionary<string, bool> { ["app_other"] = false, ["app_flag"] = true },
+            Constants = new Dictionary<string, int> { ["k_a"] = 10, ["k_b"] = 20 },
+            EntryPoints = ["entry_a", "entry_b"],
+        });
+        Assert.Same(first, second);
+
+        var diffConst = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [helper, root],
+            Root = "app::main",
+            Tier = CapabilityTier.T1,
+            Features = ["feat-a", "feat-b"],
+            Conditions = new Dictionary<string, bool> { ["app_flag"] = true, ["app_other"] = false },
+            Constants = new Dictionary<string, int> { ["k_a"] = 99, ["k_b"] = 20 },
+            EntryPoints = ["entry_a", "entry_b"],
+        });
+        Assert.NotSame(first, diffConst);
+        Assert.Contains("99", diffConst.Code, StringComparison.Ordinal);
+
+        var diffCond = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [helper, root],
+            Root = "app::main",
+            Tier = CapabilityTier.T1,
+            Features = ["feat-a", "feat-b"],
+            Conditions = new Dictionary<string, bool> { ["app_flag"] = false, ["app_other"] = false },
+            Constants = new Dictionary<string, int> { ["k_a"] = 10, ["k_b"] = 20 },
+            EntryPoints = ["entry_a", "entry_b"],
+        });
+        Assert.NotSame(first, diffCond);
+        Assert.Contains("return 2u;", diffCond.Code, StringComparison.Ordinal);
+
+        var altHelper = new ShaderLibrary(
+            "helper",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["./lib.wesl"] = "fn base_val() -> u32 { return 42u; }",
+            });
+        var diffLib = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [altHelper, root],
+            Root = "app::main",
+            Tier = CapabilityTier.T1,
+            Features = ["feat-a", "feat-b"],
+            Conditions = new Dictionary<string, bool> { ["app_flag"] = true, ["app_other"] = false },
+            Constants = new Dictionary<string, int> { ["k_a"] = 10, ["k_b"] = 20 },
+            EntryPoints = ["entry_a", "entry_b"],
+        });
+        Assert.NotSame(first, diffLib);
+        Assert.Contains("42u", diffLib.Code, StringComparison.Ordinal);
+
+        Assert.Same(Icicle.Render.ForwardPlus.ForwardPlusRenderer.BuildLibrary([]), Icicle.Render.ForwardPlus.ForwardPlusRenderer.BuildLibrary([]));
+        Assert.Same(Icicle.Render.OpaqueGeometry.DrawShaders.BuildLibrary([]), Icicle.Render.OpaqueGeometry.DrawShaders.BuildLibrary([]));
+        Assert.Same(Icicle.Render.VisibilityBuffer.VisibilityBufferRenderer.BuildLibrary([]), Icicle.Render.VisibilityBuffer.VisibilityBufferRenderer.BuildLibrary([]));
+    }
 }

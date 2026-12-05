@@ -303,7 +303,7 @@ public static class MaterialSchema
         }
 
         var code = $"import icicle_material_table::materials;\n\nstruct Params {{\n{members}}}\n\nfn load(base: u32) -> Params {{\n  return Params(\n{loads}  );\n}}\n";
-        return new ShaderLibrary(
+        return ShaderLibrary.GetOrAdd(
             $"{SnakeCase(id)}_params",
             new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = code });
     }

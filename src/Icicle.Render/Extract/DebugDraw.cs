@@ -331,7 +331,7 @@ struct Out {
                             {
                                 if (pipe is null) return;
                                 pass.SetPipeline(pipe);
-                                pass.SetBindGroup(0, r.Device.CreateBindGroup(new GpuBindGroupDescriptor
+                                pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
                                 {
                                     Layout = pipe.GetBindGroupLayout(0),
                                     Entries =
@@ -339,7 +339,7 @@ struct Out {
                                         GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniform)),
                                         GpuBindGroupEntry.FromTextureView(1, r.Texture(depth).CreateView()),
                                     ],
-                                }));
+                                })));
                                 foreach (var dr in drawn)
                                 {
                                     var rng = isLines ? dr.Lines : dr.Triangles;

@@ -407,7 +407,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
                 var pipe = accumulatePipe.Pipeline;
                 if (pipe is null) return;
                 pass.SetPipeline(pipe);
-                pass.SetBindGroup(0, r.Device.CreateBindGroup(new GpuBindGroupDescriptor
+                pass.SetBindGroup(0, r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = pipe.GetBindGroupLayout(0),
                     Entries =
@@ -423,7 +423,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
                         GpuBindGroupEntry.FromTextureView(8, r.Texture(history.Current).CreateView()),
                         GpuBindGroupEntry.FromTextureView(9, r.Texture(metadata.Current).CreateView()),
                     ],
-                }));
+                })));
                 pass.DispatchWorkgroups((dw + 7u) / 8u, (dh + 7u) / 8u);
             });
 

@@ -166,6 +166,14 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
     public IGpuTexture SurfaceTexture => _surfaceTexture;
     public IGpuBuffer UniformBuffer => _uniformBuffer;
 
+    private static readonly ShaderLibrary LocalLibrary = new(
+        "icicle_global_sdf_local",
+        new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl,
+            ["./inject.wesl"] = InjectShader,
+        });
+
     public GlobalSdf(GlobalSdfOptions options)
     {
         _session = options.Session;
@@ -186,11 +194,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
         libraries.Add(InstanceSdf.Library);
         libraries.Add(GiMaterialTable.Library);
         libraries.Add(_pages.Library);
-        libraries.Add(new ShaderLibrary("icicle_global_sdf_local", new Dictionary<string, string>(StringComparer.Ordinal)
-        {
-            ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl,
-            ["./inject.wesl"] = InjectShader,
-        }));
+        libraries.Add(LocalLibrary);
 
         _group0Layout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
         {
@@ -292,8 +296,11 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
         if (dimsChanged)
         {
             _sdfTexture.Destroy();
+            _sdfTexture.Dispose();
             _surfaceTexture.Destroy();
+            _surfaceTexture.Dispose();
             _instancesTexture.Destroy();
+            _instancesTexture.Dispose();
             CreateVolumes();
         }
     }
@@ -364,7 +371,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
             {
                 var pipe = _injectPipe.Pipeline;
                 if (pipe is null) return;
-                var g0 = device.CreateBindGroup(new GpuBindGroupDescriptor
+                var g0 = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.gi.globalSdf.g0",
                     Layout = _group0Layout,
@@ -378,7 +385,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
                         GpuBindGroupEntry.FromTextureView(5, r.Texture(surfTex).CreateView()),
                         GpuBindGroupEntry.FromTextureView(6, r.Texture(instTex).CreateView()),
                     ],
-                });
+                }));
                 pass.SetPipeline(pipe);
                 pass.SetBindGroup(0, g0);
                 pass.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(texTableBuf)));
@@ -408,9 +415,13 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
     public void Dispose()
     {
         _sdfTexture.Destroy();
+        _sdfTexture.Dispose();
         _surfaceTexture.Destroy();
+        _surfaceTexture.Dispose();
         _instancesTexture.Destroy();
+        _instancesTexture.Dispose();
         _uniformBuffer.Destroy();
+        _uniformBuffer.Dispose();
         _group0Layout.Dispose();
         _pipelineLayout.Dispose();
     }

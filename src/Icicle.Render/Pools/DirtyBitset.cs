@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Icicle.Render.Pools;
 
 /// <summary>Compact bitset tracking dirty slot indices and flushing them as contiguous runs.</summary>
@@ -33,54 +35,121 @@ public sealed class DirtyBitset
         }
     }
 
+    /// <summary>Returns a zero-allocation enumerator yielding contiguous dirty runs <c>[First, End)</c> clamped to <paramref name="maxSlot"/> while clearing bits.</summary>
+    public RunEnumerator DrainRuns(int maxSlot) => new(this, maxSlot);
+
     /// <summary>Invokes <paramref name="visit"/> for each contiguous dirty run <c>[start, end)</c> clamped to <paramref name="maxSlot"/>, clearing bits as it goes.</summary>
     public void DrainRuns(int maxSlot, Action<int, int> visit)
     {
-        if (MaxWord < MinWord) return;
-        var minW = MinWord;
-        var maxW = MaxWord;
-        var runStart = -1;
-        for (var w = minW; w <= maxW; w++)
+        foreach (var (first, end) in DrainRuns(maxSlot))
+            visit(first, end);
+    }
+
+    public ref struct RunEnumerator
+    {
+        private readonly uint[] _bits;
+        private readonly int _maxSlot;
+        private readonly int _maxWord;
+        private int _word;
+        private uint _mask;
+
+        internal RunEnumerator(DirtyBitset owner, int maxSlot)
         {
-            var mask = _bits[w];
-            if (mask == 0)
+            _bits = owner._bits;
+            _maxSlot = maxSlot;
+            if (owner.MaxWord < owner.MinWord)
             {
-                if (runStart >= 0)
-                {
-                    var runEnd = Math.Min(w << 5, maxSlot);
-                    if (runEnd > runStart) visit(runStart, runEnd);
-                    runStart = -1;
-                }
-                continue;
+                _word = 0;
+                _maxWord = -1;
             }
-            _bits[w] = 0;
-            if (mask == 0xffffffffu)
+            else
             {
-                if (runStart < 0) runStart = w << 5;
-                continue;
+                _word = owner.MinWord;
+                _maxWord = owner.MaxWord;
+                owner.MinWord = int.MaxValue;
+                owner.MaxWord = -1;
             }
-            var baseSlot = w << 5;
-            for (var b = 0; b < 32; b++)
+            _mask = 0;
+            Current = default;
+        }
+
+        public (int First, int End) Current { get; private set; }
+
+        public RunEnumerator GetEnumerator() => this;
+
+        public bool MoveNext()
+        {
+            while (_mask == 0)
             {
-                if ((mask & 1u) != 0)
+                if (_word > _maxWord)
+                    return false;
+                var w = _bits[_word];
+                _bits[_word] = 0;
+                if (w != 0)
                 {
-                    if (runStart < 0) runStart = baseSlot + b;
+                    _mask = w;
+                    break;
                 }
-                else if (runStart >= 0)
+                _word++;
+            }
+
+            var tz = BitOperations.TrailingZeroCount(_mask);
+            var runStart = (_word << 5) + tz;
+            var ones = BitOperations.TrailingZeroCount(~(_mask >>> tz));
+            var endBit = tz + ones;
+            int runEnd;
+            if (endBit < 32)
+            {
+                runEnd = (_word << 5) + endBit;
+                _mask &= uint.MaxValue << endBit;
+                if (_mask == 0)
+                    _word++;
+            }
+            else
+            {
+                _mask = 0;
+                _word++;
+                runEnd = _word << 5;
+                while (_word <= _maxWord)
                 {
-                    var runEnd = Math.Min(baseSlot + b, maxSlot);
-                    if (runEnd > runStart) visit(runStart, runEnd);
-                    runStart = -1;
+                    var next = _bits[_word];
+                    _bits[_word] = 0;
+                    if (next == uint.MaxValue)
+                    {
+                        _word++;
+                        runEnd = _word << 5;
+                        continue;
+                    }
+                    var leadOnes = BitOperations.TrailingZeroCount(~next);
+                    runEnd = (_word << 5) + leadOnes;
+                    _mask = leadOnes == 0 ? next : next & (uint.MaxValue << leadOnes);
+                    if (_mask == 0)
+                        _word++;
+                    break;
                 }
-                mask >>>= 1;
+            }
+
+            if (runStart >= _maxSlot)
+            {
+                ClearRemaining();
+                return false;
+            }
+            if (runEnd > _maxSlot)
+                runEnd = _maxSlot;
+            Current = (runStart, runEnd);
+            return true;
+        }
+
+        public void Dispose() => ClearRemaining();
+
+        private void ClearRemaining()
+        {
+            _mask = 0;
+            if (_word <= _maxWord)
+            {
+                Array.Clear(_bits, _word, _maxWord - _word + 1);
+                _word = _maxWord + 1;
             }
         }
-        if (runStart >= 0)
-        {
-            var runEnd = Math.Min((maxW + 1) << 5, maxSlot);
-            if (runEnd > runStart) visit(runStart, runEnd);
-        }
-        MinWord = int.MaxValue;
-        MaxWord = -1;
     }
 }

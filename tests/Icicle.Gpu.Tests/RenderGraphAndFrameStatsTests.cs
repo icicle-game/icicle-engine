@@ -382,4 +382,52 @@ public sealed class RenderGraphAndFrameStatsTests
         Assert.Null(depthAtt.Load);
         Assert.Null(depthAtt.Store);
     }
+
+    private sealed class DisposableProbe : IDisposable
+    {
+        public int DisposeCount { get; private set; }
+        public void Dispose() => DisposeCount++;
+    }
+
+    [Fact]
+    public void TrackTransientDisposesTrackedResourcesAfterFrameSubmission()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new(4, 4),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        var probe = new DisposableProbe();
+        var disposedDuringSecondPass = false;
+        var feature = new ViewFeatureStub("transient", (g, v) =>
+        {
+            var tmp = g.CreateTexture("tmp", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm, Size = [4, 4] });
+            g.RasterPass("first", new RasterPassDeclaration { Color = [tmp] }, (p, r) =>
+            {
+                var tracked = r.TrackTransient(probe);
+                Assert.Same(probe, tracked);
+                p.Draw(3);
+            });
+            g.RasterPass("second", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads = [GraphAccess.Read(tmp, GraphTextureUsage.Sampled)],
+            }, (p, _) =>
+            {
+                disposedDuringSecondPass = probe.DisposeCount > 0;
+                p.Draw(3);
+            });
+        });
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        graph.Render([new RenderView("v", new RenderPath("p", ["transient"]), target)]);
+
+        Assert.False(disposedDuringSecondPass);
+        Assert.Equal(1, probe.DisposeCount);
+    }
 }

@@ -165,7 +165,11 @@ public sealed class TextureTable : ITextureHandleResolver, IDisposable
 
     public void Dispose()
     {
-        _buffer?.Destroy();
+        if (_buffer is not null)
+        {
+            _buffer.Destroy();
+            _buffer.Dispose();
+        }
         _buffer = null;
     }
 }

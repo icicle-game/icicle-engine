@@ -298,7 +298,11 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
 
     public void Dispose()
     {
-        _buffer?.Destroy();
+        if (_buffer is not null)
+        {
+            _buffer.Destroy();
+            _buffer.Dispose();
+        }
         _buffer = null;
         GiMaterials.Dispose();
     }

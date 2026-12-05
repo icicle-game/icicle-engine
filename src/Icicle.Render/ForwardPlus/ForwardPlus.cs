@@ -181,7 +181,7 @@ import icicle_forward_plus::view_mode::neutral_lit;
             modules[$"./prepass/{snake}.wesl"] = DrawShaders.ModelEntry(model, PrepassEntry);
             modules[$"./opaque/{snake}.wesl"] = DrawShaders.ModelEntry(model, OpaqueEntry);
         }
-        return new ShaderLibrary("icicle_forward_plus", modules);
+        return ShaderLibrary.GetOrAdd("icicle_forward_plus", modules);
     }
 
     public ForwardPlusRenderer(OpaqueGeometryOptions options)
