@@ -491,6 +491,13 @@ public static class ProjectBaker
                     writer.WriteString(k, v);
                 writer.WriteEndObject();
             }
+            if (manifest.AssetHashes is { Count: > 0 })
+            {
+                writer.WriteStartObject("assetHashes");
+                foreach (var (k, v) in manifest.AssetHashes.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                    writer.WriteString(k, v.ToLowerInvariant());
+                writer.WriteEndObject();
+            }
             writer.WriteEndObject();
         }
         var output = new byte[buffer.WrittenCount + 1];

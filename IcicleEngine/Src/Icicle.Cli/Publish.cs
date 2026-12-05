@@ -503,6 +503,12 @@ public static partial class Publish
                 if (string.IsNullOrEmpty(include))
                     continue;
                 var normalized = include.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+                var projFileName = Path.GetFileName(normalized);
+                if (projFileName.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) &&
+                    EngineAssemblyNames.Contains(Path.GetFileNameWithoutExtension(projFileName) + ".dll"))
+                {
+                    continue;
+                }
                 var resolved = Path.GetFullPath(Path.IsPathRooted(normalized) ? normalized : Path.Combine(fullProjectDir, normalized));
 
                 var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
@@ -2039,7 +2045,7 @@ public static partial class Publish
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)]
     private static partial Regex SafeTokenRegex();
 
-    private static void ValidateBundleName(string name)
+    internal static void ValidateBundleName(string name)
     {
         if (string.IsNullOrEmpty(name) ||
             name.Contains("..", StringComparison.Ordinal) ||

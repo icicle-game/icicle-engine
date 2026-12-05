@@ -67,6 +67,7 @@ public static class CliApp
         new("diff", "<a.json | dirA> <b.json | dirB>", "Names the first frame two --hash-every Run Results or run output directories part at.", null, DiffCommandAsync),
         new("bake", "[projectDir] [flags]", "Bakes a Project's Assets for release.", Launch.BakeFlags, BakeCommandAsync),
         new("publish", "[projectDir] [flags]", "Publishes a Project as a standalone desktop bundle or a static web bundle.", Launch.PublishFlags, PublishCommandAsync),
+        new("patch", "[projectDir] [flags] | --keygen <private.pem> <public.pem>", "Generates ECDSA signing keys or an incremental asset + pure-IL assembly patch against a base release.", Launch.PatchFlags, PatchCommandAsync),
         new("preview", "[dir] [flags]", "Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBuffer.", Launch.PreviewFlags, PreviewCommandAsync),
         new("ids", "[projectDir] [--list | --check | --fix]", "Gives each file of a Project an Asset Id, and refers by it where a file refers by path.", Launch.IdsFlags, IdsCommandAsync),
         new("new", "<dir> [flags]", "Creates a Project from a Project Template.", Launch.NewFlags, NewCommandAsync),
@@ -652,6 +653,65 @@ public static class CliApp
             IncludeFonts = bag.GetBool("include-fonts"),
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,
+            ExtraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,
+            RunProcess = opts.ProcessRunner,
+        }, ct).ConfigureAwait(false);
+
+        await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(result.ToJson())).ConfigureAwait(false);
+        return 0;
+    }
+
+    private static async Task<int> PatchCommandAsync(
+        IReadOnlyList<string> args,
+        CliIo io,
+        CliAppOptions opts,
+        CancellationToken ct)
+    {
+        var bag = Launch.ParseArgs(args, Launch.PatchFlags);
+        if (bag.GetBool("keygen"))
+        {
+            if (bag.Positionals.Count != 2)
+                throw Launch.UsageError("Usage: icicle patch --keygen <private.pem> <public.pem>");
+            var (privPath, pubPath) = await Patch.GenerateKeyPairAsync(bag.Positionals[0], bag.Positionals[1], ct).ConfigureAwait(false);
+            var outObj = new JsonObject
+            {
+                ["ok"] = true,
+                ["privateKey"] = privPath,
+                ["publicKey"] = pubPath,
+            };
+            await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(outObj)).ConfigureAwait(false);
+            return 0;
+        }
+
+        var basePath = bag.GetString("base") ?? throw Launch.UsageError("Missing required flag --base <bundleDir|manifest.json>.");
+        var outDir = bag.GetString("out") ?? throw Launch.UsageError("Missing required flag --out <dir>.");
+        var patchVersion = bag.GetString("patch-version") ?? throw Launch.UsageError("Missing required flag --patch-version <ver>.");
+        var keyPath = bag.GetString("key");
+
+        string? privateKeyPem = null;
+        if (keyPath is not null)
+        {
+            var fullKey = Path.GetFullPath(keyPath);
+            if (!File.Exists(fullKey))
+                throw Launch.UsageError($"Private key file \"{keyPath}\" does not exist.");
+            Patch.EnsureNotSymlinkIfExists(fullKey, "private key");
+            privateKeyPem = await File.ReadAllTextAsync(fullKey, Encoding.UTF8, ct).ConfigureAwait(false);
+        }
+
+        var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
+        var result = await Patch.BuildPatchAsync(new BuildPatchOptions
+        {
+            ProjectDir = dir,
+            BasePath = basePath,
+            OutDir = outDir,
+            PatchVersion = patchVersion,
+            Name = bag.GetString("name"),
+            MinEngineVersion = bag.GetString("min-engine"),
+            MaxEngineVersion = bag.GetString("max-engine"),
+            PrivateKeyPem = privateKeyPem,
+            AssetsOnly = bag.GetBool("assets-only"),
+            IncludeFonts = bag.GetBool("include-fonts"),
+            RepoRoot = opts.RepoRoot,
             ExtraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,
             RunProcess = opts.ProcessRunner,
         }, ct).ConfigureAwait(false);

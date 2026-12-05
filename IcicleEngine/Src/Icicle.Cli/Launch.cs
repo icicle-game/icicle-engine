@@ -256,6 +256,20 @@ public static partial class Launch
         new("include-fonts", "Always link built-in embedded fonts even without detected UI/text usage", IsBoolean: true),
     ];
 
+    public static IReadOnlyList<FlagSpec> PatchFlags { get; } =
+    [
+        new("keygen", "Generate an ECDSA NIST P-256 key pair: `icicle patch --keygen <private.pem> <public.pem>`", IsBoolean: true),
+        new("base", "Base split bundle directory (containing content/manifest.json) or base manifest.json path", "<path>"),
+        new("out", "Output directory for the incremental patch bundle", "<dir>"),
+        new("patch-version", "Safe patch version identifier (e.g. 1.0.2)", "<ver>"),
+        new("name", "Bundle name override (defaults to base gameEntry assembly stem or Project folder name)", "<name>"),
+        new("min-engine", "Minimum compatible engine SemVer (e.g. 1.3.0)", "<ver>"),
+        new("max-engine", "Maximum compatible engine SemVer (optional)", "<ver>"),
+        new("key", "ECDSA NIST P-256 private key PEM used to write patch.json.sig", "<file>"),
+        new("assets-only", "Diff and package Assets only without rebuilding pure-IL customer assemblies", IsBoolean: true),
+        new("include-fonts", "Always link built-in embedded fonts when building customer assemblies", IsBoolean: true),
+    ];
+
     public static IReadOnlyList<FlagSpec> PreviewFlags { get; } =
     [
         new("port", "Port to bind; 4173 by default (0 picks a free port)", "<port>"),

@@ -159,6 +159,7 @@ public sealed class SplitPublishTests : IDisposable
             <Project Sdk="Microsoft.NET.Sdk">
               <ItemGroup>
                 <ProjectReference Include="{engineCore}" />
+                <ProjectReference Include="../../Src/Icicle.Render/Icicle.Render.csproj" />
                 <ProjectReference Include="../SharedLib/SharedLib.csproj" />
                 <ProjectReference Include="../SharedLib/MyAnalyzer.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
               </ItemGroup>
@@ -256,6 +257,8 @@ public sealed class SplitPublishTests : IDisposable
 
         var manifestPath = Path.Combine(result.OutputDir, "content", "manifest.json");
         var manifest = AssetManifest.Parse(await File.ReadAllTextAsync(manifestPath));
+        Assert.NotNull(manifest.AssetHashes);
+        Assert.All(manifest.Assets.Values, file => Assert.True(AssetManifest.IsValidSha256Hex(manifest.AssetHashes![file])));
         Assert.NotNull(manifest.GameEntry);
         Assert.Equal("SplitDemo.Game.dll", manifest.GameEntry!.Assembly);
         Assert.Equal("SampleGame", manifest.GameEntry.Type);
