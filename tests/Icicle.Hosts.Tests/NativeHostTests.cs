@@ -448,6 +448,40 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task RoslynGameLoader_RunsIcicleComponentGeneratorAndReusesCachedSyntaxTrees()
+    {
+        var dir = Path.Combine(_tempRoot, "roslyn-gen");
+        Directory.CreateDirectory(dir);
+        var file = Path.Combine(dir, "Game.cs");
+        File.WriteAllText(file, """
+            using System.Numerics;
+            using Icicle.Core;
+
+            [IcicleComponent("game.Unit")]
+            public partial struct DemoUnit
+            {
+                [IcicleField(Default = 3.5f)]
+                public float Speed;
+                public Vector3 Heading;
+            }
+
+            public static class Game
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition(
+                    "game.roslyn_gen",
+                    register: [DemoUnit.Definition]);
+            }
+            """);
+
+        using var rev1 = RoslynGameLoader.Load(dir, file, revision: 1);
+        using var rev2 = RoslynGameLoader.Load(dir, file, revision: 2);
+        Assert.Equal("game.roslyn_gen", rev1.Plugin.Name);
+        Assert.Equal("game.roslyn_gen", rev2.Plugin.Name);
+        await using var app = App.Create(new AppOptions([PluginRef.From(rev2.Plugin)]));
+        Assert.Contains(app.Registry.GetEntries(ComponentDefinition.Kind), static e => e.Value.Id == "game.Unit");
+    }
+
+    [Fact]
     public async Task RoslynGameLoader_HotReloadsV1ToV2_AndRecoversFromCompileError()
     {
         const string sourceV1 = """

@@ -4,8 +4,11 @@
   <ItemGroup>
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
     <ProjectReference Include="../Icicle.UI/Icicle.UI.csproj" />
+    <ProjectReference Include="../Icicle.Generators/Icicle.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <ItemGroup>
+    <AdditionalFiles Include="I18n/en-US.json" />
+    <AdditionalFiles Include="I18n/zh-CN.json" />
     <EmbeddedResource Include="I18n/en-US.json" LogicalName="Icicle.Editor.I18n.en-US.json" />
     <EmbeddedResource Include="I18n/zh-CN.json" LogicalName="Icicle.Editor.I18n.zh-CN.json" />
   </ItemGroup>

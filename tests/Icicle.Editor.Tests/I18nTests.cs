@@ -37,6 +37,33 @@ public sealed class I18nTests
     ];
 
     [Fact]
+    public void GeneratedI18nKeysMatchEnUsCatalogAndPlaceholderArity()
+    {
+        var en = MessageCatalog.EnUs;
+        Assert.Equal(I18nKeys.TotalCount, en.TotalCount);
+        Assert.Equal("shell.mainMenu", I18nKeys.ShellMainMenu);
+        Assert.Equal("shell.playing", I18nKeys.ShellPlaying);
+        Assert.Equal(0, I18nKeys.PlaceholderCount(I18nKeys.ShellMainMenu));
+        Assert.Equal(1, I18nKeys.PlaceholderCount(I18nKeys.ShellPlaying));
+        Assert.Equal(2, I18nKeys.PlaceholderCount(I18nKeys.ShellEntities));
+
+        var constants = typeof(I18nKeys)
+            .GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(static f => f.IsLiteral && f.FieldType == typeof(string))
+            .Select(static f => (string)f.GetRawConstantValue()!)
+            .ToArray();
+        Assert.Equal(en.TotalCount, constants.Length);
+
+        var expected = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var section in en.SectionOrder)
+        {
+            foreach (var key in en.KeyOrder(section))
+                expected.Add($"{section}.{key}");
+        }
+        Assert.Equal(expected, constants.ToHashSet(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public void EnUsAndZhCnHaveExact28SectionsAnd1039IsomorphicEntries()
     {
         var en = MessageCatalog.EnUs;

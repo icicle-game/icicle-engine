@@ -1,6 +1,4 @@
 using System.Globalization;
-using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Icicle.Core;
@@ -11,30 +9,6 @@ using UiThemes = Icicle.UI.Tokens.Themes;
 
 namespace Icicle.Cli;
 
-/// <summary>One CLI flag declaration used for both parsing and <c>--help</c> formatting.</summary>
-public sealed record FlagSpec(
-    string Name,
-    string Help,
-    string? Value = null,
-    bool IsBoolean = false,
-    bool Multiple = false,
-    string? AliasOf = null);
-
-public sealed record ParsedFlagBag(
-    IReadOnlyDictionary<string, string> Strings,
-    IReadOnlyDictionary<string, List<string>> Lists,
-    IReadOnlySet<string> Booleans,
-    IReadOnlyList<string> Positionals)
-{
-    public string? GetString(string name, string? fallback = null) =>
-        Strings.TryGetValue(name, out var v) ? v : fallback;
-
-    public IReadOnlyList<string>? GetList(string name) =>
-        Lists.TryGetValue(name, out var v) ? v : null;
-
-    public bool GetBool(string name) => Booleans.Contains(name);
-}
-
 public sealed record ParsedAppFlags(
     AppMode? Mode = null,
     IReadOnlyList<string>? Without = null,
@@ -43,7 +17,6 @@ public sealed record ParsedAppFlags(
     string? AssetsDir = null,
     uint? Seed = null,
     ExecutorMode? ExecutorMode = null,
-    string? CustomExecutor = null,
     int? Threads = null,
     GpuAdapterPreference? Adapter = null,
     bool Baked = false)
@@ -57,7 +30,7 @@ public sealed record ParsedAppFlags(
             Mode = Mode ?? AppMode.Play,
             Without = Without,
             Configure = Configure,
-            ExecutorMode = ExecutorMode ?? (CustomExecutor is null && Threads is > 1 ? Core.ExecutorMode.Parallel : Core.ExecutorMode.Single),
+            ExecutorMode = ExecutorMode ?? (Threads is > 1 ? Core.ExecutorMode.Parallel : Core.ExecutorMode.Single),
             Threads = Threads,
             Seed = Seed ?? 0u,
             GpuAdapter = Adapter ?? defaultAdapter,
@@ -163,7 +136,7 @@ public static partial class Launch
         new("assets", "The directory of the assets, from the working directory; the Project's by default", "<dir>"),
         new("baked", "Requires pre-baked assets from baked/manifest.json", IsBoolean: true),
         new("seed", "The random seed; 0 by default", "<n>"),
-        new("executor", "auto, single, parallel or <module>#<export>, the module from the working directory", "<executor>"),
+        new("executor", "auto, single or parallel", "auto|single|parallel"),
         new("threads", "Task Pool Workers; more than 1 picks the Parallel Executor", "<n>"),
         new("adapter", "The GPU; hardware by default in a native window, else software", "software|hardware"),
     ];
@@ -270,10 +243,13 @@ public static partial class Launch
     public static IReadOnlyList<FlagSpec> PublishFlags { get; } =
     [
         new("target", "desktop or web; desktop by default", "<desktop|web>"),
+        new("profile", "release (AOT, default) or fast (JIT / Mono IL)", "<release|fast>"),
         new("out", "Where to write the published bundle; <projectDir>/release by default", "<dir>"),
         new("name", "Name of the published bundle; the Project folder name by default", "<name>"),
         new("no-bake", "Skip baking Assets before publishing", IsBoolean: true),
-        new("no-aot", "Publish desktop as self-contained JIT instead of NativeAOT", IsBoolean: true),
+        new("no-aot", "Alias for --profile fast (trimmed self-contained desktop or Mono IL web)", IsBoolean: true),
+        new("threads", "Enable WebAssembly multithreading (WasmEnableThreads) for web bundles", IsBoolean: true),
+        new("include-fonts", "Always link built-in embedded fonts even without detected UI/text usage", IsBoolean: true),
     ];
 
     public static IReadOnlyList<FlagSpec> PreviewFlags { get; } =
@@ -311,8 +287,7 @@ public static partial class Launch
         new("out", "Output file path for `theme init`", "<file>"),
     ];
 
-    public static IcicleError UsageError(string message) =>
-        new(IcicleErrorCodes.InvalidInput, message);
+    public static IcicleError UsageError(string message) => CliFlagParser.UsageError(message);
 
     public static string OrList(IReadOnlyList<string> choices)
     {
@@ -321,35 +296,9 @@ public static partial class Launch
         return $"{string.Join(", ", choices.Take(choices.Count - 1))} or {choices[^1]}";
     }
 
-    public static string FormatFlagsUsage(IReadOnlyList<FlagSpec> flags)
-    {
-        var visible = flags.Where(static f => f.AliasOf is null).ToArray();
-        if (visible.Length == 0) return string.Empty;
+    public static string FormatFlagsUsage(IReadOnlyList<FlagSpec> flags) => CliFlagParser.FormatUsage(flags);
 
-        var rows = visible.Select(static f => (
-            Label: $"--{f.Name}{(f.Value is null ? string.Empty : $" {f.Value}")}{(f.Multiple ? " ..." : string.Empty)}",
-            f.Help)).ToArray();
-        var width = rows.Max(static r => r.Label.Length) + 2;
-        var sb = new StringBuilder();
-        for (var i = 0; i < rows.Length; i++)
-        {
-            if (i > 0) sb.Append('\n');
-            sb.Append("  ");
-            sb.Append(rows[i].Label.PadRight(width));
-            sb.Append(rows[i].Help);
-        }
-        return sb.ToString();
-    }
-
-    public static bool HasHelpFlag(IReadOnlyList<string> args)
-    {
-        foreach (var arg in args)
-        {
-            if (arg == "--") return false;
-            if (arg is "--help" or "-h") return true;
-        }
-        return false;
-    }
+    public static bool HasHelpFlag(IReadOnlyList<string> args) => CliFlagParser.HasHelpFlag(args);
 
     /// <summary>Turns bare <c>--http</c> (not followed by <c>[host:]port</c>) into <c>--http=15710</c>.</summary>
     public static string[] WithHttpDefault(IReadOnlyList<string> args)
@@ -374,82 +323,8 @@ public static partial class Launch
         return result;
     }
 
-    public static ParsedFlagBag ParseArgs(IReadOnlyList<string> args, IReadOnlyList<FlagSpec> specs)
-    {
-        var byName = new Dictionary<string, FlagSpec>(specs.Count, StringComparer.Ordinal);
-        foreach (var s in specs)
-            byName[s.Name] = s;
-
-        var strings = new Dictionary<string, string>(StringComparer.Ordinal);
-        var lists = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        var booleans = new HashSet<string>(StringComparer.Ordinal);
-        var positionals = new List<string>();
-        var afterTerminator = false;
-
-        for (var i = 0; i < args.Count; i++)
-        {
-            var arg = args[i];
-            if (afterTerminator || !arg.StartsWith("--", StringComparison.Ordinal))
-            {
-                if (!afterTerminator && arg.Length > 1 && arg[0] == '-')
-                    throw UsageError($"Unknown option '{arg}'.");
-                positionals.Add(arg);
-                continue;
-            }
-
-            if (arg == "--")
-            {
-                afterTerminator = true;
-                continue;
-            }
-
-            var eq = arg.IndexOf('=', StringComparison.Ordinal);
-            var rawName = eq >= 0 ? arg[2..eq] : arg[2..];
-            var inline = eq >= 0 ? arg[(eq + 1)..] : null;
-
-            if (!byName.TryGetValue(rawName, out var spec))
-                throw UsageError($"Unknown option '--{rawName}'.");
-
-            var key = spec.AliasOf ?? spec.Name;
-            if (spec.IsBoolean)
-            {
-                if (inline is not null)
-                    throw UsageError($"Option '--{rawName}' does not take a value.");
-                booleans.Add(key);
-                continue;
-            }
-
-            string value;
-            if (inline is not null)
-            {
-                value = inline;
-            }
-            else if (i + 1 < args.Count)
-            {
-                value = args[++i];
-            }
-            else
-            {
-                throw UsageError($"Option '--{rawName}' argument missing.");
-            }
-
-            if (spec.Multiple)
-            {
-                if (!lists.TryGetValue(key, out var list))
-                {
-                    list = [];
-                    lists[key] = list;
-                }
-                list.Add(value);
-            }
-            else
-            {
-                strings[key] = value;
-            }
-        }
-
-        return new ParsedFlagBag(strings, lists, booleans, positionals);
-    }
+    public static ParsedFlagBag ParseArgs(IReadOnlyList<string> args, IReadOnlyList<FlagSpec> specs) =>
+        CliFlagParser.ParseArgs(args, specs);
 
     public static string? ProjectDirOf(IReadOnlyList<string> positionals)
     {
@@ -467,25 +342,9 @@ public static partial class Launch
         return positionals[0];
     }
 
-    public static long? WholeNumber(string flag, string? text)
-    {
-        if (text is null) return null;
-        if (!WholeNumberRegex().IsMatch(text) ||
-            !long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value))
-        {
-            throw UsageError($"--{flag} must be a whole number, not \"{text}\".");
-        }
-        return value;
-    }
+    public static long? WholeNumber(string flag, string? text) => CliFlagParser.WholeNumber(flag, text);
 
-    public static int? WholeInt32(string flag, string? text)
-    {
-        var val = WholeNumber(flag, text);
-        if (!val.HasValue) return null;
-        if (val.Value > int.MaxValue)
-            throw UsageError($"--{flag} must be a whole number, not \"{text}\".");
-        return (int)val.Value;
-    }
+    public static int? WholeInt32(string flag, string? text) => CliFlagParser.WholeInt32(flag, text);
 
     public static double? PositiveSeconds(string flag, string? text)
     {
@@ -512,12 +371,8 @@ public static partial class Launch
         return value;
     }
 
-    public static string? OneOf(string flag, string? text, IReadOnlyList<string> choices)
-    {
-        if (text is null || choices.Contains(text, StringComparer.Ordinal))
-            return text;
-        throw UsageError($"--{flag} must be one of {string.Join(", ", choices)}, not \"{text}\".");
-    }
+    public static string? OneOf(string flag, string? text, IReadOnlyList<string> choices) =>
+        CliFlagParser.OneOf(flag, text, choices);
 
     public static double ParseUiScale(string flag, string text) => NumberIn(flag, text, 0.75, 2.0);
 
@@ -570,94 +425,22 @@ public static partial class Launch
         return new ImageTolerance(threshold, ratio);
     }
 
-    public static Dictionary<string, JsonObject>? ParseConfigs(IReadOnlyList<string>? texts)
-    {
-        if (texts is null) return null;
-        var map = new Dictionary<string, JsonObject>(texts.Count, StringComparer.Ordinal);
-        foreach (var text in texts)
-        {
-            var at = text.IndexOf('=', StringComparison.Ordinal);
-            JsonObject? config = null;
-            if (at > 0)
-            {
-                try { config = JsonNode.Parse(text[(at + 1)..]) as JsonObject; }
-                catch (JsonException) { config = null; }
-            }
-            if (config is null)
-                throw UsageError($"--config takes <plugin>=<JSON object>, not \"{text}\".");
-            map[text[..at]] = config;
-        }
-        return map;
-    }
+    public static Dictionary<string, JsonObject>? ParseConfigs(IReadOnlyList<string>? texts) =>
+        CliFlagParser.ParseConfigs(texts);
 
     public static ParsedAppFlags ParseAppFlags(ParsedFlagBag bag)
     {
-        var modeText = OneOf("mode", bag.GetString("mode"), ["edit", "play"]);
-        AppMode? mode = modeText switch
-        {
-            "edit" => AppMode.Edit,
-            "play" => AppMode.Play,
-            _ => null,
-        };
-
-        var without = bag.GetList("without");
-        var configure = ParseConfigs(bag.GetList("config"));
-
-        uint? seed = null;
-        var seedText = bag.GetString("seed");
-        if (seedText is not null)
-        {
-            var raw = WholeNumber("seed", seedText)!.Value;
-            if (raw > uint.MaxValue)
-                throw UsageError($"--seed must be a whole number, not \"{seedText}\".");
-            seed = (uint)raw;
-        }
-
-        int? threads = WholeInt32("threads", bag.GetString("threads"));
-        if (threads == 0)
-            throw UsageError("--threads must be at least 1.");
-
-        ExecutorMode? exec = null;
-        string? customExec = null;
-        var execText = bag.GetString("executor");
-        if (execText is not null)
-        {
-            switch (execText)
-            {
-                case "auto": exec = ExecutorMode.Auto; break;
-                case "single": exec = ExecutorMode.Single; break;
-                case "parallel": exec = ExecutorMode.Parallel; break;
-                default:
-                    if (!CustomExecutorRegex().IsMatch(execText))
-                        throw UsageError($"--executor must be auto, single, parallel or <module>#<export>, not \"{execText}\".");
-                    customExec = execText;
-                    break;
-            }
-        }
-        else if (threads is > 1)
-        {
-            exec = ExecutorMode.Parallel;
-        }
-
-        var adapterText = OneOf("adapter", bag.GetString("adapter"), ["software", "hardware"]);
-        GpuAdapterPreference? adapter = adapterText switch
-        {
-            "software" => GpuAdapterPreference.Software,
-            "hardware" => GpuAdapterPreference.Hardware,
-            _ => null,
-        };
-
+        var threads = CliFlagParser.ParseThreads(bag.GetString("threads"));
         return new ParsedAppFlags(
-            Mode: mode,
-            Without: without,
-            Configure: configure,
+            Mode: CliFlagParser.ParseMode(bag.GetString("mode")),
+            Without: bag.GetList("without"),
+            Configure: ParseConfigs(bag.GetList("config")),
             ScenePath: bag.GetString("scene"),
             AssetsDir: bag.GetString("assets"),
-            Seed: seed,
-            ExecutorMode: exec,
-            CustomExecutor: customExec,
+            Seed: CliFlagParser.ParseSeed(bag.GetString("seed")),
+            ExecutorMode: CliFlagParser.ParseExecutorMode(bag.GetString("executor"), threads),
             Threads: threads,
-            Adapter: adapter,
+            Adapter: CliFlagParser.ParseAdapter(bag.GetString("adapter")),
             Baked: bag.GetBool("baked"));
     }
 
@@ -902,9 +685,6 @@ public static partial class Launch
         return new StudioLaunch(theme, density, locale, uiScale);
     }
 
-    [GeneratedRegex(@"^\d+$")]
-    private static partial Regex WholeNumberRegex();
-
     [GeneratedRegex(@"^(\d*\.?\d+)(?:/(\d*\.?\d+))?$")]
     private static partial Regex FractionRegex();
 
@@ -916,9 +696,6 @@ public static partial class Launch
 
     [GeneratedRegex(@"^(\d+)(?::(.+))?$")]
     private static partial Regex ShotRegex();
-
-    [GeneratedRegex(@"^(.+)#([^#]+)$")]
-    private static partial Regex CustomExecutorRegex();
 
     [GeneratedRegex(@"^(\d+)x(\d+)$")]
     private static partial Regex SizeRegex();

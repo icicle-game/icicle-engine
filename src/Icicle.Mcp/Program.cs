@@ -1,37 +1,35 @@
-using System.Globalization;
 using System.Runtime.InteropServices;
-using System.Text;
-using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Icicle.Core;
-using Icicle.Gpu;
 using Icicle.Host.Native;
 
 namespace Icicle.Mcp;
 
 /// <summary>CLI entry point for <c>icicle-mcp</c>.</summary>
-public static partial class Program
+public static class Program
 {
-    private readonly record struct FlagDoc(string Label, string Help);
-
-    private static readonly FlagDoc[] FlagDocs =
+    private static readonly FlagSpec[] Flags =
     [
-        new("--url <endpoint>", "A running App's endpoint; auto or auto/<appId> reads it from the Project's .icicle/endpoint.json"),
-        new("--read-only", "Refuses write and control methods"),
-        new("--timeout <ms>", "How long to wait for each answer"),
-        new("--mode edit|play", "Runs Simulation Systems in play only"),
-        new("--without <plugin> ...", "Leaves a Plugin out"),
-        new("--config <plugin>=<JSON object> ...", "A Plugin's config"),
-        new("--scene <file>", "A Scene file from the Project root, or the working directory for a Game module; the start Scene by default"),
-        new("--assets <dir>", "The directory of the assets, from the working directory; the Project's by default"),
-        new("--seed <n>", "The random seed; 0 by default"),
-        new("--executor <executor>", "auto, single, parallel or <module>#<export>, the module from the working directory"),
-        new("--threads <n>", "Task Pool Workers; more than 1 picks the Parallel Executor"),
-        new("--adapter software|hardware", "The GPU; hardware by default in a native window, else software"),
+        new("url", "A running App's endpoint; auto or auto/<appId> reads it from the Project's .icicle/endpoint.json", "<endpoint>"),
+        new("read-only", "Refuses write and control methods", IsBoolean: true),
+        new("timeout", "How long to wait for each answer", "<ms>"),
+        new("mode", "Runs Simulation Systems in play only", "edit|play"),
+        new("without", "Leaves a Plugin out", "<plugin>", Multiple: true),
+        new("config", "A Plugin's config", "<plugin>=<JSON object>", Multiple: true),
+        new("scene", "A Scene file from the Project root, or the working directory for a Game module; the start Scene by default", "<file>"),
+        new("assets", "The directory of the assets, from the working directory; the Project's by default", "<dir>"),
+        new("seed", "The random seed; 0 by default", "<n>"),
+        new("executor", "auto, single or parallel", "auto|single|parallel"),
+        new("threads", "Task Pool Workers; more than 1 picks the Parallel Executor", "<n>"),
+        new("adapter", "The GPU; hardware by default in a native window, else software", "software|hardware"),
     ];
 
-    public static string Usage { get; } = BuildUsage();
+    private static readonly string[] StartFlagNames =
+        ["mode", "without", "config", "scene", "assets", "seed", "executor", "threads", "adapter"];
+
+    public static string Usage { get; } =
+        "Usage: icicle-mcp <projectDir | Game.cs> [flags]\n" +
+        "       icicle-mcp --url <endpoint> [projectDir | Game.cs] [flags]\n" +
+        CliFlagParser.FormatUsage(Flags) + "\n";
 
     public static async Task<int> Main(string[] args)
     {
@@ -86,7 +84,7 @@ public static partial class Program
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(error);
 
-        if (HasHelpFlag(args))
+        if (CliFlagParser.HasHelpFlag(args, allowShort: false))
         {
             await output.WriteAsync(Usage).ConfigureAwait(false);
             await output.FlushAsync(cancellationToken).ConfigureAwait(false);
@@ -130,120 +128,23 @@ public static partial class Program
     public static McpOptions ParseArgs(IReadOnlyList<string> args)
     {
         ArgumentNullException.ThrowIfNull(args);
+        var bag = CliFlagParser.ParseArgs(args, Flags);
 
-        string? url = null;
-        var readOnly = false;
-        string? timeoutText = null;
-        string? modeText = null;
-        List<string>? without = null;
-        List<string>? configTexts = null;
-        string? scene = null;
-        string? assets = null;
-        string? seedText = null;
-        string? executorText = null;
-        string? threadsText = null;
-        string? adapterText = null;
-        var hasStartFlags = false;
-        var positionals = new List<string>(2);
-        var afterTerminator = false;
-
-        for (var i = 0; i < args.Count; i++)
-        {
-            var arg = args[i];
-            if (afterTerminator || !arg.StartsWith("--", StringComparison.Ordinal))
-            {
-                if (!afterTerminator && arg.Length > 1 && arg[0] == '-')
-                    throw UsageError($"Unknown option '{arg}'.");
-                positionals.Add(arg);
-                continue;
-            }
-
-            if (arg == "--")
-            {
-                afterTerminator = true;
-                continue;
-            }
-
-            var eq = arg.IndexOf('=', StringComparison.Ordinal);
-            var name = eq >= 0 ? arg[2..eq] : arg[2..];
-            var inlineValue = eq >= 0 ? arg[(eq + 1)..] : null;
-
-            string TakeValue()
-            {
-                if (inlineValue is not null)
-                    return inlineValue;
-                if (i + 1 >= args.Count)
-                    throw UsageError($"Option '--{name}' argument missing.");
-                return args[++i];
-            }
-
-            switch (name)
-            {
-                case "url":
-                    url = TakeValue();
-                    break;
-                case "read-only":
-                    if (inlineValue is not null)
-                        throw UsageError("Option '--read-only' does not take a value.");
-                    readOnly = true;
-                    break;
-                case "timeout":
-                    timeoutText = TakeValue();
-                    break;
-                case "mode":
-                    modeText = TakeValue();
-                    hasStartFlags = true;
-                    break;
-                case "without":
-                    (without ??= []).Add(TakeValue());
-                    hasStartFlags = true;
-                    break;
-                case "config":
-                    (configTexts ??= []).Add(TakeValue());
-                    hasStartFlags = true;
-                    break;
-                case "scene":
-                    scene = TakeValue();
-                    hasStartFlags = true;
-                    break;
-                case "assets":
-                    assets = TakeValue();
-                    hasStartFlags = true;
-                    break;
-                case "seed":
-                    seedText = TakeValue();
-                    hasStartFlags = true;
-                    break;
-                case "executor":
-                    executorText = TakeValue();
-                    hasStartFlags = true;
-                    break;
-                case "threads":
-                    threadsText = TakeValue();
-                    hasStartFlags = true;
-                    break;
-                case "adapter":
-                    adapterText = TakeValue();
-                    hasStartFlags = true;
-                    break;
-                default:
-                    throw UsageError($"Unknown option '--{name}'.");
-            }
-        }
-
-        var timeoutMs = ParseWholeInt64("timeout", timeoutText);
+        var url = bag.GetString("url");
+        var readOnly = bag.GetBool("read-only");
+        var timeoutMs = CliFlagParser.WholeNumber("timeout", bag.GetString("timeout"));
         TimeSpan? timeout = timeoutMs.HasValue ? TimeSpan.FromMilliseconds(timeoutMs.Value) : null;
 
-        if (positionals.Count > 1)
-            throw UsageError($"Unexpected arguments: {string.Join(' ', positionals.Skip(1))}.");
+        if (bag.Positionals.Count > 1)
+            throw CliFlagParser.UsageError($"Unexpected arguments: {string.Join(' ', bag.Positionals.Skip(1))}.");
 
-        var project = positionals.Count == 1 ? positionals[0] : null;
+        var project = bag.Positionals.Count == 1 ? bag.Positionals[0] : null;
         if (project is null)
         {
             if (url is null)
-                throw UsageError("Name the Project, or a running App's --url.");
-            if (hasStartFlags)
-                throw UsageError("App flags need the Project.");
+                throw CliFlagParser.UsageError("Name the Project, or a running App's --url.");
+            if (bag.HasAny(StartFlagNames))
+                throw CliFlagParser.UsageError("App flags need the Project.");
             return new McpOptions
             {
                 Url = url,
@@ -252,177 +153,25 @@ public static partial class Program
             };
         }
 
-        var app = ParseAppInputs(modeText, without, configTexts, scene, assets, seedText, executorText, threadsText, adapterText);
+        var threads = CliFlagParser.ParseThreads(bag.GetString("threads"));
         return new McpOptions
         {
             Project = project,
             Url = url,
             ReadOnly = readOnly,
             Timeout = timeout,
-            App = app,
-        };
-    }
-
-    private static McpAppInputs ParseAppInputs(
-        string? modeText,
-        List<string>? without,
-        List<string>? configTexts,
-        string? scene,
-        string? assets,
-        string? seedText,
-        string? executorText,
-        string? threadsText,
-        string? adapterText)
-    {
-        AppMode? mode = modeText switch
-        {
-            null => null,
-            "edit" => AppMode.Edit,
-            "play" => AppMode.Play,
-            _ => throw UsageError($"--mode must be one of edit, play, not \"{modeText}\"."),
-        };
-
-        var configure = ParseConfigs(configTexts);
-
-        uint? seed = null;
-        if (seedText is not null)
-        {
-            var rawSeed = ParseWholeInt64("seed", seedText)!.Value;
-            if (rawSeed > uint.MaxValue)
-                throw UsageError($"--seed must be a whole number, not \"{seedText}\".");
-            seed = (uint)rawSeed;
-        }
-
-        int? threads = null;
-        if (threadsText is not null)
-        {
-            var rawThreads = ParseWholeInt64("threads", threadsText)!.Value;
-            if (rawThreads == 0)
-                throw UsageError("--threads must be at least 1.");
-            if (rawThreads > int.MaxValue)
-                throw UsageError($"--threads must be a whole number, not \"{threadsText}\".");
-            threads = (int)rawThreads;
-        }
-
-        ExecutorMode? executorMode = null;
-        string? customExecutor = null;
-        if (executorText is not null)
-        {
-            switch (executorText)
+            App = new McpAppInputs
             {
-                case "auto": executorMode = ExecutorMode.Auto; break;
-                case "single": executorMode = ExecutorMode.Single; break;
-                case "parallel": executorMode = ExecutorMode.Parallel; break;
-                default:
-                    var match = CustomExecutorRegex().Match(executorText);
-                    if (!match.Success)
-                        throw UsageError($"--executor must be auto, single, parallel or <module>#<export>, not \"{executorText}\".");
-                    customExecutor = executorText;
-                    break;
-            }
-        }
-        else if (threads is > 1)
-        {
-            executorMode = ExecutorMode.Parallel;
-        }
-
-        GpuAdapterPreference? adapter = adapterText switch
-        {
-            null => null,
-            "software" => GpuAdapterPreference.Software,
-            "hardware" => GpuAdapterPreference.Hardware,
-            _ => throw UsageError($"--adapter must be one of software, hardware, not \"{adapterText}\"."),
-        };
-
-        return new McpAppInputs
-        {
-            Mode = mode,
-            Without = without,
-            Configure = configure,
-            ScenePath = scene,
-            AssetsDir = assets,
-            Seed = seed,
-            ExecutorMode = executorMode,
-            CustomExecutor = customExecutor,
-            Threads = threads,
-            GpuAdapter = adapter,
+                Mode = CliFlagParser.ParseMode(bag.GetString("mode")),
+                Without = bag.GetList("without"),
+                Configure = CliFlagParser.ParseConfigs(bag.GetList("config")),
+                ScenePath = bag.GetString("scene"),
+                AssetsDir = bag.GetString("assets"),
+                Seed = CliFlagParser.ParseSeed(bag.GetString("seed")),
+                ExecutorMode = CliFlagParser.ParseExecutorMode(bag.GetString("executor"), threads),
+                Threads = threads,
+                GpuAdapter = CliFlagParser.ParseAdapter(bag.GetString("adapter")),
+            },
         };
     }
-
-    private static Dictionary<string, JsonObject>? ParseConfigs(List<string>? texts)
-    {
-        if (texts is null)
-            return null;
-
-        var map = new Dictionary<string, JsonObject>(texts.Count, StringComparer.Ordinal);
-        foreach (var text in texts)
-        {
-            var at = text.IndexOf('=', StringComparison.Ordinal);
-            JsonObject? config = null;
-            if (at > 0)
-            {
-                try
-                {
-                    config = JsonNode.Parse(text[(at + 1)..]) as JsonObject;
-                }
-                catch (JsonException)
-                {
-                    config = null;
-                }
-            }
-            if (config is null)
-                throw UsageError($"--config takes <plugin>=<JSON object>, not \"{text}\".");
-            map[text[..at]] = config;
-        }
-        return map;
-    }
-
-    private static long? ParseWholeInt64(string flag, string? text)
-    {
-        if (text is null)
-            return null;
-        if (!WholeNumberRegex().IsMatch(text) ||
-            !long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value))
-        {
-            throw UsageError($"--{flag} must be a whole number, not \"{text}\".");
-        }
-        return value;
-    }
-
-    private static bool HasHelpFlag(IReadOnlyList<string> args)
-    {
-        foreach (var arg in args)
-        {
-            if (arg == "--")
-                return false;
-            if (arg == "--help")
-                return true;
-        }
-        return false;
-    }
-
-    private static IcicleError UsageError(string message) =>
-        new(IcicleErrorCodes.InvalidInput, message);
-
-    private static string BuildUsage()
-    {
-        var width = FlagDocs.Max(static f => f.Label.Length) + 2;
-        var sb = new StringBuilder();
-        sb.Append("Usage: icicle-mcp <projectDir | Game.cs> [flags]\n");
-        sb.Append("       icicle-mcp --url <endpoint> [projectDir | Game.cs] [flags]\n");
-        foreach (var doc in FlagDocs)
-        {
-            sb.Append("  ");
-            sb.Append(doc.Label.PadRight(width));
-            sb.Append(doc.Help);
-            sb.Append('\n');
-        }
-        return sb.ToString();
-    }
-
-    [GeneratedRegex(@"^\d+$")]
-    private static partial Regex WholeNumberRegex();
-
-    [GeneratedRegex(@"^[^#]+#[^#]+$")]
-    private static partial Regex CustomExecutorRegex();
 }

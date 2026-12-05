@@ -154,7 +154,7 @@ public static class EditorShot
         var templates = CliProjectSession.StartTemplates(templateRoots, cliOpts?.OfferedTemplates);
         var locales = options.Locales is { Count: > 0 } l ? l : [EditorLocales.EnUs];
         var runs = ExpandRuns(options);
-        var baseWrap = cliOpts?.WrapHost ?? CliRenderHost.Wrap;
+        var baseWrap = cliOpts?.WrapHost ?? NativeRenderHostAdapter.Wrap;
         var results = new List<EditorShotResult>();
 
         foreach (var locale in locales)

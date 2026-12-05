@@ -1,7 +1,34 @@
 using System;
 using System.Globalization;
+using System.Numerics;
 using Icicle.Core;
 using Icicle.Render.Extract;
+
+/// <summary>How many creatures there are, what they look like and the waters they keep to.</summary>
+[IcicleComponent("swarm.School")]
+public partial struct SchoolComponent
+{
+    [IcicleField(Default = 10_000u, Min = 0, Max = 50_000)]
+    public uint Count;
+
+    [IcicleField(AssetKind = "icicle.texture")]
+    public AssetHandle Texture;
+
+    [IcicleField(Default = new float[] { 17f, 9.2f })]
+    public Vector2 Reach;
+}
+
+/// <summary>Per-creature swimming state.</summary>
+[IcicleComponent("swarm.Creature")]
+public partial struct CreatureComponent
+{
+    public Vector2 Velocity;
+    public float Depth;
+    public float Stroke;
+    public float Fright;
+    public uint Species;
+    public uint Index;
+}
 
 public static class Game
 {
@@ -13,23 +40,10 @@ public static class Game
     private static readonly uint[] Counts = [1_000u, 2_500u, 5_000u, 10_000u, 20_000u, 30_000u, 50_000u];
 
     /// <summary>How many creatures there are, what they look like and the waters they keep to.</summary>
-    public static ComponentDefinition School { get; } = ComponentDefinition.Define(
-        "swarm.School",
-        ComponentSchema.Create(
-            ("count", FieldSchema.U32.Default(10_000u).Bounds(min: 0, max: 50_000)),
-            ("texture", FieldSchema.AssetRef("icicle.texture")),
-            ("reach", FieldSchema.Vec2f.Default(new[] { 17f, 9.2f }))));
+    public static ComponentDefinition<SchoolComponent> School => SchoolComponent.Definition;
 
     /// <summary>Per-creature swimming state.</summary>
-    public static ComponentDefinition Creature { get; } = ComponentDefinition.Define(
-        "swarm.Creature",
-        ComponentSchema.Create(
-            ("velocity", FieldSchema.Vec2f),
-            ("depth", FieldSchema.F32),
-            ("stroke", FieldSchema.F32),
-            ("fright", FieldSchema.F32),
-            ("species", FieldSchema.U32),
-            ("index", FieldSchema.U32)));
+    public static ComponentDefinition<CreatureComponent> Creature => CreatureComponent.Definition;
 
     /// <summary>Marks the Entity that shows where the school gathers.</summary>
     public static ComponentDefinition Lure { get; } = ComponentDefinition.DefineTag("swarm.Lure");
@@ -64,40 +78,23 @@ public static class Game
         public double StepMs;
     }
 
-    private static readonly ResourceDefinition ConsoleRes =
+    private static readonly ObjectResourceDefinition<ConsoleState> ConsoleRes =
         ResourceDefinition.DefineObject<ConsoleState>("swarm.Console", state: false);
-
-    // Precomputed field word offsets and XOR default masks for zero-allocation chunk loops.
-    private static readonly int CVelOff = Creature.Schema.GetField("velocity").WordOffset;
-    private static readonly int CDepthOff = Creature.Schema.GetField("depth").WordOffset;
-    private static readonly int CStrokeOff = Creature.Schema.GetField("stroke").WordOffset;
-    private static readonly int CFrightOff = Creature.Schema.GetField("fright").WordOffset;
-    private static readonly int CSpeciesOff = Creature.Schema.GetField("species").WordOffset;
-    private static readonly int CIndexOff = Creature.Schema.GetField("index").WordOffset;
-
-    private static readonly int TTransOff = CoreComponents.Transform.Schema.GetField("translation").WordOffset;
-    private static readonly int TRotOff = CoreComponents.Transform.Schema.GetField("rotation").WordOffset;
-    private static readonly uint TRotWMask = CoreComponents.Transform.Schema.GetField("rotation").Field.Mask![3];
-
-    private static readonly int SColorOff = SpriteComponents.Sprite.Schema.GetField("color").WordOffset;
-    private static readonly uint[] SColorMask = SpriteComponents.Sprite.Schema.GetField("color").Field.Mask!;
-    private static readonly int SRectOff = SpriteComponents.Sprite.Schema.GetField("rect").WordOffset;
-    private static readonly uint[] SRectMask = SpriteComponents.Sprite.Schema.GetField("rect").Field.Mask!;
 
     private static readonly int PtrStateOff = Pointer.Schema.GetField("state").WordOffset;
     private static readonly int PtrAtOff = Pointer.Schema.GetField("at").WordOffset;
     private static readonly int CallStateOff = Call.Schema.GetField("state").WordOffset;
     private static readonly int CallAtOff = Call.Schema.GetField("at").WordOffset;
 
-    private static readonly double[][] Tints =
+    private static readonly Vector3[] Tints =
     [
-        [0.22, 0.95, 0.86],
-        [0.62, 0.5, 1.0],
-        [1.0, 0.72, 0.3],
-        [1.0, 0.4, 0.46],
+        new(0.22f, 0.95f, 0.86f),
+        new(0.62f, 0.5f, 1.0f),
+        new(1.0f, 0.72f, 0.3f),
+        new(1.0f, 0.4f, 0.46f),
     ];
-    private static readonly double[] Frightened = [1.0, 0.86, 0.62];
-    private static readonly double[] Deep = [0.03, 0.17, 0.3];
+    private static readonly Vector3 Frightened = new(1.0f, 0.86f, 0.62f);
+    private static readonly Vector3 Deep = new(0.03f, 0.17f, 0.3f);
 
     private static double Smooth(double shown, double ms) => shown == 0.0 ? ms : shown + (ms - shown) * 0.05;
     private static double ColumnOf(double x) => Math.Min(Columns - 1.001, Math.Max(0.0, x / Cell + Columns / 2.0 - 0.5));
@@ -147,9 +144,7 @@ public static class Game
             if (now.HasValue)
             {
                 if (console.Last.HasValue)
-                {
                     console.FrameMs = Smooth(console.FrameMs, now.Value - console.Last.Value);
-                }
                 console.Last = console.Began = now.Value;
             }
             var events = console.Input?.Drain();
@@ -166,23 +161,24 @@ public static class Game
                     if (way == 0) continue;
                     schools.ForEach((_, row) =>
                     {
-                        var cur = row.GetField<uint>(School, "count");
-                        var next = cur;
+                        var s = row.Get(School);
+                        var next = s.Count;
                         if (way > 0)
                         {
                             for (var k = 0; k < Counts.Length; k++)
                             {
-                                if (Counts[k] > cur) { next = Counts[k]; break; }
+                                if (Counts[k] > s.Count) { next = Counts[k]; break; }
                             }
                         }
                         else
                         {
                             for (var k = Counts.Length - 1; k >= 0; k--)
                             {
-                                if (Counts[k] < cur) { next = Counts[k]; break; }
+                                if (Counts[k] < s.Count) { next = Counts[k]; break; }
                             }
                         }
-                        row.SetField(School, "count", next);
+                        s.Count = next;
+                        row.Set(School, in s);
                     });
                 }
                 else if (ev is FocusInputEvent { Focused: false })
@@ -230,16 +226,23 @@ public static class Game
             var creatures = ctx.Query("creatures");
             ctx.Query("schools").ForEach((_, srow) =>
             {
-                var count = srow.GetField<uint>(School, "count");
-                var texture = srow.GetField<uint>(School, "texture");
-                var reach = srow.GetField<float[]>(School, "reach");
+                var school = srow.Get(School);
+                var count = school.Count;
+                var texture = school.Texture.Value;
+                var reach = school.Reach;
                 uint alive = 0;
                 creatures.ForEachChunk((_, from, to) => alive += (uint)(to - from));
                 if (alive > count)
                 {
-                    creatures.ForEach((e, crow) =>
+                    creatures.ForEachChunk((chunk, from, to) =>
                     {
-                        if (crow.GetField<uint>(Creature, "index") >= count) cmd.Despawn(e);
+                        if (!chunk.TryGetColumn(Creature, out var cCol)) return;
+                        var entities = chunk.Entities;
+                        for (var i = from; i < to; i++)
+                        {
+                            if (cCol.Get<CreatureComponent>(i).Index >= count)
+                                cmd.Despawn(entities[i]);
+                        }
                     });
                 }
                 for (var i = alive; i < count; i++)
@@ -253,22 +256,26 @@ public static class Game
                     var d4 = d2 * d2;
                     var size = (float)(0.24 + 0.2 * depth + 0.75 * d4 * d4);
                     var species = pick < 0.5 ? 0u : pick < 0.72 ? 3u : pick < 0.88 ? 1u : 2u;
+                    var sprite = SpriteRow.Default;
+                    sprite.Texture = texture;
+                    sprite.Size = new Vector2(size);
                     cmd.Spawn(
-                        CoreComponents.Transform.Init(("translation", new float[]
+                        CoreComponents.Transform.Init(TransformData.Identity with
                         {
-                            (float)(Math.Cos(around) * outR * reach[0]),
-                            (float)(Math.Sin(around) * outR * reach[1]),
-                            (float)depth,
-                        })),
-                        SpriteComponents.Sprite.Init(
-                            ("texture", texture),
-                            ("size", new float[] { size, size })),
-                        Creature.Init(
-                            ("velocity", new float[] { (float)Math.Cos(angle), (float)Math.Sin(angle) }),
-                            ("depth", (float)depth),
-                            ("stroke", (float)(Trait(i, 5u) * 4.0)),
-                            ("species", species),
-                            ("index", i)));
+                            Translation = new Vector3(
+                                (float)(Math.Cos(around) * outR * reach.X),
+                                (float)(Math.Sin(around) * outR * reach.Y),
+                                (float)depth),
+                        }),
+                        SpriteComponents.Sprite.Init(in sprite),
+                        Creature.Init(new CreatureComponent
+                        {
+                            Velocity = new Vector2((float)Math.Cos(angle), (float)Math.Sin(angle)),
+                            Depth = (float)depth,
+                            Stroke = (float)(Trait(i, 5u) * 4.0),
+                            Species = species,
+                            Index = i,
+                        }));
                 }
             });
         });
@@ -312,13 +319,15 @@ public static class Game
 
             var size = (float)((scatters ? 4.6 : 2.6) * (1.0 + 0.06 * Math.Sin(t * 5.0)));
             var color = scatters
-                ? new float[] { 1f, 0.3f, 0.16f, 0.95f }
-                : new float[] { 1f, 0.86f, 0.55f, 0.9f };
+                ? new Vector4(1f, 0.3f, 0.16f, 0.95f)
+                : new Vector4(1f, 0.86f, 0.55f, 0.9f);
             ctx.Query("lures").ForEach((_, row) =>
             {
-                row.SetField(CoreComponents.Transform, "translation", new float[] { x, y, 0.8f });
-                row.SetField(SpriteComponents.Sprite, "size", new float[] { size, size });
-                row.SetField(SpriteComponents.Sprite, "color", color);
+                row.Set(CoreComponents.Transform, row.Get(CoreComponents.Transform) with { Translation = new Vector3(x, y, 0.8f) });
+                var sp = row.Get(SpriteComponents.Sprite);
+                sp.Size = new Vector2(size);
+                sp.Color = color;
+                row.Set(SpriteComponents.Sprite, in sp);
             });
         });
 
@@ -334,27 +343,22 @@ public static class Game
         run: static ctx =>
         {
             if (!TryGetCells(ctx.Query("rows"), out var cellsCol)) return;
-            var cells = cellsCol.Floats;
-            cells.Slice(0, Rows * Columns * CellWords).Clear();
+            cellsCol.Floats.Slice(0, Rows * Columns * CellWords).Clear();
 
             ctx.Query("creatures").ForEachChunk((chunk, from, to) =>
             {
-                if (!chunk.TryGetColumn(Creature, out var cCol) || !chunk.TryGetColumn(CoreComponents.Transform, out var tCol))
+                if (!chunk.TryGetColumn(Creature, out var cCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var tCol))
+                {
                     return;
-                var cf = cCol.Floats;
-                var cStride = cCol.StrideWords;
-                var tf = tCol.Floats;
-                var tStride = tCol.StrideWords;
+                }
                 var grid = cellsCol.Floats;
-
                 for (var i = from; i < to; i++)
                 {
-                    var cb = i * cStride;
-                    var tb = i * tStride;
-                    double vx = cf[cb + CVelOff];
-                    double vy = cf[cb + CVelOff + 1];
-                    var x = ColumnOf(tf[tb + TTransOff]);
-                    var y = RowOf(tf[tb + TTransOff + 1]);
+                    var vel = cCol.Get<CreatureComponent>(i).Velocity;
+                    var pos = tCol.Get<TransformData>(i).Translation;
+                    var x = ColumnOf(pos.X);
+                    var y = RowOf(pos.Y);
                     var cx = (int)Math.Floor(x);
                     var cy = (int)Math.Floor(y);
                     for (var k = 0; k < 4; k++)
@@ -364,8 +368,8 @@ public static class Game
                         var share = (kx != 0 ? x - cx : 1.0 - x + cx) * (ky != 0 ? y - cy : 1.0 - y + cy);
                         var at = ((cy + ky) * Columns + cx + kx) * CellWords;
                         grid[at] = (float)(grid[at] + share);
-                        grid[at + 1] = (float)(grid[at + 1] + share * vx);
-                        grid[at + 2] = (float)(grid[at + 2] + share * vy);
+                        grid[at + 1] = (float)(grid[at + 1] + share * vel.X);
+                        grid[at + 2] = (float)(grid[at + 2] + share * vel.Y);
                     }
                 }
             });
@@ -400,22 +404,12 @@ public static class Game
             uint count = 1u;
             ctx.Query("schools").ForEach((_, srow) =>
             {
-                var r = srow.GetField<float[]>(School, "reach");
-                reachX = r[0];
-                reachY = r[1];
-                count = Math.Max(srow.GetField<uint>(School, "count"), 1u);
+                var s = srow.Get(School);
+                reachX = s.Reach.X;
+                reachY = s.Reach.Y;
+                count = Math.Max(s.Count, 1u);
             });
             var crowd = (count / ((4.0 * reachX * reachY) / (Cell * Cell))) * 3.4;
-
-            var colorMask0 = SColorMask[0];
-            var colorMask1 = SColorMask[1];
-            var colorMask2 = SColorMask[2];
-            var colorMask3 = SColorMask[3];
-            var rectMask0 = SRectMask[0];
-            var rectMask1 = SRectMask[1];
-            var rectMask2 = SRectMask[2];
-            var rectMask3 = SRectMask[3];
-            var quarterBits = BitConverter.SingleToUInt32Bits(0.25f);
 
             ctx.Query("creatures").ForEachChunk((chunk, from, to) =>
             {
@@ -425,29 +419,21 @@ public static class Game
                 {
                     return;
                 }
-                var cf = cCol.Floats;
-                var cu = cCol.Words;
-                var cStride = cCol.StrideWords;
-                var tf = tCol.Floats;
-                var tu = tCol.Words;
-                var tStride = tCol.StrideWords;
-                var su = sCol.Words;
-                var sStride = sCol.StrideWords;
                 var cells = cellsCol.Floats;
 
                 for (var i = from; i < to; i++)
                 {
-                    var cb = i * cStride;
-                    var tb = i * tStride;
-                    var sb = i * sStride;
+                    var creature = cCol.Get<CreatureComponent>(i);
+                    var tx = tCol.Get<TransformData>(i);
+                    var sp = sCol.Get<SpriteRow>(i);
 
-                    double vx = cf[cb + CVelOff];
-                    double vy = cf[cb + CVelOff + 1];
-                    double px = tf[tb + TTransOff];
-                    double py = tf[tb + TTransOff + 1];
-                    double depth = cf[cb + CDepthOff];
-                    var species = cu[cb + CSpeciesOff];
-                    var index = cu[cb + CIndexOff];
+                    double vx = creature.Velocity.X;
+                    double vy = creature.Velocity.Y;
+                    double px = tx.Translation.X;
+                    double py = tx.Translation.Y;
+                    double depth = creature.Depth;
+                    var species = creature.Species;
+                    var index = creature.Index;
                     var nerve = (index * 0.618034) % 1.0;
 
                     var x = ColumnOf(px);
@@ -474,7 +460,7 @@ public static class Game
                     ax += press * slopeX;
                     ay += press * slopeY;
 
-                    double curFright = cf[cb + CFrightOff];
+                    double curFright = creature.Fright;
                     if (near > 0.5)
                     {
                         var flowX = w00 * cells[a + 1] + w10 * cells[a + CellWords + 1] + w01 * cells[b + 1] + w11 * cells[b + CellWords + 1];
@@ -529,36 +515,30 @@ public static class Game
                     px += vx * dt;
                     py += vy * dt;
 
-                    var stroke = (cf[cb + CStrokeOff] + (3.0 + 2.6 * kept) * dt) % 4.0;
-                    cf[cb + CVelOff] = (float)vx;
-                    cf[cb + CVelOff + 1] = (float)vy;
-                    cf[cb + CFrightOff] = (float)fright;
-                    cf[cb + CStrokeOff] = (float)stroke;
+                    var stroke = (creature.Stroke + (3.0 + 2.6 * kept) * dt) % 4.0;
+                    creature.Velocity = new Vector2((float)vx, (float)vy);
+                    creature.Fright = (float)fright;
+                    creature.Stroke = (float)stroke;
+                    cCol.Set(i, in creature);
 
                     var cos = vx / kept;
-                    tf[tb + TTransOff] = (float)px;
-                    tf[tb + TTransOff + 1] = (float)py;
                     var rz = (float)(Math.Sqrt(Math.Max(0.0, (1.0 - cos) / 2.0)) * (vy < 0.0 ? -1.0 : 1.0));
                     var rw = (float)Math.Sqrt(Math.Max(0.0, (1.0 + cos) / 2.0));
-                    tu[tb + TRotOff + 2] = BitConverter.SingleToUInt32Bits(rz);
-                    tu[tb + TRotOff + 3] = BitConverter.SingleToUInt32Bits(rw) ^ TRotWMask;
+                    tCol.Set(i, tx with
+                    {
+                        Translation = new Vector3((float)px, (float)py, tx.Translation.Z),
+                        Rotation = new Vector4(0f, 0f, rz, rw),
+                    });
 
                     var tint = Tints[species & 3u];
-                    var light = 0.22 + 0.78 * depth;
+                    var light = (float)(0.22 + 0.78 * depth);
                     var dg = distance / 4.0;
-                    var glow = 0.75 + 0.5 * Math.Exp(-(dg * dg)) + 0.025 * py;
-                    var own0 = tint[0] * (1.0 - fright) + Frightened[0] * fright;
-                    var own1 = tint[1] * (1.0 - fright) + Frightened[1] * fright;
-                    var own2 = tint[2] * (1.0 - fright) + Frightened[2] * fright;
-                    su[sb + SColorOff] = BitConverter.SingleToUInt32Bits((float)Math.Max(0.0, (Deep[0] + (own0 - Deep[0]) * light) * glow)) ^ colorMask0;
-                    su[sb + SColorOff + 1] = BitConverter.SingleToUInt32Bits((float)Math.Max(0.0, (Deep[1] + (own1 - Deep[1]) * light) * glow)) ^ colorMask1;
-                    su[sb + SColorOff + 2] = BitConverter.SingleToUInt32Bits((float)Math.Max(0.0, (Deep[2] + (own2 - Deep[2]) * light) * glow)) ^ colorMask2;
-                    su[sb + SColorOff + 3] = BitConverter.SingleToUInt32Bits((float)(0.55 + 0.45 * depth)) ^ colorMask3;
-
-                    su[sb + SRectOff] = BitConverter.SingleToUInt32Bits((float)(Math.Floor(stroke) / 4.0)) ^ rectMask0;
-                    su[sb + SRectOff + 1] = BitConverter.SingleToUInt32Bits((float)(species / 4.0)) ^ rectMask1;
-                    su[sb + SRectOff + 2] = quarterBits ^ rectMask2;
-                    su[sb + SRectOff + 3] = quarterBits ^ rectMask3;
+                    var glow = (float)(0.75 + 0.5 * Math.Exp(-(dg * dg)) + 0.025 * py);
+                    var own = Vector3.Lerp(tint, Frightened, (float)fright);
+                    var rgb = Vector3.Max(Vector3.Zero, Vector3.Lerp(Deep, own, light) * glow);
+                    sp.Color = new Vector4(rgb, (float)(0.55 + 0.45 * depth));
+                    sp.Rect = new Vector4((float)(Math.Floor(stroke) / 4.0), (float)(species / 4.0), 0.25f, 0.25f);
+                    sCol.Set(i, in sp);
                 }
             });
         });
@@ -578,7 +558,7 @@ public static class Game
             var console = ctx.Resource<ConsoleState>("console");
             ctx.Query("schools").ForEach((_, row) =>
             {
-                var count = row.GetField<uint>(School, "count");
+                var count = row.Get(School).Count;
                 var times = console.FrameMs > 0.0
                     ? string.Create(CultureInfo.InvariantCulture, $" | frame {console.FrameMs:F1} ms | step {console.StepMs:F1} ms")
                     : string.Empty;

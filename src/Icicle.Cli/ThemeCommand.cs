@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Themes;
+using Icicle.Host.Native;
 using Icicle.IO;
 using Icicle.UI;
 using Icicle.UI.Tokens;

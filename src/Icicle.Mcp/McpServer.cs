@@ -27,7 +27,6 @@ public sealed record McpAppInputs
     public string? AssetsDir { get; init; }
     public uint? Seed { get; init; }
     public ExecutorMode? ExecutorMode { get; init; }
-    public string? CustomExecutor { get; init; }
     public int? Threads { get; init; }
     public GpuAdapterPreference? GpuAdapter { get; init; }
     public IPlugin? GamePlugin { get; init; }
@@ -43,7 +42,7 @@ public sealed record McpAppInputs
         UiPlugin.Plugin,
     ];
 
-    internal static IHost WrapRenderHost(NativeHost inner) => new McpRenderHost(inner);
+    internal static IHost WrapRenderHost(NativeHost inner) => NativeRenderHostAdapter.Wrap(inner);
 
     internal static IReadOnlyList<PluginRef>? DefaultPluginsFor(IPlugin? explicitPlugin, string? gamePath) =>
         explicitPlugin is null && !string.IsNullOrEmpty(gamePath) ? DefaultEnginePlugins : null;
@@ -58,7 +57,7 @@ public sealed record McpAppInputs
             Mode = Mode ?? AppMode.Play,
             Without = Without,
             Configure = Configure,
-            ExecutorMode = ExecutorMode ?? (CustomExecutor is null && Threads is > 1 ? Core.ExecutorMode.Parallel : Core.ExecutorMode.Single),
+            ExecutorMode = ExecutorMode ?? (Threads is > 1 ? Core.ExecutorMode.Parallel : Core.ExecutorMode.Single),
             Threads = Threads,
             Seed = Seed ?? 0,
             GpuAdapter = GpuAdapter ?? GpuAdapterPreference.Software,
@@ -66,29 +65,6 @@ public sealed record McpAppInputs
             ExtraPlugins = DefaultPluginsFor(GamePlugin, gamePath),
             WrapHost = WrapRenderHost,
         };
-
-    private sealed class McpRenderHost(NativeHost inner) : IRenderHost
-    {
-        public string? Name => inner.Name;
-        public bool SharedMemory => inner.SharedMemory;
-        public bool Threads => inner.Threads;
-        public bool CanBlock => inner.CanBlock;
-        public int CoreBudget => inner.CoreBudget;
-        public double? Now() => inner.Now();
-        public double? TimeOrigin => inner.TimeOrigin;
-        public IHostFiles? Files => inner.Files;
-        public bool AssignIds => inner.AssignIds;
-        public IHostInput? Input => inner.Input;
-        public IHostAudio? Audio => inner.Audio;
-        public IHostStorage? Storage => inner.Storage;
-        public Func<Task<IGpuDevice>>? SharedDeviceFactory => inner.GpuDevice;
-        public string GpuBackend => inner.GpuBackend;
-        public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets => inner.PresentationTargets;
-        public Func<string, Icicle.Render.Extract.RgbaImage, Task>? WriteImageAsync =>
-            inner.Files is null
-                ? null
-                : (path, image) => inner.WriteImageAsync(path, new Icicle.Host.Native.RgbaImage(image.Width, image.Height, image.Pixels));
-    }
 }
 
 /// <summary>Options for constructing an <see cref="McpServer"/> over an existing <see cref="ProtocolClient"/>.</summary>
@@ -217,8 +193,10 @@ public sealed partial class McpServer
     private readonly McpServerOptions _options;
     private readonly string _root;
     private readonly ConcurrentDictionary<string, ProtocolClient> _appClients = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, JsonObject> _discoverCache = new(StringComparer.Ordinal);
     private readonly List<ToolEntry> _tools = new(6);
     private readonly Dictionary<string, ToolEntry> _toolsByName = new(6, StringComparer.Ordinal);
+    private string? _lastAppsSignature;
 
     public McpServer(ProtocolClient client, McpServerOptions? options = null)
     {
@@ -244,6 +222,7 @@ public sealed partial class McpServer
         InProcessServing? serving = null;
         ProtocolClient client;
         Func<string, ProtocolClient> connectApp;
+        McpServer? server = null;
 
         if (options.Url is not null)
         {
@@ -261,6 +240,7 @@ public sealed partial class McpServer
                 {
                     Launch = app.ToLaunchInputs(options.Project),
                     ReadOnly = options.ReadOnly,
+                    OnAppsChanged = () => server?.InvalidateDiscoverCache(),
                 },
                 cancellationToken).ConfigureAwait(false);
             var inProcess = serving;
@@ -272,7 +252,7 @@ public sealed partial class McpServer
             throw new IcicleError(IcicleErrorCodes.InvalidInput, "Name the Project, or a running App's url.");
         }
 
-        var server = new McpServer(client, new McpServerOptions
+        server = new McpServer(client, new McpServerOptions
         {
             Project = options.Project,
             Root = root,
@@ -329,13 +309,50 @@ public sealed partial class McpServer
         return JsonUtil.ToCompactJson(response);
     }
 
-    /// <summary>Reads NDJSON messages sequentially from <paramref name="input"/> and writes responses to <paramref name="output"/> until EOF or cancellation.</summary>
+    /// <summary>Clears cached <c>rpc.discover</c> metadata for one App (or all Apps when <paramref name="appId"/> is <see langword="null"/>).</summary>
+    public void InvalidateDiscoverCache(string? appId = null)
+    {
+        if (appId is null)
+            _discoverCache.Clear();
+        else
+            _discoverCache.TryRemove(appId, out _);
+    }
+
+    /// <summary>
+    /// Reads NDJSON messages from <paramref name="input"/> and writes serialized responses to <paramref name="output"/>
+    /// until EOF or cancellation, dispatching asynchronous read-only requests concurrently while serializing writes.
+    /// </summary>
     public async Task RunStdioAsync(TextReader input, TextWriter output, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
 
-        var writeGate = new Lock();
+        using var writeGate = new SemaphoreSlim(1, 1);
+        var inFlight = new List<Task>();
+
+        async Task WriteResponseAsync(string? response)
+        {
+            if (response is null) return;
+            await writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await output.WriteAsync(response).ConfigureAwait(false);
+                await output.WriteAsync('\n').ConfigureAwait(false);
+                await output.FlushAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                writeGate.Release();
+            }
+        }
+
+        static async Task DrainAsync(List<Task> tasks)
+        {
+            if (tasks.Count == 0) return;
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+            tasks.Clear();
+        }
+
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -345,20 +362,69 @@ public sealed partial class McpServer
                     break;
                 if (string.IsNullOrWhiteSpace(line))
                     continue;
-                var response = await HandleMessageAsync(line, cancellationToken).ConfigureAwait(false);
-                if (response is null)
-                    continue;
-                lock (writeGate)
+
+                inFlight.RemoveAll(static t => t.IsCompleted);
+                if (CanDispatchConcurrently(line))
                 {
-                    output.Write(response);
-                    output.Write('\n');
-                    output.Flush();
+                    var callTask = HandleMessageAsync(line, cancellationToken);
+                    if (callTask.IsCompleted)
+                    {
+                        await WriteResponseAsync(await callTask.ConfigureAwait(false)).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        inFlight.Add(CompleteAndWriteAsync(callTask, WriteResponseAsync));
+                    }
+                }
+                else
+                {
+                    await DrainAsync(inFlight).ConfigureAwait(false);
+                    var response = await HandleMessageAsync(line, cancellationToken).ConfigureAwait(false);
+                    await WriteResponseAsync(response).ConfigureAwait(false);
                 }
             }
+
+            await DrainAsync(inFlight).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             // Clean shutdown.
+        }
+    }
+
+    private static async Task CompleteAndWriteAsync(Task<string?> callTask, Func<string?, Task> writeAsync)
+    {
+        var response = await callTask.ConfigureAwait(false);
+        await writeAsync(response).ConfigureAwait(false);
+    }
+
+    private bool CanDispatchConcurrently(string rawLine)
+    {
+        try
+        {
+            if (JsonNode.Parse(rawLine) is not JsonObject req || !TryGetString(req["method"], out var method))
+                return false;
+            if (method is "initialize" or "ping" or "tools/list")
+                return true;
+            if (method == "tools/call" && req["params"] is JsonObject p && TryGetString(p["name"], out var toolName))
+            {
+                if (toolName is "icicle_apps" or "icicle_discover")
+                    return true;
+                if (toolName == "icicle_call" &&
+                    p["arguments"] is JsonObject args &&
+                    TryGetString(args["method"], out var rpcMethod))
+                {
+                    var key = TryGetString(args["app"], out var appId) ? appId : string.Empty;
+                    return _discoverCache.TryGetValue(key, out var doc) &&
+                        TryGetDeclaredEffect(doc, rpcMethod, args["params"] as JsonObject, out var effect) &&
+                        effect == InspectionEffect.Read;
+                }
+            }
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 
@@ -615,20 +681,73 @@ public sealed partial class McpServer
     private async Task<JsonNode?> CallClientAsync(string? appId, string method, JsonObject? parameters, CancellationToken ct)
     {
         var raw = RawClientFor(appId);
-        if (_options.ReadOnly && !string.Equals(method, "rpc.discover", StringComparison.Ordinal))
-            await RequireReadAsync(raw, method, parameters, ct).ConfigureAwait(false);
-        return await raw.CallAsync(method, parameters, ct).ConfigureAwait(false);
+        if (string.Equals(method, "rpc.discover", StringComparison.Ordinal))
+            return await GetDiscoverAsync(appId, raw, ct).ConfigureAwait(false);
+
+        if (_options.ReadOnly)
+            await RequireReadAsync(appId, raw, method, parameters, ct).ConfigureAwait(false);
+
+        try
+        {
+            var result = await raw.CallAsync(method, parameters, ct).ConfigureAwait(false);
+            if (string.Equals(method, "host.apps", StringComparison.Ordinal) && result is not null)
+            {
+                var sig = JsonUtil.ToCompactJson(result);
+                var prev = Interlocked.Exchange(ref _lastAppsSignature, sig);
+                if (prev is not null && !string.Equals(prev, sig, StringComparison.Ordinal))
+                    InvalidateDiscoverCache();
+            }
+            return result;
+        }
+        catch (IcicleError ex) when (ex.Code is IcicleErrorCodes.Disconnected or IcicleErrorCodes.Timeout)
+        {
+            InvalidateDiscoverCache(appId);
+            throw;
+        }
+        catch (HttpRequestException)
+        {
+            InvalidateDiscoverCache(appId);
+            throw;
+        }
     }
 
-    private static async Task RequireReadAsync(
+    private async Task<JsonObject?> GetDiscoverAsync(string? appId, ProtocolClient client, CancellationToken ct)
+    {
+        var key = appId ?? string.Empty;
+        if (_discoverCache.TryGetValue(key, out var cached))
+            return cached;
+
+        var doc = await client.CallAsync("rpc.discover", null, ct).ConfigureAwait(false) as JsonObject;
+        if (doc is not null)
+            _discoverCache[key] = doc;
+        return doc;
+    }
+
+    private async Task RequireReadAsync(
+        string? appId,
         ProtocolClient client,
         string method,
         JsonObject? parameters,
         CancellationToken ct)
     {
-        var doc = await client.CallAsync("rpc.discover", null, ct).ConfigureAwait(false) as JsonObject;
-        if (doc?["methods"] is not JsonArray methods)
+        var doc = await GetDiscoverAsync(appId, client, ct).ConfigureAwait(false);
+        if (!TryGetDeclaredEffect(doc, method, parameters, out var effect) || effect == InspectionEffect.Read)
             return;
+
+        throw new IcicleError(
+            IcicleErrorCodes.Forbidden,
+            $"The server is read-only, and this call of {method} is a {effect.ToWireName()}.");
+    }
+
+    private static bool TryGetDeclaredEffect(
+        JsonObject? doc,
+        string method,
+        JsonObject? parameters,
+        out InspectionEffect effect)
+    {
+        effect = default;
+        if (doc?["methods"] is not JsonArray methods)
+            return false;
 
         foreach (var item in methods)
         {
@@ -640,7 +759,7 @@ public sealed partial class McpServer
             }
 
             if (!TryParseEffect(m["x-icicle-effect"], out var declared))
-                return;
+                return false;
 
             List<string>? writeParams = null;
             if (m["x-icicle-write-params"] is JsonArray wpArr && wpArr.Count > 0)
@@ -653,15 +772,11 @@ public sealed partial class McpServer
                 }
             }
 
-            var effect = InspectionEffectExtensions.CallEffect(declared, writeParams, parameters);
-            if (effect == InspectionEffect.Read)
-                return;
-
-            throw new IcicleError(
-                IcicleErrorCodes.Forbidden,
-                $"The server is read-only, and this call of {method} is a {effect.ToWireName()}.");
+            effect = InspectionEffectExtensions.CallEffect(declared, writeParams, parameters);
+            return true;
         }
         // Unknown methods pass through so the App's error reports close matches.
+        return false;
     }
 
     private async Task<JsonObject> HandleRunAsync(JsonObject args, CancellationToken ct)
@@ -744,7 +859,7 @@ public sealed partial class McpServer
             Mode = mode,
             Without = app.Without,
             Configure = app.Configure,
-            ExecutorMode = app.ExecutorMode ?? (app.CustomExecutor is null && app.Threads is > 1 ? ExecutorMode.Parallel : ExecutorMode.Single),
+            ExecutorMode = app.ExecutorMode ?? (app.Threads is > 1 ? ExecutorMode.Parallel : ExecutorMode.Single),
             Threads = app.Threads,
             GpuAdapter = app.GpuAdapter ?? GpuAdapterPreference.Software,
             Gpu = app.Gpu,

@@ -919,13 +919,17 @@ public sealed class IoTests : IDisposable
         Assert.Contains("release/\n", gitignore, StringComparison.Ordinal);
         Assert.DoesNotContain("node_modules/", gitignore, StringComparison.Ordinal);
 
-        // Monorepo .NET example strips *.csproj and does not emit tsconfig.json.
+        // Monorepo .NET example replaces its monorepo *.csproj with a clean standalone <dir>.csproj.
         var destPhysics = Path.Combine(baseDir, "out-physics");
         var okPhysics = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, "physics", destPhysics);
         Assert.True(okPhysics.IsOk);
         Assert.Equal(
-            [".gitattributes", ".gitignore", ".vscode", "project.icicle", "src"],
+            [".gitattributes", ".gitignore", ".vscode", "out-physics.csproj", "project.icicle", "src"],
             new DirectoryInfo(destPhysics).GetFileSystemInfos().Select(e => e.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        var generatedCsproj = await File.ReadAllTextAsync(Path.Combine(destPhysics, "out-physics.csproj"));
+        Assert.Contains("<TargetFramework>net11.0</TargetFramework>", generatedCsproj, StringComparison.Ordinal);
+        Assert.Contains("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>", generatedCsproj, StringComparison.Ordinal);
+        Assert.Contains("<Compile Include=\"src/**/*.cs\" />", generatedCsproj, StringComparison.Ordinal);
     }
 
     [Fact]

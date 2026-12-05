@@ -1,5 +1,7 @@
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -311,6 +313,8 @@ public static class ProjectBaker
                     files.Add(f);
             }
 
+            files.Sort(StringComparer.Ordinal);
+
             var written = new SortedDictionary<string, string>(StringComparer.Ordinal);
             var writtenChunks = new SortedDictionary<string, string>(StringComparer.Ordinal);
             var problems = new List<string>();
@@ -318,27 +322,36 @@ public static class ProjectBaker
                 .Where(static e => e.Enabled)
                 .Select(static e => e.Value)
                 .ToArray();
+            var hashWrites = new ConcurrentDictionary<string, Task<string>>(StringComparer.Ordinal);
 
-            async Task<string> WriteHashedAsync(byte[] bytes)
+            Task<string> WriteHashedAsync(byte[] bytes, CancellationToken ct)
             {
                 var hash = Convert.ToHexStringLower(SHA256.HashData(bytes))[..32];
                 var fileName = $"{hash}.bin";
-                await AtomicFile.WriteWholeAsync(Path.Combine(bakedDir, fileName), bytes, cancellationToken).ConfigureAwait(false);
-                return fileName;
+                return hashWrites.GetOrAdd(
+                    fileName,
+                    static async (name, state) =>
+                    {
+                        await AtomicFile.WriteWholeAsync(Path.Combine(state.Dir, name), state.Bytes, state.Ct).ConfigureAwait(false);
+                        return name;
+                    },
+                    (Dir: bakedDir, Bytes: bytes, Ct: ct));
             }
 
-            foreach (var file in files)
+            async Task<(List<(string Key, string Value)>? Assets, List<(string Key, string Value)>? Chunks, List<string>? Errors)> BakeOneAsync(
+                string file,
+                CancellationToken ct)
             {
-                if (AssetId.IsSidecar(file)) continue;
+                if (AssetId.IsSidecar(file)) return default;
                 var kind = store.FindKindForFile(file);
-                if (kind is { IsCode: true }) continue;
+                if (kind is { IsCode: true }) return default;
 
                 var importer = store.FindImporterForFile(file);
                 if (importer is null)
                 {
-                    var raw = await store.ReadFileAsync(file, cancellationToken).ConfigureAwait(false);
-                    written[file] = await WriteHashedAsync(raw).ConfigureAwait(false);
-                    continue;
+                    var raw = await store.ReadFileAsync(file, ct).ConfigureAwait(false);
+                    var hashed = await WriteHashedAsync(raw, ct).ConfigureAwait(false);
+                    return ([(file, hashed)], null, null);
                 }
 
                 ImportResult imported;
@@ -347,37 +360,79 @@ public static class ProjectBaker
                     imported = await ImportPipeline.ImportAssetAsync(
                         importer,
                         file,
-                        p => store.ReadFileAsync(p, cancellationToken),
+                        p => store.ReadFileAsync(p, ct),
                         mappers,
                         k => store.FindKind(k)?.BakedVersion ?? 0).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
-                    problems.Add($"\"{file}\" failed to import: {ex.Message}");
-                    continue;
+                    return (null, null, [$"\"{file}\" failed to import: {ex.Message}"]);
                 }
 
+                var localAssets = new List<(string Key, string Value)>(imported.Assets.Count);
                 foreach (var (name, bytes) in imported.Assets)
                 {
                     var key = name.Length == 0 ? file : $"{file}#{name}";
-                    written[key] = await WriteHashedAsync(bytes).ConfigureAwait(false);
+                    localAssets.Add((key, await WriteHashedAsync(bytes, ct).ConfigureAwait(false)));
                 }
 
+                List<(string Key, string Value)>? localChunks = null;
+                List<string>? localErrors = null;
                 if (imported.ChunkIds is { Count: > 0 } chunkIds)
                 {
+                    localChunks = new List<(string Key, string Value)>(chunkIds.Count);
                     foreach (var chunkId in chunkIds)
                     {
                         byte[]? chunkBytes = null;
                         if (imported.Chunks is not null)
                             imported.Chunks.TryGetValue(chunkId, out chunkBytes);
-                        chunkBytes ??= await store.ReadChunkAsync(file, chunkId, cancellationToken).ConfigureAwait(false);
+                        chunkBytes ??= await store.ReadChunkAsync(file, chunkId, ct).ConfigureAwait(false);
                         if (chunkBytes is null)
                         {
-                            problems.Add($"\"{file}\" is missing emitted chunk \"{chunkId}\".");
+                            (localErrors ??= []).Add($"\"{file}\" is missing emitted chunk \"{chunkId}\".");
                             continue;
                         }
-                        writtenChunks[$"{file}#{chunkId}"] = await WriteHashedAsync(chunkBytes).ConfigureAwait(false);
+                        localChunks.Add(($"{file}#{chunkId}", await WriteHashedAsync(chunkBytes, ct).ConfigureAwait(false)));
                     }
+                }
+
+                return (localAssets, localChunks, localErrors);
+            }
+
+            var outcomes = new (List<(string Key, string Value)>? Assets, List<(string Key, string Value)>? Chunks, List<string>? Errors)[files.Count];
+            if (RuntimeFeature.IsMultithreadingSupported && Environment.ProcessorCount > 1 && files.Count > 1)
+            {
+                await Parallel.ForEachAsync(
+                    Enumerable.Range(0, files.Count),
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = Environment.ProcessorCount,
+                        CancellationToken = cancellationToken,
+                    },
+                    async (index, ct) =>
+                    {
+                        outcomes[index] = await BakeOneAsync(files[index], ct).ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+            }
+            else
+            {
+                for (var i = 0; i < files.Count; i++)
+                    outcomes[i] = await BakeOneAsync(files[i], cancellationToken).ConfigureAwait(false);
+            }
+
+            foreach (var (localAssets, localChunks, localErrors) in outcomes)
+            {
+                if (localErrors is not null)
+                    problems.AddRange(localErrors);
+                if (localAssets is not null)
+                {
+                    foreach (var (key, value) in localAssets)
+                        written[key] = value;
+                }
+                if (localChunks is not null)
+                {
+                    foreach (var (key, value) in localChunks)
+                        writtenChunks[key] = value;
                 }
             }
 

@@ -6,3 +6,6 @@ Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
 ICICLE001 | Icicle.Generators | Error | IcicleComponentGenerator
 ICICLE002 | Icicle.Generators | Error | IcicleComponentGenerator
+ICICLE003 | Icicle.Generators | Warning | I18nCatalogGenerator
+ICICLE004 | Icicle.Generators | Warning | I18nCatalogGenerator
+ICICLE005 | Icicle.Generators | Error | I18nCatalogGenerator

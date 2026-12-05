@@ -224,6 +224,7 @@ public sealed class LaunchTests : IDisposable
     [InlineData(new[] { "g", "--tolerance", "1" }, "--tolerance")]
     [InlineData(new[] { "g", "--hash-every", "0" }, "--hash-every")]
     [InlineData(new[] { "g", "--threads", "0" }, "--threads")]
+    [InlineData(new[] { "g", "--executor", "./mod.dll#Run" }, "--executor must be one of auto, single, parallel")]
     [InlineData(new[] { "g", "--config", "bad" }, "--config")]
     public void BadRunFlagsThrowInvalidInput(string[] args, string expectedSubstring)
     {

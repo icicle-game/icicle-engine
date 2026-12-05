@@ -1,10 +1,25 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Numerics;
 using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Bepu;
 using Icicle.Render.Extract;
+
+/// <summary>A launched ball; the one with the lowest number is the oldest.</summary>
+[IcicleComponent("pile.Ball")]
+public partial struct BallComponent
+{
+    public uint Serial;
+}
+
+/// <summary>How many blocks the pile was built with, and how many balls were launched since.</summary>
+public struct PileBuiltState
+{
+    public uint Count;
+    public uint Launched;
+}
 
 public static class Game
 {
@@ -16,8 +31,10 @@ public static class Game
     private const double Gap = 0.004;
     private const int MaxBalls = 20;
     private const double LaunchSpeed = 32.0;
+    private const uint DynamicBodyKind = 1u;
 
     private static readonly uint[] Counts = [100u, 250u, 500u, 1000u, 1500u, 2000u];
+    private static readonly int RigidBodyKindOff = PhysicsComponents.RigidBody.Schema.GetField("kind").WordOffset;
 
     /// <summary>How many blocks stand on the table, and what they and the balls look like.</summary>
     public static ComponentDefinition Pile { get; } = ComponentDefinition.Define(
@@ -34,9 +51,7 @@ public static class Game
     public static ComponentDefinition Block { get; } = ComponentDefinition.DefineTag("pile.Block");
 
     /// <summary>A launched ball; the one with the lowest number is the oldest.</summary>
-    public static ComponentDefinition Ball { get; } = ComponentDefinition.Define(
-        "pile.Ball",
-        ComponentSchema.Create(("serial", FieldSchema.U32)));
+    public static ComponentDefinition<BallComponent> Ball => BallComponent.Definition;
 
     /// <summary>Asks for a ball launched from a point in a direction.</summary>
     public static MessageDefinition Launch { get; } = MessageDefinition.Define(
@@ -51,7 +66,7 @@ public static class Game
         ComponentSchema.Empty);
 
     /// <summary>How many blocks the pile was built with, and how many balls were launched since.</summary>
-    public static ResourceDefinition Built { get; } = ResourceDefinition.Define(
+    public static ResourceDefinition<PileBuiltState> Built { get; } = ResourceDefinition.Define<PileBuiltState>(
         "pile.Built",
         ComponentSchema.Create(
             ("count", FieldSchema.U32),
@@ -68,7 +83,7 @@ public static class Game
         public double StepMs;
     }
 
-    private static readonly ResourceDefinition ConsoleRes =
+    private static readonly ObjectResourceDefinition<ConsoleState> ConsoleRes =
         ResourceDefinition.DefineObject<ConsoleState>("pile.Console", state: false);
 
     private readonly record struct Placed(bool IsPlank, double X, double Y, double Z, double Turn, int Color);
@@ -211,9 +226,7 @@ public static class Game
             if (now.HasValue)
             {
                 if (console.Last.HasValue)
-                {
                     console.FrameMs = Smooth(console.FrameMs, now.Value - console.Last.Value);
-                }
                 console.Last = console.Began = now.Value;
             }
             var events = console.Input?.Drain();
@@ -237,7 +250,7 @@ public static class Game
                     piles.ForEach((_, row) =>
                     {
                         var cur = row.GetField<uint>(Pile, "count");
-                        uint next = cur;
+                        var next = cur;
                         if (way > 0)
                         {
                             for (var k = 0; k < Counts.Length; k++)
@@ -317,10 +330,12 @@ public static class Game
 
                 foreach (var b in Layout((int)count))
                 {
+                    var rot = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)b.Turn);
                     cmd.Spawn(
-                        CoreComponents.Transform.Init(
-                            ("translation", new float[] { (float)b.X, (float)b.Y, (float)b.Z }),
-                            ("rotation", new float[] { 0f, (float)Math.Sin(b.Turn / 2.0), 0f, (float)Math.Cos(b.Turn / 2.0) })),
+                        CoreComponents.Transform.Init(new TransformData(
+                            new Vector3((float)b.X, (float)b.Y, (float)b.Z),
+                            new Vector4(rot.X, rot.Y, rot.Z, rot.W),
+                            Vector3.One)),
                         MeshRendererComponents.MeshRenderer.Init(
                             ("mesh", b.IsPlank ? plank : cube),
                             ("material", materials[b.Color % Colors])),
@@ -348,17 +363,19 @@ public static class Game
         },
         run: static ctx =>
         {
-            var allAsked = new List<(float[] From, float[] Direction)>();
+            var allAsked = new List<(Vector3 From, Vector3 Direction)>();
             foreach (var msg in ctx.MessagesReader("launches").Read())
             {
-                allAsked.Add(((float[])msg["from"]!, (float[])msg["direction"]!));
+                var f = (float[])msg["from"]!;
+                var d = (float[])msg["direction"]!;
+                allAsked.Add((new Vector3(f[0], f[1], f[2]), new Vector3(d[0], d[1], d[2])));
             }
             if (allAsked.Count == 0) return;
 
             var startIdx = Math.Max(0, allAsked.Count - MaxBalls);
             var askedCount = allAsked.Count - startIdx;
             var flying = new List<(Entity Entity, uint Serial)>();
-            ctx.Query("balls").ForEach((e, row) => flying.Add((e, row.GetField<uint>(Ball, "serial"))));
+            ctx.Query("balls").ForEach((e, row) => flying.Add((e, row.Get(Ball).Serial)));
             flying.Sort(static (a, b) => a.Serial.CompareTo(b.Serial));
 
             var cmd = ctx.Commands;
@@ -373,17 +390,17 @@ public static class Game
                 for (var i = startIdx; i < allAsked.Count; i++)
                 {
                     var (from, dir) = allAsked[i];
-                    var length = Math.Sqrt((double)dir[0] * dir[0] + (double)dir[1] * dir[1] + (double)dir[2] * dir[2]);
+                    var length = Math.Sqrt((double)dir.X * dir.X + (double)dir.Y * dir.Y + (double)dir.Z * dir.Z);
                     if (length == 0.0) length = 1.0;
                     var linear = new float[]
                     {
-                        (float)(dir[0] / length * LaunchSpeed),
-                        (float)(dir[1] / length * LaunchSpeed),
-                        (float)(dir[2] / length * LaunchSpeed),
+                        (float)(dir.X / length * LaunchSpeed),
+                        (float)(dir.Y / length * LaunchSpeed),
+                        (float)(dir.Z / length * LaunchSpeed),
                     };
                     var serial = builtWords[1]++;
                     cmd.Spawn(
-                        CoreComponents.Transform.Init(("translation", new float[] { from[0], from[1], from[2] })),
+                        CoreComponents.Transform.Init(TransformData.Identity with { Translation = from }),
                         MeshRendererComponents.MeshRenderer.Init(("mesh", ball), ("material", ballMat)),
                         PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
                         PhysicsComponents.Collider.Init(
@@ -392,7 +409,7 @@ public static class Game
                             ("density", 2400f),
                             ("friction", 0.5f)),
                         PhysicsComponents.Velocity.Init(("linear", linear)),
-                        Ball.Init(("serial", serial)));
+                        Ball.Init(new BallComponent { Serial = serial }));
                 }
             });
         });
@@ -408,12 +425,23 @@ public static class Game
         run: static ctx =>
         {
             var cmd = ctx.Commands;
-            ctx.Query("bodies").ForEach((e, row) =>
+            ctx.Query("bodies").ForEachChunk((chunk, from, to) =>
             {
-                if (row.GetField<string>(PhysicsComponents.RigidBody, "kind") == "dynamic" &&
-                    row.GetField<float[]>(CoreComponents.Transform, "translation")[1] < -25f)
+                if (!chunk.TryGetColumn(PhysicsComponents.RigidBody, out var rbCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
                 {
-                    cmd.Despawn(e);
+                    return;
+                }
+                var rbWords = rbCol.Words;
+                var rbStride = rbCol.StrideWords;
+                var entities = chunk.Entities;
+                for (var i = from; i < to; i++)
+                {
+                    if (rbWords[i * rbStride + RigidBodyKindOff] == DynamicBodyKind &&
+                        txCol.Get<TransformData>(i).Translation.Y < -25f)
+                    {
+                        cmd.Despawn(entities[i]);
+                    }
                 }
             });
         });

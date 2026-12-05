@@ -1,22 +1,38 @@
 using System;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Render.Extract;
 
+/// <summary>Slides an occluder smoothly along the world X axis to demonstrate dynamic GI updates.</summary>
+[IcicleComponent("atrium.Oscillate")]
+public partial struct OscillateComponent
+{
+    [IcicleField(Default = 0f)]
+    public float OriginX;
+
+    [IcicleField(Default = 1.35f)]
+    public float Amplitude;
+
+    [IcicleField(Default = 0.9f)]
+    public float Speed;
+}
+
+/// <summary>Turns its Entity about the world Y axis at <c>speed</c> radians per second.</summary>
+[IcicleComponent("atrium.Spin")]
+public partial struct AtriumSpinComponent
+{
+    [IcicleField(Default = 0.5f)]
+    public float Speed;
+}
+
 public static class Game
 {
     /// <summary>Slides an occluder smoothly along the world X axis to demonstrate dynamic GI updates.</summary>
-    public static ComponentDefinition Oscillate { get; } = ComponentDefinition.Define(
-        "atrium.Oscillate",
-        ComponentSchema.Create(
-            ("originX", FieldSchema.F32.Default(0f)),
-            ("amplitude", FieldSchema.F32.Default(1.35f)),
-            ("speed", FieldSchema.F32.Default(0.9f))));
+    public static ComponentDefinition<OscillateComponent> Oscillate => OscillateComponent.Definition;
 
     /// <summary>Turns its Entity about the world Y axis at <c>speed</c> radians per second.</summary>
-    public static ComponentDefinition Spin { get; } = ComponentDefinition.Define(
-        "atrium.Spin",
-        ComponentSchema.Create(("speed", FieldSchema.F32.Default(0.5f))));
+    public static ComponentDefinition<AtriumSpinComponent> Spin => AtriumSpinComponent.Definition;
 
     private static readonly SystemDefinition OscillateSystem = SystemDefinition.Define(
         "atrium.oscillate",
@@ -29,18 +45,20 @@ public static class Game
         run: static ctx =>
         {
             var tSec = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
-            ctx.Query("q").ForEach((_, row) =>
+            ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
-                var originX = (double)row.GetField<float>(Oscillate, "originX");
-                var amplitude = (double)row.GetField<float>(Oscillate, "amplitude");
-                var speed = (double)row.GetField<float>(Oscillate, "speed");
-                var pos = row.GetField<float[]>(CoreComponents.Transform, "translation");
-                row.SetField(CoreComponents.Transform, "translation", new float[]
+                if (!chunk.TryGetColumn(Oscillate, out var oscCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
                 {
-                    (float)(originX + Math.Sin(tSec * speed) * amplitude),
-                    pos[1],
-                    pos[2],
-                });
+                    return;
+                }
+                for (var i = from; i < to; i++)
+                {
+                    var osc = oscCol.Get<OscillateComponent>(i);
+                    var tx = txCol.Get<TransformData>(i);
+                    var x = (float)(osc.OriginX + Math.Sin(tSec * osc.Speed) * osc.Amplitude);
+                    txCol.Set(i, tx with { Translation = new Vector3(x, tx.Translation.Y, tx.Translation.Z) });
+                }
             });
         });
 
@@ -54,22 +72,23 @@ public static class Game
         },
         run: static ctx =>
         {
-            var dt = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
-            ctx.Query("q").ForEach((_, row) =>
+            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
-                var speed = (double)row.GetField<float>(Spin, "speed");
-                var rot = row.GetField<float[]>(CoreComponents.Transform, "rotation");
-                double x = rot[0], y = rot[1], z = rot[2], w = rot[3];
-                var half = (speed * dt) / 2.0;
-                var s = Math.Sin(half);
-                var c = Math.Cos(half);
-                row.SetField(CoreComponents.Transform, "rotation", new float[]
+                if (!chunk.TryGetColumn(Spin, out var spinCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
                 {
-                    (float)(c * x + s * z),
-                    (float)(c * y + s * w),
-                    (float)(c * z - s * x),
-                    (float)(c * w - s * y),
-                });
+                    return;
+                }
+                for (var i = from; i < to; i++)
+                {
+                    var spin = spinCol.Get<AtriumSpinComponent>(i);
+                    var tx = txCol.Get<TransformData>(i);
+                    var delta = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spin.Speed * dt);
+                    var cur = new Quaternion(tx.Rotation.X, tx.Rotation.Y, tx.Rotation.Z, tx.Rotation.W);
+                    var next = delta * cur;
+                    txCol.Set(i, tx with { Rotation = new Vector4(next.X, next.Y, next.Z, next.W) });
+                }
             });
         });
 

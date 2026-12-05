@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Numerics;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -8,6 +9,15 @@ using Icicle.Render.Extract;
 using Icicle.Render.Pools;
 using Icicle.Text;
 using Icicle.UI;
+
+/// <summary>Orbits an Entity around the 3D UI panel so users see live depth occlusion + disocclusion.</summary>
+[IcicleComponent("uiupscale.OrbitOccluder")]
+public partial struct OrbitOccluderComponent
+{
+    public float Radius;
+    public float Speed;
+    public float Phase;
+}
 
 public static class Game
 {
@@ -113,12 +123,7 @@ public static class Game
     private static byte[] TomlBytes(JsonObject doc) => Encoding.UTF8.GetBytes(TomlCodec.Emit(doc));
 
     /// <summary>Orbits an Entity around the 3D UI panel so users see live depth occlusion + disocclusion.</summary>
-    public static ComponentDefinition OrbitOccluder { get; } = ComponentDefinition.Define(
-        "uiupscale.OrbitOccluder",
-        ComponentSchema.Create(
-            ("radius", FieldSchema.F32),
-            ("speed", FieldSchema.F32),
-            ("phase", FieldSchema.F32)));
+    public static ComponentDefinition<OrbitOccluderComponent> OrbitOccluder => OrbitOccluderComponent.Definition;
 
     private sealed class DemoState
     {
@@ -133,7 +138,7 @@ public static class Game
         public UiTree? WorldTree;
     }
 
-    private static readonly ResourceDefinition DemoStateResource =
+    private static readonly ObjectResourceDefinition<DemoState> DemoStateResource =
         ResourceDefinition.DefineObject<DemoState>("uiupscale.demoState", state: false);
 
     private static readonly UiColor ActiveBg = new(0.16, 0.48, 0.88, 0.96);
@@ -188,7 +193,7 @@ public static class Game
                         ["shadingModel"] = "icicle.unlit@1",
                         ["params"] = new JsonObject
                         {
-                            ["baseColorFactor"] = new JsonArray { 1, 1, 1, 1 },
+                            ["baseColorFactor"] = new JsonArray(1, 1, 1, 1),
                             ["baseColorTexture"] = "icicle.image:0",
                         },
                     }),
@@ -199,7 +204,7 @@ public static class Game
                         ["shadingModel"] = "icicle.pbr@1",
                         ["params"] = new JsonObject
                         {
-                            ["emissiveFactor"] = new JsonArray { 0.92, 0.36, 0.16 },
+                            ["emissiveFactor"] = new JsonArray(0.92, 0.36, 0.16),
                         },
                     }),
                     ["floor.mesh"] = BakedMeshCodec.Encode(
@@ -209,7 +214,7 @@ public static class Game
                         ["shadingModel"] = "icicle.pbr@1",
                         ["params"] = new JsonObject
                         {
-                            ["emissiveFactor"] = new JsonArray { 0.06, 0.08, 0.12 },
+                            ["emissiveFactor"] = new JsonArray(0.06, 0.08, 0.12),
                         },
                     }),
                 }),
@@ -435,30 +440,30 @@ public static class Game
         run: static ctx =>
         {
             var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
-            ctx.Query("q").ForEach((_, row) =>
+            ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
-                var radius = (double)row.GetField<float>(OrbitOccluder, "radius");
-                var speed = (double)row.GetField<float>(OrbitOccluder, "speed");
-                var phase = (double)row.GetField<float>(OrbitOccluder, "phase");
-                var a = elapsed * speed + phase;
-                var half = a * 0.6;
-                row.SetField(CoreComponents.Transform, "translation", new float[]
+                if (!chunk.TryGetColumn(OrbitOccluder, out var occCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
                 {
-                    (float)(Math.Cos(a) * radius),
-                    0.05f,
-                    (float)(Math.Sin(a) * radius),
-                });
-                row.SetField(CoreComponents.Transform, "rotation", new float[]
+                    return;
+                }
+                var occluders = occCol.AsSpan<OrbitOccluderComponent>();
+                for (var i = from; i < to; i++)
                 {
-                    0f,
-                    (float)Math.Sin(half),
-                    0f,
-                    (float)Math.Cos(half),
-                });
+                    var occ = occluders[i];
+                    var a = elapsed * occ.Speed + occ.Phase;
+                    var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)(a * 1.2));
+                    var tx = txCol.Get<TransformData>(i);
+                    txCol.Set(i, tx with
+                    {
+                        Translation = new Vector3((float)(Math.Cos(a) * occ.Radius), 0.05f, (float)(Math.Sin(a) * occ.Radius)),
+                        Rotation = new Vector4(q.X, q.Y, q.Z, q.W),
+                    });
+                }
             });
 
             var w = ctx.World;
-            var demo = w.GetObjectResource<DemoState>(DemoStateResource);
+            var demo = w.GetObjectResource(DemoStateResource);
             if (demo is null) return;
             var views = w.GetObjectResource<RenderViews>(RenderViews.Resource);
             if (views is null) return;
@@ -530,7 +535,7 @@ public static class Game
                 var floorMesh = assets.Load("icicle.mesh:floor.mesh");
 
                 // 1. Offscreen 3D world-space UI camera rendering into icicle.image:0.
-                w.Spawn([.. UiPlugin.UiWorldCamera(0, 512, 320), CoreComponents.Transform.Init()]);
+                w.Spawn([.. UiPlugin.UiWorldCamera(0, 512, 320), CoreComponents.Transform.Init(TransformData.Identity)]);
                 // 2. Main 3D camera looking at the world-space UI panel and orbiting occluder.
                 var cam3d = CameraComponents.Camera3d(new Dictionary<string, object?>(StringComparer.Ordinal)
                 {
@@ -539,27 +544,29 @@ public static class Game
                 w.Spawn(
                 [
                     .. cam3d,
-                    CoreComponents.Transform.Init(
-                        ("translation", new float[] { 0f, 0.35f, 3.8f }),
-                        ("rotation", new float[] { -0.04f, 0f, 0f, (float)Math.Sqrt(1.0 - 0.04 * 0.04) })),
+                    CoreComponents.Transform.Init(new TransformData(
+                        new Vector3(0f, 0.35f, 3.8f),
+                        new Vector4(-0.04f, 0f, 0f, (float)Math.Sqrt(1.0 - 0.04 * 0.04)),
+                        Vector3.One)),
                 ]);
                 // 3. Floor plane and 3D world-space UI panel.
                 var halfSin = (float)(1.0 / Math.Sqrt(2.0));
                 w.Spawn(
                     MeshRendererComponents.MeshRenderer.Init(("mesh", floorMesh)),
-                    CoreComponents.Transform.Init(
-                        ("translation", new float[] { 0f, -1.1f, 0f }),
-                        ("rotation", new float[] { -halfSin, 0f, 0f, halfSin })));
+                    CoreComponents.Transform.Init(new TransformData(
+                        new Vector3(0f, -1.1f, 0f),
+                        new Vector4(-halfSin, 0f, 0f, halfSin),
+                        Vector3.One)));
                 var panelEntity = w.Spawn(
                     MeshRendererComponents.MeshRenderer.Init(("mesh", panelMesh)),
-                    CoreComponents.Transform.Init(("translation", new float[] { 0f, 0f, 0f })));
+                    CoreComponents.Transform.Init(TransformData.Identity));
                 // 4. Orbiting foreground 3D box passing in front of and behind the 3D UI panel.
                 w.Spawn(
                     MeshRendererComponents.MeshRenderer.Init(("mesh", occluderMesh)),
-                    CoreComponents.Transform.Init(("translation", new float[] { 1.5f, 0.05f, 0.8f })),
-                    OrbitOccluder.Init(("radius", 1.55f), ("speed", 0.75f), ("phase", 0.45f)));
+                    CoreComponents.Transform.Init(TransformData.Identity with { Translation = new Vector3(1.5f, 0.05f, 0.8f) }),
+                    OrbitOccluder.Init(new OrbitOccluderComponent { Radius = 1.55f, Speed = 0.75f, Phase = 0.45f }));
                 // 5. Native-resolution 2D HUD overlay camera.
-                w.Spawn([.. UiPlugin.UiHudCamera(), CoreComponents.Transform.Init()]);
+                w.Spawn([.. UiPlugin.UiHudCamera(), CoreComponents.Transform.Init(TransformData.Identity)]);
 
                 void ApplyUpscaling(string backend, UpscaleQuality quality)
                 {

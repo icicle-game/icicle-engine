@@ -1,16 +1,24 @@
 using System;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Render.Extract;
 
+/// <summary>Gently oscillates a wind force field's direction to create organic swaying plumes.</summary>
+[IcicleComponent("vfx.WindSway")]
+public partial struct WindSwayComponent
+{
+    [IcicleField(Default = 0.75f)]
+    public float Speed;
+
+    [IcicleField(Default = 1.6f)]
+    public float Strength;
+}
+
 public static class Game
 {
     /// <summary>Gently oscillates a wind force field's direction to create organic swaying plumes.</summary>
-    public static ComponentDefinition WindSway { get; } = ComponentDefinition.Define(
-        "vfx.WindSway",
-        ComponentSchema.Create(
-            ("speed", FieldSchema.F32.Default(0.75f)),
-            ("strength", FieldSchema.F32.Default(1.6f))));
+    public static ComponentDefinition<WindSwayComponent> WindSway => WindSwayComponent.Definition;
 
     private static readonly SystemDefinition WindSwaySystem = SystemDefinition.Define(
         "vfx.windSway",
@@ -23,21 +31,22 @@ public static class Game
         run: static ctx =>
         {
             var t = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
-            ctx.Query("q").ForEach((_, row) =>
+            ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
-                var speed = (double)row.GetField<float>(WindSway, "speed");
-                var strength = (double)row.GetField<float>(WindSway, "strength");
-                var angle = Math.Sin(t * speed) * 0.9;
-                row.SetField(ParticlePlugin.ParticleForceField, "direction", new float[]
+                if (!chunk.TryGetColumn(WindSway, out var swayCol) ||
+                    !chunk.TryGetColumn(ParticlePlugin.ParticleForceField, out var ffCol))
                 {
-                    (float)Math.Cos(angle),
-                    0.12f,
-                    (float)Math.Sin(angle),
-                });
-                row.SetField(
-                    ParticlePlugin.ParticleForceField,
-                    "strength",
-                    (float)(strength * (0.7 + 0.3 * Math.Cos(t * speed * 1.5))));
+                    return;
+                }
+                for (var i = from; i < to; i++)
+                {
+                    var sway = swayCol.Get<WindSwayComponent>(i);
+                    var ff = ffCol.Get<ParticleForceFieldData>(i);
+                    var angle = Math.Sin(t * sway.Speed) * 0.9;
+                    ff.Direction = new Vector3((float)Math.Cos(angle), 0.12f, (float)Math.Sin(angle));
+                    ff.Strength = (float)(sway.Strength * (0.7 + 0.3 * Math.Cos(t * sway.Speed * 1.5)));
+                    ffCol.Set(i, in ff);
+                }
             });
         });
 

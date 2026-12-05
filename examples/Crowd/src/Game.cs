@@ -1,24 +1,112 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Render.Extract;
 
+/// <summary>How many characters fill the plaza, what each is and the Animation Clips it moves by.</summary>
+[IcicleComponent("crowd.Crowd")]
+public partial struct CrowdComponent
+{
+    [IcicleField(Default = 80u)]
+    public uint Count;
+
+    [IcicleField(AssetKind = "icicle.scene")]
+    public AssetHandle Character;
+
+    [IcicleField(AssetKind = "icicle.animationClip")]
+    public AssetHandle Walk;
+
+    [IcicleField(AssetKind = "icicle.animationClip")]
+    public AssetHandle Run;
+
+    [IcicleField(AssetKind = "icicle.animationClip")]
+    public AssetHandle Dance;
+}
+
+/// <summary>Something round that characters walk around.</summary>
+[IcicleComponent("crowd.Obstacle")]
+public partial struct ObstacleComponent
+{
+    [IcicleField(Default = 1f)]
+    public float Radius;
+}
+
+/// <summary>Swings the Camera about <c>target</c>, looking at it.</summary>
+[IcicleComponent("crowd.Orbit")]
+public partial struct CrowdOrbitComponent
+{
+    public Vector3 Target;
+
+    [IcicleField(Default = 17f)]
+    public float Distance;
+
+    [IcicleField(Default = 8f)]
+    public float Height;
+
+    [IcicleField(Default = 0.35f)]
+    public float Swing;
+
+    [IcicleField(Default = 40f)]
+    public float Seconds;
+}
+
+/// <summary>Activity state matching the <c>crowd.Agent</c> <c>act</c> enum schema.</summary>
+public enum AgentAct : uint
+{
+    Stroll = 0,
+    Run = 1,
+    Enter = 2,
+    Dance = 3,
+}
+
+/// <summary>Strongly-typed unmanaged row for <c>crowd.Agent</c> (zero per-frame heap allocation).</summary>
+public struct AgentData
+{
+    public uint Index;
+    public uint Seed;
+    public AgentAct Act;
+    public Vector2 At;
+    public Vector2 Goal;
+    public float Heading;
+    public float Speed;
+    public float Left;
+    public float Phase;
+    public float Dancing;
+}
+
 public static class Game
 {
-    private static readonly FieldSchema ClipField = FieldSchema.AssetRef("icicle.animationClip");
     private static readonly FieldSchema MaterialField = FieldSchema.AssetRef("icicle.material");
 
+    private static readonly ComponentSchema AgentSchema = ComponentSchema.Create(
+        ("index", FieldSchema.U32),
+        ("seed", FieldSchema.U32),
+        ("act", FieldSchema.EnumOf("stroll", "run", "enter", "dance")),
+        ("at", FieldSchema.Vec2f),
+        ("goal", FieldSchema.Vec2f),
+        ("heading", FieldSchema.F32),
+        ("speed", FieldSchema.F32),
+        ("left", FieldSchema.F32),
+        ("phase", FieldSchema.F32),
+        ("dancing", FieldSchema.F32));
+
+    private static readonly int AgIndexOff = AgentSchema.GetField("index").WordOffset;
+    private static readonly int AgSeedOff = AgentSchema.GetField("seed").WordOffset;
+    private static readonly int AgActOff = AgentSchema.GetField("act").WordOffset;
+    private static readonly int AgAtOff = AgentSchema.GetField("at").WordOffset;
+    private static readonly int AgGoalOff = AgentSchema.GetField("goal").WordOffset;
+    private static readonly int AgHeadingOff = AgentSchema.GetField("heading").WordOffset;
+    private static readonly int AgSpeedOff = AgentSchema.GetField("speed").WordOffset;
+    private static readonly int AgLeftOff = AgentSchema.GetField("left").WordOffset;
+    private static readonly int AgPhaseOff = AgentSchema.GetField("phase").WordOffset;
+    private static readonly int AgDancingOff = AgentSchema.GetField("dancing").WordOffset;
+
     /// <summary>How many characters fill the plaza, what each is and the Animation Clips it moves by.</summary>
-    public static ComponentDefinition Crowd { get; } = ComponentDefinition.Define(
-        "crowd.Crowd",
-        ComponentSchema.Create(
-            ("count", FieldSchema.U32.Default(80u)),
-            ("character", FieldSchema.AssetRef(SceneComponents.SceneAssetKind.Id)),
-            ("walk", ClipField),
-            ("run", ClipField),
-            ("dance", ClipField)));
+    public static ComponentDefinition<CrowdComponent> Crowd => CrowdComponent.Definition;
 
     /// <summary>What the characters wear: the model's own Materials, and what each may be swapped for.</summary>
     public static ComponentDefinition Wardrobe { get; } = ComponentDefinition.Define(
@@ -31,54 +119,49 @@ public static class Game
             ("hair", FieldSchema.Array(MaterialField, 5))));
 
     /// <summary>A character and what it is up to, its place and goal on the ground in meters.</summary>
-    public static ComponentDefinition Agent { get; } = ComponentDefinition.Define(
+    public static ComponentDefinition<AgentData> Agent { get; } = ComponentDefinition.Define(
         "crowd.Agent",
-        ComponentSchema.Create(
-            ("index", FieldSchema.U32),
-            ("seed", FieldSchema.U32),
-            ("act", FieldSchema.EnumOf("stroll", "run", "enter", "dance")),
-            ("at", FieldSchema.Vec2f),
-            ("goal", FieldSchema.Vec2f),
-            ("heading", FieldSchema.F32),
-            ("speed", FieldSchema.F32),
-            ("left", FieldSchema.F32),
-            ("phase", FieldSchema.F32),
-            ("dancing", FieldSchema.F32)));
+        AgentSchema,
+        readRow: static (words, b) => new AgentData
+        {
+            Index = words[b + AgIndexOff],
+            Seed = words[b + AgSeedOff],
+            Act = (AgentAct)words[b + AgActOff],
+            At = new Vector2(BitConverter.UInt32BitsToSingle(words[b + AgAtOff]), BitConverter.UInt32BitsToSingle(words[b + AgAtOff + 1])),
+            Goal = new Vector2(BitConverter.UInt32BitsToSingle(words[b + AgGoalOff]), BitConverter.UInt32BitsToSingle(words[b + AgGoalOff + 1])),
+            Heading = BitConverter.UInt32BitsToSingle(words[b + AgHeadingOff]),
+            Speed = BitConverter.UInt32BitsToSingle(words[b + AgSpeedOff]),
+            Left = BitConverter.UInt32BitsToSingle(words[b + AgLeftOff]),
+            Phase = BitConverter.UInt32BitsToSingle(words[b + AgPhaseOff]),
+            Dancing = BitConverter.UInt32BitsToSingle(words[b + AgDancingOff]),
+        },
+        writeRow: static (Span<uint> words, int b, in AgentData v) =>
+        {
+            words[b + AgIndexOff] = v.Index;
+            words[b + AgSeedOff] = v.Seed;
+            words[b + AgActOff] = (uint)v.Act;
+            words[b + AgAtOff] = BitConverter.SingleToUInt32Bits(v.At.X);
+            words[b + AgAtOff + 1] = BitConverter.SingleToUInt32Bits(v.At.Y);
+            words[b + AgGoalOff] = BitConverter.SingleToUInt32Bits(v.Goal.X);
+            words[b + AgGoalOff + 1] = BitConverter.SingleToUInt32Bits(v.Goal.Y);
+            words[b + AgHeadingOff] = BitConverter.SingleToUInt32Bits(v.Heading);
+            words[b + AgSpeedOff] = BitConverter.SingleToUInt32Bits(v.Speed);
+            words[b + AgLeftOff] = BitConverter.SingleToUInt32Bits(v.Left);
+            words[b + AgPhaseOff] = BitConverter.SingleToUInt32Bits(v.Phase);
+            words[b + AgDancingOff] = BitConverter.SingleToUInt32Bits(v.Dancing);
+        });
 
     /// <summary>Something round that characters walk around.</summary>
-    public static ComponentDefinition Obstacle { get; } = ComponentDefinition.Define(
-        "crowd.Obstacle",
-        ComponentSchema.Create(("radius", FieldSchema.F32.Default(1f))));
+    public static ComponentDefinition<ObstacleComponent> Obstacle => ObstacleComponent.Definition;
 
     /// <summary>Swings the Camera about <c>target</c>, looking at it.</summary>
-    public static ComponentDefinition Orbit { get; } = ComponentDefinition.Define(
-        "crowd.Orbit",
-        ComponentSchema.Create(
-            ("target", FieldSchema.Vec3f),
-            ("distance", FieldSchema.F32.Default(17f)),
-            ("height", FieldSchema.F32.Default(8f)),
-            ("swing", FieldSchema.F32.Default(0.35f)),
-            ("seconds", FieldSchema.F32.Default(40f))));
+    public static ComponentDefinition<CrowdOrbitComponent> Orbit => CrowdOrbitComponent.Definition;
 
-    private sealed class StageState
-    {
-        public required IHostInput? Input { get; init; }
-        public required Func<double> Now { get; init; }
-        public double Began;
-        public double Frame;
-        public double Step;
-        public double ShownAt;
-        public string Shown = string.Empty;
-    }
-
-    private static readonly ResourceDefinition Stage =
-        ResourceDefinition.DefineObject<StageState>("crowd.Stage", state: false);
-
-    private sealed class AgentState
+    private struct WorkAgent
     {
         public uint Index;
         public uint Seed;
-        public string Act = "stroll";
+        public AgentAct Act;
         public double AtX;
         public double AtZ;
         public double GoalX;
@@ -89,6 +172,23 @@ public static class Game
         public double Phase;
         public double Dancing;
     }
+
+    private sealed class StageState
+    {
+        public required IHostInput? Input { get; init; }
+        public required Func<double> Now { get; init; }
+        public double Began;
+        public double Frame;
+        public double Step;
+        public double ShownAt;
+        public string Shown = string.Empty;
+        public readonly List<WorkAgent> AgentsScratch = new(128);
+        public readonly List<(double X, double Z)> BeforeScratch = new(128);
+        public readonly List<(double X, double Z, double Radius)> BlocksScratch = new(32);
+    }
+
+    private static readonly ObjectResourceDefinition<StageState> Stage =
+        ResourceDefinition.DefineObject<StageState>("crowd.Stage", state: false);
 
     private const int Fewest = 10;
     private const int Most = 300;
@@ -107,13 +207,9 @@ public static class Game
     private static double Clamp01(double x) => Math.Min(Math.Max(x, 0.0), 1.0);
     private static double Toward(double x, double to, double by) => x + Math.Min(Math.Max(to - x, -by), by);
     private static double Hypot(double dx, double dz) => Math.Sqrt(dx * dx + dz * dz);
-
     private static double NextRandom(ref uint seed) => Mulberry32.NextDouble(ref seed);
-
     private static (double X, double Z) Polar(double r, double angle) => (r * Math.Sin(angle), r * Math.Cos(angle));
-
-    private static (double X, double Z) PlaceOf(uint index) =>
-        Polar(0.78 * Math.Sqrt(index + 0.6), index * Golden);
+    private static (double X, double Z) PlaceOf(uint index) => Polar(0.78 * Math.Sqrt(index + 0.6), index * Golden);
 
     private static void RecordFrameTime(StageState stage)
     {
@@ -131,44 +227,45 @@ public static class Game
         return res;
     }
 
-    private static void Choose(AgentState a)
+    private static void Choose(ref WorkAgent a)
     {
-        var pick = a.Act == "dance" ? 0.4 * NextRandom(ref a.Seed) : NextRandom(ref a.Seed);
+        var pick = a.Act == AgentAct.Dance ? 0.4 * NextRandom(ref a.Seed) : NextRandom(ref a.Seed);
         var angle = Math.Atan2(a.AtX, a.AtZ);
         var side = NextRandom(ref a.Seed) < 0.5 ? -1.0 : 1.0;
         a.Left = 25.0;
         if (pick > 0.66)
         {
-            a.Act = "enter";
+            a.Act = AgentAct.Enter;
             (a.GoalX, a.GoalZ) = PlaceOf(a.Index);
         }
         else if (pick > 0.42)
         {
-            a.Act = "run";
+            a.Act = AgentAct.Run;
             (a.GoalX, a.GoalZ) = Polar(Outer - 2.5 * NextRandom(ref a.Seed), angle + side * (0.7 + 0.5 * NextRandom(ref a.Seed)));
         }
         else
         {
-            a.Act = "stroll";
+            a.Act = AgentAct.Stroll;
             var r = Inner + (Outer - Inner) * NextRandom(ref a.Seed);
             (a.GoalX, a.GoalZ) = Polar(r, angle + side * (0.35 + 0.65 * NextRandom(ref a.Seed)));
         }
     }
 
-    private static AgentState Newcomer(uint index)
+    private static AgentData Newcomer(uint index)
     {
         var (px, pz) = PlaceOf(index);
-        var a = new AgentState
+        var a = new WorkAgent
         {
             Index = index,
             Seed = unchecked((index + 1u) * 0x9e3779b1u),
+            Act = AgentAct.Stroll,
             AtX = px,
             AtZ = pz,
         };
         a.Phase = NextRandom(ref a.Seed);
         if (index % 3u == 0u)
         {
-            a.Act = "dance";
+            a.Act = AgentAct.Dance;
             a.Dancing = 1.0;
             a.Heading = 0.9 * (NextRandom(ref a.Seed) - 0.5);
             a.Left = 3.0 + 14.0 * NextRandom(ref a.Seed);
@@ -177,26 +274,28 @@ public static class Game
         {
             var r = Inner + (Outer - Inner) * ((index * 0.618034) % 1.0);
             (a.AtX, a.AtZ) = Polar(r, index * Golden);
-            Choose(a);
-            a.Speed = a.Act == "run" ? RunSpeed : WalkSpeed;
+            Choose(ref a);
+            a.Speed = a.Act == AgentAct.Run ? RunSpeed : WalkSpeed;
             a.Heading = Math.Atan2(a.GoalX - a.AtX, a.GoalZ - a.AtZ);
         }
-        return a;
+        return ToAgentData(in a);
     }
 
-    private static ComponentInit AgentInit(AgentState a) => Agent.Init(
-        ("index", a.Index),
-        ("seed", a.Seed),
-        ("act", a.Act),
-        ("at", new float[] { (float)a.AtX, (float)a.AtZ }),
-        ("goal", new float[] { (float)a.GoalX, (float)a.GoalZ }),
-        ("heading", (float)a.Heading),
-        ("speed", (float)a.Speed),
-        ("left", (float)a.Left),
-        ("phase", (float)a.Phase),
-        ("dancing", (float)a.Dancing));
+    private static AgentData ToAgentData(in WorkAgent a) => new()
+    {
+        Index = a.Index,
+        Seed = a.Seed,
+        Act = a.Act,
+        At = new Vector2((float)a.AtX, (float)a.AtZ),
+        Goal = new Vector2((float)a.GoalX, (float)a.GoalZ),
+        Heading = (float)a.Heading,
+        Speed = (float)a.Speed,
+        Left = (float)a.Left,
+        Phase = (float)a.Phase,
+        Dancing = (float)a.Dancing,
+    };
 
-    private static void Avoid(AgentState a, ref double pushX, ref double pushZ, double dx, double dz, double room)
+    private static void Avoid(in WorkAgent a, ref double pushX, ref double pushZ, double dx, double dz, double room)
     {
         var gap = Hypot(dx, dz);
         if (gap == 0.0) gap = 1e-3;
@@ -237,8 +336,9 @@ public static class Game
             if (change == 0) return;
             ctx.Query("crowds").ForEach((_, row) =>
             {
-                var count = (int)row.GetField<uint>(Crowd, "count");
-                row.SetField(Crowd, "count", (uint)Math.Clamp(count + change, Fewest, Most));
+                var c = row.Get(Crowd);
+                c.Count = (uint)Math.Clamp((int)c.Count + change, Fewest, Most);
+                row.Set(Crowd, in c);
             });
         });
 
@@ -259,23 +359,30 @@ public static class Game
             var cmd = ctx.Commands;
             ctx.Query("crowds").ForEach((_, crow) =>
             {
-                var count = crow.GetField<uint>(Crowd, "count");
-                var character = crow.GetField<uint>(Crowd, "character");
+                var c = crow.Get(Crowd);
+                var count = c.Count;
+                var character = c.Character.Value;
                 var there = new HashSet<uint>();
-                agents.ForEach((e, arow) =>
+                agents.ForEachChunk((chunk, from, to) =>
                 {
-                    var index = arow.GetField<uint>(Agent, "index");
-                    if (index < count) there.Add(index);
-                    else cmd.Despawn(e);
+                    if (!chunk.TryGetColumn(Agent, out var aCol)) return;
+                    var entities = chunk.Entities;
+                    for (var i = from; i < to; i++)
+                    {
+                        var index = aCol.Get<AgentData>(i).Index;
+                        if (index < count) there.Add(index);
+                        else cmd.Despawn(entities[i]);
+                    }
                 });
                 for (uint index = 0; index < count; index++)
                 {
                     if (there.Contains(index)) continue;
+                    var newcomer = Newcomer(index);
                     cmd.Spawn(
-                        AgentInit(Newcomer(index)),
-                        CoreComponents.Transform.Init(),
+                        Agent.Init(in newcomer),
+                        CoreComponents.Transform.Init(TransformData.Identity),
                         SceneComponents.SceneInstance.Init(("scene", character)),
-                        AnimationComponents.AnimationPlayer.Init());
+                        AnimationComponents.AnimationPlayer.Init(AnimationPlayerData.Default));
                 }
             });
         });
@@ -287,72 +394,86 @@ public static class Game
         {
             ["agents"] = SystemParam.Query([QueryTerm.Write(Agent)]),
             ["obstacles"] = SystemParam.Query([QueryTerm.Read(Obstacle), QueryTerm.Read(CoreComponents.Transform)]),
+            ["stage"] = SystemParam.ResMut(Stage),
             ["time"] = SystemParam.Res(CoreResources.Time),
         },
         run: static ctx =>
         {
             var dt = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            var stage = ctx.Resource<StageState>("stage");
+            var allList = stage.AgentsScratch;
+            var beforeList = stage.BeforeScratch;
+            var blocksList = stage.BlocksScratch;
+            allList.Clear();
+            beforeList.Clear();
+            blocksList.Clear();
+
             var agents = ctx.Query("agents");
-            var all = new List<AgentState>();
-            agents.ForEach((_, row) =>
+            agents.ForEachChunk((chunk, from, to) =>
             {
-                var at = row.GetField<float[]>(Agent, "at");
-                var goal = row.GetField<float[]>(Agent, "goal");
-                all.Add(new AgentState
+                if (!chunk.TryGetColumn(Agent, out var aCol)) return;
+                for (var i = from; i < to; i++)
                 {
-                    Index = row.GetField<uint>(Agent, "index"),
-                    Seed = row.GetField<uint>(Agent, "seed"),
-                    Act = row.GetField<string>(Agent, "act"),
-                    AtX = at[0],
-                    AtZ = at[1],
-                    GoalX = goal[0],
-                    GoalZ = goal[1],
-                    Heading = row.GetField<float>(Agent, "heading"),
-                    Speed = row.GetField<float>(Agent, "speed"),
-                    Left = row.GetField<float>(Agent, "left"),
-                    Phase = row.GetField<float>(Agent, "phase"),
-                    Dancing = row.GetField<float>(Agent, "dancing"),
-                });
+                    var d = aCol.Get<AgentData>(i);
+                    allList.Add(new WorkAgent
+                    {
+                        Index = d.Index,
+                        Seed = d.Seed,
+                        Act = d.Act,
+                        AtX = d.At.X,
+                        AtZ = d.At.Y,
+                        GoalX = d.Goal.X,
+                        GoalZ = d.Goal.Y,
+                        Heading = d.Heading,
+                        Speed = d.Speed,
+                        Left = d.Left,
+                        Phase = d.Phase,
+                        Dancing = d.Dancing,
+                    });
+                    beforeList.Add((d.At.X, d.At.Y));
+                }
             });
 
-            var blocks = new List<(double X, double Z, double Radius)>();
-            ctx.Query("obstacles").ForEach((_, row) =>
+            ctx.Query("obstacles").ForEachChunk((chunk, from, to) =>
             {
-                var radius = (double)row.GetField<float>(Obstacle, "radius");
-                var pos = row.GetField<float[]>(CoreComponents.Transform, "translation");
-                blocks.Add((pos[0], pos[2], radius));
+                if (!chunk.TryGetColumn(Obstacle, out var oCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var tCol))
+                {
+                    return;
+                }
+                for (var i = from; i < to; i++)
+                {
+                    var pos = tCol.Get<TransformData>(i).Translation;
+                    blocksList.Add((pos.X, pos.Z, oCol.Get<ObstacleComponent>(i).Radius));
+                }
             });
 
-            var beforeX = new double[all.Count];
-            var beforeZ = new double[all.Count];
-            for (var i = 0; i < all.Count; i++)
-            {
-                beforeX[i] = all[i].AtX;
-                beforeZ[i] = all[i].AtZ;
-            }
+            var all = CollectionsMarshal.AsSpan(allList);
+            var before = CollectionsMarshal.AsSpan(beforeList);
+            var blocks = CollectionsMarshal.AsSpan(blocksList);
 
-            for (var i = 0; i < all.Count; i++)
+            for (var i = 0; i < all.Length; i++)
             {
-                var a = all[i];
+                ref var a = ref all[i];
                 a.Left -= dt;
                 var dx = a.GoalX - a.AtX;
                 var dz = a.GoalZ - a.AtZ;
                 var far = Hypot(dx, dz);
                 if (far == 0.0) far = 1e-3;
 
-                if (a.Act == "enter" && far < 0.4)
+                if (a.Act == AgentAct.Enter && far < 0.4)
                 {
-                    a.Act = "dance";
+                    a.Act = AgentAct.Dance;
                     a.Left = 8.0 + 12.0 * NextRandom(ref a.Seed);
                     a.Heading = Math.Atan2(Math.Sin(a.Heading), Math.Cos(a.Heading));
                 }
-                else if (a.Left <= 0.0 || (a.Act != "dance" && far < 0.6))
+                else if (a.Left <= 0.0 || (a.Act != AgentAct.Dance && far < 0.6))
                 {
-                    Choose(a);
+                    Choose(ref a);
                 }
 
-                a.Dancing = Toward(a.Dancing, a.Act == "dance" ? 1.0 : 0.0, dt / 0.6);
-                if (a.Act == "dance")
+                a.Dancing = Toward(a.Dancing, a.Act == AgentAct.Dance ? 1.0 : 0.0, dt / 0.6);
+                if (a.Act == AgentAct.Dance)
                 {
                     a.Speed = Toward(a.Speed, 0.0, 4.0 * dt);
                     a.Heading = Toward(a.Heading, 0.9 * (((a.Index * 0.618034) % 1.0) - 0.5), 2.0 * dt);
@@ -363,17 +484,17 @@ public static class Game
                 var x = a.AtX;
                 var z = a.AtZ;
                 // shortcut: every pair is looked at; a grid is worth it past a thousand characters.
-                for (var j = 0; j < all.Count; j++)
+                for (var j = 0; j < before.Length; j++)
                 {
-                    if (j != i) Avoid(a, ref pushX, ref pushZ, x - beforeX[j], z - beforeZ[j], Room);
+                    if (j != i) Avoid(in a, ref pushX, ref pushZ, x - before[j].X, z - before[j].Z, Room);
                 }
-                for (var j = 0; j < blocks.Count; j++)
+                for (var j = 0; j < blocks.Length; j++)
                 {
                     var (bx, bz, r) = blocks[j];
-                    Avoid(a, ref pushX, ref pushZ, x - bx, z - bz, r + 0.9);
+                    Avoid(in a, ref pushX, ref pushZ, x - bx, z - bz, r + 0.9);
                 }
 
-                var pace = (a.Act == "run" ? RunSpeed : WalkSpeed) * (0.88 + 0.24 * ((a.Index * 0.39) % 1.0));
+                var pace = (a.Act == AgentAct.Run ? RunSpeed : WalkSpeed) * (0.88 + 0.24 * ((a.Index * 0.39) % 1.0));
                 var want = pace * Clamp01(0.35 + far);
                 var vx = (dx / far) * want + pushX;
                 var vz = (dz / far) * want + pushZ;
@@ -392,19 +513,19 @@ public static class Game
             }
 
             // Two that touch part; one that dances is moved only by another that does.
-            for (var i = 0; i < all.Count; i++)
+            for (var i = 0; i < all.Length; i++)
             {
-                var a = all[i];
-                for (var j = i + 1; j < all.Count; j++)
+                ref var a = ref all[i];
+                for (var j = i + 1; j < all.Length; j++)
                 {
-                    var b = all[j];
+                    ref var b = ref all[j];
                     var dx = b.AtX - a.AtX;
                     var dz = b.AtZ - a.AtZ;
                     var gap = Hypot(dx, dz);
                     if (gap == 0.0) gap = 1e-3;
                     if (gap >= Touch) continue;
-                    var still = a.Act == "dance";
-                    var other = b.Act == "dance";
+                    var still = a.Act == AgentAct.Dance;
+                    var other = b.Act == AgentAct.Dance;
                     var share = still == other ? 0.5 : still ? 0.0 : 1.0;
                     var k = (Touch - gap) / gap;
                     a.AtX -= dx * k * share;
@@ -415,19 +536,15 @@ public static class Game
             }
 
             var cursor = 0;
-            agents.ForEach((_, row) =>
+            agents.ForEachChunk((chunk, from, to) =>
             {
-                var a = all[cursor++];
-                row.SetField(Agent, "index", a.Index);
-                row.SetField(Agent, "seed", a.Seed);
-                row.SetField(Agent, "act", a.Act);
-                row.SetField(Agent, "at", new float[] { (float)a.AtX, (float)a.AtZ });
-                row.SetField(Agent, "goal", new float[] { (float)a.GoalX, (float)a.GoalZ });
-                row.SetField(Agent, "heading", (float)a.Heading);
-                row.SetField(Agent, "speed", (float)a.Speed);
-                row.SetField(Agent, "left", (float)a.Left);
-                row.SetField(Agent, "phase", (float)a.Phase);
-                row.SetField(Agent, "dancing", (float)a.Dancing);
+                if (!chunk.TryGetColumn(Agent, out var aCol)) return;
+                var span = CollectionsMarshal.AsSpan(allList);
+                for (var i = from; i < to; i++)
+                {
+                    var updated = ToAgentData(in span[cursor++]);
+                    aCol.Set(i, in updated);
+                }
             });
         });
 
@@ -452,51 +569,52 @@ public static class Game
             var agents = ctx.Query("agents");
             ctx.Query("crowds").ForEach((_, crow) =>
             {
-                var walk = crow.GetField<uint>(Crowd, "walk");
-                var run = crow.GetField<uint>(Crowd, "run");
-                var dance = crow.GetField<uint>(Crowd, "dance");
-                var clips = new uint[] { walk, run, dance, 0u };
-                var zeroSpeed = new float[] { 0f, 0f, 0f, 0f };
+                var c = crow.Get(Crowd);
+                var walk = c.Walk.Value;
+                var run = c.Run.Value;
+                var dance = c.Dance.Value;
 
-                agents.ForEach((_, row) =>
+                agents.ForEachChunk((chunk, from, to) =>
                 {
-                    var index = row.GetField<uint>(Agent, "index");
-                    var at = row.GetField<float[]>(Agent, "at");
-                    var heading = (double)row.GetField<float>(Agent, "heading");
-                    var speed = (double)row.GetField<float>(Agent, "speed");
-                    var phase = (double)row.GetField<float>(Agent, "phase");
-                    var dancing = (double)row.GetField<float>(Agent, "dancing");
+                    if (!chunk.TryGetColumn(Agent, out var aCol) ||
+                        !chunk.TryGetColumn(CoreComponents.Transform, out var tCol) ||
+                        !chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var pCol))
+                    {
+                        return;
+                    }
+                    for (var i = from; i < to; i++)
+                    {
+                        var a = aCol.Get<AgentData>(i);
+                        var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, a.Heading);
+                        var size = (float)(0.94 + 0.12 * ((a.Index * 0.7549) % 1.0));
+                        tCol.Set(i, new TransformData(
+                            new Vector3(a.At.X, 0f, a.At.Y),
+                            new Vector4(q.X, q.Y, q.Z, q.W),
+                            new Vector3(size)));
 
-                    row.SetField(CoreComponents.Transform, "translation", new float[] { at[0], 0f, at[1] });
-                    row.SetField(CoreComponents.Transform, "rotation", new float[]
-                    {
-                        0f,
-                        (float)Math.Sin(heading / 2.0),
-                        0f,
-                        (float)Math.Cos(heading / 2.0),
-                    });
-                    var size = (float)(0.94 + 0.12 * ((index * 0.7549) % 1.0));
-                    row.SetField(CoreComponents.Transform, "scale", new float[] { size, size, size });
-
-                    var running = Clamp01((speed - WalkSpeed * 1.15) / (RunSpeed * 0.8 - WalkSpeed * 1.15));
-                    var gait = 1.0 - dancing;
-                    var beat = elapsed + (index % 4u);
-                    row.SetField(AnimationComponents.AnimationPlayer, "clip", clips);
-                    row.SetField(AnimationComponents.AnimationPlayer, "time", new float[]
-                    {
-                        (float)(phase * WalkSeconds),
-                        (float)(phase * RunSeconds),
-                        (float)(beat - Math.Floor(beat / DanceSeconds) * DanceSeconds),
-                        0f,
-                    });
-                    row.SetField(AnimationComponents.AnimationPlayer, "speed", zeroSpeed);
-                    row.SetField(AnimationComponents.AnimationPlayer, "weight", new float[]
-                    {
-                        (float)(gait * (1.0 - running)),
-                        (float)(gait * running),
-                        (float)dancing,
-                        0f,
-                    });
+                        var running = Clamp01((a.Speed - WalkSpeed * 1.15) / (RunSpeed * 0.8 - WalkSpeed * 1.15));
+                        var gait = 1.0 - a.Dancing;
+                        var beat = elapsed + (a.Index % 4u);
+                        var prev = pCol.Get<AnimationPlayerData>(i);
+                        pCol.Set(i, prev with
+                        {
+                            Clip0 = walk,
+                            Clip1 = run,
+                            Clip2 = dance,
+                            Clip3 = 0u,
+                            Time = new Vector4(
+                                (float)(a.Phase * WalkSeconds),
+                                (float)(a.Phase * RunSeconds),
+                                (float)(beat - Math.Floor(beat / DanceSeconds) * DanceSeconds),
+                                0f),
+                            Speed = Vector4.Zero,
+                            Weight = new Vector4(
+                                (float)(gait * (1.0 - running)),
+                                (float)(gait * running),
+                                a.Dancing,
+                                0f),
+                        });
+                    }
                 });
             });
         });
@@ -541,7 +659,7 @@ public static class Game
                     if (!wearer.HasValue) return;
                     var arow = agents.Get(wearer.Value);
                     if (arow is null) return;
-                    var index = arow.GetField<uint>(Agent, "index");
+                    var index = arow.Get(Agent).Index;
                     var seed = unchecked((index + 7u) * 0x85ebca6bu);
                     uint Pick(uint[] list)
                     {
@@ -582,34 +700,27 @@ public static class Game
         run: static ctx =>
         {
             var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
-            ctx.Query("cameras").ForEach((_, row) =>
+            ctx.Query("cameras").ForEachChunk((chunk, from, to) =>
             {
-                var target = row.GetField<float[]>(Orbit, "target");
-                var distance = (double)row.GetField<float>(Orbit, "distance");
-                var height = (double)row.GetField<float>(Orbit, "height");
-                var swing = (double)row.GetField<float>(Orbit, "swing");
-                var seconds = (double)row.GetField<float>(Orbit, "seconds");
-
-                var angle = swing * Math.Sin((elapsed / seconds) * 2.0 * Math.PI);
-                var (x, z) = Polar(distance, angle);
-                row.SetField(CoreComponents.Transform, "translation", new float[]
+                if (!chunk.TryGetColumn(Orbit, out var oCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var tCol))
                 {
-                    (float)(target[0] + x),
-                    (float)(target[1] + height),
-                    (float)(target[2] + z),
-                });
-                var tilt = -Math.Atan2(height, distance) / 2.0;
-                var sy = Math.Sin(angle / 2.0);
-                var cy = Math.Cos(angle / 2.0);
-                var sx = Math.Sin(tilt);
-                var cx = Math.Cos(tilt);
-                row.SetField(CoreComponents.Transform, "rotation", new float[]
+                    return;
+                }
+                for (var i = from; i < to; i++)
                 {
-                    (float)(cy * sx),
-                    (float)(sy * cx),
-                    (float)(-sy * sx),
-                    (float)(cy * cx),
-                });
+                    var o = oCol.Get<CrowdOrbitComponent>(i);
+                    var angle = o.Swing * Math.Sin((elapsed / o.Seconds) * 2.0 * Math.PI);
+                    var (x, z) = Polar(o.Distance, angle);
+                    var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, (float)angle) *
+                            Quaternion.CreateFromAxisAngle(Vector3.UnitX, (float)(-Math.Atan2(o.Height, o.Distance)));
+                    var tx = tCol.Get<TransformData>(i);
+                    tCol.Set(i, tx with
+                    {
+                        Translation = new Vector3((float)(o.Target.X + x), o.Target.Y + o.Height, (float)(o.Target.Z + z)),
+                        Rotation = new Vector4(q.X, q.Y, q.Z, q.W),
+                    });
+                }
             });
         });
 
@@ -644,7 +755,7 @@ public static class Game
             });
             ctx.Query("crowds").ForEach((_, row) =>
             {
-                var count = row.GetField<uint>(Crowd, "count");
+                var count = row.Get(Crowd).Count;
                 var joints = (count * (long)Joints).ToString("N0", CultureInfo.InvariantCulture);
                 Show("count", $"{count} characters, {joints} joints");
             });

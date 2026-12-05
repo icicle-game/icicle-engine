@@ -1,6 +1,21 @@
+using System.Numerics;
 using Icicle.Core;
 
 namespace Icicle.Render.Extract;
+
+/// <summary>Strongly-typed <c>icicle.ParticleForceField</c> component row value.</summary>
+public struct ParticleForceFieldData
+{
+    public uint Kind;
+    public uint Shape;
+    public float Strength;
+    public float Radius;
+    public float Falloff;
+    public Vector3 Direction;
+    public Vector3 HalfExtents;
+    public float Frequency;
+    public uint Enabled;
+}
 
 /// <summary>One entity's deterministic time advance recorded by the <c>Update</c> step system for <c>Extract</c>.</summary>
 public struct ParticleStepCommand
@@ -76,18 +91,71 @@ public static class ParticleEcsPlugin
         track: true,
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
-    public static ComponentDefinition ParticleForceField { get; } = ComponentDefinition.Define(
+    private static readonly ComponentSchema ForceFieldSchema = ComponentSchema.Create(
+        ("kind", FieldSchema.EnumOf("wind", "attractor", "repulsor", "vortex", "turbulence")),
+        ("shape", FieldSchema.EnumOf("global", "sphere", "box")),
+        ("strength", FieldSchema.F32.Default(5f)),
+        ("radius", FieldSchema.F32.Default(5f).Bounds(0.001, 10000)),
+        ("falloff", FieldSchema.F32.Default(1f).Bounds(0, 4)),
+        ("direction", FieldSchema.Vec3f.Default(new[] { 1f, 0f, 0f })),
+        ("halfExtents", FieldSchema.Vec3f.Default(new[] { 1f, 1f, 1f })),
+        ("frequency", FieldSchema.F32.Default(1f).Bounds(0.001, 100)),
+        ("enabled", FieldSchema.U32.Default(1u)));
+
+    private static readonly int FfKindOff = ForceFieldSchema.GetField("kind").WordOffset;
+    private static readonly int FfShapeOff = ForceFieldSchema.GetField("shape").WordOffset;
+    private static readonly int FfStrengthOff = ForceFieldSchema.GetField("strength").WordOffset;
+    private static readonly uint FfStrengthMask = ForceFieldSchema.GetField("strength").Field.Mask![0];
+    private static readonly int FfRadiusOff = ForceFieldSchema.GetField("radius").WordOffset;
+    private static readonly uint FfRadiusMask = ForceFieldSchema.GetField("radius").Field.Mask![0];
+    private static readonly int FfFalloffOff = ForceFieldSchema.GetField("falloff").WordOffset;
+    private static readonly uint FfFalloffMask = ForceFieldSchema.GetField("falloff").Field.Mask![0];
+    private static readonly int FfDirOff = ForceFieldSchema.GetField("direction").WordOffset;
+    private static readonly uint[] FfDirMask = ForceFieldSchema.GetField("direction").Field.Mask!;
+    private static readonly int FfHalfOff = ForceFieldSchema.GetField("halfExtents").WordOffset;
+    private static readonly uint[] FfHalfMask = ForceFieldSchema.GetField("halfExtents").Field.Mask!;
+    private static readonly int FfFreqOff = ForceFieldSchema.GetField("frequency").WordOffset;
+    private static readonly uint FfFreqMask = ForceFieldSchema.GetField("frequency").Field.Mask![0];
+    private static readonly int FfEnabledOff = ForceFieldSchema.GetField("enabled").WordOffset;
+    private static readonly uint FfEnabledMask = ForceFieldSchema.GetField("enabled").Field.Mask![0];
+
+    public static ComponentDefinition<ParticleForceFieldData> ParticleForceField { get; } = ComponentDefinition.Define(
         "icicle.ParticleForceField",
-        ComponentSchema.Create(
-            ("kind", FieldSchema.EnumOf("wind", "attractor", "repulsor", "vortex", "turbulence")),
-            ("shape", FieldSchema.EnumOf("global", "sphere", "box")),
-            ("strength", FieldSchema.F32.Default(5f)),
-            ("radius", FieldSchema.F32.Default(5f).Bounds(0.001, 10000)),
-            ("falloff", FieldSchema.F32.Default(1f).Bounds(0, 4)),
-            ("direction", FieldSchema.Vec3f.Default(new[] { 1f, 0f, 0f })),
-            ("halfExtents", FieldSchema.Vec3f.Default(new[] { 1f, 1f, 1f })),
-            ("frequency", FieldSchema.F32.Default(1f).Bounds(0.001, 100)),
-            ("enabled", FieldSchema.U32.Default(1u))),
+        ForceFieldSchema,
+        readRow: static (words, baseWord) => new ParticleForceFieldData
+        {
+            Kind = words[baseWord + FfKindOff],
+            Shape = words[baseWord + FfShapeOff],
+            Strength = BitConverter.UInt32BitsToSingle(words[baseWord + FfStrengthOff] ^ FfStrengthMask),
+            Radius = BitConverter.UInt32BitsToSingle(words[baseWord + FfRadiusOff] ^ FfRadiusMask),
+            Falloff = BitConverter.UInt32BitsToSingle(words[baseWord + FfFalloffOff] ^ FfFalloffMask),
+            Direction = new System.Numerics.Vector3(
+                BitConverter.UInt32BitsToSingle(words[baseWord + FfDirOff] ^ FfDirMask[0]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + FfDirOff + 1] ^ FfDirMask[1]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + FfDirOff + 2] ^ FfDirMask[2])),
+            HalfExtents = new System.Numerics.Vector3(
+                BitConverter.UInt32BitsToSingle(words[baseWord + FfHalfOff] ^ FfHalfMask[0]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + FfHalfOff + 1] ^ FfHalfMask[1]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + FfHalfOff + 2] ^ FfHalfMask[2])),
+            Frequency = BitConverter.UInt32BitsToSingle(words[baseWord + FfFreqOff] ^ FfFreqMask),
+            Enabled = words[baseWord + FfEnabledOff] ^ FfEnabledMask,
+        },
+        writeRow: static (Span<uint> words, int baseWord, in ParticleForceFieldData v) =>
+        {
+            words[baseWord + FfKindOff] = v.Kind;
+            words[baseWord + FfShapeOff] = v.Shape;
+            words[baseWord + FfStrengthOff] = BitConverter.SingleToUInt32Bits(v.Strength) ^ FfStrengthMask;
+            words[baseWord + FfRadiusOff] = BitConverter.SingleToUInt32Bits(v.Radius) ^ FfRadiusMask;
+            words[baseWord + FfFalloffOff] = BitConverter.SingleToUInt32Bits(v.Falloff) ^ FfFalloffMask;
+            words[baseWord + FfDirOff] = BitConverter.SingleToUInt32Bits(v.Direction.X) ^ FfDirMask[0];
+            words[baseWord + FfDirOff + 1] = BitConverter.SingleToUInt32Bits(v.Direction.Y) ^ FfDirMask[1];
+            words[baseWord + FfDirOff + 2] = BitConverter.SingleToUInt32Bits(v.Direction.Z) ^ FfDirMask[2];
+            words[baseWord + FfHalfOff] = BitConverter.SingleToUInt32Bits(v.HalfExtents.X) ^ FfHalfMask[0];
+            words[baseWord + FfHalfOff + 1] = BitConverter.SingleToUInt32Bits(v.HalfExtents.Y) ^ FfHalfMask[1];
+            words[baseWord + FfHalfOff + 2] = BitConverter.SingleToUInt32Bits(v.HalfExtents.Z) ^ FfHalfMask[2];
+            words[baseWord + FfFreqOff] = BitConverter.SingleToUInt32Bits(v.Frequency) ^ FfFreqMask;
+            words[baseWord + FfEnabledOff] = v.Enabled ^ FfEnabledMask;
+        },
         requires: [CoreComponents.Transform]);
 
     public static ResourceDefinition ParticleStepState { get; } =

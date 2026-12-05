@@ -360,6 +360,20 @@ public sealed class CliCommandsTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(outShowcase, "Golden")));
         Assert.False(Directory.Exists(Path.Combine(outShowcase, "__golden__")));
 
+        // Accepts case-insensitive PascalCase directory aliases and writes standalone .csproj.
+        var outAlias = Path.Combine(_tempRoot, "my-pile");
+        var (codeAlias, jsonAlias, _) = await ExecAsync(["new", outAlias, "--template", "PhysicsPile"]);
+        Assert.Equal(0, codeAlias);
+        Assert.Equal("physics-pile", JsonNode.Parse(jsonAlias)!["template"]!.GetValue<string>());
+        Assert.True(File.Exists(Path.Combine(outAlias, "project.icicle")));
+        Assert.True(File.Exists(Path.Combine(outAlias, "my-pile.csproj")));
+        Assert.True(File.Exists(Path.Combine(outAlias, ".gitignore")));
+
+        var outTpl3d = Path.Combine(_tempRoot, "my-tpl3d");
+        var (codeTpl3d, jsonTpl3d, _) = await ExecAsync(["new", outTpl3d, "--template", "Template3D"]);
+        Assert.Equal(0, codeTpl3d);
+        Assert.Equal("3d", JsonNode.Parse(jsonTpl3d)!["template"]!.GetValue<string>());
+
         // Rejects non-empty dir and unknown template with suggestion.
         Assert.Equal(2, (await ExecAsync(["new", out3d])).Code);
         var (badTplCode, badTplOut, _) = await ExecAsync(["new", Path.Combine(_tempRoot, "x"), "--template", "showcas"]);
@@ -447,26 +461,34 @@ public sealed class CliCommandsTests : IDisposable
     }
 
     [Fact]
-    public void UpscalerBridgeForwardsCapabilitiesSupportAndResolution()
+    public async Task NativeRenderHostAdapterForwardsDesktopUpscalerAndFontFallback()
     {
         var fakeAddon = new FakeUpscalerAddon();
         var desktop = DesktopUpscaler.Create("fsr3", fakeAddon);
-        INativeUpscaler bridged = new UpscalerBridge(desktop);
+        INativeUpscaler upscaler = desktop;
 
-        Assert.Equal(UpscaleKind.Fsr3, bridged.Kind);
-        Assert.True(bridged.Capabilities.Temporal);
-        Assert.True(bridged.Capabilities.SupportsSharpness);
-        Assert.True(bridged.Capabilities.RequiresCameraParams);
-        Assert.True(bridged.IsSupported(new GpuAdapterInfo { Vendor = "AMD", Architecture = "RDNA3", Description = "RX", IsFallbackAdapter = false }));
-        Assert.False(bridged.IsSupported(new GpuAdapterInfo { Vendor = "Mesa", Architecture = "llvmpipe", Description = "sw", IsFallbackAdapter = true }));
+        Assert.Equal(UpscaleKind.Fsr3, upscaler.Kind);
+        Assert.True(upscaler.Capabilities.Temporal);
+        Assert.True(upscaler.Capabilities.SupportsSharpness);
+        Assert.True(upscaler.Capabilities.RequiresCameraParams);
+        Assert.True(upscaler.IsSupported(new GpuAdapterInfo { Vendor = "AMD", Architecture = "RDNA3", Description = "RX", IsFallbackAdapter = false }));
+        Assert.False(upscaler.IsSupported(new GpuAdapterInfo { Vendor = "Mesa", Architecture = "llvmpipe", Description = "sw", IsFallbackAdapter = true }));
 
-        var rec = bridged.QueryOptimalResolution(new UpscaleResolutionQuery(1920, 1080, UpscaleQuality.Quality));
+        var rec = upscaler.QueryOptimalResolution(new UpscaleResolutionQuery(1920, 1080, UpscaleQuality.Quality));
         Assert.Equal(1280, rec.RenderWidth);
         Assert.Equal(720, rec.RenderHeight);
 
-        var host = new NativeHost(new NativeHostOptions { Upscaler = desktop });
-        var renderHost = Assert.IsType<CliRenderHost>(CliRenderHost.Wrap(host));
-        Assert.IsType<UpscalerBridge>(renderHost.Upscaler);
+        uint seenRune = 0;
+        var host = new NativeHost(new NativeHostOptions
+        {
+            Upscaler = desktop,
+            FontFallback = cp => { seenRune = cp; return Task.FromResult<HostFontFile?>(null); },
+        });
+        var renderHost = Assert.IsType<NativeRenderHostAdapter>(NativeRenderHostAdapter.Wrap(host));
+        Assert.Same(desktop, renderHost.Upscaler);
+        Assert.NotNull(renderHost.FallbackFontAsync);
+        await renderHost.FallbackFontAsync!("界");
+        Assert.Equal((uint)'界', seenRune);
     }
 
     [Fact]

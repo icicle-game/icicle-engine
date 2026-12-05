@@ -3,6 +3,7 @@ using System.Runtime.Versioning;
 using System.Text.Json;
 using Icicle.Core;
 using Icicle.Gpu;
+using Icicle.Render;
 
 namespace Icicle.Host.Browser;
 
@@ -22,6 +23,7 @@ public sealed class BrowserHost : IHost, IDisposable
     private readonly bool _managedThreads;
     private readonly bool _canBlockOnThread;
     private readonly Dictionary<string, BrowserPresentationTarget> _targets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IPresentationTarget> _interfaceTargets = new(StringComparer.Ordinal);
     private readonly bool _ownsInput;
     private readonly bool _ownsAudio;
     private bool _disposed;
@@ -120,6 +122,7 @@ public sealed class BrowserHost : IHost, IDisposable
     public BrowserStorage BrowserStorage { get; }
     public BrowserWebGpu? Gpu { get; }
     public IReadOnlyDictionary<string, BrowserPresentationTarget> PresentationTargets => _targets;
+    internal IReadOnlyDictionary<string, IPresentationTarget> InterfaceTargets => _interfaceTargets;
 
     public double? Now() => _bridge.PerfNow();
 
@@ -136,6 +139,7 @@ public sealed class BrowserHost : IHost, IDisposable
         var format = Gpu?.GetPreferredCanvasFormat() ?? GpuTextureFormat.Bgra8Unorm;
         var target = new BrowserPresentationTarget(_bridge, windowId, metrics, format);
         _targets[windowId] = target;
+        _interfaceTargets[windowId] = target;
         if (attachInput) BrowserInput.AttachWindow(windowId, selectorOrId);
         return target;
     }
@@ -144,6 +148,7 @@ public sealed class BrowserHost : IHost, IDisposable
     {
         BrowserInput.DetachWindow(windowId);
         if (!_targets.Remove(windowId, out var target)) return false;
+        _interfaceTargets.Remove(windowId);
         target.Dispose();
         return true;
     }
@@ -168,8 +173,33 @@ public sealed class BrowserHost : IHost, IDisposable
         _disposed = true;
         foreach (var target in _targets.Values) target.Dispose();
         _targets.Clear();
+        _interfaceTargets.Clear();
         if (_ownsInput) BrowserInput.Dispose();
         if (_ownsAudio) BrowserAudio?.Dispose();
         Gpu?.Dispose();
     }
+}
+
+/// <summary>Shared <see cref="IRenderHost"/> adapter wrapping a <see cref="BrowserHost"/> without per-read dictionary allocations.</summary>
+public sealed class BrowserRenderHostAdapter(BrowserHost inner) : IRenderHost
+{
+    private readonly BrowserHost _inner = inner ?? throw new ArgumentNullException(nameof(inner));
+
+    public static IHost Wrap(BrowserHost host) => new BrowserRenderHostAdapter(host);
+
+    public string? Name => _inner.Name;
+    public bool SharedMemory => _inner.SharedMemory;
+    public bool Threads => _inner.Threads;
+    public bool CanBlock => _inner.CanBlock;
+    public int CoreBudget => _inner.CoreBudget;
+    public double? Now() => _inner.Now();
+    public double? TimeOrigin => _inner.TimeOrigin;
+    public IHostFiles? Files => _inner.Files;
+    public bool AssignIds => _inner.AssignIds;
+    public IHostInput? Input => _inner.Input;
+    public IHostAudio? Audio => _inner.Audio;
+    public IHostStorage? Storage => _inner.Storage;
+    public IGpu? Gpu => _inner.Gpu;
+    public string GpuBackend => "webgpu";
+    public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets => _inner.InterfaceTargets;
 }

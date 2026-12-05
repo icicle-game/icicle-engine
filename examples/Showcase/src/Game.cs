@@ -1,16 +1,22 @@
 using System;
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Physics.Bepu;
 using Icicle.Render.Extract;
 
+/// <summary>Turns its Entity about the world Y axis at <c>speed</c> radians per second.</summary>
+[IcicleComponent("showcase.Spin")]
+public partial struct ShowcaseSpinComponent
+{
+    public float Speed;
+}
+
 public static class Game
 {
     /// <summary>Turns its Entity about the world Y axis at <c>speed</c> radians per second.</summary>
-    public static ComponentDefinition Spin { get; } = ComponentDefinition.Define(
-        "showcase.Spin",
-        ComponentSchema.Create(("speed", FieldSchema.F32)));
+    public static ComponentDefinition<ShowcaseSpinComponent> Spin => ShowcaseSpinComponent.Definition;
 
     private static readonly SystemDefinition SpinSystem = SystemDefinition.Define(
         "showcase.spin",
@@ -22,23 +28,23 @@ public static class Game
         },
         run: static ctx =>
         {
-            var dt = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
-            ctx.Query("q").ForEach((_, row) =>
+            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
-                var speed = (double)row.GetField<float>(Spin, "speed");
-                var rot = row.GetField<float[]>(CoreComponents.Transform, "rotation");
-                double x = rot[0], y = rot[1], z = rot[2], w = rot[3];
-                var half = (speed * dt) / 2.0;
-                var s = Math.Sin(half);
-                var c = Math.Cos(half);
-                // (0, s, 0, c) * rotation: a turn about world Y after the current one.
-                row.SetField(CoreComponents.Transform, "rotation", new float[]
+                if (!chunk.TryGetColumn(Spin, out var spinCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
                 {
-                    (float)(c * x + s * z),
-                    (float)(c * y + s * w),
-                    (float)(c * z - s * x),
-                    (float)(c * w - s * y),
-                });
+                    return;
+                }
+                var spins = spinCol.AsSpan<ShowcaseSpinComponent>();
+                for (var i = from; i < to; i++)
+                {
+                    var tx = txCol.Get<TransformData>(i);
+                    var delta = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spins[i].Speed * dt);
+                    var cur = new Quaternion(tx.Rotation.X, tx.Rotation.Y, tx.Rotation.Z, tx.Rotation.W);
+                    var next = delta * cur;
+                    txCol.Set(i, tx with { Rotation = new Vector4(next.X, next.Y, next.Z, next.W) });
+                }
             });
         });
 
@@ -54,7 +60,7 @@ public static class Game
         run: static ctx =>
         {
             var elapsed = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
-            var text = $"Simulated {elapsed.ToString("F1", CultureInfo.InvariantCulture)} s";
+            var text = string.Create(CultureInfo.InvariantCulture, $"Simulated {elapsed:F1} s");
             ctx.Screen.Print(text, new ScreenPrintOptions
             {
                 Key = "showcase.clock",

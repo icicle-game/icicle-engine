@@ -1,27 +1,49 @@
 using System;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Render.Extract;
 
+/// <summary>Turns its Entity about the world Y axis at <c>speed</c> radians per second.</summary>
+[IcicleComponent("vg.Spin")]
+public partial struct VgSpinComponent
+{
+    [IcicleField(Default = 0.5f)]
+    public float Speed;
+}
+
+/// <summary>Orbits and sweeps a camera through the Virtual Geometry Citadel to exercise continuous LOD and HZB culling.</summary>
+[IcicleComponent("vg.OrbitCamera")]
+public partial struct VgOrbitCameraComponent
+{
+    [IcicleField(Default = 6.5f)]
+    public float MinRadius;
+
+    [IcicleField(Default = 28.0f)]
+    public float MaxRadius;
+
+    [IcicleField(Default = 4.8f)]
+    public float Height;
+
+    [IcicleField(Default = 0.24f)]
+    public float OrbitSpeed;
+
+    [IcicleField(Default = 0.32f)]
+    public float ZoomSpeed;
+
+    [IcicleField(Default = 2.4f)]
+    public float TargetY;
+}
+
 public static class Game
 {
     /// <summary>Turns its Entity about the world Y axis at <c>speed</c> radians per second.</summary>
-    public static ComponentDefinition Spin { get; } = ComponentDefinition.Define(
-        "vg.Spin",
-        ComponentSchema.Create(("speed", FieldSchema.F32.Default(0.5f))));
+    public static ComponentDefinition<VgSpinComponent> Spin => VgSpinComponent.Definition;
 
     /// <summary>Orbits and sweeps a camera through the Virtual Geometry Citadel to exercise continuous LOD and HZB culling.</summary>
-    public static ComponentDefinition OrbitCamera { get; } = ComponentDefinition.Define(
-        "vg.OrbitCamera",
-        ComponentSchema.Create(
-            ("minRadius", FieldSchema.F32.Default(6.5f)),
-            ("maxRadius", FieldSchema.F32.Default(28.0f)),
-            ("height", FieldSchema.F32.Default(4.8f)),
-            ("orbitSpeed", FieldSchema.F32.Default(0.24f)),
-            ("zoomSpeed", FieldSchema.F32.Default(0.32f)),
-            ("targetY", FieldSchema.F32.Default(2.4f))));
+    public static ComponentDefinition<VgOrbitCameraComponent> OrbitCamera => VgOrbitCameraComponent.Definition;
 
-    private static float[] LookAtQuat(double ex, double ey, double ez, double tx, double ty, double tz)
+    private static Vector4 LookAtQuat(double ex, double ey, double ez, double tx, double ty, double tz)
     {
         var zx = ex - tx;
         var zy = ey - ty;
@@ -48,21 +70,21 @@ public static class Game
         if (trace > 0.0)
         {
             var s = Math.Sqrt(trace + 1.0) * 2.0;
-            return [(float)((yz - zy) / s), (float)((zx - xz) / s), (float)((xy - yx) / s), (float)(0.25 * s)];
+            return new Vector4((float)((yz - zy) / s), (float)((zx - xz) / s), (float)((xy - yx) / s), (float)(0.25 * s));
         }
         if (xx > yy && xx > zz)
         {
             var s = Math.Sqrt(1.0 + xx - yy - zz) * 2.0;
-            return [(float)(0.25 * s), (float)((xy + yx) / s), (float)((zx + xz) / s), (float)((yz - zy) / s)];
+            return new Vector4((float)(0.25 * s), (float)((xy + yx) / s), (float)((zx + xz) / s), (float)((yz - zy) / s));
         }
         if (yy > zz)
         {
             var s = Math.Sqrt(1.0 + yy - xx - zz) * 2.0;
-            return [(float)((xy + yx) / s), (float)(0.25 * s), (float)((yz + zy) / s), (float)((zx - xz) / s)];
+            return new Vector4((float)((xy + yx) / s), (float)(0.25 * s), (float)((yz + zy) / s), (float)((zx - xz) / s));
         }
         {
             var s = Math.Sqrt(1.0 + zz - xx - yy) * 2.0;
-            return [(float)((zx + xz) / s), (float)((yz + zy) / s), (float)(0.25 * s), (float)((xy - yx) / s)];
+            return new Vector4((float)((zx + xz) / s), (float)((yz + zy) / s), (float)(0.25 * s), (float)((xy - yx) / s));
         }
     }
 
@@ -76,22 +98,23 @@ public static class Game
         },
         run: static ctx =>
         {
-            var dt = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
-            ctx.Query("q").ForEach((_, row) =>
+            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
-                var speed = (double)row.GetField<float>(Spin, "speed");
-                var rot = row.GetField<float[]>(CoreComponents.Transform, "rotation");
-                double x = rot[0], y = rot[1], z = rot[2], w = rot[3];
-                var half = (speed * dt) / 2.0;
-                var s = Math.Sin(half);
-                var c = Math.Cos(half);
-                row.SetField(CoreComponents.Transform, "rotation", new float[]
+                if (!chunk.TryGetColumn(Spin, out var spinCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
                 {
-                    (float)(c * x + s * z),
-                    (float)(c * y + s * w),
-                    (float)(c * z - s * x),
-                    (float)(c * w - s * y),
-                });
+                    return;
+                }
+                for (var i = from; i < to; i++)
+                {
+                    var spin = spinCol.Get<VgSpinComponent>(i);
+                    var tx = txCol.Get<TransformData>(i);
+                    var delta = Quaternion.CreateFromAxisAngle(Vector3.UnitY, spin.Speed * dt);
+                    var cur = new Quaternion(tx.Rotation.X, tx.Rotation.Y, tx.Rotation.Z, tx.Rotation.W);
+                    var next = delta * cur;
+                    txCol.Set(i, tx with { Rotation = new Vector4(next.X, next.Y, next.Z, next.W) });
+                }
             });
         });
 
@@ -106,23 +129,29 @@ public static class Game
         run: static ctx =>
         {
             var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
-            ctx.Query("q").ForEach((_, row) =>
+            ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
-                var minRadius = (double)row.GetField<float>(OrbitCamera, "minRadius");
-                var maxRadius = (double)row.GetField<float>(OrbitCamera, "maxRadius");
-                var height = (double)row.GetField<float>(OrbitCamera, "height");
-                var orbitSpeed = (double)row.GetField<float>(OrbitCamera, "orbitSpeed");
-                var zoomSpeed = (double)row.GetField<float>(OrbitCamera, "zoomSpeed");
-                var targetY = (double)row.GetField<float>(OrbitCamera, "targetY");
-
-                var angle = Math.Sin(elapsed * orbitSpeed) * 0.85;
-                var zoom = 0.5 - 0.5 * Math.Cos(elapsed * zoomSpeed);
-                var radius = minRadius + (maxRadius - minRadius) * zoom;
-                var ex = Math.Sin(angle) * radius;
-                var ey = height + 5.2 * zoom;
-                var ez = Math.Cos(angle) * radius + 4.0;
-                row.SetField(CoreComponents.Transform, "translation", new float[] { (float)ex, (float)ey, (float)ez });
-                row.SetField(CoreComponents.Transform, "rotation", LookAtQuat(ex, ey, ez, 0.0, targetY, -18.0));
+                if (!chunk.TryGetColumn(OrbitCamera, out var camCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
+                {
+                    return;
+                }
+                for (var i = from; i < to; i++)
+                {
+                    var cam = camCol.Get<VgOrbitCameraComponent>(i);
+                    var tx = txCol.Get<TransformData>(i);
+                    var angle = Math.Sin(elapsed * cam.OrbitSpeed) * 0.85;
+                    var zoom = 0.5 - 0.5 * Math.Cos(elapsed * cam.ZoomSpeed);
+                    var radius = cam.MinRadius + (cam.MaxRadius - cam.MinRadius) * zoom;
+                    var ex = Math.Sin(angle) * radius;
+                    var ey = cam.Height + 5.2 * zoom;
+                    var ez = Math.Cos(angle) * radius + 4.0;
+                    txCol.Set(i, tx with
+                    {
+                        Translation = new Vector3((float)ex, (float)ey, (float)ez),
+                        Rotation = LookAtQuat(ex, ey, ez, 0.0, cam.TargetY, -18.0),
+                    });
+                }
             });
         });
 
@@ -154,45 +183,38 @@ public static class Game
                 }
             }
 
-            void SpawnInst(uint mesh, float[] translation, float[] scale, uint? material = null, float spinSpeed = 0f)
+            void SpawnInst(uint mesh, Vector3 translation, Vector3 scale, uint? material = null, float spinSpeed = 0f)
             {
-                var yaw = NextRng() * Math.PI * 2.0;
-                var rot = new float[] { 0f, (float)Math.Sin(yaw * 0.5), 0f, (float)Math.Cos(yaw * 0.5) };
+                var yaw = (float)(NextRng() * Math.PI * 2.0);
+                var q = Quaternion.CreateFromAxisAngle(Vector3.UnitY, yaw);
                 var meshInit = material.HasValue
                     ? MeshRendererComponents.MeshRenderer.Init(("mesh", mesh), ("material", material.Value))
                     : MeshRendererComponents.MeshRenderer.Init(("mesh", mesh));
-                var txInit = CoreComponents.Transform.Init(
-                    ("translation", translation),
-                    ("scale", scale),
-                    ("rotation", rot));
+                var txInit = CoreComponents.Transform.Init(new TransformData(translation, new Vector4(q.X, q.Y, q.Z, q.W), scale));
                 if (spinSpeed != 0f)
-                {
-                    w.Spawn(meshInit, txInit, Spin.Init(("speed", spinSpeed)));
-                }
+                    w.Spawn(meshInit, txInit, Spin.Init(new VgSpinComponent { Speed = spinSpeed }));
                 else
-                {
                     w.Spawn(meshInit, txInit);
-                }
             }
 
             // 1. Grand Plaza Terrace Extension & Elevated Tiers (4 structural decks)
-            SpawnInst(boxMesh, [0f, -0.35f, -34f], [110f, 0.4f, 96f], floorMat);
-            SpawnInst(boxMesh, [0f, 2.4f, -44f], [64f, 0.5f, 22f], floorMat);
-            SpawnInst(boxMesh, [-32f, 3.6f, -24f], [14f, 0.5f, 42f], floorMat);
-            SpawnInst(boxMesh, [32f, 3.6f, -24f], [14f, 0.5f, 42f], floorMat);
+            SpawnInst(boxMesh, new Vector3(0f, -0.35f, -34f), new Vector3(110f, 0.4f, 96f), floorMat);
+            SpawnInst(boxMesh, new Vector3(0f, 2.4f, -44f), new Vector3(64f, 0.5f, 22f), floorMat);
+            SpawnInst(boxMesh, new Vector3(-32f, 3.6f, -24f), new Vector3(14f, 0.5f, 42f), floorMat);
+            SpawnInst(boxMesh, new Vector3(32f, 3.6f, -24f), new Vector3(14f, 0.5f, 42f), floorMat);
 
             // 2. Multi-Layer HZB Occluder Walls & Colonnade Arch Pillars (24 architectural occluders)
             for (var i = 0; i < 6; i++)
             {
                 var z = -6f - i * 10f;
-                SpawnInst(boxMesh, [-14f, 3.2f, z], [1.6f, 6.8f, 1.6f], wallMat);
-                SpawnInst(boxMesh, [14f, 3.2f, z], [1.6f, 6.8f, 1.6f], wallMat);
+                SpawnInst(boxMesh, new Vector3(-14f, 3.2f, z), new Vector3(1.6f, 6.8f, 1.6f), wallMat);
+                SpawnInst(boxMesh, new Vector3(14f, 3.2f, z), new Vector3(1.6f, 6.8f, 1.6f), wallMat);
             }
             for (var i = 0; i < 6; i++)
             {
                 var z = -12f - i * 9f;
-                SpawnInst(boxMesh, [-24f, 4.4f, z], [5.2f, 5.4f, 0.7f], wallMat);
-                SpawnInst(boxMesh, [24f, 4.4f, z], [5.2f, 5.4f, 0.7f], wallMat);
+                SpawnInst(boxMesh, new Vector3(-24f, 4.4f, z), new Vector3(5.2f, 5.4f, 0.7f), wallMat);
+                SpawnInst(boxMesh, new Vector3(24f, 4.4f, z), new Vector3(5.2f, 5.4f, 0.7f), wallMat);
             }
 
             // 3. Dense Multi-Tier Cluster DAG Sculpture Array (14 x 12 = 168 ground & mid-tier sculptures)
@@ -206,8 +228,8 @@ public static class Game
                     {
                         SpawnInst(
                             (row + col) % 2 == 0 ? knotMesh : sphereMesh,
-                            [(float)(x * 4.2), (float)(5.2 + (row % 3) * 1.4), (float)(-36.0 - row * 2.2)],
-                            [1.6f, 1.6f, 1.6f],
+                            new Vector3((float)(x * 4.2), (float)(5.2 + (row % 3) * 1.4), (float)(-36.0 - row * 2.2)),
+                            new Vector3(1.6f),
                             null,
                             (row + col) % 2 == 0 ? 0.35f : -0.3f);
                         continue;
@@ -216,7 +238,7 @@ public static class Game
                     var s = (float)(0.85 + NextRng() * 0.85);
                     var tierY = Math.Abs(x) > 25.0 ? 4.8f : z < -34.0 ? 3.8f : 1.05f * s;
                     var spin = (row + col) % 4 == 0 ? (isKnot ? 0.42f : -0.35f) : 0f;
-                    SpawnInst(isKnot ? knotMesh : sphereMesh, [(float)x, tierY, (float)z], [s, s, s], null, spin);
+                    SpawnInst(isKnot ? knotMesh : sphereMesh, new Vector3((float)x, tierY, (float)z), new Vector3(s), null, spin);
                 }
             }
 
@@ -233,8 +255,8 @@ public static class Game
                 var y = (float)(ring == 0 ? 4.2 + (idx % 4) * 1.6 : 6.5 + (idx % 5) * 2.1);
                 SpawnInst(
                     i % 2 == 0 ? knotMesh : sphereMesh,
-                    [(float)x, y, (float)z],
-                    [s, s, s],
+                    new Vector3((float)x, y, (float)z),
+                    new Vector3(s),
                     null,
                     i % 3 == 0 ? 0.25f : 0f);
             }

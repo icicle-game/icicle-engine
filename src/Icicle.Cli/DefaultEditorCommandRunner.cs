@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor;
@@ -109,7 +110,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
 
         var initialW = launch.Window?.Width ?? DefaultServeWidth;
         var initialH = launch.Window?.Height ?? DefaultServeHeight;
-        var baseWrap = _options.WrapHost ?? CliRenderHost.Wrap;
+        var baseWrap = _options.WrapHost ?? NativeRenderHostAdapter.Wrap;
         var appLaunch = launch.App with
         {
             GamePath = target.GamePath,
@@ -121,53 +122,64 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
         if (launch.Window is null)
         {
             HttpServing? httpServer = null;
+            var frameQueue = Channel.CreateBounded<Action<double>>(new BoundedChannelOptions(1)
+            {
+                FullMode = BoundedChannelFullMode.DropOldest,
+                SingleReader = true,
+            });
             await using var appHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
             {
                 Launch = appLaunch,
                 Editor = BuildEditorPlugin,
                 ReadOnly = launch.ReadOnly,
                 Paused = true,
-                RequestFrame = static _ => { },
+                RequestFrame = cb => frameQueue.Writer.TryWrite(cb),
                 SystemFiles = systemFiles,
                 UserThemesDir = UserConfigPaths.UserThemesDir(configDir),
                 OnAppsChanged = () => httpServer?.AppsChanged(),
             }, cancellationToken).ConfigureAwait(false);
 
-            // Pause the headless Editor driver after an initial frame so HTTP RPCs never collide with a background timer step.
-            var editorClient = new ProtocolClient(appHost.Connect(EditorPlugin.EditorApp));
-            await editorClient.CallAsync("app.pause", new JsonObject(), cancellationToken).ConfigureAwait(false);
-            if (appHost.Apps().Any(static a => string.Equals(a.AppId, PanelCatalog.EditedApp, StringComparison.Ordinal)))
+            try
             {
-                var mainClient = new ProtocolClient(appHost.Connect(PanelCatalog.EditedApp));
-                await mainClient.CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
-            }
-            await editorClient.CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
+                // Step main once, then drain the single channel-queued initial Editor frame before exposing RPCs.
+                if (appHost.Apps().Any(static a => string.Equals(a.AppId, PanelCatalog.EditedApp, StringComparison.Ordinal)))
+                {
+                    var mainClient = new ProtocolClient(appHost.Connect(PanelCatalog.EditedApp));
+                    await mainClient.CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
+                }
+                if (frameQueue.Reader.TryRead(out var initialFrame))
+                    initialFrame(0.0);
 
-            if (launch.Http is not null)
-            {
-                httpServer = await InspectionTransport.ServeHttpAsync(appHost, launch.Http, cancellationToken).ConfigureAwait(false);
-                try
+                if (launch.Http is not null)
                 {
-                    await WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
-                    await WaitForCancellationOrCloseAsync(httpServer.Closed, cancellationToken).ConfigureAwait(false);
+                    httpServer = await InspectionTransport.ServeHttpAsync(appHost, launch.Http, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
+                        await WaitForCancellationOrCloseAsync(httpServer.Closed, cancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        var closing = httpServer;
+                        httpServer = null;
+                        if (closing is not null)
+                            await closing.CloseAsync().ConfigureAwait(false);
+                    }
+                    return 0;
                 }
-                finally
-                {
-                    var closing = httpServer;
-                    httpServer = null;
-                    if (closing is not null)
-                        await closing.CloseAsync().ConfigureAwait(false);
-                }
+
+                await InspectionTransport.ServeStdioLinesAsync(
+                    appHost,
+                    io.EffectiveStdin,
+                    io.Stdout,
+                    launch.ReadOnly,
+                    cancellationToken).ConfigureAwait(false);
                 return 0;
             }
-
-            await InspectionTransport.ServeStdioLinesAsync(
-                appHost,
-                io.EffectiveStdin,
-                io.Stdout,
-                launch.ReadOnly,
-                cancellationToken).ConfigureAwait(false);
-            return 0;
+            finally
+            {
+                frameQueue.Writer.TryComplete();
+            }
         }
 
         var win = launch.Window;

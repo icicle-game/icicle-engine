@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="src/**/*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Icicle.Core/Icicle.Core.csproj" />
+    <ProjectReference Include="../../src/Icicle.Physics/Icicle.Physics.csproj" />
+    <ProjectReference Include="../../src/Icicle.Physics.Bepu/Icicle.Physics.Bepu.csproj" />
+    <ProjectReference Include="../../src/Icicle.Render/Icicle.Render.csproj" />
+    <ProjectReference Include="../../src/Icicle.Generators/Icicle.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

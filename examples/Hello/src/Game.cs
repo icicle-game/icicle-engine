@@ -21,6 +21,6 @@ public static class Game
                 ["clear"] = "color",
                 ["clearColor"] = new float[] { 0.55f, 0.8f, 0.95f, 1f },
             });
-            ctx.World.Spawn([.. cam, CoreComponents.Transform.Init()]);
+            ctx.World.Spawn([.. cam, CoreComponents.Transform.Init(TransformData.Identity)]);
         });
 }

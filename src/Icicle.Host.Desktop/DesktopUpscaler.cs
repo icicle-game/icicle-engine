@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 using Icicle.Core;
 using Icicle.Gpu;
+using Icicle.Render.Upscale;
+using RenderUpscalerConfig = Icicle.Render.Upscale.NativeUpscalerConfig;
 
 namespace Icicle.Host.Desktop;
 
@@ -61,7 +63,7 @@ public sealed record NativeUpscalerInputs(
 /// <c>"auto"</c> so it falls back to <see cref="UpscaleKind.Tsr"/>), and executes zero-copy Vulkan interop with a
 /// 3-frame in-flight ring buffer.
 /// </summary>
-public sealed class DesktopUpscaler
+public sealed class DesktopUpscaler : INativeUpscaler
 {
     public const string BuiltinVulkanComputeLib = "builtin-vulkan-compute";
     public const int InFlightRingSize = 3;
@@ -92,6 +94,7 @@ public sealed class DesktopUpscaler
     private readonly IDesktopNativeAddon _addon;
     private readonly string _preference;
     private readonly NativeUpscalerProbeEntry? _selected;
+    private readonly NativeUpscalerCapabilities _renderCapabilities;
 
     private DesktopUpscaler(IDesktopNativeAddon addon, string preference, NativeUpscalerProbeEntry? selected)
     {
@@ -112,10 +115,17 @@ public sealed class DesktopUpscaler
                 selected.PreservesAlpha,
                 selected.RequiresCameraParams)
             : FallbackCapabilities;
+        _renderCapabilities = new NativeUpscalerCapabilities(
+            Temporal: Capabilities.Temporal,
+            SupportsReactiveMask: Capabilities.SupportsReactiveMask,
+            SupportsSharpness: Capabilities.SupportsSharpness,
+            PreservesAlpha: Capabilities.PreservesAlpha,
+            RequiresCameraParams: Capabilities.RequiresCameraParams);
     }
 
     public UpscaleKind Kind { get; }
     public UpscalerCapabilities Capabilities { get; }
+    NativeUpscalerCapabilities INativeUpscaler.Capabilities => _renderCapabilities;
 
     public static VulkanProbeResult ProbeVulkan(IDesktopNativeAddon? addon = null) =>
         (addon ?? DesktopNativeAddon.Load()).ProbeVulkan();
@@ -322,6 +332,17 @@ public sealed class DesktopUpscaler
         return new DesktopUpscalerContext(_addon, device, contextId, vulkan);
     }
 
+    INativeUpscalerContext INativeUpscaler.CreateContext(IGpuDevice device, RenderUpscalerConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return CreateContext(device, new NativeUpscalerConfig(
+            config.RenderSize,
+            config.DisplaySize,
+            config.Quality,
+            config.Hdr,
+            config.DepthInverted));
+    }
+
     private static string QualityWireName(UpscaleQuality q) => q switch
     {
         UpscaleQuality.NativeAA => "native",
@@ -360,7 +381,7 @@ public sealed class DesktopUpscaler
 }
 
 /// <summary>Live native upscaler context holding cached Vulkan image views and a 3-frame in-flight ring buffer.</summary>
-public sealed class DesktopUpscalerContext : IDisposable
+public sealed class DesktopUpscalerContext : INativeUpscalerContext
 {
     private sealed record CachedView(IGpuTextureView View, ulong Image, ulong ViewHandle);
 
@@ -393,6 +414,29 @@ public sealed class DesktopUpscalerContext : IDisposable
     }
 
     public bool IsDisposed => Volatile.Read(ref _destroyed) != 0;
+
+    bool INativeUpscalerContext.Evaluate(NativeUpscalerDispatchInputs inputs)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        return Evaluate(new NativeUpscalerInputs(
+            RenderSize: inputs.RenderSize,
+            DisplaySize: inputs.DisplaySize,
+            JitterPx: inputs.JitterPx,
+            MotionVectorScale: inputs.MotionVectorScale,
+            DeltaTimeMs: (float)inputs.DeltaTimeMs,
+            PreExposure: inputs.PreExposure,
+            ExposureScale: inputs.ExposureScale,
+            ResetHistory: inputs.ResetHistory,
+            CameraNear: inputs.CameraNear,
+            CameraFar: inputs.CameraFar,
+            CameraFovY: inputs.CameraFovY,
+            Color: inputs.Color,
+            Output: inputs.Output,
+            Depth: inputs.Depth,
+            MotionVectors: inputs.MotionVectors,
+            ReactiveMask: inputs.ReactiveMask,
+            Sharpness: inputs.Sharpness));
+    }
 
     public bool Evaluate(NativeUpscalerInputs inputs)
     {

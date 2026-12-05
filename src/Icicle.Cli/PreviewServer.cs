@@ -304,18 +304,26 @@ public sealed class PreviewServer : IAsyncDisposable
             return;
         }
 
+        const int StreamBufferSize = 65536;
         try
         {
-            var data = await File.ReadAllBytesAsync(servePath, ct).ConfigureAwait(false);
+            await using var stream = new FileStream(
+                servePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite,
+                StreamBufferSize,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            var length = stream.Length;
             res.StatusCode = 200;
             res.ContentType = contentType;
             if (contentEncoding is not null)
                 res.Headers["Content-Encoding"] = contentEncoding;
             if (addVary)
                 res.Headers["Vary"] = "Accept-Encoding";
-            res.ContentLength64 = data.Length;
-            if (!isHead && data.Length > 0)
-                await res.OutputStream.WriteAsync(data, ct).ConfigureAwait(false);
+            res.ContentLength64 = length;
+            if (!isHead && length > 0)
+                await stream.CopyToAsync(res.OutputStream, StreamBufferSize, ct).ConfigureAwait(false);
             res.Close();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

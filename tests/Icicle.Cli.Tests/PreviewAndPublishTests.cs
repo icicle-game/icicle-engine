@@ -144,6 +144,11 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         var aotCsproj = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, aot: true, includeImporters: false);
         Assert.Contains("<PublishAot>true</PublishAot>", aotCsproj);
+        Assert.Contains("<StripSymbols>true</StripSymbols>", aotCsproj);
+        Assert.Contains("<InvariantGlobalization>true</InvariantGlobalization>", aotCsproj);
+        Assert.Contains("<DebuggerSupport>false</DebuggerSupport>", aotCsproj);
+        Assert.Contains("<EventSourceSupport>false</EventSourceSupport>", aotCsproj);
+        Assert.Contains("Icicle.Generators.csproj", aotCsproj);
         Assert.DoesNotContain("Icicle.Importers.csproj", aotCsproj);
         Assert.Contains("<AssemblyName>MyGame</AssemblyName>", aotCsproj);
         Assert.Contains("Link=\"game/sub/Helper.cs\"", aotCsproj);
@@ -151,6 +156,8 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         var jitCsproj = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, aot: false, includeImporters: true);
         Assert.Contains("<SelfContained>true</SelfContained>", jitCsproj);
+        Assert.Contains("<PublishTrimmed>true</PublishTrimmed>", jitCsproj);
+        Assert.Contains("<InvariantGlobalization>true</InvariantGlobalization>", jitCsproj);
         Assert.DoesNotContain("<PublishAot>true</PublishAot>", jitCsproj);
         Assert.Contains("Icicle.Importers.csproj", jitCsproj);
 
@@ -158,9 +165,21 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("Sdk=\"Microsoft.NET.Sdk.WebAssembly\"", webCsproj);
         Assert.Contains("<UseMonoRuntime>true</UseMonoRuntime>", webCsproj);
         Assert.Contains("<OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>", webCsproj);
+        Assert.Contains("<InvariantGlobalization>true</InvariantGlobalization>", webCsproj);
+        Assert.Contains("<DebuggerSupport>false</DebuggerSupport>", webCsproj);
+        Assert.Contains("<EventSourceSupport>false</EventSourceSupport>", webCsproj);
+        Assert.Contains("<RunAOTCompilation>true</RunAOTCompilation>", webCsproj);
+        Assert.Contains("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", webCsproj);
+        Assert.DoesNotContain("<WasmEnableThreads>", webCsproj);
         Assert.Contains("Icicle.Host.Browser.csproj", webCsproj);
+        Assert.Contains("Icicle.Generators.csproj", webCsproj);
         Assert.DoesNotContain("<RuntimeIdentifier>", webCsproj);
         Assert.DoesNotContain("Icicle.Importers.csproj", webCsproj);
+
+        var webFastThreaded = Publish.GenerateWebCsproj("MyGame", repo, codeDir, sources, includeImporters: false, profile: PublishProfile.Fast, threads: true);
+        Assert.Contains("<RunAOTCompilation>false</RunAOTCompilation>", webFastThreaded);
+        Assert.DoesNotContain("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", webFastThreaded);
+        Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", webFastThreaded);
 
         var html = Publish.GenerateWebIndexHtml("A <B> & \"C\"");
         Assert.Contains("<title>A &lt;B&gt; &amp; &quot;C&quot;</title>", html);
@@ -170,10 +189,14 @@ public sealed class PreviewAndPublishTests : IDisposable
         var deskProg = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo");
         Assert.Contains("global::Demo.Game.CreatePlugin()", deskProg);
         Assert.Contains("OpenBundledProjectAsync", deskProg);
+        Assert.Contains("NativeRenderHostAdapter.Wrap", deskProg);
+        Assert.DoesNotContain("Upscaler => null", deskProg);
 
         var webProg = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", "assets", "src", "assets/scenes/main.scene");
         Assert.Contains("[JSExport]", webProg);
         Assert.Contains("BrowserBakedAssets.LoadAsync", webProg);
+        Assert.Contains("BrowserRenderHostAdapter", webProg);
+        Assert.DoesNotContain(".ToDictionary(", webProg);
         Assert.Contains("assets/scenes/main.scene", webProg);
     }
 
@@ -211,6 +234,67 @@ public sealed class PreviewAndPublishTests : IDisposable
         var empty = Path.Combine(dir, "Empty.cs");
         File.WriteAllText(empty, "public static class Empty { }");
         Assert.Throws<IcicleError>(() => Publish.DiscoverGameEntryExpression([empty], empty));
+
+        var tricky = Path.Combine(dir, "Tricky.cs");
+        File.WriteAllText(tricky, """
+            namespace Demo.Sub
+            {
+                public static class Decoy
+                {
+                    /* {
+                       public static Icicle.Core.IPlugin CreatePlugin() => null!;
+                    */
+                    public const string Fake = "public static IPlugin CreatePlugin() { }";
+                }
+
+                public static class RealEntry
+                {
+                    public static Icicle.Core.IPlugin CreatePlugin() => new Icicle.Core.PluginDefinition("real");
+                }
+            }
+            """);
+        Assert.Equal("global::Demo.Sub.RealEntry.CreatePlugin()", Publish.DiscoverGameEntryExpression([tricky], tricky));
+    }
+
+    [Fact]
+    public void PublishDetectsMinimalPluginsAndSkipsUnusedFontsPhysicsAudioUi()
+    {
+        var projDir = CreateMinimalCSharpProject("lean-proj");
+        var sources = Publish.CollectCSharpSources(Path.Combine(projDir, "src"));
+        var assetsDir = Path.Combine(projDir, "assets");
+
+        var lean = Publish.DetectFeatures(sources, assetsDir);
+        Assert.False(lean.Audio);
+        Assert.False(lean.Physics);
+        Assert.False(lean.Ui);
+        Assert.False(lean.Fonts);
+
+        var leanWeb = Publish.GenerateWebCsproj("Lean", "/repo", Path.Combine(projDir, "src"), sources, features: lean);
+        Assert.DoesNotContain("Icicle.UI.csproj", leanWeb);
+        Assert.DoesNotContain("Icicle.Text.Fonts.csproj", leanWeb);
+        Assert.DoesNotContain("Icicle.Audio.csproj", leanWeb);
+        Assert.DoesNotContain("Icicle.Physics.csproj", leanWeb);
+        Assert.DoesNotContain("Icicle.Physics.Bepu.csproj", leanWeb);
+
+        var withFonts = Publish.DetectFeatures(sources, assetsDir, includeFonts: true);
+        Assert.True(withFonts.Fonts);
+        Assert.False(withFonts.Ui);
+        Assert.Contains("Icicle.Text.Fonts.csproj", Publish.GenerateWebCsproj("Lean", "/repo", Path.Combine(projDir, "src"), sources, features: withFonts));
+        Assert.Contains("BuiltInFonts.Register();", Publish.GenerateWebProgram("global::SampleGame.CreatePlugin()", features: withFonts));
+
+        File.WriteAllText(Path.Combine(assetsDir, "scenes", "main.scene"), """
+            id = "sc00000001"
+            format = "icicle.scene@1"
+            [entities.components."icicle.RigidBody"]
+            kind = "dynamic"
+            [entities.components."icicle.AudioSource"]
+            volume = 1.0
+            """);
+        var detected = Publish.DetectFeatures(sources, assetsDir);
+        Assert.True(detected.Physics);
+        Assert.True(detected.Audio);
+        Assert.False(detected.Ui);
+        Assert.False(detected.Fonts);
     }
 
     [Fact]
@@ -264,10 +348,13 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "FTL.txt")));
         Assert.Contains("-p:PublishAot=true", capturedArgs!);
         Assert.Contains("-p:UseArtifactsOutput=true", capturedArgs!);
-        Assert.Contains(capturedArgs!, static a => a.StartsWith("-p:ArtifactsPath=", StringComparison.Ordinal));
+        var expectedCache = Path.Combine(projDir, ".icicle", "publish-cache", "desktop-release");
+        Assert.Contains($"-p:ArtifactsPath={expectedCache}", capturedArgs!);
         Assert.Contains("--help", Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo"));
         Assert.Contains("Link=\"game/SampleGame.cs\"", capturedCsproj);
         Assert.Contains("Icicle.Host.Desktop.csproj", capturedCsproj);
+        Assert.DoesNotContain("Icicle.UI.csproj", capturedCsproj);
+        Assert.DoesNotContain("Icicle.Text.Fonts.csproj", capturedCsproj);
 
         // Temp staging directory must be completely removed.
         Assert.Single(seenTempDirs);
@@ -282,6 +369,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         string? capturedCsproj = null;
         string? seenTempDir = null;
 
+        IReadOnlyList<string>? capturedWebArgs = null;
         var result = await Publish.PublishProjectAsync(new PublishProjectOptions
         {
             ProjectDir = projDir,
@@ -289,9 +377,11 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = outDir,
             Name = "web-demo",
             Bake = true,
+            Aot = false,
             RunProcess = async (file, args, workDir, ct) =>
             {
                 Assert.Equal("dotnet", file);
+                capturedWebArgs = args;
                 seenTempDir = workDir;
                 capturedCsproj = await File.ReadAllTextAsync(args[1], ct);
                 var oIdx = args.ToList().IndexOf("-o");
@@ -317,6 +407,8 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "HarfBuzz-MIT.txt")));
 
         Assert.Contains("<UseMonoRuntime>true</UseMonoRuntime>", capturedCsproj);
+        Assert.Contains("<RunAOTCompilation>false</RunAOTCompilation>", capturedCsproj);
+        Assert.Contains($"-p:ArtifactsPath={Path.Combine(projDir, ".icicle", "publish-cache", "web-fast")}", capturedWebArgs!);
         Assert.DoesNotContain("<RuntimeIdentifier>", capturedCsproj);
         Assert.False(Directory.Exists(seenTempDir));
 

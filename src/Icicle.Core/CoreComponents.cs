@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.Json.Nodes;
 
 namespace Icicle.Core;
@@ -13,6 +14,19 @@ public interface IHierarchy
 /// <summary>Core built-in Component definitions shared across engine subsystems.</summary>
 public static class CoreComponents
 {
+    private static readonly ComponentSchema TransformSchema = ComponentSchema.Create(
+        ("translation", FieldSchema.Vec3f.Animatable().Unit("m").Label("Position")),
+        ("rotation", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 0f, 1f }).Animatable(asRotation: true)),
+        ("scale", FieldSchema.Vec3f.Default(new[] { 1f, 1f, 1f }).Animatable()));
+
+    private static readonly int TxTransOff = TransformSchema.GetField("translation").WordOffset;
+    private static readonly int TxRotOff = TransformSchema.GetField("rotation").WordOffset;
+    private static readonly int TxScaleOff = TransformSchema.GetField("scale").WordOffset;
+    private static readonly uint TxRotWMask = TransformSchema.GetField("rotation").Field.Mask![3];
+    private static readonly uint TxScaleXMask = TransformSchema.GetField("scale").Field.Mask![0];
+    private static readonly uint TxScaleYMask = TransformSchema.GetField("scale").Field.Mask![1];
+    private static readonly uint TxScaleZMask = TransformSchema.GetField("scale").Field.Mask![2];
+
     /// <summary>Makes an Entity a child of <c>parent</c>; mutate via Spawn/Insert/Remove.</summary>
     public static ComponentDefinition ChildOf { get; } = ComponentDefinition.Define(
         "icicle.ChildOf",
@@ -33,11 +47,44 @@ public static class CoreComponents
         derived: true);
 
     /// <summary>Local translation (m), unit quaternion rotation [x,y,z,w], and scale relative to parent.</summary>
-    public static ComponentDefinition Transform { get; } = ComponentDefinition.Define(
+    public static ComponentDefinition<TransformData> Transform { get; } = ComponentDefinition.Define(
         "icicle.Transform",
-        ComponentSchema.Create(
-            ("translation", FieldSchema.Vec3f.Animatable().Unit("m").Label("Position")),
-            ("rotation", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 0f, 1f }).Animatable(asRotation: true)),
-            ("scale", FieldSchema.Vec3f.Default(new[] { 1f, 1f, 1f }).Animatable())),
+        TransformSchema,
+        readRow: static (words, baseWord) =>
+        {
+            var tb = baseWord + TxTransOff;
+            var rb = baseWord + TxRotOff;
+            var sb = baseWord + TxScaleOff;
+            return new TransformData(
+                new Vector3(
+                    BitConverter.UInt32BitsToSingle(words[tb]),
+                    BitConverter.UInt32BitsToSingle(words[tb + 1]),
+                    BitConverter.UInt32BitsToSingle(words[tb + 2])),
+                new Vector4(
+                    BitConverter.UInt32BitsToSingle(words[rb]),
+                    BitConverter.UInt32BitsToSingle(words[rb + 1]),
+                    BitConverter.UInt32BitsToSingle(words[rb + 2]),
+                    BitConverter.UInt32BitsToSingle(words[rb + 3] ^ TxRotWMask)),
+                new Vector3(
+                    BitConverter.UInt32BitsToSingle(words[sb] ^ TxScaleXMask),
+                    BitConverter.UInt32BitsToSingle(words[sb + 1] ^ TxScaleYMask),
+                    BitConverter.UInt32BitsToSingle(words[sb + 2] ^ TxScaleZMask)));
+        },
+        writeRow: static (Span<uint> words, int baseWord, in TransformData value) =>
+        {
+            var tb = baseWord + TxTransOff;
+            var rb = baseWord + TxRotOff;
+            var sb = baseWord + TxScaleOff;
+            words[tb] = BitConverter.SingleToUInt32Bits(value.Translation.X);
+            words[tb + 1] = BitConverter.SingleToUInt32Bits(value.Translation.Y);
+            words[tb + 2] = BitConverter.SingleToUInt32Bits(value.Translation.Z);
+            words[rb] = BitConverter.SingleToUInt32Bits(value.Rotation.X);
+            words[rb + 1] = BitConverter.SingleToUInt32Bits(value.Rotation.Y);
+            words[rb + 2] = BitConverter.SingleToUInt32Bits(value.Rotation.Z);
+            words[rb + 3] = BitConverter.SingleToUInt32Bits(value.Rotation.W) ^ TxRotWMask;
+            words[sb] = BitConverter.SingleToUInt32Bits(value.Scale.X) ^ TxScaleXMask;
+            words[sb + 1] = BitConverter.SingleToUInt32Bits(value.Scale.Y) ^ TxScaleYMask;
+            words[sb + 2] = BitConverter.SingleToUInt32Bits(value.Scale.Z) ^ TxScaleZMask;
+        },
         requires: [GlobalTransform]);
 }

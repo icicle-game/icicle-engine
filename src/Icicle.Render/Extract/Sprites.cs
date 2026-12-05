@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -7,6 +8,27 @@ using Icicle.Render.Pools;
 using Icicle.Render.Sprites;
 
 namespace Icicle.Render.Extract;
+
+/// <summary>Strongly-typed unmanaged <c>icicle.Sprite</c> component row value.</summary>
+public struct SpriteRow
+{
+    public uint Source;
+    public uint Texture;
+    public uint Image;
+    public Vector4 Rect;
+    public Vector4 Color;
+    public Vector2 Size;
+    public Vector2 Anchor;
+    public uint Flags;
+    public uint Material;
+
+    public static SpriteRow Default => new()
+    {
+        Rect = new Vector4(0f, 0f, 1f, 1f),
+        Color = Vector4.One,
+        Anchor = new Vector2(0.5f, 0.5f),
+    };
+}
 
 /// <summary>A named Sorting Layer and its Sort Axis: the direction along which positions draw later.</summary>
 public sealed record SortingLayer(string Name, float[] Axis);
@@ -290,18 +312,77 @@ public static class SpriteComponents
         ComponentSchema.Create(("layer", FieldSchema.U32), ("order", FieldSchema.I32)),
         requires: [SortKey]);
 
-    public static ComponentDefinition Sprite { get; } = ComponentDefinition.Define(
+    private static readonly ComponentSchema SpriteSchema = ComponentSchema.Create(
+        ("source", FieldSchema.EnumOf("texture", "image")),
+        ("texture", FieldSchema.AssetRef("icicle.texture")),
+        ("image", FieldSchema.U32),
+        ("rect", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 1f, 1f })),
+        ("color", FieldSchema.Vec4f.Default(new[] { 1f, 1f, 1f, 1f }).Color()),
+        ("size", FieldSchema.Vec2f),
+        ("anchor", FieldSchema.Vec2f.Default(new[] { 0.5f, 0.5f })),
+        ("flags", FieldSchema.U32),
+        ("material", FieldSchema.AssetRef("icicle.material")));
+
+    private static readonly int SpSourceOff = SpriteSchema.GetField("source").WordOffset;
+    private static readonly int SpTextureOff = SpriteSchema.GetField("texture").WordOffset;
+    private static readonly int SpImageOff = SpriteSchema.GetField("image").WordOffset;
+    private static readonly int SpRectOff = SpriteSchema.GetField("rect").WordOffset;
+    private static readonly uint[] SpRectMask = SpriteSchema.GetField("rect").Field.Mask!;
+    private static readonly int SpColorOff = SpriteSchema.GetField("color").WordOffset;
+    private static readonly uint[] SpColorMask = SpriteSchema.GetField("color").Field.Mask!;
+    private static readonly int SpSizeOff = SpriteSchema.GetField("size").WordOffset;
+    private static readonly int SpAnchorOff = SpriteSchema.GetField("anchor").WordOffset;
+    private static readonly uint[] SpAnchorMask = SpriteSchema.GetField("anchor").Field.Mask!;
+    private static readonly int SpFlagsOff = SpriteSchema.GetField("flags").WordOffset;
+    private static readonly int SpMaterialOff = SpriteSchema.GetField("material").WordOffset;
+
+    public static ComponentDefinition<SpriteRow> Sprite { get; } = ComponentDefinition.Define(
         "icicle.Sprite",
-        ComponentSchema.Create(
-            ("source", FieldSchema.EnumOf("texture", "image")),
-            ("texture", FieldSchema.AssetRef("icicle.texture")),
-            ("image", FieldSchema.U32),
-            ("rect", FieldSchema.Vec4f.Default(new[] { 0f, 0f, 1f, 1f })),
-            ("color", FieldSchema.Vec4f.Default(new[] { 1f, 1f, 1f, 1f }).Color()),
-            ("size", FieldSchema.Vec2f),
-            ("anchor", FieldSchema.Vec2f.Default(new[] { 0.5f, 0.5f })),
-            ("flags", FieldSchema.U32),
-            ("material", FieldSchema.AssetRef("icicle.material"))),
+        SpriteSchema,
+        readRow: static (words, baseWord) => new SpriteRow
+        {
+            Source = words[baseWord + SpSourceOff],
+            Texture = words[baseWord + SpTextureOff],
+            Image = words[baseWord + SpImageOff],
+            Rect = new System.Numerics.Vector4(
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpRectOff] ^ SpRectMask[0]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpRectOff + 1] ^ SpRectMask[1]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpRectOff + 2] ^ SpRectMask[2]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpRectOff + 3] ^ SpRectMask[3])),
+            Color = new System.Numerics.Vector4(
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpColorOff] ^ SpColorMask[0]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpColorOff + 1] ^ SpColorMask[1]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpColorOff + 2] ^ SpColorMask[2]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpColorOff + 3] ^ SpColorMask[3])),
+            Size = new System.Numerics.Vector2(
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpSizeOff]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpSizeOff + 1])),
+            Anchor = new System.Numerics.Vector2(
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpAnchorOff] ^ SpAnchorMask[0]),
+                BitConverter.UInt32BitsToSingle(words[baseWord + SpAnchorOff + 1] ^ SpAnchorMask[1])),
+            Flags = words[baseWord + SpFlagsOff],
+            Material = words[baseWord + SpMaterialOff],
+        },
+        writeRow: static (Span<uint> words, int baseWord, in SpriteRow v) =>
+        {
+            words[baseWord + SpSourceOff] = v.Source;
+            words[baseWord + SpTextureOff] = v.Texture;
+            words[baseWord + SpImageOff] = v.Image;
+            words[baseWord + SpRectOff] = BitConverter.SingleToUInt32Bits(v.Rect.X) ^ SpRectMask[0];
+            words[baseWord + SpRectOff + 1] = BitConverter.SingleToUInt32Bits(v.Rect.Y) ^ SpRectMask[1];
+            words[baseWord + SpRectOff + 2] = BitConverter.SingleToUInt32Bits(v.Rect.Z) ^ SpRectMask[2];
+            words[baseWord + SpRectOff + 3] = BitConverter.SingleToUInt32Bits(v.Rect.W) ^ SpRectMask[3];
+            words[baseWord + SpColorOff] = BitConverter.SingleToUInt32Bits(v.Color.X) ^ SpColorMask[0];
+            words[baseWord + SpColorOff + 1] = BitConverter.SingleToUInt32Bits(v.Color.Y) ^ SpColorMask[1];
+            words[baseWord + SpColorOff + 2] = BitConverter.SingleToUInt32Bits(v.Color.Z) ^ SpColorMask[2];
+            words[baseWord + SpColorOff + 3] = BitConverter.SingleToUInt32Bits(v.Color.W) ^ SpColorMask[3];
+            words[baseWord + SpSizeOff] = BitConverter.SingleToUInt32Bits(v.Size.X);
+            words[baseWord + SpSizeOff + 1] = BitConverter.SingleToUInt32Bits(v.Size.Y);
+            words[baseWord + SpAnchorOff] = BitConverter.SingleToUInt32Bits(v.Anchor.X) ^ SpAnchorMask[0];
+            words[baseWord + SpAnchorOff + 1] = BitConverter.SingleToUInt32Bits(v.Anchor.Y) ^ SpAnchorMask[1];
+            words[baseWord + SpFlagsOff] = v.Flags;
+            words[baseWord + SpMaterialOff] = v.Material;
+        },
         track: true,
         requires: [CoreComponents.Transform, Sorting, VisibilityComponents.InheritedVisibility]);
 

@@ -1,9 +1,12 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Text;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.IO;
+using Icicle.Render;
+using Icicle.Render.Upscale;
 using Icicle.WebGpu.Native;
 
 namespace Icicle.Host.Native;
@@ -29,7 +32,7 @@ public sealed record NativeHostOptions
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
     public IWindowTextures? WindowTextures { get; init; }
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; init; }
-    public object? Upscaler { get; init; }
+    public INativeUpscaler? Upscaler { get; init; }
 }
 
 /// <summary>Read-only lookup for offscreen Window Textures shared across Apps on one GPU device.</summary>
@@ -87,7 +90,7 @@ public sealed class NativeHost : IHost
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; }
     public IWindowTextures? WindowTextures { get; }
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; }
-    public object? Upscaler { get; }
+    public INativeUpscaler? Upscaler { get; }
 
     public double? Now() =>
         _clock is not null
@@ -106,6 +109,47 @@ public sealed class NativeHost : IHost
             throw new IcicleError(IcicleErrorCodes.BadState, "The Native Host has no Files root configured.");
         return Files.WriteAsync(path, NativePng.Encode(image), cancellationToken);
     }
+}
+
+/// <summary>Shared <see cref="IRenderHost"/> adapter wrapping a <see cref="NativeHost"/> with cached image/font callbacks and native upscaler forwarding.</summary>
+public sealed class NativeRenderHostAdapter : IRenderHost
+{
+    private readonly NativeHost _inner;
+
+    public NativeRenderHostAdapter(NativeHost inner)
+    {
+        ArgumentNullException.ThrowIfNull(inner);
+        _inner = inner;
+        WriteImageAsync = inner.Files is null
+            ? null
+            : (path, image) => inner.WriteImageAsync(path, new RgbaImage(image.Width, image.Height, image.Pixels));
+        FallbackFontAsync = inner.FontFallback is null
+            ? null
+            : text => !string.IsNullOrEmpty(text) && Rune.DecodeFromUtf16(text, out var rune, out _) == System.Buffers.OperationStatus.Done
+                ? inner.FontFallback((uint)rune.Value)
+                : Task.FromResult<HostFontFile?>(null);
+    }
+
+    public static IHost Wrap(NativeHost host) => new NativeRenderHostAdapter(host);
+
+    public string? Name => _inner.Name;
+    public bool SharedMemory => _inner.SharedMemory;
+    public bool Threads => _inner.Threads;
+    public bool CanBlock => _inner.CanBlock;
+    public int CoreBudget => _inner.CoreBudget;
+    public double? Now() => _inner.Now();
+    public double? TimeOrigin => _inner.TimeOrigin;
+    public IHostFiles? Files => _inner.Files;
+    public bool AssignIds => _inner.AssignIds;
+    public IHostInput? Input => _inner.Input;
+    public IHostAudio? Audio => _inner.Audio;
+    public IHostStorage? Storage => _inner.Storage;
+    public Func<Task<IGpuDevice>>? SharedDeviceFactory => _inner.GpuDevice;
+    public string GpuBackend => _inner.GpuBackend;
+    public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets => _inner.PresentationTargets;
+    public Func<string, Icicle.Render.Extract.RgbaImage, Task>? WriteImageAsync { get; }
+    public Func<string, Task<HostFontFile?>>? FallbackFontAsync { get; }
+    public INativeUpscaler? Upscaler => _inner.Upscaler;
 }
 
 /// <summary>Process-wide cache for native Vulkan <see cref="INativeGpu"/> instances by adapter preference.</summary>

@@ -302,6 +302,81 @@ public sealed class McpTests : IDisposable
     }
 
     [Fact]
+    public async Task ReadOnlyServerCachesRpcDiscoverUntilInvalidatedAndDispatchesReadsConcurrently()
+    {
+        var discoverCalls = 0;
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fastWhileSlowBlocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        ProtocolSend send = async (raw, ct) =>
+        {
+            var req = JsonNode.Parse(raw)!.AsObject();
+            var id = req["id"]!.DeepClone();
+            var method = req["method"]!.GetValue<string>();
+            JsonNode result;
+            if (method == "rpc.discover")
+            {
+                Interlocked.Increment(ref discoverCalls);
+                result = new JsonObject
+                {
+                    ["methods"] = new JsonArray
+                    {
+                        (JsonNode?)new JsonObject { ["name"] = "demo.slow", ["x-icicle-effect"] = "read" },
+                        (JsonNode?)new JsonObject { ["name"] = "demo.fast", ["x-icicle-effect"] = "read" },
+                        (JsonNode?)new JsonObject { ["name"] = "demo.write", ["x-icicle-effect"] = "write" },
+                    },
+                };
+            }
+            else if (method == "demo.slow")
+            {
+                firstEntered.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+                result = new JsonObject { ["ok"] = "slow" };
+            }
+            else
+            {
+                if (method == "demo.fast" && firstEntered.Task.IsCompleted)
+                    fastWhileSlowBlocked.TrySetResult();
+                result = new JsonObject { ["ok"] = method };
+            }
+            return JsonUtil.ToCompactJson(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result });
+        };
+
+        var server = new McpServer(new ProtocolClient(send), new McpServerOptions { ReadOnly = true });
+        await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"icicle_call","arguments":{"method":"demo.fast"}}}""");
+        await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"icicle_call","arguments":{"method":"demo.fast"}}}""");
+        Assert.Equal(1, Volatile.Read(ref discoverCalls));
+
+        server.InvalidateDiscoverCache();
+        await server.HandleMessageAsync("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"icicle_call","arguments":{"method":"demo.fast"}}}""");
+        Assert.Equal(2, Volatile.Read(ref discoverCalls));
+
+        // Concurrent read-only stdio dispatch: demo.fast completes while demo.slow is blocked.
+        var ndjson = string.Join("\n",
+        [
+            """{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"icicle_call","arguments":{"method":"demo.slow"}}}""",
+            """{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"icicle_call","arguments":{"method":"demo.fast"}}}""",
+        ]);
+        using var reader = new StringReader(ndjson);
+        var sb = new StringBuilder();
+        using var writer = new StringWriter(sb);
+        var runTask = server.RunStdioAsync(reader, writer);
+        await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fastWhileSlowBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        releaseFirst.TrySetResult();
+        await runTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var ids = sb.ToString()
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(static l => JsonNode.Parse(l)!["id"]!.GetValue<int>())
+            .ToArray();
+        Assert.Equal(2, ids.Length);
+        Assert.Contains(10, ids);
+        Assert.Contains(11, ids);
+    }
+
+    [Fact]
     public async Task RunStdioAsync_HandlesNdjsonLinesAndSkipsNotificationsAndBlankLines()
     {
         var server = new McpServer(EchoClient(_ => new JsonObject()));
@@ -965,10 +1040,8 @@ public sealed class McpTests : IDisposable
         var threaded = Icicle.Mcp.Program.ParseArgs(["my-proj", "--threads", "2"]);
         Assert.Equal(ExecutorMode.Parallel, threaded.App!.ExecutorMode);
 
-        // Custom <module>#<export> executor is accepted.
-        var customExec = Icicle.Mcp.Program.ParseArgs(["my-proj", "--executor", "./exec.dll#Create"]);
-        Assert.Equal("./exec.dll#Create", customExec.App!.CustomExecutor);
-        Assert.Null(customExec.App.ExecutorMode);
+        // Legacy <module>#<export> executor syntax is rejected.
+        Assert.Throws<IcicleError>(() => Icicle.Mcp.Program.ParseArgs(["my-proj", "--executor", "./exec.dll#Create"]));
 
         // --url alone without project or startFlags is valid.
         var urlOnly = Icicle.Mcp.Program.ParseArgs(["--url", "http://127.0.0.1:15710/__icicle/rpc", "--read-only"]);

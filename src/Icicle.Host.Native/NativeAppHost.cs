@@ -7,6 +7,7 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.IO;
+using Icicle.Render.Upscale;
 
 namespace Icicle.Host.Native;
 
@@ -18,7 +19,7 @@ public sealed record LentHostOptions
     public IHostAudio? Audio { get; init; }
     public IHostStorage? Storage { get; init; }
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; init; }
-    public object? Upscaler { get; init; }
+    public INativeUpscaler? Upscaler { get; init; }
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
 }
 

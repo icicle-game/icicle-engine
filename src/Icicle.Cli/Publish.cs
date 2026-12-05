@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Host.Native;
 using Icicle.IO;
@@ -14,6 +13,24 @@ public enum PublishTarget
 {
     Desktop,
     Web,
+}
+
+public enum PublishProfile
+{
+    Release,
+    Fast,
+}
+
+/// <summary>Optional engine plugin subsystems linked into a published bundle.</summary>
+public sealed record PublishFeatures(
+    bool Audio = false,
+    bool Physics = false,
+    bool Ui = false,
+    bool Fonts = false,
+    bool Importers = false)
+{
+    public static PublishFeatures All(bool importers = false) =>
+        new(Audio: true, Physics: true, Ui: true, Fonts: true, Importers: importers);
 }
 
 public sealed record PublishProcessResult(int ExitCode, string Stdout, string Stderr);
@@ -32,14 +49,23 @@ public sealed record PublishProjectOptions
     public required string OutDir { get; init; }
     public string? Name { get; init; }
     public bool Bake { get; init; } = true;
-    /// <summary>When <see langword="true"/> (default), desktop publishing passes <c>-p:PublishAot=true</c>; otherwise <c>-p:SelfContained=true</c>.</summary>
+    /// <summary>When <see langword="true"/> (default), enables NativeAOT on desktop and Wasm AOT on web; <see langword="false"/> activates the <see cref="PublishProfile.Fast"/> profile.</summary>
     public bool Aot { get; init; } = true;
+    /// <summary>Build optimization profile (<see cref="PublishProfile.Release"/> or <see cref="PublishProfile.Fast"/>); defaults from <see cref="Aot"/>.</summary>
+    public PublishProfile? Profile { get; init; }
+    /// <summary>Enables WebAssembly threading (<c>WasmEnableThreads=true</c>) for Web targets.</summary>
+    public bool Threads { get; init; }
+    /// <summary>Forces linking <c>Icicle.Text.Fonts</c> and calling <c>BuiltInFonts.Register()</c> even without detected UI/text usage.</summary>
+    public bool IncludeFonts { get; init; }
     public string? RuntimeIdentifier { get; init; }
     public string? RepoRoot { get; init; }
     public string? NativeBuildDir { get; init; }
     public IPlugin? GamePlugin { get; init; }
     public IReadOnlyList<PluginRef>? ExtraPlugins { get; init; }
     public PublishProcessRunner? RunProcess { get; init; }
+
+    public PublishProfile ResolveProfile() =>
+        !Aot || Profile == PublishProfile.Fast ? PublishProfile.Fast : PublishProfile.Release;
 }
 
 public sealed record PublishProjectResult(
@@ -83,33 +109,54 @@ public static partial class Publish
         "tsconfig.json",
     };
 
-    private static readonly string[] DesktopEngineProjects =
+    private static readonly string[] DesktopBaseEngineProjects =
     [
         "Icicle.Core",
         "Icicle.Gpu",
         "Icicle.Text",
         "Icicle.Render",
-        "Icicle.Audio",
-        "Icicle.Physics",
-        "Icicle.Physics.Bepu",
-        "Icicle.UI",
         "Icicle.IO",
         "Icicle.WebGpu.Native",
         "Icicle.Host.Native",
         "Icicle.Host.Desktop",
     ];
 
-    private static readonly string[] WebEngineProjects =
+    private static readonly string[] WebBaseEngineProjects =
     [
         "Icicle.Core",
         "Icicle.Gpu",
         "Icicle.Text",
         "Icicle.Render",
-        "Icicle.Audio",
-        "Icicle.Physics",
-        "Icicle.Physics.Bepu",
-        "Icicle.UI",
         "Icicle.Host.Browser",
+    ];
+
+    private static readonly string[] AudioCodeTokens =
+    [
+        "Icicle.Audio", "AudioPlugin", "AudioSource", "AudioListener", "AudioVolume", "AudioMixer", "icicle.audio",
+    ];
+
+    private static readonly string[] PhysicsCodeTokens =
+    [
+        "Icicle.Physics", "PhysicsPlugin", "BepuPhysics", "NavPlugin", "RigidBody", "Collider",
+        "CharacterController", "PhysicsJoint", "PhysicsVolume", "NavAgent", "icicle.physics", "icicle.nav",
+    ];
+
+    private static readonly string[] UiCodeTokens =
+    [
+        "Icicle.UI", "UiPlugin", "UiRuntime", "icicle.ui",
+    ];
+
+    private static readonly string[] FontCodeTokens =
+    [
+        "Icicle.Text", "ScreenMessages", "TextEngine", "BuiltInFonts", "SystemParam.Screen", "Screen.Print",
+    ];
+
+    private static readonly string[] PhysicsSceneTokens =
+    [
+        "icicle.RigidBody", "icicle.Collider", "icicle.Velocity", "icicle.CharacterController",
+        "icicle.CharacterMove", "icicle.PhysicsJoint", "icicle.PhysicsVolume", "icicle.BlockingVolume",
+        "icicle.NavAgent", "icicle.NavBoundsVolume", "icicle.NavModifierVolume", "icicle.ConvexHull",
+        "icicle.ExternalForce", "icicle.ExternalImpulse", "icicle.Gravity", "icicle.PhysicsSettings",
     ];
 
     public static string PlatformSlug()
@@ -284,87 +331,71 @@ public static partial class Publish
     }
 
     /// <summary>
+    /// Conservatively detects which optional engine plugins and embedded fonts a Project uses by
+    /// inspecting its <c>.cs</c> sources and <c>.scene</c> files.
+    /// </summary>
+    public static PublishFeatures DetectFeatures(
+        IReadOnlyList<string> sourceFiles,
+        string? assetsDir = null,
+        bool includeImporters = false,
+        bool includeFonts = false)
+    {
+        var audio = false;
+        var physics = false;
+        var ui = false;
+        var fonts = includeFonts;
+
+        foreach (var file in sourceFiles)
+        {
+            if (!File.Exists(file)) continue;
+            var text = File.ReadAllText(file, Encoding.UTF8);
+            if (!audio && ContainsAny(text, AudioCodeTokens)) audio = true;
+            if (!physics && ContainsAny(text, PhysicsCodeTokens)) physics = true;
+            if (!ui && ContainsAny(text, UiCodeTokens)) ui = true;
+            if (!fonts && ContainsAny(text, FontCodeTokens)) fonts = true;
+            if (audio && physics && ui && fonts) break;
+        }
+
+        if (!string.IsNullOrEmpty(assetsDir) && Directory.Exists(assetsDir) && !(audio && physics && ui))
+        {
+            foreach (var sceneFile in Directory.EnumerateFiles(assetsDir, "*.scene", SearchOption.AllDirectories))
+            {
+                var text = File.ReadAllText(sceneFile, Encoding.UTF8);
+                if (!audio && (text.Contains("icicle.Audio", StringComparison.Ordinal) || text.Contains("icicle.audio:", StringComparison.Ordinal)))
+                    audio = true;
+                if (!physics && ContainsAny(text, PhysicsSceneTokens))
+                    physics = true;
+                if (!ui && (text.Contains("icicle.Ui", StringComparison.Ordinal) || text.Contains("icicle.ui", StringComparison.Ordinal)))
+                    ui = true;
+                if (audio && physics && ui) break;
+            }
+        }
+
+        if (ui)
+            fonts = true;
+
+        return new PublishFeatures(audio, physics, ui, fonts, includeImporters);
+    }
+
+    private static bool ContainsAny(string text, string[] tokens)
+    {
+        foreach (var token in tokens)
+        {
+            if (text.Contains(token, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Discovers a zero-reflection C# expression creating the Project's Game <see cref="IPlugin"/>
     /// (<c>CreatePlugin()</c>, <c>Default</c>, or parameterless constructor) so generated published
     /// entry points remain fully NativeAOT-compatible.
     /// </summary>
     public static string DiscoverGameEntryExpression(
         IReadOnlyList<string> sourceFiles,
-        string? entryScriptPath = null)
-    {
-        var stem = string.IsNullOrEmpty(entryScriptPath) ? null : Path.GetFileNameWithoutExtension(entryScriptPath);
-        var candidates = new List<(int Priority, string TypeName, string Expr)>();
-
-        foreach (var file in sourceFiles)
-        {
-            if (!File.Exists(file)) continue;
-            var text = File.ReadAllText(file, Encoding.UTF8);
-            var nsMatch = NamespaceRegex().Match(text);
-            var ns = nsMatch.Success ? nsMatch.Groups[1].Value : null;
-
-            foreach (Match m in TypeDeclRegex().Matches(text))
-            {
-                var modifiers = m.Groups[1].Value;
-                var typeName = m.Groups[2].Value;
-                var bases = m.Groups[3].Value;
-                var fqn = ns is null ? $"global::{typeName}" : $"global::{ns}.{typeName}";
-                var isEntryMatch = !string.IsNullOrEmpty(stem) &&
-                    (string.Equals(typeName, stem, StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(typeName, $"{stem}Plugin", StringComparison.OrdinalIgnoreCase));
-                var basePrio = isEntryMatch ? 0 : 10;
-
-                var body = ExtractTypeBody(text, m.Index + m.Length);
-                if (CreatePluginMethodRegex().IsMatch(body))
-                {
-                    candidates.Add((basePrio + 0, fqn, $"{fqn}.CreatePlugin()"));
-                    continue;
-                }
-                if (DefaultMemberRegex().IsMatch(body))
-                {
-                    candidates.Add((basePrio + 1, fqn, $"{fqn}.Default"));
-                    continue;
-                }
-                var isAbstractOrStatic = modifiers.Contains("abstract", StringComparison.Ordinal) ||
-                                         modifiers.Contains("static", StringComparison.Ordinal);
-                if (!isAbstractOrStatic && ImplementsPluginRegex().IsMatch(bases))
-                {
-                    candidates.Add((basePrio + 2, fqn, $"new {fqn}()"));
-                }
-            }
-        }
-
-        if (candidates.Count == 0)
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"Cannot find a Game IPlugin entry point in \"{entryScriptPath ?? "src"}\".",
-                hint: "Export `public static IPlugin CreatePlugin()`, `public static IPlugin Default`, or a public class implementing IPlugin.");
-        }
-
-        candidates.Sort(static (a, b) =>
-        {
-            var c = a.Priority.CompareTo(b.Priority);
-            return c != 0 ? c : string.CompareOrdinal(a.TypeName, b.TypeName);
-        });
-        return candidates[0].Expr;
-    }
-
-    private static string ExtractTypeBody(string text, int startAfterHeader)
-    {
-        var brace = text.IndexOf('{', startAfterHeader);
-        if (brace < 0) return string.Empty;
-        var depth = 0;
-        for (var i = brace; i < text.Length; i++)
-        {
-            if (text[i] == '{') depth++;
-            else if (text[i] == '}')
-            {
-                depth--;
-                if (depth == 0) return text[(brace + 1)..i];
-            }
-        }
-        return text[(brace + 1)..];
-    }
+        string? entryScriptPath = null) =>
+        RoslynGameLoader.DiscoverEntryExpression(sourceFiles, entryScriptPath);
 
     /// <summary>Generates the temporary self-contained Desktop <c>.csproj</c> (NativeAOT by default).</summary>
     public static string GenerateDesktopCsproj(
@@ -373,8 +404,13 @@ public static partial class Publish
         string codeDir,
         IReadOnlyList<string> sourceFiles,
         bool aot = true,
-        bool includeImporters = false)
+        bool includeImporters = false,
+        PublishFeatures? features = null)
     {
+        var feat = features ?? PublishFeatures.All(includeImporters);
+        if (includeImporters && !feat.Importers)
+            feat = feat with { Importers = true };
+
         var sb = new StringBuilder();
         sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
         sb.AppendLine("  <PropertyGroup>");
@@ -386,28 +422,23 @@ public static partial class Publish
         sb.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
         sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}</AssemblyName>");
         sb.AppendLine("    <StartupObject>Icicle.Published.Program</StartupObject>");
+        sb.AppendLine("    <InvariantGlobalization>true</InvariantGlobalization>");
+        sb.AppendLine("    <DebuggerSupport>false</DebuggerSupport>");
+        sb.AppendLine("    <EventSourceSupport>false</EventSourceSupport>");
         if (aot)
         {
             sb.AppendLine("    <PublishAot>true</PublishAot>");
-            sb.AppendLine("    <InvariantGlobalization>false</InvariantGlobalization>");
+            sb.AppendLine("    <StripSymbols>true</StripSymbols>");
         }
         else
         {
             sb.AppendLine("    <SelfContained>true</SelfContained>");
             sb.AppendLine("    <PublishSingleFile>true</PublishSingleFile>");
+            sb.AppendLine("    <PublishTrimmed>true</PublishTrimmed>");
         }
         sb.AppendLine("  </PropertyGroup>");
         sb.AppendLine("  <ItemGroup>");
-        foreach (var proj in DesktopEngineProjects)
-        {
-            var path = Path.Combine(repoRoot, "src", proj, $"{proj}.csproj");
-            sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(path)}\" />");
-        }
-        if (includeImporters)
-        {
-            var imp = Path.Combine(repoRoot, "src", "Icicle.Importers", "Icicle.Importers.csproj");
-            sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(imp)}\" />");
-        }
+        AppendEngineReferences(sb, repoRoot, DesktopBaseEngineProjects, feat);
         sb.AppendLine("  </ItemGroup>");
         AppendSourceIncludes(sb, codeDir, sourceFiles);
         sb.AppendLine("</Project>");
@@ -415,26 +446,44 @@ public static partial class Publish
     }
 
     /// <summary>Generates the static Desktop entry point supporting both windowed and <c>--headless</c> runs.</summary>
-    public static string GenerateDesktopProgram(string gameExpr, string appTitle, bool includeImporters = false)
+    public static string GenerateDesktopProgram(
+        string gameExpr,
+        string appTitle,
+        bool includeImporters = false,
+        PublishFeatures? features = null)
     {
-        var importersUsing = includeImporters ? "using Icicle.Importers;\n" : string.Empty;
-        var importersLine = includeImporters ? "        ImportersPlugin.Instance,\n" : string.Empty;
+        var feat = features ?? PublishFeatures.All(includeImporters);
+        if (includeImporters && !feat.Importers)
+            feat = feat with { Importers = true };
+
+        var usings = new StringBuilder();
+        if (feat.Audio) usings.Append("using Icicle.Audio;\n");
+        if (feat.Importers) usings.Append("using Icicle.Importers;\n");
+        if (feat.Physics) usings.Append("using Icicle.Physics;\nusing Icicle.Physics.Bepu;\n");
+        if (feat.Fonts && !feat.Ui) usings.Append("using Icicle.Text.Fonts;\n");
+        if (feat.Ui) usings.Append("using Icicle.UI;\n");
+
+        var extraLines = new StringBuilder();
+        extraLines.Append("            RenderPlugins.Default,\n");
+        if (feat.Audio) extraLines.Append("            AudioPlugin.Instance,\n");
+        if (feat.Physics)
+        {
+            extraLines.Append("            PhysicsPlugin.Instance,\n");
+            extraLines.Append("            BepuPhysicsPlugin.Instance,\n");
+        }
+        if (feat.Ui) extraLines.Append("            UiPlugin.Plugin,\n");
+        if (feat.Importers) extraLines.Append("            ImportersPlugin.Instance,\n");
+
+        var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
         var safeTitle = JsonUtil.ToCompactJson(JsonValue.Create(appTitle));
         return $$"""
             using System.Globalization;
             using System.Runtime.InteropServices;
-            using System.Text;
-            using Icicle.Audio;
-            using Icicle.Core;
+            {{usings}}using Icicle.Core;
             using Icicle.Gpu;
             using Icicle.Host.Desktop;
             using Icicle.Host.Native;
-            {{importersUsing}}using Icicle.Physics;
-            using Icicle.Physics.Bepu;
-            using Icicle.Render;
             using Icicle.Render.Extract;
-            using Icicle.Render.Upscale;
-            using Icicle.UI;
 
             namespace Icicle.Published;
 
@@ -495,17 +544,12 @@ public static partial class Publish
                         ? null
                         : PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
 
-                    var bundleDir = AppContext.BaseDirectory;
+            {{fontReg}}        var bundleDir = AppContext.BaseDirectory;
                     var game = {{gameExpr}};
-                    var bundled = await GameLoader.OpenBundledProjectAsync(bundleDir, game, baked: {{(includeImporters ? "false" : "true")}}, cancellationToken: cts.Token).ConfigureAwait(false);
+                    var bundled = await GameLoader.OpenBundledProjectAsync(bundleDir, game, baked: {{(feat.Importers ? "false" : "true")}}, cancellationToken: cts.Token).ConfigureAwait(false);
                     IReadOnlyList<PluginRef> extras =
                     [
-                        RenderPlugins.Default,
-                        AudioPlugin.Instance,
-                        PhysicsPlugin.Instance,
-                        BepuPhysicsPlugin.Instance,
-                        UiPlugin.Plugin,
-            {{importersLine}}        ];
+            {{extraLines}}        ];
 
                     var launch = new AppLaunchInputs
                     {
@@ -517,7 +561,7 @@ public static partial class Publish
                         Mode = AppMode.Play,
                         GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
                         ExtraPlugins = extras,
-                        WrapHost = static h => new PublishedRenderHost(h),
+                        WrapHost = NativeRenderHostAdapter.Wrap,
                     };
 
                     await DesktopDriver.RunAsync(new RunDesktopAppOptions
@@ -540,34 +584,6 @@ public static partial class Publish
                     }, cts.Token).ConfigureAwait(false);
                     return 0;
                 }
-
-                private sealed class PublishedRenderHost(NativeHost inner) : IRenderHost
-                {
-                    public string? Name => inner.Name;
-                    public bool SharedMemory => inner.SharedMemory;
-                    public bool Threads => inner.Threads;
-                    public bool CanBlock => inner.CanBlock;
-                    public int CoreBudget => inner.CoreBudget;
-                    public double? Now() => inner.Now();
-                    public double? TimeOrigin => inner.TimeOrigin;
-                    public IHostFiles? Files => inner.Files;
-                    public bool AssignIds => inner.AssignIds;
-                    public IHostInput? Input => inner.Input;
-                    public IHostAudio? Audio => inner.Audio;
-                    public IHostStorage? Storage => inner.Storage;
-                    public Func<Task<IGpuDevice>>? SharedDeviceFactory => inner.GpuDevice;
-                    public string GpuBackend => inner.GpuBackend;
-                    public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets => inner.PresentationTargets;
-                    public Func<string, Icicle.Render.Extract.RgbaImage, Task>? WriteImageAsync =>
-                        inner.Files is null ? null : (path, img) => inner.WriteImageAsync(path, new Icicle.Host.Native.RgbaImage(img.Width, img.Height, img.Pixels));
-                    public Func<string, Task<HostFontFile?>>? FallbackFontAsync =>
-                        inner.FontFallback is null
-                            ? null
-                            : text => !string.IsNullOrEmpty(text) && Rune.DecodeFromUtf16(text, out var r, out _) == System.Buffers.OperationStatus.Done
-                                ? inner.FontFallback((uint)r.Value)
-                                : Task.FromResult<HostFontFile?>(null);
-                    public INativeUpscaler? Upscaler => null;
-                }
             }
             """;
     }
@@ -581,8 +597,15 @@ public static partial class Publish
         string repoRoot,
         string codeDir,
         IReadOnlyList<string> sourceFiles,
-        bool includeImporters = false)
+        bool includeImporters = false,
+        PublishProfile profile = PublishProfile.Release,
+        bool threads = false,
+        PublishFeatures? features = null)
     {
+        var feat = features ?? PublishFeatures.All(includeImporters);
+        if (includeImporters && !feat.Importers)
+            feat = feat with { Importers = true };
+
         var sb = new StringBuilder();
         sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk.WebAssembly\">");
         sb.AppendLine("  <PropertyGroup>");
@@ -593,23 +616,60 @@ public static partial class Publish
         sb.AppendLine("    <UseMonoRuntime>true</UseMonoRuntime>");
         sb.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
         sb.AppendLine("    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>");
+        sb.AppendLine("    <InvariantGlobalization>true</InvariantGlobalization>");
+        sb.AppendLine("    <DebuggerSupport>false</DebuggerSupport>");
+        sb.AppendLine("    <EventSourceSupport>false</EventSourceSupport>");
+        if (profile == PublishProfile.Release)
+        {
+            sb.AppendLine("    <RunAOTCompilation>true</RunAOTCompilation>");
+            sb.AppendLine("    <WasmStripILAfterAOT>true</WasmStripILAfterAOT>");
+        }
+        else
+        {
+            sb.AppendLine("    <RunAOTCompilation>false</RunAOTCompilation>");
+        }
+        if (threads)
+            sb.AppendLine("    <WasmEnableThreads>true</WasmEnableThreads>");
         sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}</AssemblyName>");
         sb.AppendLine("  </PropertyGroup>");
         sb.AppendLine("  <ItemGroup>");
-        foreach (var proj in WebEngineProjects)
-        {
-            var path = Path.Combine(repoRoot, "src", proj, $"{proj}.csproj");
-            sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(path)}\" />");
-        }
-        if (includeImporters)
-        {
-            var imp = Path.Combine(repoRoot, "src", "Icicle.Importers", "Icicle.Importers.csproj");
-            sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(imp)}\" />");
-        }
+        AppendEngineReferences(sb, repoRoot, WebBaseEngineProjects, feat);
         sb.AppendLine("  </ItemGroup>");
         AppendSourceIncludes(sb, codeDir, sourceFiles);
         sb.AppendLine("</Project>");
         return sb.ToString();
+    }
+
+    private static void AppendEngineReferences(
+        StringBuilder sb,
+        string repoRoot,
+        string[] baseProjects,
+        PublishFeatures features)
+    {
+        foreach (var proj in baseProjects)
+            AppendProjectRef(sb, repoRoot, proj);
+        if (features.Audio)
+            AppendProjectRef(sb, repoRoot, "Icicle.Audio");
+        if (features.Physics)
+        {
+            AppendProjectRef(sb, repoRoot, "Icicle.Physics");
+            AppendProjectRef(sb, repoRoot, "Icicle.Physics.Bepu");
+        }
+        if (features.Ui)
+            AppendProjectRef(sb, repoRoot, "Icicle.UI");
+        else if (features.Fonts)
+            AppendProjectRef(sb, repoRoot, "Icicle.Text.Fonts");
+        if (features.Importers)
+            AppendProjectRef(sb, repoRoot, "Icicle.Importers");
+
+        var genPath = Path.Combine(repoRoot, "src", "Icicle.Generators", "Icicle.Generators.csproj");
+        sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(genPath)}\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" />");
+    }
+
+    private static void AppendProjectRef(StringBuilder sb, string repoRoot, string proj)
+    {
+        var path = Path.Combine(repoRoot, "src", proj, $"{proj}.csproj");
+        sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(path)}\" />");
     }
 
     /// <summary>Generates the browser WebAssembly boot class exported via <c>[JSExport]</c>.</summary>
@@ -618,10 +678,32 @@ public static partial class Publish
         string assetsDir = "assets",
         string codeDir = "src",
         string? startSceneRel = null,
-        bool includeImporters = false)
+        bool includeImporters = false,
+        PublishFeatures? features = null)
     {
-        var importersUsing = includeImporters ? "using Icicle.Importers;\n" : string.Empty;
-        var importersLine = includeImporters ? "                    ImportersPlugin.Instance,\n" : string.Empty;
+        var feat = features ?? PublishFeatures.All(includeImporters);
+        if (includeImporters && !feat.Importers)
+            feat = feat with { Importers = true };
+
+        var usings = new StringBuilder();
+        if (feat.Audio) usings.Append("using Icicle.Audio;\n");
+        if (feat.Importers) usings.Append("using Icicle.Importers;\n");
+        if (feat.Physics) usings.Append("using Icicle.Physics;\nusing Icicle.Physics.Bepu;\n");
+        if (feat.Fonts && !feat.Ui) usings.Append("using Icicle.Text.Fonts;\n");
+        if (feat.Ui) usings.Append("using Icicle.UI;\n");
+
+        var pluginLines = new StringBuilder();
+        pluginLines.Append("                    RenderPlugins.Default,\n");
+        if (feat.Audio) pluginLines.Append("                    AudioPlugin.Instance,\n");
+        if (feat.Physics)
+        {
+            pluginLines.Append("                    PhysicsPlugin.Instance,\n");
+            pluginLines.Append("                    BepuPhysicsPlugin.Instance,\n");
+        }
+        if (feat.Ui) pluginLines.Append("                    UiPlugin.Plugin,\n");
+        if (feat.Importers) pluginLines.Append("                    ImportersPlugin.Instance,\n");
+
+        var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
         var assetsLit = JsonUtil.ToCompactJson(JsonValue.Create(assetsDir));
         var codeLit = JsonUtil.ToCompactJson(JsonValue.Create(codeDir));
         var sceneLit = startSceneRel is null ? "null" : JsonUtil.ToCompactJson(JsonValue.Create(startSceneRel));
@@ -629,17 +711,11 @@ public static partial class Publish
             using System.Runtime.InteropServices.JavaScript;
             using System.Runtime.Versioning;
             using System.Text;
-            using Icicle.Audio;
-            using Icicle.Core;
+            {{usings}}using Icicle.Core;
             using Icicle.Core.Protocol;
-            using Icicle.Gpu;
             using Icicle.Host.Browser;
-            {{importersUsing}}using Icicle.Physics;
-            using Icicle.Physics.Bepu;
-            using Icicle.Render;
             using Icicle.Render.Extract;
             using Icicle.Text;
-            using Icicle.UI;
 
             namespace Icicle.Published.Web;
 
@@ -659,7 +735,7 @@ public static partial class Publish
                     var bridge = await BrowserInterop.CreateBridgeAsync(bridgeUrl).ConfigureAwait(false);
                     var textBackend = await BrowserTextBackend.LoadAsync(bridge, textWasmUrl).ConfigureAwait(false);
                     TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(textBackend));
-
+            {{fontReg}}
                     var baked = await BrowserBakedAssets.LoadAsync(bridge, rootUrl).ConfigureAwait(false);
                     var game = {{gameExpr}};
                     var host = new BrowserAppHost(bridge);
@@ -672,14 +748,9 @@ public static partial class Publish
                             InspectionPlugin.Instance,
                             StoragePlugin.Instance,
                             baked.CreatePlugin({{assetsLit}}, {{codeLit}}),
-                            RenderPlugins.Default,
-                            AudioPlugin.Instance,
-                            PhysicsPlugin.Instance,
-                            BepuPhysicsPlugin.Instance,
-                            UiPlugin.Plugin,
-            {{importersLine}}                PluginRef.From(game),
+            {{pluginLines}}                PluginRef.From(game),
                         ],
-                        Host: new BrowserRenderHost(browserHost),
+                        Host: new BrowserRenderHostAdapter(browserHost),
                         Mode: mode,
                         ExecutorMode: exec)),
                         Mode: AppMode.Play,
@@ -698,26 +769,6 @@ public static partial class Publish
                             () => Task.FromResult(Encoding.UTF8.GetString(bytes))).ConfigureAwait(false);
                         SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace);
                     }
-                }
-
-                private sealed class BrowserRenderHost(BrowserHost inner) : IRenderHost
-                {
-                    public string? Name => inner.Name;
-                    public bool SharedMemory => inner.SharedMemory;
-                    public bool Threads => inner.Threads;
-                    public bool CanBlock => inner.CanBlock;
-                    public int CoreBudget => inner.CoreBudget;
-                    public double? Now() => inner.Now();
-                    public double? TimeOrigin => inner.TimeOrigin;
-                    public IHostFiles? Files => inner.Files;
-                    public bool AssignIds => inner.AssignIds;
-                    public IHostInput? Input => inner.Input;
-                    public IHostAudio? Audio => inner.Audio;
-                    public IHostStorage? Storage => inner.Storage;
-                    public IGpu? Gpu => inner.Gpu;
-                    public string GpuBackend => "webgpu";
-                    public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets =>
-                        inner.PresentationTargets.ToDictionary(static kv => kv.Key, static kv => (IPresentationTarget)kv.Value, StringComparer.Ordinal);
                 }
             }
             """;
@@ -862,20 +913,16 @@ public static partial class Publish
                         Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
                         Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
                         overwrite: true);
-
-                    var webLicDir = Path.Combine(repoRoot, "native", "text", "LICENSES");
-                    if (Directory.Exists(webLicDir))
-                    {
-                        var destLicDir = Path.Combine(stage.OutputDir, "LICENSES");
-                        Directory.CreateDirectory(destLicDir);
-                        foreach (var licPath in Directory.EnumerateFiles(webLicDir))
-                            File.Copy(licPath, Path.Combine(destLicDir, Path.GetFileName(licPath)), overwrite: true);
-                    }
                 }
                 else
                 {
                     CopyUnbakedProject(stage.ProjectDir, stage.OutputDir, ct);
                 }
+
+                var profile = options.ResolveProfile();
+                var useAot = profile == PublishProfile.Release;
+                var assetsDir = Path.Combine(stage.ProjectDir, stage.Opened.Manifest.AssetsDir);
+                var features = DetectFeatures(sources, assetsDir, includeImporters: !stage.ShouldBake, includeFonts: options.IncludeFonts);
 
                 var tempDir = CreateTempStagingDir();
                 try
@@ -886,23 +933,23 @@ public static partial class Publish
 
                     await File.WriteAllTextAsync(
                         csprojPath,
-                        GenerateDesktopCsproj(stage.Name, repoRoot, codeDir, sources, options.Aot, includeImporters: !stage.ShouldBake),
+                        GenerateDesktopCsproj(stage.Name, repoRoot, codeDir, sources, useAot, includeImporters: !stage.ShouldBake, features),
                         Utf8NoBom,
                         ct).ConfigureAwait(false);
                     await File.WriteAllTextAsync(
                         programPath,
-                        GenerateDesktopProgram(gameExpr, stage.Name, includeImporters: !stage.ShouldBake),
+                        GenerateDesktopProgram(gameExpr, stage.Name, includeImporters: !stage.ShouldBake, features),
                         Utf8NoBom,
                         ct).ConfigureAwait(false);
 
-                    var artifactsDir = Path.Combine(tempDir, "artifacts");
+                    var artifactsDir = PublishCacheDir(stage.ProjectDir, "desktop", profile);
                     var pubArgs = new List<string>
                     {
                         "publish",
                         csprojPath,
                         "-c", "Release",
                         "-r", rid,
-                        options.Aot ? "-p:PublishAot=true" : "-p:SelfContained=true",
+                        useAot ? "-p:PublishAot=true" : "-p:SelfContained=true",
                         "-p:UseArtifactsOutput=true",
                         $"-p:ArtifactsPath={artifactsDir}",
                         "-o", publishOut,
@@ -1018,14 +1065,18 @@ public static partial class Publish
                     File.Copy(browserJs, Path.Combine(wwwroot, "icicle-browser.js"), overwrite: true);
                     File.Copy(textWasm, Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
 
+                    var profile = options.ResolveProfile();
+                    var assetsDir = Path.Combine(stage.ProjectDir, stage.Opened.Manifest.AssetsDir);
+                    var features = DetectFeatures(sources, assetsDir, includeImporters: !stage.ShouldBake, includeFonts: options.IncludeFonts);
+
                     await File.WriteAllTextAsync(
                         csprojPath,
-                        GenerateWebCsproj(stage.Name, repoRoot, codeDir, sources, includeImporters: !stage.ShouldBake),
+                        GenerateWebCsproj(stage.Name, repoRoot, codeDir, sources, includeImporters: !stage.ShouldBake, profile, options.Threads, features),
                         Utf8NoBom,
                         ct).ConfigureAwait(false);
                     await File.WriteAllTextAsync(
                         programPath,
-                        GenerateWebProgram(gameExpr, stage.Opened.Manifest.AssetsDir, stage.Opened.Manifest.CodeDir, startScene, includeImporters: !stage.ShouldBake),
+                        GenerateWebProgram(gameExpr, stage.Opened.Manifest.AssetsDir, stage.Opened.Manifest.CodeDir, startScene, includeImporters: !stage.ShouldBake, features),
                         Utf8NoBom,
                         ct).ConfigureAwait(false);
 
@@ -1038,7 +1089,7 @@ public static partial class Publish
                     }
                     var bakedAssets = await stage.BakeIntoAsync(stage.OutputDir, ct).ConfigureAwait(false);
 
-                    var artifactsDir = Path.Combine(tempDir, "artifacts");
+                    var artifactsDir = PublishCacheDir(stage.ProjectDir, "web", profile);
                     var pubArgs = new[]
                     {
                         "publish",
@@ -1202,24 +1253,17 @@ public static partial class Publish
 
     private static string EscapeXml(string value) => SecurityElement.Escape(value) ?? value;
 
+    private static string PublishCacheDir(string projectDir, string targetSlug, PublishProfile profile)
+    {
+        var profileSlug = profile == PublishProfile.Fast ? "fast" : "release";
+        var dir = Path.Combine(projectDir, ".icicle", "publish-cache", $"{targetSlug}-{profileSlug}");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
     private static string EscapeHtml(string text) =>
         text.Replace("&", "&amp;", StringComparison.Ordinal)
             .Replace("<", "&lt;", StringComparison.Ordinal)
             .Replace(">", "&gt;", StringComparison.Ordinal)
             .Replace("\"", "&quot;", StringComparison.Ordinal);
-
-    [GeneratedRegex(@"^\s*namespace\s+([A-Za-z_][A-Za-z0-9_.]*)\s*[;{]", RegexOptions.Multiline)]
-    private static partial Regex NamespaceRegex();
-
-    [GeneratedRegex(@"\b((?:(?:public|internal|sealed|static|partial|abstract)\s+)*)(?:class|record|struct)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*([^{;]+))?", RegexOptions.Multiline)]
-    private static partial Regex TypeDeclRegex();
-
-    [GeneratedRegex(@"\bstatic\s+(?:[A-Za-z0-9_.]*\.)?(?:IPlugin|PluginDefinition)\s+CreatePlugin\s*\(\s*\)")]
-    private static partial Regex CreatePluginMethodRegex();
-
-    [GeneratedRegex(@"\bstatic\s+(?:readonly\s+)?(?:[A-Za-z0-9_.]*\.)?(?:IPlugin|PluginDefinition)\s+Default\b")]
-    private static partial Regex DefaultMemberRegex();
-
-    [GeneratedRegex(@"(?:^|,|\s)(?:[A-Za-z0-9_.]*\.)?IPlugin(?:\s|,|$)")]
-    private static partial Regex ImplementsPluginRegex();
 }

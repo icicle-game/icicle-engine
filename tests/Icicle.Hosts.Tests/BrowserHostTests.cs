@@ -6,12 +6,35 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Browser;
+using Icicle.Render;
 using Icicle.Text;
 
 namespace Icicle.Hosts.Tests;
 
 public sealed class BrowserHostTests
 {
+    [Fact]
+    public void BrowserRenderHostAdapterCachesPresentationTargetsWithoutPerReadAllocation()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var host = new BrowserHost(bridge);
+        IRenderHost adapter = new BrowserRenderHostAdapter(host);
+
+        var first = adapter.PresentationTargets;
+        var second = adapter.PresentationTargets;
+        Assert.NotNull(first);
+        Assert.Same(first, second);
+        Assert.Empty(first);
+
+        host.AttachWindow("main", "#canvas");
+        Assert.Same(first, adapter.PresentationTargets);
+        Assert.True(adapter.PresentationTargets!.ContainsKey("main"));
+
+        host.DetachWindow("main");
+        Assert.Same(first, adapter.PresentationTargets);
+        Assert.False(adapter.PresentationTargets!.ContainsKey("main"));
+    }
+
     [Fact]
     public void BrowserHostCapsCoreBudgetAndDegradesToSingleThreadWhenNotCrossOriginIsolated()
     {

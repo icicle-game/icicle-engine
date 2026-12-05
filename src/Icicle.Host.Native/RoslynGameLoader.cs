@@ -2,11 +2,15 @@ using System.Text;
 using Icicle.Core;
 using Icicle.IO;
 #if ICICLE_ROSLYN
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using System.Runtime.Loader;
+using Icicle.Generators;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 #endif
 
 namespace Icicle.Host.Native;
@@ -193,8 +197,221 @@ public static class GameLoader
 /// </summary>
 public static class RoslynGameLoader
 {
+    private const int MaxCachedTrees = 2048;
+
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     private static readonly CSharpParseOptions ParseOptions =
         new(LanguageVersion.Latest, DocumentationMode.None, SourceCodeKind.Regular);
+
+    private static readonly ImmutableArray<ISourceGenerator> ComponentGenerators =
+        [new IcicleComponentGenerator().AsSourceGenerator()];
+
+    private readonly record struct CachedReference(long Length, long LastWriteTicks, PortableExecutableReference Reference);
+    private readonly record struct CachedSyntaxTree(long Length, long LastWriteTicks, SyntaxTree Tree);
+
+    private static readonly ConcurrentDictionary<string, CachedReference> s_refCache = new(PathComparer);
+    private static readonly ConcurrentDictionary<string, CachedSyntaxTree> s_treeCache = new(PathComparer);
+
+    /// <summary>Returns a cached parsed <see cref="SyntaxTree"/> for <paramref name="filePath"/> keyed by file length and last-write timestamp.</summary>
+    public static SyntaxTree GetOrParseSyntaxTree(string filePath)
+    {
+        var full = Path.GetFullPath(filePath);
+        var info = new FileInfo(full);
+        var len = info.Length;
+        var ticks = info.LastWriteTimeUtc.Ticks;
+        if (s_treeCache.TryGetValue(full, out var cached) && cached.Length == len && cached.LastWriteTicks == ticks)
+            return cached.Tree;
+
+        var text = File.ReadAllText(full, Encoding.UTF8);
+        var tree = CSharpSyntaxTree.ParseText(text, ParseOptions, path: full, encoding: Encoding.UTF8);
+        if (s_treeCache.Count >= MaxCachedTrees)
+            s_treeCache.Clear();
+        s_treeCache[full] = new CachedSyntaxTree(len, ticks, tree);
+        return tree;
+    }
+
+    /// <summary>
+    /// Discovers a zero-reflection C# expression creating the Project's Game <see cref="IPlugin"/>
+    /// (<c>CreatePlugin()</c>, <c>Default</c>, or parameterless constructor) using Roslyn syntax trees
+    /// so comments, string literals, and nested or block-scoped namespaces never produce false matches.
+    /// </summary>
+    public static string DiscoverEntryExpression(
+        IReadOnlyList<string> sourceFiles,
+        string? entryScriptPath = null)
+    {
+        ArgumentNullException.ThrowIfNull(sourceFiles);
+        var stem = string.IsNullOrEmpty(entryScriptPath) ? null : Path.GetFileNameWithoutExtension(entryScriptPath);
+        var candidates = new List<(int Priority, string TypeName, string Expr)>();
+
+        foreach (var file in sourceFiles)
+        {
+            if (!File.Exists(file)) continue;
+            var root = GetOrParseSyntaxTree(file).GetRoot();
+            foreach (var typeDecl in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
+            {
+                if (typeDecl is InterfaceDeclarationSyntax ||
+                    typeDecl.TypeParameterList is { Parameters.Count: > 0 } ||
+                    !IsAccessibleFromSameAssembly(typeDecl))
+                {
+                    continue;
+                }
+
+                var typeName = typeDecl.Identifier.ValueText;
+                var fqn = BuildGlobalTypeName(typeDecl);
+                var isEntryMatch = !string.IsNullOrEmpty(stem) &&
+                    (string.Equals(typeName, stem, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(typeName, $"{stem}Plugin", StringComparison.OrdinalIgnoreCase));
+                var basePrio = isEntryMatch ? 0 : 10;
+
+                if (HasStaticCreatePlugin(typeDecl))
+                {
+                    candidates.Add((basePrio + 0, fqn, $"{fqn}.CreatePlugin()"));
+                    continue;
+                }
+                if (HasStaticDefault(typeDecl))
+                {
+                    candidates.Add((basePrio + 1, fqn, $"{fqn}.Default"));
+                    continue;
+                }
+                if (!HasModifier(typeDecl.Modifiers, SyntaxKind.AbstractKeyword) &&
+                    !HasModifier(typeDecl.Modifiers, SyntaxKind.StaticKeyword) &&
+                    ImplementsIPlugin(typeDecl))
+                {
+                    candidates.Add((basePrio + 2, fqn, $"new {fqn}()"));
+                }
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Cannot find a Game IPlugin entry point in \"{entryScriptPath ?? "src"}\".",
+                hint: "Export `public static IPlugin CreatePlugin()`, `public static IPlugin Default`, or a public class implementing IPlugin.");
+        }
+
+        candidates.Sort(static (a, b) =>
+        {
+            var c = a.Priority.CompareTo(b.Priority);
+            return c != 0 ? c : string.CompareOrdinal(a.TypeName, b.TypeName);
+        });
+        return candidates[0].Expr;
+    }
+
+    private static bool IsAccessibleFromSameAssembly(TypeDeclarationSyntax typeDecl)
+    {
+        for (SyntaxNode? cur = typeDecl; cur is not null; cur = cur.Parent)
+        {
+            if (cur is not TypeDeclarationSyntax td) continue;
+            var mods = td.Modifiers;
+            if (HasModifier(mods, SyntaxKind.FileKeyword))
+                return false;
+            var isNested = td.Parent is TypeDeclarationSyntax;
+            if (isNested &&
+                (HasModifier(mods, SyntaxKind.PrivateKeyword) ||
+                 (HasModifier(mods, SyntaxKind.ProtectedKeyword) && !HasModifier(mods, SyntaxKind.InternalKeyword)) ||
+                 (!HasModifier(mods, SyntaxKind.PublicKeyword) && !HasModifier(mods, SyntaxKind.InternalKeyword))))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool IsAccessibleMember(SyntaxTokenList mods) =>
+        HasModifier(mods, SyntaxKind.PublicKeyword) || HasModifier(mods, SyntaxKind.InternalKeyword);
+
+    private static bool HasModifier(SyntaxTokenList mods, SyntaxKind kind)
+    {
+        for (var i = 0; i < mods.Count; i++)
+        {
+            if (mods[i].IsKind(kind))
+                return true;
+        }
+        return false;
+    }
+
+    private static string BuildGlobalTypeName(TypeDeclarationSyntax typeDecl)
+    {
+        var parts = new List<string>(4);
+        for (SyntaxNode? cur = typeDecl; cur is not null; cur = cur.Parent)
+        {
+            if (cur is TypeDeclarationSyntax td)
+                parts.Add(td.Identifier.ValueText);
+            else if (cur is BaseNamespaceDeclarationSyntax ns)
+                parts.Add(ns.Name.ToString());
+        }
+        parts.Reverse();
+        return $"global::{string.Join('.', parts)}";
+    }
+
+    private static bool IsPluginReturnType(TypeSyntax type) =>
+        RightmostIdentifier(type) is "IPlugin" or "PluginDefinition";
+
+    private static string? RightmostIdentifier(TypeSyntax type) => type switch
+    {
+        IdentifierNameSyntax id => id.Identifier.ValueText,
+        QualifiedNameSyntax q => q.Right.Identifier.ValueText,
+        AliasQualifiedNameSyntax a => a.Name.Identifier.ValueText,
+        _ => null,
+    };
+
+    private static bool HasStaticCreatePlugin(TypeDeclarationSyntax typeDecl)
+    {
+        foreach (var member in typeDecl.Members)
+        {
+            if (member is MethodDeclarationSyntax m &&
+                m.Identifier.ValueText == "CreatePlugin" &&
+                m.ParameterList.Parameters.Count == 0 &&
+                HasModifier(m.Modifiers, SyntaxKind.StaticKeyword) &&
+                IsAccessibleMember(m.Modifiers) &&
+                IsPluginReturnType(m.ReturnType))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasStaticDefault(TypeDeclarationSyntax typeDecl)
+    {
+        foreach (var member in typeDecl.Members)
+        {
+            if (member is PropertyDeclarationSyntax p &&
+                p.Identifier.ValueText == "Default" &&
+                HasModifier(p.Modifiers, SyntaxKind.StaticKeyword) &&
+                IsAccessibleMember(p.Modifiers) &&
+                IsPluginReturnType(p.Type))
+            {
+                return true;
+            }
+            if (member is FieldDeclarationSyntax f &&
+                HasModifier(f.Modifiers, SyntaxKind.StaticKeyword) &&
+                IsAccessibleMember(f.Modifiers) &&
+                IsPluginReturnType(f.Declaration.Type))
+            {
+                foreach (var v in f.Declaration.Variables)
+                {
+                    if (v.Identifier.ValueText == "Default")
+                        return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static bool ImplementsIPlugin(TypeDeclarationSyntax typeDecl)
+    {
+        if (typeDecl.BaseList is null) return false;
+        foreach (var bt in typeDecl.BaseList.Types)
+        {
+            if (RightmostIdentifier(bt.Type) == "IPlugin")
+                return true;
+        }
+        return false;
+    }
 
     /// <summary>Compiles all <c>.cs</c> files under <paramref name="codeRootOrFile"/> and resolves the Game <see cref="IPlugin"/>.</summary>
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Roslyn dynamic compilation runs only when PublishAot is disabled.")]
@@ -237,12 +454,9 @@ public static class RoslynGameLoader
 
         var trees = new SyntaxTree[sourcePaths.Length];
         for (var i = 0; i < sourcePaths.Length; i++)
-        {
-            var text = File.ReadAllText(sourcePaths[i], Encoding.UTF8);
-            trees[i] = CSharpSyntaxTree.ParseText(text, ParseOptions, path: sourcePaths[i], encoding: Encoding.UTF8);
-        }
+            trees[i] = GetOrParseSyntaxTree(sourcePaths[i]);
 
-        var compilation = CSharpCompilation.Create(
+        Compilation compilation = CSharpCompilation.Create(
             $"IcicleGame_Rev{revision}_{Guid.NewGuid():N}",
             trees,
             CollectMetadataReferences(),
@@ -250,6 +464,19 @@ public static class RoslynGameLoader
                 OutputKind.DynamicallyLinkedLibrary,
                 optimizationLevel: OptimizationLevel.Debug,
                 nullableContextOptions: NullableContextOptions.Enable));
+
+        var driver = CSharpGeneratorDriver.Create(ComponentGenerators, parseOptions: ParseOptions);
+        driver.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out var generatorDiagnostics);
+        var generatorErrors = generatorDiagnostics
+            .Where(static d => d.Severity == DiagnosticSeverity.Error)
+            .Select(static d => d.ToString())
+            .ToArray();
+        if (generatorErrors.Length > 0)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Cannot compile the Game \"{entryScriptPath ?? codeRootOrFile}\":\n{string.Join('\n', generatorErrors)}");
+        }
 
         using var peStream = new MemoryStream();
         using var pdbStream = new MemoryStream();
@@ -293,11 +520,30 @@ public static class RoslynGameLoader
 
         void AddPath(string? path)
         {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            if (string.IsNullOrEmpty(path))
                 return;
             var fileName = Path.GetFileName(path);
-            if (seen.Add(fileName))
-                refs.Add(MetadataReference.CreateFromFile(path));
+            if (string.Equals(fileName, "Icicle.Generators.dll", StringComparison.OrdinalIgnoreCase))
+                return;
+            if (!seen.Add(fileName))
+                return;
+            var full = Path.GetFullPath(path);
+            var info = new FileInfo(full);
+            if (!info.Exists)
+            {
+                seen.Remove(fileName);
+                return;
+            }
+            var len = info.Length;
+            var ticks = info.LastWriteTimeUtc.Ticks;
+            if (s_refCache.TryGetValue(full, out var cached) && cached.Length == len && cached.LastWriteTicks == ticks)
+            {
+                refs.Add(cached.Reference);
+                return;
+            }
+            var created = MetadataReference.CreateFromFile(full);
+            s_refCache[full] = new CachedReference(len, ticks, created);
+            refs.Add(created);
         }
 
         foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())

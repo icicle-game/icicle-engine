@@ -1,13 +1,19 @@
 using System;
+using System.Numerics;
 using Icicle.Core;
 using Icicle.Render.Extract;
+
+/// <summary>Turns its Entity about the world Z axis at <c>speed</c> radians per second.</summary>
+[IcicleComponent("game.Spin")]
+public partial struct SpinComponent
+{
+    public float Speed;
+}
 
 public static class Game
 {
     /// <summary>Turns its Entity about the world Z axis at <c>speed</c> radians per second.</summary>
-    public static ComponentDefinition Spin { get; } = ComponentDefinition.Define(
-        "game.Spin",
-        ComponentSchema.Create(("speed", FieldSchema.F32)));
+    public static ComponentDefinition<SpinComponent> Spin => SpinComponent.Definition;
 
     private static readonly SystemDefinition SpinSystem = SystemDefinition.Define(
         "game.spin",
@@ -19,23 +25,23 @@ public static class Game
         },
         run: static ctx =>
         {
-            var dt = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
-            ctx.Query("q").ForEach((_, row) =>
+            var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
+            ctx.Query("q").ForEachChunk((chunk, from, to) =>
             {
-                var speed = (double)row.GetField<float>(Spin, "speed");
-                var rot = row.GetField<float[]>(CoreComponents.Transform, "rotation");
-                double x = rot[0], y = rot[1], z = rot[2], w = rot[3];
-                var half = (speed * dt) / 2.0;
-                var s = Math.Sin(half);
-                var c = Math.Cos(half);
-                // (0, 0, s, c) * rotation: a turn about world Z after the current one.
-                row.SetField(CoreComponents.Transform, "rotation", new float[]
+                if (!chunk.TryGetColumn(Spin, out var spinCol) ||
+                    !chunk.TryGetColumn(CoreComponents.Transform, out var txCol))
                 {
-                    (float)(c * x - s * y),
-                    (float)(c * y + s * x),
-                    (float)(c * z + s * w),
-                    (float)(c * w - s * z),
-                });
+                    return;
+                }
+                var spins = spinCol.AsSpan<SpinComponent>();
+                for (var i = from; i < to; i++)
+                {
+                    var tx = txCol.Get<TransformData>(i);
+                    var delta = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, spins[i].Speed * dt);
+                    var cur = new Quaternion(tx.Rotation.X, tx.Rotation.Y, tx.Rotation.Z, tx.Rotation.W);
+                    var next = delta * cur;
+                    txCol.Set(i, tx with { Rotation = new Vector4(next.X, next.Y, next.Z, next.W) });
+                }
             });
         });
 

@@ -1,3 +1,4 @@
+using System.Security;
 using System.Text;
 using Icicle.Core;
 
@@ -124,6 +125,25 @@ public static class ProjectTemplateCopier
         return SortedKeys(sources);
     }
 
+    /// <summary>
+    /// Resolves a template slug or case-insensitive directory alias (for example <c>PhysicsPile</c> or
+    /// <c>Template3D</c>) to its canonical template slug, or <see langword="null"/> when unknown.
+    /// </summary>
+    public static string? ResolveTemplateSlug(IReadOnlyList<string> roots, string template)
+    {
+        ArgumentNullException.ThrowIfNull(roots);
+        ArgumentNullException.ThrowIfNull(template);
+        var (sources, aliases) = ResolveTemplateSources(roots);
+        if (!aliases.TryGetValue(template, out var dir))
+            return null;
+        foreach (var (slug, path) in sources)
+        {
+            if (string.Equals(path, dir, StringComparison.Ordinal))
+                return slug;
+        }
+        return null;
+    }
+
     /// <summary>Copies Project Template <paramref name="template"/> from <paramref name="root"/> into <paramref name="targetDir"/>.</summary>
     public static Task<CopyProjectTemplateResult> CopyProjectTemplateAsync(
         string root,
@@ -160,7 +180,8 @@ public static class ProjectTemplateCopier
         if (File.Exists(dest) || (Directory.Exists(dest) && Directory.EnumerateFileSystemEntries(dest).Any()))
             return CopyProjectTemplateResult.NotEmpty();
 
-        var stripMonorepo = File.Exists(Path.Combine(source, "package.json")) || HasTopLevelCsproj(source);
+        var hasCsproj = HasTopLevelCsproj(source);
+        var stripMonorepo = File.Exists(Path.Combine(source, "package.json")) || hasCsproj;
 
         Directory.CreateDirectory(dest);
         CopyDirectoryFiltered(source, dest, isRootLevel: true, stripMonorepo, cancellationToken);
@@ -172,7 +193,92 @@ public static class ProjectTemplateCopier
             await WriteStandaloneFileAsync(dest, Path.Combine(".vscode", "settings.json"), VsCodeSettingsContent, cancellationToken).ConfigureAwait(false);
         }
 
+        if (hasCsproj)
+        {
+            var projectName = SanitizeProjectFileName(Path.GetFileName(dest));
+            var csprojContent = BuildStandaloneCsproj(source);
+            await WriteStandaloneFileAsync(dest, $"{projectName}.csproj", csprojContent, cancellationToken).ConfigureAwait(false);
+        }
+
         return CopyProjectTemplateResult.Ok(dest);
+    }
+
+    private static string SanitizeProjectFileName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return "Game";
+        var invalid = Path.GetInvalidFileNameChars();
+        var sb = new StringBuilder(name.Length);
+        foreach (var ch in name)
+        {
+            if (Array.IndexOf(invalid, ch) < 0 && ch is not ('<' or '>' or '&' or '"' or '\''))
+                sb.Append(ch);
+        }
+        var trimmed = sb.ToString().Trim(' ', '.');
+        return trimmed.Length > 0 ? trimmed : "Game";
+    }
+
+    private static string BuildStandaloneCsproj(string sourceDir)
+    {
+        var sourceCsproj = Directory.EnumerateFiles(sourceDir, "*.csproj", SearchOption.TopDirectoryOnly)
+            .OrderBy(static p => p, StringComparer.Ordinal)
+            .FirstOrDefault();
+        var raw = sourceCsproj is not null ? File.ReadAllText(sourceCsproj, Encoding.UTF8) : string.Empty;
+        var repoRoot = FindEngineRoot(sourceDir);
+
+        var sb = new StringBuilder();
+        sb.AppendLine("<Project Sdk=\"Microsoft.NET.Sdk\">");
+        sb.AppendLine("  <PropertyGroup>");
+        sb.AppendLine("    <TargetFramework>net11.0</TargetFramework>");
+        sb.AppendLine("    <LangVersion>latest</LangVersion>");
+        sb.AppendLine("    <Nullable>enable</Nullable>");
+        sb.AppendLine("    <ImplicitUsings>enable</ImplicitUsings>");
+        sb.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
+        sb.AppendLine("    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>");
+        if (repoRoot is not null)
+        {
+            var escapedRoot = SecurityElement.Escape(repoRoot.Replace('\\', '/').TrimEnd('/') + "/") ?? string.Empty;
+            sb.AppendLine($"    <IcicleEngineRoot Condition=\"'$(IcicleEngineRoot)' == ''\">{escapedRoot}</IcicleEngineRoot>");
+        }
+        sb.AppendLine("  </PropertyGroup>");
+        sb.AppendLine("  <ItemGroup>");
+        sb.AppendLine("    <Compile Include=\"src/**/*.cs\" />");
+        sb.AppendLine("  </ItemGroup>");
+
+        if (repoRoot is not null && raw.Contains("<ProjectReference", StringComparison.Ordinal))
+        {
+            var refs = new List<string>();
+            foreach (var line in raw.Split('\n'))
+            {
+                var trimmed = line.Trim();
+                if (!trimmed.StartsWith("<ProjectReference ", StringComparison.Ordinal))
+                    continue;
+                refs.Add(trimmed
+                    .Replace("Include=\"../../src/", "Include=\"$(IcicleEngineRoot)src/", StringComparison.Ordinal)
+                    .Replace("Include=\"..\\..\\src\\", "Include=\"$(IcicleEngineRoot)src/", StringComparison.Ordinal));
+            }
+            if (refs.Count > 0)
+            {
+                sb.AppendLine("  <ItemGroup Condition=\"Exists('$(IcicleEngineRoot)src/Icicle.Core/Icicle.Core.csproj')\">");
+                foreach (var r in refs)
+                    sb.Append("    ").AppendLine(r);
+                sb.AppendLine("  </ItemGroup>");
+            }
+        }
+
+        sb.AppendLine("</Project>");
+        return sb.ToString();
+    }
+
+    private static string? FindEngineRoot(string startDir)
+    {
+        var dir = new DirectoryInfo(Path.GetFullPath(startDir));
+        for (var i = 0; i < 6 && dir is not null; i++, dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "src", "Icicle.Core", "Icicle.Core.csproj")))
+                return dir.FullName;
+        }
+        return null;
     }
 
     private static (Dictionary<string, string> Sources, Dictionary<string, string> Aliases) ResolveTemplateSources(IReadOnlyList<string> roots)

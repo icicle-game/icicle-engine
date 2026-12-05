@@ -41,7 +41,7 @@ public sealed record CliAppOptions
     public IReadOnlyList<PluginRef>? RuntimePlugins { get; init; }
     /// <summary>Override offline asset plugins injected into <c>bake</c>, <c>ids</c>, and <c>publish</c>.</summary>
     public IReadOnlyList<PluginRef>? OfflineAssetPlugins { get; init; }
-    /// <summary>Override host wrapper (defaults to <see cref="CliRenderHost.Wrap"/>).</summary>
+    /// <summary>Override host wrapper (defaults to <see cref="NativeRenderHostAdapter.Wrap"/>).</summary>
     public Func<NativeHost, IHost>? WrapHost { get; init; }
 }
 
@@ -207,7 +207,7 @@ public static class CliApp
             var runOpts = parsed.Options with
             {
                 ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-                WrapHost = opts.WrapHost ?? CliRenderHost.Wrap,
+                WrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap,
                 Gpu = opts.Gpu,
                 Log = logWriter ?? io.Stderr,
             };
@@ -242,7 +242,7 @@ public static class CliApp
         var launch = parsed.App with
         {
             ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-            WrapHost = opts.WrapHost ?? CliRenderHost.Wrap,
+            WrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap,
             Gpu = opts.Gpu,
         };
 
@@ -437,7 +437,7 @@ public static class CliApp
         var a = bag.Positionals[0];
         var b = bag.Positionals[1];
         var extraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default;
-        var wrapHost = opts.WrapHost ?? CliRenderHost.Wrap;
+        var wrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap;
 
         if (Directory.Exists(a) && Directory.Exists(b))
             return await DiffDirectoriesAsync(a, b, extraPlugins, wrapHost, io, ct).ConfigureAwait(false);
@@ -591,6 +591,17 @@ public static class CliApp
             _ => throw Launch.UsageError($"Unknown publish target \"{targetText}\"; use desktop or web."),
         };
 
+        var profileText = Launch.OneOf("profile", bag.GetString("profile"), ["release", "fast"]);
+        PublishProfile? profile = profileText switch
+        {
+            "release" => PublishProfile.Release,
+            "fast" => PublishProfile.Fast,
+            _ => null,
+        };
+        var noAot = bag.GetBool("no-aot");
+        if (noAot && profile == PublishProfile.Release)
+            throw Launch.UsageError("Pick one of --profile release and --no-aot.");
+
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var outDir = bag.GetString("out") ?? Path.Combine(dir, "release");
         var result = await Publish.PublishProjectAsync(new PublishProjectOptions
@@ -600,7 +611,10 @@ public static class CliApp
             OutDir = outDir,
             Name = bag.GetString("name"),
             Bake = !bag.GetBool("no-bake"),
-            Aot = !bag.GetBool("no-aot"),
+            Aot = !noAot && profile != PublishProfile.Fast,
+            Profile = profile ?? (noAot ? PublishProfile.Fast : PublishProfile.Release),
+            Threads = bag.GetBool("threads"),
+            IncludeFonts = bag.GetBool("include-fonts"),
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,
             ExtraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,
@@ -686,9 +700,10 @@ public static class CliApp
 
         var discovered = ProjectTemplateCopier.ListProjectTemplates(roots);
         var available = offered.Where(t => discovered.Contains(t, StringComparer.Ordinal)).ToArray();
+        var canonical = ProjectTemplateCopier.ResolveTemplateSlug(roots, template);
 
-        CopyProjectTemplateResult copied = available.Contains(template, StringComparer.Ordinal)
-            ? await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, template, given, ct).ConfigureAwait(false)
+        CopyProjectTemplateResult copied = canonical is not null && available.Contains(canonical, StringComparer.Ordinal)
+            ? await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, canonical, given, ct).ConfigureAwait(false)
             : CopyProjectTemplateResult.BadTemplate(available);
 
         if (!copied.IsOk)
@@ -704,7 +719,7 @@ public static class CliApp
         {
             ["ok"] = true,
             ["dir"] = copied.Directory,
-            ["template"] = template,
+            ["template"] = canonical!,
             ["next"] = "Ready to run with icicle run, serve, or desktop.",
         };
         await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(payload)).ConfigureAwait(false);
@@ -721,7 +736,7 @@ public static class CliApp
         var launch = parsed.App with
         {
             ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-            WrapHost = opts.WrapHost ?? CliRenderHost.Wrap,
+            WrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap,
             Gpu = opts.Gpu,
         };
 

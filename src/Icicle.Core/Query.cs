@@ -52,6 +52,18 @@ public sealed class RowCursor
             ? view
             : throw new InvalidOperationException($"Chunk does not contain POD component \"{component.Id}\".");
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public T Get<T>(ComponentDefinition<T> component) where T : unmanaged =>
+        GetColumn(component).Get<T>(Row);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Set<T>(ComponentDefinition<T> component, in T value) where T : unmanaged
+    {
+        if (!_writable.Contains(component))
+            throw new InvalidOperationException($"Component \"{component.Id}\" is not writable in this Query.");
+        GetColumn(component).Set(Row, in value);
+    }
+
     public Dictionary<string, object?>? Read(ComponentDefinition component)
     {
         if (!Chunk.Archetype.TryGetSlot(component, out var slot)) return null;
