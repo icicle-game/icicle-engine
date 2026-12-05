@@ -172,7 +172,7 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
         {
             ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl,
             ["./inject.wesl"] = InjectShader,
-        });
+        }) { Trusted = true };
 
     public GlobalSdf(GlobalSdfOptions options)
     {

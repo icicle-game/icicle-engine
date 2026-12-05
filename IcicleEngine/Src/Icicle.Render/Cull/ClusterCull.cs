@@ -735,7 +735,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             ["./lib.wesl"] = CullLibShader,
             ["./pass1.wesl"] = Pass1Shader,
             ["./pass2.wesl"] = Pass2Shader,
-        });
+        }) { Trusted = true };
 
     public ClusterCuller(
         GpuSession session,

@@ -48,7 +48,7 @@ override pbr_neutral: bool;
   let c = clamp(select(s, vec4f(neutral(s.rgb), s.a), pbr_neutral), vec4f(0.0), vec4f(1.0));
   return vec4f(select(c.rgb, srgb(c.rgb), encode_srgb), c.a);
 }
-""" + FullscreenPass.VertexShader);
+""" + FullscreenPass.VertexShader, trusted: true);
 
     private static readonly ShaderSource BloomPrefilterShader = ShaderSource.RawShader(
         "icicle.bloom.prefilter",
@@ -77,7 +77,7 @@ struct BloomParams {
   let contrib = max(br - params.threshold, (soft * soft) / (4.0 * knee)) / max(br, 1e-5);
   return vec4f(max(c * contrib, vec3f(0.0)), 1.0);
 }
-""" + FullscreenPass.VertexShader);
+""" + FullscreenPass.VertexShader, trusted: true);
 
     private static readonly ShaderSource BloomDownsampleShader = ShaderSource.RawShader(
         "icicle.bloom.downsample",
@@ -94,7 +94,7 @@ struct BloomParams {
     textureSampleLevel(src_tex, lin_sampler, in.uv + vec2f( 1.0,  1.0) * t, 0.0).rgb * 0.25;
   return vec4f(c, 1.0);
 }
-""" + FullscreenPass.VertexShader);
+""" + FullscreenPass.VertexShader, trusted: true);
 
     private static readonly ShaderSource BloomUpsampleShader = ShaderSource.RawShader(
         "icicle.bloom.upsample",
@@ -115,7 +115,7 @@ struct BloomParams {
   sum += textureSampleLevel(src_tex, lin_sampler, in.uv + vec2f( t.x,  t.y), 0.0).rgb;
   return vec4f(sum / 16.0, 1.0);
 }
-""" + FullscreenPass.VertexShader);
+""" + FullscreenPass.VertexShader, trusted: true);
 
     private static readonly ShaderSource PostCompositeShader = ShaderSource.RawShader(
         "icicle.tonemap.post",
@@ -201,7 +201,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
   let c = clamp(vec4f(rgb, s.a), vec4f(0.0), vec4f(1.0));
   return vec4f(select(c.rgb, srgb(c.rgb), encode_srgb), c.a);
 }
-""" + FullscreenPass.VertexShader);
+""" + FullscreenPass.VertexShader, trusted: true);
 
     private static readonly GpuBlendComponent Over = new(
         GpuBlendOperation.Add,

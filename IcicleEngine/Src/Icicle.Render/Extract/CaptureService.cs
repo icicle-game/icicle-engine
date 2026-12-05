@@ -51,7 +51,7 @@ fn picked(position: vec4f) -> u32 {
   let depth = textureLoad(scene_depth, texel(position, textureDimensions(scene_depth)), 0);
   return vec4u(id, region.view, bitcast<u32>(depth), 0u);
 }
-""" + FullscreenPass.VertexShader);
+""" + FullscreenPass.VertexShader, trusted: true);
 
     /// <summary>Creates the internal <c>icicle.pick</c> View Feature used by <c>render.pick</c> and <c>render.pick_rect</c>.</summary>
     public static IViewFeature CreatePickFeature(GpuSession session) =>

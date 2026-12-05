@@ -37,7 +37,7 @@ struct GiMaterial {
   textures_uv: vec4u,
 }
 """,
-        });
+        }) { Trusted = true };
 
     private readonly ITextureHandleResolver _textures;
     private readonly List<GiSurfaceMaterial?> _slots = [];

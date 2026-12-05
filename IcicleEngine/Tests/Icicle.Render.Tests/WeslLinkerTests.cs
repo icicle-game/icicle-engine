@@ -1228,4 +1228,81 @@ public sealed class WeslLinkerGpuTests
         Assert.Same(Icicle.Render.OpaqueGeometry.DrawShaders.BuildLibrary([]), Icicle.Render.OpaqueGeometry.DrawShaders.BuildLibrary([]));
         Assert.Same(Icicle.Render.VisibilityBuffer.VisibilityBufferRenderer.BuildLibrary([]), Icicle.Render.VisibilityBuffer.VisibilityBufferRenderer.BuildLibrary([]));
     }
+
+    [Fact]
+    public void LinkPropagatesTrustOnlyWhenAllDiscoveredLibrariesAreBuiltIn()
+    {
+        var userLib = new ShaderLibrary(
+            "user_shader",
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["./lib.wesl"] = "import icicle_view::View;\nfn f() -> u32 { return 1u; }",
+            });
+
+        // Built-in library stays trusted even when an unrelated user library sits in the registry.
+        var builtIn = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [Icicle.Render.OpaqueGeometry.ViewUniform.Library, userLib],
+            Root = "icicle_view::lib",
+            Tier = CapabilityTier.T1,
+        });
+        Assert.True(builtIn.Trusted);
+
+        // Importing a built-in library from a user library keeps the output untrusted.
+        var userLinked = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [Icicle.Render.OpaqueGeometry.ViewUniform.Library, userLib],
+            Root = "user_shader::lib",
+            Tier = CapabilityTier.T1,
+        });
+        Assert.False(userLinked.Trusted);
+
+        // Public ShadingModelDefinition.Define reusing the built-in IcicleLibrary cannot escalate trust.
+        var customModel = Icicle.Render.Materials.ShadingModelDefinition.Define(new Icicle.Render.Materials.ShadingModelOptions
+        {
+            Id = "user.spoof",
+            Shader = new Icicle.Render.Materials.ShadingModelShader(Icicle.Render.Materials.BuiltInShadingModels.IcicleLibrary, "icicle::pbr"),
+            Schema = [],
+        });
+        var customParams = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [Icicle.Render.Materials.MaterialTable.Library, customModel.ParamsLibrary],
+            Root = $"{customModel.ParamsLibrary.Name}::lib",
+            Tier = CapabilityTier.T1,
+            Constants = new Dictionary<string, int> { ["materials_group"] = 0, ["materials_binding"] = 0 },
+        });
+        Assert.False(customParams.Trusted);
+
+        var builtInParams = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [Icicle.Render.Materials.MaterialTable.Library, Icicle.Render.Materials.BuiltInShadingModels.Pbr.ParamsLibrary],
+            Root = $"{Icicle.Render.Materials.BuiltInShadingModels.Pbr.ParamsLibrary.Name}::lib",
+            Tier = CapabilityTier.T1,
+            Constants = new Dictionary<string, int> { ["materials_group"] = 0, ["materials_binding"] = 0 },
+        });
+        Assert.True(builtInParams.Trusted);
+
+        // Mixed built-in + custom shading model in generated glue library drops trust to fail-closed.
+        var builtInVis = Icicle.Render.VisibilityBuffer.VisibilityBufferRenderer.BuildLibrary([Icicle.Render.Materials.BuiltInShadingModels.Pbr]);
+        var mixedVis = Icicle.Render.VisibilityBuffer.VisibilityBufferRenderer.BuildLibrary([Icicle.Render.Materials.BuiltInShadingModels.Pbr, customModel]);
+        var trustedClassify = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [Icicle.Render.Pools.InstancePool.Library, Icicle.Render.Materials.MaterialTable.Library, builtInVis],
+            Root = "icicle_vis::classify",
+            Tier = CapabilityTier.T2,
+            Constants = new Dictionary<string, int> { ["materials_group"] = 0, ["materials_binding"] = 0 },
+        });
+        var mixedClassify = WeslLinker.Link(new LinkShaderOptions
+        {
+            Libraries = [Icicle.Render.Pools.InstancePool.Library, Icicle.Render.Materials.MaterialTable.Library, mixedVis],
+            Root = "icicle_vis::classify",
+            Tier = CapabilityTier.T2,
+            Constants = new Dictionary<string, int> { ["materials_group"] = 0, ["materials_binding"] = 0 },
+        });
+        Assert.True(trustedClassify.Trusted);
+        Assert.False(mixedClassify.Trusted);
+
+        Assert.True(Icicle.Render.Upscale.MotionVectorsFeature.LinkShader(CapabilityTier.T2, new HashSet<string>()).Trusted);
+        Assert.True(Icicle.Render.Upscale.WgslFsr.Shader.Trusted);
+    }
 }

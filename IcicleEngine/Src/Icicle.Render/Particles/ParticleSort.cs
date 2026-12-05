@@ -355,7 +355,7 @@ public sealed class ParticleBitonicSorter : IDisposable
             ["./prepare.wesl"] = PrepareBatchesWesl,
             ["./init.wesl"] = InitLocalWesl,
             ["./merge.wesl"] = MergeWesl,
-        });
+        }) { Trusted = true };
 
     private enum StepKind { Init, Global, LocalMerge }
 

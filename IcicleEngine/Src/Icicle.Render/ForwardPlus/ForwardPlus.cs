@@ -175,13 +175,15 @@ import icicle_forward_plus::view_mode::neutral_lit;
             ["./view_mode.wesl"] = ViewModeWesl,
             ["./wireframe.wesl"] = WireframeWesl,
         };
+        var allTrusted = true;
         foreach (var model in models)
         {
+            if (!model.IsTrusted) allTrusted = false;
             var snake = MaterialSchema.SnakeCase(model.Id);
             modules[$"./prepass/{snake}.wesl"] = DrawShaders.ModelEntry(model, PrepassEntry);
             modules[$"./opaque/{snake}.wesl"] = DrawShaders.ModelEntry(model, OpaqueEntry);
         }
-        return ShaderLibrary.GetOrAdd("icicle_forward_plus", modules);
+        return ShaderLibrary.GetOrAdd("icicle_forward_plus", modules, trusted: allTrusted);
     }
 
     public ForwardPlusRenderer(OpaqueGeometryOptions options)

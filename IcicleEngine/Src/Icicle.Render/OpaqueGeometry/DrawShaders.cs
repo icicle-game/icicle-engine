@@ -385,13 +385,15 @@ struct Outline {
             ["./view_mode.wesl"] = ViewModeWesl,
             ["./lightmap.wesl"] = LightmapWesl,
         };
+        var allTrusted = true;
         foreach (var model in models)
         {
+            if (!model.IsTrusted) allTrusted = false;
             var id = MaterialSchema.SnakeCase(model.Id);
             modules[$"./shadow/{id}.wesl"] = ModelEntry(model, ShadowEntryWesl);
             if (model.HasFunction("outline_extent") && model.HasFunction("outline_color"))
                 modules[$"./outline/{id}.wesl"] = ModelEntry(model, OutlineEntryWesl);
         }
-        return ShaderLibrary.GetOrAdd("icicle_draw", modules);
+        return ShaderLibrary.GetOrAdd("icicle_draw", modules, trusted: allTrusted);
     }
 }

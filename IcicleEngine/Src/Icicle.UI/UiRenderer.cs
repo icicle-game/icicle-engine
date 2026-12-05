@@ -545,9 +545,9 @@ fn tap(uv: vec2f) -> vec4f {
 }
 """ + FullscreenPass.VertexShader;
 
-    public static ShaderSource UiShader { get; } = ShaderSource.RawShader("icicle.ui.render", UiShaderCode);
-    public static ShaderSource BackdropBlurShader { get; } = ShaderSource.RawShader("icicle.ui.backdropBlur", UiBlurShaderCode);
-    public static ShaderSource CompositeOverlayShader { get; } = ShaderSource.RawShader("icicle.ui.composite", CompositeOverlayCode);
+    public static ShaderSource UiShader { get; } = ShaderSource.RawShader("icicle.ui.render", UiShaderCode, trusted: true);
+    public static ShaderSource BackdropBlurShader { get; } = ShaderSource.RawShader("icicle.ui.backdropBlur", UiBlurShaderCode, trusted: true);
+    public static ShaderSource CompositeOverlayShader { get; } = ShaderSource.RawShader("icicle.ui.composite", CompositeOverlayCode, trusted: true);
 
     // Windows Terminal's gamma-incorrect target ratios at gamma 1.8, normalized as its dwrite.cpp does.
     // Copyright (c) Microsoft Corporation. Licensed under the MIT license.

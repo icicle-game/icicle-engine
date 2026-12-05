@@ -1018,7 +1018,7 @@ public sealed class ParticleSimulator : IDisposable
 
     public static readonly ShaderLibrary CommonLibrary = new(
         "icicle_particles_common",
-        new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = ParticleCommonWesl });
+        new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = ParticleCommonWesl }) { Trusted = true };
 
     public static readonly ShaderLibrary ComputeLibrary = new(
         "icicle_particles_sim",
@@ -1026,11 +1026,11 @@ public sealed class ParticleSimulator : IDisposable
         {
             ["./control.wesl"] = ControlWesl,
             ["./sim.wesl"] = SimWesl,
-        });
+        }) { Trusted = true };
 
     private static readonly ShaderLibrary GlobalSdfLocalLibrary = new(
         "icicle_global_sdf",
-        new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl });
+        new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl }) { Trusted = true };
 
     private sealed class EmitterSlotState(ParticleEmitterHandle handle)
     {

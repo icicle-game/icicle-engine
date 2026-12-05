@@ -90,7 +90,8 @@ struct Out {
   if (in.depth_test > 0.5 && in.position.z < textureLoad(scene_depth, texel, 0)) { discard; }
   return in.color;
 }
-""");
+""",
+        trusted: true);
 
     private static void PushVertex(List<float> dst, float[] p, float[] q, float[] color, float depthTest, float offset)
     {

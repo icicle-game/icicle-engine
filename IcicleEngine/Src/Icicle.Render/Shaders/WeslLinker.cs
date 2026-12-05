@@ -1254,10 +1254,22 @@ public static partial class WeslLinker
                 sb.Append('\n');
             }
 
+            var trusted = _moduleDiscoveryOrder.Count > 0;
+            foreach (var modPath in _moduleDiscoveryOrder)
+            {
+                var sep = modPath.IndexOf("::", StringComparison.Ordinal);
+                var libName = sep < 0 ? modPath : modPath[..sep];
+                if (!libraries.TryGetValue(libName, out var lib) || !lib.Trusted)
+                {
+                    trusted = false;
+                    break;
+                }
+            }
+
             var code = sb.ToString();
             var segArray = segments.ToArray();
             var rootParsed = root.Parsed;
-            return new ShaderSource(code, offset => Locate(segArray, rootParsed, code.Length, offset));
+            return new ShaderSource(code, offset => Locate(segArray, rootParsed, code.Length, offset), trusted);
         }
 
         private static void AppendSegment(

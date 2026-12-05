@@ -318,4 +318,28 @@ public sealed class ShaderAndLibSecurityGpuTests
 
         Assert.Equal(0, unexpected);
     }
+
+    [Fact]
+    public async Task PipelineCacheForwardsTrustedAndIsolatesIdenticalCode()
+    {
+        const string code = "@compute @workgroup_size(1) fn main() {}";
+        var untrusted = ShaderSource.RawShader("user.cs", code);
+        var trusted = ShaderSource.RawShader("engine.cs", code, trusted: true);
+        Assert.False(untrusted.Trusted);
+        Assert.True(trusted.Trusted);
+
+        var device = new FakeGpuDevice([]);
+        var cache = new PipelineCache(device);
+        var state = new ComputePipelineState { Label = "p" };
+
+        var first = cache.Compute("trusted", new ComputePipelineRequest(() => trusted, state));
+        var second = cache.Compute("untrusted", new ComputePipelineRequest(() => untrusted, state));
+        var third = cache.Compute("trusted-dup", new ComputePipelineRequest(() => ShaderSource.RawShader("engine.dup", code, trusted: true), state));
+        await cache.ReadyAsync();
+
+        Assert.Equal([true, false], device.ShaderModuleTrustedFlags);
+        Assert.Equal(2, device.ShaderModuleCreates);
+        Assert.NotSame(first, second);
+        Assert.Same(first, third);
+    }
 }
