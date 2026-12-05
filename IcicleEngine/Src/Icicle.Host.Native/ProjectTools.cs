@@ -323,11 +323,13 @@ public static class ProjectBaker
                 .Select(static e => e.Value)
                 .ToArray();
             var hashWrites = new ConcurrentDictionary<string, Task<string>>(StringComparer.Ordinal);
+            var fullHashes = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
 
             Task<string> WriteHashedAsync(byte[] bytes, CancellationToken ct)
             {
-                var hash = Convert.ToHexStringLower(SHA256.HashData(bytes))[..32];
-                var fileName = $"{hash}.bin";
+                var fullHash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                var fileName = $"{fullHash[..32]}.bin";
+                fullHashes.TryAdd(fileName, fullHash);
                 return hashWrites.GetOrAdd(
                     fileName,
                     static async (name, state) =>
@@ -450,12 +452,16 @@ public static class ProjectBaker
                     ids[sourceFile] = id;
             }
 
+            var sortedHashes = fullHashes.Count > 0
+                ? new SortedDictionary<string, string>(fullHashes, StringComparer.Ordinal)
+                : null;
             var manifest = new AssetManifest(
                 AssetManifest.CurrentFormat,
                 written,
                 ids,
                 preservedGame,
-                writtenChunks.Count > 0 ? writtenChunks : null);
+                writtenChunks.Count > 0 ? writtenChunks : null,
+                AssetHashes: sortedHashes);
             await WriteManifestAsync(manifestFile, manifest, cancellationToken).ConfigureAwait(false);
             return new BakeResult([], written.Count);
         }, cancellationToken).ConfigureAwait(false);
