@@ -878,7 +878,9 @@ public static class HeadlessRunner
                         ? AssetMounts.ContentMounts(project.Root, project.Manifest)
                         : AssetMounts.ProjectMounts(project.Root, project.Manifest, options.AssetsDir is null ? null : Path.GetFullPath(options.AssetsDir));
                     var startRel = options.ScenePath ?? await project.GetStartScenePathAsync().ConfigureAwait(false);
-                    sceneFile = startRel is null ? null : GameLoader.SceneFileOf(project, startRel);
+                    sceneFile = startRel is null
+                        ? null
+                        : (baked ? startRel : GameLoader.SceneFileOf(project, startRel));
 
                     if (options.GamePlugin is not null)
                     {
@@ -973,6 +975,8 @@ public static class HeadlessRunner
                     options.ScenePath ?? sceneFile,
                     async () =>
                     {
+                        if (baked)
+                            return Encoding.UTF8.GetString(await app.Assets.ReadFileAsync(sceneFile, ct).ConfigureAwait(false));
                         try { return await File.ReadAllTextAsync(sceneFile, Encoding.UTF8, ct).ConfigureAwait(false); }
                         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                         {

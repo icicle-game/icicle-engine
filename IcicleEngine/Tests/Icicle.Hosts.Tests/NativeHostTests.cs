@@ -161,13 +161,21 @@ public sealed class NativeHostTests : IDisposable
         var bakedMounts = AssetMounts.ContentMounts(root, manifest);
         Assert.Equal("icicle.content", bakedMounts[0].Id);
         var bakedDir = Path.Combine(root, "content");
-        Directory.CreateDirectory(bakedDir);
-        await File.WriteAllBytesAsync(Path.Combine(bakedDir, "abc.bin"), "baked-bytes"u8.ToArray());
-        var assetManifest = new AssetManifest(
-            AssetManifest.CurrentFormat,
-            new Dictionary<string, string> { ["assets/main.scene"] = "abc.bin" },
-            new Dictionary<string, string> { ["assets/main.scene"] = id });
-        await File.WriteAllTextAsync(Path.Combine(bakedDir, "manifest.json"), assetManifest.ToJsonString());
+        await ContentPackStore.WritePackAtomicAsync(
+            Path.Combine(bakedDir, "base-1.0.0.icpak"),
+            new ContentPackWriteRequest
+            {
+                Version = new ContentPackVersion(1, 0, 0),
+                Assets = new Dictionary<string, byte[]> { ["assets/main.scene"] = "base-bytes"u8.ToArray() },
+                Ids = new Dictionary<string, string> { ["assets/main.scene"] = id },
+            });
+        await ContentPackStore.WritePackAtomicAsync(
+            Path.Combine(bakedDir, "patch-1.0.1.icpak"),
+            new ContentPackWriteRequest
+            {
+                Version = new ContentPackVersion(1, 0, 1),
+                Assets = new Dictionary<string, byte[]> { ["assets/main.scene"] = "baked-bytes"u8.ToArray() },
+            });
 
         await using var app = App.Create(new AppOptions(
             [ContentDirectoryPlugin.Create(bakedMounts)],

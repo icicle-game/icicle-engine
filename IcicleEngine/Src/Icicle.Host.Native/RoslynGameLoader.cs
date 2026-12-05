@@ -65,7 +65,17 @@ public static class GameLoader
             return null;
 
         var root = Path.GetFullPath(dir);
-        Task<string> ReadAsync(string relative) => ReadProjectTextAsync(root, relative, cancellationToken);
+        var contentDir = Path.Combine(root, AssetManifest.ContentDirName);
+        Task<string> ReadAsync(string relative)
+        {
+            if (baked && string.Equals(relative, AssetManifest.ManifestRelativePath, StringComparison.Ordinal) &&
+                ContentPackStore.HasPacks(contentDir))
+            {
+                using var packSet = ContentPackSet.OpenFromDirectories([contentDir]);
+                return Task.FromResult(packSet.MergedManifest.ToJsonString());
+            }
+            return ReadProjectTextAsync(root, relative, cancellationToken);
+        }
         Task<IEnumerable<(string Path, string Id)>> IdsAsync(IReadOnlyList<string> dirs, IReadOnlyList<string> authored)
         {
             var scanner = new AssetIdScanner(root, dirs);
@@ -107,7 +117,9 @@ public static class GameLoader
             ? AssetMounts.ContentMounts(project.Root, project.Manifest)
             : AssetMounts.ProjectMounts(project.Root, project.Manifest, assetsOverride is null ? null : Path.GetFullPath(assetsOverride));
         var startScene = await project.GetStartScenePathAsync().ConfigureAwait(false);
-        var startSceneFile = startScene is null ? null : SceneFileOf(project, startScene);
+        var startSceneFile = startScene is null
+            ? null
+            : (project.Baked ? startScene : SceneFileOf(project, startScene));
         return new BundledProject(project, game, mounts, startSceneFile);
     }
 
