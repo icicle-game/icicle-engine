@@ -62,6 +62,7 @@ fn picked(position: vec4f) -> u32 {
                 if (!ctx.Options.TryGetValue("pick", out var raw) || raw is not PickRequest req) return;
                 var (x, y, width, height) = req.Rect;
                 var format = ctx.View.Target.Format;
+                Span<int> regionData = stackalloc int[6];
                 for (var i = 0; i < req.Views.Count; i++)
                 {
                     var view = req.Views[i];
@@ -77,8 +78,13 @@ fn picked(position: vec4f) -> u32 {
                         ? graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth, view.Id)
                         : null;
                     var entryPoint = depth.HasValue ? "deep_ids" : "flat_ids";
-                    int[] regionData = [x - vx, y - vy, vw, vh, i, 0];
-                    var regBuf = graph.UploadBuffer($"region {view.Id}", MemoryMarshal.AsBytes(regionData.AsSpan()).ToArray());
+                    regionData[0] = x - vx;
+                    regionData[1] = y - vy;
+                    regionData[2] = vw;
+                    regionData[3] = vh;
+                    regionData[4] = i;
+                    regionData[5] = 0;
+                    var regBuf = graph.UploadBuffer<int>($"region {view.Id}", regionData);
                     var bindings = new Dictionary<uint, FullscreenBinding>
                     {
                         [0] = GraphAccess.Read(regBuf, GraphBufferUsage.Uniform),

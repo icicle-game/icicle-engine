@@ -297,138 +297,164 @@ public static class BakedMeshCodec
     public static BakedMesh Decode(ReadOnlySpan<byte> bytes)
     {
         var headerLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes));
-        var headerBytes = bytes.Slice(4, headerLen);
-        var reader = new StreamReader(bytes, Pad4(4 + headerLen));
-        using var doc = JsonDocument.Parse(headerBytes.ToArray());
-        var root = doc.RootElement;
+        var jr = new Utf8JsonReader(bytes.Slice(4, headerLen));
+        var sr = new StreamReader(bytes, Pad4(4 + headerLen));
 
-        // Collect all stream references strictly in document traversal order.
-        var streamMap = new Dictionary<string, object>(StringComparer.Ordinal);
-        CollectStreams(root, "$", ref reader, streamMap);
+        ExpectToken(ref jr, JsonTokenType.StartObject);
 
-        var bounds = ReadBounds(root.GetProperty("bounds"), "$", "bounds", streamMap);
-        var sectionsEl = root.GetProperty("sections");
-        var bakedSections = new BakedMeshSection[sectionsEl.GetArrayLength()];
-        var meshSections = new MeshSection[bakedSections.Length];
-        for (var i = 0; i < bakedSections.Length; i++)
-        {
-            var s = sectionsEl[i];
-            var mat = s.TryGetProperty("material", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString()! : "";
-            var first = s.GetProperty("firstCluster").GetInt32();
-            var count = s.GetProperty("clusterCount").GetInt32();
-            int? leaf = s.TryGetProperty("leafClusterCount", out var l) && l.ValueKind == JsonValueKind.Number ? l.GetInt32() : null;
-            bakedSections[i] = new BakedMeshSection(mat, first, count, leaf);
-            meshSections[i] = new MeshSection(first, count, leaf);
-        }
-
+        float[]? bounds = null;
+        BakedMeshSection[]? bakedSections = null;
+        MeshSection[]? meshSections = null;
+        uint[]? clusters = null;
+        float[]? clusterBounds = null;
+        uint[]? clusterLod = null;
+        uint[]? clusterVertices = null;
+        byte[]? clusterTriangles = null;
+        float[]? positions = null;
+        float[]? normals = null;
+        uint[]? outlineNormals = null;
+        uint[]? attributes = null;
+        float[]? uv1 = null;
+        uint[]? deform = null;
         BakedMeshStreaming? streaming = null;
-        if (root.TryGetProperty("streaming", out var stEl) && stEl.ValueKind == JsonValueKind.Object)
-        {
-            var pagesEl = stEl.GetProperty("pages");
-            var pages = new BakedMeshPageMeta[pagesEl.GetArrayLength()];
-            for (var i = 0; i < pages.Length; i++)
-            {
-                var p = pagesEl[i];
-                var depsEl = p.GetProperty("deps");
-                var deps = new int[depsEl.GetArrayLength()];
-                for (var d = 0; d < deps.Length; d++) deps[d] = depsEl[d].GetInt32();
-                pages[i] = new BakedMeshPageMeta
-                {
-                    Section = p.GetProperty("section").GetInt32(),
-                    ClusterOffset = p.GetProperty("clusterOffset").GetInt32(),
-                    ClusterCount = p.GetProperty("clusterCount").GetInt32(),
-                    VertexCount = p.GetProperty("vertexCount").GetInt32(),
-                    Deps = deps,
-                    ChunkId = p.GetProperty("chunkId").GetString() ?? "",
-                };
-            }
-            streaming = new BakedMeshStreaming(pages);
-        }
-
         BakedMeshSdf?[]? sdfs = null;
-        if (root.TryGetProperty("sdfs", out var sdfsEl) && sdfsEl.ValueKind == JsonValueKind.Array)
-        {
-            sdfs = new BakedMeshSdf?[sdfsEl.GetArrayLength()];
-            for (var i = 0; i < sdfs.Length; i++)
-            {
-                var e = sdfsEl[i];
-                if (e.ValueKind == JsonValueKind.Null) continue;
-                sdfs[i] = new BakedMeshSdf
-                {
-                    Min = ReadFloatArray(e.GetProperty("min")),
-                    Max = ReadFloatArray(e.GetProperty("max")),
-                    Dims = ReadIntArray(e.GetProperty("dims")),
-                    MaxDist = e.GetProperty("maxDist").GetSingle(),
-                    Flags = e.GetProperty("flags").GetUInt32(),
-                    Voxels = (uint[])streamMap[$"$.sdfs[{i}].voxels"],
-                };
-            }
-        }
-
+        ushort[]? joints = null;
+        ushort[]? weights = null;
         BakedSkin? skin = null;
-        if (root.TryGetProperty("skin", out var skinEl) && skinEl.ValueKind == JsonValueKind.Object)
-        {
-            var jEl = skinEl.GetProperty("joints");
-            var joints = new string?[jEl.GetArrayLength()];
-            for (var i = 0; i < joints.Length; i++)
-                joints[i] = jEl[i].ValueKind == JsonValueKind.Null ? null : jEl[i].GetString();
-            skin = new BakedSkin
-            {
-                Joints = joints,
-                SkeletonIndices = streamMap.TryGetValue("$.skin.skeletonIndices", out var si) ? (uint[])si : null,
-                InverseBindMatrices = (float[])streamMap["$.skin.inverseBindMatrices"],
-            };
-        }
-
         BakedMorphTarget[]? morphTargets = null;
-        if (root.TryGetProperty("morphTargets", out var mtEl) && mtEl.ValueKind == JsonValueKind.Array)
-        {
-            morphTargets = new BakedMorphTarget[mtEl.GetArrayLength()];
-            for (var i = 0; i < morphTargets.Length; i++)
-            {
-                var mt = mtEl[i];
-                morphTargets[i] = new BakedMorphTarget
-                {
-                    Name = mt.GetProperty("name").GetString() ?? "",
-                    Weight = mt.GetProperty("weight").GetSingle(),
-                    Positions = streamMap.TryGetValue($"$.morphTargets[{i}].positions", out var mp) ? (float[])mp : null,
-                    Normals = streamMap.TryGetValue($"$.morphTargets[{i}].normals", out var mn) ? (float[])mn : null,
-                };
-            }
-        }
-
         BakedMorphDeltas? morphDeltas = null;
-        if (root.TryGetProperty("morphDeltas", out var mdEl) && mdEl.ValueKind == JsonValueKind.Object)
+
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
         {
-            morphDeltas = new BakedMorphDeltas
+            if (jr.TokenType != JsonTokenType.PropertyName)
+                throw new InvalidDataException("Expected property name in baked mesh header.");
+
+            if (jr.ValueTextEquals("bounds"u8))
             {
-                Offsets = (uint[])streamMap["$.morphDeltas.offsets"],
-                Targets = (byte[])streamMap["$.morphDeltas.targets"],
-                Positions = (float[])streamMap["$.morphDeltas.positions"],
-                Normals = (float[])streamMap["$.morphDeltas.normals"],
-            };
+                ReadNext(ref jr);
+                bounds = jr.TokenType == JsonTokenType.StartArray ? ReadFloatArray(ref jr) : ReadStreamF32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("sections"u8))
+            {
+                (bakedSections, meshSections) = ReadSections(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("clusters"u8))
+            {
+                ReadNext(ref jr);
+                clusters = ReadStreamU32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("clusterBounds"u8))
+            {
+                ReadNext(ref jr);
+                clusterBounds = ReadStreamF32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("clusterLod"u8))
+            {
+                ReadNext(ref jr);
+                clusterLod = jr.TokenType == JsonTokenType.Null ? null : ReadStreamU32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("clusterVertices"u8))
+            {
+                ReadNext(ref jr);
+                clusterVertices = ReadStreamU32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("clusterTriangles"u8))
+            {
+                ReadNext(ref jr);
+                clusterTriangles = ReadStreamU8(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("positions"u8))
+            {
+                ReadNext(ref jr);
+                positions = ReadStreamF32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("normals"u8))
+            {
+                ReadNext(ref jr);
+                normals = ReadStreamF32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("outlineNormals"u8))
+            {
+                ReadNext(ref jr);
+                outlineNormals = jr.TokenType == JsonTokenType.Null ? null : ReadStreamU32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("attributes"u8))
+            {
+                ReadNext(ref jr);
+                attributes = ReadStreamU32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("uv1"u8))
+            {
+                ReadNext(ref jr);
+                uv1 = jr.TokenType == JsonTokenType.Null ? null : ReadStreamF32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("deform"u8))
+            {
+                ReadNext(ref jr);
+                deform = jr.TokenType == JsonTokenType.Null ? null : ReadStreamU32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("streaming"u8))
+            {
+                ReadNext(ref jr);
+                streaming = jr.TokenType == JsonTokenType.StartObject ? ReadStreaming(ref jr, ref sr) : null;
+            }
+            else if (jr.ValueTextEquals("sdfs"u8))
+            {
+                ReadNext(ref jr);
+                sdfs = jr.TokenType == JsonTokenType.StartArray ? ReadSdfs(ref jr, ref sr) : null;
+            }
+            else if (jr.ValueTextEquals("joints"u8))
+            {
+                ReadNext(ref jr);
+                joints = jr.TokenType == JsonTokenType.Null ? null : ReadStreamU16(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("weights"u8))
+            {
+                ReadNext(ref jr);
+                weights = jr.TokenType == JsonTokenType.Null ? null : ReadStreamU16(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("skin"u8))
+            {
+                ReadNext(ref jr);
+                skin = jr.TokenType == JsonTokenType.StartObject ? ReadSkin(ref jr, ref sr) : null;
+            }
+            else if (jr.ValueTextEquals("morphTargets"u8))
+            {
+                ReadNext(ref jr);
+                morphTargets = jr.TokenType == JsonTokenType.StartArray ? ReadMorphTargets(ref jr, ref sr) : null;
+            }
+            else if (jr.ValueTextEquals("morphDeltas"u8))
+            {
+                ReadNext(ref jr);
+                morphDeltas = jr.TokenType == JsonTokenType.StartObject ? ReadMorphDeltas(ref jr, ref sr) : null;
+            }
+            else
+            {
+                ReadNext(ref jr);
+                SkipValue(ref jr, ref sr);
+            }
         }
 
         return new BakedMesh
         {
-            Bounds = bounds,
-            Sections = meshSections,
-            BakedSections = bakedSections,
-            Clusters = (uint[])streamMap["$.clusters"],
-            ClusterBounds = (float[])streamMap["$.clusterBounds"],
-            ClusterLod = streamMap.TryGetValue("$.clusterLod", out var cl) ? (uint[])cl : null,
-            ClusterVertices = (uint[])streamMap["$.clusterVertices"],
-            ClusterTriangles = (byte[])streamMap["$.clusterTriangles"],
-            Positions = (float[])streamMap["$.positions"],
-            Normals = (float[])streamMap["$.normals"],
-            OutlineNormals = streamMap.TryGetValue("$.outlineNormals", out var on) ? (uint[])on : null,
-            Attributes = (uint[])streamMap["$.attributes"],
-            Uv1 = streamMap.TryGetValue("$.uv1", out var uv1) ? (float[])uv1 : null,
-            Deform = streamMap.TryGetValue("$.deform", out var df) ? (uint[])df : null,
+            Bounds = Required(bounds, "bounds"),
+            Sections = Required(meshSections, "sections"),
+            BakedSections = Required(bakedSections, "sections"),
+            Clusters = Required(clusters, "clusters"),
+            ClusterBounds = Required(clusterBounds, "clusterBounds"),
+            ClusterLod = clusterLod,
+            ClusterVertices = Required(clusterVertices, "clusterVertices"),
+            ClusterTriangles = Required(clusterTriangles, "clusterTriangles"),
+            Positions = Required(positions, "positions"),
+            Normals = Required(normals, "normals"),
+            OutlineNormals = outlineNormals,
+            Attributes = Required(attributes, "attributes"),
+            Uv1 = uv1,
+            Deform = deform,
             Streaming = streaming,
             Sdfs = sdfs,
-            Joints = streamMap.TryGetValue("$.joints", out var jt) ? (ushort[])jt : null,
-            Weights = streamMap.TryGetValue("$.weights", out var wt) ? (ushort[])wt : null,
+            Joints = joints,
+            Weights = weights,
             Skin = skin,
             MorphTargets = morphTargets,
             MorphDeltas = morphDeltas,
@@ -458,110 +484,382 @@ public static class BakedMeshCodec
     public static BakedMeshPage DecodePage(ReadOnlySpan<byte> bytes)
     {
         var headerLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes));
-        var headerBytes = bytes.Slice(4, headerLen);
-        var reader = new StreamReader(bytes, Pad4(4 + headerLen));
-        using var doc = JsonDocument.Parse(headerBytes.ToArray());
-        var streamMap = new Dictionary<string, object>(StringComparer.Ordinal);
-        CollectStreams(doc.RootElement, "$", ref reader, streamMap);
+        var jr = new Utf8JsonReader(bytes.Slice(4, headerLen));
+        var sr = new StreamReader(bytes, Pad4(4 + headerLen));
+
+        ExpectToken(ref jr, JsonTokenType.StartObject);
+
+        float[]? positions = null;
+        float[]? normals = null;
+        uint[]? outlineNormals = null;
+        uint[]? attributes = null;
+        float[]? uv1 = null;
+        uint[]? clusterVertices = null;
+        byte[]? clusterTriangles = null;
+        uint[]? clusterOffsets = null;
+
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
+        {
+            if (jr.TokenType != JsonTokenType.PropertyName)
+                throw new InvalidDataException("Expected property name in baked mesh page header.");
+
+            if (jr.ValueTextEquals("positions"u8)) { ReadNext(ref jr); positions = ReadStreamF32(ref jr, ref sr); }
+            else if (jr.ValueTextEquals("normals"u8)) { ReadNext(ref jr); normals = ReadStreamF32(ref jr, ref sr); }
+            else if (jr.ValueTextEquals("outlineNormals"u8)) { ReadNext(ref jr); outlineNormals = jr.TokenType == JsonTokenType.Null ? null : ReadStreamU32(ref jr, ref sr); }
+            else if (jr.ValueTextEquals("attributes"u8)) { ReadNext(ref jr); attributes = ReadStreamU32(ref jr, ref sr); }
+            else if (jr.ValueTextEquals("uv1"u8)) { ReadNext(ref jr); uv1 = jr.TokenType == JsonTokenType.Null ? null : ReadStreamF32(ref jr, ref sr); }
+            else if (jr.ValueTextEquals("clusterVertices"u8)) { ReadNext(ref jr); clusterVertices = ReadStreamU32(ref jr, ref sr); }
+            else if (jr.ValueTextEquals("clusterTriangles"u8)) { ReadNext(ref jr); clusterTriangles = ReadStreamU8(ref jr, ref sr); }
+            else if (jr.ValueTextEquals("clusterOffsets"u8)) { ReadNext(ref jr); clusterOffsets = ReadStreamU32(ref jr, ref sr); }
+            else { ReadNext(ref jr); SkipValue(ref jr, ref sr); }
+        }
+
         return new BakedMeshPage
         {
-            Positions = (float[])streamMap["$.positions"],
-            Normals = (float[])streamMap["$.normals"],
-            OutlineNormals = streamMap.TryGetValue("$.outlineNormals", out var on) ? (uint[])on : null,
-            Attributes = (uint[])streamMap["$.attributes"],
-            Uv1 = streamMap.TryGetValue("$.uv1", out var uv1) ? (float[])uv1 : null,
-            ClusterVertices = (uint[])streamMap["$.clusterVertices"],
-            ClusterTriangles = (byte[])streamMap["$.clusterTriangles"],
-            ClusterOffsets = (uint[])streamMap["$.clusterOffsets"],
+            Positions = Required(positions, "positions"),
+            Normals = Required(normals, "normals"),
+            OutlineNormals = outlineNormals,
+            Attributes = Required(attributes, "attributes"),
+            Uv1 = uv1,
+            ClusterVertices = Required(clusterVertices, "clusterVertices"),
+            ClusterTriangles = Required(clusterTriangles, "clusterTriangles"),
+            ClusterOffsets = Required(clusterOffsets, "clusterOffsets"),
         };
     }
+
+    private enum StreamKind { Unknown, Float32, Uint32, Uint16, Uint8 }
 
     private ref struct StreamReader(ReadOnlySpan<byte> bytes, int offset)
     {
         private readonly ReadOnlySpan<byte> _bytes = bytes;
         private int _offset = offset;
 
-        public object Read(string kind, int length)
+        public float[] ReadF32(int length)
         {
-            switch (kind)
+            var byteLen = checked(length * 4);
+            var arr = new float[length];
+            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
+            _offset += Pad4(byteLen);
+            return arr;
+        }
+
+        public uint[] ReadU32(int length)
+        {
+            var byteLen = checked(length * 4);
+            var arr = new uint[length];
+            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
+            _offset += Pad4(byteLen);
+            return arr;
+        }
+
+        public ushort[] ReadU16(int length)
+        {
+            var byteLen = checked(length * 2);
+            var arr = new ushort[length];
+            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
+            _offset += Pad4(byteLen);
+            return arr;
+        }
+
+        public byte[] ReadU8(int length)
+        {
+            var arr = _bytes.Slice(_offset, length).ToArray();
+            _offset += Pad4(length);
+            return arr;
+        }
+
+        public void Skip(StreamKind kind, int length)
+        {
+            var elemBytes = kind switch
             {
-                case "Float32Array":
-                {
-                    var byteLen = checked(length * 4);
-                    var arr = new float[length];
-                    _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-                    _offset += Pad4(byteLen);
-                    return arr;
-                }
-                case "Uint32Array":
-                {
-                    var byteLen = checked(length * 4);
-                    var arr = new uint[length];
-                    _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-                    _offset += Pad4(byteLen);
-                    return arr;
-                }
-                case "Uint16Array":
-                {
-                    var byteLen = checked(length * 2);
-                    var arr = new ushort[length];
-                    _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-                    _offset += Pad4(byteLen);
-                    return arr;
-                }
-                case "Uint8Array":
-                {
-                    var arr = _bytes.Slice(_offset, length).ToArray();
-                    _offset += Pad4(length);
-                    return arr;
-                }
-                default:
-                    throw new InvalidDataException($"Unknown baked mesh stream type \"{kind}\".");
-            }
+                StreamKind.Float32 or StreamKind.Uint32 => 4,
+                StreamKind.Uint16 => 2,
+                StreamKind.Uint8 => 1,
+                _ => throw new InvalidDataException("Unknown baked mesh stream type."),
+            };
+            _offset += Pad4(checked(length * elemBytes));
         }
     }
 
-    private static void CollectStreams(JsonElement el, string path, ref StreamReader reader, Dictionary<string, object> map)
+    private static T Required<T>(T? value, string name) where T : class =>
+        value ?? throw new InvalidDataException($"Baked mesh header missing required field \"{name}\".");
+
+    private static void ReadNext(ref Utf8JsonReader jr)
     {
-        if (el.ValueKind == JsonValueKind.Object)
+        if (!jr.Read()) throw new InvalidDataException("Unexpected end of baked mesh JSON header.");
+    }
+
+    private static void ExpectToken(ref Utf8JsonReader jr, JsonTokenType expected)
+    {
+        ReadNext(ref jr);
+        if (jr.TokenType != expected)
+            throw new InvalidDataException($"Expected {expected} in baked mesh header, got {jr.TokenType}.");
+    }
+
+    private static StreamKind ParseStreamKind(ref Utf8JsonReader jr)
+    {
+        if (jr.ValueTextEquals("Float32Array"u8)) return StreamKind.Float32;
+        if (jr.ValueTextEquals("Uint32Array"u8)) return StreamKind.Uint32;
+        if (jr.ValueTextEquals("Uint16Array"u8)) return StreamKind.Uint16;
+        if (jr.ValueTextEquals("Uint8Array"u8)) return StreamKind.Uint8;
+        throw new InvalidDataException($"Unknown baked mesh stream type \"{jr.GetString()}\".");
+    }
+
+    private static (StreamKind Kind, int Length) ReadStreamHeader(ref Utf8JsonReader jr, StreamKind expected)
+    {
+        if (jr.TokenType != JsonTokenType.StartObject)
+            throw new InvalidDataException($"Expected stream reference object, got {jr.TokenType}.");
+        var kind = StreamKind.Unknown;
+        var length = -1;
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
         {
-            if (el.TryGetProperty("$stream", out var kindEl) && el.TryGetProperty("length", out var lenEl))
-            {
-                map[path] = reader.Read(kindEl.GetString()!, lenEl.GetInt32());
-                return;
-            }
-            foreach (var prop in el.EnumerateObject())
-                CollectStreams(prop.Value, $"{path}.{prop.Name}", ref reader, map);
+            if (jr.ValueTextEquals("$stream"u8)) { ReadNext(ref jr); kind = ParseStreamKind(ref jr); }
+            else if (jr.ValueTextEquals("length"u8)) { ReadNext(ref jr); length = jr.GetInt32(); }
+            else { ReadNext(ref jr); jr.Skip(); }
         }
-        else if (el.ValueKind == JsonValueKind.Array)
+        if (kind != expected || length < 0)
+            throw new InvalidDataException($"Invalid stream reference: expected {expected}, got {kind} (length {length}).");
+        return (kind, length);
+    }
+
+    private static float[] ReadStreamF32(ref Utf8JsonReader jr, ref StreamReader sr) =>
+        sr.ReadF32(ReadStreamHeader(ref jr, StreamKind.Float32).Length);
+
+    private static uint[] ReadStreamU32(ref Utf8JsonReader jr, ref StreamReader sr) =>
+        sr.ReadU32(ReadStreamHeader(ref jr, StreamKind.Uint32).Length);
+
+    private static ushort[] ReadStreamU16(ref Utf8JsonReader jr, ref StreamReader sr) =>
+        sr.ReadU16(ReadStreamHeader(ref jr, StreamKind.Uint16).Length);
+
+    private static byte[] ReadStreamU8(ref Utf8JsonReader jr, ref StreamReader sr) =>
+        sr.ReadU8(ReadStreamHeader(ref jr, StreamKind.Uint8).Length);
+
+    private static void SkipValue(ref Utf8JsonReader jr, ref StreamReader sr)
+    {
+        if (jr.TokenType == JsonTokenType.StartObject)
         {
-            var i = 0;
-            foreach (var item in el.EnumerateArray())
+            var kind = StreamKind.Unknown;
+            var hasLen = false;
+            var length = 0;
+            while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
             {
-                CollectStreams(item, $"{path}[{i}]", ref reader, map);
-                i++;
+                if (jr.ValueTextEquals("$stream"u8)) { ReadNext(ref jr); kind = ParseStreamKind(ref jr); }
+                else if (jr.ValueTextEquals("length"u8)) { ReadNext(ref jr); length = jr.GetInt32(); hasLen = true; }
+                else { ReadNext(ref jr); SkipValue(ref jr, ref sr); }
             }
+            if (kind != StreamKind.Unknown && hasLen) sr.Skip(kind, length);
+        }
+        else if (jr.TokenType == JsonTokenType.StartArray)
+        {
+            while (jr.Read() && jr.TokenType != JsonTokenType.EndArray)
+                SkipValue(ref jr, ref sr);
         }
     }
 
-    private static float[] ReadBounds(JsonElement el, string parent, string name, Dictionary<string, object> map)
+    private static (BakedMeshSection[] Baked, MeshSection[] Mesh) ReadSections(ref Utf8JsonReader jr, ref StreamReader sr)
     {
-        if (map.TryGetValue($"{parent}.{name}", out var boxed)) return (float[])boxed;
-        return ReadFloatArray(el);
+        ExpectToken(ref jr, JsonTokenType.StartArray);
+        var baked = new List<BakedMeshSection>();
+        var mesh = new List<MeshSection>();
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndArray)
+        {
+            var mat = "";
+            var first = 0;
+            var count = 0;
+            int? leaf = null;
+            while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
+            {
+                if (jr.ValueTextEquals("material"u8)) { ReadNext(ref jr); if (jr.TokenType == JsonTokenType.String) mat = jr.GetString()!; }
+                else if (jr.ValueTextEquals("firstCluster"u8)) { ReadNext(ref jr); first = jr.GetInt32(); }
+                else if (jr.ValueTextEquals("clusterCount"u8)) { ReadNext(ref jr); count = jr.GetInt32(); }
+                else if (jr.ValueTextEquals("leafClusterCount"u8)) { ReadNext(ref jr); if (jr.TokenType == JsonTokenType.Number) leaf = jr.GetInt32(); }
+                else { ReadNext(ref jr); SkipValue(ref jr, ref sr); }
+            }
+            baked.Add(new BakedMeshSection(mat, first, count, leaf));
+            mesh.Add(new MeshSection(first, count, leaf));
+        }
+        return ([.. baked], [.. mesh]);
     }
 
-    private static float[] ReadFloatArray(JsonElement el)
+    private static BakedMeshStreaming ReadStreaming(ref Utf8JsonReader jr, ref StreamReader sr)
     {
-        var arr = new float[el.GetArrayLength()];
-        for (var i = 0; i < arr.Length; i++) arr[i] = el[i].GetSingle();
-        return arr;
+        var pages = new List<BakedMeshPageMeta>();
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
+        {
+            if (jr.ValueTextEquals("pages"u8))
+            {
+                ExpectToken(ref jr, JsonTokenType.StartArray);
+                while (jr.Read() && jr.TokenType != JsonTokenType.EndArray)
+                {
+                    int section = 0, clusterOffset = 0, clusterCount = 0, vertexCount = 0;
+                    int[] deps = [];
+                    var chunkId = "";
+                    while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
+                    {
+                        if (jr.ValueTextEquals("section"u8)) { ReadNext(ref jr); section = jr.GetInt32(); }
+                        else if (jr.ValueTextEquals("clusterOffset"u8)) { ReadNext(ref jr); clusterOffset = jr.GetInt32(); }
+                        else if (jr.ValueTextEquals("clusterCount"u8)) { ReadNext(ref jr); clusterCount = jr.GetInt32(); }
+                        else if (jr.ValueTextEquals("vertexCount"u8)) { ReadNext(ref jr); vertexCount = jr.GetInt32(); }
+                        else if (jr.ValueTextEquals("deps"u8)) { ExpectToken(ref jr, JsonTokenType.StartArray); deps = ReadIntArray(ref jr); }
+                        else if (jr.ValueTextEquals("chunkId"u8)) { ReadNext(ref jr); chunkId = jr.GetString() ?? ""; }
+                        else { ReadNext(ref jr); SkipValue(ref jr, ref sr); }
+                    }
+                    pages.Add(new BakedMeshPageMeta
+                    {
+                        Section = section,
+                        ClusterOffset = clusterOffset,
+                        ClusterCount = clusterCount,
+                        VertexCount = vertexCount,
+                        Deps = deps,
+                        ChunkId = chunkId,
+                    });
+                }
+            }
+            else
+            {
+                ReadNext(ref jr);
+                SkipValue(ref jr, ref sr);
+            }
+        }
+        return new BakedMeshStreaming(pages.ToArray());
     }
 
-    private static int[] ReadIntArray(JsonElement el)
+    private static BakedMeshSdf?[] ReadSdfs(ref Utf8JsonReader jr, ref StreamReader sr)
     {
-        var arr = new int[el.GetArrayLength()];
-        for (var i = 0; i < arr.Length; i++) arr[i] = el[i].GetInt32();
-        return arr;
+        var list = new List<BakedMeshSdf?>();
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndArray)
+        {
+            if (jr.TokenType == JsonTokenType.Null)
+            {
+                list.Add(null);
+                continue;
+            }
+            float[]? min = null, max = null;
+            int[]? dims = null;
+            float maxDist = 0f;
+            uint flags = 0u;
+            uint[]? voxels = null;
+            while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
+            {
+                if (jr.ValueTextEquals("min"u8)) { ExpectToken(ref jr, JsonTokenType.StartArray); min = ReadFloatArray(ref jr); }
+                else if (jr.ValueTextEquals("max"u8)) { ExpectToken(ref jr, JsonTokenType.StartArray); max = ReadFloatArray(ref jr); }
+                else if (jr.ValueTextEquals("dims"u8)) { ExpectToken(ref jr, JsonTokenType.StartArray); dims = ReadIntArray(ref jr); }
+                else if (jr.ValueTextEquals("maxDist"u8)) { ReadNext(ref jr); maxDist = jr.GetSingle(); }
+                else if (jr.ValueTextEquals("flags"u8)) { ReadNext(ref jr); flags = jr.GetUInt32(); }
+                else if (jr.ValueTextEquals("voxels"u8)) { ReadNext(ref jr); voxels = ReadStreamU32(ref jr, ref sr); }
+                else { ReadNext(ref jr); SkipValue(ref jr, ref sr); }
+            }
+            list.Add(new BakedMeshSdf
+            {
+                Min = Required(min, "sdfs.min"),
+                Max = Required(max, "sdfs.max"),
+                Dims = Required(dims, "sdfs.dims"),
+                MaxDist = maxDist,
+                Flags = flags,
+                Voxels = Required(voxels, "sdfs.voxels"),
+            });
+        }
+        return list.ToArray();
+    }
+
+    private static BakedSkin ReadSkin(ref Utf8JsonReader jr, ref StreamReader sr)
+    {
+        string?[]? joints = null;
+        uint[]? skeletonIndices = null;
+        float[]? inverseBindMatrices = null;
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
+        {
+            if (jr.ValueTextEquals("joints"u8))
+            {
+                ExpectToken(ref jr, JsonTokenType.StartArray);
+                var list = new List<string?>();
+                while (jr.Read() && jr.TokenType != JsonTokenType.EndArray)
+                    list.Add(jr.TokenType == JsonTokenType.Null ? null : jr.GetString());
+                joints = list.ToArray();
+            }
+            else if (jr.ValueTextEquals("skeletonIndices"u8))
+            {
+                ReadNext(ref jr);
+                skeletonIndices = jr.TokenType == JsonTokenType.Null ? null : ReadStreamU32(ref jr, ref sr);
+            }
+            else if (jr.ValueTextEquals("inverseBindMatrices"u8))
+            {
+                ReadNext(ref jr);
+                inverseBindMatrices = ReadStreamF32(ref jr, ref sr);
+            }
+            else
+            {
+                ReadNext(ref jr);
+                SkipValue(ref jr, ref sr);
+            }
+        }
+        return new BakedSkin
+        {
+            Joints = Required(joints, "skin.joints"),
+            SkeletonIndices = skeletonIndices,
+            InverseBindMatrices = Required(inverseBindMatrices, "skin.inverseBindMatrices"),
+        };
+    }
+
+    private static BakedMorphTarget[] ReadMorphTargets(ref Utf8JsonReader jr, ref StreamReader sr)
+    {
+        var list = new List<BakedMorphTarget>();
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndArray)
+        {
+            var name = "";
+            var weight = 0f;
+            float[]? positions = null;
+            float[]? normals = null;
+            while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
+            {
+                if (jr.ValueTextEquals("name"u8)) { ReadNext(ref jr); name = jr.GetString() ?? ""; }
+                else if (jr.ValueTextEquals("weight"u8)) { ReadNext(ref jr); weight = jr.GetSingle(); }
+                else if (jr.ValueTextEquals("positions"u8)) { ReadNext(ref jr); positions = jr.TokenType == JsonTokenType.Null ? null : ReadStreamF32(ref jr, ref sr); }
+                else if (jr.ValueTextEquals("normals"u8)) { ReadNext(ref jr); normals = jr.TokenType == JsonTokenType.Null ? null : ReadStreamF32(ref jr, ref sr); }
+                else { ReadNext(ref jr); SkipValue(ref jr, ref sr); }
+            }
+            list.Add(new BakedMorphTarget { Name = name, Weight = weight, Positions = positions, Normals = normals });
+        }
+        return list.ToArray();
+    }
+
+    private static BakedMorphDeltas ReadMorphDeltas(ref Utf8JsonReader jr, ref StreamReader sr)
+    {
+        uint[]? offsets = null;
+        byte[]? targets = null;
+        float[]? positions = null;
+        float[]? normals = null;
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndObject)
+        {
+            if (jr.ValueTextEquals("offsets"u8)) { ReadNext(ref jr); offsets = ReadStreamU32(ref jr, ref sr); }
+            else if (jr.ValueTextEquals("targets"u8)) { ReadNext(ref jr); targets = ReadStreamU8(ref jr, ref sr); }
+            else if (jr.ValueTextEquals("positions"u8)) { ReadNext(ref jr); positions = ReadStreamF32(ref jr, ref sr); }
+            else if (jr.ValueTextEquals("normals"u8)) { ReadNext(ref jr); normals = ReadStreamF32(ref jr, ref sr); }
+            else { ReadNext(ref jr); SkipValue(ref jr, ref sr); }
+        }
+        return new BakedMorphDeltas
+        {
+            Offsets = Required(offsets, "morphDeltas.offsets"),
+            Targets = Required(targets, "morphDeltas.targets"),
+            Positions = Required(positions, "morphDeltas.positions"),
+            Normals = Required(normals, "morphDeltas.normals"),
+        };
+    }
+
+    private static float[] ReadFloatArray(ref Utf8JsonReader jr)
+    {
+        var list = new List<float>(6);
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndArray)
+            list.Add(jr.GetSingle());
+        return list.ToArray();
+    }
+
+    private static int[] ReadIntArray(ref Utf8JsonReader jr)
+    {
+        var list = new List<int>(4);
+        while (jr.Read() && jr.TokenType != JsonTokenType.EndArray)
+            list.Add(jr.GetInt32());
+        return list.ToArray();
     }
 
     private static void WriteFloatArray(Utf8JsonWriter w, string name, float[] values)

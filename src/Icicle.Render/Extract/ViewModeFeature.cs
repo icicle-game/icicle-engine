@@ -348,14 +348,14 @@ struct ProbeOut {
             if (sdf is null || surf is null || sdfUniforms is null) return;
             var vfc = ViewMath.Invert(view.Projection);
             var t = view.Transform;
-            var data = new float[36];
+            Span<float> data = stackalloc float[36];
             data[0] = view.Viewport.X; data[1] = view.Viewport.Y; data[2] = view.Viewport.Width; data[3] = view.Viewport.Height;
             data[4] = t[0]; data[5] = t[1]; data[6] = t[2];
             data[8] = t[4]; data[9] = t[5]; data[10] = t[6];
             data[12] = t[8]; data[13] = t[9]; data[14] = t[10];
-            vfc.CopyTo(data, 16);
+            vfc.CopyTo(data[16..]);
             data[32] = t[3]; data[33] = t[7]; data[34] = t[11]; data[35] = 1f;
-            var paramBuf = graph.UploadBuffer("viewModeGlobalSdfParams", MemoryMarshal.AsBytes(data.AsSpan()).ToArray());
+            var paramBuf = graph.UploadBuffer<float>("viewModeGlobalSdfParams", data);
             FullscreenPass.Add(graph, session, new FullscreenPassSpec
             {
                 Name = "viewMode",
@@ -416,11 +416,11 @@ struct ProbeOut {
                         },
                     }));
             var clip = ViewMath.Multiply(view.Projection, ViewMath.Invert(ViewMath.FromAffine(view.Transform)));
-            var data = new float[24];
-            clip.CopyTo(data, 0);
+            Span<float> data = stackalloc float[24];
+            clip.CopyTo(data);
             data[16] = view.Viewport.X; data[17] = view.Viewport.Y; data[18] = view.Viewport.Width; data[19] = view.Viewport.Height;
             data[20] = radius;
-            var buffer = graph.UploadBuffer("viewModeGiProbesParams", MemoryMarshal.AsBytes(data.AsSpan()).ToArray());
+            var buffer = graph.UploadBuffer<float>("viewModeGiProbesParams", data);
             var probeDepth = graph.CreateTexture("viewModeGiProbesDepth", new GraphTextureDescriptor
             {
                 Format = GpuTextureFormat.Depth24Plus,
@@ -535,7 +535,7 @@ struct ProbeOut {
         pData[32] = near;
         pData[33] = far;
         bindings[0] = GraphAccess.Read(
-            graph.UploadBuffer("viewModeParams", MemoryMarshal.AsBytes(pData.AsSpan()).ToArray()),
+            graph.UploadBuffer<float>("viewModeParams", pData),
             GraphBufferUsage.Uniform);
 
         FullscreenPass.Add(graph, session, new FullscreenPassSpec

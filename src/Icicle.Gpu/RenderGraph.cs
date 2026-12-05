@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -156,6 +157,8 @@ public interface IGraphBuilder
     GraphTexture CreateTexture(string name, GraphTextureDescriptor descriptor);
     GraphBuffer CreateBuffer(string name, GraphBufferDescriptor descriptor);
     GraphBuffer UploadBuffer(string name, ReadOnlyMemory<byte> data);
+    GraphBuffer UploadBuffer(string name, ReadOnlySpan<byte> data);
+    GraphBuffer UploadBuffer<T>(string name, ReadOnlySpan<T> data) where T : unmanaged;
     GraphTexture ImportTexture(string name, IGpuTexture texture);
     GraphBuffer ImportBuffer(string name, IGpuBuffer buffer);
     History<GraphTexture, TState> History<TState>(string name, GraphTextureDescriptor descriptor, TState state);
@@ -308,41 +311,113 @@ public sealed class RenderGraph : IDisposable
 
     private sealed class ResourceNode
     {
-        public required string Name { get; init; }
-        public required GraphResourceType Type { get; init; }
-        public required GraphResourceKind Kind { get; init; }
-        public HistoryRef? History { get; init; }
-        public GpuTextureFormat? Format { get; init; }
-        public required ulong[] Size { get; init; }
-        public uint? MipLevelCount { get; init; }
-        public GpuColor? ClearColor { get; init; }
-        public float? ClearDepth { get; init; }
-        public ulong Usage { get; init; }
-        public bool Output { get; set; }
-        public object? Object { get; init; }
+        public string Name = string.Empty;
+        public GraphResourceType Type;
+        public GraphResourceKind Kind;
+        public HistoryRef? History;
+        public GpuTextureFormat? Format;
+        public ulong Size0;
+        public ulong Size1;
+        public ulong Size2;
+        public int SizeLength;
+        public ulong[]? ExtraSize;
+        public uint? MipLevelCount;
+        public GpuColor? ClearColor;
+        public float? ClearDepth;
+        public ulong Usage;
+        public bool Output;
+        public object? Object;
+
+        public void SetSize(ulong s0)
+        {
+            Size0 = s0; Size1 = 0; Size2 = 0; SizeLength = 1; ExtraSize = null;
+        }
+
+        public void SetSize(ulong s0, ulong s1)
+        {
+            Size0 = s0; Size1 = s1; Size2 = 0; SizeLength = 2; ExtraSize = null;
+        }
+
+        public void SetSize(uint[] src)
+        {
+            SizeLength = src.Length;
+            if (src.Length <= 3)
+            {
+                ExtraSize = null;
+                Size0 = src.Length > 0 ? src[0] : 0;
+                Size1 = src.Length > 1 ? src[1] : 0;
+                Size2 = src.Length > 2 ? src[2] : 0;
+                return;
+            }
+            var arr = new ulong[src.Length];
+            for (var i = 0; i < src.Length; i++) arr[i] = src[i];
+            ExtraSize = arr;
+        }
+
+        public ulong SizeAt(int index) => ExtraSize is not null
+            ? ExtraSize[index]
+            : index switch { 0 => Size0, 1 => Size1, _ => Size2 };
+
+        public ulong[] CopySize()
+        {
+            if (ExtraSize is not null) return [.. ExtraSize];
+            return SizeLength switch
+            {
+                0 => [],
+                1 => [Size0],
+                2 => [Size0, Size1],
+                _ => [Size0, Size1, Size2],
+            };
+        }
+
+        public bool SizeEquals(ulong[] other)
+        {
+            if (other.Length != SizeLength) return false;
+            if (ExtraSize is not null) return UlongArrayEqual(other, ExtraSize);
+            return SizeLength switch
+            {
+                0 => true,
+                1 => other[0] == Size0,
+                2 => other[0] == Size0 && other[1] == Size1,
+                _ => other[0] == Size0 && other[1] == Size1 && other[2] == Size2,
+            };
+        }
     }
 
     private sealed class PassNode
     {
-        public required string Id { get; init; }
-        public required PassKind Kind { get; init; }
-        public required string Feature { get; init; }
-        public required string View { get; init; }
-        public required AccessNode[] Accesses { get; init; }
-        public required int[] Color { get; init; }
-        public int? Depth { get; init; }
-        public bool DepthReadOnly { get; init; }
-        public required Action<object?, IPassResources> Execute { get; init; }
+        public string Id = string.Empty;
+        public PassKind Kind;
+        public string Feature = string.Empty;
+        public string View = string.Empty;
+        public readonly List<AccessNode> Accesses = [];
+        public readonly List<int> Color = [];
+        public int? Depth;
+        public bool DepthReadOnly;
+        public Delegate? Execute;
+        public int UploadTarget = -1;
+        public int UploadStart;
+        public int UploadLength = -1;
     }
 
     private sealed class FrameData
     {
-        public string[] FrameFeatures { get; set; } = [];
-        public List<SnapshotView> Views { get; } = [];
-        public List<ResourceNode> Resources { get; } = [];
-        public List<PassNode> Passes { get; } = [];
-        public Dictionary<string, object?> States { get; } = new(StringComparer.Ordinal);
-        public HashSet<string> Kept { get; } = new(StringComparer.Ordinal);
+        public readonly List<string> FrameFeatures = [];
+        public readonly List<SnapshotView> Views = [];
+        public readonly List<ResourceNode> Resources = [];
+        public readonly List<PassNode> Passes = [];
+        public readonly Dictionary<string, object?> States = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Kept = new(StringComparer.Ordinal);
+
+        public void Clear()
+        {
+            FrameFeatures.Clear();
+            Views.Clear();
+            Resources.Clear();
+            Passes.Clear();
+            States.Clear();
+            Kept.Clear();
+        }
     }
 
     private sealed class FrameShape
@@ -408,6 +483,16 @@ public sealed class RenderGraph : IDisposable
         public bool Drew;
         public Dictionary<string, int>? Buckets;
 
+        public void Reset()
+        {
+            Draws = 0;
+            Dispatches = 0;
+            Recorded = false;
+            Drew = false;
+            Bucket?.Clear();
+            Buckets?.Clear();
+        }
+
         public void RecordDraw()
         {
             Recorded = true;
@@ -433,16 +518,41 @@ public sealed class RenderGraph : IDisposable
     private readonly Dictionary<string, IDisposable> _kept = new(StringComparer.Ordinal);
     private readonly ArrayBufferWriter<byte> _hashScratch = new(1024);
 
+    // Reusable per-frame builder/executor state (cleared each frame without dropping capacity).
+    private readonly FrameData _frame = new();
+    private readonly List<ResourceNode> _resourcePool = [];
+    private readonly List<PassNode> _passPool = [];
+    private readonly Dictionary<string, Dictionary<string, GraphResource>> _publishedIn = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<IRenderFeature>> _enabledIn = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<IRenderFeature>> _pendingIn = new(StringComparer.Ordinal);
+    private readonly List<Dictionary<string, GraphResource>> _publishedMapPool = [];
+    private readonly List<List<IRenderFeature>> _enabledListPool = [];
+    private readonly List<HashSet<IRenderFeature>> _pendingSetPool = [];
+    private readonly List<List<string>> _viewFeatureIdPool = [];
+    private readonly Dictionary<string, int> _usedPool = new(StringComparer.Ordinal);
+    private readonly List<IDisposable> _transients = [];
+    private readonly List<PassCount> _passCounts = [];
+    private readonly List<string> _staleKeys = [];
+    private readonly GraphBuilderImpl _builder;
+    private readonly PassResourcesImpl _passResources = new();
+    private readonly CountingRenderPassEncoder _countingRender = new();
+    private readonly CountingComputePassEncoder _countingCompute = new();
+    private readonly CountingCommandEncoder _countingCopy = new();
+    private object?[] _frameObjects = [];
+    private byte[] _uploadArena = [];
+    private int _uploadArenaUsed;
+
     private FrameShape? _cachedShape;
     private Compiled? _cachedCompiled;
     private Compiled? _lastCompiled;
-    private PassCount[]? _lastCounts;
+    private int _lastPassCount = -1;
 
     public RenderGraph(GpuSession session, RenderGraphOptions options)
     {
         _session = session;
         _device = session.Device;
         _validate = options.Validate;
+        _builder = new GraphBuilderImpl(this);
         _features = FeatureOrder.Sort(options.Features);
         _disabled = options.Disable is { } d
             ? new HashSet<string>(d, StringComparer.Ordinal)
@@ -490,12 +600,13 @@ public sealed class RenderGraph : IDisposable
         }
 
         _lastCompiled = _cachedCompiled;
-        _lastCounts = Execute(frame, _cachedCompiled, advances, options);
+        Execute(frame, _cachedCompiled, advances, options);
+        _lastPassCount = frame.Passes.Count;
     }
 
     public GraphSnapshot Snapshot()
     {
-        if (_lastCompiled is null || _lastCounts is null)
+        if (_lastCompiled is null || _lastPassCount < 0)
             throw new InvalidOperationException("No frame has been rendered yet");
 
         var baseSnap = _lastCompiled.SnapshotBase;
@@ -503,8 +614,8 @@ public sealed class RenderGraph : IDisposable
         for (var i = 0; i < passes.Length; i++)
         {
             var p = baseSnap.Passes[i];
-            var c = _lastCounts[i];
-            IReadOnlyDictionary<string, int>? buckets = c.Buckets is not null
+            var c = _passCounts[i];
+            IReadOnlyDictionary<string, int>? buckets = c.Buckets is { Count: > 0 }
                 ? new Dictionary<string, int>(c.Buckets, StringComparer.Ordinal)
                 : null;
             passes[i] = p with { Draws = c.Draws, Dispatches = c.Dispatches, DrawBuckets = buckets };
@@ -530,62 +641,149 @@ public sealed class RenderGraph : IDisposable
         _kept.Clear();
     }
 
+    private int StageUpload(ReadOnlySpan<byte> data)
+    {
+        if (data.IsEmpty) return 0;
+        var start = (_uploadArenaUsed + 3) & ~3;
+        var end = checked(start + data.Length);
+        if (end > _uploadArena.Length)
+        {
+            var grown = new byte[Math.Max(end, Math.Max(4096, _uploadArena.Length * 2))];
+            if (_uploadArenaUsed > 0)
+                Buffer.BlockCopy(_uploadArena, 0, grown, 0, _uploadArenaUsed);
+            _uploadArena = grown;
+        }
+        data.CopyTo(_uploadArena.AsSpan(start, data.Length));
+        _uploadArenaUsed = end;
+        return start;
+    }
+
+    private ResourceNode RentResource()
+    {
+        var idx = _frame.Resources.Count;
+        ResourceNode node;
+        if (idx < _resourcePool.Count)
+        {
+            node = _resourcePool[idx];
+        }
+        else
+        {
+            node = new ResourceNode();
+            _resourcePool.Add(node);
+        }
+        node.History = null;
+        node.Format = null;
+        node.MipLevelCount = null;
+        node.ClearColor = null;
+        node.ClearDepth = null;
+        node.Usage = 0;
+        node.Output = false;
+        node.Object = null;
+        node.ExtraSize = null;
+        _frame.Resources.Add(node);
+        return node;
+    }
+
+    private PassNode RentPass()
+    {
+        var idx = _frame.Passes.Count;
+        PassNode node;
+        if (idx < _passPool.Count)
+        {
+            node = _passPool[idx];
+            node.Accesses.Clear();
+            node.Color.Clear();
+        }
+        else
+        {
+            node = new PassNode();
+            _passPool.Add(node);
+        }
+        node.Depth = null;
+        node.DepthReadOnly = false;
+        node.Execute = null;
+        node.UploadTarget = -1;
+        node.UploadStart = 0;
+        node.UploadLength = -1;
+        _frame.Passes.Add(node);
+        return node;
+    }
+
     private FrameData Build(IReadOnlyList<RenderView> views, bool advances)
     {
-        var frame = new FrameData();
-        var publishedIn = new Dictionary<string, Dictionary<string, GraphResource>>(views.Count + 1, StringComparer.Ordinal);
-        var enabledIn = new Dictionary<string, List<IRenderFeature>>(views.Count + 1, StringComparer.Ordinal);
-        var pendingIn = new Dictionary<string, HashSet<IRenderFeature>>(views.Count + 1, StringComparer.Ordinal);
+        var frame = _frame;
+        frame.Clear();
+        _uploadArenaUsed = 0;
+        _publishedIn.Clear();
+        _enabledIn.Clear();
+        _pendingIn.Clear();
 
-        var frameEnabled = new List<IRenderFeature>();
+        var scopeCount = views.Count + 1;
+        while (_publishedMapPool.Count < scopeCount) _publishedMapPool.Add(new Dictionary<string, GraphResource>(StringComparer.Ordinal));
+        while (_enabledListPool.Count < scopeCount) _enabledListPool.Add([]);
+        while (_pendingSetPool.Count < scopeCount) _pendingSetPool.Add([]);
+        while (_viewFeatureIdPool.Count < views.Count) _viewFeatureIdPool.Add([]);
+
+        var frameEnabled = _enabledListPool[0];
+        var framePending = _pendingSetPool[0];
+        frameEnabled.Clear();
+        framePending.Clear();
         for (var i = 0; i < _features.Count; i++)
         {
             var f = _features[i];
             if (!_disabled.Contains(f.Id) && f is IFrameFeature)
+            {
                 frameEnabled.Add(f);
+                framePending.Add(f);
+            }
         }
-        enabledIn["frame"] = frameEnabled;
-        pendingIn["frame"] = new HashSet<IRenderFeature>(frameEnabled);
+        _enabledIn["frame"] = frameEnabled;
+        _pendingIn["frame"] = framePending;
 
         for (var v = 0; v < views.Count; v++)
         {
             var view = views[v];
-            var list = new List<IRenderFeature>();
+            var list = _enabledListPool[v + 1];
+            var set = _pendingSetPool[v + 1];
+            list.Clear();
+            set.Clear();
             for (var i = 0; i < _features.Count; i++)
             {
                 var f = _features[i];
                 if (_disabled.Contains(f.Id) || f is not IViewFeature) continue;
                 if (ContainsOrdinal(view.Path.Features, f.Id))
+                {
                     list.Add(f);
+                    set.Add(f);
+                }
             }
-            enabledIn[view.Id] = list;
-            pendingIn[view.Id] = new HashSet<IRenderFeature>(list);
+            _enabledIn[view.Id] = list;
+            _pendingIn[view.Id] = set;
         }
 
-        string[] RunScope(string scopeId, ViewContext? context)
+        void RunScope(int poolSlot, string scopeId, ViewContext? context, List<string> ids)
         {
-            var publishedHere = new Dictionary<string, GraphResource>(StringComparer.Ordinal);
-            publishedIn[scopeId] = publishedHere;
-            var enabled = enabledIn[scopeId];
-            var pending = pendingIn[scopeId];
-            var ids = new string[enabled.Count];
+            var publishedHere = _publishedMapPool[poolSlot];
+            publishedHere.Clear();
+            _publishedIn[scopeId] = publishedHere;
+            var enabled = _enabledIn[scopeId];
+            var pending = _pendingIn[scopeId];
+            ids.Clear();
 
             for (var i = 0; i < enabled.Count; i++)
             {
                 var feature = enabled[i];
-                ids[i] = feature.Id;
+                ids.Add(feature.Id);
                 pending.Remove(feature);
-                var builder = new GraphBuilderImpl(
-                    this, frame, scopeId, context, feature, advances, publishedHere, publishedIn, enabledIn, pendingIn);
+                _builder.Reset(frame, scopeId, context, feature, advances, publishedHere, _publishedIn, _enabledIn, _pendingIn);
                 if (feature is IFrameFeature ff)
-                    ff.Setup(builder);
+                    ff.Setup(_builder);
                 else if (feature is IViewFeature vf)
-                    vf.Setup(builder, context!);
+                    vf.Setup(_builder, context!);
             }
-            return ids;
         }
 
-        frame.FrameFeatures = RunScope("frame", null);
+        RunScope(0, "frame", null, frame.FrameFeatures);
 
         for (var v = 0; v < views.Count; v++)
         {
@@ -613,18 +811,17 @@ public sealed class RenderGraph : IDisposable
             }
 
             var targetIdx = frame.Resources.Count;
-            frame.Resources.Add(new ResourceNode
-            {
-                Name = $"{view.Id}/target",
-                Type = GraphResourceType.Texture,
-                Kind = GraphResourceKind.Imported,
-                Format = view.Target.Format,
-                Size = [view.Target.Width, view.Target.Height],
-                Usage = (ulong)view.Target.Usage,
-                Output = true,
-                ClearColor = view.Clear,
-                Object = view.Target,
-            });
+            var targetNode = RentResource();
+            targetNode.Name = $"{view.Id}/target";
+            targetNode.Type = GraphResourceType.Texture;
+            targetNode.Kind = GraphResourceKind.Imported;
+            targetNode.Format = view.Target.Format;
+            targetNode.SetSize(view.Target.Width, view.Target.Height);
+            targetNode.Usage = (ulong)view.Target.Usage;
+            targetNode.Output = true;
+            targetNode.ClearColor = view.Clear;
+            targetNode.Object = view.Target;
+
             var context = new ViewContext(
                 view.Id,
                 view,
@@ -633,7 +830,8 @@ public sealed class RenderGraph : IDisposable
                 new GraphTexture(targetIdx),
                 view.Path.Options ?? EmptyOptions);
 
-            var ranIds = RunScope(view.Id, context);
+            var ranIds = _viewFeatureIdPool[v];
+            RunScope(v + 1, view.Id, context, ranIds);
             frame.Views.Add(new SnapshotView(view.Id, view.Path.Id, ranIds, view.Ties));
         }
 
@@ -656,7 +854,7 @@ public sealed class RenderGraph : IDisposable
         {
             var accesses = passes[i].Accesses;
             var writesNeeded = false;
-            for (var a = 0; a < accesses.Length; a++)
+            for (var a = 0; a < accesses.Count; a++)
             {
                 if (accesses[a].Write && needed[accesses[a].Resource])
                 {
@@ -666,7 +864,7 @@ public sealed class RenderGraph : IDisposable
             }
             if (!writesNeeded) continue;
             live[i] = true;
-            for (var a = 0; a < accesses.Length; a++)
+            for (var a = 0; a < accesses.Count; a++)
                 needed[accesses[a].Resource] = true;
         }
 
@@ -682,7 +880,7 @@ public sealed class RenderGraph : IDisposable
         {
             if (!live[i]) continue;
             var p = passes[i];
-            for (var a = 0; a < p.Accesses.Length; a++)
+            for (var a = 0; a < p.Accesses.Count; a++)
             {
                 var acc = p.Accesses[a];
                 var r = resources[acc.Resource];
@@ -729,9 +927,9 @@ public sealed class RenderGraph : IDisposable
         for (var i = 0; i < passCount; i++)
         {
             var p = passes[i];
-            var attCount = p.Color.Length + (p.Depth.HasValue ? 1 : 0);
+            var attCount = p.Color.Count + (p.Depth.HasValue ? 1 : 0);
             var passOps = new AttachmentOp?[attCount];
-            for (var c = 0; c < p.Color.Length; c++)
+            for (var c = 0; c < p.Color.Count; c++)
             {
                 var ri = p.Color[c];
                 var node = resources[ri];
@@ -743,14 +941,14 @@ public sealed class RenderGraph : IDisposable
             {
                 if (p.DepthReadOnly)
                 {
-                    passOps[p.Color.Length] = null;
+                    passOps[p.Color.Count] = null;
                 }
                 else
                 {
                     var node = resources[di];
                     var clears = first[di] == i && (node.Kind != GraphResourceKind.Imported || node.ClearDepth.HasValue || node.ClearColor.HasValue);
                     var keeps = lastUse[di] > i || node.Output || node.Kind != GraphResourceKind.Transient;
-                    passOps[p.Color.Length] = new AttachmentOp(clears ? GpuLoadOp.Clear : GpuLoadOp.Load, keeps ? GpuStoreOp.Store : GpuStoreOp.Discard);
+                    passOps[p.Color.Count] = new AttachmentOp(clears ? GpuLoadOp.Clear : GpuLoadOp.Load, keeps ? GpuStoreOp.Store : GpuStoreOp.Discard);
                 }
             }
             ops[i] = passOps;
@@ -795,8 +993,8 @@ public sealed class RenderGraph : IDisposable
         {
             var p = passes[i];
             var attIndex = 0;
-            var snapAccesses = new SnapshotAccess[p.Accesses.Length];
-            for (var a = 0; a < p.Accesses.Length; a++)
+            var snapAccesses = new SnapshotAccess[p.Accesses.Count];
+            for (var a = 0; a < p.Accesses.Count; a++)
             {
                 var acc = p.Accesses[a];
                 AttachmentOp? op = null;
@@ -833,19 +1031,26 @@ public sealed class RenderGraph : IDisposable
                 r.Kind,
                 r.Type,
                 r.Format,
-                [.. r.Size],
+                r.CopySize(),
                 FlagNames(usage[i], r.Type == GraphResourceType.Texture ? TextureFlagNames : BufferFlagNames),
                 r.Output,
                 lifetime,
                 poolKey[i] is null ? null : nextGlobalSlot++);
         }
 
+        var snapViews = new SnapshotView[frame.Views.Count];
+        for (var i = 0; i < snapViews.Length; i++)
+        {
+            var v = frame.Views[i];
+            snapViews[i] = v with { Features = [.. v.Features], Ties = v.Ties is not null ? [.. v.Ties] : null };
+        }
+
         var snapBase = new GraphSnapshot(
             hash,
             _session.Tier.ToString(),
             _session.Generation,
-            frame.FrameFeatures,
-            [.. frame.Views],
+            [.. frame.FrameFeatures],
+            snapViews,
             snapPasses,
             snapResources,
             new Dictionary<string, SnapshotPipeline>(StringComparer.Ordinal));
@@ -861,135 +1066,153 @@ public sealed class RenderGraph : IDisposable
         };
     }
 
-    private PassCount[] Execute(FrameData frame, Compiled compiled, bool advances, RenderFrameOptions? timing)
+    private object CreateResource(ResourceNode r, string label, ulong resUsage) =>
+        r.Type == GraphResourceType.Texture
+            ? _session.CreateTexture(new GpuTextureDescriptor
+            {
+                Label = label,
+                Format = r.Format!.Value,
+                Size = new GpuExtent3D(
+                    (uint)r.SizeAt(0),
+                    r.SizeLength > 1 ? (uint)r.SizeAt(1) : 1u,
+                    r.SizeLength > 2 ? (uint)r.SizeAt(2) : 1u),
+                MipLevelCount = r.MipLevelCount ?? 1u,
+                Usage = (GpuTextureUsage)resUsage,
+            })
+            : _session.CreateBuffer(new GpuBufferDescriptor
+            {
+                Label = label,
+                Size = r.SizeAt(0),
+                Usage = (GpuBufferUsage)resUsage,
+            });
+
+    private object CreateHistoryResource(ResourceNode r, string label, ulong resUsage)
     {
-        var used = new Dictionary<string, int>(StringComparer.Ordinal);
+        var copyBits = r.Type == GraphResourceType.Texture
+            ? (ulong)(GpuTextureUsage.CopySrc | GpuTextureUsage.CopyDst)
+            : (ulong)(GpuBufferUsage.CopySrc | GpuBufferUsage.CopyDst);
+        return CreateResource(r, label, resUsage | copyBits);
+    }
 
-        object CreateResource(ResourceNode r, string label, ulong resUsage) =>
-            r.Type == GraphResourceType.Texture
-                ? _session.CreateTexture(new GpuTextureDescriptor
-                {
-                    Label = label,
-                    Format = r.Format!.Value,
-                    Size = new GpuExtent3D(
-                        (uint)r.Size[0],
-                        r.Size.Length > 1 ? (uint)r.Size[1] : 1u,
-                        r.Size.Length > 2 ? (uint)r.Size[2] : 1u),
-                    MipLevelCount = r.MipLevelCount ?? 1u,
-                    Usage = (GpuTextureUsage)resUsage,
-                })
-                : _session.CreateBuffer(new GpuBufferDescriptor
-                {
-                    Label = label,
-                    Size = r.Size[0],
-                    Usage = (GpuBufferUsage)resUsage,
-                });
+    private object[] CreatePair(ResourceNode r, string name, ulong resUsage) =>
+        [CreateHistoryResource(r, $"{name}#0", resUsage), CreateHistoryResource(r, $"{name}#1", resUsage)];
 
-        object CreateHistoryResource(ResourceNode r, string label, ulong resUsage)
+    private object Pooled(string key, int slot, ResourceNode r, ulong resUsage, bool isHistory)
+    {
+        if (!_pool.TryGetValue(key, out var list))
         {
-            var copyBits = r.Type == GraphResourceType.Texture
-                ? (ulong)(GpuTextureUsage.CopySrc | GpuTextureUsage.CopyDst)
-                : (ulong)(GpuBufferUsage.CopySrc | GpuBufferUsage.CopyDst);
-            return CreateResource(r, label, resUsage | copyBits);
+            list = [];
+            _pool[key] = list;
+        }
+        _usedPool.TryGetValue(key, out var prev);
+        if (slot + 1 > prev) _usedPool[key] = slot + 1;
+        while (list.Count <= slot) list.Add(null!);
+        return list[slot] ??= isHistory
+            ? CreateHistoryResource(r, r.Name, resUsage)
+            : CreateResource(r, r.Name, resUsage);
+    }
+
+    private object HistoryObject(ResourceNode r, HistoryRef h, ulong resUsage, bool advances)
+    {
+        var key = BuildHistoryKey(r);
+        _histories.TryGetValue(h.Name, out var pair);
+        if ((pair is null || !string.Equals(pair.Key, key, StringComparison.Ordinal)) && advances)
+        {
+            if (pair is not null) DestroyObjects(pair.Objects);
+            pair = new HistoryPair
+            {
+                Key = key,
+                Usage = resUsage,
+                Objects = CreatePair(r, h.Name, resUsage),
+            };
+            _histories[h.Name] = pair;
         }
 
-        object[] CreatePair(ResourceNode r, string name, ulong resUsage) =>
-            [CreateHistoryResource(r, $"{name}#0", resUsage), CreateHistoryResource(r, $"{name}#1", resUsage)];
-
-        object Pooled(string key, int slot, Func<object> make)
+        if (pair is null || !string.Equals(pair.Key, key, StringComparison.Ordinal) || !(h.Previous || advances))
         {
-            if (!_pool.TryGetValue(key, out var list))
-            {
-                list = [];
-                _pool[key] = list;
-            }
-            used.TryGetValue(key, out var prev);
-            if (slot + 1 > prev) used[key] = slot + 1;
-            while (list.Count <= slot) list.Add(null!);
-            return list[slot] ??= make();
+            var redrawKey = $"redraw {resUsage} {key}";
+            _usedPool.TryGetValue(redrawKey, out var slot);
+            return Pooled(redrawKey, slot, r, resUsage, isHistory: true);
         }
 
-        object HistoryObject(ResourceNode r, HistoryRef h, ulong resUsage)
+        if ((resUsage & ~pair.Usage) != 0)
         {
-            var key = BuildHistoryKey(r);
-            _histories.TryGetValue(h.Name, out var pair);
-            if ((pair is null || !string.Equals(pair.Key, key, StringComparison.Ordinal)) && advances)
-            {
-                if (pair is not null) DestroyObjects(pair.Objects);
-                pair = new HistoryPair
-                {
-                    Key = key,
-                    Usage = resUsage,
-                    Objects = CreatePair(r, h.Name, resUsage),
-                };
-                _histories[h.Name] = pair;
-            }
-
-            if (pair is null || !string.Equals(pair.Key, key, StringComparison.Ordinal) || !(h.Previous || advances))
-            {
-                var redrawKey = $"redraw {resUsage} {key}";
-                used.TryGetValue(redrawKey, out var slot);
-                return Pooled(redrawKey, slot, () => CreateHistoryResource(r, r.Name, resUsage));
-            }
-
-            if ((resUsage & ~pair.Usage) != 0)
-            {
-                pair.Usage |= resUsage;
-                var grown = CreatePair(r, h.Name, pair.Usage);
-                using var copies = _device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "render graph history" });
-                for (var k = 0; k < grown.Length; k++)
-                    CopyWhole(copies, r, pair.Objects[k], grown[k]);
-                using var copyCmd = copies.Finish();
-                _device.Queue.Submit([copyCmd]);
-                DestroyObjects(pair.Objects);
-                pair.Objects = grown;
-            }
-
-            if (advances)
-            {
-                pair.HasNext = true;
-                pair.NextState = null;
-                pair.NextValid = false;
-            }
-
-            return pair.Objects[h.Previous ? pair.Flip : 1 - pair.Flip];
+            pair.Usage |= resUsage;
+            var grown = CreatePair(r, h.Name, pair.Usage);
+            using var copies = _device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "render graph history" });
+            for (var k = 0; k < grown.Length; k++)
+                CopyWhole(copies, r, pair.Objects[k], grown[k]);
+            using var copyCmd = copies.Finish();
+            _device.Queue.Submit([copyCmd]);
+            DestroyObjects(pair.Objects);
+            pair.Objects = grown;
         }
 
-        var objects = new object?[frame.Resources.Count];
-        for (var i = 0; i < frame.Resources.Count; i++)
+        if (advances)
+        {
+            pair.HasNext = true;
+            pair.NextState = null;
+            pair.NextValid = false;
+        }
+
+        return pair.Objects[h.Previous ? pair.Flip : 1 - pair.Flip];
+    }
+
+    private void Execute(FrameData frame, Compiled compiled, bool advances, RenderFrameOptions? timing)
+    {
+        _usedPool.Clear();
+
+        var resCount = frame.Resources.Count;
+        if (_frameObjects.Length < resCount)
+            _frameObjects = new object?[Math.Max(resCount, Math.Max(16, _frameObjects.Length * 2))];
+        var objects = _frameObjects;
+
+        for (var i = 0; i < resCount; i++)
         {
             var r = frame.Resources[i];
             var resUsage = compiled.Usage[i];
             if (r.History is { } h)
             {
-                objects[i] = HistoryObject(r, h, resUsage);
+                objects[i] = HistoryObject(r, h, resUsage, advances);
                 continue;
             }
             var key = compiled.PoolKey[i];
             objects[i] = key is null
                 ? r.Object
-                : Pooled(key, compiled.PoolSlot[i], () => CreateResource(r, r.Name, resUsage));
+                : Pooled(key, compiled.PoolSlot[i], r, resUsage, isHistory: false);
         }
 
-        var counts = new PassCount[frame.Passes.Count];
-        for (var i = 0; i < counts.Length; i++)
-            counts[i] = new PassCount();
+        var passCount = frame.Passes.Count;
+        while (_passCounts.Count < passCount) _passCounts.Add(new PassCount());
+        for (var i = 0; i < passCount; i++)
+            _passCounts[i].Reset();
 
         var encoder = _device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "render graph" });
-        var transients = new List<IDisposable>();
+        var transients = _transients;
+        transients.Clear();
 
         IGpuCommandEncoder Encode(Func<TimedPassInfo, GpuPassTimestampWrites?>? passTiming)
         {
-            for (var i = 0; i < frame.Passes.Count; i++)
+            for (var i = 0; i < passCount; i++)
             {
                 if (!compiled.Live[i]) continue;
                 var p = frame.Passes[i];
-                var count = counts[i];
-                var passResources = new PassResourcesImpl(_device, p, frame.Resources, objects, count, transients, _validate);
+                if (p.Kind == PassKind.Copy && p.UploadLength >= 0)
+                {
+                    _device.Queue.WriteBuffer(
+                        (IGpuBuffer)objects[p.UploadTarget]!,
+                        0,
+                        _uploadArena.AsSpan(p.UploadStart, p.UploadLength));
+                    continue;
+                }
+
+                var count = _passCounts[i];
+                _passResources.Reset(_device, p, frame.Resources, objects, count, transients, _validate);
 
                 if (p.Kind == PassKind.Copy)
                 {
-                    p.Execute(new CountingCommandEncoder(encoder, count), passResources);
+                    _countingCopy.Reset(encoder, count);
+                    ((Action<IGpuCommandEncoder, IPassResources>)p.Execute!)(_countingCopy, _passResources);
                     continue;
                 }
 
@@ -1001,7 +1224,7 @@ public sealed class RenderGraph : IDisposable
                         _device.Queue.Submit([flushed]);
                     }
                     encoder.Dispose();
-                    p.Execute(null, passResources);
+                    ((Action<IPassResources>)p.Execute!)(_passResources);
                     encoder = _device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "render graph" });
                     continue;
                 }
@@ -1011,7 +1234,8 @@ public sealed class RenderGraph : IDisposable
                 {
                     var rpDesc = BuildRenderPassDescriptor(p, frame.Resources, objects, compiled.Ops[i], tw, transients);
                     using var pass = encoder.BeginRenderPass(rpDesc);
-                    p.Execute(new CountingRenderPassEncoder(pass, count), passResources);
+                    _countingRender.Reset(pass, count);
+                    ((Action<IGpuRenderPassEncoder, IPassResources>)p.Execute!)(_countingRender, _passResources);
                     pass.End();
                 }
                 else
@@ -1021,7 +1245,8 @@ public sealed class RenderGraph : IDisposable
                         Label = p.Id,
                         TimestampWrites = tw,
                     });
-                    p.Execute(new CountingComputePassEncoder(pass, count), passResources);
+                    _countingCompute.Reset(pass, count);
+                    ((Action<IGpuComputePassEncoder, IPassResources>)p.Execute!)(_countingCompute, _passResources);
                     pass.End();
                 }
             }
@@ -1039,7 +1264,7 @@ public sealed class RenderGraph : IDisposable
             if (timing?.Stats is { } stats)
             {
                 var timedCount = 0;
-                for (var i = 0; i < frame.Passes.Count; i++)
+                for (var i = 0; i < passCount; i++)
                 {
                     if (compiled.Live[i] && frame.Passes[i].Kind is not (PassKind.Copy or PassKind.External))
                         timedCount++;
@@ -1057,37 +1282,40 @@ public sealed class RenderGraph : IDisposable
             encoder.Dispose();
             for (var i = 0; i < transients.Count; i++)
                 transients[i].Dispose();
+            transients.Clear();
+            Array.Clear(objects, 0, resCount);
+            for (var i = 0; i < resCount; i++)
+                frame.Resources[i].Object = null;
+            for (var i = 0; i < passCount; i++)
+                frame.Passes[i].Execute = null;
+            _passResources.Clear();
+            _countingRender.Clear();
+            _countingCompute.Clear();
+            _countingCopy.Clear();
         }
 
-        List<string>? emptyPoolKeys = null;
+        _staleKeys.Clear();
         foreach (var (key, list) in _pool)
         {
-            used.TryGetValue(key, out var activeCount);
+            _usedPool.TryGetValue(key, out var activeCount);
             if (activeCount < list.Count)
             {
                 for (var i = activeCount; i < list.Count; i++)
                     DestroyObject(list[i]);
                 list.RemoveRange(activeCount, list.Count - activeCount);
             }
-            if (list.Count == 0)
-            {
-                emptyPoolKeys ??= [];
-                emptyPoolKeys.Add(key);
-            }
+            if (list.Count == 0) _staleKeys.Add(key);
         }
-        if (emptyPoolKeys is not null)
-        {
-            for (var i = 0; i < emptyPoolKeys.Count; i++)
-                _pool.Remove(emptyPoolKeys[i]);
-        }
+        for (var i = 0; i < _staleKeys.Count; i++)
+            _pool.Remove(_staleKeys[i]);
 
-        if (!advances) return counts;
+        if (!advances) return;
 
-        for (var i = 0; i < frame.Passes.Count; i++)
+        for (var i = 0; i < passCount; i++)
         {
-            if (!counts[i].Recorded) continue;
+            if (!_passCounts[i].Recorded) continue;
             var accesses = frame.Passes[i].Accesses;
-            for (var a = 0; a < accesses.Length; a++)
+            for (var a = 0; a < accesses.Count; a++)
             {
                 var acc = accesses[a];
                 if (!acc.Write) continue;
@@ -1101,35 +1329,27 @@ public sealed class RenderGraph : IDisposable
             }
         }
 
-        List<string>? staleHistories = null;
+        _staleKeys.Clear();
         foreach (var (name, pair) in _histories)
         {
             if (pair.HasNext) continue;
             DestroyObjects(pair.Objects);
-            staleHistories ??= [];
-            staleHistories.Add(name);
+            _staleKeys.Add(name);
         }
-        if (staleHistories is not null)
-        {
-            for (var i = 0; i < staleHistories.Count; i++)
-                _histories.Remove(staleHistories[i]);
-        }
+        for (var i = 0; i < _staleKeys.Count; i++)
+            _histories.Remove(_staleKeys[i]);
 
-        List<string>? staleKept = null;
+        _staleKeys.Clear();
         foreach (var (name, obj) in _kept)
         {
             if (frame.Kept.Contains(name)) continue;
             obj.Dispose();
-            staleKept ??= [];
-            staleKept.Add(name);
+            _staleKeys.Add(name);
         }
-        if (staleKept is not null)
-        {
-            for (var i = 0; i < staleKept.Count; i++)
-                _kept.Remove(staleKept[i]);
-        }
-
-        return counts;
+        for (var i = 0; i < _staleKeys.Count; i++)
+            _kept.Remove(_staleKeys[i]);
+        _staleKeys.Clear();
+        frame.States.Clear();
     }
 
     private static GpuRenderPassDescriptor BuildRenderPassDescriptor(
@@ -1140,8 +1360,8 @@ public sealed class RenderGraph : IDisposable
         GpuPassTimestampWrites? timestampWrites,
         List<IDisposable> transients)
     {
-        var colors = new GpuRenderPassColorAttachment[p.Color.Length];
-        for (var k = 0; k < p.Color.Length; k++)
+        var colors = new GpuRenderPassColorAttachment[p.Color.Count];
+        for (var k = 0; k < p.Color.Count; k++)
         {
             var ri = p.Color[k];
             var op = ops[k]!.Value;
@@ -1181,7 +1401,7 @@ public sealed class RenderGraph : IDisposable
             }
             else
             {
-                var op = ops[p.Color.Length]!.Value;
+                var op = ops[p.Color.Count]!.Value;
                 var depthClear = node.ClearDepth ?? 1f;
                 depthAtt = new GpuRenderPassDepthStencilAttachment
                 {
@@ -1212,9 +1432,9 @@ public sealed class RenderGraph : IDisposable
             encoder.CopyBufferToBuffer(src, 0, (IGpuBuffer)to, 0, src.Size);
             return;
         }
-        var width = r.Size.Length > 0 ? (uint)r.Size[0] : 1u;
-        var height = r.Size.Length > 1 ? (uint)r.Size[1] : 1u;
-        var layers = r.Size.Length > 2 ? (uint)r.Size[2] : 1u;
+        var width = r.SizeLength > 0 ? (uint)r.SizeAt(0) : 1u;
+        var height = r.SizeLength > 1 ? (uint)r.SizeAt(1) : 1u;
+        var layers = r.SizeLength > 2 ? (uint)r.SizeAt(2) : 1u;
         var mips = r.MipLevelCount ?? 1u;
         var srcTex = (IGpuTexture)from;
         var dstTex = (IGpuTexture)to;
@@ -1230,12 +1450,12 @@ public sealed class RenderGraph : IDisposable
     private static void CheckUsageScope(PassNode p, List<ResourceNode> resources)
     {
         var accesses = p.Accesses;
-        for (var i = 0; i < accesses.Length; i++)
+        for (var i = 0; i < accesses.Count; i++)
         {
             var res = accesses[i].Resource;
             var count = 0;
             var hasWrite = false;
-            for (var j = 0; j < accesses.Length; j++)
+            for (var j = 0; j < accesses.Count; j++)
             {
                 if (accesses[j].Resource != res) continue;
                 count++;
@@ -1244,7 +1464,7 @@ public sealed class RenderGraph : IDisposable
             if (count > 1 && hasWrite)
             {
                 var uses = new List<string>(count);
-                for (var j = 0; j < accesses.Length; j++)
+                for (var j = 0; j < accesses.Count; j++)
                 {
                     if (accesses[j].Resource == res) uses.Add(accesses[j].Usage);
                 }
@@ -1286,7 +1506,7 @@ public sealed class RenderGraph : IDisposable
                 ra.History != rb.History ||
                 ra.ClearColor != rb.ClearColor ||
                 !NullableFloatEqual(ra.ClearDepth, rb.ClearDepth) ||
-                !UlongArrayEqual(ra.Size, rb.Size))
+                !rb.SizeEquals(ra.Size))
             {
                 return false;
             }
@@ -1303,8 +1523,8 @@ public sealed class RenderGraph : IDisposable
                 !string.Equals(pa.View, pb.View, StringComparison.Ordinal) ||
                 pa.Depth != pb.Depth ||
                 pa.DepthReadOnly != pb.DepthReadOnly ||
-                pa.Accesses.Length != pb.Accesses.Length ||
-                !IntArrayEqual(pa.Color, pb.Color))
+                pa.Accesses.Length != pb.Accesses.Count ||
+                !IntListEqual(pa.Color, pb.Color))
             {
                 return false;
             }
@@ -1329,14 +1549,14 @@ public sealed class RenderGraph : IDisposable
         for (var i = 0; i < views.Length; i++)
         {
             var v = frame.Views[i];
-            views[i] = v.Ties is not null ? v with { Ties = [.. v.Ties] } : v;
+            views[i] = v with { Features = [.. v.Features], Ties = v.Ties is not null ? [.. v.Ties] : null };
         }
         var resources = new ResourceShape[frame.Resources.Count];
         for (var i = 0; i < resources.Length; i++)
         {
             var r = frame.Resources[i];
             resources[i] = new ResourceShape(
-                r.Name, r.Type, r.Kind, r.History, r.Format, [.. r.Size],
+                r.Name, r.Type, r.Kind, r.History, r.Format, r.CopySize(),
                 r.MipLevelCount, r.ClearColor, r.ClearDepth, r.Usage, r.Output);
         }
         var passes = new PassShape[frame.Passes.Count];
@@ -1344,11 +1564,11 @@ public sealed class RenderGraph : IDisposable
         {
             var p = frame.Passes[i];
             passes[i] = new PassShape(
-                p.Id, p.Kind, p.Feature, p.View, p.Accesses, p.Color, p.Depth, p.DepthReadOnly);
+                p.Id, p.Kind, p.Feature, p.View, [.. p.Accesses], [.. p.Color], p.Depth, p.DepthReadOnly);
         }
         return new FrameShape
         {
-            FrameFeatures = frame.FrameFeatures,
+            FrameFeatures = [.. frame.FrameFeatures],
             Views = views,
             Resources = resources,
             Passes = passes,
@@ -1403,7 +1623,7 @@ public sealed class RenderGraph : IDisposable
             if (r.Format is { } fmt) w.WriteString("format", fmt.ToWebGpuString());
             w.WritePropertyName("size");
             w.WriteStartArray();
-            foreach (var s in r.Size) w.WriteNumberValue(s);
+            for (var si = 0; si < r.SizeLength; si++) w.WriteNumberValue(r.SizeAt(si));
             w.WriteEndArray();
             if (r.MipLevelCount is { } mips) w.WriteNumber("mipLevelCount", mips);
             if (r.ClearColor is { } cc)
@@ -1469,11 +1689,20 @@ public sealed class RenderGraph : IDisposable
         return hash.ToString("x8", CultureInfo.InvariantCulture);
     }
 
+    private static string FormatSize(ResourceNode r) => r.SizeLength switch
+    {
+        0 => string.Empty,
+        1 => r.SizeAt(0).ToString(CultureInfo.InvariantCulture),
+        2 => $"{r.SizeAt(0)},{r.SizeAt(1)}",
+        3 => $"{r.SizeAt(0)},{r.SizeAt(1)},{r.SizeAt(2)}",
+        _ => string.Join(',', r.ExtraSize!),
+    };
+
     private static string BuildHistoryKey(ResourceNode r) =>
-        $"{(int)r.Type}|{(r.Format.HasValue ? r.Format.Value.ToWebGpuString() : "")}|{string.Join(',', r.Size)}|{r.MipLevelCount ?? 1u}";
+        $"{(int)r.Type}|{(r.Format.HasValue ? r.Format.Value.ToWebGpuString() : "")}|{FormatSize(r)}|{r.MipLevelCount ?? 1u}";
 
     private static string BuildPoolKey(ResourceNode r, ulong usage) =>
-        $"{(int)r.Type}|{(r.Format.HasValue ? r.Format.Value.ToWebGpuString() : "")}|{string.Join(',', r.Size)}|{usage}|{r.MipLevelCount ?? 1u}";
+        $"{(int)r.Type}|{(r.Format.HasValue ? r.Format.Value.ToWebGpuString() : "")}|{FormatSize(r)}|{usage}|{r.MipLevelCount ?? 1u}";
 
     private static ulong TextureFlagOf(string usage) => usage switch
     {
@@ -1560,9 +1789,9 @@ public sealed class RenderGraph : IDisposable
         return true;
     }
 
-    private static bool IntArrayEqual(int[] a, int[] b)
+    private static bool IntListEqual(int[] a, List<int> b)
     {
-        if (a.Length != b.Length) return false;
+        if (a.Length != b.Count) return false;
         for (var i = 0; i < a.Length; i++)
         {
             if (a[i] != b[i]) return false;
@@ -1573,85 +1802,114 @@ public sealed class RenderGraph : IDisposable
     private static bool NullableFloatEqual(float? a, float? b) =>
         a.HasValue == b.HasValue && (!a.HasValue || BitConverter.SingleToInt32Bits(a.Value) == BitConverter.SingleToInt32Bits(b!.Value));
 
-    private sealed class GraphBuilderImpl(
-        RenderGraph owner,
-        FrameData frame,
-        string scopeId,
-        ViewContext? context,
-        IRenderFeature feature,
-        bool advances,
-        Dictionary<string, GraphResource> publishedHere,
-        Dictionary<string, Dictionary<string, GraphResource>> publishedIn,
-        Dictionary<string, List<IRenderFeature>> enabledIn,
-        Dictionary<string, HashSet<IRenderFeature>> pendingIn) : IGraphBuilder
+    private sealed class GraphBuilderImpl(RenderGraph owner) : IGraphBuilder
     {
-        public bool Advances => advances;
+        private FrameData _frame = null!;
+        private string _scopeId = string.Empty;
+        private ViewContext? _context;
+        private IRenderFeature _feature = null!;
+        private bool _advances;
+        private Dictionary<string, GraphResource> _publishedHere = null!;
+        private Dictionary<string, Dictionary<string, GraphResource>> _publishedIn = null!;
+        private Dictionary<string, List<IRenderFeature>> _enabledIn = null!;
+        private Dictionary<string, HashSet<IRenderFeature>> _pendingIn = null!;
+
+        public void Reset(
+            FrameData frame,
+            string scopeId,
+            ViewContext? context,
+            IRenderFeature feature,
+            bool advances,
+            Dictionary<string, GraphResource> publishedHere,
+            Dictionary<string, Dictionary<string, GraphResource>> publishedIn,
+            Dictionary<string, List<IRenderFeature>> enabledIn,
+            Dictionary<string, HashSet<IRenderFeature>> pendingIn)
+        {
+            _frame = frame;
+            _scopeId = scopeId;
+            _context = context;
+            _feature = feature;
+            _advances = advances;
+            _publishedHere = publishedHere;
+            _publishedIn = publishedIn;
+            _enabledIn = enabledIn;
+            _pendingIn = pendingIn;
+        }
+
+        public bool Advances => _advances;
 
         public GraphTexture CreateTexture(string name, GraphTextureDescriptor descriptor)
         {
-            var idx = frame.Resources.Count;
-            frame.Resources.Add(MakeOwnedTexture(name, descriptor, GraphResourceKind.Transient, null, output: false));
+            var idx = _frame.Resources.Count;
+            RentOwnedTexture(name, descriptor, GraphResourceKind.Transient, null, output: false);
             return new GraphTexture(idx);
         }
 
         public GraphBuffer CreateBuffer(string name, GraphBufferDescriptor descriptor)
         {
-            var idx = frame.Resources.Count;
-            frame.Resources.Add(MakeOwnedBuffer(name, descriptor, GraphResourceKind.Transient, null, output: false));
+            var idx = _frame.Resources.Count;
+            RentOwnedBuffer(name, descriptor, GraphResourceKind.Transient, null, output: false);
             return new GraphBuffer(idx);
         }
 
-        public GraphBuffer UploadBuffer(string name, ReadOnlyMemory<byte> data)
+        public GraphBuffer UploadBuffer(string name, ReadOnlyMemory<byte> data) =>
+            UploadBuffer(name, data.Span);
+
+        public GraphBuffer UploadBuffer(string name, ReadOnlySpan<byte> data)
         {
             var uploaded = CreateBuffer(name, new GraphBufferDescriptor((ulong)data.Length));
-            CopyPass(name, new PassDeclaration { Writes = [GraphAccess.Write(uploaded, GraphBufferUsage.CopyDst)] },
-                (_, r) => owner._device.Queue.WriteBuffer(r.Buffer(uploaded), 0, data.Span));
+            var start = owner.StageUpload(data);
+            var pass = owner.RentPass();
+            pass.Id = $"{_scopeId}/{name}";
+            pass.Kind = PassKind.Copy;
+            pass.Feature = _feature.Id;
+            pass.View = _scopeId;
+            pass.Accesses.Add(new AccessNode(uploaded.Index, "copy-dst", Write: true));
+            pass.UploadTarget = uploaded.Index;
+            pass.UploadStart = start;
+            pass.UploadLength = data.Length;
             return uploaded;
         }
 
+        public GraphBuffer UploadBuffer<T>(string name, ReadOnlySpan<T> data) where T : unmanaged =>
+            UploadBuffer(name, MemoryMarshal.AsBytes(data));
+
         public GraphTexture ImportTexture(string name, IGpuTexture texture)
         {
-            var idx = frame.Resources.Count;
-            frame.Resources.Add(new ResourceNode
-            {
-                Name = $"{scopeId}/{name}",
-                Type = GraphResourceType.Texture,
-                Kind = GraphResourceKind.Imported,
-                Format = texture.Format,
-                Size = [texture.Width, texture.Height],
-                Usage = (ulong)texture.Usage,
-                Object = texture,
-            });
+            var idx = _frame.Resources.Count;
+            var node = owner.RentResource();
+            node.Name = $"{_scopeId}/{name}";
+            node.Type = GraphResourceType.Texture;
+            node.Kind = GraphResourceKind.Imported;
+            node.Format = texture.Format;
+            node.SetSize(texture.Width, texture.Height);
+            node.Usage = (ulong)texture.Usage;
+            node.Object = texture;
             return new GraphTexture(idx);
         }
 
         public GraphBuffer ImportBuffer(string name, IGpuBuffer buffer)
         {
-            var idx = frame.Resources.Count;
-            frame.Resources.Add(new ResourceNode
-            {
-                Name = $"{scopeId}/{name}",
-                Type = GraphResourceType.Buffer,
-                Kind = GraphResourceKind.Imported,
-                Size = [buffer.Size],
-                Usage = (ulong)buffer.Usage,
-                Object = buffer,
-            });
+            var idx = _frame.Resources.Count;
+            var node = owner.RentResource();
+            node.Name = $"{_scopeId}/{name}";
+            node.Type = GraphResourceType.Buffer;
+            node.Kind = GraphResourceKind.Imported;
+            node.SetSize(buffer.Size);
+            node.Usage = (ulong)buffer.Usage;
+            node.Object = buffer;
             return new GraphBuffer(idx);
         }
 
         public History<GraphTexture, TState> History<TState>(string name, GraphTextureDescriptor descriptor, TState state)
         {
-            var fullName = $"{scopeId}/{name}";
-            var prevNode = MakeOwnedTexture($"{name} (previous)", descriptor, GraphResourceKind.History, new HistoryRef(fullName, true), output: false);
-            var currNode = MakeOwnedTexture(name, descriptor, GraphResourceKind.History, new HistoryRef(fullName, false), output: true);
+            var fullName = $"{_scopeId}/{name}";
+            var prevIdx = _frame.Resources.Count;
+            RentOwnedTexture($"{name} (previous)", descriptor, GraphResourceKind.History, new HistoryRef(fullName, true), output: false);
+            var currIdx = _frame.Resources.Count;
+            var currNode = RentOwnedTexture(name, descriptor, GraphResourceKind.History, new HistoryRef(fullName, false), output: true);
             var key = BuildHistoryKey(currNode);
-            frame.States[fullName] = state;
-
-            var prevIdx = frame.Resources.Count;
-            frame.Resources.Add(prevNode);
-            var currIdx = frame.Resources.Count;
-            frame.Resources.Add(currNode);
+            _frame.States[fullName] = state;
 
             var hasState = owner._histories.TryGetValue(fullName, out var pair) &&
                            string.Equals(pair.Key, key, StringComparison.Ordinal) &&
@@ -1668,16 +1926,13 @@ public sealed class RenderGraph : IDisposable
 
         public History<GraphBuffer, TState> History<TState>(string name, GraphBufferDescriptor descriptor, TState state)
         {
-            var fullName = $"{scopeId}/{name}";
-            var prevNode = MakeOwnedBuffer($"{name} (previous)", descriptor, GraphResourceKind.History, new HistoryRef(fullName, true), output: false);
-            var currNode = MakeOwnedBuffer(name, descriptor, GraphResourceKind.History, new HistoryRef(fullName, false), output: true);
+            var fullName = $"{_scopeId}/{name}";
+            var prevIdx = _frame.Resources.Count;
+            RentOwnedBuffer($"{name} (previous)", descriptor, GraphResourceKind.History, new HistoryRef(fullName, true), output: false);
+            var currIdx = _frame.Resources.Count;
+            var currNode = RentOwnedBuffer(name, descriptor, GraphResourceKind.History, new HistoryRef(fullName, false), output: true);
             var key = BuildHistoryKey(currNode);
-            frame.States[fullName] = state;
-
-            var prevIdx = frame.Resources.Count;
-            frame.Resources.Add(prevNode);
-            var currIdx = frame.Resources.Count;
-            frame.Resources.Add(currNode);
+            _frame.States[fullName] = state;
 
             var hasState = owner._histories.TryGetValue(fullName, out var pair) &&
                            string.Equals(pair.Key, key, StringComparison.Ordinal) &&
@@ -1694,48 +1949,48 @@ public sealed class RenderGraph : IDisposable
 
         public T PerView<T>(string name, Func<T> create) where T : class, IDisposable
         {
-            var key = $"{scopeId}/{feature.Id}/{name}";
+            var key = $"{_scopeId}/{_feature.Id}/{name}";
             if (!owner._kept.TryGetValue(key, out var existing))
             {
                 existing = create();
                 owner._kept[key] = existing;
             }
-            frame.Kept.Add(key);
+            _frame.Kept.Add(key);
             return (T)existing;
         }
 
-        public void Output(GraphResource resource) => frame.Resources[resource.Index].Output = true;
+        public void Output(GraphResource resource) => _frame.Resources[resource.Index].Output = true;
 
         public void Publish(string name, GraphResource resource)
         {
-            if (!ContainsOrdinal(feature.Publishes, name))
+            if (!ContainsOrdinal(_feature.Publishes, name))
             {
                 throw new InvalidOperationException(
-                    $"Render Feature \"{feature.Id}\" publishes \"{name}\" without declaring it in `Publishes`");
+                    $"Render Feature \"{_feature.Id}\" publishes \"{name}\" without declaring it in `Publishes`");
             }
-            publishedHere[name] = resource;
+            _publishedHere[name] = resource;
         }
 
         public GraphResource? TryPublished(string name, string? view = null)
         {
-            var fromScope = view ?? scopeId;
-            if (publishedIn.TryGetValue(fromScope, out var scopeMap) && scopeMap.TryGetValue(name, out var res))
+            var fromScope = view ?? _scopeId;
+            if (_publishedIn.TryGetValue(fromScope, out var scopeMap) && scopeMap.TryGetValue(name, out var res))
                 return res;
-            if (string.Equals(fromScope, scopeId, StringComparison.Ordinal) &&
-                publishedIn.TryGetValue("frame", out var frameMap) &&
+            if (string.Equals(fromScope, _scopeId, StringComparison.Ordinal) &&
+                _publishedIn.TryGetValue("frame", out var frameMap) &&
                 frameMap.TryGetValue(name, out var frameRes))
             {
                 return frameRes;
             }
 
-            if (pendingIn.TryGetValue(fromScope, out var pending))
+            if (_pendingIn.TryGetValue(fromScope, out var pending))
             {
                 foreach (var later in pending)
                 {
                     if (!ContainsOrdinal(later.Publishes, name)) continue;
-                    var reads = $"Render Feature \"{feature.Id}\" reads \"{name}\"";
+                    var reads = $"Render Feature \"{_feature.Id}\" reads \"{name}\"";
                     throw new InvalidOperationException(
-                        string.Equals(fromScope, scopeId, StringComparison.Ordinal)
+                        string.Equals(fromScope, _scopeId, StringComparison.Ordinal)
                             ? $"{reads} before \"{later.Id}\" publishes it; anchor it after \"{later.Id}\""
                             : $"{reads} of View \"{fromScope}\" before \"{later.Id}\" publishes it there; render View \"{fromScope}\" earlier");
                 }
@@ -1752,11 +2007,11 @@ public sealed class RenderGraph : IDisposable
 
         public GraphResource Published(string name, string? view = null)
         {
-            var fromScope = view ?? scopeId;
+            var fromScope = view ?? _scopeId;
             var res = TryPublished(name, fromScope);
             if (res.HasValue) return res.Value;
 
-            var reads = $"Render Feature \"{feature.Id}\" reads \"{name}\"";
+            var reads = $"Render Feature \"{_feature.Id}\" reads \"{name}\"";
             IRenderFeature? firstPublisher = null;
             for (var i = 0; i < owner._features.Count; i++)
             {
@@ -1764,8 +2019,8 @@ public sealed class RenderGraph : IDisposable
                 if (!ContainsOrdinal(f.Publishes, name)) continue;
                 firstPublisher ??= f;
                 var fScope = f is IFrameFeature ? "frame" : fromScope;
-                if (!ReferenceEquals(f, feature) &&
-                    enabledIn.TryGetValue(fScope, out var enabled) &&
+                if (!ReferenceEquals(f, _feature) &&
+                    _enabledIn.TryGetValue(fScope, out var enabled) &&
                     enabled.Contains(f))
                 {
                     throw new InvalidOperationException(
@@ -1785,115 +2040,97 @@ public sealed class RenderGraph : IDisposable
             CastHandle<T>(name, Published(name, view));
 
         public void RasterPass(string name, RasterPassDeclaration declaration, Action<IGpuRenderPassEncoder, IPassResources> execute) =>
-            AddPass(name, PassKind.Raster, declaration, (enc, r) => execute((IGpuRenderPassEncoder)enc!, r));
+            AddPass(name, PassKind.Raster, declaration, execute);
 
         public void ComputePass(string name, PassDeclaration declaration, Action<IGpuComputePassEncoder, IPassResources> execute) =>
-            AddPass(name, PassKind.Compute, declaration, (enc, r) => execute((IGpuComputePassEncoder)enc!, r));
+            AddPass(name, PassKind.Compute, declaration, execute);
 
         public void CopyPass(string name, PassDeclaration declaration, Action<IGpuCommandEncoder, IPassResources> execute) =>
-            AddPass(name, PassKind.Copy, declaration, (enc, r) => execute((IGpuCommandEncoder)enc!, r));
+            AddPass(name, PassKind.Copy, declaration, execute);
 
         public void ExternalPass(string name, PassDeclaration declaration, Action<IPassResources> execute) =>
-            AddPass(name, PassKind.External, declaration, (_, r) => execute(r));
+            AddPass(name, PassKind.External, declaration, execute);
 
-        private void AddPass(string name, PassKind kind, PassDeclaration d, Action<object?, IPassResources> execute)
+        private void AddPass(string name, PassKind kind, PassDeclaration d, Delegate execute)
         {
             var rd = d as RasterPassDeclaration;
             var colorCount = rd?.Color?.Count ?? 0;
-            var color = colorCount > 0 ? new int[colorCount] : [];
             var hasDepth = rd?.Depth.HasValue ?? false;
             var depthReadOnly = hasDepth && rd!.DepthReadOnly;
-            var readsCount = d.Reads?.Count ?? 0;
-            var writesCount = d.Writes?.Count ?? 0;
-            var accesses = new AccessNode[colorCount + (hasDepth ? 1 : 0) + readsCount + writesCount];
-            var idx = 0;
+
+            var pass = owner.RentPass();
+            pass.Id = $"{_scopeId}/{name}";
+            pass.Kind = kind;
+            pass.Feature = _feature.Id;
+            pass.View = _scopeId;
+            pass.Depth = hasDepth ? rd!.Depth!.Value.Index : null;
+            pass.DepthReadOnly = depthReadOnly;
+            pass.Execute = execute;
 
             for (var i = 0; i < colorCount; i++)
             {
                 var h = rd!.Color![i].Index;
-                color[i] = h;
-                accesses[idx++] = new AccessNode(h, "attachment", Write: true);
+                pass.Color.Add(h);
+                pass.Accesses.Add(new AccessNode(h, "attachment", Write: true));
             }
             if (hasDepth)
             {
-                accesses[idx++] = new AccessNode(rd!.Depth!.Value.Index, "attachment", Write: !depthReadOnly);
+                pass.Accesses.Add(new AccessNode(rd!.Depth!.Value.Index, "attachment", Write: !depthReadOnly));
             }
             if (d.Reads is { } reads)
             {
                 for (var i = 0; i < reads.Count; i++)
-                    accesses[idx++] = new AccessNode(reads[i].Resource.Index, reads[i].Usage, Write: false);
+                    pass.Accesses.Add(new AccessNode(reads[i].Resource.Index, reads[i].Usage, Write: false));
             }
             if (d.Writes is { } writes)
             {
                 for (var i = 0; i < writes.Count; i++)
-                    accesses[idx++] = new AccessNode(writes[i].Resource.Index, writes[i].Usage, Write: true);
+                    pass.Accesses.Add(new AccessNode(writes[i].Resource.Index, writes[i].Usage, Write: true));
             }
-
-            frame.Passes.Add(new PassNode
-            {
-                Id = $"{scopeId}/{name}",
-                Kind = kind,
-                Feature = feature.Id,
-                View = scopeId,
-                Accesses = accesses,
-                Color = color,
-                Depth = hasDepth ? rd!.Depth!.Value.Index : null,
-                DepthReadOnly = depthReadOnly,
-                Execute = execute,
-            });
         }
 
-        private ResourceNode MakeOwnedTexture(
+        private ResourceNode RentOwnedTexture(
             string name,
             GraphTextureDescriptor d,
             GraphResourceKind kind,
             HistoryRef? history,
             bool output)
         {
-            ulong[] size;
-            if (d.Size is { Length: > 0 } s)
-            {
-                size = new ulong[s.Length];
-                for (var i = 0; i < s.Length; i++) size[i] = s[i];
-            }
-            else if (context is not null)
-            {
-                size = [context.Width, context.Height];
-            }
-            else
-            {
-                throw new InvalidOperationException($"Texture \"{scopeId}/{name}\" needs a size outside a View");
-            }
+            var hasExplicit = d.Size is { Length: > 0 };
+            if (!hasExplicit && _context is null)
+                throw new InvalidOperationException($"Texture \"{_scopeId}/{name}\" needs a size outside a View");
 
-            return new ResourceNode
-            {
-                Name = $"{scopeId}/{name}",
-                Type = GraphResourceType.Texture,
-                Kind = kind,
-                History = history,
-                Format = d.Format,
-                Size = size,
-                MipLevelCount = d.MipLevelCount is > 1u ? d.MipLevelCount : null,
-                ClearColor = d.ClearColor,
-                ClearDepth = d.ClearDepth,
-                Output = output,
-            };
+            var node = owner.RentResource();
+            node.Name = $"{_scopeId}/{name}";
+            node.Type = GraphResourceType.Texture;
+            node.Kind = kind;
+            node.History = history;
+            node.Format = d.Format;
+            if (hasExplicit) node.SetSize(d.Size!);
+            else node.SetSize(_context!.Width, _context.Height);
+            node.MipLevelCount = d.MipLevelCount is > 1u ? d.MipLevelCount : null;
+            node.ClearColor = d.ClearColor;
+            node.ClearDepth = d.ClearDepth;
+            node.Output = output;
+            return node;
         }
 
-        private ResourceNode MakeOwnedBuffer(
+        private ResourceNode RentOwnedBuffer(
             string name,
             GraphBufferDescriptor d,
             GraphResourceKind kind,
             HistoryRef? history,
-            bool output) => new()
+            bool output)
         {
-            Name = $"{scopeId}/{name}",
-            Type = GraphResourceType.Buffer,
-            Kind = kind,
-            History = history,
-            Size = [d.Size],
-            Output = output,
-        };
+            var node = owner.RentResource();
+            node.Name = $"{_scopeId}/{name}";
+            node.Type = GraphResourceType.Buffer;
+            node.Kind = kind;
+            node.History = history;
+            node.SetSize(d.Size);
+            node.Output = output;
+            return node;
+        }
 
         private static T CastHandle<T>(string name, GraphResource res) where T : struct
         {
@@ -1915,52 +2152,86 @@ public sealed class RenderGraph : IDisposable
         }
     }
 
-    private sealed class PassResourcesImpl(
-        IGpuDevice device,
-        PassNode pass,
-        List<ResourceNode> resources,
-        object?[] objects,
-        PassCount count,
-        List<IDisposable> transients,
-        bool validate) : IPassResources
+    private sealed class PassResourcesImpl : IPassResources
     {
-        public IGpuDevice Device => device;
+        private IGpuDevice _device = null!;
+        private PassNode _pass = null!;
+        private List<ResourceNode> _resources = null!;
+        private object?[] _objects = null!;
+        private PassCount _count = null!;
+        private List<IDisposable> _transients = null!;
+        private bool _validate;
+
+        public void Reset(
+            IGpuDevice device,
+            PassNode pass,
+            List<ResourceNode> resources,
+            object?[] objects,
+            PassCount count,
+            List<IDisposable> transients,
+            bool validate)
+        {
+            _device = device;
+            _pass = pass;
+            _resources = resources;
+            _objects = objects;
+            _count = count;
+            _transients = transients;
+            _validate = validate;
+        }
+
+        public void Clear()
+        {
+            _device = null!;
+            _pass = null!;
+            _resources = null!;
+            _objects = null!;
+            _count = null!;
+            _transients = null!;
+        }
+
+        public IGpuDevice Device => _device;
 
         public IGpuTexture Texture(GraphTexture handle) => (IGpuTexture)Get(handle.Index)!;
         public IGpuBuffer Buffer(GraphBuffer handle) => (IGpuBuffer)Get(handle.Index)!;
 
         public T TrackTransient<T>(T resource) where T : IDisposable
         {
-            transients.Add(resource);
+            _transients.Add(resource);
             return resource;
         }
 
         public void DrawBucket(string key)
         {
-            if (count.Drew || count.Bucket is null)
+            if (_count.Bucket is null)
             {
-                count.Bucket = [key];
+                _count.Bucket = [key];
+            }
+            else if (_count.Drew)
+            {
+                _count.Bucket.Clear();
+                _count.Bucket.Add(key);
             }
             else
             {
-                count.Bucket.Add(key);
+                _count.Bucket.Add(key);
             }
-            count.Drew = false;
-            count.Buckets ??= new Dictionary<string, int>(StringComparer.Ordinal);
-            count.Buckets.TryAdd(key, 0);
+            _count.Drew = false;
+            _count.Buckets ??= new Dictionary<string, int>(StringComparer.Ordinal);
+            _count.Buckets.TryAdd(key, 0);
         }
 
         private object? Get(int index)
         {
-            if (validate && !IsDeclared(index))
-                throw new InvalidOperationException($"Pass \"{pass.Id}\" uses \"{resources[index].Name}\" without declaring it");
-            return objects[index];
+            if (_validate && !IsDeclared(index))
+                throw new InvalidOperationException($"Pass \"{_pass.Id}\" uses \"{_resources[index].Name}\" without declaring it");
+            return _objects[index];
         }
 
         private bool IsDeclared(int index)
         {
-            var accesses = pass.Accesses;
-            for (var i = 0; i < accesses.Length; i++)
+            var accesses = _pass.Accesses;
+            for (var i = 0; i < accesses.Count; i++)
             {
                 if (accesses[i].Resource == index) return true;
             }
@@ -1968,150 +2239,165 @@ public sealed class RenderGraph : IDisposable
         }
     }
 
-    private sealed class CountingRenderPassEncoder(IGpuRenderPassEncoder inner, PassCount count)
-        : IGpuRenderPassEncoder, IGpuUnwrappable
+    private sealed class CountingRenderPassEncoder : IGpuRenderPassEncoder, IGpuUnwrappable
     {
-        public object Inner => inner;
-        public string Label { get => inner.Label; set => inner.Label = value; }
+        private IGpuRenderPassEncoder _inner = null!;
+        private PassCount _count = null!;
 
-        public void SetPipeline(IGpuRenderPipeline pipeline) => inner.SetPipeline(pipeline);
+        public void Reset(IGpuRenderPassEncoder inner, PassCount count) { _inner = inner; _count = count; }
+        public void Clear() { _inner = null!; _count = null!; }
+
+        public object Inner => _inner;
+        public string Label { get => _inner.Label; set => _inner.Label = value; }
+
+        public void SetPipeline(IGpuRenderPipeline pipeline) => _inner.SetPipeline(pipeline);
         public void SetBindGroup(uint index, IGpuBindGroup bindGroup, ReadOnlySpan<uint> dynamicOffsets = default) =>
-            inner.SetBindGroup(index, bindGroup, dynamicOffsets);
+            _inner.SetBindGroup(index, bindGroup, dynamicOffsets);
         public void SetVertexBuffer(uint slot, IGpuBuffer buffer, ulong offset = 0, ulong? size = null) =>
-            inner.SetVertexBuffer(slot, buffer, offset, size);
+            _inner.SetVertexBuffer(slot, buffer, offset, size);
         public void SetIndexBuffer(IGpuBuffer buffer, GpuIndexFormat indexFormat, ulong offset = 0, ulong? size = null) =>
-            inner.SetIndexBuffer(buffer, indexFormat, offset, size);
+            _inner.SetIndexBuffer(buffer, indexFormat, offset, size);
         public void SetViewport(float x, float y, float width, float height, float minDepth, float maxDepth) =>
-            inner.SetViewport(x, y, width, height, minDepth, maxDepth);
+            _inner.SetViewport(x, y, width, height, minDepth, maxDepth);
         public void SetScissorRect(uint x, uint y, uint width, uint height) =>
-            inner.SetScissorRect(x, y, width, height);
-        public void SetBlendConstant(GpuColor color) => inner.SetBlendConstant(color);
-        public void SetStencilReference(uint reference) => inner.SetStencilReference(reference);
-        public void BeginOcclusionQuery(uint queryIndex) => inner.BeginOcclusionQuery(queryIndex);
-        public void EndOcclusionQuery() => inner.EndOcclusionQuery();
-        public void End() => inner.End();
-        public void Dispose() => inner.Dispose();
+            _inner.SetScissorRect(x, y, width, height);
+        public void SetBlendConstant(GpuColor color) => _inner.SetBlendConstant(color);
+        public void SetStencilReference(uint reference) => _inner.SetStencilReference(reference);
+        public void BeginOcclusionQuery(uint queryIndex) => _inner.BeginOcclusionQuery(queryIndex);
+        public void EndOcclusionQuery() => _inner.EndOcclusionQuery();
+        public void End() => _inner.End();
+        public void Dispose() => _inner.Dispose();
 
         public void Draw(uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0)
         {
-            count.RecordDraw();
-            inner.Draw(vertexCount, instanceCount, firstVertex, firstInstance);
+            _count.RecordDraw();
+            _inner.Draw(vertexCount, instanceCount, firstVertex, firstInstance);
         }
 
         public void DrawIndexed(uint indexCount, uint instanceCount = 1, uint firstIndex = 0, int baseVertex = 0, uint firstInstance = 0)
         {
-            count.RecordDraw();
-            inner.DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+            _count.RecordDraw();
+            _inner.DrawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
         }
 
         public void DrawIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset)
         {
-            count.RecordDraw();
-            inner.DrawIndirect(indirectBuffer, indirectOffset);
+            _count.RecordDraw();
+            _inner.DrawIndirect(indirectBuffer, indirectOffset);
         }
 
         public void DrawIndexedIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset)
         {
-            count.RecordDraw();
-            inner.DrawIndexedIndirect(indirectBuffer, indirectOffset);
+            _count.RecordDraw();
+            _inner.DrawIndexedIndirect(indirectBuffer, indirectOffset);
         }
 
         public void MultiDrawIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset, uint maxDrawCount, IGpuBuffer? drawCountBuffer = null, ulong drawCountBufferOffset = 0)
         {
-            count.RecordDraw();
-            inner.MultiDrawIndirect(indirectBuffer, indirectOffset, maxDrawCount, drawCountBuffer, drawCountBufferOffset);
+            _count.RecordDraw();
+            _inner.MultiDrawIndirect(indirectBuffer, indirectOffset, maxDrawCount, drawCountBuffer, drawCountBufferOffset);
         }
 
         public void MultiDrawIndexedIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset, uint maxDrawCount, IGpuBuffer? drawCountBuffer = null, ulong drawCountBufferOffset = 0)
         {
-            count.RecordDraw();
-            inner.MultiDrawIndexedIndirect(indirectBuffer, indirectOffset, maxDrawCount, drawCountBuffer, drawCountBufferOffset);
+            _count.RecordDraw();
+            _inner.MultiDrawIndexedIndirect(indirectBuffer, indirectOffset, maxDrawCount, drawCountBuffer, drawCountBufferOffset);
         }
 
         public void ExecuteBundles(ReadOnlySpan<IGpuRenderBundle> bundles)
         {
-            count.Recorded = true;
-            inner.ExecuteBundles(bundles);
+            _count.Recorded = true;
+            _inner.ExecuteBundles(bundles);
         }
     }
 
-    private sealed class CountingComputePassEncoder(IGpuComputePassEncoder inner, PassCount count)
-        : IGpuComputePassEncoder, IGpuUnwrappable
+    private sealed class CountingComputePassEncoder : IGpuComputePassEncoder, IGpuUnwrappable
     {
-        public object Inner => inner;
-        public string Label { get => inner.Label; set => inner.Label = value; }
+        private IGpuComputePassEncoder _inner = null!;
+        private PassCount _count = null!;
 
-        public void SetPipeline(IGpuComputePipeline pipeline) => inner.SetPipeline(pipeline);
+        public void Reset(IGpuComputePassEncoder inner, PassCount count) { _inner = inner; _count = count; }
+        public void Clear() { _inner = null!; _count = null!; }
+
+        public object Inner => _inner;
+        public string Label { get => _inner.Label; set => _inner.Label = value; }
+
+        public void SetPipeline(IGpuComputePipeline pipeline) => _inner.SetPipeline(pipeline);
         public void SetBindGroup(uint index, IGpuBindGroup bindGroup, ReadOnlySpan<uint> dynamicOffsets = default) =>
-            inner.SetBindGroup(index, bindGroup, dynamicOffsets);
-        public void End() => inner.End();
-        public void Dispose() => inner.Dispose();
+            _inner.SetBindGroup(index, bindGroup, dynamicOffsets);
+        public void End() => _inner.End();
+        public void Dispose() => _inner.Dispose();
 
         public void DispatchWorkgroups(uint workgroupCountX, uint workgroupCountY = 1, uint workgroupCountZ = 1)
         {
-            count.Recorded = true;
-            count.Dispatches++;
-            inner.DispatchWorkgroups(workgroupCountX, workgroupCountY, workgroupCountZ);
+            _count.Recorded = true;
+            _count.Dispatches++;
+            _inner.DispatchWorkgroups(workgroupCountX, workgroupCountY, workgroupCountZ);
         }
 
         public void DispatchWorkgroupsIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset)
         {
-            count.Recorded = true;
-            count.Dispatches++;
-            inner.DispatchWorkgroupsIndirect(indirectBuffer, indirectOffset);
+            _count.Recorded = true;
+            _count.Dispatches++;
+            _inner.DispatchWorkgroupsIndirect(indirectBuffer, indirectOffset);
         }
     }
 
-    private sealed class CountingCommandEncoder(IGpuCommandEncoder inner, PassCount count)
-        : INativeGpuCommandEncoder, IGpuUnwrappable
+    private sealed class CountingCommandEncoder : INativeGpuCommandEncoder, IGpuUnwrappable
     {
-        public object Inner => inner;
-        public string Label { get => inner.Label; set => inner.Label = value; }
+        private IGpuCommandEncoder _inner = null!;
+        private PassCount _count = null!;
 
-        public IGpuRenderPassEncoder BeginRenderPass(GpuRenderPassDescriptor descriptor) => inner.BeginRenderPass(descriptor);
-        public IGpuComputePassEncoder BeginComputePass(GpuComputePassDescriptor? descriptor = null) => inner.BeginComputePass(descriptor);
+        public void Reset(IGpuCommandEncoder inner, PassCount count) { _inner = inner; _count = count; }
+        public void Clear() { _inner = null!; _count = null!; }
+
+        public object Inner => _inner;
+        public string Label { get => _inner.Label; set => _inner.Label = value; }
+
+        public IGpuRenderPassEncoder BeginRenderPass(GpuRenderPassDescriptor descriptor) => _inner.BeginRenderPass(descriptor);
+        public IGpuComputePassEncoder BeginComputePass(GpuComputePassDescriptor? descriptor = null) => _inner.BeginComputePass(descriptor);
         public void ResolveQuerySet(IGpuQuerySet querySet, uint firstQuery, uint queryCount, IGpuBuffer destination, ulong destinationOffset) =>
-            inner.ResolveQuerySet(querySet, firstQuery, queryCount, destination, destinationOffset);
-        public void PushDebugGroup(string groupLabel) => inner.PushDebugGroup(groupLabel);
-        public void PopDebugGroup() => inner.PopDebugGroup();
-        public void InsertDebugMarker(string markerLabel) => inner.InsertDebugMarker(markerLabel);
-        public IGpuCommandBuffer Finish(GpuCommandBufferDescriptor? descriptor = null) => inner.Finish(descriptor);
-        public void Dispose() => inner.Dispose();
+            _inner.ResolveQuerySet(querySet, firstQuery, queryCount, destination, destinationOffset);
+        public void PushDebugGroup(string groupLabel) => _inner.PushDebugGroup(groupLabel);
+        public void PopDebugGroup() => _inner.PopDebugGroup();
+        public void InsertDebugMarker(string markerLabel) => _inner.InsertDebugMarker(markerLabel);
+        public IGpuCommandBuffer Finish(GpuCommandBufferDescriptor? descriptor = null) => _inner.Finish(descriptor);
+        public void Dispose() => _inner.Dispose();
 
         public void TransitionTextures(ReadOnlySpan<IGpuTexture> reads, ReadOnlySpan<IGpuTexture> writes)
         {
-            if (inner is INativeGpuCommandEncoder native)
+            if (_inner is INativeGpuCommandEncoder native)
                 native.TransitionTextures(reads, writes);
         }
 
         public void CopyBufferToBuffer(IGpuBuffer source, ulong sourceOffset, IGpuBuffer destination, ulong destinationOffset, ulong size)
         {
-            count.Recorded = true;
-            inner.CopyBufferToBuffer(source, sourceOffset, destination, destinationOffset, size);
+            _count.Recorded = true;
+            _inner.CopyBufferToBuffer(source, sourceOffset, destination, destinationOffset, size);
         }
 
         public void CopyBufferToTexture(in GpuTexelCopyBufferInfo source, in GpuTexelCopyTextureInfo destination, GpuExtent3D copySize)
         {
-            count.Recorded = true;
-            inner.CopyBufferToTexture(source, destination, copySize);
+            _count.Recorded = true;
+            _inner.CopyBufferToTexture(source, destination, copySize);
         }
 
         public void CopyTextureToBuffer(in GpuTexelCopyTextureInfo source, in GpuTexelCopyBufferInfo destination, GpuExtent3D copySize)
         {
-            count.Recorded = true;
-            inner.CopyTextureToBuffer(source, destination, copySize);
+            _count.Recorded = true;
+            _inner.CopyTextureToBuffer(source, destination, copySize);
         }
 
         public void CopyTextureToTexture(in GpuTexelCopyTextureInfo source, in GpuTexelCopyTextureInfo destination, GpuExtent3D copySize)
         {
-            count.Recorded = true;
-            inner.CopyTextureToTexture(source, destination, copySize);
+            _count.Recorded = true;
+            _inner.CopyTextureToTexture(source, destination, copySize);
         }
 
         public void ClearBuffer(IGpuBuffer buffer, ulong offset = 0, ulong? size = null)
         {
-            count.Recorded = true;
-            inner.ClearBuffer(buffer, offset, size);
+            _count.Recorded = true;
+            _inner.ClearBuffer(buffer, offset, size);
         }
     }
 }

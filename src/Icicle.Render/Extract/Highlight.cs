@@ -81,17 +81,33 @@ fn entry(id: u32) -> i32 {
         }
     }
 
-    private static void AddBoxCorners(List<(float X, float Y, float Z)> dst, float[] m, float[] aabb, float grow)
+    public static void AddBoxCorners(
+        List<(float X, float Y, float Z)> dst,
+        ReadOnlySpan<float> m,
+        ReadOnlySpan<float> aabb,
+        float grow)
     {
-        for (var c = 0; c < 64; c++)
+        var cx = 0.5f * (aabb[0] + aabb[3]);
+        var cy = 0.5f * (aabb[1] + aabb[4]);
+        var cz = 0.5f * (aabb[2] + aabb[5]);
+        var hx = 0.5f * MathF.Abs(aabb[3] - aabb[0]);
+        var hy = 0.5f * MathF.Abs(aabb[4] - aabb[1]);
+        var hz = 0.5f * MathF.Abs(aabb[5] - aabb[2]);
+        var g = MathF.Abs(grow);
+
+        var wcx = m[0] * cx + m[1] * cy + m[2] * cz + m[3];
+        var wcy = m[4] * cx + m[5] * cy + m[6] * cz + m[7];
+        var wcz = m[8] * cx + m[9] * cy + m[10] * cz + m[11];
+        var ex = MathF.Abs(m[0]) * hx + MathF.Abs(m[1]) * hy + MathF.Abs(m[2]) * hz + g;
+        var ey = MathF.Abs(m[4]) * hx + MathF.Abs(m[5]) * hy + MathF.Abs(m[6]) * hz + g;
+        var ez = MathF.Abs(m[8]) * hx + MathF.Abs(m[9]) * hy + MathF.Abs(m[10]) * hz + g;
+
+        for (var c = 0; c < 8; c++)
         {
-            var x = aabb[(c & 1) != 0 ? 3 : 0];
-            var y = aabb[(c & 2) != 0 ? 4 : 1];
-            var z = aabb[(c & 4) != 0 ? 5 : 2];
             dst.Add((
-                m[0] * x + m[1] * y + m[2] * z + m[3] + ((c & 8) != 0 ? grow : -grow),
-                m[4] * x + m[5] * y + m[6] * z + m[7] + ((c & 16) != 0 ? grow : -grow),
-                m[8] * x + m[9] * y + m[10] * z + m[11] + ((c & 32) != 0 ? grow : -grow)));
+                wcx + ((c & 1) != 0 ? ex : -ex),
+                wcy + ((c & 2) != 0 ? ey : -ey),
+                wcz + ((c & 4) != 0 ? ez : -ez)));
         }
     }
 
@@ -210,9 +226,10 @@ fn entry(id: u32) -> i32 {
                 var sceneId = graph.TryPublished<GraphTexture>(PublishedResources.SceneId);
                 if (sceneId is null) return;
 
-                var bytes = new byte[16 + 32 * ranks.Count];
-                var floats = MemoryMarshal.Cast<byte, float>(bytes.AsSpan());
-                var words = MemoryMarshal.Cast<byte, uint>(bytes.AsSpan());
+                var byteLen = 16 + 32 * ranks.Count;
+                Span<byte> bytes = byteLen <= 512 ? stackalloc byte[byteLen] : new byte[byteLen];
+                var floats = MemoryMarshal.Cast<byte, float>(bytes);
+                var words = MemoryMarshal.Cast<byte, uint>(bytes);
                 floats[0] = view.Viewport.X;
                 floats[1] = view.Viewport.Y;
                 floats[2] = view.Viewport.Width;
@@ -231,7 +248,7 @@ fn entry(id: u32) -> i32 {
                 }
 
                 var format = view.Target.Format;
-                var buf = graph.UploadBuffer("highlightIds", bytes);
+                var buf = graph.UploadBuffer("highlightIds", (ReadOnlySpan<byte>)bytes);
                 FullscreenPass.Add(graph, ctx.Session, new FullscreenPassSpec
                 {
                     Name = "highlight",

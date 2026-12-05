@@ -601,9 +601,9 @@ public sealed class ParticleBitonicSorter : IDisposable
         }
 
         var sortViewBuf = graph.UploadBuffer($"{passName}.view", viewBytes);
-        var batchDescsBuf = graph.UploadBuffer($"{passName}.descs", MemoryMarshal.AsBytes(descData.AsSpan()).ToArray());
-        var batchRuntimeBuf = graph.UploadBuffer($"{passName}.runtime", MemoryMarshal.AsBytes(runtimeInit.AsSpan()).ToArray());
-        var stepBuf = graph.UploadBuffer($"{passName}.steps", MemoryMarshal.AsBytes(stepData.AsSpan()).ToArray());
+        var batchDescsBuf = graph.UploadBuffer($"{passName}.descs", descData.AsSpan());
+        var batchRuntimeBuf = graph.UploadBuffer($"{passName}.runtime", runtimeInit.AsSpan());
+        var stepBuf = graph.UploadBuffer($"{passName}.steps", stepData.AsSpan());
         var sortEntriesBuf = graph.CreateBuffer($"{passName}.entries", new GraphBufferDescriptor { Size = (ulong)totalPaddedN * SortEntryBytes });
         var sortIndirectBuf = graph.CreateBuffer($"{passName}.indirect", new GraphBufferDescriptor { Size = (ulong)(batches.Count * IndirectWords * 4) });
 

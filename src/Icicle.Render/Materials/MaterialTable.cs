@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Gpu;
 using Icicle.Render.Gi;
+using Icicle.Render.Pools;
 using Icicle.Render.Shaders;
 using Icicle.Render.Textures;
 
@@ -62,11 +64,16 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
 """,
         });
 
+    private readonly record struct TextureFieldRef(int WordOffset, string Ref);
+
     private sealed record Slot(
         MaterialData Material,
         ShadingModelDefinition Model,
         uint[] Buckets,
-        int ShadingBin);
+        int ShadingBin,
+        uint[] ParamWords,
+        TextureFieldRef[] TextureRefs,
+        int[]? ImageIds);
 
     private readonly OrderedDictionary<string, ShadingModelDefinition> _models = new(StringComparer.Ordinal);
     private readonly IReadOnlyList<MaterialPass> _passes;
@@ -79,8 +86,14 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
     private readonly List<DrawBucketSpec> _drawBucketSpecs = [];
     private readonly Dictionary<string, int> _shadingBinNumbers = new(StringComparer.Ordinal);
     private readonly List<ShadingBinSpec> _shadingBins = [];
+    private readonly DirtyBitset _cpuDirty = new();
+    private readonly DirtyBitset _gpuDirty = new();
+    private uint[] _packedWords = new uint[4];
+    private int _packedWordCount = 4;
+    private int[] _slotBaseRows = [];
     private int _bucketsVersion;
-    private bool _dirty = true;
+    private bool _cpuLayoutDirty = true;
+    private bool _gpuFullUpload = true;
     private IGpuBuffer? _buffer;
 
     public GiMaterialTable GiMaterials { get; }
@@ -160,26 +173,25 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
     public void Set(int slot, MaterialData material)
     {
         var entry = CreateSlot(material);
+        var sameLayout = slot < _slots.Count && _slots[slot] is { } prev && ReferenceEquals(prev.Model, entry.Model);
         while (_slots.Count <= slot) _slots.Add(null);
         _slots[slot] = entry;
         GiMaterials.Set(slot, material, entry.Model.GiSurface);
 
-        List<int>? imgs = null;
-        foreach (var v in material.Params.Values)
-        {
-            if (v is JsonValue jv && jv.TryGetValue<string>(out var s) &&
-                s.StartsWith("icicle.image:", StringComparison.Ordinal) &&
-                int.TryParse(s.AsSpan(13), CultureInfo.InvariantCulture, out var imgId))
-            {
-                imgs ??= [];
-                imgs.Add(imgId);
-            }
-        }
-        if (imgs is not null) _images[slot] = [.. imgs];
+        if (entry.ImageIds is not null) _images[slot] = entry.ImageIds;
         else _images.Remove(slot);
 
         _bucketsVersion++;
-        _dirty = true;
+        if (sameLayout)
+        {
+            _cpuDirty.MarkDirty(slot);
+            _gpuDirty.MarkDirty(slot);
+        }
+        else
+        {
+            _cpuLayoutDirty = true;
+            _gpuFullUpload = true;
+        }
     }
 
     public void Remove(int slot)
@@ -190,71 +202,153 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
         _images.Remove(slot);
         _free.Push(slot);
         _bucketsVersion++;
-        _dirty = true;
+        _cpuLayoutDirty = true;
+        _gpuFullUpload = true;
     }
 
     /// <summary>Packs all 32-byte headers and parameter rows into <c>u32</c> words (4 words per <c>vec4u</c> row).</summary>
     public uint[] Pack()
     {
-        var bases = new Dictionary<int, int>(_slots.Count);
-        var rows = HeaderRows * _slots.Count;
-        foreach (var (_, model) in _models)
-        {
-            for (var i = 0; i < _slots.Count; i++)
-            {
-                var slot = _slots[i];
-                if (slot is null || !ReferenceEquals(slot.Model, model)) continue;
-                bases[i] = rows;
-                rows += model.Layout.RowCount;
-            }
-        }
-
-        var words = new uint[Math.Max(4, rows * 4)];
-        for (var i = 0; i < _slots.Count; i++)
-        {
-            var header = HeaderWords * i;
-            words.AsSpan(header + FirstBucketWord, MaxPasses).Fill(NoDrawBucket);
-            var slot = _slots[i];
-            if (slot is null) continue;
-            var baseRow = bases[i];
-            var rs = slot.Material.RenderState;
-            var reactive = rs.Reactive || _images.ContainsKey(i);
-            words[header] = (uint)baseRow;
-            words[header + 1] = BitConverter.SingleToUInt32Bits(rs.AlphaCutoff);
-            words[header + 2] =
-                (rs.Additive ? 1u : 0u) |
-                (rs.DoubleSided ? 2u : 0u) |
-                (reactive ? 4u : 0u) |
-                (((uint)slot.ShadingBin & 0xffffu) << 16);
-            slot.Buckets.CopyTo(words, header + FirstBucketWord);
-
-            foreach (var (name, field) in slot.Model.Schema)
-            {
-                var at = 4 * baseRow + slot.Model.Layout.Offsets[name] / 4;
-                slot.Material.Params.TryGetValue(name, out var value);
-                if (field.IsTexture)
-                {
-                    words[at] = value is JsonValue jv && jv.TryGetValue<string>(out var s) && s.Length > 0
-                        ? _textures.HandleOf(s)
-                        : 0u;
-                }
-                else
-                {
-                    field.WriteJson(words, at, value);
-                }
-            }
-        }
-        return words;
+        SyncCpuPacked();
+        return _packedWords.AsSpan(0, _packedWordCount).ToArray();
     }
 
     public IGpuBuffer Upload(GpuSession session)
     {
-        if (_dirty || _buffer is null)
+        SyncCpuPacked();
+        var neededBytes = (ulong)(_packedWordCount * 4);
+        if (_gpuFullUpload || _buffer is null || _buffer.Size < neededBytes)
         {
-            _buffer = StorageWords.Upload(session, PublishedResources.Materials, _buffer, Pack());
-            _dirty = false;
+            _buffer = StorageWords.Upload(session, PublishedResources.Materials, _buffer, _packedWords.AsSpan(0, _packedWordCount));
+            _gpuDirty.Clear();
+            _gpuFullUpload = false;
+            return _buffer;
+        }
+
+        if (_gpuDirty.HasDirty && _slots.Count > 0)
+        {
+            var queue = session.Device.Queue;
+            foreach (var (first, end) in _gpuDirty.DrainRuns(_slots.Count))
+            {
+                var headerRun = _packedWords.AsSpan(first * HeaderWords, (end - first) * HeaderWords);
+                queue.WriteBuffer(_buffer, (ulong)(first * HeaderBytes), MemoryMarshal.AsBytes(headerRun));
+
+                var paramStart = -1;
+                var paramEnd = -1;
+                for (var i = first; i < end; i++)
+                {
+                    var slot = _slots[i];
+                    if (slot is null) continue;
+                    var rowStart = _slotBaseRows[i];
+                    var rowCount = slot.Model.Layout.RowCount;
+                    if (rowStart == paramEnd)
+                    {
+                        paramEnd += rowCount;
+                    }
+                    else
+                    {
+                        if (paramStart >= 0)
+                        {
+                            var run = _packedWords.AsSpan(paramStart * 4, (paramEnd - paramStart) * 4);
+                            queue.WriteBuffer(_buffer, (ulong)(paramStart * 16), MemoryMarshal.AsBytes(run));
+                        }
+                        paramStart = rowStart;
+                        paramEnd = rowStart + rowCount;
+                    }
+                }
+                if (paramStart >= 0)
+                {
+                    var run = _packedWords.AsSpan(paramStart * 4, (paramEnd - paramStart) * 4);
+                    queue.WriteBuffer(_buffer, (ulong)(paramStart * 16), MemoryMarshal.AsBytes(run));
+                }
+            }
+        }
+        else
+        {
+            _gpuDirty.Clear();
         }
         return _buffer;
+    }
+
+    private void SyncCpuPacked()
+    {
+        var count = _slots.Count;
+        if (_cpuLayoutDirty)
+        {
+            if (_slotBaseRows.Length < count)
+                _slotBaseRows = new int[Math.Max(count, Math.Max(8, _slotBaseRows.Length * 2))];
+
+            var rows = HeaderRows * count;
+            foreach (var (_, model) in _models)
+            {
+                for (var i = 0; i < count; i++)
+                {
+                    var slot = _slots[i];
+                    if (slot is null || !ReferenceEquals(slot.Model, model)) continue;
+                    _slotBaseRows[i] = rows;
+                    rows += model.Layout.RowCount;
+                }
+            }
+
+            _packedWordCount = Math.Max(4, rows * 4);
+            if (_packedWords.Length < _packedWordCount)
+                _packedWords = new uint[Math.Max(_packedWordCount, _packedWords.Length * 2)];
+            Array.Clear(_packedWords, 0, _packedWordCount);
+
+            for (var i = 0; i < count; i++)
+            {
+                var slot = _slots[i];
+                if (slot is null)
+                {
+                    _packedWords.AsSpan(HeaderWords * i + FirstBucketWord, MaxPasses).Fill(NoDrawBucket);
+                    continue;
+                }
+                WriteSlotIntoPacked(i, slot, _slotBaseRows[i]);
+            }
+
+            _cpuDirty.Clear();
+            _cpuLayoutDirty = false;
+            return;
+        }
+
+        if (!_cpuDirty.HasDirty) return;
+        foreach (var (first, end) in _cpuDirty.DrainRuns(count))
+        {
+            for (var i = first; i < end; i++)
+            {
+                var slot = _slots[i];
+                if (slot is null)
+                {
+                    var h = HeaderWords * i;
+                    _packedWords.AsSpan(h, FirstBucketWord).Clear();
+                    _packedWords.AsSpan(h + FirstBucketWord, MaxPasses).Fill(NoDrawBucket);
+                    continue;
+                }
+                WriteSlotIntoPacked(i, slot, _slotBaseRows[i]);
+            }
+        }
+    }
+
+    private void WriteSlotIntoPacked(int slotIndex, Slot slot, int baseRow)
+    {
+        var header = HeaderWords * slotIndex;
+        var rs = slot.Material.RenderState;
+        var reactive = rs.Reactive || slot.ImageIds is not null;
+        _packedWords[header] = (uint)baseRow;
+        _packedWords[header + 1] = BitConverter.SingleToUInt32Bits(rs.AlphaCutoff);
+        _packedWords[header + 2] =
+            (rs.Additive ? 1u : 0u) |
+            (rs.DoubleSided ? 2u : 0u) |
+            (reactive ? 4u : 0u) |
+            (((uint)slot.ShadingBin & 0xffffu) << 16);
+        _packedWords.AsSpan(header + FirstBucketWord, MaxPasses).Fill(NoDrawBucket);
+        slot.Buckets.CopyTo(_packedWords, header + FirstBucketWord);
+
+        var paramAt = 4 * baseRow;
+        slot.ParamWords.CopyTo(_packedWords, paramAt);
+        var texRefs = slot.TextureRefs;
+        for (var t = 0; t < texRefs.Length; t++)
+            _packedWords[paramAt + texRefs[t].WordOffset] = _textures.HandleOf(texRefs[t].Ref);
     }
 
     private Slot CreateSlot(MaterialData material)
@@ -293,7 +387,41 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
             _shadingBinNumbers[binKey] = shadingBin;
             _shadingBins.Add(new ShadingBinSpec(binKey, model.Id, [.. activeSwitches]));
         }
-        return new Slot(material, model, buckets, shadingBin);
+
+        var paramWords = new uint[model.Layout.RowCount * 4];
+        List<TextureFieldRef>? texRefs = null;
+        List<int>? imgs = null;
+        foreach (var (name, field) in model.Schema)
+        {
+            var at = model.Layout.Offsets[name] / 4;
+            material.Params.TryGetValue(name, out var value);
+            if (field.IsTexture)
+            {
+                if (value is JsonValue jv && jv.TryGetValue<string>(out var s) && s.Length > 0)
+                {
+                    texRefs ??= [];
+                    texRefs.Add(new TextureFieldRef(at, s));
+                    if (s.StartsWith("icicle.image:", StringComparison.Ordinal) &&
+                        int.TryParse(s.AsSpan(13), CultureInfo.InvariantCulture, out var imgId))
+                    {
+                        imgs ??= [];
+                        imgs.Add(imgId);
+                    }
+                }
+            }
+            else
+            {
+                field.WriteJson(paramWords, at, value);
+            }
+        }
+        return new Slot(
+            material,
+            model,
+            buckets,
+            shadingBin,
+            paramWords,
+            texRefs is not null ? [.. texRefs] : [],
+            imgs is not null ? [.. imgs] : null);
     }
 
     public void Dispose()

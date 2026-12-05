@@ -700,6 +700,27 @@ public sealed class LlvmpipeNativeGpuTests(ITestOutputHelper output)
         var pendingMap = mapBuf.MapAsync(GpuMapMode.Read);
         mapBuf.Unmap();
         await Assert.ThrowsAsync<GpuAbortException>(() => pendingMap);
+
+        // Uncaptured validation error is drained synchronously on Queue.Submit without per-call ThreadPool storms.
+        var uncaptured = new List<GpuError>();
+        device.UncapturedError += uncaptured.Add;
+        using var badBuf = device.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "uncaptured-invalid",
+            Size = 64,
+            Usage = GpuBufferUsage.MapRead | GpuBufferUsage.Storage,
+        });
+        device.Queue.Submit([]);
+        Assert.NotEmpty(uncaptured);
+        Assert.Equal(GpuErrorType.Validation, uncaptured[0].Type);
+
+        // Repeated async scope/work-done operations reuse pooled ValueTaskSource waiters cleanly.
+        for (var i = 0; i < 8; i++)
+        {
+            device.PushErrorScope(GpuErrorFilter.Validation);
+            Assert.Null(await device.PopErrorScopeAsync());
+        }
+        await device.Queue.OnSubmittedWorkDoneAsync();
     }
 
     [Fact]

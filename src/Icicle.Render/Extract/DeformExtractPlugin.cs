@@ -1,4 +1,5 @@
-using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Render.Deform;
 
@@ -10,23 +11,49 @@ public static class DeformExtractPlugin
     public static ResourceDefinition DeformerResource { get; } =
         ResourceDefinition.DefineObject<Deformer>("icicle.Deformer", state: false);
 
-    private static readonly QueryTerm[] JointTerms =
+    private static readonly QuerySpec JointQuerySpec = new(
     [
         QueryTerm.Read(AnimationComponents.Joint),
         QueryTerm.Read(CoreComponents.GlobalTransform),
-    ];
+    ]);
 
-    private static float[]? ReadWeights(object? raw)
+    private static readonly QuerySpec GlobalTransformQuerySpec = new(
+    [
+        QueryTerm.Read(CoreComponents.GlobalTransform),
+    ]);
+
+    private static readonly int JointSkelAt = AnimationComponents.Joint.Schema.GetField("skeleton").WordOffset;
+    private static readonly int JointIdxAt = AnimationComponents.Joint.Schema.GetField("index").WordOffset;
+    private static readonly int SkinnedSkelAt = AnimationComponents.SkinnedMesh.Schema.GetField("skeleton").WordOffset;
+    private static readonly int MorphWeightsAt = AnimationComponents.MorphWeights.Schema.GetField("weights").WordOffset;
+    private static readonly int GlobalMatrixAt = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
+
+    private readonly record struct StagedJoint(Entity Skeleton, int Index, int MatOffset);
+
+    private sealed class ExtractScratch
     {
-        if (raw is float[] fa) return fa;
-        if (raw is object[] oa)
+        public readonly Dictionary<Entity, int> JointCounts = [];
+        public readonly List<Entity> JointOrder = [];
+        public readonly Dictionary<Entity, uint> Bases = [];
+        public readonly List<StagedJoint> StagedJoints = [];
+        public float[] StagedMats = [];
+        public float[] Pool = [];
+        public readonly List<float> Weights = [];
+        public readonly Dictionary<Entity, DeformPose> Instances = [];
+        public readonly List<float[]> WorldMats = [];
+
+        public void Clear()
         {
-            var r = new float[oa.Length];
-            for (var i = 0; i < oa.Length; i++) r[i] = Convert.ToSingle(oa[i], CultureInfo.InvariantCulture);
-            return r;
+            JointCounts.Clear();
+            JointOrder.Clear();
+            Bases.Clear();
+            StagedJoints.Clear();
+            Weights.Clear();
+            Instances.Clear();
         }
-        return null;
     }
+
+    private static readonly ConditionalWeakTable<Deformer, ExtractScratch> ScratchByDeformer = new();
 
     public static SystemDefinition ExtractSystem { get; } = SystemDefinition.Define(
         "icicle.deform.extract",
@@ -39,71 +66,111 @@ public static class DeformExtractPlugin
             var deformer = world.GetObjectResource<Deformer>(DeformerResource);
             if (deformer is null) return;
 
-            var jointCounts = new Dictionary<Entity, int>();
-            var jointOrder = new List<Entity>();
-            var jointQuery = world.Query(new QuerySpec(JointTerms));
-            jointQuery.ForEach((_, row) =>
+            var scratch = ScratchByDeformer.GetOrCreateValue(deformer);
+            scratch.Clear();
+            var stagedCount = 0;
+
+            world.Query(JointQuerySpec).ForEachChunk((chunk, from, to) =>
             {
-                var skel = row.GetField<Entity>(AnimationComponents.Joint, "skeleton");
-                var idx = (int)row.GetField<uint>(AnimationComponents.Joint, "index");
-                if (!jointCounts.TryGetValue(skel, out var cur))
+                if (!chunk.TryGetColumn(AnimationComponents.Joint, out var jCol) ||
+                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol))
                 {
-                    jointOrder.Add(skel);
-                    jointCounts[skel] = idx + 1;
+                    return;
                 }
-                else if (idx + 1 > cur)
+                var jw = jCol.Words;
+                var gf = gCol.Floats;
+                var jStride = jCol.StrideWords;
+                var gStride = gCol.StrideWords;
+                var need = (stagedCount + (to - from)) * 12;
+                if (scratch.StagedMats.Length < need)
                 {
-                    jointCounts[skel] = idx + 1;
+                    var next = new float[Math.Max(need, Math.Max(12 * 16, scratch.StagedMats.Length * 2))];
+                    Array.Copy(scratch.StagedMats, next, stagedCount * 12);
+                    scratch.StagedMats = next;
+                }
+
+                for (var r = from; r < to; r++)
+                {
+                    var jBase = r * jStride;
+                    var skel = new Entity(jw[jBase + JointSkelAt] | ((ulong)jw[jBase + JointSkelAt + 1] << 32));
+                    var idx = (int)jw[jBase + JointIdxAt];
+                    if (!scratch.JointCounts.TryGetValue(skel, out var cur))
+                    {
+                        scratch.JointOrder.Add(skel);
+                        scratch.JointCounts[skel] = idx + 1;
+                    }
+                    else if (idx + 1 > cur)
+                    {
+                        scratch.JointCounts[skel] = idx + 1;
+                    }
+                    var matOff = stagedCount * 12;
+                    gf.Slice(r * gStride + GlobalMatrixAt, 12).CopyTo(scratch.StagedMats.AsSpan(matOff, 12));
+                    scratch.StagedJoints.Add(new StagedJoint(skel, idx, matOff));
+                    stagedCount++;
                 }
             });
 
-            var bases = new Dictionary<Entity, uint>(jointOrder.Count);
             var total = 0;
-            foreach (var skel in jointOrder)
+            foreach (var skel in scratch.JointOrder)
             {
-                bases[skel] = (uint)total;
-                total += jointCounts[skel];
+                scratch.Bases[skel] = (uint)total;
+                total += scratch.JointCounts[skel];
             }
 
-            var pool = new float[12 * total];
-            if (total > 0)
+            var poolLen = 12 * total;
+            if (poolLen > 0)
             {
-                jointQuery.ForEach((_, row) =>
+                if (scratch.Pool.Length < poolLen)
+                    scratch.Pool = new float[Math.Max(poolLen, scratch.Pool.Length * 2)];
+                Array.Clear(scratch.Pool, 0, poolLen);
+                var staged = CollectionsMarshal.AsSpan(scratch.StagedJoints);
+                for (var i = 0; i < staged.Length; i++)
                 {
-                    var skel = row.GetField<Entity>(AnimationComponents.Joint, "skeleton");
-                    var idx = (int)row.GetField<uint>(AnimationComponents.Joint, "index");
-                    var mat = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                    var dst = 12 * ((int)bases[skel] + idx);
-                    Array.Copy(mat, 0, pool, dst, 12);
-                });
+                    ref readonly var sj = ref staged[i];
+                    var dst = 12 * ((int)scratch.Bases[sj.Skeleton] + sj.Index);
+                    Array.Copy(scratch.StagedMats, sj.MatOffset, scratch.Pool, dst, 12);
+                }
             }
 
-            var weights = new List<float>();
-            var instances = new Dictionary<Entity, DeformPose>();
+            var gtQuery = world.Query(GlobalTransformQuerySpec);
+            var loc = default(RowLocation);
+            var worldMatIdx = 0;
             foreach (var entity in deformer.Entities)
             {
-                var globalRec = world.Get(entity, CoreComponents.GlobalTransform);
-                if (globalRec is null) continue;
-                var worldMat = (float[])globalRec["matrix"]!;
+                if (!gtQuery.Locate(entity, ref loc)) continue;
+                var chunk = loc.Chunk!;
+                var row = loc.Row;
+                if (!chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol)) continue;
+
+                if (worldMatIdx == scratch.WorldMats.Count)
+                    scratch.WorldMats.Add(new float[12]);
+                var worldMat = scratch.WorldMats[worldMatIdx++];
+                gCol.Floats.Slice(row * gCol.StrideWords + GlobalMatrixAt, 12).CopyTo(worldMat);
 
                 uint? jointBase = null;
-                if (world.Get(entity, AnimationComponents.SkinnedMesh) is { } skinRec)
+                if (chunk.TryGetColumn(AnimationComponents.SkinnedMesh, out var sCol))
                 {
-                    var skel = (Entity)skinRec["skeleton"]!;
-                    if (bases.TryGetValue(skel, out var b)) jointBase = b;
+                    var sw = sCol.Words;
+                    var sBase = row * sCol.StrideWords + SkinnedSkelAt;
+                    var skel = new Entity(sw[sBase] | ((ulong)sw[sBase + 1] << 32));
+                    if (scratch.Bases.TryGetValue(skel, out var b)) jointBase = b;
                 }
 
                 uint? weightBase = null;
-                if (world.Get(entity, AnimationComponents.MorphWeights) is { } morphRec &&
-                    ReadWeights(morphRec["weights"]) is { Length: > 0 } w)
+                if (chunk.TryGetColumn(AnimationComponents.MorphWeights, out var mwCol))
                 {
-                    weightBase = (uint)weights.Count;
-                    weights.AddRange(w);
+                    weightBase = (uint)scratch.Weights.Count;
+                    var mwSlice = mwCol.Floats.Slice(row * mwCol.StrideWords + MorphWeightsAt, AnimationComponents.MaxMorphWeights);
+                    scratch.Weights.AddRange(mwSlice);
                 }
 
-                instances[entity] = new DeformPose(worldMat, jointBase, weightBase);
+                scratch.Instances[entity] = new DeformPose(worldMat, jointBase, weightBase);
             }
 
-            deformer.Pose(new DeformFrame(pool, [.. weights], instances));
+            deformer.Pose(
+                poolLen > 0 ? scratch.Pool.AsSpan(0, poolLen) : ReadOnlySpan<float>.Empty,
+                CollectionsMarshal.AsSpan(scratch.Weights),
+                scratch.Instances);
+            scratch.Clear();
         });
 }

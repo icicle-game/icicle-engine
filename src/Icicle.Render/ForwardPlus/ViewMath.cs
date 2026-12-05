@@ -1,4 +1,6 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Icicle.Render.ForwardPlus;
 
@@ -23,112 +25,107 @@ public static class ViewMath
         0, 0, 1, 0,
     ];
 
+    // Reinterpreting WGSL column-major memory as row-major Matrix4x4 yields M^T, so (A*B)^T = B^T * A^T and (M^T)^-1 = (M^-1)^T.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Matrix4x4 LoadTransposed(ReadOnlySpan<float> m) =>
+        MemoryMarshal.Read<Matrix4x4>(MemoryMarshal.AsBytes(m[..16]));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void StoreTransposed(in Matrix4x4 m, Span<float> dst) =>
+        MemoryMarshal.Write(MemoryMarshal.AsBytes(dst[..16]), in m);
+
+    /// <summary>Writes column-major <c>a * b</c> into <paramref name="dst"/> (at least 16 floats).</summary>
+    public static void Multiply(ReadOnlySpan<float> a, ReadOnlySpan<float> b, Span<float> dst)
+    {
+        var prod = LoadTransposed(b) * LoadTransposed(a);
+        StoreTransposed(in prod, dst);
+    }
+
     /// <summary>Computes column-major <c>a * b</c>.</summary>
     public static float[] Multiply(ReadOnlySpan<float> a, ReadOnlySpan<float> b)
     {
         var m = new float[16];
-        for (var c = 0; c < 4; c++)
-        {
-            for (var r = 0; r < 4; r++)
-            {
-                var sum = 0.0;
-                for (var k = 0; k < 4; k++) sum += (double)a[4 * k + r] * b[4 * c + k];
-                m[4 * c + r] = (float)sum;
-            }
-        }
+        Multiply(a, b, m);
         return m;
     }
 
-    /// <summary>Converts a row-major 3x4 affine matrix to column-major 4x4.</summary>
-    public static float[] FromAffine(ReadOnlySpan<float> m) =>
-    [
-        m[0], m[4], m[8], 0f,
-        m[1], m[5], m[9], 0f,
-        m[2], m[6], m[10], 0f,
-        m[3], m[7], m[11], 1f,
-    ];
+    /// <summary>Writes a row-major 3x4 affine matrix as column-major 4x4 into <paramref name="dst"/>.</summary>
+    public static void FromAffine(ReadOnlySpan<float> m, Span<float> dst)
+    {
+        var mat = new Matrix4x4(
+            m[0], m[4], m[8], 0f,
+            m[1], m[5], m[9], 0f,
+            m[2], m[6], m[10], 0f,
+            m[3], m[7], m[11], 1f);
+        StoreTransposed(in mat, dst);
+    }
 
-    /// <summary>Inverts an invertible column-major 4x4 matrix via cofactors in double precision.</summary>
+    /// <summary>Converts a row-major 3x4 affine matrix to column-major 4x4.</summary>
+    public static float[] FromAffine(ReadOnlySpan<float> m)
+    {
+        var dst = new float[16];
+        FromAffine(m, dst);
+        return dst;
+    }
+
+    /// <summary>Inverts an invertible column-major 4x4 matrix into <paramref name="dst"/> using SIMD <see cref="Matrix4x4"/>.</summary>
+    public static void Invert(ReadOnlySpan<float> m, Span<float> dst)
+    {
+        Matrix4x4.Invert(LoadTransposed(m), out var inv);
+        StoreTransposed(in inv, dst);
+    }
+
+    /// <summary>Inverts an invertible column-major 4x4 matrix.</summary>
     public static float[] Invert(ReadOnlySpan<float> m)
     {
-        double a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
-        double a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
-        double a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
-        double a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
-
-        var b00 = a00 * a11 - a01 * a10;
-        var b01 = a00 * a12 - a02 * a10;
-        var b02 = a00 * a13 - a03 * a10;
-        var b03 = a01 * a12 - a02 * a11;
-        var b04 = a01 * a13 - a03 * a11;
-        var b05 = a02 * a13 - a03 * a12;
-        var b06 = a20 * a31 - a21 * a30;
-        var b07 = a20 * a32 - a22 * a30;
-        var b08 = a20 * a33 - a23 * a30;
-        var b09 = a21 * a32 - a22 * a31;
-        var b10 = a21 * a33 - a23 * a31;
-        var b11 = a22 * a33 - a23 * a32;
-
-        var d = 1.0 / (b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06);
-        return
-        [
-            (float)((a11 * b11 - a12 * b10 + a13 * b09) * d),
-            (float)((a02 * b10 - a01 * b11 - a03 * b09) * d),
-            (float)((a31 * b05 - a32 * b04 + a33 * b03) * d),
-            (float)((a22 * b04 - a21 * b05 - a23 * b03) * d),
-            (float)((a12 * b08 - a10 * b11 - a13 * b07) * d),
-            (float)((a00 * b11 - a02 * b08 + a03 * b07) * d),
-            (float)((a32 * b02 - a30 * b05 - a33 * b01) * d),
-            (float)((a20 * b05 - a22 * b02 + a23 * b01) * d),
-            (float)((a10 * b10 - a11 * b08 + a13 * b06) * d),
-            (float)((a01 * b08 - a00 * b10 - a03 * b06) * d),
-            (float)((a30 * b04 - a31 * b02 + a33 * b00) * d),
-            (float)((a21 * b02 - a20 * b04 - a23 * b00) * d),
-            (float)((a11 * b07 - a10 * b09 - a12 * b06) * d),
-            (float)((a00 * b09 - a01 * b07 + a02 * b06) * d),
-            (float)((a31 * b01 - a30 * b03 - a32 * b00) * d),
-            (float)((a20 * b03 - a21 * b01 + a22 * b00) * d),
-        ];
+        var dst = new float[16];
+        Invert(m, dst);
+        return dst;
     }
 
     /// <summary>Transforms <paramref name="p"/> by column-major 4x4 <paramref name="m"/> and performs perspective divide.</summary>
     public static Vector3 Project(ReadOnlySpan<float> m, Vector3 p)
     {
-        var rx = m[0] * p.X + m[4] * p.Y + m[8] * p.Z + m[12];
-        var ry = m[1] * p.X + m[5] * p.Y + m[9] * p.Z + m[13];
-        var rz = m[2] * p.X + m[6] * p.Y + m[10] * p.Z + m[14];
-        var rw = m[3] * p.X + m[7] * p.Y + m[11] * p.Z + m[15];
-        return new Vector3(rx / rw, ry / rw, rz / rw);
+        var r = Vector4.Transform(new Vector4(p, 1f), LoadTransposed(m));
+        return new Vector3(r.X / r.W, r.Y / r.W, r.Z / r.W);
+    }
+
+    /// <summary>Writes six normalized inward-facing frustum planes <c>(nx, ny, nz, d)</c> into <paramref name="dst"/> (24 floats).</summary>
+    public static void FrustumPlanes(ReadOnlySpan<float> m, Span<float> dst)
+    {
+        var rx = new Vector4(m[0], m[4], m[8], m[12]);
+        var ry = new Vector4(m[1], m[5], m[9], m[13]);
+        var rz = new Vector4(m[2], m[6], m[10], m[14]);
+        var rw = new Vector4(m[3], m[7], m[11], m[15]);
+
+        dst[..24].Clear();
+        WritePlane(dst, 0, rw + rx);
+        WritePlane(dst, 4, rw - rx);
+        WritePlane(dst, 8, rw + ry);
+        WritePlane(dst, 12, rw - ry);
+        WritePlane(dst, 16, rz);
+        WritePlane(dst, 20, rw - rz);
     }
 
     /// <summary>Six normalized inward-facing frustum planes <c>(nx, ny, nz, d)</c> for WebGPU clip space (<c>-w &lt;= x,y &lt;= w, 0 &lt;= z &lt;= w</c>).</summary>
     public static float[] FrustumPlanes(ReadOnlySpan<float> m)
     {
-        Span<float> rx = [m[0], m[4], m[8], m[12]];
-        Span<float> ry = [m[1], m[5], m[9], m[13]];
-        Span<float> rz = [m[2], m[6], m[10], m[14]];
-        Span<float> rw = [m[3], m[7], m[11], m[15]];
-
         var outPlanes = new float[24];
-        WritePlane(outPlanes, 0, rw[0] + rx[0], rw[1] + rx[1], rw[2] + rx[2], rw[3] + rx[3]);
-        WritePlane(outPlanes, 4, rw[0] - rx[0], rw[1] - rx[1], rw[2] - rx[2], rw[3] - rx[3]);
-        WritePlane(outPlanes, 8, rw[0] + ry[0], rw[1] + ry[1], rw[2] + ry[2], rw[3] + ry[3]);
-        WritePlane(outPlanes, 12, rw[0] - ry[0], rw[1] - ry[1], rw[2] - ry[2], rw[3] - ry[3]);
-        WritePlane(outPlanes, 16, rz[0], rz[1], rz[2], rz[3]);
-        WritePlane(outPlanes, 20, rw[0] - rz[0], rw[1] - rz[1], rw[2] - rz[2], rw[3] - rz[3]);
+        FrustumPlanes(m, outPlanes);
         return outPlanes;
     }
 
-    private static void WritePlane(float[] dst, int at, float a, float b, float c, float d)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void WritePlane(Span<float> dst, int at, Vector4 p)
     {
-        var len = MathF.Sqrt(a * a + b * b + c * c);
+        var len = MathF.Sqrt(p.X * p.X + p.Y * p.Y + p.Z * p.Z);
         if (len > 1e-12f)
         {
             var inv = 1f / len;
-            dst[at] = a * inv;
-            dst[at + 1] = b * inv;
-            dst[at + 2] = c * inv;
-            dst[at + 3] = d * inv;
+            dst[at] = p.X * inv;
+            dst[at + 1] = p.Y * inv;
+            dst[at + 2] = p.Z * inv;
+            dst[at + 3] = p.W * inv;
         }
     }
 
@@ -140,14 +137,16 @@ public static class ViewMath
         float casters,
         int size)
     {
-        var worldFromClip = Invert(clipFromWorld);
+        Matrix4x4.Invert(LoadTransposed(clipFromWorld), out var worldFromClip);
         Span<Vector3> corners = stackalloc Vector3[8];
         ReadOnlySpan<(float X, float Y)> ndc = [(-1f, -1f), (1f, -1f), (-1f, 1f), (1f, 1f)];
         var center = Vector3.Zero;
         for (var i = 0; i < 4; i++)
         {
-            var near = Project(worldFromClip, new Vector3(ndc[i].X, ndc[i].Y, 1f));
-            var far = Project(worldFromClip, new Vector3(ndc[i].X, ndc[i].Y, 0f));
+            var rn = Vector4.Transform(new Vector4(ndc[i].X, ndc[i].Y, 1f, 1f), worldFromClip);
+            var rf = Vector4.Transform(new Vector4(ndc[i].X, ndc[i].Y, 0f, 1f), worldFromClip);
+            var near = new Vector3(rn.X / rn.W, rn.Y / rn.W, rn.Z / rn.W);
+            var far = new Vector3(rf.X / rf.W, rf.Y / rf.W, rf.Z / rf.W);
             var ray = far - near;
             var rayLen = ray.Length();
             var t = rayLen > 1e-6f ? MathF.Min(1f, distance / rayLen) : 1f;

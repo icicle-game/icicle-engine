@@ -22,6 +22,9 @@ public static class LightingComponents
     public const uint KindPoint = 1u;
     public const uint KindSpot = 2u;
 
+    [ThreadStatic]
+    private static byte[]? t_lightScratch;
+
     public static ComponentDefinition DirectionalLight { get; } = ComponentDefinition.Define(
         "icicle.DirectionalLight",
         ComponentSchema.Create(
@@ -78,6 +81,39 @@ public static class LightingComponents
             ("vignetteIntensity", FieldSchema.F32.Default(0f).Bounds(0, 1).Animatable()),
             ("vignetteSmoothness", FieldSchema.F32.Default(0.5f).Bounds(0.01, 1))),
         requires: [VisibilityComponents.InheritedVisibility]);
+
+    private static readonly QuerySpec DirectionalLightQuerySpec = new(
+    [
+        QueryTerm.Read(DirectionalLight),
+        QueryTerm.Read(CoreComponents.GlobalTransform),
+        QueryTerm.Read(VisibilityComponents.InheritedVisibility),
+    ]);
+
+    private static readonly QuerySpec SkyEnvironmentQuerySpec = new(
+    [
+        QueryTerm.Read(SkyEnvironment),
+        QueryTerm.Read(VisibilityComponents.InheritedVisibility),
+    ]);
+
+    private static readonly QuerySpec PostProcessQuerySpec = new(
+    [
+        QueryTerm.Read(PostProcess),
+        QueryTerm.Read(VisibilityComponents.InheritedVisibility),
+    ]);
+
+    private static readonly QuerySpec PointLightQuerySpec = new(
+    [
+        QueryTerm.Read(PointLight),
+        QueryTerm.Read(CoreComponents.GlobalTransform),
+        QueryTerm.Read(VisibilityComponents.InheritedVisibility),
+    ]);
+
+    private static readonly QuerySpec SpotLightQuerySpec = new(
+    [
+        QueryTerm.Read(SpotLight),
+        QueryTerm.Read(CoreComponents.GlobalTransform),
+        QueryTerm.Read(VisibilityComponents.InheritedVisibility),
+    ]);
 
     /// <summary>Packs up to <see cref="MaxDynamicLights"/> into the 16 B header + <c>max(1, count) * 64 B</c> GPU layout.</summary>
     public static byte[] PackLightBuffer(IReadOnlyList<PackedLight> lights)
@@ -165,11 +201,7 @@ public static class LightingComponents
 
         // 1. Directional lights sorted by entity handle
         var dirs = new List<(ulong Entity, float[] Color, float Intensity, bool CastShadows, float ShadowDist, Vector3 Toward)>();
-        world.Query(new QuerySpec([
-            QueryTerm.Read(DirectionalLight),
-            QueryTerm.Read(CoreComponents.GlobalTransform),
-            QueryTerm.Read(VisibilityComponents.InheritedVisibility),
-        ])).ForEach((e, row) =>
+        world.Query(DirectionalLightQuerySpec).ForEach((e, row) =>
         {
             if (!VisibilityComponents.Drawn(row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, e))
                 return;
@@ -184,10 +216,7 @@ public static class LightingComponents
         var skyEntity = ulong.MaxValue;
         SkySettings? sky = null;
         var skyVolumes = new List<(ulong Entity, int Priority, float Weight, SkySettings Settings)>();
-        world.Query(new QuerySpec([
-            QueryTerm.Read(SkyEnvironment),
-            QueryTerm.Read(VisibilityComponents.InheritedVisibility),
-        ])).ForEach((e, row) =>
+        world.Query(SkyEnvironmentQuerySpec).ForEach((e, row) =>
         {
             if (!VisibilityComponents.Drawn(row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, e))
                 return;
@@ -222,10 +251,7 @@ public static class LightingComponents
         var postEntity = ulong.MaxValue;
         PostProcessSettings? post = null;
         var postVolumes = new List<(ulong Entity, int Priority, float Weight, PostProcessSettings Settings)>();
-        world.Query(new QuerySpec([
-            QueryTerm.Read(PostProcess),
-            QueryTerm.Read(VisibilityComponents.InheritedVisibility),
-        ])).ForEach((e, row) =>
+        world.Query(PostProcessQuerySpec).ForEach((e, row) =>
         {
             if (!VisibilityComponents.Drawn(row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, e))
                 return;
@@ -298,11 +324,7 @@ public static class LightingComponents
                 1f,
                 1f)));
         }
-        world.Query(new QuerySpec([
-            QueryTerm.Read(PointLight),
-            QueryTerm.Read(CoreComponents.GlobalTransform),
-            QueryTerm.Read(VisibilityComponents.InheritedVisibility),
-        ])).ForEach((e, row) =>
+        world.Query(PointLightQuerySpec).ForEach((e, row) =>
         {
             if (!VisibilityComponents.Drawn(row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, e))
                 return;
@@ -321,11 +343,7 @@ public static class LightingComponents
                 1f,
                 1f)));
         });
-        world.Query(new QuerySpec([
-            QueryTerm.Read(SpotLight),
-            QueryTerm.Read(CoreComponents.GlobalTransform),
-            QueryTerm.Read(VisibilityComponents.InheritedVisibility),
-        ])).ForEach((e, row) =>
+        world.Query(SpotLightQuerySpec).ForEach((e, row) =>
         {
             if (!VisibilityComponents.Drawn(row.GetField<string>(VisibilityComponents.InheritedVisibility, "state"), hidden, e))
                 return;
@@ -352,13 +370,42 @@ public static class LightingComponents
 
         dyn.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
         var count = Math.Min(dyn.Count, MaxDynamicLights);
-        var packed = new PackedLight[count];
-        for (var i = 0; i < count; i++) packed[i] = dyn[i].Light;
-        var lightBuf = count > 0 ? PackLightBuffer(packed) : SceneLightingResources.EmptyLightsBuffer;
-        if (previous is not null && !ReferenceEquals(lightBuf, previous.Lights) &&
-            lightBuf.AsSpan().SequenceEqual(previous.Lights))
+        byte[] lightBuf;
+        if (count == 0)
         {
-            lightBuf = previous.Lights;
+            lightBuf = SceneLightingResources.EmptyLightsBuffer;
+        }
+        else
+        {
+            var byteLen = 16 + count * 64;
+            var scratch = t_lightScratch;
+            if (scratch is null || scratch.Length < byteLen)
+                t_lightScratch = scratch = new byte[Math.Max(byteLen, 16 + 16 * 64)];
+            var span = scratch.AsSpan(0, byteLen);
+            span.Clear();
+            MemoryMarshal.Cast<byte, uint>(span[..16])[0] = (uint)count;
+            var f32 = MemoryMarshal.Cast<byte, float>(span[16..]);
+            for (var i = 0; i < count; i++)
+            {
+                var l = dyn[i].Light;
+                var b = i * 16;
+                f32[b] = l.Position.X;
+                f32[b + 1] = l.Position.Y;
+                f32[b + 2] = l.Position.Z;
+                f32[b + 3] = l.Range;
+                f32[b + 4] = l.Direction.X;
+                f32[b + 5] = l.Direction.Y;
+                f32[b + 6] = l.Direction.Z;
+                f32[b + 7] = l.Kind;
+                f32[b + 8] = l.Color.X;
+                f32[b + 9] = l.Color.Y;
+                f32[b + 10] = l.Color.Z;
+                f32[b + 11] = l.CosInner;
+                f32[b + 12] = l.CosOuter;
+            }
+            lightBuf = previous is not null && span.SequenceEqual(previous.Lights)
+                ? previous.Lights
+                : span.ToArray();
         }
 
         return new ExtractedLightingData

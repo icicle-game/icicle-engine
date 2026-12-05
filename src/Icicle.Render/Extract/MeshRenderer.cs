@@ -75,9 +75,21 @@ public static class MeshRendererPlugin
         public int? LastHiddenVersion;
         public bool Initialized;
         public readonly Dictionary<Entity, string> Refused = [];
+        public readonly HashSet<Entity> PreviouslyWarned = [];
+        public readonly HashSet<Chunk> Done = new(ReferenceEqualityComparer.Instance);
+        public readonly float[] MatScratch = new float[12];
+        public readonly uint[] OvFromScratch = new uint[MeshRendererComponents.MaxOverrides];
+        public readonly uint[] OvToScratch = new uint[MeshRendererComponents.MaxOverrides];
     }
 
     private static readonly ConditionalWeakTable<MeshExtractTarget, TargetTracker> Trackers = new();
+    private static readonly string[] LifecycleChannels = ["added", "tagged", "untagged", "overridden", "restored"];
+    private static readonly int GlobalMatrixAt = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
+    private static readonly int MeshFieldAt = MeshRendererComponents.MeshRenderer.Schema.GetField("mesh").WordOffset;
+    private static readonly int MaterialFieldAt = MeshRendererComponents.MeshRenderer.Schema.GetField("material").WordOffset;
+    private static readonly int VisStateAt = VisibilityComponents.InheritedVisibility.Schema.GetField("state").WordOffset;
+    private static readonly int OverrideFromAt = MeshRendererComponents.MaterialOverrides.Schema.GetField("from").WordOffset;
+    private static readonly int OverrideToAt = MeshRendererComponents.MaterialOverrides.Schema.GetField("to").WordOffset;
 
     private static readonly QueryTerm[] BaseTerms =
     [
@@ -86,22 +98,21 @@ public static class MeshRendererPlugin
         QueryTerm.Read(VisibilityComponents.InheritedVisibility),
     ];
 
-    private static uint[] ToUIntArray(object? raw)
-    {
-        if (raw is uint[] ua) return ua;
-        if (raw is object[] oa)
-        {
-            var res = new uint[oa.Length];
-            for (var i = 0; i < oa.Length; i++) res[i] = Convert.ToUInt32(oa[i], System.Globalization.CultureInfo.InvariantCulture);
-            return res;
-        }
-        return [];
-    }
+    private static bool IsDeformingArchetype(Archetype arch) =>
+        arch.Has(MeshRendererComponents.Deformed) ||
+        arch.Has(AnimationComponents.SkinnedMesh) ||
+        arch.Has(AnimationComponents.MorphWeights);
 
-    private static bool IsDeforming(World world, Entity e) =>
-        world.Get(e, MeshRendererComponents.Deformed) is not null ||
-        world.Get(e, AnimationComponents.SkinnedMesh) is not null ||
-        world.Get(e, AnimationComponents.MorphWeights) is not null;
+    private static MaterialOverridePairs? ReadOverrides(Chunk chunk, int row, TargetTracker tracker)
+    {
+        if (!chunk.TryGetColumn(MeshRendererComponents.MaterialOverrides, out var ovCol))
+            return null;
+        var w = ovCol.Words;
+        var baseAt = row * ovCol.StrideWords;
+        w.Slice(baseAt + OverrideFromAt, MeshRendererComponents.MaxOverrides).CopyTo(tracker.OvFromScratch);
+        w.Slice(baseAt + OverrideToAt, MeshRendererComponents.MaxOverrides).CopyTo(tracker.OvToScratch);
+        return new MaterialOverridePairs(tracker.OvFromScratch, tracker.OvToScratch);
+    }
 
     private static void PlaceEntity(
         MeshExtractTarget target,
@@ -111,14 +122,12 @@ public static class MeshRendererPlugin
         uint mesh,
         uint material,
         bool shown,
+        bool isDeforming,
+        MaterialOverridePairs? overrides,
         Dictionary<Entity, string> full)
     {
         var instances = target.Instances;
         var deformer = target.Deformer;
-
-        MaterialOverridePairs? overrides = null;
-        if (shown && world.Get(entity, MeshRendererComponents.MaterialOverrides) is { } ovRec)
-            overrides = new MaterialOverridePairs(ToUIntArray(ovRec["from"]), ToUIntArray(ovRec["to"]));
 
         var resolved = shown ? target.Resolve(mesh, material, overrides) : null;
         var count = resolved?.Mesh.Sections.Count ?? 0;
@@ -138,7 +147,7 @@ public static class MeshRendererPlugin
         }
 
         var slots = instances.SlotsOf(entity.Raw);
-        var deformed = resolved is not null && slots is not null && IsDeforming(world, entity);
+        var deformed = resolved is not null && slots is not null && isDeforming;
         uint? region = deformed ? deformer?.Place(entity, resolved!.Mesh) : null;
         if (region is null) deformer?.Free(entity);
         if (resolved is null || slots is null) return;
@@ -209,7 +218,9 @@ public static class MeshRendererPlugin
             tracker.LastHiddenVersion = hidden?.Version;
 
             var full = tracker.Refused;
-            var previouslyWarned = new HashSet<Entity>(full.Keys);
+            var previouslyWarned = tracker.PreviouslyWarned;
+            previouslyWarned.Clear();
+            foreach (var k in full.Keys) previouslyWarned.Add(k);
 
             foreach (var msg in ctx.MessagesReader("removed").Read())
             {
@@ -220,15 +231,24 @@ public static class MeshRendererPlugin
             }
 
             var all = ctx.Query("all");
+            var loc = default(RowLocation);
             void PlaceOne(Entity e)
             {
-                var row = all.Get(e);
-                if (row is null) return;
-                var mat = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                var mr = row.Read(MeshRendererComponents.MeshRenderer)!;
-                var vis = row.GetField<string>(VisibilityComponents.InheritedVisibility, "state");
-                PlaceEntity(target, world, e, mat, (uint)mr["mesh"]!, (uint)mr["material"]!,
-                    VisibilityComponents.Drawn(vis, hidden, e), full);
+                if (!all.Locate(e, ref loc)) return;
+                var chunk = loc.Chunk!;
+                var r = loc.Row;
+                if (!chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol) ||
+                    !chunk.TryGetColumn(MeshRendererComponents.MeshRenderer, out var mCol) ||
+                    !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var vCol))
+                {
+                    return;
+                }
+                gCol.Floats.Slice(r * gCol.StrideWords + GlobalMatrixAt, 12).CopyTo(tracker.MatScratch);
+                var mBase = r * mCol.StrideWords;
+                var shown = VisibilityComponents.Drawn(vCol.Words[r * vCol.StrideWords + VisStateAt], hidden, e);
+                var overrides = shown ? ReadOverrides(chunk, r, tracker) : null;
+                PlaceEntity(target, world, e, tracker.MatScratch, mCol.Words[mBase + MeshFieldAt],
+                    mCol.Words[mBase + MaterialFieldAt], shown, IsDeformingArchetype(chunk.Archetype), overrides, full);
             }
 
             foreach (var e in previouslyWarned)
@@ -236,13 +256,14 @@ public static class MeshRendererPlugin
                 PlaceOne(e);
                 if (full.ContainsKey(e)) break;
             }
-            foreach (var name in (string[])["added", "tagged", "untagged", "overridden", "restored"])
+            for (var c = 0; c < LifecycleChannels.Length; c++)
             {
-                foreach (var msg in ctx.MessagesReader(name).Read())
+                foreach (var msg in ctx.MessagesReader(LifecycleChannels[c]).Read())
                     PlaceOne((Entity)msg["entity"]!);
             }
 
-            var done = new HashSet<Chunk>(ReferenceEqualityComparer.Instance);
+            var done = tracker.Done;
+            done.Clear();
             void PlaceChunk(Chunk chunk, int from, int to)
             {
                 if (!done.Add(chunk) || to <= from) return;
@@ -252,24 +273,33 @@ public static class MeshRendererPlugin
                 {
                     return;
                 }
-                var gAt = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
-                var meshAt = MeshRendererComponents.MeshRenderer.Schema.GetField("mesh").WordOffset;
-                var matAt = MeshRendererComponents.MeshRenderer.Schema.GetField("material").WordOffset;
-                var vAt = VisibilityComponents.InheritedVisibility.Schema.GetField("state").WordOffset;
+                var isDeforming = IsDeformingArchetype(chunk.Archetype);
+                var hasOverrides = chunk.TryGetColumn(MeshRendererComponents.MaterialOverrides, out var ovCol);
                 var ents = chunk.Entities;
                 var gf = gCol.Floats;
                 var mu = mCol.Words;
                 var vu = vCol.Words;
-                var matBuf = new float[12];
+                var gStride = gCol.StrideWords;
+                var mStride = mCol.StrideWords;
+                var vStride = vCol.StrideWords;
+                var matBuf = tracker.MatScratch;
                 for (var r = from; r < to; r++)
                 {
                     var e = ents[r];
-                    gf.Slice(r * gCol.StrideWords + gAt, 12).CopyTo(matBuf);
-                    var mh = mu[r * mCol.StrideWords + meshAt];
-                    var matH = mu[r * mCol.StrideWords + matAt];
-                    var visWord = vu[r * vCol.StrideWords + vAt];
-                    PlaceEntity(target, world, e, matBuf, mh, matH,
-                        VisibilityComponents.Drawn(visWord, hidden, e), full);
+                    gf.Slice(r * gStride + GlobalMatrixAt, 12).CopyTo(matBuf);
+                    var mBase = r * mStride;
+                    var shown = VisibilityComponents.Drawn(vu[r * vStride + VisStateAt], hidden, e);
+                    MaterialOverridePairs? overrides = null;
+                    if (shown && hasOverrides)
+                    {
+                        var ovWords = ovCol.Words;
+                        var ovBase = r * ovCol.StrideWords;
+                        ovWords.Slice(ovBase + OverrideFromAt, MeshRendererComponents.MaxOverrides).CopyTo(tracker.OvFromScratch);
+                        ovWords.Slice(ovBase + OverrideToAt, MeshRendererComponents.MaxOverrides).CopyTo(tracker.OvToScratch);
+                        overrides = new MaterialOverridePairs(tracker.OvFromScratch, tracker.OvToScratch);
+                    }
+                    PlaceEntity(target, world, e, matBuf, mu[mBase + MeshFieldAt], mu[mBase + MaterialFieldAt],
+                        shown, isDeforming, overrides, full);
                 }
             }
 
@@ -288,16 +318,17 @@ public static class MeshRendererPlugin
             {
                 if (!done.Add(chunk)) return;
                 if (!chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol)) return;
-                var gAt = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
                 var ents = chunk.Entities;
                 var gf = gCol.Floats;
+                var gStride = gCol.StrideWords;
                 for (var r = from; r < to; r++)
                 {
                     var slots = target.Instances.SlotsOf(ents[r].Raw);
                     if (slots is { } s)
-                        target.Instances.WriteWorld(s.First, s.Count, gf.Slice(r * gCol.StrideWords + gAt, 12));
+                        target.Instances.WriteWorld(s.First, s.Count, gf.Slice(r * gStride + GlobalMatrixAt, 12));
                 }
             });
+            done.Clear();
 
             var newlyRefused = full.Keys.Where(e => !previouslyWarned.Contains(e)).ToArray();
             if (newlyRefused.Length > 0)

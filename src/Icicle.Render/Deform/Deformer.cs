@@ -458,7 +458,13 @@ var<workgroup> hi: array<vec3f, 64>;
 
     public IEnumerable<Entity> Entities => _regions.Keys;
 
-    public void Pose(DeformFrame frame)
+    public void Pose(DeformFrame frame) =>
+        Pose(frame.Joints, frame.Weights, frame.Instances);
+
+    internal void Pose(
+        ReadOnlySpan<float> joints,
+        ReadOnlySpan<float> weights,
+        IReadOnlyDictionary<Entity, DeformPose> instances)
     {
         var words = new uint[JobWords * _regions.Count];
         var floats = MemoryMarshal.Cast<uint, float>(words.AsSpan());
@@ -468,7 +474,7 @@ var<workgroup> hi: array<vec3f, 64>;
         foreach (var (entity, placed) in _regions)
         {
             var slots = _instances.SlotsOf(entity.Raw);
-            var hasPose = frame.Instances.TryGetValue(entity, out var pose);
+            var hasPose = instances.TryGetValue(entity, out var pose);
             var at = (int)(JobWords * _jobs++);
             words[at] = (uint)placed.Mesh.VertexBase;
             words[at + 1] = (uint)placed.Region.VertexBase;
@@ -487,8 +493,8 @@ var<workgroup> hi: array<vec3f, 64>;
         }
 
         _jobsBuffer = StorageWords.Upload(_session, "icicle.deform.jobs", _jobsBuffer, words);
-        _jointsBuffer = StorageWords.Upload(_session, "icicle.jointPool", _jointsBuffer, frame.Joints);
-        _weightsBuffer = StorageWords.Upload(_session, "icicle.morphWeights", _weightsBuffer, frame.Weights);
+        _jointsBuffer = StorageWords.Upload(_session, "icicle.jointPool", _jointsBuffer, joints);
+        _weightsBuffer = StorageWords.Upload(_session, "icicle.morphWeights", _weightsBuffer, weights);
     }
 
     public Task ReadyAsync() => _session.Pipelines.ReadyAsync();

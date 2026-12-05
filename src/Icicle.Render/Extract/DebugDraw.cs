@@ -304,11 +304,11 @@ struct Out {
 
                     var linePipe = MakePipe(GpuPrimitiveTopology.LineList);
                     var triPipe = MakePipe(GpuPrimitiveTopology.TriangleList);
-                    var uData = new float[24];
-                    CameraComponents.ClipFromWorld(view).CopyTo(uData, 0);
+                    Span<float> uData = stackalloc float[24];
+                    CameraComponents.ClipFromWorld(view).CopyTo(uData);
                     uData[16] = view.Viewport.X; uData[17] = view.Viewport.Y; uData[18] = view.Viewport.Width; uData[19] = view.Viewport.Height;
                     uData[20] = view.JitterPx?.X ?? 0f; uData[21] = view.JitterPx?.Y ?? 0f;
-                    var uniform = graph.UploadBuffer("debugDrawView", MemoryMarshal.AsBytes(uData.AsSpan()).ToArray());
+                    var uniform = graph.UploadBuffer<float>("debugDrawView", uData);
                     var vertices = graph.ImportBuffer("debugDraw", cache.Buffer);
 
                     graph.RasterPass(

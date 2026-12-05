@@ -88,8 +88,8 @@ struct LineParams {
                 if (color is null || depth is null || normal is null) return;
 
                 var c = settings.Color;
-                float[] data =
-                [
+                Span<float> data = stackalloc float[8]
+                {
                     c.Length > 0 ? c[0] : 0f,
                     c.Length > 1 ? c[1] : 0f,
                     c.Length > 2 ? c[2] : 0f,
@@ -98,8 +98,8 @@ struct LineParams {
                     settings.NormalThreshold,
                     Math.Max(1f, settings.Thickness),
                     0f,
-                ];
-                var uniforms = graph.UploadBuffer("icicle.lines.uniforms", MemoryMarshal.AsBytes(data.AsSpan()).ToArray());
+                };
+                var uniforms = graph.UploadBuffer<float>("icicle.lines.uniforms", data);
                 FullscreenPass.Add(graph, session, new FullscreenPassSpec
                 {
                     Name = "screenSpaceLines",

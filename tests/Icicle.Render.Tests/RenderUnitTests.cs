@@ -511,6 +511,351 @@ public sealed class RenderUnitTests
         Assert.Equal([0f, 0f, 1f], loadedLayers[0].Axis);
     }
 
+    [Fact]
+    public void HighlightAddBoxCornersProducesExactEightWorldAabbCorners()
+    {
+        // Rotation around Z by 30 deg, non-uniform scale (2, 3, 4), translation (5, -2, 7).
+        var c = MathF.Cos(MathF.PI / 6f);
+        var s = MathF.Sin(MathF.PI / 6f);
+        float[] m =
+        [
+            2f * c, -3f * s, 0f, 5f,
+            2f * s,  3f * c, 0f, -2f,
+            0f,      0f,     4f, 7f,
+        ];
+        float[] aabb = [-1f, 0.5f, -2f, 3f, 2.5f, 1f];
+        const float grow = 0.25f;
+
+        var corners = new List<(float X, float Y, float Z)>();
+        HighlightFeature.AddBoxCorners(corners, m, aabb, grow);
+        Assert.Equal(8, corners.Count);
+
+        float minX = float.PositiveInfinity, minY = float.PositiveInfinity, minZ = float.PositiveInfinity;
+        float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity, maxZ = float.NegativeInfinity;
+        for (var i = 0; i < 8; i++)
+        {
+            var lx = aabb[(i & 1) != 0 ? 3 : 0];
+            var ly = aabb[(i & 2) != 0 ? 4 : 1];
+            var lz = aabb[(i & 4) != 0 ? 5 : 2];
+            var wx = m[0] * lx + m[1] * ly + m[2] * lz + m[3];
+            var wy = m[4] * lx + m[5] * ly + m[6] * lz + m[7];
+            var wz = m[8] * lx + m[9] * ly + m[10] * lz + m[11];
+            minX = MathF.Min(minX, wx - grow); maxX = MathF.Max(maxX, wx + grow);
+            minY = MathF.Min(minY, wy - grow); maxY = MathF.Max(maxY, wy + grow);
+            minZ = MathF.Min(minZ, wz - grow); maxZ = MathF.Max(maxZ, wz + grow);
+        }
+
+        for (var i = 0; i < 8; i++)
+        {
+            var ex = (i & 1) != 0 ? maxX : minX;
+            var ey = (i & 2) != 0 ? maxY : minY;
+            var ez = (i & 4) != 0 ? maxZ : minZ;
+            Assert.Contains(corners, p =>
+                MathF.Abs(p.X - ex) < 1e-4f &&
+                MathF.Abs(p.Y - ey) < 1e-4f &&
+                MathF.Abs(p.Z - ez) < 1e-4f);
+        }
+    }
+
+    [Fact]
+    public void BakedMeshCodecRoundTripsAllOptionalStreamsAndPages()
+    {
+        var baseMesh = Primitives.CreateBox();
+        var vCount = baseMesh.Positions.Length / 3;
+        var full = new BakedMesh
+        {
+            Bounds = [-1f, -2f, -3f, 4f, 5f, 6f],
+            Sections = [new MeshSection(0, baseMesh.Clusters.Length / 4, 1)],
+            BakedSections = [new BakedMeshSection("icicle.material:mat/full.mat", 0, baseMesh.Clusters.Length / 4, 1)],
+            Clusters = baseMesh.Clusters,
+            ClusterBounds = baseMesh.ClusterBounds,
+            ClusterLod = [1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 12u],
+            ClusterVertices = baseMesh.ClusterVertices,
+            ClusterTriangles = baseMesh.ClusterTriangles,
+            Positions = baseMesh.Positions,
+            Normals = baseMesh.Normals,
+            OutlineNormals = Enumerable.Range(0, vCount).Select(i => (uint)(i + 10)).ToArray(),
+            Attributes = baseMesh.Attributes,
+            Uv1 = Enumerable.Range(0, vCount * 2).Select(i => i * 0.125f).ToArray(),
+            Deform = [11u, 22u, 33u],
+            Streaming = new BakedMeshStreaming(
+            [
+                new BakedMeshPageMeta
+                {
+                    Section = 0,
+                    ClusterOffset = 0,
+                    ClusterCount = 1,
+                    VertexCount = vCount,
+                    Deps = [0, 2],
+                    ChunkId = "chunk-a",
+                },
+            ]),
+            Sdfs =
+            [
+                null,
+                new BakedMeshSdf
+                {
+                    Min = [-1f, -1f, -1f],
+                    Max = [1f, 1f, 1f],
+                    Dims = [2, 2, 2],
+                    MaxDist = 1.5f,
+                    Flags = 3u,
+                    Voxels = [1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u],
+                },
+            ],
+            Joints = [0, 1, 2, 3],
+            Weights = [65535, 0, 0, 0],
+            Skin = new BakedSkin
+            {
+                Joints = ["root", null, "tip"],
+                SkeletonIndices = [0u, 1u, 2u],
+                InverseBindMatrices = [.. ViewMath.Identity4x4],
+            },
+            MorphTargets =
+            [
+                new BakedMorphTarget { Name = "smile", Weight = 0.5f, Positions = [0.1f, 0.2f, 0.3f], Normals = [0f, 1f, 0f] },
+            ],
+            MorphDeltas = new BakedMorphDeltas
+            {
+                Offsets = [0u, 1u],
+                Targets = [0, 2, 5],
+                Positions = [1f, 2f, 3f],
+                Normals = [0f, 0f, 1f],
+            },
+        };
+
+        var decoded = BakedMeshCodec.Decode(BakedMeshCodec.Encode(full));
+        Assert.Equal(full.Bounds, decoded.Bounds);
+        Assert.Equal(full.BakedSections[0], decoded.BakedSections[0]);
+        Assert.Equal(full.Sections[0], decoded.Sections[0]);
+        Assert.Equal(full.ClusterLod, decoded.ClusterLod);
+        Assert.Equal(full.OutlineNormals, decoded.OutlineNormals);
+        Assert.Equal(full.Uv1, decoded.Uv1);
+        Assert.Equal(full.Deform, decoded.Deform);
+        Assert.NotNull(decoded.Streaming);
+        Assert.Equal("chunk-a", decoded.Streaming!.Pages[0].ChunkId);
+        Assert.Equal([0, 2], decoded.Streaming.Pages[0].Deps);
+        Assert.NotNull(decoded.Sdfs);
+        Assert.Null(decoded.Sdfs![0]);
+        Assert.Equal(full.Sdfs[1]!.Voxels, decoded.Sdfs[1]!.Voxels);
+        Assert.Equal(full.Sdfs[1]!.Dims, decoded.Sdfs[1]!.Dims);
+        Assert.Equal(full.Joints, decoded.Joints);
+        Assert.Equal(full.Weights, decoded.Weights);
+        Assert.Equal(["root", null, "tip"], decoded.Skin!.Joints);
+        Assert.Equal(full.Skin.SkeletonIndices, decoded.Skin.SkeletonIndices);
+        Assert.Equal(full.Skin.InverseBindMatrices, decoded.Skin.InverseBindMatrices);
+        Assert.Equal("smile", decoded.MorphTargets![0].Name);
+        Assert.Equal(full.MorphTargets[0].Positions, decoded.MorphTargets[0].Positions);
+        Assert.Equal(full.MorphDeltas.Targets, decoded.MorphDeltas!.Targets);
+        Assert.Equal(full.MorphDeltas.Positions, decoded.MorphDeltas.Positions);
+
+        var page = new BakedMeshPage
+        {
+            Positions = [1f, 2f, 3f],
+            Normals = [0f, 1f, 0f, 1f, 0f, 0f, 1f],
+            OutlineNormals = [42u],
+            Attributes = [7u, 8u, 9u],
+            Uv1 = [0.25f, 0.75f],
+            ClusterVertices = [0u, 1u, 2u],
+            ClusterTriangles = [0, 1, 2],
+            ClusterOffsets = [0u, 3u],
+        };
+        var decodedPage = BakedMeshCodec.DecodePage(BakedMeshCodec.EncodePage(page));
+        Assert.Equal(page.Positions, decodedPage.Positions);
+        Assert.Equal(page.OutlineNormals, decodedPage.OutlineNormals);
+        Assert.Equal(page.Uv1, decodedPage.Uv1);
+        Assert.Equal(page.ClusterTriangles, decodedPage.ClusterTriangles);
+        Assert.Equal(page.ClusterOffsets, decodedPage.ClusterOffsets);
+    }
+
+    [Fact]
+    public void ViewMathMatrix4x4SpanOverloadsMatchWorkedTransforms()
+    {
+        float[] affine =
+        [
+            0f, -2f, 0f, 3f,
+            2f,  0f, 0f, -4f,
+            0f,  0f, 5f, 6f,
+        ];
+        Span<float> mat = stackalloc float[16];
+        Span<float> inv = stackalloc float[16];
+        Span<float> prod = stackalloc float[16];
+        ViewMath.FromAffine(affine, mat);
+        ViewMath.Invert(mat, inv);
+        ViewMath.Multiply(mat, inv, prod);
+        for (var i = 0; i < 16; i++)
+            Assert.InRange(prod[i] - ViewMath.Identity4x4[i], -1e-5f, 1e-5f);
+
+        // Verify column-major Multiply order (a * b) on non-commuting matrices.
+        var persp = CameraComponents.ProjectionMatrix(
+            new ProjectionData { Kind = "perspective", FovY = MathF.PI / 3f, Near = 0.2f, Far = 200f },
+            1280,
+            720);
+        ViewMath.Multiply(persp, inv, prod);
+        var pWorld = new Vector3(3f, -4f, 1f); // local (0, 0, -1) under affine
+        var viaCombined = ViewMath.Project(prod, pWorld);
+        var viaPersp = ViewMath.Project(persp, new Vector3(0f, 0f, -1f));
+        Assert.InRange(Vector3.Distance(viaCombined, viaPersp), 0f, 1e-5f);
+
+        Span<float> planes = stackalloc float[24];
+        ViewMath.FrustumPlanes(prod, planes);
+        Assert.Equal(ViewMath.FrustumPlanes(prod), planes.ToArray());
+    }
+
+    private sealed class CountingTextureResolver(IReadOnlyDictionary<string, uint> map) : ITextureHandleResolver
+    {
+        public int Calls { get; set; }
+        public uint HandleOf(string reference)
+        {
+            Calls++;
+            return map.TryGetValue(reference, out var h) ? h : 0u;
+        }
+    }
+
+    [Fact]
+    public void MaterialTableDirtySlotIncrementalPackMatchesFullPack()
+    {
+        var handles = new Dictionary<string, uint>(StringComparer.Ordinal)
+        {
+            ["icicle.texture:a"] = 11u,
+            ["icicle.texture:b"] = 22u,
+            ["icicle.texture:c"] = 33u,
+            ["icicle.texture:b2"] = 44u,
+            ["icicle.image:7"] = 77u,
+        };
+        var resolver = new CountingTextureResolver(handles);
+        var passes = OpaqueGeometry.OpaqueGeometry.MaterialPasses;
+        using var inc = new MaterialTable(BuiltInShadingModels.All, passes, resolver);
+
+        var matA = MaterialData.Create(BuiltInShadingModels.Pbr, new Dictionary<string, JsonNode?>
+        {
+            ["baseColorTexture"] = JsonValue.Create("icicle.texture:a"),
+            ["roughnessFactor"] = JsonValue.Create(0.25),
+        });
+        var matB = MaterialData.Create(BuiltInShadingModels.Unlit, new Dictionary<string, JsonNode?>
+        {
+            ["baseColorTexture"] = JsonValue.Create("icicle.texture:b"),
+            ["baseColorFactor"] = MaterialSchema.Vec(0.2, 0.4, 0.6, 1.0),
+        });
+        var matC = MaterialData.Create(BuiltInShadingModels.Pbr, new Dictionary<string, JsonNode?>
+        {
+            ["baseColorTexture"] = JsonValue.Create("icicle.texture:c"),
+            ["metallicFactor"] = JsonValue.Create(0.8),
+        });
+
+        var sA = inc.Add(matA);
+        var sB = inc.Add(matB);
+        var sC = inc.Add(matC);
+        var initial = inc.Pack();
+
+        // Repeated Pack with no edits does zero texture lookups and returns identical words.
+        resolver.Calls = 0;
+        Assert.Equal(initial, inc.Pack());
+        Assert.Equal(0, resolver.Calls);
+
+        // Same-model edit on sB only repacks sB (not sA or sC) and matches a fresh full table.
+        var matBEdited = matB
+            .WithParam("baseColorTexture", JsonValue.Create("icicle.texture:b2"))
+            .WithParam("baseColorFactor", MaterialSchema.Vec(0.9, 0.1, 0.2, 1.0))
+            with { RenderState = new RenderState { DoubleSided = true, AlphaCutoff = 0.75f } };
+        inc.Set(sB, matBEdited);
+        resolver.Calls = 0;
+        var afterEdit = inc.Pack();
+        Assert.True(resolver.Calls <= 1, $"Expected incremental repack of 1 dirty slot, saw {resolver.Calls} lookups.");
+
+        using var fresh1 = new MaterialTable(BuiltInShadingModels.All, passes, new CountingTextureResolver(handles));
+        fresh1.Add(matA);
+        var fb = fresh1.Add(matB);
+        fresh1.Add(matC);
+        fresh1.Set(fb, matBEdited);
+        Assert.Equal(fresh1.Pack(), afterEdit);
+
+        // Remove + switch shading model triggers layout rebuild matching fresh table (including reactive image ref).
+        inc.Remove(sA);
+        var matAReplaced = MaterialData.Create(BuiltInShadingModels.Unlit, new Dictionary<string, JsonNode?>
+        {
+            ["baseColorTexture"] = JsonValue.Create("icicle.image:7"),
+        });
+        var sA2 = inc.Add(matAReplaced);
+        Assert.Equal(sA, sA2);
+        var afterSwap = inc.Pack();
+
+        using var fresh2 = new MaterialTable(BuiltInShadingModels.All, passes, new CountingTextureResolver(handles));
+        var fa = fresh2.Add(matA);
+        var fb2 = fresh2.Add(matB);
+        fresh2.Add(matC);
+        fresh2.Set(fb2, matBEdited);
+        fresh2.Remove(fa);
+        fresh2.Add(matAReplaced);
+        Assert.Equal(fresh2.Pack(), afterSwap);
+        Assert.Equal([7], inc.Images[sA2]);
+    }
+
+    [Fact]
+    public async Task SpriteChunkExtractUnmasksDefaultsAndLightingReusesUnchangedBuffer()
+    {
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VisibilityPlugin.Plugin, VolumePlugin.Instance, RenderAssetsPlugin.Plugin, SpritePlugin.Plugin, LightingPlugin.Plugin],
+            Host: new MinimalCpuHost()));
+        await app.StartAsync();
+        var world = app.World;
+
+        var pool = world.GetObjectResource<SpritePool>(SpritePool.Resource)!;
+        pool.TextureSize = static tex => tex == 5u ? (64f, 32f) : (0f, 0f);
+        pool.ImageHandle = static img => img + 1000u;
+
+        // Default rect [0,0,1,1], color [1,1,1,1], anchor [0.5,0.5] are XOR-masked in raw Chunk columns.
+        var defaultSprite = world.Spawn(
+            SpriteComponents.Sprite.Init(("texture", 5u)),
+            SpriteComponents.Sorting.Init(("layer", 0u), ("order", 2)),
+            CoreComponents.Transform.Init(("translation", new[] { 3f, 4f, 0f })));
+
+        // Explicit overrides + image source + negative sort order.
+        var customSprite = world.Spawn(
+            SpriteComponents.Sprite.Init(
+                ("source", "image"),
+                ("image", 9u),
+                ("rect", new[] { 0.25f, 0.5f, 0.5f, 0.25f }),
+                ("color", new[] { 0.2f, 0.4f, 0.6f, 0.8f }),
+                ("size", new[] { 12f, 20f }),
+                ("anchor", new[] { 0f, 1f }),
+                ("flags", 3u),
+                ("material", 4u)),
+            SpriteComponents.Sorting.Init(("layer", 0u), ("order", -1)));
+
+        app.Step(1.0 / 60.0);
+
+        var dSlot = pool.SlotOf(defaultSprite)!.Value;
+        var dWords = pool.Records.Slice(dSlot * SpritePool.RecordWords, SpritePool.RecordWords);
+        var dFloats = MemoryMarshal.Cast<uint, float>(dWords);
+        Assert.Equal([1f, 1f, 1f, 1f], dFloats.Slice(SpritePool.WordColor, 4).ToArray());
+        Assert.Equal([0f, 0f, 1f, 1f], dFloats.Slice(SpritePool.WordRect, 4).ToArray());
+        Assert.Equal([64f, 32f], dFloats.Slice(SpritePool.WordSize, 2).ToArray());
+        Assert.Equal([0.5f, 0.5f], dFloats.Slice(SpritePool.WordAnchor, 2).ToArray());
+        Assert.Equal(5u, dWords[SpritePool.WordTexture]);
+
+        var cSlot = pool.SlotOf(customSprite)!.Value;
+        var cWords = pool.Records.Slice(cSlot * SpritePool.RecordWords, SpritePool.RecordWords);
+        var cFloats = MemoryMarshal.Cast<uint, float>(cWords);
+        Assert.Equal([0.2f, 0.4f, 0.6f, 0.8f], cFloats.Slice(SpritePool.WordColor, 4).ToArray());
+        Assert.Equal([0.25f, 0.5f, 0.5f, 0.25f], cFloats.Slice(SpritePool.WordRect, 4).ToArray());
+        Assert.Equal([12f, 20f], cFloats.Slice(SpritePool.WordSize, 2).ToArray());
+        Assert.Equal([0f, 1f], cFloats.Slice(SpritePool.WordAnchor, 2).ToArray());
+        Assert.Equal(1009u, cWords[SpritePool.WordTexture]);
+        Assert.Equal(4u, cWords[SpritePool.WordMaterial]);
+        Assert.Equal(3u, cWords[SpritePool.WordFlags]);
+        Assert.Equal([cSlot, dSlot], pool.Sorted.Slots);
+
+        // LightingComponents.ExtractFromWorld reuses previous Lights byte[] when light bytes match.
+        world.Spawn(
+            LightingComponents.PointLight.Init(("intensity", 5f), ("range", 12f)),
+            CoreComponents.GlobalTransform.Init(("matrix", (float[])ViewMath.Identity3x4.Clone())));
+        var first = LightingComponents.ExtractFromWorld(world);
+        var second = LightingComponents.ExtractFromWorld(world, first);
+        Assert.Same(first.Lights, second.Lights);
+        Assert.Equal(1, second.LightCount);
+    }
+
     private sealed class MinimalCpuHost : IHost
     {
         public string Name => "test-cpu";

@@ -107,15 +107,20 @@ public static class LightmapUv
         float maxRange = DefaultRgbMMax)
     {
         var tier = NearestWrapTier(Math.Max(width, height));
-        var curLinear = ResampleLinearRgb(linearRgb, width, height, tier, tier);
+        var mip0 = width == tier && height == tier
+            ? linearRgb
+            : ResampleLinearRgb(linearRgb, width, height, tier, tier);
+        var levels = new List<byte[]> { EncodeLinearAtlasToRgbm(mip0, tier, tier, maxRange) };
+
         var curSize = tier;
-        var levels = new List<byte[]>();
-        while (curSize >= 1)
+        float[]? curBuf = null;
+        float[]? nextBuf = null;
+        while (curSize > 1)
         {
-            levels.Add(EncodeLinearAtlasToRgbm(curLinear, curSize, curSize, maxRange));
-            if (curSize == 1) break;
             var nextSize = curSize >> 1;
-            var nextLinear = new float[nextSize * nextSize * 3];
+            var needed = nextSize * nextSize * 3;
+            nextBuf ??= new float[needed];
+            var src = curBuf is not null ? curBuf.AsSpan() : mip0;
             for (var y = 0; y < nextSize; y++)
             {
                 for (var x = 0; x < nextSize; x++)
@@ -126,10 +131,11 @@ public static class LightmapUv
                     var c = ((y * 2 + 1) * curSize + x * 2) * 3;
                     var d = c + 3;
                     for (var k = 0; k < 3; k++)
-                        nextLinear[o + k] = 0.25f * (curLinear[a + k] + curLinear[b + k] + curLinear[c + k] + curLinear[d + k]);
+                        nextBuf[o + k] = 0.25f * (src[a + k] + src[b + k] + src[c + k] + src[d + k]);
                 }
             }
-            curLinear = nextLinear;
+            levels.Add(EncodeLinearAtlasToRgbm(nextBuf.AsSpan(0, needed), nextSize, nextSize, maxRange));
+            (curBuf, nextBuf) = (nextBuf, curBuf);
             curSize = nextSize;
         }
         return new BakedTexture

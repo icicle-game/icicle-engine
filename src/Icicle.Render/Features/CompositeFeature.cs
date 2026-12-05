@@ -305,10 +305,8 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                         h = Math.Max(1u, h / 2u);
                     }
 
-                    float[] bloomFloats = [post.BloomThreshold, post.BloomKnee, 0f, 0f];
-                    var prefilterParams = graph.UploadBuffer(
-                        "icicle.bloom.params",
-                        MemoryMarshal.AsBytes(bloomFloats.AsSpan()).ToArray());
+                    Span<float> bloomFloats = stackalloc float[4] { post.BloomThreshold, post.BloomKnee, 0f, 0f };
+                    var prefilterParams = graph.UploadBuffer<float>("icicle.bloom.params", bloomFloats);
 
                     FullscreenPass.Add(graph, session, new FullscreenPassSpec
                     {
@@ -381,8 +379,8 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                     bloomOutput = mips[0];
                 }
 
-                float[] postFloats =
-                [
+                Span<float> postFloats = stackalloc float[8]
+                {
                     MathF.Pow(2f, post.Exposure),
                     wantBloom ? post.BloomIntensity : 0f,
                     TonemapIndex(post.Tonemap),
@@ -391,10 +389,8 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                     post.VignetteSmoothness,
                     0f,
                     0f,
-                ];
-                var postUniforms = graph.UploadBuffer(
-                    "icicle.post.uniforms",
-                    MemoryMarshal.AsBytes(postFloats.AsSpan()).ToArray());
+                };
+                var postUniforms = graph.UploadBuffer<float>("icicle.post.uniforms", postFloats);
 
                 FullscreenPass.Add(graph, session, new FullscreenPassSpec
                 {

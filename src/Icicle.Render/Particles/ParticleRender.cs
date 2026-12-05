@@ -912,8 +912,8 @@ public sealed class ParticleRenderer : IDisposable
             drawData[o + 7] = 0u;
         }
 
-        var viewBuf = graph.UploadBuffer(is3d ? "particleView" : "particleView2d", MemoryMarshal.AsBytes(viewData.AsSpan()).ToArray());
-        var drawBuf = graph.UploadBuffer(is3d ? "particleDraws" : "particleDraws2d", MemoryMarshal.AsBytes(drawData.AsSpan()).ToArray());
+        var viewBuf = graph.UploadBuffer(is3d ? "particleView" : "particleView2d", viewData.AsSpan());
+        var drawBuf = graph.UploadBuffer(is3d ? "particleDraws" : "particleDraws2d", drawData.AsSpan());
         var device = _session.Device;
         var giBinding = is3d
             ? DdgiBinding.GraphBinding(graph, device, _giRes, "icicle.particles.gi")

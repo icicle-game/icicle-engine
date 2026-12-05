@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks.Sources;
 using Icicle.Gpu;
 using static Icicle.WebGpu.Native.NativeBindings;
 using static Icicle.WebGpu.Native.NativeBinaryPackers;
@@ -160,34 +161,64 @@ public sealed class NativeGpuAdapter : IGpuAdapter
 
 public sealed class NativeGpuDevice : INativeGpuDevice
 {
+    private const int MaxPooledWaiters = 64;
+
     private static readonly NativeJson.AsyncPollResult OkResult = new(true, true, 0, 1, string.Empty);
     private static readonly NativeJson.AsyncPollResult DestroyedResult = new(true, false, 0, 0, "Device destroyed", Aborted: true);
 
-    private sealed class PendingAsyncOp(
-        ulong opHandle,
-        Action? onAbort,
-        bool resolveOnDestroy,
-        TaskCompletionSource<NativeJson.AsyncPollResult> tcs)
+    private sealed class AsyncOpWaiter(NativeGpuDevice owner) : IValueTaskSource<NativeJson.AsyncPollResult>
     {
-        public ulong OpHandle { get; } = opHandle;
-        public Action? OnAbort { get; } = onAbort;
-        public bool ResolveOnDestroy { get; } = resolveOnDestroy;
-        public TaskCompletionSource<NativeJson.AsyncPollResult> Tcs { get; } = tcs;
+        private ManualResetValueTaskSourceCore<NativeJson.AsyncPollResult> _core = new()
+        {
+            RunContinuationsAsynchronously = true,
+        };
+
+        public ulong OpHandle;
+        public Action? OnAbort;
+        public bool ResolveOnDestroy;
+
+        public ValueTask<NativeJson.AsyncPollResult> Arm(ulong opHandle, Action? onAbort, bool resolveOnDestroy)
+        {
+            OpHandle = opHandle;
+            OnAbort = onAbort;
+            ResolveOnDestroy = resolveOnDestroy;
+            return new ValueTask<NativeJson.AsyncPollResult>(this, _core.Version);
+        }
+
+        public void Complete(in NativeJson.AsyncPollResult result) => _core.SetResult(result);
+
+        public NativeJson.AsyncPollResult GetResult(short token)
+        {
+            var result = _core.GetResult(token);
+            _core.Reset();
+            OpHandle = 0;
+            OnAbort = null;
+            ResolveOnDestroy = false;
+            owner.ReturnWaiter(this);
+            return result;
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => _core.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+            _core.OnCompleted(continuation, state, token, flags);
     }
 
     private readonly Lock _pollLock = new();
-    private readonly List<PendingAsyncOp> _pendingOps = [];
+    private readonly List<AsyncOpWaiter> _pendingOps = [];
+    private readonly Stack<AsyncOpWaiter> _waiterPool = new();
     private readonly Timer _pollTimer;
     private readonly TaskCompletionSource<GpuDeviceLostInfo> _lostTcs =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly NativeGpuQueue _queue;
+    private List<(AsyncOpWaiter Op, NativeJson.AsyncPollResult Result)>? _settledScratch;
 
     private ulong _handle;
     private ulong _stateHandle;
     private bool _destroyed;
     private bool _disposed;
     private bool _timerArmed;
-    private int _drainScheduled;
+    private int _pollBackoffMs = 1;
     private int _pollQueued;
 
     public string Label { get; set; }
@@ -224,17 +255,29 @@ public sealed class NativeGpuDevice : INativeGpuDevice
 
     ~NativeGpuDevice() => ReleaseNativeHandles();
 
+    private void ReturnWaiter(AsyncOpWaiter waiter)
+    {
+        lock (_pollLock)
+        {
+            if (!_disposed && _waiterPool.Count < MaxPooledWaiters)
+                _waiterPool.Push(waiter);
+        }
+    }
+
     private static void OnPollTimer(object? state)
     {
         var dev = (NativeGpuDevice)state!;
+        int delay;
         lock (dev._pollLock)
         {
             dev._timerArmed = false;
+            delay = dev._pollBackoffMs;
+            dev._pollBackoffMs = Math.Min(4, delay * 2);
         }
-        dev.PollOnce(nextDelayMs: 1);
+        dev.PollOnce(nextDelayMs: delay);
     }
 
-    /// <summary>Runs one non-blocking poll across all pending async ops and defers the fallback timer.</summary>
+    /// <summary>Runs one non-blocking poll across all pending async ops, flushes pending error/lost events, and defers the fallback timer.</summary>
     public bool Poll()
     {
         lock (_pollLock)
@@ -245,12 +288,15 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 _pollTimer.Change(Timeout.Infinite, Timeout.Infinite);
             }
         }
-        return PollOnce(nextDelayMs: 4);
+        var progressed = PollOnce(nextDelayMs: 4);
+        if (!progressed)
+            DrainEvents();
+        return progressed;
     }
 
     private bool PollOnce(int nextDelayMs)
     {
-        List<(PendingAsyncOp Op, NativeJson.AsyncPollResult Result)>? settled = null;
+        List<(AsyncOpWaiter Op, NativeJson.AsyncPollResult Result)>? settled = null;
 
         lock (_pollLock)
         {
@@ -293,11 +339,14 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                     }
                 }
 
-                settled ??= [];
+                settled ??= Interlocked.Exchange(ref _settledScratch, null) ?? [];
                 settled.Add((op, res));
             }
             if (writeIdx < _pendingOps.Count)
+            {
                 _pendingOps.RemoveRange(writeIdx, _pendingOps.Count - writeIdx);
+                _pollBackoffMs = 1;
+            }
 
             if (_pendingOps.Count > 0)
             {
@@ -316,34 +365,43 @@ public sealed class NativeGpuDevice : INativeGpuDevice
 
         if (settled is null) return false;
         for (var i = 0; i < settled.Count; i++)
-            settled[i].Op.Tcs.TrySetResult(settled[i].Result);
+            settled[i].Op.Complete(settled[i].Result);
+        settled.Clear();
+        Interlocked.CompareExchange(ref _settledScratch, settled, null);
         DrainEvents();
         return true;
     }
 
-    internal Task<NativeJson.AsyncPollResult> WaitAsyncOp(
+    internal ValueTask<NativeJson.AsyncPollResult> WaitAsyncOp(
         ulong opHandle,
         Action? onAbort = null,
         bool resolveOnDestroy = false)
     {
-        var tcs = new TaskCompletionSource<NativeJson.AsyncPollResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (onAbort is null && !IsDestroyed && icicle_wgpu_async_status(opHandle) == 1)
+            return new ValueTask<NativeJson.AsyncPollResult>(OkResult);
+
+        ValueTask<NativeJson.AsyncPollResult> task = default;
         bool destroyedNow;
         lock (_pollLock)
         {
             destroyedNow = _destroyed || _handle == 0;
             if (!destroyedNow)
-                _pendingOps.Add(new PendingAsyncOp(opHandle, onAbort, resolveOnDestroy, tcs));
+            {
+                var waiter = _waiterPool.Count > 0 ? _waiterPool.Pop() : new AsyncOpWaiter(this);
+                task = waiter.Arm(opHandle, onAbort, resolveOnDestroy);
+                _pendingOps.Add(waiter);
+                _pollBackoffMs = 1;
+            }
         }
 
         if (destroyedNow)
         {
             onAbort?.Invoke();
-            tcs.TrySetResult(resolveOnDestroy ? OkResult : DestroyedResult);
-            return tcs.Task;
+            return new ValueTask<NativeJson.AsyncPollResult>(resolveOnDestroy ? OkResult : DestroyedResult);
         }
 
         ScheduleAsyncPoll();
-        return tcs.Task;
+        return task;
     }
 
     private void ScheduleAsyncPoll()
@@ -354,17 +412,6 @@ public sealed class NativeGpuDevice : INativeGpuDevice
         {
             Volatile.Write(ref dev._pollQueued, 0);
             dev.PollOnce(nextDelayMs: 1);
-        }, this, preferLocal: false);
-    }
-
-    internal void ScheduleErrorDrain()
-    {
-        if (_destroyed || Interlocked.CompareExchange(ref _drainScheduled, 1, 0) != 0)
-            return;
-        ThreadPool.UnsafeQueueUserWorkItem(static dev =>
-        {
-            Volatile.Write(ref dev._drainScheduled, 0);
-            dev.DrainEvents();
         }, this, preferLocal: false);
     }
 
@@ -445,7 +492,6 @@ public sealed class NativeGpuDevice : INativeGpuDevice
             (ulong)descriptor.Usage,
             descriptor.MappedAtCreation ? 1 : 0,
             descriptor.Label);
-        ScheduleErrorDrain();
         return new NativeGpuBuffer(this, h, descriptor.Size, descriptor.Usage, descriptor.MappedAtCreation, descriptor.Label);
     }
 
@@ -453,21 +499,18 @@ public sealed class NativeGpuDevice : INativeGpuDevice
     {
         var json = NativeJson.WriteTextureDescriptor(descriptor);
         var h = icicle_wgpu_device_create_texture(Handle, json);
-        ScheduleErrorDrain();
-        return new NativeGpuTexture(this, h, descriptor, owned: true, ephemeralViews: null);
+        return new NativeGpuTexture(h, descriptor, owned: true, ephemeralViews: null);
     }
 
     public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null)
     {
         var h = icicle_wgpu_device_create_sampler(Handle, NativeJson.WriteSamplerDescriptor(descriptor));
-        ScheduleErrorDrain();
         return new NativeGpuSampler(h, descriptor?.Label ?? string.Empty);
     }
 
     public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor)
     {
         var h = icicle_wgpu_device_create_bind_group_layout(Handle, NativeJson.WriteBindGroupLayoutDescriptor(descriptor));
-        ScheduleErrorDrain();
         return new NativeGpuBindGroupLayout(h, descriptor.Label);
     }
 
@@ -495,7 +538,6 @@ public sealed class NativeGpuDevice : INativeGpuDevice
             fixed (ulong* p = heap)
                 h = icicle_wgpu_device_create_pipeline_layout(Handle, (uint)count, p, descriptor.Label);
         }
-        ScheduleErrorDrain();
         return new NativeGpuPipelineLayout(h, descriptor.Label);
     }
 
@@ -529,7 +571,6 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 h = icicle_wgpu_device_create_bind_group_bin(Handle, layoutHandle, (uint)count, p, descriptor.Label);
         }
 
-        ScheduleErrorDrain();
         return new NativeGpuBindGroup(h, descriptor.Label);
     }
 
@@ -565,7 +606,6 @@ public sealed class NativeGpuDevice : INativeGpuDevice
         PushErrorScope(GpuErrorFilter.Validation);
         var h = icicle_wgpu_device_create_shader_module(Handle, descriptor.Code, descriptor.Label);
         var errorTask = PopErrorScopeAsync();
-        ScheduleErrorDrain();
         return new NativeGpuShaderModule(h, descriptor.Label, descriptor.Code, errorTask);
     }
 
@@ -575,7 +615,6 @@ public sealed class NativeGpuDevice : INativeGpuDevice
         var moduleH = GpuUnwrap.Unwrap<NativeGpuShaderModule>(descriptor.Compute.Module).Handle;
         var json = NativeJson.WriteComputePipelineDescriptor(descriptor, layoutH, moduleH);
         var h = icicle_wgpu_device_create_compute_pipeline(Handle, json);
-        ScheduleErrorDrain();
         return new NativeGpuComputePipeline(h, descriptor.Label);
     }
 
@@ -599,7 +638,6 @@ public sealed class NativeGpuDevice : INativeGpuDevice
         var fragH = descriptor.Fragment is null ? 0UL : GpuUnwrap.Unwrap<NativeGpuShaderModule>(descriptor.Fragment.Module).Handle;
         var json = NativeJson.WriteRenderPipelineDescriptor(descriptor, layoutH, vertH, fragH);
         var h = icicle_wgpu_device_create_render_pipeline(Handle, json);
-        ScheduleErrorDrain();
         return new NativeGpuRenderPipeline(h, descriptor.Label);
     }
 
@@ -620,7 +658,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
     {
         var label = descriptor?.Label ?? string.Empty;
         var h = icicle_wgpu_device_create_command_encoder(Handle, label);
-        return new NativeGpuCommandEncoder(this, h, label);
+        return new NativeGpuCommandEncoder(h, label);
     }
 
     public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor)
@@ -634,13 +672,12 @@ public sealed class NativeGpuDevice : INativeGpuDevice
     {
         var h = icicle_wgpu_device_create_query_set(
             Handle, descriptor.Type.ToWebGpuString(), descriptor.Count, descriptor.Label);
-        ScheduleErrorDrain();
         return new NativeGpuQuerySet(h, descriptor.Type, descriptor.Count, descriptor.Label);
     }
 
     public void Destroy()
     {
-        PendingAsyncOp[] pending;
+        AsyncOpWaiter[] pending;
         lock (_pollLock)
         {
             if (_destroyed) return;
@@ -650,6 +687,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
             _pollTimer.Change(Timeout.Infinite, Timeout.Infinite);
             pending = [.. _pendingOps];
             _pendingOps.Clear();
+            _waiterPool.Clear();
             if (_handle != 0)
                 icicle_wgpu_device_destroy(_handle, _stateHandle);
         }
@@ -658,10 +696,12 @@ public sealed class NativeGpuDevice : INativeGpuDevice
         for (var i = 0; i < pending.Length; i++)
         {
             var op = pending[i];
+            var resolveOnDestroy = op.ResolveOnDestroy;
             op.OnAbort?.Invoke();
-            op.Tcs.TrySetResult(op.ResolveOnDestroy ? OkResult : DestroyedResult);
+            op.Complete(resolveOnDestroy ? OkResult : DestroyedResult);
         }
 
+        DrainEvents();
         _lostTcs.TrySetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Destroyed, "Device was destroyed"));
     }
 
@@ -736,7 +776,7 @@ public sealed class NativeGpuQueue : IGpuQueue
             fixed (ulong* p = heap)
                 icicle_wgpu_queue_submit(h, (uint)count, p);
         }
-        _device.ScheduleErrorDrain();
+        _device.DrainEvents();
     }
 
     public unsafe void WriteBuffer(IGpuBuffer buffer, ulong bufferOffset, ReadOnlySpan<byte> data)
@@ -746,7 +786,6 @@ public sealed class NativeGpuQueue : IGpuQueue
         var bufH = GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle;
         fixed (byte* p = data)
             icicle_wgpu_queue_write_buffer(h, bufH, bufferOffset, p, (ulong)data.Length);
-        _device.ScheduleErrorDrain();
     }
 
     public unsafe void WriteTexture(
@@ -777,7 +816,6 @@ public sealed class NativeGpuQueue : IGpuQueue
                 size.Height,
                 size.DepthOrArrayLayers);
         }
-        _device.ScheduleErrorDrain();
     }
 
     public async Task OnSubmittedWorkDoneAsync()
@@ -1063,7 +1101,6 @@ public sealed class NativeGpuTextureView : INativeGpuTextureView
 
 public sealed class NativeGpuTexture : INativeGpuTexture
 {
-    private readonly NativeGpuDevice _device;
     private readonly bool _owned;
     private readonly List<NativeGpuTextureView>? _ephemeralViews;
     private NativeGpuTextureView? _defaultView;
@@ -1083,13 +1120,11 @@ public sealed class NativeGpuTexture : INativeGpuTexture
     internal ulong Handle => Volatile.Read(ref _handle);
 
     internal NativeGpuTexture(
-        NativeGpuDevice device,
         ulong handle,
         GpuTextureDescriptor desc,
         bool owned,
         List<NativeGpuTextureView>? ephemeralViews)
     {
-        _device = device;
         _handle = handle;
         _owned = owned;
         _ephemeralViews = ephemeralViews;
@@ -1123,7 +1158,6 @@ public sealed class NativeGpuTexture : INativeGpuTexture
                 return cached;
 
             var defaultH = icicle_wgpu_texture_create_view_default(h);
-            _device.ScheduleErrorDrain();
             var created = new NativeGpuTextureView(defaultH, string.Empty, ownedByParent: true);
             var existing = Interlocked.CompareExchange(ref _defaultView, created, null);
             if (existing is not null)
@@ -1160,7 +1194,6 @@ public sealed class NativeGpuTexture : INativeGpuTexture
                 (ulong)descriptor.Usage,
                 descriptor.Label);
         }
-        _device.ScheduleErrorDrain();
         var view = new NativeGpuTextureView(viewH, descriptor?.Label ?? string.Empty);
         _ephemeralViews?.Add(view);
         return view;
@@ -1527,15 +1560,13 @@ public sealed class NativeGpuCommandBuffer : IGpuCommandBuffer
 
 public sealed unsafe class NativeGpuCommandEncoder : INativeGpuCommandEncoder
 {
-    private readonly NativeGpuDevice _device;
     private ulong _handle;
 
     public string Label { get; set; }
     internal ulong Handle => Volatile.Read(ref _handle);
 
-    internal NativeGpuCommandEncoder(NativeGpuDevice device, ulong handle, string label)
+    internal NativeGpuCommandEncoder(ulong handle, string label)
     {
-        _device = device;
         _handle = handle;
         Label = label;
     }
@@ -1731,7 +1762,6 @@ public sealed unsafe class NativeGpuCommandEncoder : INativeGpuCommandEncoder
     {
         var label = descriptor?.Label ?? string.Empty;
         var cb = icicle_wgpu_encoder_finish(Handle, label);
-        _device.ScheduleErrorDrain();
         return new NativeGpuCommandBuffer(cb, label);
     }
 
@@ -2009,7 +2039,6 @@ public sealed class NativeCanvasContext : IGpuCanvasContext
         }
         var info = NativeJson.ParseSurfaceTexture(ReadTlsString(ptr));
         var tex = new NativeGpuTexture(
-            _device,
             info.Handle,
             new GpuTextureDescriptor
             {

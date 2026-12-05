@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 
@@ -103,8 +105,27 @@ public static class LightmapBaker
 {
     private const double InvPi = 1.0 / Math.PI;
     private const double TwoPi = Math.PI * 2.0;
-    private const double RayEps = 1e-4;
+    private const float RayEps = 1e-4f;
     public const int MaxProbes = 1024;
+
+    // Hot 36-byte float ray-intersection geometry separated from full shading triangle attributes.
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly struct RayTriangle(
+        float p0x, float p0y, float p0z,
+        float e1x, float e1y, float e1z,
+        float e2x, float e2y, float e2z)
+    {
+        public readonly float P0x = p0x, P0y = p0y, P0z = p0z;
+        public readonly float E1x = e1x, E1y = e1y, E1z = e1z;
+        public readonly float E2x = e2x, E2y = e2y, E2z = e2z;
+    }
+
+    private readonly record struct BakeTexel(
+        int AtlasIdx,
+        int Tx,
+        int Ty,
+        double Wx, double Wy, double Wz,
+        double Nx, double Ny, double Nz);
 
     private readonly struct WorldTriangle
     {
@@ -156,14 +177,14 @@ public static class LightmapBaker
     }
 
     private readonly record struct BvhNode(
-        double MinX, double MinY, double MinZ,
-        double MaxX, double MaxY, double MaxZ,
+        float MinX, float MinY, float MinZ,
+        float MaxX, float MaxY, float MaxZ,
         int Left, int Right, int First, int Count);
 
     private struct RayHit
     {
         public int TriIndex;
-        public double T, U, V;
+        public float T, U, V;
     }
 
     private sealed class WorkingAtlas(int size, int gutter)
@@ -195,28 +216,30 @@ public static class LightmapBaker
         }
     }
 
-    private static (BvhNode[] Nodes, uint[] Order) BuildBvh(List<WorldTriangle> allTris)
+    private static (BvhNode[] Nodes, uint[] Order, RayTriangle[] RayTris) BuildBvh(WorldTriangle[] allTris)
     {
-        var shadowIndices = new List<uint>(allTris.Count);
-        for (var i = 0; i < allTris.Count; i++)
+        var shadowIndices = new List<uint>(allTris.Length);
+        for (var i = 0; i < allTris.Length; i++)
         {
             if (allTris[i].CastShadow) shadowIndices.Add((uint)i);
         }
         var order = shadowIndices.ToArray();
         var nodes = new List<BvhNode>();
-        if (order.Length == 0) return ([], order);
+        if (order.Length == 0) return ([], order, []);
 
         int Build(int first, int count)
         {
-            double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+            float minX = float.PositiveInfinity, minY = float.PositiveInfinity, minZ = float.PositiveInfinity;
+            float maxX = float.NegativeInfinity, maxY = float.NegativeInfinity, maxZ = float.NegativeInfinity;
             double cMinX = double.PositiveInfinity, cMinY = double.PositiveInfinity, cMinZ = double.PositiveInfinity;
             double cMaxX = double.NegativeInfinity, cMaxY = double.NegativeInfinity, cMaxZ = double.NegativeInfinity;
             for (var i = first; i < first + count; i++)
             {
-                var t = allTris[(int)order[i]];
-                if (t.MinX < minX) minX = t.MinX; if (t.MinY < minY) minY = t.MinY; if (t.MinZ < minZ) minZ = t.MinZ;
-                if (t.MaxX > maxX) maxX = t.MaxX; if (t.MaxY > maxY) maxY = t.MaxY; if (t.MaxZ > maxZ) maxZ = t.MaxZ;
+                ref readonly var t = ref allTris[(int)order[i]];
+                var tMinX = (float)t.MinX; var tMinY = (float)t.MinY; var tMinZ = (float)t.MinZ;
+                var tMaxX = (float)t.MaxX; var tMaxY = (float)t.MaxY; var tMaxZ = (float)t.MaxZ;
+                if (tMinX < minX) minX = tMinX; if (tMinY < minY) minY = tMinY; if (tMinZ < minZ) minZ = tMinZ;
+                if (tMaxX > maxX) maxX = tMaxX; if (tMaxY > maxY) maxY = tMaxY; if (tMaxZ > maxZ) maxZ = tMaxZ;
                 if (t.Cx < cMinX) cMinX = t.Cx; if (t.Cy < cMinY) cMinY = t.Cy; if (t.Cz < cMinZ) cMinZ = t.Cz;
                 if (t.Cx > cMaxX) cMaxX = t.Cx; if (t.Cy > cMaxY) cMaxY = t.Cy; if (t.Cz > cMaxZ) cMaxZ = t.Cz;
             }
@@ -239,7 +262,7 @@ public static class LightmapBaker
             var hi = first + count - 1;
             while (lo <= hi)
             {
-                var t = allTris[(int)order[lo]];
+                ref readonly var t = ref allTris[(int)order[lo]];
                 var c = axis == 0 ? t.Cx : axis == 1 ? t.Cy : t.Cz;
                 if (c < split) lo++;
                 else { (order[lo], order[hi]) = (order[hi], order[lo]); hi--; }
@@ -254,40 +277,78 @@ public static class LightmapBaker
         }
 
         Build(0, order.Length);
-        return (nodes.ToArray(), order);
+        var rayTris = new RayTriangle[order.Length];
+        for (var i = 0; i < order.Length; i++)
+        {
+            ref readonly var t = ref allTris[(int)order[i]];
+            rayTris[i] = new RayTriangle(
+                (float)t.P0x, (float)t.P0y, (float)t.P0z,
+                (float)t.E1x, (float)t.E1y, (float)t.E1z,
+                (float)t.E2x, (float)t.E2y, (float)t.E2z);
+        }
+        return (nodes.ToArray(), order, rayTris);
     }
 
-    private static bool HitAabb(in BvhNode node, double ox, double oy, double oz, double ix, double iy, double iz, double tMax)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HitAabb(in BvhNode node, float ox, float oy, float oz, float ix, float iy, float iz, float tMax)
     {
-        double tx1 = (node.MinX - ox) * ix, tx2 = (node.MaxX - ox) * ix;
-        double tmin = Math.Min(tx1, tx2), tmax = Math.Max(tx1, tx2);
-        double ty1 = (node.MinY - oy) * iy, ty2 = (node.MaxY - oy) * iy;
-        tmin = Math.Max(tmin, Math.Min(ty1, ty2));
-        tmax = Math.Min(tmax, Math.Max(ty1, ty2));
-        double tz1 = (node.MinZ - oz) * iz, tz2 = (node.MaxZ - oz) * iz;
-        tmin = Math.Max(tmin, Math.Min(tz1, tz2));
-        tmax = Math.Min(tmax, Math.Max(tz1, tz2));
-        return tmax >= Math.Max(RayEps, tmin) && tmin < tMax;
+        float tx1 = (node.MinX - ox) * ix, tx2 = (node.MaxX - ox) * ix;
+        float tmin = MathF.Min(tx1, tx2), tmax = MathF.Max(tx1, tx2);
+        float ty1 = (node.MinY - oy) * iy, ty2 = (node.MaxY - oy) * iy;
+        tmin = MathF.Max(tmin, MathF.Min(ty1, ty2));
+        tmax = MathF.Min(tmax, MathF.Max(ty1, ty2));
+        float tz1 = (node.MinZ - oz) * iz, tz2 = (node.MaxZ - oz) * iz;
+        tmin = MathF.Max(tmin, MathF.Min(tz1, tz2));
+        tmax = MathF.Min(tmax, MathF.Max(tz1, tz2));
+        return tmax >= MathF.Max(RayEps, tmin) && tmin < tMax;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool IntersectRayTriangle(
+        ref readonly RayTriangle tri,
+        float ox, float oy, float oz,
+        float dx, float dy, float dz,
+        float bestT,
+        out float t, out float u, out float v)
+    {
+        float px = dy * tri.E2z - dz * tri.E2y;
+        float py = dz * tri.E2x - dx * tri.E2z;
+        float pz = dx * tri.E2y - dy * tri.E2x;
+        var det = tri.E1x * px + tri.E1y * py + tri.E1z * pz;
+        if (MathF.Abs(det) < 1e-8f) { t = u = v = 0f; return false; }
+        var invDet = 1f / det;
+        float tx = ox - tri.P0x, ty = oy - tri.P0y, tz = oz - tri.P0z;
+        u = (tx * px + ty * py + tz * pz) * invDet;
+        if (u < -1e-5f || u > 1f + 1e-5f) { t = v = 0f; return false; }
+        float qx = ty * tri.E1z - tz * tri.E1y;
+        float qy = tz * tri.E1x - tx * tri.E1z;
+        float qz = tx * tri.E1y - ty * tri.E1x;
+        v = (dx * qx + dy * qy + dz * qz) * invDet;
+        if (v < -1e-5f || u + v > 1f + 1e-5f) { t = 0f; return false; }
+        t = (tri.E2x * qx + tri.E2y * qy + tri.E2z * qz) * invDet;
+        return t > RayEps && t < bestT;
     }
 
     private static bool TraceBvh(
-        List<WorldTriangle> tris,
+        RayTriangle[] rayTris,
         BvhNode[] nodes,
         uint[] order,
-        double ox, double oy, double oz,
-        double dx, double dy, double dz,
+        double dox, double doy, double doz,
+        double ddx, double ddy, double ddz,
         double maxDist,
         bool anyHit,
         int[] stack,
         ref RayHit outHit)
     {
         if (nodes.Length == 0) return false;
-        var ix = Math.Abs(dx) > 1e-12 ? 1.0 / dx : 1e12;
-        var iy = Math.Abs(dy) > 1e-12 ? 1.0 / dy : 1e12;
-        var iz = Math.Abs(dz) > 1e-12 ? 1.0 / dz : 1e12;
+        float ox = (float)dox, oy = (float)doy, oz = (float)doz;
+        float dx = (float)ddx, dy = (float)ddy, dz = (float)ddz;
+        var ix = MathF.Abs(dx) > 1e-9f ? 1f / dx : 1e9f;
+        var iy = MathF.Abs(dy) > 1e-9f ? 1f / dy : 1e9f;
+        var iz = MathF.Abs(dz) > 1e-9f ? 1f / dz : 1e9f;
         var sp = 0;
         stack[sp++] = 0;
-        var bestT = maxDist;
+        var bestT = (float)maxDist;
         var found = false;
 
         while (sp > 0)
@@ -299,27 +360,10 @@ public static class LightmapBaker
                 var end = node.First + node.Count;
                 for (var i = node.First; i < end; i++)
                 {
-                    var ti = (int)order[i];
-                    var tri = tris[ti];
-                    double px = dy * tri.E2z - dz * tri.E2y;
-                    double py = dz * tri.E2x - dx * tri.E2z;
-                    double pz = dx * tri.E2y - dy * tri.E2x;
-                    var det = tri.E1x * px + tri.E1y * py + tri.E1z * pz;
-                    if (Math.Abs(det) < 1e-9) continue;
-                    var invDet = 1.0 / det;
-                    double tx = ox - tri.P0x, ty = oy - tri.P0y, tz = oz - tri.P0z;
-                    var u = (tx * px + ty * py + tz * pz) * invDet;
-                    if (u < -1e-6 || u > 1.0 + 1e-6) continue;
-                    double qx = ty * tri.E1z - tz * tri.E1y;
-                    double qy = tz * tri.E1x - tx * tri.E1z;
-                    double qz = tx * tri.E1y - ty * tri.E1x;
-                    var v = (dx * qx + dy * qy + dz * qz) * invDet;
-                    if (v < -1e-6 || u + v > 1.0 + 1e-6) continue;
-                    var t = (tri.E2x * qx + tri.E2y * qy + tri.E2z * qz) * invDet;
-                    if (t > RayEps && t < bestT)
+                    if (IntersectRayTriangle(in rayTris[i], ox, oy, oz, dx, dy, dz, bestT, out var t, out var u, out var v))
                     {
                         bestT = t;
-                        outHit.TriIndex = ti;
+                        outHit.TriIndex = (int)order[i];
                         outHit.T = t;
                         outHit.U = u;
                         outHit.V = v;
@@ -673,11 +717,11 @@ public static class LightmapBaker
             if (iMaxX > sceneMaxX) sceneMaxX = iMaxX; if (iMaxY > sceneMaxY) sceneMaxY = iMaxY; if (iMaxZ > sceneMaxZ) sceneMaxZ = iMaxZ;
         }
 
-        var (nodes, order) = BuildBvh(allTris);
-        var stack = new int[Math.Max(64, nodes.Length)];
-        var hit = default(RayHit);
+        var allTrisArr = allTris.ToArray();
+        var (nodes, order, rayTris) = BuildBvh(allTrisArr);
+        var stackLen = Math.Max(64, nodes.Length);
 
-        (double R, double G, double B) EvalDirect(double px, double py, double pz, double nx, double ny, double nz)
+        (double R, double G, double B) EvalDirect(double px, double py, double pz, double nx, double ny, double nz, int[] stack, ref RayHit hit)
         {
             double dr = 0, dg = 0, db = 0;
             double ox = px + nx * 2e-3, oy = py + ny * 2e-3, oz = pz + nz * 2e-3;
@@ -686,7 +730,7 @@ public static class LightmapBaker
                 double lx = dl.Direction.X, ly = dl.Direction.Y, lz = dl.Direction.Z;
                 var ndl = nx * lx + ny * ly + nz * lz;
                 if (ndl <= 0.0) continue;
-                if (dl.CastShadows && TraceBvh(allTris, nodes, order, ox, oy, oz, lx, ly, lz, 1e6, true, stack, ref hit))
+                if (dl.CastShadows && TraceBvh(rayTris, nodes, order, ox, oy, oz, lx, ly, lz, 1e6, true, stack, ref hit))
                     continue;
                 var f = ndl * InvPi;
                 dr += dl.Color.R * f; dg += dl.Color.G * f; db += dl.Color.B * f;
@@ -700,7 +744,7 @@ public static class LightmapBaker
                 double lx = vx / dist, ly = vy / dist, lz = vz / dist;
                 var ndl = nx * lx + ny * ly + nz * lz;
                 if (ndl <= 0.0) continue;
-                if (TraceBvh(allTris, nodes, order, ox, oy, oz, lx, ly, lz, dist - 2e-3, true, stack, ref hit))
+                if (TraceBvh(rayTris, nodes, order, ox, oy, oz, lx, ly, lz, dist - 2e-3, true, stack, ref hit))
                     continue;
                 var ratio = dist / pl.Range;
                 var r2 = ratio * ratio;
@@ -720,7 +764,7 @@ public static class LightmapBaker
                 if (ndl <= 0.0) continue;
                 var cosTheta = -(lx * sl.Direction.X + ly * sl.Direction.Y + lz * sl.Direction.Z);
                 if (cosTheta <= sl.CosOuter) continue;
-                if (TraceBvh(allTris, nodes, order, ox, oy, oz, lx, ly, lz, dist - 2e-3, true, stack, ref hit))
+                if (TraceBvh(rayTris, nodes, order, ox, oy, oz, lx, ly, lz, dist - 2e-3, true, stack, ref hit))
                     continue;
                 var cone = Math.Clamp((cosTheta - sl.CosOuter) / Math.Max(sl.CosInner - sl.CosOuter, 1e-4), 0.0, 1.0);
                 var ratio = dist / sl.Range;
@@ -735,7 +779,7 @@ public static class LightmapBaker
 
         (double R, double G, double B) EvalIndirect(
             double px, double py, double pz, double nx, double ny, double nz,
-            uint seedA, int seedB, int rayCount)
+            uint seedA, int seedB, int rayCount, int[] stack, ref RayHit hit)
         {
             if (bounces == 0) return EvalHemisphereSky(ny, input.SkyColor, input.GroundColor);
             double accR = 0, accG = 0, accB = 0;
@@ -760,26 +804,27 @@ public static class LightmapBaker
                     double dz = tz * lx + bz * ly + curNz * lz;
                     double ox = curPx + curNx * 2e-3, oy = curPy + curNy * 2e-3, oz = curPz + curNz * 2e-3;
 
-                    if (!TraceBvh(allTris, nodes, order, ox, oy, oz, dx, dy, dz, 1e6, false, stack, ref hit))
+                    if (!TraceBvh(rayTris, nodes, order, ox, oy, oz, dx, dy, dz, 1e6, false, stack, ref hit))
                     {
                         var sky = EvalHemisphereSky(dy, input.SkyColor, input.GroundColor);
                         accR += thrR * sky.R; accG += thrG * sky.G; accB += thrB * sky.B;
                         break;
                     }
 
-                    var hTri = allTris[hit.TriIndex];
+                    ref readonly var hTri = ref allTrisArr[hit.TriIndex];
                     double hx = ox + dx * hit.T, hy = oy + dy * hit.T, hz = oz + dz * hit.T;
-                    var w0 = 1.0 - hit.U - hit.V;
-                    double hnx = hTri.N0x * w0 + hTri.N1x * hit.U + hTri.N2x * hit.V;
-                    double hny = hTri.N0y * w0 + hTri.N1y * hit.U + hTri.N2y * hit.V;
-                    double hnz = hTri.N0z * w0 + hTri.N1z * hit.U + hTri.N2z * hit.V;
+                    double hu = hit.U, hv = hit.V;
+                    var w0 = 1.0 - hu - hv;
+                    double hnx = hTri.N0x * w0 + hTri.N1x * hu + hTri.N2x * hv;
+                    double hny = hTri.N0y * w0 + hTri.N1y * hu + hTri.N2y * hv;
+                    double hnz = hTri.N0z * w0 + hTri.N1z * hu + hTri.N2z * hv;
                     var nLen = Math.Sqrt(hnx * hnx + hny * hny + hnz * hnz);
                     if (nLen > 1e-6) { hnx /= nLen; hny /= nLen; hnz /= nLen; }
                     else { hnx = hTri.Fnx; hny = hTri.Fny; hnz = hTri.Fnz; }
                     if (hnx * dx + hny * dy + hnz * dz > 0.0) { hnx = -hnx; hny = -hny; hnz = -hnz; }
 
                     accR += thrR * hTri.Er; accG += thrG * hTri.Eg; accB += thrB * hTri.Eb;
-                    var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz);
+                    var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, stack, ref hit);
                     accR += thrR * hTri.Ar * dir.R;
                     accG += thrG * hTri.Ag * dir.G;
                     accB += thrB * hTri.Ab * dir.B;
@@ -858,15 +903,20 @@ public static class LightmapBaker
 
         double irrSum = 0;
         var irrCount = 0;
+        var chartTexels = new List<BakeTexel>();
+        double[] texelIrr = [];
         foreach (var (id, _) in charts)
         {
             if (!chartRects.TryGetValue(id, out var rect) || !instanceTris.TryGetValue(id, out var tris)) continue;
             var wa = working[rect.Atlas];
             var cs = rect.Size;
             var seedId = unchecked((uint)(id ^ (id >> 32)));
+            chartTexels.Clear();
 
-            foreach (var tri in tris)
+            var triSpan = CollectionsMarshal.AsSpan(tris);
+            for (var tIdx = 0; tIdx < triSpan.Length; tIdx++)
             {
+                ref readonly var tri = ref triSpan[tIdx];
                 double tu0 = tri.U0 * cs, tv0 = tri.V0 * cs;
                 double tu1 = tri.U1 * cs, tv1 = tri.V1 * cs;
                 double tu2 = tri.U2 * cs, tv2 = tri.V2 * cs;
@@ -899,6 +949,7 @@ public static class LightmapBaker
 
                         var idx = (rect.Y + ty) * atlasSize + (rect.X + tx);
                         if (wa.Valid[idx] != 0) continue;
+                        wa.Valid[idx] = 1;
 
                         double wx = tri.P0x + tri.E1x * b1 + tri.E2x * b2;
                         double wy = tri.P0y + tri.E1y * b1 + tri.E2y * b2;
@@ -910,20 +961,42 @@ public static class LightmapBaker
                         if (nLen > 1e-6) { nx /= nLen; ny /= nLen; nz /= nLen; }
                         else { nx = tri.Fnx; ny = tri.Fny; nz = tri.Fnz; }
 
-                        var (outR, outG, outB) = EvalIndirect(wx, wy, wz, nx, ny, nz, seedId, ty * atlasSize + tx, samples);
-                        if (bakeDirect)
-                        {
-                            var dir = EvalDirect(wx, wy, wz, nx, ny, nz);
-                            outR += dir.R; outG += dir.G; outB += dir.B;
-                        }
-                        wa.Linear[idx * 3] = (float)Math.Clamp(outR, 0.0, maxRange);
-                        wa.Linear[idx * 3 + 1] = (float)Math.Clamp(outG, 0.0, maxRange);
-                        wa.Linear[idx * 3 + 2] = (float)Math.Clamp(outB, 0.0, maxRange);
-                        wa.Valid[idx] = 1;
-                        irrSum += (outR + outG + outB) / 3.0;
-                        irrCount++;
+                        chartTexels.Add(new BakeTexel(idx, tx, ty, wx, wy, wz, nx, ny, nz));
                     }
                 }
+            }
+
+            var tCount = chartTexels.Count;
+            if (tCount > 0)
+            {
+                if (texelIrr.Length < tCount) texelIrr = new double[tCount];
+                var irrBuf = texelIrr;
+                var linear = wa.Linear;
+                Parallel.For(
+                    0,
+                    tCount,
+                    () => new int[stackLen],
+                    (k, _, localStack) =>
+                    {
+                        var bt = chartTexels[k];
+                        var localHit = default(RayHit);
+                        var (outR, outG, outB) = EvalIndirect(bt.Wx, bt.Wy, bt.Wz, bt.Nx, bt.Ny, bt.Nz, seedId, bt.Ty * atlasSize + bt.Tx, samples, localStack, ref localHit);
+                        if (bakeDirect)
+                        {
+                            var dir = EvalDirect(bt.Wx, bt.Wy, bt.Wz, bt.Nx, bt.Ny, bt.Nz, localStack, ref localHit);
+                            outR += dir.R; outG += dir.G; outB += dir.B;
+                        }
+                        var o = bt.AtlasIdx * 3;
+                        linear[o] = (float)Math.Clamp(outR, 0.0, maxRange);
+                        linear[o + 1] = (float)Math.Clamp(outG, 0.0, maxRange);
+                        linear[o + 2] = (float)Math.Clamp(outB, 0.0, maxRange);
+                        irrBuf[k] = (outR + outG + outB) / 3.0;
+                        return localStack;
+                    },
+                    static _ => { });
+
+                for (var k = 0; k < tCount; k++) irrSum += texelIrr[k];
+                irrCount += tCount;
             }
 
             if (denoise)
@@ -935,11 +1008,11 @@ public static class LightmapBaker
         for (var i = 0; i < working.Count; i++)
         {
             var wa = working[i];
-            atlases[i] = new BakedLightmapAtlas(
-                atlasSize,
-                wa.Linear,
-                LightmapUv.EncodeLinearAtlasToRgbm(wa.Linear, atlasSize, atlasSize, maxRange),
-                LightmapUv.BuildRgbmBakedTexture(wa.Linear, atlasSize, atlasSize, maxRange));
+            var texture = LightmapUv.BuildRgbmBakedTexture(wa.Linear, atlasSize, atlasSize, maxRange);
+            var rgbm = texture.Width == atlasSize && texture.Height == atlasSize
+                ? texture.Levels[0]
+                : LightmapUv.EncodeLinearAtlasToRgbm(wa.Linear, atlasSize, atlasSize, maxRange);
+            atlases[i] = new BakedLightmapAtlas(atlasSize, wa.Linear, rgbm, texture);
         }
 
         // Build 3D volumetric probe grid.
@@ -986,44 +1059,49 @@ public static class LightmapBaker
             var probeRays = Math.Clamp(samples, 8, 32);
             var goldenAngle = Math.PI * (3.0 - Math.Sqrt(5.0));
 
-            for (var iz = 0; iz < nz; iz++)
-            {
-                var pz = pMinZ + iz * sz;
-                for (var iy = 0; iy < ny; iy++)
+            Parallel.For(
+                0,
+                probeCount,
+                () => new int[stackLen],
+                (pi, _, localStack) =>
                 {
+                    var ix = pi % nx;
+                    var rem = pi / nx;
+                    var iy = rem % ny;
+                    var iz = rem / ny;
+                    var px = pMinX + ix * sx;
                     var py = pMinY + iy * sy;
-                    for (var ix = 0; ix < nx; ix++)
+                    var pz = pMinZ + iz * sz;
+                    var localHit = default(RayHit);
+                    double sr = 0, sg = 0, sb = 0;
+                    for (var r = 0; r < probeRays; r++)
                     {
-                        var px = pMinX + ix * sx;
-                        double sr = 0, sg = 0, sb = 0;
-                        for (var r = 0; r < probeRays; r++)
+                        var dy = 1.0 - ((r + 0.5) / probeRays) * 2.0;
+                        var rad = Math.Sqrt(Math.Max(0.0, 1.0 - dy * dy));
+                        var phi = goldenAngle * r;
+                        double dx = Math.Cos(phi) * rad, dz = Math.Sin(phi) * rad;
+                        if (!TraceBvh(rayTris, nodes, order, px, py, pz, dx, dy, dz, 1e6, false, localStack, ref localHit))
                         {
-                            var dy = 1.0 - ((r + 0.5) / probeRays) * 2.0;
-                            var rad = Math.Sqrt(Math.Max(0.0, 1.0 - dy * dy));
-                            var phi = goldenAngle * r;
-                            double dx = Math.Cos(phi) * rad, dz = Math.Sin(phi) * rad;
-                            if (!TraceBvh(allTris, nodes, order, px, py, pz, dx, dy, dz, 1e6, false, stack, ref hit))
-                            {
-                                var sky = EvalHemisphereSky(dy, input.SkyColor, input.GroundColor);
-                                sr += sky.R; sg += sky.G; sb += sky.B;
-                                continue;
-                            }
-                            var hTri = allTris[hit.TriIndex];
-                            double hx = px + dx * hit.T, hy = py + dy * hit.T, hz = pz + dz * hit.T;
-                            double hnx = hTri.Fnx, hny = hTri.Fny, hnz = hTri.Fnz;
-                            if (hnx * dx + hny * dy + hnz * dz > 0.0) { hnx = -hnx; hny = -hny; hnz = -hnz; }
-                            var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz);
-                            sr += hTri.Er + hTri.Ar * dir.R;
-                            sg += hTri.Eg + hTri.Ag * dir.G;
-                            sb += hTri.Eb + hTri.Ab * dir.B;
+                            var sky = EvalHemisphereSky(dy, input.SkyColor, input.GroundColor);
+                            sr += sky.R; sg += sky.G; sb += sky.B;
+                            continue;
                         }
-                        var off = ((iz * ny + iy) * nx + ix) * 3;
-                        data[off] = (float)Math.Clamp(sr / probeRays, 0.0, maxRange);
-                        data[off + 1] = (float)Math.Clamp(sg / probeRays, 0.0, maxRange);
-                        data[off + 2] = (float)Math.Clamp(sb / probeRays, 0.0, maxRange);
+                        ref readonly var hTri = ref allTrisArr[localHit.TriIndex];
+                        double hx = px + dx * localHit.T, hy = py + dy * localHit.T, hz = pz + dz * localHit.T;
+                        double hnx = hTri.Fnx, hny = hTri.Fny, hnz = hTri.Fnz;
+                        if (hnx * dx + hny * dy + hnz * dz > 0.0) { hnx = -hnx; hny = -hny; hnz = -hnz; }
+                        var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, localStack, ref localHit);
+                        sr += hTri.Er + hTri.Ar * dir.R;
+                        sg += hTri.Eg + hTri.Ag * dir.G;
+                        sb += hTri.Eb + hTri.Ab * dir.B;
                     }
-                }
-            }
+                    var off = pi * 3;
+                    data[off] = (float)Math.Clamp(sr / probeRays, 0.0, maxRange);
+                    data[off + 1] = (float)Math.Clamp(sg / probeRays, 0.0, maxRange);
+                    data[off + 2] = (float)Math.Clamp(sb / probeRays, 0.0, maxRange);
+                    return localStack;
+                },
+                static _ => { });
             probes = new LightmapProbeGrid(((float)pMinX, (float)pMinY, (float)pMinZ), ((float)sx, (float)sy, (float)sz), (nx, ny, nz), data);
         }
 

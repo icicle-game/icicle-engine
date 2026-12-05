@@ -349,6 +349,44 @@ public sealed class AdvancedRenderUnitTests
     }
 
     [Fact]
+    public void LightmapBakerParallelBakeIsDeterministicAndReusesMip0AtWrapTier()
+    {
+        var box = Primitives.CreateBox(0.5f, 0.5f, 0.5f);
+        var input = new LightmapBakeInput
+        {
+            Instances =
+            [
+                new LightmapBakeInstance { Id = 1, Mesh = box, World = [1, 0, 0, -1f, 0, 1, 0, 0.5f, 0, 0, 1, 0], Albedo = (0.8f, 0.2f, 0.2f) },
+                new LightmapBakeInstance { Id = 2, Mesh = box, World = [1, 0, 0,  1f, 0, 1, 0, 0.5f, 0, 0, 1, 0], Albedo = (0.2f, 0.8f, 0.2f), Emissive = (0.5f, 0.4f, 0.1f) },
+                new LightmapBakeInstance { Id = 3, Mesh = box, World = [5, 0, 0,  0f, 0, 0.2f, 0, -0.1f, 0, 0, 5, 0], Albedo = (0.7f, 0.7f, 0.7f) },
+            ],
+            DirectionalLights = [new LightmapDirectionalLight((0.3f, 0.9f, 0.2f), (2.5f, 2.4f, 2.2f), true)],
+            PointLights = [new LightmapPointLight((0f, 1.5f, 0.5f), (4f, 3f, 2f), 6f)],
+            SpotLights = [new LightmapSpotLight((0f, 2.5f, -1f), (0f, -0.9f, 0.4359f), (5f, 5f, 6f), 8f, 0.9f, 0.75f)],
+            Settings = new LightmapBakeSettings
+            {
+                AtlasSize = 256,
+                TexelsPerUnit = 2f,
+                Samples = 8,
+                Bounces = 2,
+                BakeDirect = true,
+                ProbeSpacing = 2.5f,
+            },
+        };
+
+        var a = LightmapBaker.Bake(input);
+        var b = LightmapBaker.Bake(input);
+
+        Assert.Single(a.Atlases);
+        Assert.Same(a.Atlases[0].Rgbm, a.Atlases[0].Texture.Levels[0]);
+        Assert.Equal(a.Atlases[0].Linear, b.Atlases[0].Linear);
+        Assert.Equal(a.Atlases[0].Rgbm, b.Atlases[0].Rgbm);
+        Assert.Equal(a.Probes!.Irradiance, b.Probes!.Irradiance);
+        Assert.Equal(a.Stats.BakedTexels, b.Stats.BakedTexels);
+        Assert.Equal(BitConverter.DoubleToInt64Bits(a.Stats.AverageIrradiance), BitConverter.DoubleToInt64Bits(b.Stats.AverageIrradiance));
+    }
+
+    [Fact]
     public void VfxAssetParsesAndRoundTripsAllEightExampleFilesAndChecksSpawnDeterminism()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

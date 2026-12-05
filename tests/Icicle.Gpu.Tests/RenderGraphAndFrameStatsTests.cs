@@ -430,4 +430,82 @@ public sealed class RenderGraphAndFrameStatsTests
         Assert.False(disposedDuringSecondPass);
         Assert.Equal(1, probe.DisposeCount);
     }
+
+    [Fact]
+    public void UploadBufferSpanAndGenericStageExactBytesThroughReusableArenaAcrossFrames()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new(4, 4),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        var frameIndex = 0;
+        byte[]? seenFloats = null;
+        byte[]? seenBytes = null;
+        byte[]? seenMem = null;
+
+        var feature = new ViewFeatureStub("upload", (g, v) =>
+        {
+            Span<float> uniforms = stackalloc float[4] { frameIndex + 1f, -2.5f, 3.25f, 42f };
+            var uBuf = g.UploadBuffer<float>("uniforms", uniforms);
+
+            Span<byte> raw = stackalloc byte[5] { (byte)frameIndex, 0xAA, 0xBB, 0xCC, 0xDD };
+            var bBuf = g.UploadBuffer("raw", raw);
+
+            ReadOnlyMemory<byte> mem = new byte[] { 9, 8, 7, (byte)frameIndex };
+            var mBuf = g.UploadBuffer("mem", mem);
+
+            // Force staging arena growth (> 4096 B) after smaller uploads to confirm prior slices survive growth.
+            Span<uint> large = stackalloc uint[1200];
+            large[0] = (uint)(0x12340000 + frameIndex);
+            large[^1] = (uint)(0x56780000 + frameIndex);
+            var lBuf = g.UploadBuffer<uint>("large", large);
+
+            g.RasterPass("consume", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads =
+                [
+                    GraphAccess.Read(uBuf, GraphBufferUsage.Uniform),
+                    GraphAccess.Read(bBuf, GraphBufferUsage.Storage),
+                    GraphAccess.Read(mBuf, GraphBufferUsage.Storage),
+                    GraphAccess.Read(lBuf, GraphBufferUsage.Storage),
+                ],
+            }, (p, r) =>
+            {
+                seenFloats = GpuUnwrap.Unwrap<FakeGpuBuffer>(r.Buffer(uBuf)).Data.ToArray();
+                seenBytes = GpuUnwrap.Unwrap<FakeGpuBuffer>(r.Buffer(bBuf)).Data.ToArray();
+                seenMem = GpuUnwrap.Unwrap<FakeGpuBuffer>(r.Buffer(mBuf)).Data.ToArray();
+                var largeWords = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(
+                    GpuUnwrap.Unwrap<FakeGpuBuffer>(r.Buffer(lBuf)).Data);
+                Assert.Equal((uint)(0x12340000 + frameIndex), largeWords[0]);
+                Assert.Equal((uint)(0x56780000 + frameIndex), largeWords[^1]);
+                p.Draw(3);
+            });
+        });
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        var path = new RenderPath("p", ["upload"]);
+        var view = new RenderView("v", path, target);
+
+        string? firstHash = null;
+        for (frameIndex = 0; frameIndex < 3; frameIndex++)
+        {
+            graph.Render([view]);
+            var snap = graph.Snapshot();
+            firstHash ??= snap.Hash;
+            Assert.Equal(firstHash, snap.Hash);
+
+            var expectedFloats = new float[] { frameIndex + 1f, -2.5f, 3.25f, 42f };
+            Assert.Equal(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expectedFloats.AsSpan()).ToArray(), seenFloats);
+            Assert.Equal(new byte[] { (byte)frameIndex, 0xAA, 0xBB, 0xCC, 0xDD }, seenBytes);
+            Assert.Equal(new byte[] { 9, 8, 7, (byte)frameIndex }, seenMem);
+            Assert.Equal(1, snap.Passes.Single(p => p.Id == "v/consume").Draws);
+        }
+    }
 }

@@ -509,7 +509,7 @@ import icicle_draw::view_mode::{
             binWords[at + 2] = width;
             binWords[at + 3] = height;
         }
-        var binUniforms = graph.UploadBuffer("icicle.visResolveBins", MemoryMarshal.AsBytes(binWords.AsSpan()).ToArray());
+        var binUniforms = graph.UploadBuffer("icicle.visResolveBins", binWords.AsSpan());
         // shortcut: each Shading Bin reserves space for every tile; switch to a shared compacted list when bin counts grow large.
         var tileLists = graph.CreateBuffer("icicle.visTileLists", new GraphBufferDescriptor(4UL * maxTiles * (ulong)room));
         var resolveDispatch = graph.CreateBuffer("icicle.visResolveDispatch", new GraphBufferDescriptor(16UL * (ulong)room));

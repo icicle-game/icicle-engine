@@ -147,6 +147,40 @@ public sealed class SpritePool : IDisposable
         Put(entity, material, key);
     }
 
+    internal void WriteRaw(
+        Entity entity,
+        bool isImage,
+        uint texture,
+        uint image,
+        ReadOnlySpan<uint> rectWords,
+        ReadOnlySpan<uint> rectMask,
+        ReadOnlySpan<uint> colorWords,
+        ReadOnlySpan<uint> colorMask,
+        float sizeW,
+        float sizeH,
+        ReadOnlySpan<uint> anchorWords,
+        ReadOnlySpan<uint> anchorMask,
+        uint flags,
+        uint materialHandle,
+        ReadOnlySpan<float> transform,
+        SortKeyValue key)
+    {
+        var floats = MemoryMarshal.Cast<uint, float>(_scratch.AsSpan());
+        _scratch.AsSpan().Clear();
+        transform[..12].CopyTo(floats.Slice(WordTransform, 12));
+        for (var i = 0; i < 4; i++) _scratch[WordColor + i] = colorWords[i] ^ colorMask[i];
+        for (var i = 0; i < 4; i++) _scratch[WordRect + i] = rectWords[i] ^ rectMask[i];
+        var (sw, sh) = ResolveSpriteSize(sizeW, sizeH, texture, floats.Slice(WordRect, 4), TextureSize);
+        floats[WordSize] = sw;
+        floats[WordSize + 1] = sh;
+        for (var i = 0; i < 2; i++) _scratch[WordAnchor + i] = anchorWords[i] ^ anchorMask[i];
+        _scratch[WordTexture] = isImage ? ImageHandle(image) : TextureHandle(texture);
+        var material = MaterialSlot(materialHandle);
+        _scratch[WordMaterial] = material;
+        _scratch[WordFlags] = flags;
+        Put(entity, material, key);
+    }
+
     private void Put(Entity entity, uint material, SortKeyValue key)
     {
         var slot = Allocate(entity);
@@ -322,6 +356,26 @@ public static class SpriteComponents
 /// <summary>Sprites and their Sort Keys, and the Sprite Pool that Extract keeps in step with them.</summary>
 public static class SpritePlugin
 {
+    private static readonly int SortingLayerAt = SpriteComponents.Sorting.Schema.GetField("layer").WordOffset;
+    private static readonly int SortingOrderAt = SpriteComponents.Sorting.Schema.GetField("order").WordOffset;
+    private static readonly int GlobalMatrixAt = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
+    private static readonly int SortKeyHiAt = SpriteComponents.SortKey.Schema.GetField("hi").WordOffset;
+    private static readonly int SortKeyLoAt = SpriteComponents.SortKey.Schema.GetField("lo").WordOffset;
+    private static readonly int VisStateAt = VisibilityComponents.InheritedVisibility.Schema.GetField("state").WordOffset;
+
+    private static readonly int SpriteSourceAt = SpriteComponents.Sprite.Schema.GetField("source").WordOffset;
+    private static readonly int SpriteTextureAt = SpriteComponents.Sprite.Schema.GetField("texture").WordOffset;
+    private static readonly int SpriteImageAt = SpriteComponents.Sprite.Schema.GetField("image").WordOffset;
+    private static readonly int SpriteRectAt = SpriteComponents.Sprite.Schema.GetField("rect").WordOffset;
+    private static readonly uint[] SpriteRectMask = SpriteComponents.Sprite.Schema.GetField("rect").Field.Mask!;
+    private static readonly int SpriteColorAt = SpriteComponents.Sprite.Schema.GetField("color").WordOffset;
+    private static readonly uint[] SpriteColorMask = SpriteComponents.Sprite.Schema.GetField("color").Field.Mask!;
+    private static readonly int SpriteSizeAt = SpriteComponents.Sprite.Schema.GetField("size").WordOffset;
+    private static readonly int SpriteAnchorAt = SpriteComponents.Sprite.Schema.GetField("anchor").WordOffset;
+    private static readonly uint[] SpriteAnchorMask = SpriteComponents.Sprite.Schema.GetField("anchor").Field.Mask!;
+    private static readonly int SpriteFlagsAt = SpriteComponents.Sprite.Schema.GetField("flags").WordOffset;
+    private static readonly int SpriteMaterialAt = SpriteComponents.Sprite.Schema.GetField("material").WordOffset;
+
     public static SystemDefinition KeysSystem { get; } = SystemDefinition.Define(
         "icicle.sort2d.keys",
         on: CoreSchedules.PostUpdate,
@@ -338,19 +392,42 @@ public static class SpritePlugin
         {
             var layers = ctx.World.GetObjectResource<IReadOnlyList<SortingLayer>>(SpriteComponents.SortingLayers);
             var keys = ctx.Query("keys");
-            ctx.Query("sprites").ForEach((entity, row) =>
+            var loc = default(RowLocation);
+            ctx.Query("sprites").ForEachChunk((chunk, from, to) =>
             {
-                var layer = row.GetField<uint>(SpriteComponents.Sorting, "layer");
-                var order = row.GetField<int>(SpriteComponents.Sorting, "order");
-                var matrix = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                var key = SpriteComponents.ComputeSpriteSortKey(layer, order, matrix, layers);
-                var keyRow = keys.Get(entity);
-                if (keyRow is null) return;
-                var curHi = keyRow.GetField<uint>(SpriteComponents.SortKey, "hi");
-                var curLo = keyRow.GetField<uint>(SpriteComponents.SortKey, "lo");
-                if (curHi == key.Hi && curLo == key.Lo) return;
-                keyRow.SetField(SpriteComponents.SortKey, "hi", key.Hi);
-                keyRow.SetField(SpriteComponents.SortKey, "lo", key.Lo);
+                if (!chunk.TryGetColumn(SpriteComponents.Sorting, out var sCol) ||
+                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol) ||
+                    !chunk.TryGetColumn(SpriteComponents.SortKey, out var kCol))
+                {
+                    return;
+                }
+                var ents = chunk.Entities;
+                var su = sCol.Words;
+                var si = sCol.Ints;
+                var gf = gCol.Floats;
+                var ku = kCol.Words;
+                var sStride = sCol.StrideWords;
+                var gStride = gCol.StrideWords;
+                var kStride = kCol.StrideWords;
+                var stamped = false;
+
+                for (var r = from; r < to; r++)
+                {
+                    var sBase = r * sStride;
+                    var layer = su[sBase + SortingLayerAt];
+                    var order = si[sBase + SortingOrderAt];
+                    var key = SpriteComponents.ComputeSpriteSortKey(layer, order, gf.Slice(r * gStride + GlobalMatrixAt, 12), layers);
+                    var kBase = r * kStride;
+                    if (ku[kBase + SortKeyHiAt] == key.Hi && ku[kBase + SortKeyLoAt] == key.Lo)
+                        continue;
+                    if (!stamped)
+                    {
+                        if (!keys.Locate(ents[r], ref loc)) continue;
+                        stamped = true;
+                    }
+                    ku[kBase + SortKeyHiAt] = key.Hi;
+                    ku[kBase + SortKeyLoAt] = key.Lo;
+                }
             });
         });
 
@@ -389,31 +466,54 @@ public static class SpritePlugin
                 if (!alive.Has(e)) pool.Free(e);
             }
 
-            ctx.Query("sprites").ForEach((entity, row) =>
+            ctx.Query("sprites").ForEachChunk((chunk, from, to) =>
             {
-                var state = row.GetField<string>(VisibilityComponents.InheritedVisibility, "state");
-                if (!VisibilityComponents.Drawn(state, hidden, entity))
+                if (!chunk.TryGetColumn(SpriteComponents.Sprite, out var spCol) ||
+                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol) ||
+                    !chunk.TryGetColumn(SpriteComponents.SortKey, out var kCol) ||
+                    !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var vCol))
                 {
-                    pool.Free(entity);
                     return;
                 }
-                var data = new SpriteData
+                var ents = chunk.Entities;
+                var spu = spCol.Words;
+                var spf = spCol.Floats;
+                var gf = gCol.Floats;
+                var ku = kCol.Words;
+                var vu = vCol.Words;
+                var spStride = spCol.StrideWords;
+                var gStride = gCol.StrideWords;
+                var kStride = kCol.StrideWords;
+                var vStride = vCol.StrideWords;
+
+                for (var r = from; r < to; r++)
                 {
-                    Source = row.GetField<string>(SpriteComponents.Sprite, "source"),
-                    Texture = row.GetField<uint>(SpriteComponents.Sprite, "texture"),
-                    Image = row.GetField<uint>(SpriteComponents.Sprite, "image"),
-                    Rect = row.GetField<float[]>(SpriteComponents.Sprite, "rect"),
-                    Color = row.GetField<float[]>(SpriteComponents.Sprite, "color"),
-                    Size = row.GetField<float[]>(SpriteComponents.Sprite, "size"),
-                    Anchor = row.GetField<float[]>(SpriteComponents.Sprite, "anchor"),
-                    Flags = row.GetField<uint>(SpriteComponents.Sprite, "flags"),
-                    Material = row.GetField<uint>(SpriteComponents.Sprite, "material"),
-                };
-                var matrix = row.GetField<float[]>(CoreComponents.GlobalTransform, "matrix");
-                var key = new SortKeyValue(
-                    row.GetField<uint>(SpriteComponents.SortKey, "hi"),
-                    row.GetField<uint>(SpriteComponents.SortKey, "lo"));
-                pool.Write(entity, data, matrix, key);
+                    var entity = ents[r];
+                    if (!VisibilityComponents.Drawn(vu[r * vStride + VisStateAt], hidden, entity))
+                    {
+                        pool.Free(entity);
+                        continue;
+                    }
+                    var spBase = r * spStride;
+                    var kBase = r * kStride;
+                    pool.WriteRaw(
+                        entity,
+                        isImage: spu[spBase + SpriteSourceAt] == 1u,
+                        texture: spu[spBase + SpriteTextureAt],
+                        image: spu[spBase + SpriteImageAt],
+                        rectWords: spu.Slice(spBase + SpriteRectAt, 4),
+                        rectMask: SpriteRectMask,
+                        colorWords: spu.Slice(spBase + SpriteColorAt, 4),
+                        colorMask: SpriteColorMask,
+                        sizeW: spf[spBase + SpriteSizeAt],
+                        sizeH: spf[spBase + SpriteSizeAt + 1],
+                        anchorWords: spu.Slice(spBase + SpriteAnchorAt, 2),
+                        anchorMask: SpriteAnchorMask,
+                        flags: spu[spBase + SpriteFlagsAt],
+                        materialHandle: spu[spBase + SpriteMaterialAt],
+                        transform: gf.Slice(r * gStride + GlobalMatrixAt, 12),
+                        key: new SortKeyValue(ku[kBase + SortKeyHiAt], ku[kBase + SortKeyLoAt]));
+                }
             });
             pool.Sort();
         });
