@@ -64,7 +64,7 @@ jobs:
         with:
           name: test-output
           path: |
-            **/__golden__/*.actual.png
-            **/__golden__/*.diff.png
+            **/Golden/*.actual.png
+            **/Golden/*.diff.png
             **/TestResults/
           if-no-files-found: ignore

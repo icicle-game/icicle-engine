@@ -1,6 +1,5 @@
 <Solution>
   <Folder Name="/src/">
-    <Project Path="src/Icicle.Types/Icicle.Types.csproj" />
     <Project Path="src/Icicle.Core/Icicle.Core.csproj" />
     <Project Path="src/Icicle.Audio/Icicle.Audio.csproj" />
     <Project Path="src/Icicle.Gpu/Icicle.Gpu.csproj" />

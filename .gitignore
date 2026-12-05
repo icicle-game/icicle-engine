@@ -1,5 +1,5 @@
-**/__golden__/*.actual.png
-**/__golden__/*.diff.png
+**/Golden/*.actual.png
+**/Golden/*.diff.png
 .icicle/
 dist/
 node_modules/

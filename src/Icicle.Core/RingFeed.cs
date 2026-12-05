@@ -1,5 +1,3 @@
-using Icicle.Types;
-
 namespace Icicle.Core;
 
 /// <summary>Result of reading records from a <see cref="RingFeed{T}"/>.</summary>

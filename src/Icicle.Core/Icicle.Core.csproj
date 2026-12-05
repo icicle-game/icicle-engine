@@ -1,7 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
   </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="../Icicle.Types/Icicle.Types.csproj" />
-  </ItemGroup>
 </Project>

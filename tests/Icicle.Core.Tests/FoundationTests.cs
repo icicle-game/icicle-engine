@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Types;
 
 namespace Icicle.Core.Tests;
 
@@ -32,19 +31,6 @@ public sealed class FoundationTests
         Assert.Equal("hello", implicitVal.Value);
         Assert.Equal(5, implicitVal.Map(s => s!.Length).Value);
         Assert.True(none.Map(s => s?.Length ?? 0).IsNone);
-    }
-
-    [Fact]
-    public void NullableValueInteroperatesWithNullableAnnotations()
-    {
-        NullableValue<int> nullVal = NullableValue<int>.Null;
-        NullableValue<int> present = 42;
-        Assert.False(nullVal.HasValue);
-        Assert.True(present.HasValue);
-        Assert.Equal(42, present.Value);
-        Assert.Equal(7, nullVal.GetValueOrDefault(7));
-        Assert.Equal(42, present.GetValueOrDefault(7));
-        Assert.NotEqual(nullVal, present);
     }
 
     [Fact]

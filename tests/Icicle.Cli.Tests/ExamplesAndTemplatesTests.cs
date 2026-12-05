@@ -6,18 +6,18 @@ public sealed class ExamplesAndTemplatesTests
 {
     public static TheoryData<string, string?> AllProjects => new()
     {
-        { "templates/2d", "ky63xbsjc3" },
-        { "templates/3d", "ky63xbsjc3" },
-        { "examples/crowd", "p6tp7nj4rd" },
-        { "examples/hello", null },
-        { "examples/orrery", "evp6skhhw0" },
-        { "examples/particles", "bdw6bbt0c9" },
-        { "examples/physics-pile", "rx3ejv012v" },
-        { "examples/realtime-gi", "t6tzh71bc7" },
-        { "examples/showcase", "w1a4hyxtyj" },
-        { "examples/swarm", "st7v2ewyhr" },
-        { "examples/ui-upscale", "zrjyjqbm9p" },
-        { "examples/virtual-geometry", "e832kyftpd" },
+        { "templates/Template2D", "ky63xbsjc3" },
+        { "templates/Template3D", "ky63xbsjc3" },
+        { "examples/Crowd", "p6tp7nj4rd" },
+        { "examples/Hello", null },
+        { "examples/Orrery", "evp6skhhw0" },
+        { "examples/Particles", "bdw6bbt0c9" },
+        { "examples/PhysicsPile", "rx3ejv012v" },
+        { "examples/RealtimeGi", "t6tzh71bc7" },
+        { "examples/Showcase", "w1a4hyxtyj" },
+        { "examples/Swarm", "st7v2ewyhr" },
+        { "examples/UiUpscale", "zrjyjqbm9p" },
+        { "examples/VirtualGeometry", "e832kyftpd" },
     };
 
     private static string RepoRoot()
@@ -35,10 +35,10 @@ public sealed class ExamplesAndTemplatesTests
         Assert.True(Directory.Exists(projectDir), $"Missing project directory: {relativeDir}");
         Assert.True(File.Exists(Path.Combine(projectDir, "project.icicle")), $"Missing project.icicle: {relativeDir}");
 
-        var gameCs = Path.Combine(projectDir, "src", "game.cs");
-        var gameUid = Path.Combine(projectDir, "src", "game.cs.uid");
-        Assert.True(File.Exists(gameCs), $"Missing src/game.cs: {relativeDir}");
-        Assert.True(File.Exists(gameUid), $"Missing src/game.cs.uid: {relativeDir}");
+        var gameCs = Path.Combine(projectDir, "src", "Game.cs");
+        var gameUid = Path.Combine(projectDir, "src", "Game.cs.uid");
+        Assert.True(File.Exists(gameCs), $"Missing src/Game.cs: {relativeDir}");
+        Assert.True(File.Exists(gameUid), $"Missing src/Game.cs.uid: {relativeDir}");
         Assert.False(File.Exists(Path.Combine(projectDir, "src", "game.ts")), $"Legacy src/game.ts remains in {relativeDir}");
         Assert.False(File.Exists(Path.Combine(projectDir, "src", "main.ts")), $"Legacy src/main.ts remains in {relativeDir}");
         Assert.False(File.Exists(Path.Combine(projectDir, "src", "main.ts.uid")), $"Legacy src/main.ts.uid remains in {relativeDir}");
@@ -61,7 +61,7 @@ public sealed class ExamplesAndTemplatesTests
     {
         var projectDir = Path.Combine(RepoRoot(), relativeDir);
         var codeDir = Path.Combine(projectDir, "src");
-        var entry = Path.Combine(codeDir, "game.cs");
+        var entry = Path.Combine(codeDir, "Game.cs");
 
         using var revision = RoslynGameLoader.Load(codeDir, entry);
         Assert.NotNull(revision.Plugin);
@@ -74,7 +74,7 @@ public sealed class ExamplesAndTemplatesTests
     {
         var projectDir = Path.Combine(RepoRoot(), relativeDir);
         var codeDir = Path.Combine(projectDir, "src");
-        var entry = Path.Combine(codeDir, "game.cs");
+        var entry = Path.Combine(codeDir, "Game.cs");
         var sources = Publish.CollectCSharpSources(codeDir);
 
         Assert.Contains(entry, sources, StringComparer.Ordinal);

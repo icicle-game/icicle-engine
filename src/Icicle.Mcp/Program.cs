@@ -408,8 +408,8 @@ public static partial class Program
     {
         var width = FlagDocs.Max(static f => f.Label.Length) + 2;
         var sb = new StringBuilder();
-        sb.Append("Usage: icicle-mcp <projectDir | game.cs> [flags]\n");
-        sb.Append("       icicle-mcp --url <endpoint> [projectDir | game.cs] [flags]\n");
+        sb.Append("Usage: icicle-mcp <projectDir | Game.cs> [flags]\n");
+        sb.Append("       icicle-mcp --url <endpoint> [projectDir | Game.cs] [flags]\n");
         foreach (var doc in FlagDocs)
         {
             sb.Append("  ");

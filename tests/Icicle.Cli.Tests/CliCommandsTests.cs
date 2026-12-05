@@ -357,6 +357,7 @@ public sealed class CliCommandsTests : IDisposable
         Assert.False(File.Exists(Path.Combine(outShowcase, "package.json")));
         Assert.False(File.Exists(Path.Combine(outShowcase, "vite.config.ts")));
         Assert.False(Directory.Exists(Path.Combine(outShowcase, ".tsbuild")));
+        Assert.False(Directory.Exists(Path.Combine(outShowcase, "Golden")));
         Assert.False(Directory.Exists(Path.Combine(outShowcase, "__golden__")));
 
         // Rejects non-empty dir and unknown template with suggestion.

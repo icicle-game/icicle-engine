@@ -7,10 +7,9 @@ public sealed class PackageGraphTests
 {
     private static readonly Dictionary<string, string[]> AllowedEdges = new(StringComparer.Ordinal)
     {
-        ["Icicle.Types"] = [],
-        ["Icicle.Core"] = ["Icicle.Types"],
+        ["Icicle.Core"] = [],
         ["Icicle.Audio"] = ["Icicle.Core"],
-        ["Icicle.Gpu"] = ["Icicle.Types"],
+        ["Icicle.Gpu"] = [],
         ["Icicle.Text"] = ["Icicle.Core"],
         ["Icicle.Render"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Text"],
         ["Icicle.UI"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text"],
@@ -48,6 +47,21 @@ public sealed class PackageGraphTests
     private static readonly Regex DocRefInCommentRegex = new(
         @"\b(ADR-\d{4}|Fixes\s+#\d+|issue_\d+_|See\s+docs/)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex PascalCaseSegmentRegex = new(
+        @"^[A-Z][A-Za-z0-9]*(\.[A-Z][A-Za-z0-9]*)*$",
+        RegexOptions.Compiled);
+
+    private static readonly HashSet<string> NonCodeDirectoryNames = new(StringComparer.Ordinal)
+    {
+        "bin",
+        "obj",
+        ".icicle",
+        ".vscode",
+        "wwwroot",
+        "assets",
+        "Fonts",
+    };
 
     private static string FindRepoRoot()
     {
@@ -125,7 +139,6 @@ public sealed class PackageGraphTests
     }
 
     [Theory]
-    [InlineData("Icicle.Types")]
     [InlineData("Icicle.Core")]
     [InlineData("Icicle.Gpu")]
     [InlineData("Icicle.Audio")]
@@ -278,6 +291,51 @@ public sealed class PackageGraphTests
         {
             if (project == "Icicle.WebRunner") continue;
             Assert.Contains($"src/{project}/{project}.csproj", slnx, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void CSharpFilesAndCodeDirectoriesUsePascalCase()
+    {
+        var root = FindRepoRoot();
+        var problems = new List<string>();
+
+        foreach (var top in new[] { "src", "tests", "templates", "examples" })
+        {
+            var topDir = Path.Combine(root, top);
+            if (!Directory.Exists(topDir)) continue;
+            var allowProjectSrcRoot = top is "templates" or "examples";
+            CheckNamingTree(root, topDir, depth: 0, allowProjectSrcRoot, problems);
+        }
+
+        Assert.Empty(problems);
+    }
+
+    private static void CheckNamingTree(
+        string repoRoot,
+        string dir,
+        int depth,
+        bool allowProjectSrcRoot,
+        List<string> problems)
+    {
+        foreach (var file in Directory.EnumerateFiles(dir, "*.cs"))
+        {
+            var stem = Path.GetFileNameWithoutExtension(file);
+            if (!PascalCaseSegmentRegex.IsMatch(stem))
+                problems.Add($"{Path.GetRelativePath(repoRoot, file)} is not PascalCase");
+        }
+
+        foreach (var sub in Directory.EnumerateDirectories(dir))
+        {
+            var name = Path.GetFileName(sub);
+            if (NonCodeDirectoryNames.Contains(name))
+                continue;
+
+            var isProjectSrcRoot = allowProjectSrcRoot && depth == 1 && name == "src";
+            if (!isProjectSrcRoot && !PascalCaseSegmentRegex.IsMatch(name))
+                problems.Add($"{Path.GetRelativePath(repoRoot, sub)}/ is not PascalCase");
+
+            CheckNamingTree(repoRoot, sub, depth + 1, allowProjectSrcRoot, problems);
         }
     }
 }

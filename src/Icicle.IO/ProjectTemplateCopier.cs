@@ -53,9 +53,11 @@ public static class ProjectTemplateCopier
     {
         ".icicle",
         "dist",
+        "release",
         "node_modules",
         "bin",
         "obj",
+        "Golden",
         "__golden__",
     };
 
@@ -84,10 +86,10 @@ public static class ProjectTemplateCopier
 
     private const string GitIgnoreContent =
         ".icicle/\n" +
-        "dist/\n" +
-        "node_modules/\n" +
         "bin/\n" +
-        "obj/\n";
+        "obj/\n" +
+        "dist/\n" +
+        "release/\n";
 
     private const string VsCodeSettingsContent =
         "{\n" +
@@ -101,14 +103,6 @@ public static class ProjectTemplateCopier
         "    \"*.import\": \"toml\",\n" +
         "    \"*.uid\": \"toml\"\n" +
         "  }\n" +
-        "}\n";
-
-    private const string StandaloneTsconfigContent =
-        "{\n" +
-        "  \"extends\": \"./.icicle/tsconfig.json\",\n" +
-        "  \"include\": [\n" +
-        "    \"src\"\n" +
-        "  ]\n" +
         "}\n";
 
     /// <summary>Lists sorted Project Template names under <paramref name="root"/>.</summary>
@@ -126,7 +120,7 @@ public static class ProjectTemplateCopier
     public static IReadOnlyList<string> ListProjectTemplates(IReadOnlyList<string> roots)
     {
         ArgumentNullException.ThrowIfNull(roots);
-        var sources = ResolveTemplateSources(roots);
+        var (sources, _) = ResolveTemplateSources(roots);
         return SortedKeys(sources);
     }
 
@@ -158,17 +152,15 @@ public static class ProjectTemplateCopier
         ArgumentException.ThrowIfNullOrEmpty(targetDir);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var sources = ResolveTemplateSources(roots);
-        if (!sources.TryGetValue(template, out var source))
+        var (sources, aliases) = ResolveTemplateSources(roots);
+        if (!aliases.TryGetValue(template, out var source))
             return CopyProjectTemplateResult.BadTemplate(SortedKeys(sources));
 
         var dest = Path.GetFullPath(targetDir);
         if (File.Exists(dest) || (Directory.Exists(dest) && Directory.EnumerateFileSystemEntries(dest).Any()))
             return CopyProjectTemplateResult.NotEmpty();
 
-        var hasPackageJson = File.Exists(Path.Combine(source, "package.json"));
-        var hasCsproj = HasTopLevelCsproj(source);
-        var stripMonorepo = hasPackageJson || hasCsproj;
+        var stripMonorepo = File.Exists(Path.Combine(source, "package.json")) || HasTopLevelCsproj(source);
 
         Directory.CreateDirectory(dest);
         CopyDirectoryFiltered(source, dest, isRootLevel: true, stripMonorepo, cancellationToken);
@@ -178,16 +170,15 @@ public static class ProjectTemplateCopier
             await WriteStandaloneFileAsync(dest, ".gitattributes", GitAttributesContent, cancellationToken).ConfigureAwait(false);
             await WriteStandaloneFileAsync(dest, ".gitignore", GitIgnoreContent, cancellationToken).ConfigureAwait(false);
             await WriteStandaloneFileAsync(dest, Path.Combine(".vscode", "settings.json"), VsCodeSettingsContent, cancellationToken).ConfigureAwait(false);
-            if (hasPackageJson)
-                await WriteStandaloneFileAsync(dest, "tsconfig.json", StandaloneTsconfigContent, cancellationToken).ConfigureAwait(false);
         }
 
         return CopyProjectTemplateResult.Ok(dest);
     }
 
-    private static Dictionary<string, string> ResolveTemplateSources(IReadOnlyList<string> roots)
+    private static (Dictionary<string, string> Sources, Dictionary<string, string> Aliases) ResolveTemplateSources(IReadOnlyList<string> roots)
     {
-        var found = new Dictionary<string, string>(StringComparer.Ordinal);
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal);
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var root in roots)
         {
             if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
@@ -196,7 +187,7 @@ public static class ProjectTemplateCopier
             IEnumerable<string> subdirs;
             try
             {
-                subdirs = Directory.EnumerateDirectories(root);
+                subdirs = Directory.EnumerateDirectories(root).OrderBy(static d => d, StringComparer.Ordinal);
             }
             catch (DirectoryNotFoundException)
             {
@@ -206,14 +197,50 @@ public static class ProjectTemplateCopier
             foreach (var dir in subdirs)
             {
                 var name = Path.GetFileName(dir);
-                if (string.IsNullOrEmpty(name) || found.ContainsKey(name))
+                if (string.IsNullOrEmpty(name))
                     continue;
-                if (IsTemplateDir(dir))
-                    found.Add(name, dir);
+                var slug = ToTemplateSlug(name);
+                if (sources.ContainsKey(slug) || !IsTemplateDir(dir))
+                    continue;
+                sources.Add(slug, dir);
+                aliases.TryAdd(slug, dir);
+                aliases.TryAdd(name, dir);
             }
         }
 
-        return found;
+        return (sources, aliases);
+    }
+
+    private static string ToTemplateSlug(string name)
+    {
+        var span = name.AsSpan();
+        if (span.StartsWith("Template", StringComparison.Ordinal) &&
+            span.Length > 8 &&
+            char.IsAsciiDigit(span[8]))
+        {
+            span = span[8..];
+        }
+
+        var sb = new StringBuilder(span.Length + 4);
+        for (var i = 0; i < span.Length; i++)
+        {
+            var c = span[i];
+            if (char.IsAsciiLetterUpper(c))
+            {
+                if (i > 0 && (char.IsAsciiLetterLower(span[i - 1]) ||
+                    (char.IsAsciiLetterUpper(span[i - 1]) && i + 1 < span.Length && char.IsAsciiLetterLower(span[i + 1]))))
+                {
+                    sb.Append('-');
+                }
+                sb.Append(char.ToLowerInvariant(c));
+            }
+            else
+            {
+                sb.Append(c);
+            }
+        }
+
+        return sb.ToString();
     }
 
     private static bool IsTemplateDir(string dir) =>

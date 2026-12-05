@@ -250,7 +250,7 @@ public sealed class IoTests : IDisposable
         await Write("m/hero.glb", "glTF");
         await Write("m/hero.glb.import", "id = \"hera1aaaaa\"\n");
         await Write("m/bare.glb.import", "sdfResolution = 0\n");
-        await Write("src/game.cs.uid", "id = \"game1aaaaa\"\n");
+        await Write("src/Game.cs.uid", "id = \"game1aaaaa\"\n");
         await Write("a.note", "id = \"nate1aaaaa\"\n");
         await Write("a.level", "id = \"gate1aaaaa\"\n");
         await Write(".icicle/b.scene", "id = \"bbbb1aaaaa\"\n");
@@ -261,7 +261,7 @@ public sealed class IoTests : IDisposable
         var scanner = new AssetIdScanner(dir);
         Assert.Contains(("a.level", "gate1aaaaa"), scanner.Scan([".scene", ".level"]));
         Assert.Equal(
-            [("a.scene", "aaaa1aaaaa"), ("m/hero.glb", "hera1aaaaa"), ("src/game.cs", "game1aaaaa")],
+            [("a.scene", "aaaa1aaaaa"), ("m/hero.glb", "hera1aaaaa"), ("src/Game.cs", "game1aaaaa")],
             scanner.Scan([".scene"]));
 
         // Restricted subdirectory scanner only visits listed roots.
@@ -281,7 +281,7 @@ public sealed class IoTests : IDisposable
         File.Delete(Path.Combine(dir, "m", "hero.glb.import"));
 
         Assert.Equal(
-            [("a.scene", "aaaa2aaaaa"), ("m/bare.glb", "bare1aaaaa"), ("src/game.cs", "game1aaaaa")],
+            [("a.scene", "aaaa2aaaaa"), ("m/bare.glb", "bare1aaaaa"), ("src/Game.cs", "game1aaaaa")],
             scanner.Scan([".scene"]));
     }
 
@@ -805,7 +805,7 @@ public sealed class IoTests : IDisposable
 
         Assert.Empty(ProjectTemplateCopier.ListProjectTemplates(Path.Combine(baseDir, "missing")));
 
-        await Seed(Path.Combine(templates, "3d"), "project.icicle", "src/Game.cs", ".icicle/cache", "dist/out.js", "node_modules/dep/x.js", "bin/Debug/a.dll", "obj/Debug/a.cache");
+        await Seed(Path.Combine(templates, "3d"), "project.icicle", "src/Game.cs", ".icicle/cache", "dist/out.js", "release/app", "node_modules/dep/x.js", "bin/Debug/a.dll", "obj/Debug/a.cache");
         await Seed(Path.Combine(templates, "2d"), "project.icicle");
         await File.WriteAllTextAsync(Path.Combine(templates, "README.md"), "ignore");
 
@@ -838,14 +838,15 @@ public sealed class IoTests : IDisposable
             "bin/Release/p.dll",
             "obj/Release/p.cache",
             "scripts/tool.cs",
-            "__golden__/shot.png");
+            "Golden/shot.png",
+            "__golden__/legacy.png");
 
         string[] roots = [templates, examples];
         Assert.Equal(["2d", "3d", "particles", "physics"], ProjectTemplateCopier.ListProjectTemplates(roots));
 
         // Bad or escaping template names do not create targetDir.
         var badTarget = Path.Combine(baseDir, "never-created");
-        foreach (var bad in new[] { "", ".", "..", "3D", "../templates/3d", "3d/../2d", Path.Combine(templates, "3d") })
+        foreach (var bad in new[] { "", ".", "..", "missing", "../templates/3d", "3d/../2d", Path.Combine(templates, "3d") })
         {
             var res = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, bad, badTarget);
             Assert.False(res.IsOk);
@@ -875,12 +876,12 @@ public sealed class IoTests : IDisposable
         Directory.CreateDirectory(emptyDir);
         Assert.True((await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, "2d", emptyDir)).IsOk);
 
-        // Monorepo TS example is sanitized and receives standalone dotfiles + tsconfig.json.
+        // Monorepo example with legacy package.json is sanitized and receives standalone dotfiles without tsconfig.json.
         var destParticles = Path.Combine(baseDir, "out-particles");
         var okParticles = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, "particles", destParticles);
         Assert.True(okParticles.IsOk);
         Assert.Equal(
-            [".gitattributes", ".gitignore", ".vscode", "assets", "project.icicle", "src", "tsconfig.json"],
+            [".gitattributes", ".gitignore", ".vscode", "assets", "project.icicle", "src"],
             new DirectoryInfo(destParticles).GetFileSystemInfos().Select(e => e.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
 
         var gitattributes = await File.ReadAllTextAsync(Path.Combine(destParticles, ".gitattributes"));
@@ -892,6 +893,9 @@ public sealed class IoTests : IDisposable
         Assert.Contains(".icicle/\n", gitignore, StringComparison.Ordinal);
         Assert.Contains("bin/\n", gitignore, StringComparison.Ordinal);
         Assert.Contains("obj/\n", gitignore, StringComparison.Ordinal);
+        Assert.Contains("dist/\n", gitignore, StringComparison.Ordinal);
+        Assert.Contains("release/\n", gitignore, StringComparison.Ordinal);
+        Assert.DoesNotContain("node_modules/", gitignore, StringComparison.Ordinal);
 
         // Monorepo .NET example strips *.csproj and does not emit tsconfig.json.
         var destPhysics = Path.Combine(baseDir, "out-physics");
@@ -900,5 +904,55 @@ public sealed class IoTests : IDisposable
         Assert.Equal(
             [".gitattributes", ".gitignore", ".vscode", "project.icicle", "src"],
             new DirectoryInfo(destPhysics).GetFileSystemInfos().Select(e => e.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public async Task ProjectTemplateCopierMapsPascalCaseDirectoriesToCanonicalSlugsAndAcceptsCaseInsensitiveAliases()
+    {
+        var baseDir = CreateTempDir("icicle-io-slugs-");
+        var templates = Path.Combine(baseDir, "templates");
+        var examples = Path.Combine(baseDir, "examples");
+
+        static async Task Seed(string root, params string[] relPaths)
+        {
+            foreach (var rel in relPaths)
+            {
+                var full = Path.Combine(root, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                await File.WriteAllTextAsync(full, rel);
+            }
+        }
+
+        await Seed(Path.Combine(templates, "Template2D"), "project.icicle", "src/Game.cs");
+        await Seed(Path.Combine(templates, "Template3D"), "project.icicle", "src/Game.cs", "Golden/ref.png", "__golden__/old.png", "release/out");
+        await Seed(Path.Combine(templates, "TemplateCustom"), "project.icicle");
+        await Seed(Path.Combine(examples, "3d"), "project.icicle", "from-examples.txt");
+        foreach (var ex in new[] { "Crowd", "Hello", "Orrery", "Particles", "PhysicsPile", "RealtimeGi", "Showcase", "Swarm", "UiUpscale", "VirtualGeometry" })
+            await Seed(Path.Combine(examples, ex), "project.icicle", "src/Game.cs", "Golden/shot.png");
+
+        string[] roots = [templates, examples];
+        Assert.Equal(
+            ["2d", "3d", "crowd", "hello", "orrery", "particles", "physics-pile", "realtime-gi", "showcase", "swarm", "template-custom", "ui-upscale", "virtual-geometry"],
+            ProjectTemplateCopier.ListProjectTemplates(roots));
+
+        foreach (var (alias, index) in new[] { "3d", "3D", "Template3D", "template3d" }.Select((a, i) => (a, i)))
+        {
+            var dest = Path.Combine(baseDir, $"out-3d-{index}");
+            var res = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, alias, dest);
+            Assert.True(res.IsOk, $"Expected alias '{alias}' to succeed.");
+            Assert.False(File.Exists(Path.Combine(dest, "from-examples.txt")));
+            Assert.False(Directory.Exists(Path.Combine(dest, "Golden")));
+            Assert.False(Directory.Exists(Path.Combine(dest, "__golden__")));
+            Assert.False(Directory.Exists(Path.Combine(dest, "release")));
+        }
+
+        foreach (var (alias, index) in new[] { "physics-pile", "PHYSICS-PILE", "PhysicsPile", "physicspile" }.Select((a, i) => (a, i)))
+        {
+            var dest = Path.Combine(baseDir, $"out-pp-{index}");
+            var res = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, alias, dest);
+            Assert.True(res.IsOk, $"Expected alias '{alias}' to succeed.");
+            Assert.True(File.Exists(Path.Combine(dest, "src", "Game.cs")));
+            Assert.False(Directory.Exists(Path.Combine(dest, "Golden")));
+        }
     }
 }

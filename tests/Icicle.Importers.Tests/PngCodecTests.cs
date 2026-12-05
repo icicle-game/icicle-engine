@@ -147,11 +147,11 @@ public sealed class PngCodecTests
     {
         string root = TestHelpers.FindRepoRoot();
         var files = new List<string>();
-        files.AddRange(Directory.GetFiles(Path.Combine(root, "examples", "particles", "assets", "textures"), "*.png"));
-        files.AddRange(Directory.GetFiles(Path.Combine(root, "examples", "showcase", "assets", "textures"), "*.png"));
+        files.AddRange(Directory.GetFiles(Path.Combine(root, "examples", "Particles", "assets", "textures"), "*.png"));
+        files.AddRange(Directory.GetFiles(Path.Combine(root, "examples", "Showcase", "assets", "textures"), "*.png"));
         foreach (string exampleDir in Directory.GetDirectories(Path.Combine(root, "examples")))
         {
-            string goldenDir = Path.Combine(exampleDir, "__golden__");
+            string goldenDir = Path.Combine(exampleDir, "Golden");
             if (Directory.Exists(goldenDir))
                 files.AddRange(Directory.GetFiles(goldenDir, "*.png"));
         }

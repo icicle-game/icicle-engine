@@ -461,7 +461,7 @@ public static partial class Launch
     public static string GameOf(IReadOnlyList<string> positionals)
     {
         if (positionals.Count == 0)
-            throw UsageError("Name the Game module or Project directory, as in `icicle run game.cs`.");
+            throw UsageError("Name the Game module or Project directory, as in `icicle run Game.cs`.");
         if (positionals.Count > 1)
             throw UsageError($"Unexpected arguments after the Game: {string.Join(' ', positionals.Skip(1))}.");
         return positionals[0];

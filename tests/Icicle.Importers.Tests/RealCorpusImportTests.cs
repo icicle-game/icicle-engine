@@ -33,7 +33,7 @@ public sealed class RealCorpusImportTests
     {
         string root = TestHelpers.FindRepoRoot();
         var data = new TheoryData<string>();
-        foreach (string rel in new[] { "templates/3d/assets/models/cube.glb", "tests/Icicle.Importers.Tests/Fixtures/mikktspace-reference.glb" })
+        foreach (string rel in new[] { "templates/Template3D/assets/models/cube.glb", "tests/Icicle.Importers.Tests/Fixtures/mikktspace-reference.glb" })
         {
             if (File.Exists(Path.Combine(root, rel)))
                 data.Add(rel);

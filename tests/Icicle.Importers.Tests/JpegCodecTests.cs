@@ -6,7 +6,7 @@ public sealed class JpegCodecTests
 {
     private static byte[] ReadFixture(string name)
     {
-        string path = Path.Combine(TestHelpers.FindRepoRoot(), "tests", "Icicle.Importers.Tests", "Fixtures", "jpeg", $"{name}.jpg");
+        string path = Path.Combine(TestHelpers.FindRepoRoot(), "tests", "Icicle.Importers.Tests", "Fixtures", "Jpeg", $"{name}.jpg");
         return File.ReadAllBytes(path);
     }
 

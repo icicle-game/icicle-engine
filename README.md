@@ -53,7 +53,7 @@ dotnet run --project src/Icicle.Cli -- editor my-game --serve --http 127.0.0.1:0
 dotnet run --project src/Icicle.Cli -- desktop my-game
 
 # Run a headless deterministic script with GPU screenshots
-dotnet run --project src/Icicle.Cli -- run examples/showcase --script examples/showcase/checks.run
+dotnet run --project src/Icicle.Cli -- run examples/Showcase --script examples/Showcase/checks.run
 
 # Publish a standalone NativeAOT Desktop executable or static Mono browser-wasm Web bundle
 dotnet run --project src/Icicle.Cli -- publish my-game --target desktop
@@ -79,7 +79,6 @@ dotnet run --project src/Icicle.Mcp -- --url auto my-game
 
 | Project | Role |
 | --- | --- |
-| `Icicle.Types` | Shared option/nullable value types (`Optional<T>`, `NullableValue<T>`) |
 | `Icicle.Core` | 16B-aligned SoA ECS (`World`/`Archetype`/`Chunk`), Schedules, SIMD `Transform`, TOML 1.0, Assets, Scenes, Volumes, Animation/VRM, WL `WorldHash`, JSON-RPC 2.0 Inspection Protocol |
 | `Icicle.Gpu` | Platform-neutral WebGPU abstractions, `PipelineCache`, `RenderGraph` |
 | `Icicle.WebGpu.Native` | Zero-overhead `[LibraryImport]` P/Invoke backend for `libicicle_webgpu` / `wgpu-native` |

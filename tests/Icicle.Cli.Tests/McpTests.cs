@@ -918,7 +918,7 @@ public sealed class McpTests : IDisposable
         Assert.Equal(0, code);
         Assert.Equal(string.Empty, stderr.ToString());
         var text = stdout.ToString();
-        Assert.Contains("Usage: icicle-mcp <projectDir | game.cs> [flags]", text, StringComparison.Ordinal);
+        Assert.Contains("Usage: icicle-mcp <projectDir | Game.cs> [flags]", text, StringComparison.Ordinal);
         foreach (var flag in new[] { "--url", "--read-only", "--timeout", "--mode", "--without", "--config", "--scene", "--assets", "--seed", "--executor", "--threads", "--adapter" })
             Assert.Contains(flag, text, StringComparison.Ordinal);
     }

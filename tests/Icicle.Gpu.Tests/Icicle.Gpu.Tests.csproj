@@ -9,7 +9,6 @@
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/Icicle.Types/Icicle.Types.csproj" />
     <ProjectReference Include="../../src/Icicle.Gpu/Icicle.Gpu.csproj" />
     <ProjectReference Include="../../src/Icicle.WebGpu.Native/Icicle.WebGpu.Native.csproj" />
   </ItemGroup>

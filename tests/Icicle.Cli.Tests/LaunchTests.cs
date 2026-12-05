@@ -74,7 +74,7 @@ public sealed class LaunchTests : IDisposable
     [Fact]
     public void ConfigureAliasMatchesConfigAndThreadsPicksParallel()
     {
-        var parsed = Launch.ParseRun(["game.cs", "--configure", """game={"k":9}""", "--threads", "4"]).Options;
+        var parsed = Launch.ParseRun(["Game.cs", "--configure", """game={"k":9}""", "--threads", "4"]).Options;
         Assert.Equal(9, parsed.Configure!["game"]["k"]!.GetValue<int>());
         Assert.Equal(ExecutorMode.Parallel, parsed.ExecutorMode);
         Assert.Equal(4, parsed.Threads);
@@ -84,7 +84,7 @@ public sealed class LaunchTests : IDisposable
     public void RunOwnFlagsParseCorrectly()
     {
         var parsed = Launch.ParseRun([
-            "game.cs",
+            "Game.cs",
             "--frames", "12",
             "--dt", "1/4",
             "--shot", "0",

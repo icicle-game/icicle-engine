@@ -60,18 +60,18 @@ public static class CliApp
 
     private static readonly CommandDef[] CommandList =
     [
-        new("run", "<game.cs | projectDir> [flags]", "Runs a Game headless and prints its Run Result.", Launch.RunFlags, RunCommandAsync),
-        new("serve", "<game.cs | projectDir> [flags]", "Serves a Game's Inspection Protocol over stdio, or HTTP with --http; it starts paused.", Launch.ServeFlags, ServeCommandAsync),
+        new("run", "<Game.cs | projectDir> [flags]", "Runs a Game headless and prints its Run Result.", Launch.RunFlags, RunCommandAsync),
+        new("serve", "<Game.cs | projectDir> [flags]", "Serves a Game's Inspection Protocol over stdio, or HTTP with --http; it starts paused.", Launch.ServeFlags, ServeCommandAsync),
         new("rpc", "<method> [params JSON] [flags]", "Calls one method of a served App.", Launch.RpcFlags, RpcCommandAsync),
-        new("schema", "<game.cs | projectDir> [flags]", "Prints a Game's Registry, Scene, and RPC schemas.", Launch.SchemaFlags, SchemaCommandAsync),
+        new("schema", "<Game.cs | projectDir> [flags]", "Prints a Game's Registry, Scene, and RPC schemas.", Launch.SchemaFlags, SchemaCommandAsync),
         new("diff", "<a.json | dirA> <b.json | dirB>", "Names the first frame two --hash-every Run Results or run output directories part at.", null, DiffCommandAsync),
         new("bake", "[projectDir] [flags]", "Bakes a Project's Assets for release.", Launch.BakeFlags, BakeCommandAsync),
         new("publish", "[projectDir] [flags]", "Publishes a Project as a standalone desktop bundle or a static web bundle.", Launch.PublishFlags, PublishCommandAsync),
         new("preview", "[dir] [flags]", "Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBuffer.", Launch.PreviewFlags, PreviewCommandAsync),
         new("ids", "[projectDir] [--list | --check | --fix]", "Gives each file of a Project an Asset Id, and refers by it where a file refers by path.", Launch.IdsFlags, IdsCommandAsync),
         new("new", "<dir> [flags]", "Creates a Project from a Project Template.", Launch.NewFlags, NewCommandAsync),
-        new("desktop", "<game.cs | projectDir> [flags]", "Runs a Game in a native window.", Launch.DesktopFlags, DesktopCommandAsync),
-        new("editor", "[projectDir | game.cs] [flags]", "Opens the Editor, main in Edit Mode, on the Start Screen without a Project.\nInput methods work on X11 only: not on native Wayland, Windows or macOS.", Launch.EditorFlags, EditorCommandAsync),
+        new("desktop", "<Game.cs | projectDir> [flags]", "Runs a Game in a native window.", Launch.DesktopFlags, DesktopCommandAsync),
+        new("editor", "[projectDir | Game.cs] [flags]", "Opens the Editor, main in Edit Mode, on the Start Screen without a Project.\nInput methods work on X11 only: not on native Wayland, Windows or macOS.", Launch.EditorFlags, EditorCommandAsync),
         new("editor-shot", "<projectDir> | --demo --out <dir> [flags]", "Runs main and the Editor App headlessly, sets each named state via RPC, and writes screenshots to --out.", Launch.EditorShotFlags, EditorShotCommandAsync),
         new("theme", "list [--json] | check <id | file.toml> [--json] | init <id> [flags]", "Lists, checks, or creates Themes.", Launch.ThemeFlags, ThemeCommandAsync),
     ];

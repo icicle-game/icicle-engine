@@ -1,5 +1,3 @@
-using Icicle.Types;
-
 namespace Icicle.Core;
 
 public readonly record struct ScreenColor(float R, float G, float B)
