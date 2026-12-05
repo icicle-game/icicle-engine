@@ -1,6 +1,6 @@
 using System.Numerics;
 using Icicle.Core;
-using Icicle.Physics.Bepu;
+using Icicle.Physics.Jolt;
 
 namespace Icicle.Physics.Tests;
 
@@ -14,7 +14,7 @@ public sealed class PhysicsCoreTests
             ["workerThreads"] = workerThreads,
         };
         var app = App.Create(new AppOptions(
-            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, (BepuPhysicsPlugin.Instance, cfg)],
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, (JoltPhysicsPlugin.Instance, cfg)],
             Mode: mode,
             ExecutorMode: ExecutorMode.Single));
         await app.StartAsync();

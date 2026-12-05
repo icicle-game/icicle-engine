@@ -1,7 +1,7 @@
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Physics.Bepu;
+using Icicle.Physics.Jolt;
 
 namespace Icicle.Physics.Tests;
 
@@ -14,7 +14,7 @@ public sealed class PhysicsInteractionTests
             [
                 TransformPlugin.Instance,
                 VolumePlugin.Instance,
-                (BepuPhysicsPlugin.Instance, new JsonObject { ["interpolate"] = interpolate }),
+                (JoltPhysicsPlugin.Instance, new JsonObject { ["interpolate"] = interpolate }),
             ],
             ExecutorMode: ExecutorMode.Single));
         await app.StartAsync();

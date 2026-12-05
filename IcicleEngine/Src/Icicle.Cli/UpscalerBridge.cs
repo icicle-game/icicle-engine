@@ -2,7 +2,7 @@ using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Importers;
 using Icicle.Physics;
-using Icicle.Physics.Bepu;
+using Icicle.Physics.Jolt;
 using Icicle.Render.Extract;
 using Icicle.UI;
 
@@ -21,7 +21,7 @@ public static class CliEnginePlugins
                 ImportersPlugin.Instance,
                 AudioPlugin.Instance,
                 PhysicsPlugin.Instance,
-                BepuPhysicsPlugin.Instance,
+                JoltPhysicsPlugin.Instance,
                 UiPlugin.Plugin,
             ]),
     ];

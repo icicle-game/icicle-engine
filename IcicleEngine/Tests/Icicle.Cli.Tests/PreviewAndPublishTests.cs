@@ -276,7 +276,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.DoesNotContain("Icicle.Text.Fonts.csproj", leanWeb);
         Assert.DoesNotContain("Icicle.Audio.csproj", leanWeb);
         Assert.DoesNotContain("Icicle.Physics.csproj", leanWeb);
-        Assert.DoesNotContain("Icicle.Physics.Bepu.csproj", leanWeb);
+        Assert.DoesNotContain("Icicle.Physics.Jolt.csproj", leanWeb);
 
         var withFonts = Publish.DetectFeatures(sources, assetsDir, includeFonts: true);
         Assert.True(withFonts.Fonts);
@@ -346,9 +346,11 @@ public sealed class PreviewAndPublishTests : IDisposable
         foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text" })
             Assert.True(File.Exists(Path.Combine(result.OutputDir, Publish.SharedLibFileName(lib))));
         Assert.False(File.Exists(Path.Combine(result.OutputDir, Publish.SharedLibFileName("icicle_webgpu"))));
+        Assert.False(File.Exists(Path.Combine(result.OutputDir, Publish.SharedLibFileName("icicle_jolt"))));
         Assert.True(Directory.Exists(Path.Combine(result.OutputDir, "LICENSES")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "GLFW-Zlib.txt")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "FTL.txt")));
+        Assert.False(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "JoltPhysics-MIT.txt")));
         // PublishAot is scoped to the generated entry .csproj so NuGet restore does not propagate it to netstandard2.0 analyzers.
         Assert.DoesNotContain("-p:PublishAot=true", capturedArgs!);
         Assert.Contains("-p:IcicleExcludeRoslyn=true", capturedArgs!);
@@ -408,6 +410,10 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.False(File.Exists(Path.Combine(result.OutputDir, "icicle-text.wasm")));
         Assert.False(File.Exists(Path.Combine(result.OutputDir, "icicle-text.wasm.br")));
         Assert.False(File.Exists(Path.Combine(result.OutputDir, "icicle-text.wasm.gz")));
+        Assert.False(File.Exists(Path.Combine(result.OutputDir, "icicle-jolt.wasm")));
+        Assert.False(File.Exists(Path.Combine(result.OutputDir, "icicle-jolt.wasm.br")));
+        Assert.False(File.Exists(Path.Combine(result.OutputDir, "icicle-jolt.wasm.gz")));
+        Assert.False(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "JoltPhysics-MIT.txt")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "_framework", "dotnet.js")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "baked", "manifest.json")));
@@ -632,6 +638,119 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.False(File.Exists(Path.Combine(singleRes.OutputDir, "worker.js")));
         Assert.False(File.Exists(Path.Combine(singleRes.OutputDir, "worker.js.br")));
         Assert.False(File.Exists(Path.Combine(singleRes.OutputDir, "worker.js.gz")));
+    }
+
+    [Fact]
+    public async Task PublishIncludesJoltArtifactsOnlyWhenPhysicsIsDetected()
+    {
+        // Lean web publish deletes stale icicle-jolt.wasm* and omits BrowserJoltBridge.
+        var leanProj = CreateMinimalCSharpProject("web-no-jolt");
+        string? leanProgram = null;
+        var stagedJoltForLean = false;
+        var leanWebRes = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = leanProj,
+            Target = PublishTarget.Web,
+            OutDir = Path.Combine(_tempRoot, "out-no-jolt"),
+            Name = "lean-jolt",
+            Bake = true,
+            Profile = PublishProfile.Fast,
+            RunProcess = async (_, args, workDir, ct) =>
+            {
+                leanProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
+                stagedJoltForLean = File.Exists(Path.Combine(workDir, "wwwroot", "icicle-jolt.wasm"));
+                var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot");
+                Directory.CreateDirectory(Path.Combine(pubWww, "_framework"));
+                await File.WriteAllTextAsync(Path.Combine(pubWww, "_framework", "dotnet.js"), "export const dotnet = {};", ct);
+                await File.WriteAllBytesAsync(Path.Combine(pubWww, "icicle-jolt.wasm"), [0x00, 0x61, 0x73, 0x6d], ct);
+                await File.WriteAllBytesAsync(Path.Combine(pubWww, "icicle-jolt.wasm.br"), [1, 2], ct);
+                await File.WriteAllBytesAsync(Path.Combine(pubWww, "icicle-jolt.wasm.gz"), [3, 4], ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+        Assert.False(stagedJoltForLean);
+        Assert.False(File.Exists(Path.Combine(leanWebRes.OutputDir, "icicle-jolt.wasm")));
+        Assert.False(File.Exists(Path.Combine(leanWebRes.OutputDir, "icicle-jolt.wasm.br")));
+        Assert.False(File.Exists(Path.Combine(leanWebRes.OutputDir, "icicle-jolt.wasm.gz")));
+        Assert.DoesNotContain("BrowserJoltBridge", leanProgram!);
+        Assert.DoesNotContain("icicle-jolt.wasm", await File.ReadAllTextAsync(Path.Combine(leanWebRes.OutputDir, "main.js")));
+
+        // Physics project gets icicle-jolt.wasm + license + BrowserJoltBridge on Web, and libicicle_jolt + license on Desktop.
+        var physProj = CreateMinimalCSharpProject("proj-with-jolt");
+        await File.WriteAllTextAsync(Path.Combine(physProj, "src", "SampleGame.cs"), """
+            using Icicle.Core;
+            using Icicle.Physics.Jolt;
+            public static class SampleGame
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.phys", requires: [JoltPhysicsPlugin.Instance]);
+            }
+            """);
+
+        string? physWebProgram = null;
+        string? physWebCsproj = null;
+        var physWebRes = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = physProj,
+            Target = PublishTarget.Web,
+            OutDir = Path.Combine(_tempRoot, "out-with-jolt-web"),
+            Name = "phys-web",
+            Bake = true,
+            Profile = PublishProfile.Fast,
+            RunProcess = async (_, args, workDir, ct) =>
+            {
+                physWebCsproj = await File.ReadAllTextAsync(args[1], ct);
+                physWebProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
+                var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot", "_framework");
+                Directory.CreateDirectory(pubWww);
+                await File.WriteAllTextAsync(Path.Combine(pubWww, "dotnet.js"), "export const dotnet = {};", ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+        Assert.Contains("Icicle.Physics.Jolt.csproj", physWebCsproj!);
+        Assert.Contains("BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl)", physWebProgram!);
+        Assert.Contains("JoltPhysicsBackend.RegisterDefaultBridge(joltBridge);", physWebProgram!);
+        Assert.Contains("BootAsync(string bridgeUrl, string joltWasmUrl, string rootUrl)", physWebProgram!);
+        Assert.True(File.Exists(Path.Combine(physWebRes.OutputDir, "icicle-jolt.wasm")));
+        Assert.True(File.Exists(Path.Combine(physWebRes.OutputDir, "LICENSES", "JoltPhysics-MIT.txt")));
+        var physMainJs = await File.ReadAllTextAsync(Path.Combine(physWebRes.OutputDir, "main.js"));
+        Assert.Contains("icicle-jolt.wasm", physMainJs);
+        Assert.Contains("BootAsync(bridgeUrl, joltWasmUrl, rootUrl)", physMainJs);
+        await AssertJsModuleSyntaxAsync("main-jolt.mjs", physMainJs);
+        var workerBoth = Publish.GenerateWebWorkerJs(includeTextWasm: true, includeJoltWasm: true);
+        Assert.Contains("BootAsync(bridgeUrl, textWasmUrl, joltWasmUrl, rootUrl)", workerBoth);
+        await AssertJsModuleSyntaxAsync("worker-text-jolt.mjs", workerBoth);
+
+        var fakeNativeDir = Path.Combine(_tempRoot, "fake-native-jolt");
+        Directory.CreateDirectory(fakeNativeDir);
+        foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text", "icicle_jolt" })
+            await File.WriteAllBytesAsync(Path.Combine(fakeNativeDir, Publish.SharedLibFileName(lib)), [1, 2, 3, 4]);
+
+        string? physDeskCsproj = null;
+        string? physDeskProgram = null;
+        var physDeskRes = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = physProj,
+            Target = PublishTarget.Desktop,
+            OutDir = Path.Combine(_tempRoot, "out-with-jolt-desk"),
+            Name = "phys-desk",
+            Bake = true,
+            Aot = true,
+            NativeBuildDir = fakeNativeDir,
+            RunProcess = async (_, args, workDir, ct) =>
+            {
+                physDeskCsproj = await File.ReadAllTextAsync(args[1], ct);
+                physDeskProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
+                var pubOut = args[args.ToList().IndexOf("-o") + 1];
+                Directory.CreateDirectory(pubOut);
+                var exeName = OperatingSystem.IsWindows() ? "phys-desk.exe" : "phys-desk";
+                await File.WriteAllBytesAsync(Path.Combine(pubOut, exeName), [0x7f, 0x45, 0x4c, 0x46], ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+        Assert.Contains("Icicle.Physics.Jolt.csproj", physDeskCsproj!);
+        Assert.Contains("JoltPhysicsPlugin.Instance", physDeskProgram!);
+        Assert.True(File.Exists(Path.Combine(physDeskRes.OutputDir, Publish.SharedLibFileName("icicle_jolt"))));
+        Assert.True(File.Exists(Path.Combine(physDeskRes.OutputDir, "LICENSES", "JoltPhysics-MIT.txt")));
     }
 
     [Fact]

@@ -1,9 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
-    <ProjectReference Include="../Icicle.Physics/Icicle.Physics.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <PackageReference Include="BepuPhysics" />
-  </ItemGroup>
-</Project>

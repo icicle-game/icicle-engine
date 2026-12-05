@@ -4,7 +4,7 @@ using System.Globalization;
 using System.Numerics;
 using Icicle.Core;
 using Icicle.Physics;
-using Icicle.Physics.Bepu;
+using Icicle.Physics.Jolt;
 using Icicle.Render.Extract;
 
 /// <summary>A launched ball; the one with the lowest number is the oldest.</summary>
@@ -483,7 +483,7 @@ public static class Game
     /// </summary>
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "pile",
-        requires: [RenderPlugins.Default, PhysicsPlugin.Instance, BepuPhysicsPlugin.Instance],
+        requires: [RenderPlugins.Default, PhysicsPlugin.Instance, JoltPhysicsPlugin.Instance],
         register:
         [
             Pile, Block, Ball, Launch, Reset, Built, ConsoleRes,

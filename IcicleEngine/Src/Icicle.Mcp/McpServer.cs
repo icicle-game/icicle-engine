@@ -10,7 +10,7 @@ using Icicle.Gpu;
 using Icicle.Host.Native;
 using Icicle.Importers;
 using Icicle.Physics;
-using Icicle.Physics.Bepu;
+using Icicle.Physics.Jolt;
 using Icicle.Render;
 using Icicle.Render.Extract;
 using Icicle.UI;
@@ -38,7 +38,7 @@ public sealed record McpAppInputs
         ImportersPlugin.Instance,
         AudioPlugin.Instance,
         PhysicsPlugin.Instance,
-        BepuPhysicsPlugin.Instance,
+        JoltPhysicsPlugin.Instance,
         UiPlugin.Plugin,
     ];
 

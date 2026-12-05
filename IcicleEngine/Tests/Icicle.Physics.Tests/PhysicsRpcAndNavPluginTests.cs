@@ -1,7 +1,7 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using Icicle.Physics.Bepu;
+using Icicle.Physics.Jolt;
 using Icicle.Physics.Nav;
 
 namespace Icicle.Physics.Tests;
@@ -19,7 +19,7 @@ public sealed class PhysicsRpcAndNavPluginTests
             VolumePlugin.Instance,
             InspectionPlugin.Instance,
         };
-        if (withPhysics) plugins.Add(BepuPhysicsPlugin.Instance);
+        if (withPhysics) plugins.Add(JoltPhysicsPlugin.Instance);
         if (withNav) plugins.Add(NavPlugin.Instance);
 
         var app = App.Create(new AppOptions(
@@ -58,7 +58,7 @@ public sealed class PhysicsRpcAndNavPluginTests
 
         // physics.discover
         var disc = (JsonObject)(await client.CallAsync("physics.discover"))!;
-        Assert.Equal("icicle.physics.bepu", disc["backend"]!.GetValue<string>());
+        Assert.Equal("icicle.physics.jolt", disc["backend"]!.GetValue<string>());
         Assert.Equal(PhysicsContracts.BackendContractId, disc["contract"]!.GetValue<string>());
         Assert.Equal("singlethread", disc["build"]!.GetValue<string>());
         var methods = ((JsonArray)disc["methods"]!).Select(static n => n!.GetValue<string>()).ToArray();

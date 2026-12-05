@@ -17,7 +17,7 @@ public sealed class PackageGraphTests
         ["Icicle.UI"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text", "Icicle.Text.Fonts"],
         ["Icicle.Editor"] = ["Icicle.Core", "Icicle.Generators", "Icicle.UI"],
         ["Icicle.Physics"] = ["Icicle.Core"],
-        ["Icicle.Physics.Bepu"] = ["Icicle.Core", "Icicle.Physics"],
+        ["Icicle.Physics.Jolt"] = ["Icicle.Core", "Icicle.Physics"],
         ["Icicle.Importers"] = ["Icicle.Core", "Icicle.Render"],
         ["Icicle.WebGpu.Native"] = ["Icicle.Gpu"],
         ["Icicle.IO"] = ["Icicle.Core"],
@@ -27,18 +27,18 @@ public sealed class PackageGraphTests
         ["Icicle.Mcp"] =
         [
             "Icicle.Core", "Icicle.Gpu", "Icicle.Text", "Icicle.Render",
-            "Icicle.Importers", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Bepu", "Icicle.UI", "Icicle.Host.Native",
+            "Icicle.Importers", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.UI", "Icicle.Host.Native",
         ],
         ["Icicle.Cli"] =
         [
             "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Audio",
-            "Icicle.Physics", "Icicle.Physics.Bepu", "Icicle.Importers", "Icicle.Text",
+            "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Importers", "Icicle.Text",
             "Icicle.UI", "Icicle.Editor", "Icicle.IO", "Icicle.Host.Native", "Icicle.Host.Desktop",
         ],
         ["Icicle.WebRunner"] =
         [
             "Icicle.Core", "Icicle.Gpu", "Icicle.Text", "Icicle.Text.Fonts", "Icicle.Render",
-            "Icicle.Importers", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Bepu", "Icicle.UI", "Icicle.Host.Browser",
+            "Icicle.Importers", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.UI", "Icicle.Host.Browser",
         ],
     };
 
@@ -160,6 +160,7 @@ public sealed class PackageGraphTests
     [InlineData("Icicle.UI")]
     [InlineData("Icicle.Editor")]
     [InlineData("Icicle.Physics")]
+    [InlineData("Icicle.Physics.Jolt")]
     [InlineData("Icicle.Importers")]
     [InlineData("Icicle.WebGpu.Native")]
     [InlineData("Icicle.IO")]
@@ -273,7 +274,6 @@ public sealed class PackageGraphTests
     {
         var approved = new HashSet<string>(StringComparer.Ordinal)
         {
-            "BepuPhysics",
             "Microsoft.CodeAnalysis.CSharp",
         };
         var srcDir = Path.Combine(FindRepoRoot(), "Src");
@@ -293,7 +293,7 @@ public sealed class PackageGraphTests
     [Fact]
     public void NativeDirectoryContainsOnlyStrictlyNecessarySubsystems()
     {
-        var allowed = new HashSet<string>(StringComparer.Ordinal) { "WebGpu", "Desktop", "Text", "Wasm", "Build" };
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "WebGpu", "Desktop", "Text", "Jolt", "Wasm", "Build" };
         var nativeDir = Path.Combine(FindRepoRoot(), "Native");
         var dirs = Directory.GetDirectories(nativeDir).Select(Path.GetFileName).Where(n => n is not null);
         var unexpected = dirs.Where(d => !allowed.Contains(d!)).ToArray();

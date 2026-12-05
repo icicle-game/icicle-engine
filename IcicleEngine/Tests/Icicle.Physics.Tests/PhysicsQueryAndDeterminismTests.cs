@@ -1,7 +1,7 @@
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Physics.Bepu;
+using Icicle.Physics.Jolt;
 
 namespace Icicle.Physics.Tests;
 
@@ -14,7 +14,7 @@ public sealed class PhysicsQueryAndDeterminismTests
             [
                 TransformPlugin.Instance,
                 VolumePlugin.Instance,
-                (BepuPhysicsPlugin.Instance, new JsonObject { ["workerThreads"] = workerThreads }),
+                (JoltPhysicsPlugin.Instance, new JsonObject { ["workerThreads"] = workerThreads }),
             ],
             Configure: new Dictionary<string, JsonObject>
             {

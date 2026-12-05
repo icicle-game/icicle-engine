@@ -1,29 +1,48 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 
-namespace Icicle.Physics.Bepu;
+namespace Icicle.Physics.Jolt;
 
-/// <summary>Factory backend creating pure managed SIMD <see cref="BepuPhysicsWorld"/> instances.</summary>
-public sealed class BepuPhysicsBackend : IPhysicsBackend
+/// <summary>Factory backend creating Jolt-backed <see cref="JoltPhysicsWorld"/> instances.</summary>
+public sealed class JoltPhysicsBackend : IPhysicsBackend
 {
-    public static BepuPhysicsBackend Shared { get; } = new();
+    private static IJoltBridge? s_defaultBridge;
 
-    public string Id => BepuPhysicsPlugin.Name;
+    public static JoltPhysicsBackend Shared { get; } = new();
+
+    public string Id => JoltPhysicsPlugin.Name;
+
+    /// <summary>Registers the default <see cref="IJoltBridge"/> used by newly created worlds (required on browser WebAssembly).</summary>
+    public static void RegisterDefaultBridge(IJoltBridge bridge)
+    {
+        ArgumentNullException.ThrowIfNull(bridge);
+        Volatile.Write(ref s_defaultBridge, bridge);
+    }
+
+    internal static IJoltBridge ResolveDefaultBridge()
+    {
+        var registered = Volatile.Read(ref s_defaultBridge);
+        if (registered is not null)
+            return registered;
+        if (OperatingSystem.IsBrowser())
+            throw new InvalidOperationException("Browser Jolt bridge not loaded. Call BrowserJoltBridge.LoadAsync and JoltPhysicsBackend.RegisterDefaultBridge before starting JoltPhysicsPlugin.");
+        return NativeJoltBridge.Shared;
+    }
 
     public IPhysicsWorld CreateWorld(PhysicsWorldOptions? options = null) =>
-        new BepuPhysicsWorld(options);
+        new JoltPhysicsWorld(options);
 }
 
 /// <summary>
-/// Pure C# SIMD physics backend Plugin (<c>icicle.physics.bepu</c>) providing
-/// <see cref="PhysicsContracts.BackendContractId"/> via <c>BepuPhysics</c>.
+/// Jolt Physics backend Plugin (<c>icicle.physics.jolt</c>) providing
+/// <see cref="PhysicsContracts.BackendContractId"/> across native and WebAssembly hosts.
 /// </summary>
-public static class BepuPhysicsPlugin
+public static class JoltPhysicsPlugin
 {
-    public const string Name = "icicle.physics.bepu";
+    public const string Name = "icicle.physics.jolt";
 
-    public static ResourceDefinition BepuWorldResource { get; } =
-        ResourceDefinition.DefineObject<BepuPhysicsWorld>("icicle.bepu.World", state: false);
+    public static ResourceDefinition JoltWorldResource { get; } =
+        ResourceDefinition.DefineObject<JoltPhysicsWorld>("icicle.jolt.World", state: false);
 
     public static PluginDefinition Instance { get; } = new(
         Name,
@@ -41,7 +60,7 @@ public static class BepuPhysicsPlugin
         },
         registerFactory: static cfg =>
         {
-            var list = new List<IRegistrable?> { BepuWorldResource };
+            var list = new List<IRegistrable?> { JoltWorldResource };
             if (cfg["interpolate"] is JsonValue iv && iv.TryGetValue<bool>(out var interp) && !interp)
             {
                 list.Add(RegistryOverrides.Disable(SystemDefinition.Kind, PhysicsStep.RecordSystemId));
@@ -58,15 +77,15 @@ public static class BepuPhysicsPlugin
                 WorkerThreads: ResolveWorkers(cfg, ctx.Host),
                 VelocityIterations: ReadInt(cfg, "velocityIterations", 8, 1),
                 Substeps: ReadInt(cfg, "substeps", 1, 1));
-            var pw = new BepuPhysicsWorld(opts);
-            ctx.World.InsertObjectResource<IPhysicsBackend>(PhysicsResources.Backend, BepuPhysicsBackend.Shared);
+            var pw = new JoltPhysicsWorld(opts);
+            ctx.World.InsertObjectResource<IPhysicsBackend>(PhysicsResources.Backend, JoltPhysicsBackend.Shared);
             ctx.World.InsertObjectResource<IPhysicsWorld>(PhysicsResources.World, pw);
             ctx.World.InsertObjectResource<IPhysicsQueries>(PhysicsResources.Queries, pw);
-            ctx.World.InsertObjectResource(BepuWorldResource, pw);
+            ctx.World.InsertObjectResource(JoltWorldResource, pw);
         },
         disposeSync: static (ctx, _) =>
         {
-            ctx.World.GetObjectResource<BepuPhysicsWorld>(BepuWorldResource)?.Dispose();
+            ctx.World.GetObjectResource<JoltPhysicsWorld>(JoltWorldResource)?.Dispose();
         });
 
     private static int ResolveWorkers(JsonObject cfg, IHost host)

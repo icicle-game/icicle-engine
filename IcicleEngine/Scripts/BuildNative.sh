@@ -30,13 +30,25 @@ case "$TARGET" in
   text|Text)
     build_cmake Text
     ;;
+  jolt|Jolt)
+    build_cmake Jolt
+    ;;
+  text-wasm)
+    "$ROOT/Scripts/BuildTextWasm.sh"
+    exit 0
+    ;;
+  jolt-wasm)
+    "$ROOT/Scripts/BuildJoltWasm.sh"
+    exit 0
+    ;;
   all)
     build_cmake WebGpu
     build_cmake Desktop
     build_cmake Text
+    build_cmake Jolt
     ;;
   *)
-    echo "Usage: $0 [all|webgpu|desktop|text]" >&2
+    echo "Usage: $0 [all|webgpu|desktop|text|jolt|text-wasm|jolt-wasm]" >&2
     exit 2
     ;;
 esac

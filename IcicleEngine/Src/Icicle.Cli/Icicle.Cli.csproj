@@ -10,7 +10,7 @@
     <ProjectReference Include="../Icicle.Render/Icicle.Render.csproj" />
     <ProjectReference Include="../Icicle.Audio/Icicle.Audio.csproj" />
     <ProjectReference Include="../Icicle.Physics/Icicle.Physics.csproj" />
-    <ProjectReference Include="../Icicle.Physics.Bepu/Icicle.Physics.Bepu.csproj" />
+    <ProjectReference Include="../Icicle.Physics.Jolt/Icicle.Physics.Jolt.csproj" />
     <ProjectReference Include="../Icicle.Importers/Icicle.Importers.csproj" />
     <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />
     <ProjectReference Include="../Icicle.UI/Icicle.UI.csproj" />

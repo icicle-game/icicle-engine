@@ -3022,3 +3022,182 @@ export function relayClose(id) {
   relaySockets.delete(id);
   try { ws.close(); } catch {}
 }
+
+// ---------------------------------------------------------------------------
+// Jolt Physics WASM bridge (loaded on demand only when physics is linked)
+// ---------------------------------------------------------------------------
+
+let joltExports = null;
+let joltScratch = {};
+
+function requireJolt() {
+  if (!joltExports) throw new Error("icicle-jolt.wasm is not loaded.");
+  return joltExports;
+}
+
+function joltSlot(x, key, bytes) {
+  if (bytes <= 0) return 0;
+  let slot = joltScratch[key];
+  if (!slot || slot.cap < bytes) {
+    if (slot?.ptr) x.ij_free(slot.ptr);
+    const cap = Math.max(256, bytes);
+    const ptr = x.ij_alloc(cap >>> 0) >>> 0;
+    if (!ptr) {
+      joltScratch[key] = null;
+      throw new Error(`icicle-jolt.wasm failed to allocate ${cap} bytes.`);
+    }
+    slot = { ptr, cap };
+    joltScratch[key] = slot;
+  }
+  return slot.ptr;
+}
+
+function joltIn(x, ptr, view) {
+  if (ptr && view.byteLength > 0) new Uint8Array(x.memory.buffer, ptr, view.byteLength).set(view);
+}
+
+function joltOut(x, ptr, view, bytes) {
+  const n = Math.min(bytes, view.byteLength);
+  if (ptr && n > 0) view.set(new Uint8Array(x.memory.buffer, ptr, n));
+}
+
+export async function joltLoad(wasmUrl) {
+  const resp = await fetch(wasmUrl);
+  if (!resp.ok) throw new Error(`Failed to fetch "${wasmUrl}": ${resp.status} ${resp.statusText}`.trimEnd());
+  const bytes = await resp.arrayBuffer();
+  let exp = null;
+  const { instance } = await WebAssembly.instantiate(bytes, {
+    env: { emscripten_notify_memory_growth() {} },
+    wasi_snapshot_preview1: {
+      clock_time_get(_id, _prec, outPtr) {
+        if (exp?.memory) {
+          const ms = globalThis.performance?.now ? performance.now() : Date.now();
+          new DataView(exp.memory.buffer).setBigUint64(outPtr >>> 0, BigInt(Math.max(0, Math.round(ms * 1e6))), true);
+        }
+        return 0;
+      },
+    },
+  });
+  exp = instance.exports;
+  if (typeof exp._initialize === "function") exp._initialize();
+  const ver = exp.ij_version() >>> 0;
+  if (ver !== 1) throw new Error(`Unsupported icicle-jolt.wasm ABI version ${ver}; expected 1.`);
+  joltExports = exp;
+  joltScratch = {};
+}
+
+export function joltVersion() { return requireJolt().ij_version() | 0; }
+export function joltWorldCreate(mb, mbp, mcc, wt, vi, pi) { return requireJolt().ij_world_create(mb >>> 0, mbp >>> 0, mcc >>> 0, wt | 0, vi >>> 0, pi >>> 0) | 0; }
+export function joltWorldDestroy(w) { requireJolt().ij_world_destroy(w >>> 0); }
+export function joltWorldSetGravity(w, gx, gy, gz) { requireJolt().ij_world_set_gravity(w >>> 0, gx, gy, gz); }
+export function joltBodyDestroy(w, h) { requireJolt().ij_body_destroy(w >>> 0, h >>> 0); }
+export function joltBodySetPose(w, h, px, py, pz, qx, qy, qz, qw, a) { requireJolt().ij_body_set_pose(w >>> 0, h >>> 0, px, py, pz, qx, qy, qz, qw, a >>> 0); }
+export function joltBodySetVelocity(w, h, lx, ly, lz, ax, ay, az, a) { requireJolt().ij_body_set_velocity(w >>> 0, h >>> 0, lx, ly, lz, ax, ay, az, a >>> 0); }
+export function joltBodyMoveKinematic(w, h, px, py, pz, qx, qy, qz, qw, dt) { requireJolt().ij_body_move_kinematic(w >>> 0, h >>> 0, px, py, pz, qx, qy, qz, qw, dt); }
+export function joltBodyAddForce(w, h, fx, fy, fz, tx, ty, tz) { requireJolt().ij_body_add_force(w >>> 0, h >>> 0, fx, fy, fz, tx, ty, tz); }
+export function joltBodyAddImpulse(w, h, lx, ly, lz, ax, ay, az) { requireJolt().ij_body_add_impulse(w >>> 0, h >>> 0, lx, ly, lz, ax, ay, az); }
+export function joltJointUpdateMotor(w, h, t, mf, pm) { return requireJolt().ij_joint_update_motor(w >>> 0, h >>> 0, t, mf, pm >>> 0) | 0; }
+export function joltJointDestroy(w, h) { requireJolt().ij_joint_destroy(w >>> 0, h >>> 0); }
+export function joltCharacterDestroy(w, h) { requireJolt().ij_character_destroy(w >>> 0, h >>> 0); }
+export function joltWorldStep(w, dt, steps) { requireJolt().ij_world_step(w >>> 0, dt, steps | 0); }
+
+export function joltBodyCreate(w, descBytes, hullBytes, hullVertCount) {
+  const x = requireJolt(), dv = asByteView(descBytes), hv = asByteView(hullBytes);
+  const dp = joltSlot(x, "a", dv.byteLength), hp = joltSlot(x, "b", hv.byteLength);
+  joltIn(x, dp, dv); joltIn(x, hp, hv);
+  return x.ij_body_create(w >>> 0, dp, hp, hullVertCount >>> 0) | 0;
+}
+export function joltBodySetDynamicProps(w, h, propsBytes) {
+  const x = requireJolt(), pv = asByteView(propsBytes), pp = joltSlot(x, "a", pv.byteLength);
+  joltIn(x, pp, pv);
+  x.ij_body_set_dynamic_props(w >>> 0, h >>> 0, pp);
+}
+export function joltBodyGetInfo(w, h, outBytes) {
+  const x = requireJolt(), ov = asByteView(outBytes), op = joltSlot(x, "d", 80);
+  const ok = x.ij_body_get_info(w >>> 0, h >>> 0, op) >>> 0;
+  if (ok) joltOut(x, op, ov, 80);
+  return ok | 0;
+}
+export function joltJointCreate(w, descBytes) {
+  const x = requireJolt(), dv = asByteView(descBytes), dp = joltSlot(x, "a", dv.byteLength);
+  joltIn(x, dp, dv);
+  return x.ij_joint_create(w >>> 0, dp) | 0;
+}
+export function joltCharacterCreate(w, descBytes, px, py, pz) {
+  const x = requireJolt(), dv = asByteView(descBytes), dp = joltSlot(x, "a", dv.byteLength);
+  joltIn(x, dp, dv);
+  return x.ij_character_create(w >>> 0, dp, px, py, pz) | 0;
+}
+export function joltCharacterPrepare(w, h, inputBytes) {
+  const x = requireJolt(), iv = asByteView(inputBytes), ip = joltSlot(x, "a", iv.byteLength);
+  joltIn(x, ip, iv);
+  x.ij_character_prepare(w >>> 0, h >>> 0, ip);
+}
+export function joltWorldCopyActiveStates(w, outBytes, cap) {
+  const x = requireJolt(), ov = asByteView(outBytes), c = cap >>> 0, op = joltSlot(x, "d", c * 80);
+  const n = x.ij_world_copy_active_states(w >>> 0, op, c) >>> 0;
+  joltOut(x, op, ov, Math.min(n, c) * 80);
+  return n | 0;
+}
+export function joltWorldCopyAllStates(w, outBytes, cap) {
+  const x = requireJolt(), ov = asByteView(outBytes), c = cap >>> 0, op = joltSlot(x, "d", c * 80);
+  const n = x.ij_world_copy_all_states(w >>> 0, op, c) >>> 0;
+  joltOut(x, op, ov, Math.min(n, c) * 80);
+  return n | 0;
+}
+export function joltWorldCopyCharacterResults(w, outBytes, cap) {
+  const x = requireJolt(), ov = asByteView(outBytes), c = cap >>> 0, op = joltSlot(x, "d", c * 64);
+  const n = x.ij_world_copy_character_results(w >>> 0, op, c) >>> 0;
+  joltOut(x, op, ov, Math.min(n, c) * 64);
+  return n | 0;
+}
+export function joltWorldGetEventCounts(w, outCountsBytes) {
+  const x = requireJolt(), ov = asByteView(outCountsBytes), op = joltSlot(x, "d", 8);
+  x.ij_world_get_event_counts(w >>> 0, op, op + 4);
+  joltOut(x, op, ov, 8);
+}
+export function joltWorldDrainEvents(w, outStartedBytes, capStarted, outEndedBytes, capEnded) {
+  const x = requireJolt(), sv = asByteView(outStartedBytes), ev = asByteView(outEndedBytes);
+  const cs = capStarted >>> 0, ce = capEnded >>> 0;
+  const sp = joltSlot(x, "c", cs * 64), ep = joltSlot(x, "d", ce * 40);
+  x.ij_world_drain_events(w >>> 0, sp, cs, ep, ce);
+  joltOut(x, sp, sv, cs * 64); joltOut(x, ep, ev, ce * 40);
+}
+export function joltWorldGetStats(w, outBytes) {
+  const x = requireJolt(), ov = asByteView(outBytes), op = joltSlot(x, "d", 40);
+  const ok = x.ij_world_get_stats(w >>> 0, op) >>> 0;
+  if (ok) joltOut(x, op, ov, 40);
+  return ok | 0;
+}
+export function joltQueryRaycast(w, qBytes, exBytes, exCount, outHitsBytes, cap) {
+  const x = requireJolt(), qv = asByteView(qBytes), xv = asByteView(exBytes), ov = asByteView(outHitsBytes), c = cap >>> 0;
+  const qp = joltSlot(x, "a", qv.byteLength), xp = joltSlot(x, "c", xv.byteLength), op = joltSlot(x, "d", c * 40);
+  joltIn(x, qp, qv); joltIn(x, xp, xv);
+  const n = x.ij_query_raycast(w >>> 0, qp, xp, exCount >>> 0, op, c) >>> 0;
+  joltOut(x, op, ov, Math.min(n, c) * 40);
+  return n | 0;
+}
+export function joltQueryShapeCast(w, qBytes, hullBytes, hullCount, exBytes, exCount, outHitBytes) {
+  const x = requireJolt(), qv = asByteView(qBytes), hv = asByteView(hullBytes), xv = asByteView(exBytes), ov = asByteView(outHitBytes);
+  const qp = joltSlot(x, "a", qv.byteLength), hp = joltSlot(x, "b", hv.byteLength), xp = joltSlot(x, "c", xv.byteLength), op = joltSlot(x, "d", 40);
+  joltIn(x, qp, qv); joltIn(x, hp, hv); joltIn(x, xp, xv);
+  const ok = x.ij_query_shape_cast(w >>> 0, qp, hp, hullCount >>> 0, xp, exCount >>> 0, op) >>> 0;
+  if (ok) joltOut(x, op, ov, 40);
+  return ok | 0;
+}
+export function joltQueryOverlapShape(w, qBytes, hullBytes, hullCount, exBytes, exCount, outEntBytes, cap) {
+  const x = requireJolt(), qv = asByteView(qBytes), hv = asByteView(hullBytes), xv = asByteView(exBytes), ov = asByteView(outEntBytes), c = cap >>> 0;
+  const qp = joltSlot(x, "a", qv.byteLength), hp = joltSlot(x, "b", hv.byteLength), xp = joltSlot(x, "c", xv.byteLength), op = joltSlot(x, "d", c * 8);
+  joltIn(x, qp, qv); joltIn(x, hp, hv); joltIn(x, xp, xv);
+  const n = x.ij_query_overlap_shape(w >>> 0, qp, hp, hullCount >>> 0, xp, exCount >>> 0, op, c) >>> 0;
+  joltOut(x, op, ov, Math.min(n, c) * 8);
+  return n | 0;
+}
+export function joltQueryOverlapPoint(w, px, py, pz, isPlanar, mask, exBytes, exCount, outEntBytes, cap) {
+  const x = requireJolt(), xv = asByteView(exBytes), ov = asByteView(outEntBytes), c = cap >>> 0;
+  const xp = joltSlot(x, "c", xv.byteLength), op = joltSlot(x, "d", c * 8);
+  joltIn(x, xp, xv);
+  const n = x.ij_query_overlap_point(w >>> 0, px, py, pz, isPlanar >>> 0, mask >>> 0, xp, exCount >>> 0, op, c) >>> 0;
+  joltOut(x, op, ov, Math.min(n, c) * 8);
+  return n | 0;
+}

@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
-using Icicle.Physics.Bepu;
+using Icicle.Physics.Jolt;
 using Icicle.Render.Extract;
 
 /// <summary>Turns its Entity about the world Y axis at <c>speed</c> radians per second.</summary>
@@ -80,7 +80,7 @@ public static class Game
             PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 320, ["height"] = 180 }),
             RenderPlugins.Default,
             ToonPlugin.Plugin,
-            PluginRef.From(BepuPhysicsPlugin.Instance, new JsonObject { ["workerThreads"] = 2 }),
+            PluginRef.From(JoltPhysicsPlugin.Instance, new JsonObject { ["workerThreads"] = 2 }),
         ],
         register: [Spin, SpinSystem, ClockSystem],
         startSync: static (ctx, _) =>

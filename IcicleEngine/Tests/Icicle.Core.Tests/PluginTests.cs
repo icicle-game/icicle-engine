@@ -78,13 +78,13 @@ public sealed class PluginTests
     [Fact]
     public void BackendContractsResolveGraphAndDetectMissingOrDuplicateProviders()
     {
-        var backend1 = Make("phys.bepu", provides: "icicle.backend.physics");
+        var backend1 = Make("phys.jolt", provides: "icicle.backend.physics");
         var backend2 = Make("phys.alt", provides: "icicle.backend.physics");
         var consumer = Make("game.play", requires: ["icicle.backend.physics"]);
 
         var ok = PluginResolver.Resolve([backend1, consumer]);
-        Assert.Equal("phys.bepu", ok.Backends["icicle.backend.physics"]);
-        Assert.Contains("phys.bepu", ok.Graph["game.play"]);
+        Assert.Equal("phys.jolt", ok.Backends["icicle.backend.physics"]);
+        Assert.Contains("phys.jolt", ok.Graph["game.play"]);
 
         var missingEx = Assert.Throws<AppBuildError>(() => PluginResolver.Resolve([consumer]));
         Assert.Contains(missingEx.Issues, i => i.Code == "plugin/missing-provider");
