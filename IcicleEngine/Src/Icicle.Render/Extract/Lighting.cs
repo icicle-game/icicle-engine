@@ -788,7 +788,7 @@ public static class LightingComponents
     {
         var lenSq = v.LengthSquared();
         if (MathF.Abs(lenSq - 1f) <= 1e-5f) return v;
-        return lenSq < 1e-12f ? fallback : v / MathF.Sqrt(lenSq);
+        return !float.IsFinite(lenSq) || lenSq < 1e-12f ? fallback : v / MathF.Sqrt(lenSq);
     }
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;

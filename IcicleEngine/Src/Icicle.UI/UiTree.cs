@@ -923,9 +923,11 @@ public sealed class UiTree
     private bool _checkingBoundary;
     private readonly HashSet<string> _presentScratch = new(StringComparer.Ordinal);
     private readonly List<Mounted> _portalsScratch = [];
-    private readonly List<LaidOutUiNode> _paintList = [];
+    private List<LaidOutUiNode> _paintList = [];
+    private List<LaidOutUiNode> _paintListBack = [];
     private IReadOnlyList<LaidOutUiNode> _paintListView = Array.Empty<LaidOutUiNode>();
-    private readonly Dictionary<string, LaidOutUiNode> _byId = new(StringComparer.Ordinal);
+    private Dictionary<string, LaidOutUiNode> _byId = new(StringComparer.Ordinal);
+    private Dictionary<string, LaidOutUiNode> _byIdBack = new(StringComparer.Ordinal);
     private readonly List<(string Id, double ViewWidth, double ViewHeight, double PadH)> _virtualSizes = [];
     private MountsKey _mountsFor;
     private bool _hasMountsFor;
@@ -1975,10 +1977,10 @@ public sealed class UiTree
             return _portalOpened.GetValueOrDefault(a.Id).CompareTo(_portalOpened.GetValueOrDefault(b.Id));
         });
 
-        // Cleared after Mount finishes so VirtualRows still reads the previous pass's _byId.
-        var flat = _paintList;
+        // Double-buffered so the prior PaintList snapshot and _byId remain intact until Collect succeeds.
+        var flat = _paintListBack;
         flat.Clear();
-        var byId = _byId;
+        var byId = _byIdBack;
         byId.Clear();
         var modalFloor = 0;
         var animating = false;
@@ -2159,7 +2161,9 @@ public sealed class UiTree
             Collect(portal, box, null, spec.Layer, 1.0);
         }
 
-        // Fresh wrapper identity preserves ReferenceEquals change detection (e.g. UiSurface.Update) without reallocating _paintList.
+        (_paintList, _paintListBack) = (flat, _paintList);
+        (_byId, _byIdBack) = (byId, _byId);
+        // Fresh wrapper identity preserves ReferenceEquals change detection (e.g. UiSurface.Update) without reallocating backing lists.
         _paintListView = new ReadOnlyCollection<LaidOutUiNode>(flat);
         _modalFloor = modalFloor;
         _layoutKey = new LayoutKey(

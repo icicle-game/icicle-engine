@@ -464,6 +464,20 @@ public sealed class TextEngineTests
     }
 
     [Fact]
+    public void RegisterFaceNewFamilyBumpsRevisionAndClearsFallbackCache()
+    {
+        using var engine = TextEngine.Create(new CountingNativeBackend());
+        var style = new TextStyle("ui", 16, 20);
+        var before = engine.Layout("hello", style);
+        var revBefore = engine.Revision;
+
+        engine.RegisterFace(BundledFonts.ReadBytes("Inter.ttf"), "late-registered", Hinting.Light);
+
+        Assert.True(engine.Revision > revBefore);
+        Assert.NotSame(before, engine.Layout("hello", style));
+    }
+
+    [Fact]
     public void ShapeUsesSingleBatchAnalyzeCallWhenBackendCannotRebuild()
     {
         var counting = new CountingNativeBackend();

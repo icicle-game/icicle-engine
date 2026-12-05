@@ -900,7 +900,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             if (maxWords >= baseWords)
             {
                 var clampedOccluded = (int)Math.Min((ulong)occluded, (maxWords - baseWords) / 2UL);
-                if (!_loggedWorkClamp)
+                if (clampedOccluded < occluded && !_loggedWorkClamp)
                 {
                     _loggedWorkClamp = true;
                     Console.Error.WriteLine(

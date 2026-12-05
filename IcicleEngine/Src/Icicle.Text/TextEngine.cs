@@ -250,12 +250,12 @@ public sealed partial class TextEngine : ITextShaper, IDisposable
             if (_families.TryGetValue(family, out var existing))
             {
                 existing.Faces.Add(faceId);
-                notify = FacesChangedLocked();
             }
             else
             {
                 _families[family] = new Family([faceId], [], fallback: false);
             }
+            notify = FacesChangedLocked();
         }
         Dispatch(notify);
         return faceId;

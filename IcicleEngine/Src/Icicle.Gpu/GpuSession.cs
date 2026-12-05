@@ -77,14 +77,16 @@ public sealed class GpuSession : IDisposable
         ArgumentNullException.ThrowIfNull(adapter);
         var limits = adapter.Limits;
         Dictionary<string, ulong>? required = null;
-        var maxBuffer = limits.MaxBufferSize < ulong.MaxValue ? limits.MaxBufferSize : 0UL;
+        var hasMaxBuffer = limits.MaxBufferSize < ulong.MaxValue;
+        var maxBuffer = hasMaxBuffer ? limits.MaxBufferSize : 0UL;
         if (maxBuffer > DefaultMaxBufferSize)
         {
             required ??= new Dictionary<string, ulong>(2, StringComparer.Ordinal);
             required["maxBufferSize"] = maxBuffer;
         }
+        var effectiveMaxBuffer = hasMaxBuffer ? maxBuffer : DefaultMaxBufferSize;
         var maxStorage = limits.MaxStorageBufferBindingSize < ulong.MaxValue
-            ? Math.Min(limits.MaxStorageBufferBindingSize, maxBuffer)
+            ? Math.Min(limits.MaxStorageBufferBindingSize, effectiveMaxBuffer)
             : 0UL;
         if (maxStorage > DefaultMaxStorageBufferBindingSize)
         {

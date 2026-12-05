@@ -2,6 +2,10 @@ using Icicle.Gpu;
 
 namespace Icicle.Gpu.Tests;
 
+[CollectionDefinition("CoreGpuConsoleSerial", DisableParallelization = true)]
+public sealed class CoreGpuConsoleSerialCollection;
+
+[Collection("CoreGpuConsoleSerial")]
 public sealed class CoreGpuUnitTests
 {
     private sealed record TestAnchor(string Id, IReadOnlyList<string>? Before = null, IReadOnlyList<string>? After = null)
@@ -235,6 +239,12 @@ public sealed class CoreGpuUnitTests
 
         var undefAdapter = new FakeGpuAdapter { Limits = new GpuLimits { MaxStorageBufferBindingSize = ulong.MaxValue, MaxBufferSize = ulong.MaxValue } };
         Assert.Null(GpuSession.BuildRequiredLimits(undefAdapter));
+
+        var undefMaxBufAdapter = new FakeGpuAdapter { Limits = new GpuLimits { MaxStorageBufferBindingSize = 512UL << 20, MaxBufferSize = ulong.MaxValue } };
+        var undefMaxBuf = GpuSession.BuildRequiredLimits(undefMaxBufAdapter);
+        Assert.NotNull(undefMaxBuf);
+        Assert.Equal(256UL << 20, undefMaxBuf!["maxStorageBufferBindingSize"]);
+        Assert.False(undefMaxBuf.ContainsKey("maxBufferSize"));
 
         var clampedAdapter = new FakeGpuAdapter { Limits = new GpuLimits { MaxStorageBufferBindingSize = 512UL << 20, MaxBufferSize = 256UL << 20 } };
         var clamped = GpuSession.BuildRequiredLimits(clampedAdapter);

@@ -161,7 +161,7 @@ var<workgroup> batch_count: atomic<u32>;
       for (var k = 0u; k < count; k += 1u) {
         let sph = batch_sphere[k];
         if (sph.w < min_radius) { continue; }
-        if (length(world_p - sph.xyz) - sph.w >= max(best_d, 0.0)) { continue; }
+        if (length(world_p - sph.xyz) - sph.w > max(best_d, 0.0)) { continue; }
         let idx = batch_inst[k];
         let hit = instance_sdf_scaled(instances[idx], world_p, batch_scale[k]);
         if (!hit.valid) { continue; }
@@ -169,8 +169,8 @@ var<workgroup> batch_count: atomic<u32>;
 
         var take = false;
         if (best_d < 0.0 && world_d < 0.0) {
-          if (world_d > best_d) { take = true; }
-        } else if (world_d < best_d) {
+          if (world_d > best_d || (world_d == best_d && idx < best_inst)) { take = true; }
+        } else if (world_d < best_d || (world_d == best_d && idx < best_inst)) {
           take = true;
         }
         if (take) {

@@ -24,7 +24,7 @@ public sealed record UiText
         TextLayout layout)
     {
         public readonly UiText Owner = owner;
-        public readonly TextEngine Engine = engine;
+        public readonly WeakReference<TextEngine> Engine = new(engine);
         public readonly int Revision = revision;
         public readonly double? MaxWidth = maxWidth;
         public readonly string? Lang = lang;
@@ -118,7 +118,8 @@ public sealed record UiText
         var cached = Volatile.Read(ref text._cachedLayout.Value);
         if (cached is not null
             && ReferenceEquals(cached.Owner, text)
-            && ReferenceEquals(cached.Engine, engine)
+            && cached.Engine.TryGetTarget(out var cachedEngine)
+            && ReferenceEquals(cachedEngine, engine)
             && cached.Revision == revision
             && SameMaxWidth(cached.MaxWidth, maxWidth)
             && string.Equals(cached.Lang, lang, StringComparison.Ordinal))

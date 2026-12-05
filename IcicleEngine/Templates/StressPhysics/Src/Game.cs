@@ -50,6 +50,8 @@ public static class Game
     private const float SphereRadius = 0.25f;
     private const float Gap = 0.008f;
     private const uint DynamicBodyKind = 1u;
+    [ThreadStatic]
+    private static List<Entity>? _overlapScratch;
 
     private readonly record struct TierSpec(string Name, uint Bodies, int QueriesPerStep, float CameraDist, float CameraHeight);
 
@@ -459,6 +461,7 @@ public static class Game
             }
 
             uint overlapHits = 0u;
+            var overlapResults = _overlapScratch ??= new List<Entity>(64);
             var sphereShape = QueryShape.Sphere(1.5f);
             var boxShape = QueryShape.Box(0.85f, 0.85f, 0.85f);
             for (var i = 0; i < overlapCount; i++)
@@ -466,8 +469,10 @@ public static class Game
                 var a = -phase + (i / (float)Math.Max(1, overlapCount)) * MathF.PI * 2f;
                 var r = (i % 5) * 2.4f;
                 var pose = QueryPose.At(new Vector3(MathF.Cos(a) * r, 0.7f + (i % 6) * 0.85f, MathF.Sin(a) * r));
-                var hits = (i & 1) == 0 ? queries.OverlapShape(in sphereShape, in pose) : queries.OverlapShape(in boxShape, in pose);
-                overlapHits += (uint)hits.Length;
+                var hitCount = (i & 1) == 0
+                    ? queries.OverlapShape(in sphereShape, in pose, overlapResults)
+                    : queries.OverlapShape(in boxShape, in pose, overlapResults);
+                overlapHits += (uint)hitCount;
             }
 
             var words = ctx.ResourceWords("state");
