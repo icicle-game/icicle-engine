@@ -391,6 +391,11 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 task = waiter.Arm(opHandle, onAbort, resolveOnDestroy);
                 _pendingOps.Add(waiter);
                 _pollBackoffMs = 1;
+                if (onAbort is not null && !_timerArmed)
+                {
+                    _timerArmed = true;
+                    _pollTimer.Change(1, Timeout.Infinite);
+                }
             }
         }
 
@@ -400,7 +405,8 @@ public sealed class NativeGpuDevice : INativeGpuDevice
             return new ValueTask<NativeJson.AsyncPollResult>(resolveOnDestroy ? OkResult : DestroyedResult);
         }
 
-        ScheduleAsyncPoll();
+        if (onAbort is null)
+            ScheduleAsyncPoll();
         return task;
     }
 
