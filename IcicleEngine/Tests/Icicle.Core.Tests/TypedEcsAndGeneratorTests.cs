@@ -221,10 +221,13 @@ public sealed class TypedEcsAndGeneratorTests
         Assert.Equal(77f, moved.Speed);
         Assert.True(moved.Active);
 
-        // Typed MessageStore.Write<T>.
+        // Typed MessageStore.Write<T> + Read<T> and dynamic Read compatibility.
         world.Messages.Write(pingMsg, 99);
         var (first, end) = world.Messages.Live(pingMsg);
-        var read = world.Messages.Read(pingMsg, first, end).Single();
+        var typedValues = new List<int>();
+        foreach (var v in world.Messages.Read(pingMsg, first, end)) typedValues.Add(v);
+        Assert.Equal([99], typedValues);
+        var read = world.Messages.Read((MessageDefinition)pingMsg, first, end).Single();
         Assert.Equal(99, (int)read["n"]!);
     }
 

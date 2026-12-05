@@ -812,7 +812,7 @@ public static partial class MicroBenchmarkRegistry
                 long seen = 0;
                 foreach (var rec in store.Read(BenchMsgDef, from, end))
                 {
-                    if (rec.Count > 0) seen++;
+                    if (rec.Flags < 16u) seen++;
                 }
                 cursor = end;
                 var t2 = Stopwatch.GetTimestamp();
