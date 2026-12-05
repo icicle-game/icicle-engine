@@ -115,6 +115,7 @@ public sealed class OpaqueGeometry : IDisposable
     private int _cachedInstancesVersion = -1;
     private int _cachedMaterialsVersion = -1;
     private int _basesTotal;
+    private int _primaryTotal;
     private bool _basesDirty = true;
 
     public MaterialTable Materials { get; }
@@ -349,11 +350,18 @@ public sealed class OpaqueGeometry : IDisposable
         if (_instances.ClustersVersion == _cachedInstancesVersion && Materials.BucketsVersion == _cachedMaterialsVersion)
             return _cachedCapacities;
 
+        uint drawnMask = 0u;
+        for (var p = 0; p < MaterialPasses.Count; p++)
+        {
+            if (_drawn.TryGetValue(MaterialPasses[p].Id, out var bd) && bd.Entries is not null)
+                drawnMask |= 1u << p;
+        }
         var room = new int[Materials.DrawBuckets.Count];
         _instances.ForEachMaterialClusters((slot, clusters) =>
         {
             for (var p = 0; p < MaterialPasses.Count; p++)
             {
+                if (((drawnMask >> p) & 1u) == 0u) continue;
                 if (Materials.DrawBucketOf(slot, p) is int b)
                     room[b] += clusters;
             }
@@ -401,6 +409,7 @@ public sealed class OpaqueGeometry : IDisposable
         var words = new uint[size / 4];
         const int stride = OffsetAlignment / 4;
         uint total = 0;
+        uint primary = 0;
         for (var b = 0; b < count; b++)
         {
             words[stride * b] = total;
@@ -409,7 +418,11 @@ public sealed class OpaqueGeometry : IDisposable
         for (var b = 0; b < count; b++)
         {
             words[stride * (count + b)] = total;
-            if (specs[b].PassId == PrepassPass.Id) total += (uint)room[b];
+            if (specs[b].PassId == PrepassPass.Id)
+            {
+                primary += (uint)room[b];
+                total += (uint)room[b];
+            }
         }
         for (var slot = 0; slot < _drawOrder.Length; slot++)
         {
@@ -419,6 +432,7 @@ public sealed class OpaqueGeometry : IDisposable
         }
         _session.Device.Queue.WriteBuffer(_bases.Buffer, 0, MemoryMarshal.AsBytes(words.AsSpan()));
         _basesTotal = (int)total;
+        _primaryTotal = (int)primary;
         _basesDirty = false;
     }
 
@@ -463,6 +477,7 @@ public sealed class OpaqueGeometry : IDisposable
             SunDirection = lighting.SunDirection,
             BucketCount = _drawOrder.Length,
             TotalCapacity = _basesTotal,
+            PrimaryCapacity = _primaryTotal,
             BasesBuffer = _bases.Buffer,
             InstanceBuffer = instBuf,
             MaterialBuffer = matBuf,

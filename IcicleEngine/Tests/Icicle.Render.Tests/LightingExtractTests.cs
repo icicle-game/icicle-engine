@@ -245,6 +245,39 @@ public sealed class LightingExtractTests
         Assert.Same(extracted.Lights, second.Lights);
     }
 
+    [Fact]
+    public void PackLightBufferNormalizesSpotAndDirectionalDirectionsWithZeroFallback()
+    {
+        var bytes = LightingComponents.PackLightBuffer(
+        [
+            new PackedLight(LightingComponents.KindSpot, Vector3.Zero, 10f, new Vector3(0f, -3f, 4f), Vector3.One, 0.9f, 0.8f),
+            new PackedLight(LightingComponents.KindSpot, Vector3.Zero, 10f, Vector3.Zero, Vector3.One, 0.9f, 0.8f),
+            new PackedLight(LightingComponents.KindDirectional, Vector3.Zero, 0f, new Vector3(3f, 4f, 0f), Vector3.One, 1f, 1f),
+            new PackedLight(LightingComponents.KindDirectional, Vector3.Zero, 0f, Vector3.Zero, Vector3.One, 1f, 1f),
+        ]);
+
+        static Vector3 DirAt(byte[] buf, int i)
+        {
+            var off = 16 + i * 64 + 16;
+            return new Vector3(
+                BitConverter.ToSingle(buf, off),
+                BitConverter.ToSingle(buf, off + 4),
+                BitConverter.ToSingle(buf, off + 8));
+        }
+
+        var s0 = DirAt(bytes, 0);
+        Assert.Equal(0f, s0.X, 5);
+        Assert.Equal(-0.6f, s0.Y, 5);
+        Assert.Equal(0.8f, s0.Z, 5);
+        Assert.Equal(-Vector3.UnitY, DirAt(bytes, 1));
+
+        var d0 = DirAt(bytes, 2);
+        Assert.Equal(0.6f, d0.X, 5);
+        Assert.Equal(0.8f, d0.Y, 5);
+        Assert.Equal(0f, d0.Z, 5);
+        Assert.Equal(Vector3.UnitY, DirAt(bytes, 3));
+    }
+
     private sealed class MinimalCpuHost : IHost
     {
         public string Name => "test-cpu";

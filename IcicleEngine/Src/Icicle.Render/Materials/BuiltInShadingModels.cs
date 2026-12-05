@@ -120,7 +120,9 @@ fn f0(s: Surface) -> vec3f {
 }
 
 fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
-  let ndl = saturate(dot(s.n, l.direction));
+  let ndl = dot(s.n, l.direction);
+  if (ndl <= 0.0) { return vec3f(0.0); }
+  let ndl_c = min(ndl, 1.0);
   let ndv = max(dot(s.n, v), 1e-4);
   let h = normalize(l.direction + v);
   let ndh = saturate(dot(s.n, h));
@@ -128,10 +130,13 @@ fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
   let a2 = a * a;
   let k = ndh * ndh * (a2 - 1.0) + 1.0;
   let d = a2 / (pi * k * k);
-  let vis = 0.5 / (ndl * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl * ndl * (1.0 - a2) + a2) + 1e-5);
-  let f = f0(s) + (1.0 - f0(s)) * pow(1.0 - saturate(dot(v, h)), 5.0);
+  let vis = 0.5 / (ndl_c * sqrt(ndv * ndv * (1.0 - a2) + a2) + ndv * sqrt(ndl_c * ndl_c * (1.0 - a2) + a2) + 1e-5);
+  let base_f0 = f0(s);
+  let x = clamp(1.0 - dot(v, h), 0.0, 1.0);
+  let x2 = x * x;
+  let f = base_f0 + (1.0 - base_f0) * (x2 * x2 * x);
   let diffuse = (1.0 - f) * (1.0 - s.metallic) * s.albedo / pi;
-  return (diffuse + d * vis * f) * l.color * l.shadow * ndl;
+  return (diffuse + d * vis * f) * l.color * l.shadow * ndl_c;
 }
 
 fn indirect(s: Surface, v: vec3f) -> vec3f {

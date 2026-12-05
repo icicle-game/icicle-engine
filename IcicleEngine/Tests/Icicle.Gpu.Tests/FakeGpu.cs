@@ -16,15 +16,17 @@ internal sealed class FakeGpuAdapter(params string[] features) : IGpuAdapter
 {
     private readonly HashSet<string> _features = new(features, StringComparer.Ordinal);
     public IReadOnlyList<string>? LastRequestedFeatures { get; private set; }
+    public IReadOnlyDictionary<string, ulong>? LastRequestedLimits { get; private set; }
     public FakeGpuDevice? LastDevice { get; private set; }
 
     public IReadOnlySet<string> Features => _features;
-    public GpuLimits Limits { get; } = new();
+    public GpuLimits Limits { get; set; } = new();
     public GpuAdapterInfo Info { get; } = new() { Device = "fake", Description = "Fake Adapter" };
 
     public Task<IGpuDevice> RequestDeviceAsync(GpuDeviceDescriptor? descriptor = null)
     {
         LastRequestedFeatures = descriptor?.RequiredFeatures;
+        LastRequestedLimits = descriptor?.RequiredLimits;
         IEnumerable<string> granted = descriptor?.RequiredFeatures is { } req ? req : _features;
         LastDevice = new FakeGpuDevice(granted);
         return Task.FromResult<IGpuDevice>(LastDevice);
@@ -51,7 +53,8 @@ internal class FakeGpuDevice : IGpuDevice
     public FakeGpuQueue Queue { get; }
     IGpuQueue IGpuDevice.Queue => Queue;
     public Task<GpuDeviceLostInfo> Lost => _lost.Task;
-    public event Action<GpuError>? UncapturedError { add { } remove { } }
+    public event Action<GpuError>? UncapturedError;
+    public void RaiseUncapturedError(GpuError error) => UncapturedError?.Invoke(error);
 
     public bool Destroyed { get; private set; }
     public int ShaderModuleCreates { get; private set; }

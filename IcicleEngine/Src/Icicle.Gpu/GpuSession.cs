@@ -27,6 +27,9 @@ public readonly record struct ResourceStats(int Buffers, ulong BufferBytes, int 
 /// </summary>
 public sealed class GpuSession : IDisposable
 {
+    private const int MaxLoggedUncapturedErrors = 16;
+    private const ulong DefaultMaxStorageBufferBindingSize = 134_217_728UL;
+    private const ulong DefaultMaxBufferSize = 268_435_456UL;
     private const string IndirectFirstInstanceFeature = "indirect-first-instance";
     private static readonly string[] MultiDrawFeatures =
     [
@@ -40,6 +43,7 @@ public sealed class GpuSession : IDisposable
     private readonly HashSet<TrackedBuffer> _buffers = [];
     private readonly HashSet<TrackedTexture> _textures = [];
     private readonly IGpuAdapter? _ownedAdapter;
+    private int _uncapturedErrorCount;
     private bool _disposed;
 
     public IGpuDevice Device { get; }
@@ -64,6 +68,30 @@ public sealed class GpuSession : IDisposable
         _borrowed = borrowed;
         _lostError = lostError;
         Pipelines = new PipelineCache(device);
+        Device.UncapturedError += OnUncapturedError;
+    }
+
+    /// <summary>Requests adapter buffer limits above WebGPU baseline defaults; returns null when baseline suffices or limits are unset.</summary>
+    public static IReadOnlyDictionary<string, ulong>? BuildRequiredLimits(IGpuAdapter adapter)
+    {
+        ArgumentNullException.ThrowIfNull(adapter);
+        var limits = adapter.Limits;
+        Dictionary<string, ulong>? required = null;
+        var maxBuffer = limits.MaxBufferSize < ulong.MaxValue ? limits.MaxBufferSize : 0UL;
+        if (maxBuffer > DefaultMaxBufferSize)
+        {
+            required ??= new Dictionary<string, ulong>(2, StringComparer.Ordinal);
+            required["maxBufferSize"] = maxBuffer;
+        }
+        var maxStorage = limits.MaxStorageBufferBindingSize < ulong.MaxValue
+            ? Math.Min(limits.MaxStorageBufferBindingSize, maxBuffer)
+            : 0UL;
+        if (maxStorage > DefaultMaxStorageBufferBindingSize)
+        {
+            required ??= new Dictionary<string, ulong>(2, StringComparer.Ordinal);
+            required["maxStorageBufferBindingSize"] = maxStorage;
+        }
+        return required;
     }
 
     public static CapabilityTier DetectTier(IReadOnlySet<string> features)
@@ -105,6 +133,7 @@ public sealed class GpuSession : IDisposable
             var device = await adapter.RequestDeviceAsync(new GpuDeviceDescriptor
             {
                 RequiredFeatures = required,
+                RequiredLimits = BuildRequiredLimits(adapter),
             }).ConfigureAwait(false);
             return new GpuSession(device, adapter, tier, opts.Generation, borrowed: false, opts.LostError);
         }
@@ -216,6 +245,10 @@ public sealed class GpuSession : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        Device.UncapturedError -= OnUncapturedError;
+        var suppressed = Volatile.Read(ref _uncapturedErrorCount) - MaxLoggedUncapturedErrors;
+        if (suppressed > 0)
+            Console.Error.WriteLine($"[icicle.gpu] {suppressed} additional uncaptured GPU error(s) suppressed.");
 
         TrackedBuffer[] liveBuffers;
         TrackedTexture[] liveTextures;
@@ -279,6 +312,15 @@ public sealed class GpuSession : IDisposable
             staging.Destroy();
             staging.Dispose();
         }
+    }
+
+    private void OnUncapturedError(GpuError error)
+    {
+        var count = Interlocked.Increment(ref _uncapturedErrorCount);
+        if (count <= MaxLoggedUncapturedErrors)
+            Console.Error.WriteLine($"[icicle.gpu] Uncaptured {error.Type} error: {error.Message}");
+        else if (count == MaxLoggedUncapturedErrors + 1)
+            Console.Error.WriteLine($"[icicle.gpu] Further uncaptured GPU errors suppressed after {MaxLoggedUncapturedErrors} logs.");
     }
 
     private void RemoveBuffer(TrackedBuffer buffer)

@@ -218,4 +218,66 @@ public sealed class CoreGpuUnitTests
         Assert.Equal(1, nonNative.PushErrorScopeCount);
         Assert.Equal(1, nonNative.PopErrorScopeCount);
     }
+
+    [Fact]
+    public async Task GpuSessionRequestsExpandedAdapterBufferLimitsAndIgnoresBaselineOrZero()
+    {
+        var defaultAdapter = new FakeGpuAdapter();
+        Assert.Null(GpuSession.BuildRequiredLimits(defaultAdapter));
+        using (await GpuSession.CreateAsync(new FakeGpu(defaultAdapter)))
+            Assert.Null(defaultAdapter.LastRequestedLimits);
+
+        var zeroAdapter = new FakeGpuAdapter { Limits = new GpuLimits { MaxStorageBufferBindingSize = 0, MaxBufferSize = 0 } };
+        Assert.Null(GpuSession.BuildRequiredLimits(zeroAdapter));
+
+        var smallAdapter = new FakeGpuAdapter { Limits = new GpuLimits { MaxStorageBufferBindingSize = 64UL << 20, MaxBufferSize = 128UL << 20 } };
+        Assert.Null(GpuSession.BuildRequiredLimits(smallAdapter));
+
+        var undefAdapter = new FakeGpuAdapter { Limits = new GpuLimits { MaxStorageBufferBindingSize = ulong.MaxValue, MaxBufferSize = ulong.MaxValue } };
+        Assert.Null(GpuSession.BuildRequiredLimits(undefAdapter));
+
+        var clampedAdapter = new FakeGpuAdapter { Limits = new GpuLimits { MaxStorageBufferBindingSize = 512UL << 20, MaxBufferSize = 256UL << 20 } };
+        var clamped = GpuSession.BuildRequiredLimits(clampedAdapter);
+        Assert.NotNull(clamped);
+        Assert.Equal(256UL << 20, clamped!["maxStorageBufferBindingSize"]);
+        Assert.False(clamped.ContainsKey("maxBufferSize"));
+
+        var bigAdapter = new FakeGpuAdapter { Limits = new GpuLimits { MaxStorageBufferBindingSize = 512UL << 20, MaxBufferSize = 1024UL << 20 } };
+        using (await GpuSession.CreateAsync(new FakeGpu(bigAdapter)))
+        {
+            Assert.NotNull(bigAdapter.LastRequestedLimits);
+            Assert.Equal(512UL << 20, bigAdapter.LastRequestedLimits!["maxStorageBufferBindingSize"]);
+            Assert.Equal(1024UL << 20, bigAdapter.LastRequestedLimits["maxBufferSize"]);
+        }
+    }
+
+    [Fact]
+    public void GpuSessionLogsRateLimitedUncapturedErrorsAndUnsubscribesOnDispose()
+    {
+        var device = new FakeGpuDevice([]);
+        var prevErr = Console.Error;
+        using var writer = new StringWriter();
+        Console.SetError(writer);
+        try
+        {
+            var session = GpuSession.CreateBorrowed(device);
+            for (var i = 1; i <= 20; i++)
+                device.RaiseUncapturedError(new GpuError(GpuErrorType.Validation, $"boom-{i}"));
+            session.Dispose();
+
+            // Borrowed device must not keep logging after session disposal.
+            device.RaiseUncapturedError(new GpuError(GpuErrorType.Validation, "after-dispose"));
+        }
+        finally
+        {
+            Console.SetError(prevErr);
+        }
+
+        var text = writer.ToString();
+        Assert.Contains("boom-1", text, StringComparison.Ordinal);
+        Assert.Contains("boom-16", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("boom-17", text, StringComparison.Ordinal);
+        Assert.Contains("4", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("after-dispose", text, StringComparison.Ordinal);
+    }
 }

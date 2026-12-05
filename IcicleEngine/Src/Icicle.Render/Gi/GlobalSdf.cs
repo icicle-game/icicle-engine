@@ -43,7 +43,7 @@ public sealed class GlobalSdf : IDisposable
 
     private const string InjectShader = """
 import icicle_instance_pool::Instance;
-import icicle_instance_sdf::instance_sdf;
+import icicle_instance_sdf::instance_sdf_scaled;
 import icicle_gi_material::GiMaterial;
 import icicle_texture::sample;
 import icicle_global_sdf_local::GlobalSdfUniforms;
@@ -55,13 +55,67 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
 @group(0) @binding(5) var global_surface: texture_storage_3d<rgba8unorm, write>;
 @group(0) @binding(6) var global_instances: texture_storage_3d<r32uint, write>;
 
-@compute @workgroup_size(4, 4, 4) fn inject(@builtin(global_invocation_id) id: vec3u) {
+var<workgroup> brick_bound: array<f32, 64>;
+var<workgroup> batch_inst: array<u32, 64>;
+var<workgroup> batch_scale: array<vec3f, 64>;
+var<workgroup> batch_sphere: array<vec4f, 64>;
+var<workgroup> batch_count: atomic<u32>;
+
+@compute @workgroup_size(4, 4, 4) fn inject(
+  @builtin(global_invocation_id) id: vec3u,
+  @builtin(workgroup_id) wg: vec3u,
+  @builtin(local_invocation_index) lidx: u32,
+) {
   let n = cfg.info.y;
   let cascade_count = cfg.info.x;
-  if (id.x >= n * cascade_count || id.y >= n || id.z >= n) { return; }
+  let inst_count = cfg.info.z;
+  let total_x = n * cascade_count;
+  let is_active = id.x < total_x && id.y < n && id.z < n;
 
-  let cascade = id.x / n;
-  let vx = id.x - cascade * n;
+  let first_x = wg.x * 4u;
+  let last_x = min(first_x + 3u, max(total_x, 1u) - 1u);
+  let brick_cascade = min(first_x / n, cascade_count - 1u);
+  let same_cascade = first_x < total_x && brick_cascade == (last_x / n);
+  let brick_c = cfg.cascades[brick_cascade];
+  let brick_voxel_size = brick_c.w;
+  let brick_min_radius = cfg.min_radii[brick_cascade];
+  let brick_init_d = 0.5 * f32(n) * brick_voxel_size;
+  let brick_r = 2.0 * 1.7320508 * brick_voxel_size;
+  let brick_vx = first_x - brick_cascade * n;
+  let brick_center = brick_c.xyz + (vec3f(f32(brick_vx), f32(wg.y * 4u), f32(wg.z * 4u)) + 2.0 - 0.5 * f32(n)) * brick_voxel_size;
+
+  // Pass 1: cooperative conservative upper bound across the 4x4x4 brick (skip degenerate transforms).
+  var local_upper = select(1e30, brick_init_d, same_cascade);
+  if (same_cascade) {
+    for (var i = lidx; i < inst_count; i += 64u) {
+      let inst = instances[i];
+      if (inst.cluster_count == 0u || inst.sdf_id == 0u) { continue; }
+      let r0 = inst.world[0].xyz;
+      let r1 = inst.world[1].xyz;
+      let r2 = inst.world[2].xyz;
+      let sx = length(vec3f(r0.x, r1.x, r2.x));
+      let sy = length(vec3f(r0.y, r1.y, r2.y));
+      let sz = length(vec3f(r0.z, r1.z, r2.z));
+      let world_r = inst.bounds.w * max(sx, max(sy, sz));
+      if (world_r < brick_min_radius) { continue; }
+      if (min(sx, min(sy, sz)) < 1e-5 || abs(dot(r0, cross(r1, r2))) < 1e-8) { continue; }
+      let world_center = vec4f(inst.bounds.xyz, 1.0) * inst.world;
+      local_upper = min(local_upper, length(brick_center - world_center) + world_r + brick_r);
+    }
+  }
+  brick_bound[lidx] = local_upper;
+  workgroupBarrier();
+
+  for (var s = 32u; s > 0u; s >>= 1u) {
+    if (lidx < s) {
+      brick_bound[lidx] = min(brick_bound[lidx], brick_bound[lidx + s]);
+    }
+    workgroupBarrier();
+  }
+  let brick_max_d = brick_bound[0];
+
+  let cascade = select(0u, id.x / n, is_active);
+  let vx = select(0u, id.x - cascade * n, is_active);
   let c = cfg.cascades[cascade];
   let voxel_size = c.w;
   let world_p = c.xyz + (vec3f(f32(vx), f32(id.y), f32(id.z)) + 0.5 - 0.5 * f32(n)) * voxel_size;
@@ -71,36 +125,65 @@ import icicle_global_sdf_local::GlobalSdfUniforms;
   var best_inst = 0xffffffffu;
   var best_uv = vec2f(0.0);
 
-  let inst_count = cfg.info.z;
-  for (var i = 0u; i < inst_count; i++) {
-    let inst = instances[i];
-    if (inst.cluster_count == 0u || inst.sdf_id == 0u) { continue; }
+  // Pass 2: tiled 64-instance batches so bricks touching >64 instances never drop candidates.
+  for (var base = 0u; base < inst_count; base += 64u) {
+    if (lidx == 0u) { atomicStore(&batch_count, 0u); }
+    workgroupBarrier();
 
-    let sx = length(vec3f(inst.world[0].x, inst.world[1].x, inst.world[2].x));
-    let sy = length(vec3f(inst.world[0].y, inst.world[1].y, inst.world[2].y));
-    let sz = length(vec3f(inst.world[0].z, inst.world[1].z, inst.world[2].z));
-    let world_r = inst.bounds.w * max(sx, max(sy, sz));
-    if (world_r < min_radius) { continue; }
-
-    let world_center = vec4f(inst.bounds.xyz, 1.0) * inst.world;
-    if (length(world_p - world_center) - world_r >= max(best_d, 0.0)) { continue; }
-
-    let hit = instance_sdf(inst, world_p);
-    if (!hit.valid) { continue; }
-    let world_d = hit.distance;
-
-    var take = false;
-    if (best_d < 0.0 && world_d < 0.0) {
-      if (world_d > best_d) { take = true; }
-    } else if (world_d < best_d) {
-      take = true;
+    let i = base + lidx;
+    if (i < inst_count) {
+      let inst = instances[i];
+      if (inst.cluster_count != 0u && inst.sdf_id != 0u) {
+        let r0 = inst.world[0].xyz;
+        let r1 = inst.world[1].xyz;
+        let r2 = inst.world[2].xyz;
+        let scale = vec3f(
+          length(vec3f(r0.x, r1.x, r2.x)),
+          length(vec3f(r0.y, r1.y, r2.y)),
+          length(vec3f(r0.z, r1.z, r2.z)),
+        );
+        let world_r = inst.bounds.w * max(scale.x, max(scale.y, scale.z));
+        let world_center = vec4f(inst.bounds.xyz, 1.0) * inst.world;
+        let keep = !same_cascade ||
+          (world_r >= brick_min_radius && length(brick_center - world_center) - world_r - brick_r <= brick_max_d);
+        if (keep) {
+          let dst = atomicAdd(&batch_count, 1u);
+          batch_inst[dst] = i;
+          batch_scale[dst] = scale;
+          batch_sphere[dst] = vec4f(world_center, world_r);
+        }
+      }
     }
-    if (take) {
-      best_d = world_d;
-      best_inst = i;
-      best_uv = hit.uv;
+    workgroupBarrier();
+
+    if (is_active) {
+      let count = atomicLoad(&batch_count);
+      for (var k = 0u; k < count; k += 1u) {
+        let sph = batch_sphere[k];
+        if (sph.w < min_radius) { continue; }
+        if (length(world_p - sph.xyz) - sph.w >= max(best_d, 0.0)) { continue; }
+        let idx = batch_inst[k];
+        let hit = instance_sdf_scaled(instances[idx], world_p, batch_scale[k]);
+        if (!hit.valid) { continue; }
+        let world_d = hit.distance;
+
+        var take = false;
+        if (best_d < 0.0 && world_d < 0.0) {
+          if (world_d > best_d) { take = true; }
+        } else if (world_d < best_d) {
+          take = true;
+        }
+        if (take) {
+          best_d = world_d;
+          best_inst = idx;
+          best_uv = hit.uv;
+        }
+      }
     }
+    workgroupBarrier();
   }
+
+  if (!is_active) { return; }
 
   var albedo = vec3f(0.0);
   var emissive = vec3f(0.0);

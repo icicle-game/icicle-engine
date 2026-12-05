@@ -140,7 +140,7 @@ fn bin_count() -> u32 { return arrayLength(&resolve_dispatch) / 4u; }
 import icicle_geometry::{cluster, cluster_vertex, vertex_bases, position, normal, tangent, uv, uv1, color};
 import icicle_instance_pool::Instance;
 import icicle_material_table::header;
-import icicle_barycentrics::calc_bary_deriv;
+import icicle_barycentrics::{BaryDeriv, calc_bary_deriv};
 import icicle_draw::{view, world_normal, sun_shadow};
 import icicle_draw::lightmap::{apply_instance_lightmap, eval_instance_lightmap, lightmap_density_color};
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
@@ -159,58 +159,134 @@ import icicle_draw::view_mode::{
 @group(0) @binding(8) var scene_color: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(9) var scene_normal: texture_storage_2d<rgba16float, write>;
 
-{{DrawShaders.Shade}}
+var<workgroup> aabb_min: array<vec3f, 64>;
+var<workgroup> aabb_max: array<vec3f, 64>;
+var<workgroup> tile_lights: array<u32, 256>;
+var<workgroup> tile_light_count: atomic<u32>;
+
+fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32) -> vec3f {
+  set_hemisphere(view.sky.rgb, view.ground.rgb);
+  set_gi_context(input.position, normalize(input.normal), v);
+  let lm_tex = instances[input.instance].lightmap_texture;
+  let lm_params = instances[input.instance].lightmap_params;
+  if (lm_tex != 0u || (lm_params & 1u) != 0u) {
+    apply_instance_lightmap(lm_tex, lm_params, instances[input.instance].lightmap_st, input);
+  }
+  var lit = model::indirect(s, v);
+  if (lightmap_has_direct()) { return lit; }
+  let sun = LightSample(
+    normalize(view.sun_direction.xyz),
+    view.sun_color.rgb,
+    sun_shadow(input.position, input.normal),
+    light_directional,
+  );
+  lit += model::direct(s, sun, v);
+  for (var li = 0u; li < tile_count; li += 1u) {
+    let l = icicle_draw::eval_dynamic_light(tile_lights[li], input.position);
+    if (any(l.color > vec3f(0.0))) {
+      lit += model::direct(s, l, v);
+    }
+  }
+  return lit;
+}
+
 @compute @workgroup_size(8, 8) fn resolve(
   @builtin(workgroup_id) wg: vec3u,
   @builtin(local_invocation_id) lid: vec3u,
+  @builtin(local_invocation_index) lidx: u32,
 ) {
   let packed = tile_lists[bin_cfg.bin * bin_cfg.max_tiles + wg.x];
   let px = vec2u(packed & 0xffffu, packed >> 16u) * 8u + lid.xy;
-  if (any(px >= bin_cfg.size)) { return; }
+  var is_active = all(px < bin_cfg.size);
+  var vis = 0u;
+  if (is_active) {
+    vis = textureLoad(vis_buffer, px, 0).r;
+    is_active = vis != 0u;
+  }
 
-  let vis = textureLoad(vis_buffer, px, 0).r;
-  if (vis == 0u) { return; }
+  var slot = 0u;
+  var inst: Instance;
+  var mat_params = 0u;
+  var d0 = 0u;
+  var d1 = 0u;
+  var d2 = 0u;
+  var s0 = 0u;
+  var s1 = 0u;
+  var s2 = 0u;
+  var b: BaryDeriv;
+  var world_pos = vec3f(0.0);
 
-  let payload = vis - 1u;
-  let tri = payload & 0x7fu;
-  let vis_idx = payload >> 7u;
-  let entry = visible[vis_idx];
-  let slot = entry.x;
-  let inst = instances[slot];
-  let mat_h = header(inst.material);
-  if (mat_h.shading_bin != bin_cfg.bin) { return; }
+  if (is_active) {
+    let payload = vis - 1u;
+    let tri = payload & 0x7fu;
+    let entry = visible[payload >> 7u];
+    slot = entry.x;
+    inst = instances[slot];
+    let mat_h = header(inst.material);
+    mat_params = mat_h.params;
+    is_active = mat_h.shading_bin == bin_cfg.bin;
+    if (is_active) {
+      let c = cluster(entry.y);
+      let k0 = cluster_vertex(c, tri * 3u);
+      let k1 = cluster_vertex(c, tri * 3u + 1u);
+      let k2 = cluster_vertex(c, tri * 3u + 2u);
 
-  let c = cluster(entry.y);
-  let k0 = cluster_vertex(c, tri * 3u);
-  let k1 = cluster_vertex(c, tri * 3u + 1u);
-  let k2 = cluster_vertex(c, tri * 3u + 2u);
+      let vbases = vertex_bases(entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
+      d0 = vbases.x + k0;
+      d1 = vbases.x + k1;
+      d2 = vbases.x + k2;
+      s0 = vbases.y + k0;
+      s1 = vbases.y + k1;
+      s2 = vbases.y + k2;
 
-  let vbases = vertex_bases(entry.y, inst.page_base, inst.deform_vertex_base, inst.static_vertex_base);
-  let d0 = vbases.x + k0;
-  let d1 = vbases.x + k1;
-  let d2 = vbases.x + k2;
-  let s0 = vbases.y + k0;
-  let s1 = vbases.y + k1;
-  let s2 = vbases.y + k2;
+      let pw0 = vec4f(position(d0), 1.0) * inst.world;
+      let pw1 = vec4f(position(d1), 1.0) * inst.world;
+      let pw2 = vec4f(position(d2), 1.0) * inst.world;
+      let pc0 = view.clip_from_world * vec4f(pw0, 1.0);
+      let pc1 = view.clip_from_world * vec4f(pw1, 1.0);
+      let pc2 = view.clip_from_world * vec4f(pw2, 1.0);
 
-  let pw0 = vec4f(position(d0), 1.0) * inst.world;
-  let pw1 = vec4f(position(d1), 1.0) * inst.world;
-  let pw2 = vec4f(position(d2), 1.0) * inst.world;
-  let pc0 = view.clip_from_world * vec4f(pw0, 1.0);
-  let pc1 = view.clip_from_world * vec4f(pw1, 1.0);
-  let pc2 = view.clip_from_world * vec4f(pw2, 1.0);
+      let vp = vec2f(bin_cfg.size);
+      let at = (vec2f(px) + 0.5) / vp;
+      let ndc = vec2f(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
+      b = calc_bary_deriv(pc0, pc1, pc2, ndc, vp);
+      world_pos = pw0 * b.lambda.x + pw1 * b.lambda.y + pw2 * b.lambda.z;
+    }
+  }
 
-  let vp = vec2f(bin_cfg.size);
-  let at = (vec2f(px) + 0.5) / vp;
-  let ndc = vec2f(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
-  let b = calc_bary_deriv(pc0, pc1, pc2, ndc, vp);
+  // All barriers stay in top-level uniform control flow across the 8x8 workgroup.
+  aabb_min[lidx] = select(vec3f(1e30), world_pos, is_active);
+  aabb_max[lidx] = select(vec3f(-1e30), world_pos, is_active);
+  if (lidx == 0u) { atomicStore(&tile_light_count, 0u); }
+  workgroupBarrier();
+
+  for (var s = 32u; s > 0u; s >>= 1u) {
+    if (lidx < s) {
+      aabb_min[lidx] = min(aabb_min[lidx], aabb_min[lidx + s]);
+      aabb_max[lidx] = max(aabb_max[lidx], aabb_max[lidx + s]);
+    }
+    workgroupBarrier();
+  }
+
+  let light_count = icicle_draw::dynamic_light_count();
+  let tmin = aabb_min[0];
+  let tmax = aabb_max[0];
+  if (light_count > 0u && tmin.x <= tmax.x) {
+    for (var i = lidx; i < light_count; i += 64u) {
+      if (icicle_draw::light_intersects_aabb(i, tmin, tmax)) {
+        let dst = atomicAdd(&tile_light_count, 1u);
+        if (dst < 256u) { tile_lights[dst] = i; }
+      }
+    }
+  }
+  workgroupBarrier();
+
+  if (!is_active) { return; }
+  let tile_count = min(atomicLoad(&tile_light_count), 256u);
   let l = b.lambda;
 
-  let world_pos = pw0 * l.x + pw1 * l.y + pw2 * l.z;
-  let n0 = world_normal(normal(d0), inst.world);
-  let n1 = world_normal(normal(d1), inst.world);
-  let n2 = world_normal(normal(d2), inst.world);
-  let n_raw = n0 * l.x + n1 * l.y + n2 * l.z;
+  let n_local = normal(d0) * l.x + normal(d1) * l.y + normal(d2) * l.z;
+  let n_raw = world_normal(n_local, inst.world);
   let n = select(-n_raw, n_raw, b.front_facing);
 
   let t0_raw = tangent(d0);
@@ -252,7 +328,7 @@ import icicle_draw::view_mode::{
   let view_n = normalize((view.view_from_world * vec4f(input.normal, 0.0)).xyz);
   textureStore(scene_normal, px, vec4f(view_n, 0.0));
 
-  let s = model::surface(params::load(mat_h.params), input);
+  let s = model::surface(params::load(mat_params), input);
   let v = normalize(view.camera.xyz - world_pos);
   let mode = view.mode.x;
   var rgb: vec3f;
@@ -280,7 +356,7 @@ import icicle_draw::view_mode::{
   } else if (mode == mode_lightmap_density) {
     rgb = lightmap_density_color(inst.lightmap_texture, inst.lightmap_params, inst.lightmap_st, input);
   } else {
-    rgb = model::resolve(s, shade(s, input, v), v).rgb;
+    rgb = model::resolve(s, shade_tile(s, input, v, tile_count), v).rgb;
     if (mode == mode_lit_wireframe) {
       let fw = max(abs(b.ddx) + abs(b.ddy), vec3f(1e-6));
       let d = l / fw;

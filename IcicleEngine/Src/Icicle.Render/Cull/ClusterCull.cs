@@ -50,6 +50,8 @@ public sealed record ViewCullFrame
     public required float[] SunDirection { get; init; }
     public required int BucketCount { get; init; }
     public required int TotalCapacity { get; init; }
+    /// <summary>Sum of primary prepass bucket capacities; falls back to <see cref="TotalCapacity"/> when &lt;= 0.</summary>
+    public int PrimaryCapacity { get; init; }
     public required IGpuBuffer BasesBuffer { get; init; }
     public required GraphBuffer InstanceBuffer { get; init; }
     public required GraphBuffer MaterialBuffer { get; init; }
@@ -727,6 +729,7 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
     private readonly CachedPipeline<IGpuComputePipeline> _pass1Pipe;
     private readonly CachedPipeline<IGpuComputePipeline> _pass2Pipe;
     private readonly Dictionary<string, WorkBuffer> _workBuffers = new(StringComparer.Ordinal);
+    private bool _loggedWorkClamp;
 
     private static readonly ShaderLibrary CullLibrary = new(
         "icicle_cluster_cull",
@@ -849,6 +852,9 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         return (false, MathF.Max(zn, 1e-4f));
     }
 
+    private static ulong WorkBufferBytes(int chunks, int occluded, int feedback) =>
+        4UL * ((ulong)WorkHeaderWords + (ulong)chunks * 4UL + (ulong)occluded * 2UL + (ulong)feedback);
+
     private WorkBuffer GetWorkBuffer(IGraphBuilder graph, string viewId, int chunks, int occluded, int feedback)
     {
         var work = graph.PerView("icicle.cullWork", () =>
@@ -861,12 +867,39 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             _workBuffers[viewId] = wb;
             return wb;
         });
+        var maxBytes = Math.Min(_session.Limits.MaxStorageBufferBindingSize, _session.Limits.MaxBufferSize);
+        var effChunks = Math.Max(work.Capacity[0], chunks);
+        var effOccluded = Math.Max(work.Capacity[1], occluded);
+        var effFeedback = Math.Max(work.Capacity[2], feedback);
+        if (WorkBufferBytes(effChunks, effOccluded, effFeedback) > maxBytes)
+        {
+            var maxWords = maxBytes / 4UL;
+            var baseWords = (ulong)WorkHeaderWords + (ulong)chunks * 4UL + (ulong)feedback;
+            if (maxWords >= baseWords)
+            {
+                var clampedOccluded = (int)Math.Min((ulong)occluded, (maxWords - baseWords) / 2UL);
+                if (!_loggedWorkClamp)
+                {
+                    _loggedWorkClamp = true;
+                    Console.Error.WriteLine(
+                        $"[icicle.render] ClusterCull work buffer exceeds device storage limit ({maxBytes} B); clamping occluded cluster capacity from {occluded} to {clampedOccluded}.");
+                }
+                var bytes = WorkBufferBytes(chunks, clampedOccluded, feedback);
+                if (!work.Buffer.IsAllocated || work.Buffer.Size < bytes || work.Buffer.Size > maxBytes)
+                    work.Buffer.Grow(bytes);
+                if (work.Capacity[0] != chunks || work.Capacity[1] != clampedOccluded || work.Capacity[2] != feedback)
+                    work.Capacity = [chunks, clampedOccluded, feedback];
+                return work;
+            }
+        }
         ReadOnlySpan<int> need = [chunks, occluded, feedback];
-        var grown = GrowableBuffer.GrownCapacity(work.Capacity, need, _ => null);
+        var grown = GrowableBuffer.GrownCapacity(
+            work.Capacity,
+            need,
+            c => GrowableBuffer.StorageRefusal(_session, "The ClusterCull work buffer", [WorkBufferBytes(c[0], c[1], c[2])]));
         if (grown is not null)
         {
-            var words = (ulong)WorkHeaderWords + (ulong)grown[0] * 4UL + (ulong)grown[1] * 2UL + (ulong)grown[2];
-            work.Buffer.Grow(4UL * words);
+            work.Buffer.Grow(WorkBufferBytes(grown[0], grown[1], grown[2]));
             work.Capacity = grown;
         }
         return work;
@@ -893,7 +926,8 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var prev = hzbHist.HasState ? hzbHist.State : null;
 
         var feedbackPages = _geometry.UsedPages;
-        var maxClusters = Math.Max(64, frame.TotalCapacity);
+        var primaryCapacity = frame.PrimaryCapacity > 0 ? frame.PrimaryCapacity : frame.TotalCapacity;
+        var maxClusters = Math.Max(64, primaryCapacity);
         var work = GetWorkBuffer(
             graph,
             frame.ViewId,
@@ -904,8 +938,8 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var maxChunks = work.Capacity[0];
         var maxOccluded = work.Capacity[1];
         var chunkBaseWord = (uint)WorkHeaderWords;
-        var occludedBaseWord = chunkBaseWord + (uint)(maxChunks * 4);
-        var feedbackBaseWord = occludedBaseWord + (uint)(maxOccluded * 2);
+        var occludedBaseWord = chunkBaseWord + (uint)maxChunks * 4u;
+        var feedbackBaseWord = occludedBaseWord + (uint)maxOccluded * 2u;
         work.LastFeedbackBase = feedbackBaseWord;
         work.LastFeedbackCount = (uint)feedbackPages;
 
@@ -969,7 +1003,13 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var prevWorlds = graph.ImportBuffer(PublishedResources.PrevWorlds, _instances.UploadPrevWorlds(_session));
         var bases = graph.ImportBuffer("icicle.cullBases", frame.BasesBuffer);
         var draws = graph.CreateBuffer(PublishedResources.DrawBuckets, new GraphBufferDescriptor((ulong)Math.Max(32, 32 * frame.BucketCount)));
-        var visible = graph.CreateBuffer(PublishedResources.VisibleClusters, new GraphBufferDescriptor((ulong)Math.Max(16, 8 * Math.Max(1, frame.TotalCapacity))));
+        var visibleBytes = Math.Max(16UL, 8UL * (ulong)Math.Max(1, frame.TotalCapacity));
+        if (GrowableBuffer.StorageRefusal(_session, "The Visible Clusters buffer", [visibleBytes]) is string visibleRefusal)
+        {
+            Console.Error.WriteLine($"[icicle.render] {visibleRefusal}");
+            throw new ArgumentOutOfRangeException(nameof(frame), visibleRefusal);
+        }
+        var visible = graph.CreateBuffer(PublishedResources.VisibleClusters, new GraphBufferDescriptor(visibleBytes));
         var instanceCount = _instances.Length;
         var bucketCount = frame.BucketCount;
         var device = _session.Device;

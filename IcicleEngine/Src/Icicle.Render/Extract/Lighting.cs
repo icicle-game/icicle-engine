@@ -214,14 +214,20 @@ public static class LightingComponents
         for (var i = 0; i < count; i++)
         {
             var l = lights[i];
+            var dir = l.Kind switch
+            {
+                KindSpot => EnsureNormalized(l.Direction, -Vector3.UnitY),
+                KindDirectional => EnsureNormalized(l.Direction, Vector3.UnitY),
+                _ => l.Direction,
+            };
             var b = i * 16;
             f32[b] = l.Position.X;
             f32[b + 1] = l.Position.Y;
             f32[b + 2] = l.Position.Z;
             f32[b + 3] = l.Range;
-            f32[b + 4] = l.Direction.X;
-            f32[b + 5] = l.Direction.Y;
-            f32[b + 6] = l.Direction.Z;
+            f32[b + 4] = dir.X;
+            f32[b + 5] = dir.Y;
+            f32[b + 6] = dir.Z;
             f32[b + 7] = l.Kind;
             f32[b + 8] = l.Color.X;
             f32[b + 9] = l.Color.Y;
@@ -776,6 +782,13 @@ public static class LightingComponents
     {
         var len = v.Length();
         return len < 1e-6f ? fallback : v / len;
+    }
+
+    private static Vector3 EnsureNormalized(Vector3 v, Vector3 fallback)
+    {
+        var lenSq = v.LengthSquared();
+        if (MathF.Abs(lenSq - 1f) <= 1e-5f) return v;
+        return lenSq < 1e-12f ? fallback : v / MathF.Sqrt(lenSq);
     }
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;
