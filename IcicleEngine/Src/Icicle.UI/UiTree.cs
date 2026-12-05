@@ -2665,10 +2665,13 @@ public sealed class UiTree
 
         if (style.Outline is { } o)
         {
+            // Keep closure captures block-scoped so Release Roslyn does not hoist a display class onto every PaintNode call.
+            var outlineList = list;
+            var outlineClip = clip;
             var w = UiPaint.SnapStroke(o.Width, s);
             var ring = UiPaint.OutlineRect(box, radii, w, UiPaint.JsRound(o.Offset * s));
             var ringColor = WithOpacity(o.Color, opacity);
-            outlines.Add(() => list.Rect(ring.Rect, ring.Radii, UiColor.Transparent, clip, new UiBorder(Sides.All(w), ringColor)));
+            outlines.Add(() => outlineList.Rect(ring.Rect, ring.Radii, UiColor.Transparent, outlineClip, new UiBorder(Sides.All(w), ringColor)));
         }
 
         var strokeColor = WithOpacity(effectiveColor, opacity);
