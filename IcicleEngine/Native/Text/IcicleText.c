@@ -61,6 +61,8 @@ static uint8_t* raster_out;
 static size_t raster_cap;
 
 #define ITX_MAX_BUFFER_BYTES ((size_t)256u * 1024u * 1024u)
+#define ITX_MAX_SIZE_26_6    (4096u * 64u)
+#define ITX_MAX_SUBPIXEL_BIN 15u
 
 static Instance* get_instance(int inst) {
   if (inst < 0 || inst >= instance_count || instances[inst].face < 0) return NULL;
@@ -95,7 +97,7 @@ ITX_API const char* EXPORT(itx_version)(void) {
 
 // Takes ownership of `bytes` (from itx_alloc) until `itx_face_unload`. -1 if unreadable.
 ITX_API int EXPORT(itx_face_load)(const uint8_t* bytes, uint32_t len, uint32_t index, uint32_t hinting) {
-  if (!bytes || len == 0) return -1;
+  if (!bytes || len == 0 || len > (uint32_t)INT32_MAX || index > (uint32_t)INT32_MAX) return -1;
   if (!library && FT_Init_FreeType(&library)) return -1;
   FT_Face probe;
   if (FT_New_Memory_Face(library, bytes, (FT_Long)len, (FT_Long)index, &probe)) return -1;
@@ -325,6 +327,11 @@ ITX_API int32_t EXPORT(itx_analyze_codepoints)(const uint32_t* codepoints, uint3
                                                uint32_t* scripts_out, uint8_t* coverage_out) {
   if (cp_count > 0 && !codepoints) return -1;
   if (inst_count > 0 && coverage_out && !insts) return -1;
+  if (cp_count > 0 && inst_count > 0 &&
+      ((size_t)inst_count > SIZE_MAX / (size_t)cp_count ||
+       (coverage_out && (size_t)inst_count > ITX_MAX_BUFFER_BYTES / (size_t)cp_count))) {
+    return -1;
+  }
   hb_unicode_funcs_t* ufuncs = scripts_out ? hb_unicode_funcs_get_default() : NULL;
   for (uint32_t c = 0; c < cp_count; c++) {
     uint32_t cp = codepoints[c];
@@ -367,14 +374,15 @@ ITX_API void EXPORT(itx_metrics)(int inst, int32_t* out) {
 ITX_API const uint8_t* EXPORT(itx_raster)(int inst, uint32_t glyph_id, uint32_t size26_6, uint32_t bin) {
   Instance* it = get_instance(inst);
   if (!it) return NULL;
+  if (size26_6 == 0 || size26_6 > ITX_MAX_SIZE_26_6 || bin > ITX_MAX_SUBPIXEL_BIN) return NULL;
   if (it->size26_6 != size26_6) {
-    if (FT_Set_Char_Size(it->ft, 0, size26_6, 72, 72)) return NULL;
+    if (FT_Set_Char_Size(it->ft, 0, (FT_F26Dot6)size26_6, 72, 72)) return NULL;
     it->size26_6 = size26_6;
   }
   FT_Int32 load = faces[it->face].hinting ? FT_LOAD_TARGET_LIGHT : FT_LOAD_NO_HINTING;
   if (FT_Load_Glyph(it->ft, glyph_id, load | FT_LOAD_NO_BITMAP)) return NULL;
   FT_GlyphSlot slot = it->ft->glyph;
-  if (slot->format == FT_GLYPH_FORMAT_OUTLINE) FT_Outline_Translate(&slot->outline, bin * 16, 0);
+  if (slot->format == FT_GLYPH_FORMAT_OUTLINE) FT_Outline_Translate(&slot->outline, (FT_Pos)(bin * 16u), 0);
   if (FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL)) return NULL;
 
   FT_Bitmap* bitmap = &slot->bitmap;

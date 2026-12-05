@@ -44,6 +44,10 @@ ensure_pinned_repo() {
     echo "error: $dir is at '$actual', expected pinned commit '$expected'" >&2
     exit 1
   fi
+  if [[ -n "$(git -C "$dir" status --porcelain)" ]]; then
+    echo "error: $dir has a dirty working tree; clean or remove the cached repository" >&2
+    exit 1
+  fi
 }
 
 setup_emscripten() {
