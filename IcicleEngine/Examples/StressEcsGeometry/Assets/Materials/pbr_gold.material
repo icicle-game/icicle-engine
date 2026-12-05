@@ -1,0 +1,7 @@
+id = "qhrtfysk9s"
+shadingModel = "icicle.pbr@2"
+
+[params]
+baseColorFactor = [0.95, 0.72, 0.24, 1.0]
+metallicFactor = 0.95
+roughnessFactor = 0.22

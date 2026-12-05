@@ -1,0 +1,61 @@
+id = "h0bqjp6wam"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.Projection" = 1
+"icicle.Transform" = 1
+"stress.Assets" = 1
+"stress.Config" = 1
+"stress.OrbitCamera" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.05, 0.08, 0.13, 1.0]
+path = "icicle.visibilityBuffer"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.85
+near = 0.1
+far = 600.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 9.0, 18.0]
+rotation = [-0.18, 0.0, 0.0, 0.983667]
+
+[entities.components."stress.OrbitCamera"]
+orbitSpeed = 0.24
+zoomSpeed = 0.31
+targetY = 3.2
+
+[[entities]]
+id = "stress"
+
+[entities.components."stress.Config"]
+tier = 1
+
+[entities.components."stress.Assets"]
+knot = "icicle.mesh:xnc05xt8ge#mesh/TorusKnot"
+sphere = "icicle.mesh:xnc05xt8ge#mesh/DisplacedSphere"
+box = "icicle.mesh:xnc05xt8ge#mesh/Box"
+materials = [
+  "icicle.material:xc10k291qy",
+  "icicle.material:fvpd28rd51",
+  "icicle.material:qhrtfysk9s",
+  "icicle.material:xrje5pczah",
+  "icicle.material:zyj2ppjm94",
+  "icicle.material:wqteqfdy08",
+  "icicle.material:m6bdv1kf4m",
+  "icicle.material:dg53camrr2",
+  "icicle.material:b6199j2e3z",
+  "icicle.material:x069ncb870",
+  "icicle.material:epzjae2r2c",
+  "icicle.material:qnmfpst1n7",
+  "icicle.material:cwybh3m96j",
+  "icicle.material:dz1xt9nb3f",
+  "icicle.material:ph7r28m1z0",
+  "icicle.material:hkek4z0rax",
+]

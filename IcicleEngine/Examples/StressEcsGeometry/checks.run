@@ -1,0 +1,60 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 0
+call = "world.mutate_components"
+
+[steps.params]
+entity = "stress"
+components = { "stress.Config" = { tier = 0 } }
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 5
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.visibilityBuffer" }]
+passes = [
+  { id = "camera-0/icicle.view", culled = { "$null" = true } },
+  { id = "camera-0/icicle.cullUniforms", culled = { "$null" = true } },
+  { id = "camera-0/cull_instances", culled = { "$null" = true } },
+  { id = "camera-0/cull_pass1", culled = { "$null" = true } },
+  { id = "camera-0/cull_feedback", culled = { "$null" = true } },
+  { id = "camera-0/visShadow", culled = { "$null" = true } },
+  { id = "camera-0/visRaster", culled = { "$null" = true } },
+  { id = "camera-0/hzb_mid", culled = { "$null" = true } },
+  { id = "camera-0/cull_prep2", culled = { "$null" = true } },
+  { id = "camera-0/cull_pass2", culled = { "$null" = true } },
+  { id = "camera-0/visRaster_pass2", culled = { "$null" = true } },
+  { id = "camera-0/hzb_final", culled = { "$null" = true } },
+  { id = "camera-0/icicle.visResolveBins", culled = { "$null" = true } },
+  { id = "camera-0/visClear", culled = { "$null" = true } },
+  { id = "camera-0/visClassify", culled = { "$null" = true } },
+  { id = "camera-0/visResolve", culled = { "$null" = true } },
+  { id = "camera-0/visOutline", culled = { "$null" = true } },
+  { id = "camera-0/composite", culled = { "$null" = true } },
+]
+
+[[steps]]
+frame = 10
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.render.instances"]
+
+[steps.expect.counters]
+"icicle.render.instances" = 256
+
+[[steps]]
+frame = 10
+call = "screen.read"
+
+[steps.expect]
+messages = [
+  { key = "stress.tier" },
+  { key = "stress.keys" },
+]
