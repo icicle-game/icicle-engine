@@ -13,6 +13,7 @@ using Icicle.Editor.Menus;
 using Icicle.Editor.Protocol;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Undo;
+using Icicle.Gpu;
 using Icicle.Text;
 using Icicle.UI;
 using Icicle.UI.Icons;
@@ -33,7 +34,8 @@ public sealed record AssetsPanelOptions(
     Func<string, bool>? Can = null,
     Func<string?>? ProjectName = null,
     Func<IReadOnlyList<string>, string, Task>? ImportFiles = null,
-    ILayoutStore? Store = null);
+    ILayoutStore? Store = null,
+    Func<string, IGpuTexture?>? ThumbnailTexture = null);
 
 /// <summary>
 /// The Assets browser panel: breadcrumb + folder navigation, virtualized grid/list views,
@@ -100,7 +102,7 @@ public sealed partial class AssetsPanel : IEditorPanel
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _assets = options.Assets;
-        _thumbnails = new AssetThumbnails(options.Main, _assets, Invalidate);
+        _thumbnails = new AssetThumbnails(options.Main, _assets, Invalidate, sharedTexture: options.ThumbnailTexture);
 
         _assets.OnChanged(_ =>
         {
@@ -126,11 +128,11 @@ public sealed partial class AssetsPanel : IEditorPanel
             Rename: new InlineRenameSpec<string>(
                 Label: static m => m.Get("assets", "fileName"),
                 Name: EditNameOf,
-                Commit: (path, name) => _ = _registry?.RunAsync(
+                Commit: (path, name) => EditorAsync.Track(_registry?.RunAsync(
                     "assets.rename",
                     new JsonObject { ["path"] = path, ["name"] = name },
                     CommandSource.Button,
-                    interactive: false))));
+                    interactive: false), "cmd:assets.rename"))));
 
         _filter = new PanelFilter(new PanelFilterOptions(
             Panel: PanelId,
@@ -177,16 +179,18 @@ public sealed partial class AssetsPanel : IEditorPanel
         try
         {
             var proj = await _options.Main.CallAsync("host.project") as JsonObject;
+            var manifest = proj?["manifest"] as JsonObject;
             if (proj is not null &&
-                JsonNodeHelpers.TryGetString(proj["assets"], out var ad) &&
-                JsonNodeHelpers.TryGetString(proj["code"], out var cd))
+                (JsonNodeHelpers.TryGetString(proj["assets"], out var ad) || JsonNodeHelpers.TryGetString(manifest?["assets"], out ad)) &&
+                (JsonNodeHelpers.TryGetString(proj["code"], out var cd) || JsonNodeHelpers.TryGetString(manifest?["code"], out cd)))
             {
                 _dirs = (ad, cd);
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Keep null dirs when host.project is unavailable.
+            EditorAsync.ReportIfUnexpected("assets.host_project", ex);
         }
 
         if (_options.Store is not null)
@@ -205,9 +209,10 @@ public sealed partial class AssetsPanel : IEditorPanel
                         _thumb = (int)(Math.Round(sz / ThumbStep, MidpointRounding.AwayFromZero) * ThumbStep);
                 }
             }
-            catch
+            catch (Exception ex)
             {
                 // Ignore unparseable preference files.
+                EditorAsync.ReportIfUnexpectedParseOrIo("assets.load_prefs", ex);
             }
         }
 
@@ -987,7 +992,11 @@ public sealed partial class AssetsPanel : IEditorPanel
                         ["dryRun"] = true,
                     }) as JsonObject;
                 }
-                catch { return null; }
+                catch (Exception ex)
+                {
+                    EditorAsync.ReportIfUnexpected("assets.delete_item", ex);
+                    return null;
+                }
             }));
 
         var deleted = new HashSet<string>(StringComparer.Ordinal);
@@ -1243,7 +1252,7 @@ public sealed partial class AssetsPanel : IEditorPanel
             ["sort"] = _sort == AssetOrder.Type ? "type" : "name",
             ["thumbnail"] = _thumb,
         };
-        _ = WriteQuietlyAsync(_options.Store, TomlEmitter.Emit(doc));
+        EditorAsync.Track(_options.Store.WriteAsync(TomlEmitter.Emit(doc)), "assets.save_prefs");
     }
 
     private void Select(Selection<string> next)
@@ -1903,7 +1912,7 @@ public sealed partial class AssetsPanel : IEditorPanel
     }
 
     private void RunButton(string id, JsonNode? args = null) =>
-        _ = _registry?.RunAsync(id, args, CommandSource.Button, interactive: true);
+        EditorAsync.Track(_registry?.RunAsync(id, args, CommandSource.Button, interactive: true), $"cmd:{id}");
 
     private void Invalidate()
     {
@@ -1936,9 +1945,4 @@ public sealed partial class AssetsPanel : IEditorPanel
         return list;
     }
 
-    private static async Task WriteQuietlyAsync(ILayoutStore store, string text)
-    {
-        try { await store.WriteAsync(text); }
-        catch { /* Persisting panel preferences is best-effort. */ }
-    }
 }

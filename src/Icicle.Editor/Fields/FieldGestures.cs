@@ -89,7 +89,7 @@ public sealed class FieldGestures
 
     private ActiveDrag<T, TStart, TNext> Begin<T, TStart, TNext>(IFieldTarget<T, TStart, TNext> target)
     {
-        if (_drag is not null) _ = _drag.Group.CancelAsync();
+        if (_drag is not null) EditorAsync.Track(_drag.Group.CancelAsync(), "field.cancel_drag");
         var from = target.Start();
         IUndoGesture? groupRef = null;
         var group = target.Undo.Begin(target.Label, new UndoBeginOptions(

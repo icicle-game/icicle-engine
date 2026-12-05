@@ -15,7 +15,8 @@ public sealed record ShortcutsOptions(
     Func<string, string, JsonNode?, PreferenceFile, Task<bool>>? Save = null,
     Action<EditorToast>? Toast = null,
     Action<Func<MessageCatalog, string>>? Warn = null,
-    Action? Rebuild = null);
+    Action? Rebuild = null,
+    Func<EditorContextSnapshot>? ContextSnapshot = null);
 
 /// <summary>
 /// Effective keyboard shortcuts backed by <see cref="ShortcutManager"/>, bridging <see cref="UiSurface"/>
@@ -37,7 +38,8 @@ public sealed class Shortcuts
             store,
             options.Toast,
             options.Warn,
-            options.Rebuild);
+            options.Rebuild,
+            options.ContextSnapshot);
     }
 
     public ImmutableArray<string> KeysOf(EditorCommand command) => _manager.KeysOf(command);

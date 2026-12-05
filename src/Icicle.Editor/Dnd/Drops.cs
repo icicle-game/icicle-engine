@@ -54,7 +54,7 @@ public sealed class Drops
             OnDrop: (payload, _, _) =>
             {
                 if (DragPayloads.FilesOf(payload) is { } f)
-                    _ = ImportFilesAsync(f.Paths);
+                    EditorAsync.Track(ImportFilesAsync(f.Paths), "dnd.import_files");
             });
     }
 
@@ -151,12 +151,12 @@ public sealed class Drops
                 if (material is not null)
                 {
                     if (drawn is { } d)
-                        _ = ApplyMaterialAndFocusAsync(material, d.Entity, focus);
+                        EditorAsync.Track(ApplyMaterialAndFocusAsync(material, d.Entity, focus), "dnd.apply_material");
                     return;
                 }
                 var files = DragPayloads.FilesOf(payload);
                 var assets = DragPayloads.AssetsOf(payload);
-                _ = DropAndPlaceAsync(files, assets, at, point, focus);
+                EditorAsync.Track(DropAndPlaceAsync(files, assets, at, point, focus), "dnd.drop_place");
             });
     }
 
@@ -196,7 +196,7 @@ public sealed class Drops
         {
             var old = _markedLayer;
             _markedLayer = null;
-            _ = SwallowAsync(_options.Call("render.debug_draw", new JsonObject { ["layer"] = old, ["shapes"] = null }));
+            EditorAsync.Track(_options.Call("render.debug_draw", new JsonObject { ["layer"] = old, ["shapes"] = null }), "dnd.clear_marker");
         }
         if (_over is null || layer is null || _marking) return;
         var sig = HoverSig(_over);
@@ -204,7 +204,7 @@ public sealed class Drops
             return;
 
         _marking = true;
-        _ = DrawMarkerAsync(_over.Cell, _over.X, _over.Y, layer, sig, window, point);
+        EditorAsync.Track(DrawMarkerAsync(_over.Cell, _over.X, _over.Y, layer, sig, window, point), "dnd.draw_marker");
     }
 
     private async Task ApplyMaterialAndFocusAsync(string path, ulong entity, Action focus)
@@ -265,7 +265,7 @@ public sealed class Drops
             var y = _over.Y;
             _targetAt = HoverSig(_over);
             _targeting = true;
-            _ = PickMaterialTargetAsync(cell, x, y, hit);
+            EditorAsync.Track(PickMaterialTargetAsync(cell, x, y, hit), "dnd.pick_target");
         }
 
         var win = _target is { } t ? window(t.Cell) : null;
@@ -279,14 +279,14 @@ public sealed class Drops
         if (_target is { } cur) entities.Add((JsonNode?)JsonValue.Create(cur.Entity));
         var windows = new JsonArray();
         if (win is not null) windows.Add((JsonNode?)JsonValue.Create(win));
-        _ = SwallowAsync(_options.Call("render.set_highlight", new JsonObject
+        EditorAsync.Track(_options.Call("render.set_highlight", new JsonObject
         {
             ["entities"] = entities,
             ["layer"] = "drop",
             ["order"] = 3,
             ["color"] = ColorArray(lin),
             ["windows"] = windows,
-        }));
+        }), "dnd.highlight");
     }
 
     private async Task PickMaterialTargetAsync(int cell, double x, double y, Func<int, double, double, Task<ViewportDropHit?>> hit)
@@ -318,8 +318,9 @@ public sealed class Drops
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("dnd.pick_target", ex);
             valid = null;
         }
         finally
@@ -374,9 +375,10 @@ public sealed class Drops
             _markedLayer = layer;
             _markedAt = sig;
         }
-        catch
+        catch (Exception ex)
         {
             // Ignore transient debug draw errors.
+            EditorAsync.ReportIfUnexpected("dnd.draw_marker", ex);
         }
         finally
         {
@@ -398,9 +400,4 @@ public sealed class Drops
         (JsonNode?)JsonValue.Create(c.B),
         (JsonNode?)JsonValue.Create(c.A));
 
-    private static async Task SwallowAsync(Task task)
-    {
-        try { await task; }
-        catch { /* ignore fire-and-forget draw errors */ }
-    }
 }

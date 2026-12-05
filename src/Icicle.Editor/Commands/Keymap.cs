@@ -354,6 +354,30 @@ public static class ShortcutResolver
         return firstDefault;
     }
 
+    /// <summary>Resolves <paramref name="chord"/> within one dispatch stage against a struct snapshot without dictionary allocation.</summary>
+    public static string? Resolve(
+        IEnumerable<KeyBinding> bindings,
+        string chord,
+        in EditorContextSnapshot snapshot,
+        bool panelStage)
+    {
+        ArgumentNullException.ThrowIfNull(bindings);
+        if (snapshot.InputToGame)
+            return null;
+
+        string? firstDefault = null;
+        foreach (var b in bindings)
+        {
+            if (!b.Keys.Contains(chord, StringComparer.Ordinal)) continue;
+            var isPanelBinding = b.When is not null && b.When.Contains(ContextKeyNames.FocusedPanel, StringComparison.Ordinal);
+            if (isPanelBinding != panelStage) continue;
+            if (!WhenClause.Holds(b.When, in snapshot)) continue;
+            if (b.User) return b.Id;
+            firstDefault ??= b.Id;
+        }
+        return firstDefault;
+    }
+
     /// <summary>Runs both dispatch stages in order: panel stage first, then global stage.</summary>
     public static string? ResolveTwoStage(
         IReadOnlyList<KeyBinding> bindings,
@@ -361,6 +385,14 @@ public static class ShortcutResolver
         IReadOnlyDictionary<string, ContextValue> keys) =>
         Resolve(bindings, chord, keys, panelStage: true) ??
         Resolve(bindings, chord, keys, panelStage: false);
+
+    /// <summary>Runs both dispatch stages in order against a struct snapshot without dictionary allocation.</summary>
+    public static string? ResolveTwoStage(
+        IReadOnlyList<KeyBinding> bindings,
+        string chord,
+        in EditorContextSnapshot snapshot) =>
+        Resolve(bindings, chord, in snapshot, panelStage: true) ??
+        Resolve(bindings, chord, in snapshot, panelStage: false);
 }
 
 /// <summary>Manages effective shortcuts over an <see cref="EditorCommandRegistry"/> and optional <c>keymap.toml</c> overrides.</summary>
@@ -369,6 +401,7 @@ public sealed class ShortcutManager
     private readonly EditorCommandRegistry _registry;
     private readonly IUserPreferenceStore? _preferences;
     private readonly Func<IReadOnlyDictionary<string, ContextValue>> _contextKeys;
+    private readonly Func<EditorContextSnapshot>? _contextSnapshot;
     private readonly Action<EditorToast>? _toast;
     private readonly Action<Func<I18n.MessageCatalog, string>>? _warn;
     private readonly Action? _rebuild;
@@ -383,10 +416,12 @@ public sealed class ShortcutManager
         IUserPreferenceStore? preferences = null,
         Action<EditorToast>? toast = null,
         Action<Func<I18n.MessageCatalog, string>>? warn = null,
-        Action? rebuild = null)
+        Action? rebuild = null,
+        Func<EditorContextSnapshot>? contextSnapshot = null)
     {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _contextKeys = contextKeys ?? throw new ArgumentNullException(nameof(contextKeys));
+        _contextSnapshot = contextSnapshot;
         _preferences = preferences;
         _toast = toast;
         _warn = warn;
@@ -416,8 +451,9 @@ public sealed class ShortcutManager
                 ? await _preferences.ReadSettingsAsync(PreferenceFile.Keymap)
                 : new JsonObject();
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpectedParseOrIo("keymap.load", ex);
             doc = new JsonObject();
         }
         ApplyKeymapDoc(doc);
@@ -446,11 +482,20 @@ public sealed class ShortcutManager
 
     public bool Run(string chord, bool panelStage, bool repeat)
     {
-        var id = ShortcutResolver.Resolve(EffectiveBindings(), chord, _contextKeys(), panelStage);
+        string? id;
+        if (_contextSnapshot is not null)
+        {
+            var snapshot = _contextSnapshot();
+            id = ShortcutResolver.Resolve(EffectiveBindings(), chord, in snapshot, panelStage);
+        }
+        else
+        {
+            id = ShortcutResolver.Resolve(EffectiveBindings(), chord, _contextKeys(), panelStage);
+        }
         if (id is null) return false;
         var cmd = _registry.Get(id);
         if (repeat && cmd?.Repeat != true) return true;
-        _ = _registry.RunAsync(id, null, CommandSource.Key, interactive: true);
+        EditorAsync.Track(_registry.RunAsync(id, null, CommandSource.Key, interactive: true), $"cmd:{id}");
         return true;
     }
 

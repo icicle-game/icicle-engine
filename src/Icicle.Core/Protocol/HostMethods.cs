@@ -295,21 +295,54 @@ public static class HostMethods
         return OneForHost(parsed);
     }
 
-    /// <summary>
-    /// Routes <c>host.*</c> calls and merges <c>rpc.discover</c> (annotating Host methods with
-    /// <c>x-icicle-plugin: "icicle.host"</c>). Pure App messages (including batches) pass through intact.
-    /// </summary>
-    public static ProtocolSend ServeHost(
+    private class DirectHostRouter(
         IReadOnlyList<HostMethodDefinition> methods,
-        ProtocolSend? app = null,
-        bool readOnly = false,
-        CancellationToken cancellationToken = default)
+        Dictionary<string, HostMethodDefinition> byId,
+        ProtocolSend? app,
+        ProtocolClient? client,
+        bool readOnly,
+        CancellationToken serverToken) : IInProcessRpcTransport
     {
-        ArgumentNullException.ThrowIfNull(methods);
-        var byId = methods.ToDictionary(static m => m.Id, StringComparer.Ordinal);
-        var client = app is null ? null : new ProtocolClient(app);
+        private ProtocolSend? _rawRouter;
 
-        var router = InspectionServer.WrapJsonRpc(async (method, parameters) =>
+        public async Task<JsonNode?> CallNodeAsync(string method, JsonNode? parameters = null, CancellationToken cancellationToken = default)
+        {
+            JsonObject paramObj;
+            if (parameters is null)
+            {
+                paramObj = new JsonObject();
+            }
+            else if (parameters is JsonObject po)
+            {
+                paramObj = po;
+            }
+            else
+            {
+                throw IcicleError.InvalidParams("", "must be an object");
+            }
+
+            if (serverToken.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+                throw new IcicleError(IcicleErrorCodes.Disconnected, "This connection has ended.");
+
+            try
+            {
+                return await DispatchAsync(method, paramObj, cancellationToken).ConfigureAwait(false);
+            }
+            catch (IcicleError)
+            {
+                throw;
+            }
+            catch (OperationCanceledException ex)
+            {
+                throw new IcicleError(IcicleErrorCodes.Disconnected, "This connection has ended.", innerException: ex);
+            }
+            catch (Exception ex)
+            {
+                throw new IcicleError(IcicleErrorCodes.MethodFailed, $"Method \"{method}\" failed: {ex.Message}", innerException: ex);
+            }
+        }
+
+        public async ValueTask<JsonNode?> DispatchAsync(string method, JsonObject parameters, CancellationToken callToken = default)
         {
             if (byId.TryGetValue(method, out var hm))
             {
@@ -328,7 +361,7 @@ public static class HostMethods
                 JsonObject doc;
                 if (client is not null)
                 {
-                    doc = await client.CallAsync("rpc.discover", cancellationToken: cancellationToken).ConfigureAwait(false) as JsonObject
+                    doc = await client.CallAsync("rpc.discover", cancellationToken: callToken == default ? serverToken : callToken).ConfigureAwait(false) as JsonObject
                         ?? new JsonObject { ["openrpc"] = "1.3.2", ["info"] = new JsonObject { ["title"] = "icicle", ["version"] = "0.0.0" }, ["methods"] = new JsonArray() };
                 }
                 else
@@ -370,12 +403,62 @@ public static class HostMethods
                     hint: "This endpoint has no App: create one with host.create_app, then call it at its appId.");
             }
 
-            return await client.CallAsync(method, parameters, cancellationToken).ConfigureAwait(false);
-        }, cancellationToken);
+            return await client.CallAsync(method, parameters, callToken == default ? serverToken : callToken).ConfigureAwait(false);
+        }
 
-        return (message, ct) =>
-            app is not null && !cancellationToken.IsCancellationRequested && !TargetsHost(message)
-                ? app(message, ct)
-                : router(message, ct);
+        public Task<string?> SendRawAsync(string message, CancellationToken ct)
+        {
+            if (app is not null && !serverToken.IsCancellationRequested && !TargetsHost(message))
+                return app(message, ct);
+            _rawRouter ??= InspectionServer.WrapJsonRpc((m, p) => DispatchAsync(m, p, serverToken), serverToken);
+            return _rawRouter(message, ct);
+        }
+    }
+
+    private sealed class VersionedHostRouter(
+        IReadOnlyList<HostMethodDefinition> methods,
+        Dictionary<string, HostMethodDefinition> byId,
+        ProtocolSend? app,
+        ProtocolClient? client,
+        IVersionedRpcTransport versioned,
+        bool readOnly,
+        CancellationToken serverToken)
+        : DirectHostRouter(methods, byId, app, client, readOnly, serverToken), IVersionedRpcTransport
+    {
+        public long ChangeVersion => versioned.ChangeVersion;
+    }
+
+    /// <summary>Creates a direct in-process host router merging <c>host.*</c> and <c>rpc.discover</c> over <paramref name="app"/>.</summary>
+    public static IInProcessRpcTransport ServeHostDirect(
+        IReadOnlyList<HostMethodDefinition> methods,
+        IInProcessRpcTransport? app = null,
+        bool readOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(methods);
+        var byId = methods.ToDictionary(static m => m.Id, StringComparer.Ordinal);
+        var client = app is null ? null : new ProtocolClient(app);
+        return app is IVersionedRpcTransport versioned
+            ? new VersionedHostRouter(methods, byId, null, client, versioned, readOnly, cancellationToken)
+            : new DirectHostRouter(methods, byId, null, client, readOnly, cancellationToken);
+    }
+
+    /// <summary>
+    /// Routes <c>host.*</c> calls and merges <c>rpc.discover</c> (annotating Host methods with
+    /// <c>x-icicle-plugin: "icicle.host"</c>). Pure App messages (including batches) pass through intact.
+    /// </summary>
+    public static ProtocolSend ServeHost(
+        IReadOnlyList<HostMethodDefinition> methods,
+        ProtocolSend? app = null,
+        bool readOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(methods);
+        var byId = methods.ToDictionary(static m => m.Id, StringComparer.Ordinal);
+        var client = app is null ? null : new ProtocolClient(app);
+        DirectHostRouter router = app?.Target is IVersionedRpcTransport versioned
+            ? new VersionedHostRouter(methods, byId, app, client, versioned, readOnly, cancellationToken)
+            : new DirectHostRouter(methods, byId, app, client, readOnly, cancellationToken);
+        return router.SendRawAsync;
     }
 }

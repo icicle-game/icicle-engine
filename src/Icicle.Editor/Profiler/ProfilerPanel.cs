@@ -237,8 +237,9 @@ public sealed class ProfilerPanel : IEditorPanel
         {
             return await app.CallAsync(method, parameters) as JsonObject;
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("profiler.read", ex);
             return null;
         }
     }
@@ -308,8 +309,9 @@ public sealed class ProfilerPanel : IEditorPanel
         {
             await _options.World().CallAsync("render.set_pass_timing", new JsonObject { ["enabled"] = next });
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("profiler.pass_timing", ex);
             if (at != _era) return;
             _passTiming = prev;
             Bump();
@@ -337,7 +339,7 @@ public sealed class ProfilerPanel : IEditorPanel
         if (!_options.IsOpen() || !_recording) return;
         if (nowMs - _lastPollMs < PollIntervalMs) return;
         _lastPollMs = nowMs;
-        _ = PollAsync();
+        EditorAsync.Track(PollAsync(), "profiler.poll");
     }
 
     /// <summary>Snapshot exposed via <c>editor.state</c>.</summary>
@@ -367,7 +369,7 @@ public sealed class ProfilerPanel : IEditorPanel
                 Icon: IconName.Profiler,
                 Tooltip: new UiTooltip(msg.Get("profiler", "passTiming")),
                 On: _passTiming,
-                OnClick: e => { _ = SetPassTimingAsync(!_passTiming); })),
+                OnClick: e => EditorAsync.Track(SetPassTimingAsync(!_passTiming), "profiler.pass_timing"))),
             EditorControls.IconButton(t, new IconButtonSpec(
                 Key: "profiler-clear",
                 Icon: IconName.Delete,

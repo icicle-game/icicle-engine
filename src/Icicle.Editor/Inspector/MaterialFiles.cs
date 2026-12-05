@@ -142,7 +142,7 @@ public sealed class MaterialFiles
         }
         if (!_dueAt.HasValue || _options.Now() < _dueAt.Value || _drawing) return;
         _dueAt = null;
-        _ = DrawAsync(_shown);
+        EditorAsync.Track(DrawAsync(_shown), "material.thumbnail");
     }
 
     private async Task DrawAsync(AssetDocument<JsonObject> document)
@@ -167,8 +167,9 @@ public sealed class MaterialFiles
             _thumbnail = new MaterialThumbnail(PngDecoder.DecodeRgba(base64), hash);
             _options.Rebuild();
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("material.thumbnail", ex);
             if (ReferenceEquals(document, _shown))
                 _dueAt = _options.Now() + ThumbnailDebounceMs;
         }

@@ -305,7 +305,7 @@ public sealed class Menus : IMenuController
         if ((cmd.Entry.DisabledReason ?? cmd.Command.Enabled?.Invoke(ctx)) is not null) return;
         var source = current.Spec.Source;
         CloseFrom(0);
-        _ = _host.Registry.RunAsync(cmd.Command.Id, cmd.Entry.Args, source, interactive: true);
+        EditorAsync.Track(_host.Registry.RunAsync(cmd.Command.Id, cmd.Entry.Args, source, interactive: true), $"cmd:{cmd.Command.Id}");
     }
 
     private (int Level, Line Line)? ItemAt(string? id)

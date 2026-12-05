@@ -214,4 +214,48 @@ public sealed class I18nTests
         Assert.False(TermsAndCase.IsTitleCase("Save scene as"));
         Assert.True(TermsAndCase.IsSentenceCase("Opens the Command Palette for GPU actions."));
     }
+
+    [Fact]
+    public void MessageCatalogTypedOverloadsMatchDynamicFormatAcrossLocales()
+    {
+        foreach (var cat in new[] { MessageCatalog.EnUs, MessageCatalog.ZhCn, MessageCatalog.EnXa })
+        {
+            Assert.Equal(
+                cat.Format("viewport", "statsFrame", ("fps", 59.6), ("ms", 16.77)),
+                cat.Format("viewport", "statsFrame", "fps", 59.6, "ms", 16.77));
+            Assert.Equal(
+                cat.Format("viewport", "statsCpu", ("ms", 4.25)),
+                cat.Format("viewport", "statsCpu", "ms", 4.25));
+            Assert.Equal(
+                cat.Format("viewport", "statsCpu", ("ms", 4.25)),
+                cat.Format("viewport", "statsCpu", 4.25));
+            Assert.Equal(
+                cat.Format("console", "repeated", ("count", 12)),
+                cat.Format("console", "repeated", "count", 12));
+            Assert.Equal(
+                cat.Format("console", "repeated", ("count", 12)),
+                cat.Format("console", "repeated", 12));
+            Assert.Equal(
+                cat.Format("commands", "failed", ("title", "Save As…")),
+                cat.Format("commands", "failed", "title", "Save As…"));
+            Assert.Equal(
+                cat.Format("commands", "failed", ("title", "Save As…")),
+                cat.Format("commands", "failed", "Save As…"));
+            Assert.Equal(
+                cat.Format("settings", "keymapUnknownCommand", ("id", "foo.bar")),
+                cat.Format("settings", "keymapUnknownCommand", "id", "foo.bar"));
+            Assert.Equal(
+                cat.Format("settings", "keymapUnknownCommand", ("id", "foo.bar")),
+                cat.Format("settings", "keymapUnknownCommand", "foo.bar"));
+        }
+
+        // Unmatched placeholders remain verbatim in compiled template rendering.
+        Assert.Contains("{id}", MessageCatalog.EnUs.Format("settings", "keymapUnknownCommand", "other", "x"), StringComparison.Ordinal);
+        // Duplicate tuple args honor last-write-wins without allocating a dictionary.
+        Assert.Equal(
+            MessageCatalog.EnUs.Format("settings", "keymapUnknownCommand", ("id", "second")),
+            MessageCatalog.EnUs.Format("settings", "keymapUnknownCommand", ("id", "first"), ("id", "second")));
+        // Single-value overload rejects multi-placeholder keys.
+        Assert.Throws<InvalidOperationException>(() => MessageCatalog.EnUs.Format("viewport", "statsFrame", 60.0));
+    }
 }

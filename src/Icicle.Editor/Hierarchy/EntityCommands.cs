@@ -543,9 +543,10 @@ public sealed class EntityCommands
                 points.Add((maxX, maxY, maxZ));
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Fall back to GlobalTransform origins.
+            EditorAsync.ReportIfUnexpected("entity_commands.bounds", ex);
         }
 
         if (points.Count == 0)

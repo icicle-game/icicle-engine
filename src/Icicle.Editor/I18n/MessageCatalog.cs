@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -15,12 +16,258 @@ public sealed partial class MessageCatalog
     private const string EnUsResource = "Icicle.Editor.I18n.en-US.json";
     private const string ZhCnResource = "Icicle.Editor.I18n.zh-CN.json";
 
-    private static readonly FrozenSet<string> ZeroArgFunctionKeys = new[]
+    private sealed class CompiledTemplate(
+        string raw,
+        string[] literals,
+        string[] placeholders,
+        ImmutableArray<string> uniquePlaceholders)
     {
-        "themeDiagnostics.invalid-id",
-        "themeDiagnostics.missing-mode",
-        "themeDiagnostics.invalid-mode",
-    }.ToFrozenSet(StringComparer.Ordinal);
+        public string Raw { get; } = raw;
+        public string[] Literals { get; } = literals;
+        public string[] Placeholders { get; } = placeholders;
+        public ImmutableArray<string> UniquePlaceholders { get; } = uniquePlaceholders;
+        public bool HasPlaceholders => Placeholders.Length > 0;
+    }
+
+    private enum ArgKind : byte
+    {
+        None,
+        Double,
+        Int,
+        String,
+    }
+
+    private readonly struct TypedArg
+    {
+        public readonly string Name;
+        public readonly ArgKind Kind;
+        public readonly double DoubleValue;
+        public readonly int IntValue;
+        public readonly string? StringValue;
+
+        public TypedArg(string name, double value)
+        {
+            Name = name;
+            Kind = ArgKind.Double;
+            DoubleValue = value;
+        }
+
+        public TypedArg(string name, int value)
+        {
+            Name = name;
+            Kind = ArgKind.Int;
+            IntValue = value;
+        }
+
+        public TypedArg(string name, string value)
+        {
+            Name = name;
+            Kind = ArgKind.String;
+            StringValue = value;
+        }
+
+        public double AsNumber() => Kind switch
+        {
+            ArgKind.Double => DoubleValue,
+            ArgKind.Int => IntValue,
+            ArgKind.String when StringValue is not null &&
+                double.TryParse(StringValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) => parsed,
+            _ => 0.0,
+        };
+
+        public string AsString() => Kind switch
+        {
+            ArgKind.String => StringValue ?? string.Empty,
+            ArgKind.Int => IntValue.ToString(CultureInfo.InvariantCulture),
+            ArgKind.Double => DoubleValue.ToString(CultureInfo.InvariantCulture),
+            _ => string.Empty,
+        };
+
+        public void AppendTo(ref DefaultInterpolatedStringHandler handler)
+        {
+            switch (Kind)
+            {
+                case ArgKind.String:
+                    handler.AppendLiteral(StringValue ?? string.Empty);
+                    break;
+                case ArgKind.Int:
+                    handler.AppendFormatted(IntValue);
+                    break;
+                case ArgKind.Double:
+                    handler.AppendFormatted(DoubleValue);
+                    break;
+            }
+        }
+    }
+
+    private readonly ref struct FormatArgs
+    {
+        private readonly byte _typedCount;
+        private readonly TypedArg _arg0;
+        private readonly TypedArg _arg1;
+        private readonly ReadOnlySpan<(string Key, object? Value)> _span;
+        private readonly IReadOnlyDictionary<string, object?>? _dict;
+
+        public bool IsPresent { get; }
+        public bool HasArgs { get; }
+
+        public FormatArgs(TypedArg arg0)
+        {
+            _typedCount = 1;
+            _arg0 = arg0;
+            IsPresent = true;
+            HasArgs = true;
+        }
+
+        public FormatArgs(TypedArg arg0, TypedArg arg1)
+        {
+            _typedCount = 2;
+            _arg0 = arg0;
+            _arg1 = arg1;
+            IsPresent = true;
+            HasArgs = true;
+        }
+
+        public FormatArgs(ReadOnlySpan<(string Key, object? Value)> span)
+        {
+            _span = span;
+            IsPresent = !span.IsEmpty;
+            HasArgs = !span.IsEmpty;
+        }
+
+        public FormatArgs(IReadOnlyDictionary<string, object?>? dict)
+        {
+            _dict = dict;
+            IsPresent = dict is not null;
+            HasArgs = dict is not null && dict.Count > 0;
+        }
+
+        public double Num(string key)
+        {
+            if (_typedCount >= 2 && string.Equals(_arg1.Name, key, StringComparison.Ordinal))
+                return _arg1.AsNumber();
+            if (_typedCount >= 1 && string.Equals(_arg0.Name, key, StringComparison.Ordinal))
+                return _arg0.AsNumber();
+            if (!_span.IsEmpty)
+            {
+                for (var i = _span.Length - 1; i >= 0; i--)
+                {
+                    if (string.Equals(_span[i].Key, key, StringComparison.Ordinal))
+                        return ObjectToNumber(_span[i].Value);
+                }
+                return 0.0;
+            }
+            return _dict is not null && _dict.TryGetValue(key, out var val) ? ObjectToNumber(val) : 0.0;
+        }
+
+        public string Str(string key)
+        {
+            if (_typedCount >= 2 && string.Equals(_arg1.Name, key, StringComparison.Ordinal))
+                return _arg1.AsString();
+            if (_typedCount >= 1 && string.Equals(_arg0.Name, key, StringComparison.Ordinal))
+                return _arg0.AsString();
+            if (!_span.IsEmpty)
+            {
+                for (var i = _span.Length - 1; i >= 0; i--)
+                {
+                    if (string.Equals(_span[i].Key, key, StringComparison.Ordinal))
+                        return ValueToString(_span[i].Value);
+                }
+                return string.Empty;
+            }
+            return _dict is not null && _dict.TryGetValue(key, out var val) ? ValueToString(val) : string.Empty;
+        }
+
+        public bool TryAppendTo(ref DefaultInterpolatedStringHandler handler, string key)
+        {
+            if (_typedCount >= 2 && string.Equals(_arg1.Name, key, StringComparison.Ordinal))
+            {
+                _arg1.AppendTo(ref handler);
+                return true;
+            }
+            if (_typedCount >= 1 && string.Equals(_arg0.Name, key, StringComparison.Ordinal))
+            {
+                _arg0.AppendTo(ref handler);
+                return true;
+            }
+            if (!_span.IsEmpty)
+            {
+                for (var i = _span.Length - 1; i >= 0; i--)
+                {
+                    if (string.Equals(_span[i].Key, key, StringComparison.Ordinal))
+                    {
+                        AppendObject(ref handler, _span[i].Value);
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (_dict is not null && _dict.TryGetValue(key, out var val))
+            {
+                AppendObject(ref handler, val);
+                return true;
+            }
+            return false;
+        }
+
+        private static void AppendObject(ref DefaultInterpolatedStringHandler handler, object? value)
+        {
+            switch (value)
+            {
+                case null:
+                    break;
+                case string s:
+                    handler.AppendLiteral(s);
+                    break;
+                case bool b:
+                    handler.AppendLiteral(b ? "true" : "false");
+                    break;
+                case int i:
+                    handler.AppendFormatted(i);
+                    break;
+                case double d:
+                    handler.AppendFormatted(d);
+                    break;
+                case IFormattable formattable:
+                    handler.AppendLiteral(formattable.ToString(null, CultureInfo.InvariantCulture));
+                    break;
+                default:
+                    handler.AppendLiteral(value.ToString() ?? string.Empty);
+                    break;
+            }
+        }
+    }
+
+    private readonly FrozenDictionary<string, FrozenDictionary<string, CompiledTemplate>> _templates;
+    private readonly FrozenDictionary<string, ImmutableArray<string>> _keyOrder;
+    private readonly MessageCatalog? _pseudoSource;
+    private readonly bool _isZh;
+
+    public string Locale { get; }
+    public LocaleFormatters Formatters { get; }
+    public ImmutableArray<string> SectionOrder { get; }
+    public FrozenDictionary<string, FrozenDictionary<string, string>> Sections { get; }
+    public int TotalCount { get; }
+
+    private MessageCatalog(
+        string locale,
+        ImmutableArray<string> sectionOrder,
+        FrozenDictionary<string, FrozenDictionary<string, string>> sections,
+        FrozenDictionary<string, FrozenDictionary<string, CompiledTemplate>> templates,
+        FrozenDictionary<string, ImmutableArray<string>> keyOrder,
+        int totalCount,
+        MessageCatalog? pseudoSource = null)
+    {
+        Locale = locale;
+        Formatters = LocaleFormatters.For(locale);
+        SectionOrder = sectionOrder;
+        Sections = sections;
+        _templates = templates;
+        _keyOrder = keyOrder;
+        TotalCount = totalCount;
+        _pseudoSource = pseudoSource;
+        _isZh = string.Equals(locale, EditorLocales.ZhCn, StringComparison.OrdinalIgnoreCase);
+    }
 
     private static readonly FrozenDictionary<string, string> ZhTomlTypes =
         new Dictionary<string, string>(StringComparer.Ordinal)
@@ -37,33 +284,8 @@ public sealed partial class MessageCatalog
     [GeneratedRegex(@"\{([A-Za-z0-9_]+)\}", RegexOptions.CultureInvariant)]
     private static partial Regex PlaceholderRegex();
 
-    private readonly FrozenDictionary<string, ImmutableArray<string>> _keyOrder;
-    private readonly MessageCatalog? _pseudoSource;
-    private readonly bool _isZh;
-
-    public string Locale { get; }
-    public LocaleFormatters Formatters { get; }
-    public ImmutableArray<string> SectionOrder { get; }
-    public FrozenDictionary<string, FrozenDictionary<string, string>> Sections { get; }
-    public int TotalCount { get; }
-
-    private MessageCatalog(
-        string locale,
-        ImmutableArray<string> sectionOrder,
-        FrozenDictionary<string, FrozenDictionary<string, string>> sections,
-        FrozenDictionary<string, ImmutableArray<string>> keyOrder,
-        int totalCount,
-        MessageCatalog? pseudoSource = null)
-    {
-        Locale = locale;
-        Formatters = LocaleFormatters.For(locale);
-        SectionOrder = sectionOrder;
-        Sections = sections;
-        _keyOrder = keyOrder;
-        TotalCount = totalCount;
-        _pseudoSource = pseudoSource;
-        _isZh = string.Equals(locale, EditorLocales.ZhCn, StringComparison.OrdinalIgnoreCase);
-    }
+    private static bool IsZeroArgFunctionKey(string section, string key) =>
+        section == "themeDiagnostics" && key is "invalid-id" or "missing-mode" or "invalid-mode";
 
     public static MessageCatalog EnUs => EnUsLazy.Value;
     public static MessageCatalog ZhCn => ZhCnLazy.Value;
@@ -98,13 +320,26 @@ public sealed partial class MessageCatalog
         throw new KeyNotFoundException($"Missing message key \"{section}.{key}\" in locale \"{Locale}\".");
     }
 
+    private CompiledTemplate GetTemplate(string section, string key)
+    {
+        if (_templates.TryGetValue(section, out var entries) && entries.TryGetValue(key, out var found))
+            return found;
+        throw new KeyNotFoundException($"Missing message key \"{section}.{key}\" in locale \"{Locale}\".");
+    }
+
+    private string SinglePlaceholder(string section, string key)
+    {
+        var unique = (_pseudoSource ?? this).GetTemplate(section, key).UniquePlaceholders;
+        if (unique.Length != 1)
+            throw new InvalidOperationException($"Message key \"{section}.{key}\" expects {unique.Length} placeholder(s), not 1.");
+        return unique[0];
+    }
+
     /// <summary>Whether <paramref name="section"/>.<paramref name="key"/> is a callable/parameterized entry.</summary>
     public bool IsParameterized(string section, string key)
     {
-        var fullKey = $"{section}.{key}";
-        if (ZeroArgFunctionKeys.Contains(fullKey)) return true;
-        var source = _pseudoSource ?? this;
-        return PlaceholderRegex().IsMatch(source.Get(section, key));
+        if (IsZeroArgFunctionKey(section, key)) return true;
+        return (_pseudoSource ?? this).GetTemplate(section, key).HasPlaceholders;
     }
 
     /// <summary>Sorted unique placeholder variable names inside <paramref name="template"/>.</summary>
@@ -118,105 +353,132 @@ public sealed partial class MessageCatalog
     }
 
     public ImmutableArray<string> GetPlaceholders(string section, string key) =>
-        ExtractPlaceholders((_pseudoSource ?? this).Get(section, key));
+        (_pseudoSource ?? this).GetTemplate(section, key).UniquePlaceholders;
 
-    public string Format(string section, string key, params (string Key, object? Value)[] args)
-    {
-        if (args.Length == 0)
-            return Format(section, key, (IReadOnlyDictionary<string, object?>?)null);
-        var dict = new Dictionary<string, object?>(args.Length, StringComparer.Ordinal);
-        foreach (var (k, v) in args)
-            dict[k] = v;
-        return Format(section, key, dict);
-    }
+    public string Format(string section, string key, double value) =>
+        FormatCore(section, key, new FormatArgs(new TypedArg(SinglePlaceholder(section, key), value)));
 
-    public string Format(string section, string key, IReadOnlyDictionary<string, object?>? args)
+    public string Format(string section, string key, int value) =>
+        FormatCore(section, key, new FormatArgs(new TypedArg(SinglePlaceholder(section, key), value)));
+
+    public string Format(string section, string key, string value) =>
+        FormatCore(section, key, new FormatArgs(new TypedArg(SinglePlaceholder(section, key), value)));
+
+    public string Format(string section, string key, string argName, double value) =>
+        FormatCore(section, key, new FormatArgs(new TypedArg(argName, value)));
+
+    public string Format(string section, string key, string argName, int value) =>
+        FormatCore(section, key, new FormatArgs(new TypedArg(argName, value)));
+
+    public string Format(string section, string key, string argName, string value) =>
+        FormatCore(section, key, new FormatArgs(new TypedArg(argName, value)));
+
+    public string Format(string section, string key, string arg1Name, double arg1Value, string arg2Name, double arg2Value) =>
+        FormatCore(section, key, new FormatArgs(new TypedArg(arg1Name, arg1Value), new TypedArg(arg2Name, arg2Value)));
+
+    public string Format(string section, string key, params (string Key, object? Value)[] args) =>
+        FormatCore(section, key, new FormatArgs(args.AsSpan()));
+
+    public string Format(string section, string key, IReadOnlyDictionary<string, object?>? args) =>
+        FormatCore(section, key, new FormatArgs(args));
+
+    private string FormatCore(string section, string key, in FormatArgs args)
     {
         if (_pseudoSource is not null)
         {
-            var rendered = _pseudoSource.Format(section, key, args);
+            var rendered = _pseudoSource.FormatCore(section, key, in args);
             return _pseudoSource.IsParameterized(section, key)
                 ? PseudoLocalizer.Wrap(rendered)
                 : PseudoLocalizer.LocalizeString(rendered);
         }
 
-        var fullKey = $"{section}.{key}";
-        var special = TryFormatSpecial(fullKey, args);
-        if (special is not null) return special;
-
-        var template = Get(section, key);
-        if (args is null || args.Count == 0) return template;
-
-        return PlaceholderRegex().Replace(template, match =>
+        if (args.IsPresent)
         {
-            var name = match.Groups[1].Value;
-            return args.TryGetValue(name, out var val) ? ValueToString(val) : match.Value;
-        });
+            var special = TryFormatSpecial(section, key, in args);
+            if (special is not null) return special;
+        }
+
+        var template = GetTemplate(section, key);
+        if (!template.HasPlaceholders || !args.HasArgs) return template.Raw;
+
+        var handler = new DefaultInterpolatedStringHandler(template.Raw.Length, template.Placeholders.Length, CultureInfo.InvariantCulture);
+        for (var i = 0; i < template.Placeholders.Length; i++)
+        {
+            handler.AppendLiteral(template.Literals[i]);
+            var name = template.Placeholders[i];
+            if (!args.TryAppendTo(ref handler, name))
+            {
+                handler.AppendLiteral("{");
+                handler.AppendLiteral(name);
+                handler.AppendLiteral("}");
+            }
+        }
+        handler.AppendLiteral(template.Literals[^1]);
+        return handler.ToStringAndClear();
     }
 
-    private string? TryFormatSpecial(string fullKey, IReadOnlyDictionary<string, object?>? args)
+    private string? TryFormatSpecial(string section, string key, in FormatArgs args)
     {
-        if (args is null) return null;
         var f = Formatters;
-        return fullKey switch
+        return (section, key) switch
         {
-            "shell.playing" => _isZh
-                ? $"运行中 · {f.Clock(Num(args, "seconds"))}"
-                : $"Playing · {f.Clock(Num(args, "seconds"))}",
-            "shell.paused" => _isZh
-                ? $"已暂停 · 第 {f.Integer(Num(args, "frame"))} 帧"
-                : $"Paused · frame {f.Integer(Num(args, "frame"))}",
-            "shell.count" => f.Integer(Num(args, "n")),
-            "shell.importing" => _isZh
-                ? $"正在导入 {f.Integer(Num(args, "done"))} / {f.Integer(Num(args, "total"))}"
-                : $"Importing {f.Integer(Num(args, "done"))} of {f.Integer(Num(args, "total"))}",
-            "shell.entities" => FormatEntities(f, Num(args, "selected"), Num(args, "entities")),
-            "shell.frame" => $"{f.Quantity(Num(args, "fps"), LocaleUnits.Fps)} · {f.Quantity(Num(args, "ms"), LocaleUnits.Milliseconds, 1)}",
-            "shell.upscaling" => $"{Str(args, "name")} {f.Percent(Num(args, "ratio"))}",
-            "shell.uiScale" => f.Percent(Num(args, "ratio")),
-            "commands.copiedEntities" => _isZh
-                ? $"已复制 {f.Plural(Num(args, "n"), new PluralForms("# 个实体"))}"
-                : $"Copied {f.Plural(Num(args, "n"), new PluralForms("# entities", One: "# entity"))}",
-            "commands.failed" => FormatCommandFailed(Str(args, "title")),
-            "settings.themeBroken" => _isZh
-                ? $"“{Str(args, "name")}”有 {f.Integer(Num(args, "errors"))} 处错误。修复主题文件后即可使用。"
-                : $"“{Str(args, "name")}” has {f.Plural(Num(args, "errors"), new PluralForms("# errors", One: "# error"))}. Fix the theme file to use it.",
-            "settings.themeKept" => _isZh
-                ? $"“{Str(args, "name")}”有 {f.Integer(Num(args, "errors"))} 处错误。修复主题文件前保留它上次的颜色。"
-                : $"“{Str(args, "name")}” has {f.Plural(Num(args, "errors"), new PluralForms("# errors", One: "# error"))}. Keeping its last colors until the theme file is fixed.",
-            "themeDiagnostics.wrong-type" => FormatWrongType(Str(args, "expected")),
-            "console.repeated" => $"×{f.Integer(Num(args, "count"))}",
-            "console.copied" => _isZh
-                ? f.Plural(Num(args, "count"), new PluralForms("已复制 # 条消息"))
-                : f.Plural(Num(args, "count"), new PluralForms("Copied # messages", One: "Copied # message")),
-            "viewport.meters" => FormatMeters(f, Num(args, "value")),
-            "viewport.degrees" => f.Quantity(Num(args, "value"), LocaleUnits.Degrees),
-            "viewport.cellCount" => _isZh
-                ? f.Plural(Num(args, "count"), new PluralForms("# 格"))
-                : f.Plural(Num(args, "count"), new PluralForms("# cells", One: "# cell")),
-            "viewport.statsFrame" => $"{f.Quantity(Num(args, "fps"), LocaleUnits.Fps)} · {f.Quantity(Num(args, "ms"), LocaleUnits.Milliseconds, 1)}",
-            "viewport.statsCpu" => $"CPU {f.Quantity(Num(args, "ms"), LocaleUnits.Milliseconds, 1)}",
-            "viewport.statsGpu" => $"GPU {f.Quantity(Num(args, "ms"), LocaleUnits.Milliseconds, 1)}",
-            "themeEditor.allPass" => _isZh
-                ? $"{f.Integer(Num(args, "count"))} 组配对全部达标"
-                : f.Plural(Num(args, "count"), new PluralForms("All # pairs pass", One: "The # pair passes")),
-            "themeEditor.failing" => _isZh
-                ? $"{f.Integer(Num(args, "count"))} 组配对未达标"
-                : f.Plural(Num(args, "count"), new PluralForms("# pairs fail", One: "# pair fails")),
-            "dnd.more" => $"+{f.Integer(Num(args, "n"))}",
-            "dnd.imported" => _isZh
-                ? $"已导入 {f.Plural(Num(args, "n"), new PluralForms("# 个文件"))}"
-                : $"Imported {f.Plural(Num(args, "n"), new PluralForms("# files", One: "# file"))}",
-            "inspector.selected" => _isZh
-                ? f.Plural(Num(args, "count"), new PluralForms("# 个实体"))
-                : f.Plural(Num(args, "count"), new PluralForms("# entities", One: "# entity")),
-            "inspector.noSuchAsset" => FormatNoSuchAsset(Str(args, "type")),
-            "assets.more" => _isZh
-                ? $"和另外 {f.Integer(Num(args, "n"))} 项"
-                : $" and {f.Integer(Num(args, "n"))} more",
-            "assets.deleted" => _isZh
-                ? $"已删除 {f.Integer(Num(args, "n"))} 个资产"
-                : $"Deleted {f.Plural(Num(args, "n"), new PluralForms("# assets", One: "# asset"))}",
+            ("shell", "playing") => _isZh
+                ? $"运行中 · {f.Clock(args.Num("seconds"))}"
+                : $"Playing · {f.Clock(args.Num("seconds"))}",
+            ("shell", "paused") => _isZh
+                ? $"已暂停 · 第 {f.Integer(args.Num("frame"))} 帧"
+                : $"Paused · frame {f.Integer(args.Num("frame"))}",
+            ("shell", "count") => f.Integer(args.Num("n")),
+            ("shell", "importing") => _isZh
+                ? $"正在导入 {f.Integer(args.Num("done"))} / {f.Integer(args.Num("total"))}"
+                : $"Importing {f.Integer(args.Num("done"))} of {f.Integer(args.Num("total"))}",
+            ("shell", "entities") => FormatEntities(f, args.Num("selected"), args.Num("entities")),
+            ("shell", "frame") => $"{f.Quantity(args.Num("fps"), LocaleUnits.Fps)} · {f.Quantity(args.Num("ms"), LocaleUnits.Milliseconds, 1)}",
+            ("shell", "upscaling") => $"{args.Str("name")} {f.Percent(args.Num("ratio"))}",
+            ("shell", "uiScale") => f.Percent(args.Num("ratio")),
+            ("commands", "copiedEntities") => _isZh
+                ? $"已复制 {f.Plural(args.Num("n"), new PluralForms("# 个实体"))}"
+                : $"Copied {f.Plural(args.Num("n"), new PluralForms("# entities", One: "# entity"))}",
+            ("commands", "failed") => FormatCommandFailed(args.Str("title")),
+            ("settings", "themeBroken") => _isZh
+                ? $"“{args.Str("name")}”有 {f.Integer(args.Num("errors"))} 处错误。修复主题文件后即可使用。"
+                : $"“{args.Str("name")}” has {f.Plural(args.Num("errors"), new PluralForms("# errors", One: "# error"))}. Fix the theme file to use it.",
+            ("settings", "themeKept") => _isZh
+                ? $"“{args.Str("name")}”有 {f.Integer(args.Num("errors"))} 处错误。修复主题文件前保留它上次的颜色。"
+                : $"“{args.Str("name")}” has {f.Plural(args.Num("errors"), new PluralForms("# errors", One: "# error"))}. Keeping its last colors until the theme file is fixed.",
+            ("themeDiagnostics", "wrong-type") => FormatWrongType(args.Str("expected")),
+            ("console", "repeated") => $"×{f.Integer(args.Num("count"))}",
+            ("console", "copied") => _isZh
+                ? f.Plural(args.Num("count"), new PluralForms("已复制 # 条消息"))
+                : f.Plural(args.Num("count"), new PluralForms("Copied # messages", One: "Copied # message")),
+            ("viewport", "meters") => FormatMeters(f, args.Num("value")),
+            ("viewport", "degrees") => f.Quantity(args.Num("value"), LocaleUnits.Degrees),
+            ("viewport", "cellCount") => _isZh
+                ? f.Plural(args.Num("count"), new PluralForms("# 格"))
+                : f.Plural(args.Num("count"), new PluralForms("# cells", One: "# cell")),
+            ("viewport", "statsFrame") => $"{f.Quantity(args.Num("fps"), LocaleUnits.Fps)} · {f.Quantity(args.Num("ms"), LocaleUnits.Milliseconds, 1)}",
+            ("viewport", "statsCpu") => $"CPU {f.Quantity(args.Num("ms"), LocaleUnits.Milliseconds, 1)}",
+            ("viewport", "statsGpu") => $"GPU {f.Quantity(args.Num("ms"), LocaleUnits.Milliseconds, 1)}",
+            ("themeEditor", "allPass") => _isZh
+                ? $"{f.Integer(args.Num("count"))} 组配对全部达标"
+                : f.Plural(args.Num("count"), new PluralForms("All # pairs pass", One: "The # pair passes")),
+            ("themeEditor", "failing") => _isZh
+                ? $"{f.Integer(args.Num("count"))} 组配对未达标"
+                : f.Plural(args.Num("count"), new PluralForms("# pairs fail", One: "# pair fails")),
+            ("dnd", "more") => $"+{f.Integer(args.Num("n"))}",
+            ("dnd", "imported") => _isZh
+                ? $"已导入 {f.Plural(args.Num("n"), new PluralForms("# 个文件"))}"
+                : $"Imported {f.Plural(args.Num("n"), new PluralForms("# files", One: "# file"))}",
+            ("inspector", "selected") => _isZh
+                ? f.Plural(args.Num("count"), new PluralForms("# 个实体"))
+                : f.Plural(args.Num("count"), new PluralForms("# entities", One: "# entity")),
+            ("inspector", "noSuchAsset") => FormatNoSuchAsset(args.Str("type")),
+            ("assets", "more") => _isZh
+                ? $"和另外 {f.Integer(args.Num("n"))} 项"
+                : $" and {f.Integer(args.Num("n"))} more",
+            ("assets", "deleted") => _isZh
+                ? $"已删除 {f.Integer(args.Num("n"))} 个资产"
+                : $"Deleted {f.Plural(args.Num("n"), new PluralForms("# assets", One: "# asset"))}",
             _ => null,
         };
     }
@@ -260,25 +522,18 @@ public sealed partial class MessageCatalog
 
     private static bool IsWhole(double v) => double.IsFinite(v) && Math.Truncate(v) == v;
 
-    private static string Str(IReadOnlyDictionary<string, object?> args, string key) =>
-        args.TryGetValue(key, out var val) ? ValueToString(val) : string.Empty;
-
-    private static double Num(IReadOnlyDictionary<string, object?> args, string key)
+    private static double ObjectToNumber(object? val) => val switch
     {
-        if (!args.TryGetValue(key, out var val) || val is null) return 0.0;
-        return val switch
-        {
-            double d => d,
-            float f => f,
-            int i => i,
-            long l => l,
-            uint u => u,
-            ulong ul => ul,
-            decimal m => (double)m,
-            string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) => parsed,
-            _ => 0.0,
-        };
-    }
+        double d => d,
+        float f => f,
+        int i => i,
+        long l => l,
+        uint u => u,
+        ulong ul => ul,
+        decimal m => (double)m,
+        string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) => parsed,
+        _ => 0.0,
+    };
 
     private static string ValueToString(object? value) => value switch
     {
@@ -289,6 +544,29 @@ public sealed partial class MessageCatalog
         _ => value.ToString() ?? string.Empty,
     };
 
+    private static CompiledTemplate CompileTemplate(string raw)
+    {
+        var matches = PlaceholderRegex().Matches(raw);
+        if (matches.Count == 0)
+            return new CompiledTemplate(raw, [raw], [], []);
+
+        var literals = new string[matches.Count + 1];
+        var placeholders = new string[matches.Count];
+        var unique = new SortedSet<string>(StringComparer.Ordinal);
+        var pos = 0;
+        for (var i = 0; i < matches.Count; i++)
+        {
+            var m = matches[i];
+            literals[i] = raw.Substring(pos, m.Index - pos);
+            var name = m.Groups[1].Value;
+            placeholders[i] = name;
+            unique.Add(name);
+            pos = m.Index + m.Length;
+        }
+        literals[^1] = raw.Substring(pos);
+        return new CompiledTemplate(raw, literals, placeholders, [.. unique]);
+    }
+
     private static MessageCatalog LoadEmbedded(string locale, string resourceName)
     {
         using var stream = typeof(MessageCatalog).Assembly.GetManifestResourceStream(resourceName)
@@ -296,6 +574,7 @@ public sealed partial class MessageCatalog
         using var doc = JsonDocument.Parse(stream);
         var sectionOrder = ImmutableArray.CreateBuilder<string>();
         var sections = new Dictionary<string, FrozenDictionary<string, string>>(StringComparer.Ordinal);
+        var templates = new Dictionary<string, FrozenDictionary<string, CompiledTemplate>>(StringComparer.Ordinal);
         var keyOrder = new Dictionary<string, ImmutableArray<string>>(StringComparer.Ordinal);
         var total = 0;
 
@@ -305,21 +584,26 @@ public sealed partial class MessageCatalog
             sectionOrder.Add(secName);
             var keys = ImmutableArray.CreateBuilder<string>();
             var entries = new Dictionary<string, string>(StringComparer.Ordinal);
+            var compiledEntries = new Dictionary<string, CompiledTemplate>(StringComparer.Ordinal);
             foreach (var entryProp in sectionProp.Value.EnumerateObject())
             {
                 keys.Add(entryProp.Name);
-                entries[entryProp.Name] = entryProp.Value.GetString()
+                var raw = entryProp.Value.GetString()
                     ?? throw new InvalidDataException($"Catalog entry \"{secName}.{entryProp.Name}\" must be a string.");
+                entries[entryProp.Name] = raw;
+                compiledEntries[entryProp.Name] = CompileTemplate(raw);
                 total++;
             }
             keyOrder[secName] = keys.ToImmutable();
             sections[secName] = entries.ToFrozenDictionary(StringComparer.Ordinal);
+            templates[secName] = compiledEntries.ToFrozenDictionary(StringComparer.Ordinal);
         }
 
         return new MessageCatalog(
             locale,
             sectionOrder.ToImmutable(),
             sections.ToFrozenDictionary(StringComparer.Ordinal),
+            templates.ToFrozenDictionary(StringComparer.Ordinal),
             keyOrder.ToFrozenDictionary(StringComparer.Ordinal),
             total);
     }
@@ -345,6 +629,7 @@ public sealed partial class MessageCatalog
             EditorLocales.EnXa,
             source.SectionOrder,
             sections.ToFrozenDictionary(StringComparer.Ordinal),
+            source._templates,
             source._keyOrder,
             source.TotalCount,
             pseudoSource: source);

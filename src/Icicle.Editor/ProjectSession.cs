@@ -173,8 +173,9 @@ public sealed partial class ProjectController
                 ? await _host.Preferences.ReadSettingsAsync(PreferenceFile.Recent)
                 : new JsonObject();
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpectedParseOrIo("projects.load_recent", ex);
             doc = new JsonObject();
         }
 
@@ -642,20 +643,18 @@ public sealed partial class ProjectController
             });
         }
         var doc = new JsonObject { ["projects"] = arr };
-        _ = WriteRecentQuietlyAsync(_host.Preferences, doc);
-    }
-
-    private static async Task WriteRecentQuietlyAsync(IUserPreferenceStore prefs, JsonObject doc)
-    {
-        try { await prefs.WriteSettingsAsync(doc, PreferenceFile.Recent); }
-        catch { /* Persisting recent list is best-effort. */ }
+        EditorAsync.Track(_host.Preferences.WriteSettingsAsync(doc, PreferenceFile.Recent), "projects.save_recent");
     }
 
     private async Task LookAsync()
     {
         IReadOnlyList<bool> there;
         try { there = await _host.Session.ExistsAsync(_recent.Select(static p => p.Path).ToArray()); }
-        catch { there = []; }
+        catch (Exception ex)
+        {
+            EditorAsync.ReportIfUnexpected("projects.exists", ex);
+            there = [];
+        }
         for (var i = 0; i < _recent.Count; i++)
             _found[_recent[i].Path] = i < there.Count ? there[i] : true;
         _host.Rebuild();
@@ -722,7 +721,11 @@ public sealed partial class ProjectController
         {
             BrowseResult listing;
             try { listing = await _host.Session.BrowseAsync(dir); }
-            catch { listing = new BrowseResult(null, []); }
+            catch (Exception ex)
+            {
+                EditorAsync.ReportIfUnexpected("projects.browse", ex);
+                listing = new BrowseResult(null, []);
+            }
 
             var at = dir;
             var items = new List<QuickPickItem<FolderChoice>>(listing.Folders.Count + 2)

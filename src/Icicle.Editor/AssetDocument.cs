@@ -97,7 +97,7 @@ public sealed class AssetDocument<T>
     public void Frame()
     {
         if (_stale && !_reading && !_hasShown && _sends == 0)
-            _ = RefreshAsync();
+            EditorAsync.Track(RefreshAsync(), "asset_doc.refresh");
     }
 
     /// <summary>Loads or reloads the Asset now when stale.</summary>
@@ -173,7 +173,7 @@ public sealed class AssetDocument<T>
         }
         var mine = new PendingPreview(next);
         _waiting = mine;
-        _ = SendAsync(async () =>
+        EditorAsync.Track(SendAsync(async () =>
         {
             if (!ReferenceEquals(_waiting, mine)) return;
             _waiting = null;
@@ -186,11 +186,12 @@ public sealed class AssetDocument<T>
                 });
                 NotifyGiven();
             }
-            catch
+            catch (Exception ex)
             {
                 // Mid-drag preview data may be rejected by the App.
+                EditorAsync.ReportIfUnexpected("asset_doc.preview", ex);
             }
-        });
+        }), "asset_doc.preview");
     }
 
     /// <summary>
@@ -230,8 +231,9 @@ public sealed class AssetDocument<T>
                         undo: force => Step(beforeDoc, beforeJson, force, options?.Undone),
                         redo: force => Step(next, encodedNext, force, options?.Redone))));
                 }
-                catch
+                catch (Exception ex)
                 {
+                    EditorAsync.ReportIfUnexpected("asset_doc.refresh", ex);
                     _failed = true;
                     _stale = true;
                     await ReloadAsync();
@@ -309,9 +311,10 @@ public sealed class AssetDocument<T>
             await _options.Main.CallAsync("asset.reload", new JsonObject { ["ref"] = Ref });
             NotifyGiven();
         }
-        catch
+        catch (Exception ex)
         {
             // Ignore reload errors during recovery.
+            EditorAsync.ReportIfUnexpected("asset_doc.reload", ex);
         }
     }
 
@@ -324,7 +327,7 @@ public sealed class AssetDocument<T>
         _options.Rebuild();
         var previous = _queue;
         var done = RunSerializedAsync(previous, run);
-        _queue = SwallowAsync(done);
+        _queue = EditorAsync.IgnoreForQueueAsync(done);
         return done;
     }
 
@@ -344,12 +347,6 @@ public sealed class AssetDocument<T>
             }
             _options.Rebuild();
         }
-    }
-
-    private static async Task SwallowAsync(Task task)
-    {
-        try { await task; }
-        catch { /* errors flow to caller */ }
     }
 
     /// <summary>Key-order-independent compact JSON string for external-edit conflict detection.</summary>

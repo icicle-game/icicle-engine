@@ -21,10 +21,13 @@ public sealed class WorldCache
     private readonly AppCall _call;
     private readonly Action<IReadOnlyList<string>, IReadOnlySet<string>?>? _onChange;
     private readonly Action? _onReplaced;
+    private readonly Func<long?>? _changeVersion;
 
     private string? _instance;
     private string? _cursor;
     private ImmutableArray<ulong> _hierarchy = [];
+    private bool _hasHierarchy;
+    private long? _pulledVersion;
     private int _structure;
     private int _wholeAt;
     private readonly List<(int Structure, ulong[] Entities)> _touched = [];
@@ -36,15 +39,18 @@ public sealed class WorldCache
     public WorldCache(
         AppCall call,
         Action<IReadOnlyList<string>, IReadOnlySet<string>?>? onChange = null,
-        Action? onReplaced = null)
+        Action? onReplaced = null,
+        Func<long?>? changeVersion = null)
     {
         _call = call ?? throw new ArgumentNullException(nameof(call));
         _onChange = onChange;
         _onReplaced = onReplaced;
+        _changeVersion = changeVersion;
     }
 
     public string? Instance => _instance;
     public ImmutableArray<ulong> Hierarchy => _hierarchy;
+    public bool HasHierarchy => _hasHierarchy;
     public int Structure => _structure;
     public IReadOnlyList<LogRecord> Log => _log;
     public long LogStart => _logStart;
@@ -69,11 +75,19 @@ public sealed class WorldCache
     }
 
     /// <summary>Pulls deltas since the last cursor, or reads the full world when uninitialized; joins an active pull.</summary>
-    public Task PullAsync()
+    public Task PullAsync() => PullAsync(force: false);
+
+    /// <summary>Pulls deltas, bypassing version-stamp idle gating when <paramref name="force"/> is <see langword="true"/>.</summary>
+    public Task PullAsync(bool force)
     {
         if (_pulling is { IsCompleted: false }) return _pulling;
+        var versionBefore = _changeVersion?.Invoke();
+        if (!force && _cursor is not null && versionBefore.HasValue && _pulledVersion == versionBefore.Value)
+            return Task.CompletedTask;
         var currentEra = _era;
-        var task = _cursor is null ? ReadAllAsync(currentEra) : FollowAsync(_cursor, currentEra);
+        var task = _cursor is null
+            ? ReadAllAsync(currentEra, versionBefore)
+            : FollowAsync(_cursor, currentEra, versionBefore);
         if (task.IsCompleted) return task;
         var tracked = ClearWhenDoneAsync(task, currentEra);
         if (!tracked.IsCompleted && _era == currentEra) _pulling = tracked;
@@ -100,6 +114,8 @@ public sealed class WorldCache
         _instance = null;
         _cursor = null;
         _hierarchy = [];
+        _hasHierarchy = false;
+        _pulledVersion = null;
         _structure++;
         _touched.Clear();
         _wholeAt = _structure;
@@ -107,7 +123,7 @@ public sealed class WorldCache
         _logStart = 0;
     }
 
-    private async Task ReadAllAsync(int at)
+    private async Task ReadAllAsync(int at, long? versionBefore)
     {
         var infoTask = _call("app.info", null);
         var changesTask = _call("world.changes", new JsonObject());
@@ -125,7 +141,9 @@ public sealed class WorldCache
         var replaced = _instance is not null && !string.Equals(nextInstance, _instance, StringComparison.Ordinal);
         _instance = nextInstance;
         _cursor = ReadString(changes?["cursor"]);
-        _hierarchy = ReadOrder(order?["order"]);
+        _hierarchy = ReadHierarchyOrder(order);
+        _hasHierarchy = true;
+        _pulledVersion = versionBefore;
         _structure++;
         _touched.Clear();
         _wholeAt = _structure;
@@ -136,7 +154,7 @@ public sealed class WorldCache
         _onChange?.Invoke([], null);
     }
 
-    private async Task FollowAsync(string since, int at)
+    private async Task FollowAsync(string since, int at, long? versionBefore)
     {
         var infoTask = _call("app.info", null);
         var changesTask = SafeChangesAsync(since);
@@ -149,7 +167,7 @@ public sealed class WorldCache
         var nextInstance = ReadString(info?["instance"]);
         if (!string.Equals(nextInstance, _instance, StringComparison.Ordinal) || changes is null)
         {
-            await ReadAllAsync(at);
+            await ReadAllAsync(at, _changeVersion?.Invoke());
             return;
         }
 
@@ -200,13 +218,15 @@ public sealed class WorldCache
         {
             var orderObj = await _call("world.hierarchy", null) as JsonObject;
             if (at != _era) return;
-            _hierarchy = ReadOrder(orderObj?["order"]);
+            _hierarchy = ReadHierarchyOrder(orderObj);
+            _hasHierarchy = true;
             _structure++;
             _touched.Add((_structure, [.. touchedEntities]));
             if (_touched.Count > TouchedCapacity)
                 _touched.RemoveAt(0);
         }
 
+        _pulledVersion = versionBefore;
         var logged = AppendLogs(logTask.Result as JsonObject);
         if (structural.Count > 0 || changed.Count > 0 || logged)
             _onChange?.Invoke([.. gone], components);
@@ -218,8 +238,9 @@ public sealed class WorldCache
         {
             return await _call("world.changes", new JsonObject { ["since"] = since }) as JsonObject;
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("world.changes", ex);
             return null;
         }
     }
@@ -250,6 +271,20 @@ public sealed class WorldCache
             _logStart += LogCapacity;
         }
         return arr.Count > 0;
+    }
+
+    internal static ImmutableArray<ulong> ReadHierarchyOrder(JsonObject? obj)
+    {
+        if (obj is null) return [];
+        if (obj["order"] is JsonArray orderArr) return ReadOrder(orderArr);
+        if (obj["entities"] is not JsonArray entArr || entArr.Count == 0) return [];
+        var builder = ImmutableArray.CreateBuilder<ulong>(entArr.Count);
+        foreach (var item in entArr)
+        {
+            if (item is JsonObject eo && eo["entity"] is { } idNode)
+                builder.Add(ReadEntity(idNode));
+        }
+        return builder.ToImmutable();
     }
 
     internal static ImmutableArray<ulong> ReadOrder(JsonNode? node)

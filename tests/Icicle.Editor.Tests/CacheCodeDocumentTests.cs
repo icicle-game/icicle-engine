@@ -382,4 +382,207 @@ public sealed class CacheCodeDocumentTests
         foreach (var v in values) arr.Add((JsonNode?)JsonValue.Create(v));
         return arr;
     }
+
+    private sealed class CountingVersionedTransport(Func<string, JsonObject, Task<JsonNode?>> handler) : IVersionedRpcTransport
+    {
+        public int DirectCalls { get; private set; }
+        public int RawStringCalls { get; private set; }
+        public long Version { get; set; } = 1;
+        public long ChangeVersion => Version;
+
+        public Task<JsonNode?> CallNodeAsync(string method, JsonNode? parameters = null, CancellationToken cancellationToken = default)
+        {
+            DirectCalls++;
+            return handler(method, parameters as JsonObject ?? new JsonObject());
+        }
+
+        public Task<string?> SendRawAsync(string message, CancellationToken cancellationToken = default)
+        {
+            RawStringCalls++;
+            throw new InvalidOperationException("String transport should have been bypassed.");
+        }
+    }
+
+    [Fact]
+    public async Task DirectInProcessRpcSkipsStringSerializationAndMatchesWirePayload()
+    {
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance]));
+        await using (app)
+        {
+            await app.StartAsync();
+            app.World.Spawn([new ComponentInit(CoreComponents.SceneId, "hero")]);
+
+            var server = app.Inspection ?? new InspectionServer(app);
+            var directTransport = server.CreateDirectTransport();
+            var directClient = new ProtocolClient(directTransport);
+            var wireHandler = server.CreateHandler();
+            var wireCalls = 0;
+            ProtocolSend stringOnlyWire = (msg, ct) =>
+            {
+                wireCalls++;
+                return wireHandler(msg, ct);
+            };
+            var wireClient = new ProtocolClient(stringOnlyWire);
+
+            Assert.True(directClient.IsDirectInProcess);
+            Assert.False(wireClient.IsDirectInProcess);
+            Assert.False(new ProtocolClient(wireHandler).IsDirectInProcess);
+
+            var directHierarchy = await directClient.CallNodeAsync("world.hierarchy");
+            var wireHierarchy = await wireClient.CallAsync("world.hierarchy");
+            Assert.Equal(1, wireCalls);
+            Assert.Equal(JsonUtil.ToCompactJson(wireHierarchy!), JsonUtil.ToCompactJson(directHierarchy!));
+
+            // An IInProcessRpcTransport SendRawAsync delegate passed to ProtocolClient bypasses string serialization.
+            var counting = new CountingVersionedTransport((m, _) =>
+                Task.FromResult<JsonNode?>(new JsonObject { ["method"] = m }));
+            var autoDirect = new ProtocolClient(counting.SendRawAsync);
+            var res = await autoDirect.CallAsync("app.info") as JsonObject;
+            Assert.Equal("app.info", res?["method"]?.GetValue<string>());
+            Assert.Equal(1, counting.DirectCalls);
+            Assert.Equal(0, counting.RawStringCalls);
+        }
+    }
+
+    [Fact]
+    public async Task VersionStampGatesIdleWorldCachePullsAndRefreshesImmediatelyOnChange()
+    {
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance]));
+        await using (app)
+        {
+            await app.StartAsync();
+            var server = app.Inspection ?? new InspectionServer(app);
+            var direct = server.CreateDirectTransport();
+            var calls = 0;
+
+            var session = new AppSession(new AppSessionOptions(
+                Id: "main",
+                Connect: _ => new VersionMirrorTransport(direct, () => calls++).SendRawAsync,
+                Selection: new SelectionModel(),
+                Now: () => 0.0));
+
+            await session.Cache.PullAsync();
+            var afterInit = calls;
+            Assert.True(afterInit > 0);
+            Assert.Empty(session.Cache.Hierarchy);
+
+            // Repeated idle pulls issue zero RPCs while ChangeVersion is steady.
+            for (var i = 0; i < 10; i++)
+                await session.Cache.PullAsync();
+            Assert.Equal(afterInit, calls);
+
+            // Spawn via direct world mutation advances ChangeVersion and refreshes immediately (using canonical entities schema).
+            var spawned = app.World.Spawn([new ComponentInit(CoreComponents.SceneId, "cube")]);
+            await session.Cache.PullAsync();
+            Assert.True(calls > afterInit);
+            Assert.Contains(spawned.Raw, session.Cache.Hierarchy);
+
+            // Idle again: zero RPCs.
+            var afterSpawn = calls;
+            await session.Cache.PullAsync();
+            Assert.Equal(afterSpawn, calls);
+        }
+    }
+
+    private sealed class VersionMirrorTransport(IVersionedRpcTransport inner, Action onCall) : IVersionedRpcTransport
+    {
+        public long ChangeVersion => inner.ChangeVersion;
+
+        public Task<JsonNode?> CallNodeAsync(string method, JsonNode? parameters = null, CancellationToken cancellationToken = default)
+        {
+            onCall();
+            return inner.CallNodeAsync(method, parameters, cancellationToken);
+        }
+
+        public Task<string?> SendRawAsync(string message, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("String transport should have been bypassed.");
+    }
+
+    private readonly record struct WindowSizeKey(string Window, int Width, int Height);
+
+    [Fact]
+    public void AppSessionTypedSyncSkipsPayloadBuilderWhenStateUnchanged()
+    {
+        var rpcCalls = 0;
+        var builderCalls = 0;
+        var session = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((_, _) =>
+            {
+                rpcCalls++;
+                return Task.FromResult<JsonNode?>(null);
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+
+        JsonObject Build(WindowSizeKey s)
+        {
+            builderCalls++;
+            return new JsonObject { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
+        }
+
+        var first = new WindowSizeKey("main", 800, 600);
+        session.Sync("size:main", "render.set_window_size", in first, Build);
+        session.Sync("size:main", "render.set_window_size", in first, Build);
+        var equalCopy = new WindowSizeKey("main", 800, 600);
+        session.Sync("size:main", "render.set_window_size", in equalCopy, Build);
+        Assert.Equal(1, builderCalls);
+        Assert.Equal(1, rpcCalls);
+        Assert.True(session.IsSynced("size:main"));
+
+        var assumed = new WindowSizeKey("main", 1024, 768);
+        session.Assume("size:main", in assumed);
+        session.Sync("size:main", "render.set_window_size", in assumed, Build);
+        Assert.Equal(1, builderCalls);
+        Assert.Equal(1, rpcCalls);
+
+        var resized = new WindowSizeKey("main", 1280, 720);
+        session.Sync("size:main", "render.set_window_size", in resized, Build);
+        Assert.Equal(2, builderCalls);
+        Assert.Equal(2, rpcCalls);
+
+        session.Forget();
+        Assert.False(session.IsSynced("size:main"));
+        session.Sync("size:main", "render.set_window_size", in resized, Build);
+        Assert.Equal(3, builderCalls);
+    }
+
+    [Fact]
+    public async Task EntityIndexReusesWorldCacheHierarchyWithoutDuplicateRpc()
+    {
+        var hierarchyCalls = 0;
+        var session = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((method, _) =>
+            {
+                if (method == "world.hierarchy")
+                {
+                    hierarchyCalls++;
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["order"] = UlongArray([10UL, 20UL]) });
+                }
+                return Task.FromResult<JsonNode?>(method switch
+                {
+                    "app.info" => new JsonObject { ["instance"] = "i1" },
+                    "world.changes" => new JsonObject { ["cursor"] = "1.1", ["structural"] = new JsonArray(), ["changed"] = new JsonArray() },
+                    "log.read" => new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() },
+                    "world.query" => new JsonObject
+                    {
+                        ["entities"] = new JsonArray(
+                            new JsonObject { ["entity"] = 10UL, ["sceneId"] = "root", ["components"] = new JsonObject(), ["names"] = new JsonArray("icicle.SceneId") },
+                            new JsonObject { ["entity"] = 20UL, ["sceneId"] = "child", ["components"] = new JsonObject { ["icicle.ChildOf"] = new JsonObject { ["parent"] = 10UL } }, ["names"] = new JsonArray("icicle.SceneId", "icicle.ChildOf") }),
+                    },
+                    _ => new JsonObject(),
+                });
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+
+        await session.Cache.PullAsync();
+        Assert.Equal(1, hierarchyCalls);
+
+        var index = await session.IndexAsync();
+        Assert.Equal(1, hierarchyCalls);
+        Assert.Equal<ulong>([10UL, 20UL], index.Order);
+        Assert.Equal<ulong>([20UL], index.ChildrenOf(10UL));
+    }
 }

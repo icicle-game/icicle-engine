@@ -181,7 +181,7 @@ public sealed partial class UndoStack
         _stepping = false;
         var active = _gestures.ToArray();
         foreach (var gesture in active)
-            _ = gesture.CancelAsync();
+            EditorAsync.Track(gesture.CancelAsync(), "undo.clear_gesture");
     }
 
     /// <summary>Cancels active gestures in reverse order and waits for queued steps to settle.</summary>
@@ -189,7 +189,7 @@ public sealed partial class UndoStack
     {
         var active = _gestures.ToArray();
         for (var i = active.Length - 1; i >= 0; i--)
-            _ = active[i].CancelAsync();
+            EditorAsync.Track(active[i].CancelAsync(), "undo.cancel_gesture");
         await _queue;
     }
 
@@ -219,11 +219,11 @@ public sealed partial class UndoStack
             if (began != _era) return;
             if (_stepping)
             {
-                _ = SerialAsync(() =>
+                EditorAsync.Track(SerialAsync(() =>
                 {
                     if (began == _era) Push(group);
                     return Task.CompletedTask;
-                });
+                }), "undo.push_gesture");
             }
             else
             {
@@ -284,8 +284,9 @@ public sealed partial class UndoStack
                         if (group.Writes.Ops.Count > 0)
                             await _apply(CloneOps(group.Writes.Ops));
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        EditorAsync.ReportIfUnexpected("undo.cancel_revert", ex);
                         if (began == _era) Push(group);
                     }
                 });
@@ -502,7 +503,7 @@ public sealed partial class UndoStack
     {
         var previous = _queue;
         var next = RunAfterAsync(previous, run);
-        _queue = SwallowAsync(next);
+        _queue = EditorAsync.IgnoreForQueueAsync(next);
         return next;
     }
 
@@ -518,17 +519,15 @@ public sealed partial class UndoStack
         return await run();
     }
 
-    private static async Task SwallowAsync(Task task)
-    {
-        try { await task; }
-        catch { /* queued failures surface to the caller of StepAsync */ }
-    }
-
     private static async Task SafeAwait(Task? task)
     {
         if (task is null) return;
         try { await task; }
-        catch { /* cancel proceeds even if stop callback threw */ }
+        catch (Exception ex)
+        {
+            // Cancel proceeds even if stop callback threw.
+            EditorAsync.ReportIfUnexpected("undo.stop_callback", ex);
+        }
     }
 
     private static void AddOps(WritesBuffer target, IReadOnlyList<JsonObject> inverse, int newest)

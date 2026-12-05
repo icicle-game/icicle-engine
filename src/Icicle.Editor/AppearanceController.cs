@@ -190,8 +190,8 @@ public sealed class AppearanceController
                     Placeholder: static m => m.Get("commands", "searchThemes"),
                     Items: items,
                     ActiveId: _current.Theme,
-                    OnActive: id => _ = SetAsync(new AppearancePatch(Theme: id), persist: false),
-                    OnCancel: () => _ = SetAsync(new AppearancePatch(Theme: before), persist: false)));
+                    OnActive: id => EditorAsync.Track(SetAsync(new AppearancePatch(Theme: id), persist: false), "appearance.preview_theme"),
+                    OnCancel: () => EditorAsync.Track(SetAsync(new AppearancePatch(Theme: before), persist: false), "appearance.cancel_theme")));
                 return picked && value is not null
                     ? (true, new JsonObject { ["theme"] = value })
                     : (false, null);
@@ -555,8 +555,9 @@ public sealed class AppearanceController
                 ? await _options.Preferences.ListThemesAsync()
                 : [];
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpectedParseOrIo("appearance.list_themes", ex);
             userFiles = [];
         }
         _themes = UserThemeCodec.ResolveThemeCatalog(userFiles);

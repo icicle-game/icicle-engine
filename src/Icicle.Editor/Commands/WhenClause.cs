@@ -21,37 +21,184 @@ public sealed class WhenClause
 
     private readonly record struct Token(TokenKind Kind, string Text);
 
+    private enum ContextField : byte
+    {
+        Unknown,
+        FocusedPanel,
+        TextInputFocus,
+        ListFocus,
+        PopupOpen,
+        ModalOpen,
+        Gesture,
+        ProjectOpen,
+        SceneOpen,
+        SceneDirty,
+        PlayState,
+        InputToGame,
+        SelectionCount,
+        Flying,
+        ViewportTool,
+        CanUndo,
+        CanRedo,
+    }
+
+    private enum NumberCmpOp : byte
+    {
+        Gt,
+        Ge,
+        Lt,
+        Le,
+    }
+
+    private abstract class Expr
+    {
+        public abstract bool Eval(in EditorContextSnapshot snap);
+        public abstract bool Eval(IReadOnlyDictionary<string, ContextValue> keys);
+    }
+
+    private sealed class AndExpr(Expr left, Expr right) : Expr
+    {
+        public override bool Eval(in EditorContextSnapshot snap) => left.Eval(in snap) && right.Eval(in snap);
+        public override bool Eval(IReadOnlyDictionary<string, ContextValue> keys) => left.Eval(keys) && right.Eval(keys);
+    }
+
+    private sealed class OrExpr(Expr left, Expr right) : Expr
+    {
+        public override bool Eval(in EditorContextSnapshot snap) => left.Eval(in snap) || right.Eval(in snap);
+        public override bool Eval(IReadOnlyDictionary<string, ContextValue> keys) => left.Eval(keys) || right.Eval(keys);
+    }
+
+    private sealed class NotExpr(Expr inner) : Expr
+    {
+        public override bool Eval(in EditorContextSnapshot snap) => !inner.Eval(in snap);
+        public override bool Eval(IReadOnlyDictionary<string, ContextValue> keys) => !inner.Eval(keys);
+    }
+
+    private sealed class TruthyExpr(string key, ContextField field) : Expr
+    {
+        public override bool Eval(in EditorContextSnapshot snap) => field switch
+        {
+            ContextField.FocusedPanel => !string.IsNullOrEmpty(snap.FocusedPanel),
+            ContextField.TextInputFocus => snap.TextInputFocus,
+            ContextField.ListFocus => snap.ListFocus,
+            ContextField.PopupOpen => snap.PopupOpen,
+            ContextField.ModalOpen => snap.ModalOpen,
+            ContextField.Gesture => snap.Gesture,
+            ContextField.ProjectOpen => snap.ProjectOpen,
+            ContextField.SceneOpen => snap.SceneOpen,
+            ContextField.SceneDirty => snap.SceneDirty,
+            ContextField.PlayState => !string.IsNullOrEmpty(snap.PlayState),
+            ContextField.InputToGame => snap.InputToGame,
+            ContextField.SelectionCount => snap.SelectionCount != 0,
+            ContextField.Flying => snap.Flying,
+            ContextField.ViewportTool => !string.IsNullOrEmpty(snap.ViewportTool),
+            ContextField.CanUndo => snap.CanUndo,
+            ContextField.CanRedo => snap.CanRedo,
+            _ => false,
+        };
+
+        public override bool Eval(IReadOnlyDictionary<string, ContextValue> keys) =>
+            keys.TryGetValue(key, out var val) && val.IsTruthy();
+    }
+
+    private sealed class StringEqExpr(string key, ContextField field, string expected, bool wantEqual) : Expr
+    {
+        public override bool Eval(in EditorContextSnapshot snap)
+        {
+            var isEqual = field switch
+            {
+                ContextField.FocusedPanel => string.Equals(snap.FocusedPanel ?? string.Empty, expected, StringComparison.Ordinal),
+                ContextField.PlayState => string.Equals(snap.PlayState ?? string.Empty, expected, StringComparison.Ordinal),
+                ContextField.ViewportTool => string.Equals(snap.ViewportTool ?? string.Empty, expected, StringComparison.Ordinal),
+                _ => false,
+            };
+            return isEqual == wantEqual;
+        }
+
+        public override bool Eval(IReadOnlyDictionary<string, ContextValue> keys)
+        {
+            var isEqual = keys.TryGetValue(key, out var val) &&
+                val.TryGetString(out var actual) &&
+                string.Equals(actual, expected, StringComparison.Ordinal);
+            return isEqual == wantEqual;
+        }
+    }
+
+    private sealed class NumberCmpExpr(string key, ContextField field, NumberCmpOp op, double threshold) : Expr
+    {
+        public override bool Eval(in EditorContextSnapshot snap) =>
+            field == ContextField.SelectionCount && Compare(snap.SelectionCount, op, threshold);
+
+        public override bool Eval(IReadOnlyDictionary<string, ContextValue> keys) =>
+            keys.TryGetValue(key, out var val) && val.TryGetNumber(out var n) && Compare(n, op, threshold);
+
+        private static bool Compare(double n, NumberCmpOp op, double threshold) => op switch
+        {
+            NumberCmpOp.Gt => n > threshold,
+            NumberCmpOp.Ge => n >= threshold,
+            NumberCmpOp.Lt => n < threshold,
+            NumberCmpOp.Le => n <= threshold,
+            _ => false,
+        };
+    }
+
     private static readonly ConcurrentDictionary<string, WhenClause> Cache = new(StringComparer.Ordinal);
 
-    private readonly Func<IReadOnlyDictionary<string, ContextValue>, bool> _predicate;
+    private readonly Expr _root;
 
     public string Source { get; }
 
-    private WhenClause(string source, Func<IReadOnlyDictionary<string, ContextValue>, bool> predicate)
+    private WhenClause(string source, Expr root)
     {
         Source = source;
-        _predicate = predicate;
+        _root = root;
     }
 
     public bool Evaluate(IReadOnlyDictionary<string, ContextValue> keys)
     {
         ArgumentNullException.ThrowIfNull(keys);
-        return _predicate(keys);
+        return _root.Eval(keys);
     }
 
-    public bool Evaluate(EditorContextSnapshot snapshot)
-    {
-        ArgumentNullException.ThrowIfNull(snapshot);
-        return _predicate(snapshot.ToDictionary());
-    }
+    public bool Evaluate(in EditorContextSnapshot snapshot) => _root.Eval(in snapshot);
 
     /// <summary>Returns whether <paramref name="when"/> holds for <paramref name="keys"/> (null always holds); cached per clause.</summary>
     public static bool Holds(string? when, IReadOnlyDictionary<string, ContextValue> keys)
     {
         if (when is null) return true;
-        var compiled = Cache.GetOrAdd(when, static s => Parse(s));
-        return compiled.Evaluate(keys);
+        return GetOrParse(when).Evaluate(keys);
     }
+
+    /// <summary>Returns whether <paramref name="when"/> holds for <paramref name="snapshot"/> without dictionary allocation (null always holds).</summary>
+    public static bool Holds(string? when, in EditorContextSnapshot snapshot)
+    {
+        if (when is null) return true;
+        return GetOrParse(when).Evaluate(in snapshot);
+    }
+
+    private static WhenClause GetOrParse(string when) =>
+        Cache.TryGetValue(when, out var compiled) ? compiled : Cache.GetOrAdd(when, static s => Parse(s));
+
+    private static ContextField ResolveField(string key) => key switch
+    {
+        ContextKeyNames.FocusedPanel => ContextField.FocusedPanel,
+        ContextKeyNames.TextInputFocus => ContextField.TextInputFocus,
+        ContextKeyNames.ListFocus => ContextField.ListFocus,
+        ContextKeyNames.PopupOpen => ContextField.PopupOpen,
+        ContextKeyNames.ModalOpen => ContextField.ModalOpen,
+        ContextKeyNames.Gesture => ContextField.Gesture,
+        ContextKeyNames.ProjectOpen => ContextField.ProjectOpen,
+        ContextKeyNames.SceneOpen => ContextField.SceneOpen,
+        ContextKeyNames.SceneDirty => ContextField.SceneDirty,
+        ContextKeyNames.PlayState => ContextField.PlayState,
+        ContextKeyNames.InputToGame => ContextField.InputToGame,
+        ContextKeyNames.SelectionCount => ContextField.SelectionCount,
+        ContextKeyNames.Flying => ContextField.Flying,
+        ContextKeyNames.ViewportTool => ContextField.ViewportTool,
+        ContextKeyNames.CanUndo => ContextField.CanUndo,
+        ContextKeyNames.CanRedo => ContextField.CanRedo,
+        _ => ContextField.Unknown,
+    };
 
     /// <summary>Parses <paramref name="source"/>; throws <see cref="FormatException"/> on invalid syntax.</summary>
     public static WhenClause Parse(string source)
@@ -76,7 +223,7 @@ public sealed class WhenClause
             return false;
         }
 
-        Func<IReadOnlyDictionary<string, ContextValue>, bool> ParsePrimary()
+        Expr ParsePrimary()
         {
             if (TakeOp("("))
             {
@@ -89,10 +236,11 @@ public sealed class WhenClause
                 throw Fail("expected a Context Key");
 
             var key = tokens[pos++].Text;
+            var field = ResolveField(key);
             if (!HasNext() || Peek().Kind != TokenKind.Op ||
                 Peek().Text is not ("==" or "!=" or ">" or ">=" or "<" or "<="))
             {
-                return keys => keys.TryGetValue(key, out var val) && val.IsTruthy();
+                return new TruthyExpr(key, field);
             }
 
             var op = tokens[pos++].Text;
@@ -103,59 +251,43 @@ public sealed class WhenClause
             {
                 if (!hasLiteral || literal.Kind != TokenKind.String)
                     throw Fail($"{op} compares with a quoted string");
-                var expected = literal.Text;
-                var wantEqual = op == "==";
-                return keys =>
-                {
-                    var isEqual = keys.TryGetValue(key, out var val) &&
-                        val.TryGetString(out var actual) &&
-                        string.Equals(actual, expected, StringComparison.Ordinal);
-                    return isEqual == wantEqual;
-                };
+                return new StringEqExpr(key, field, literal.Text, op == "==");
             }
 
             if (!hasLiteral || literal.Kind != TokenKind.Number)
                 throw Fail($"{op} compares with a number");
 
             var threshold = double.Parse(literal.Text, NumberStyles.Float, CultureInfo.InvariantCulture);
-            return op switch
+            var cmpOp = op switch
             {
-                ">" => keys => keys.TryGetValue(key, out var v) && v.TryGetNumber(out var n) && n > threshold,
-                ">=" => keys => keys.TryGetValue(key, out var v) && v.TryGetNumber(out var n) && n >= threshold,
-                "<" => keys => keys.TryGetValue(key, out var v) && v.TryGetNumber(out var n) && n < threshold,
-                "<=" => keys => keys.TryGetValue(key, out var v) && v.TryGetNumber(out var n) && n <= threshold,
+                ">" => NumberCmpOp.Gt,
+                ">=" => NumberCmpOp.Ge,
+                "<" => NumberCmpOp.Lt,
+                "<=" => NumberCmpOp.Le,
                 _ => throw Fail($"unexpected operator \"{op}\""),
             };
+            return new NumberCmpExpr(key, field, cmpOp, threshold);
         }
 
-        Func<IReadOnlyDictionary<string, ContextValue>, bool> ParseUnary()
+        Expr ParseUnary()
         {
             if (!TakeOp("!")) return ParsePrimary();
-            var inner = ParseUnary();
-            return keys => !inner(keys);
+            return new NotExpr(ParseUnary());
         }
 
-        Func<IReadOnlyDictionary<string, ContextValue>, bool> ParseAnd()
+        Expr ParseAnd()
         {
             var left = ParseUnary();
             while (TakeOp("&&"))
-            {
-                var a = left;
-                var b = ParseUnary();
-                left = keys => a(keys) && b(keys);
-            }
+                left = new AndExpr(left, ParseUnary());
             return left;
         }
 
-        Func<IReadOnlyDictionary<string, ContextValue>, bool> ParseOrImpl()
+        Expr ParseOrImpl()
         {
             var left = ParseAnd();
             while (TakeOp("||"))
-            {
-                var a = left;
-                var b = ParseAnd();
-                left = keys => a(keys) || b(keys);
-            }
+                left = new OrExpr(left, ParseAnd());
             return left;
         }
 

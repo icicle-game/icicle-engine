@@ -102,11 +102,11 @@ public sealed partial class HierarchyPanel : IEditorPanel
             Rename: new InlineRenameSpec<string>(
                 Label: static m => m.Get("hierarchy", "rename"),
                 Name: static id => SelectionIds.TryParseEntityNumber(id, out _) ? string.Empty : id,
-                Commit: (entity, name) => _ = _registry?.RunAsync(
+                Commit: (entity, name) => EditorAsync.Track(_registry?.RunAsync(
                     "entity.rename",
                     new JsonObject { ["entity"] = entity, ["name"] = name },
                     CommandSource.Button,
-                    interactive: false))));
+                    interactive: false), "cmd:entity.rename"))));
 
         _filter = new PanelFilter(new PanelFilterOptions(
             Panel: PanelId,
@@ -190,9 +190,10 @@ public sealed partial class HierarchyPanel : IEditorPanel
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
                 // Ignore unparseable preference files.
+                EditorAsync.ReportIfUnexpectedParseOrIo("hierarchy.load_prefs", ex);
             }
         }
         Invalidate();
@@ -291,7 +292,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
     public void Frame()
     {
         var app = _options.World();
-        _ = app.IndexAsync().ContinueWith(static _ => { }, TaskContinuationOptions.OnlyOnFaulted);
+        EditorAsync.Track(app.IndexAsync(), "hierarchy.index");
         var index = FollowIndex(app);
         var s = _options.Surface();
 
@@ -319,7 +320,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         if (!ReferenceEquals(read, _schemaRead))
         {
             _schemaRead = read;
-            _ = ObserveSchemaAsync(read);
+            EditorAsync.Track(ObserveSchemaAsync(read), "hierarchy.schema");
         }
         SyncHidden(app, index);
     }
@@ -461,8 +462,9 @@ public sealed partial class HierarchyPanel : IEditorPanel
                 _derivedComponents = drv;
             }
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("hierarchy.schema", ex);
             if (ReferenceEquals(read, _schemaRead)) _schemaRead = null;
         }
     }
@@ -505,7 +507,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         if (_options.Store is null) return;
         var sorted = _open.SceneIds.OrderBy(static s => s, StringComparer.Ordinal).ToArray();
         var doc = new JsonObject { ["expanded"] = JsonUtil.StringArray(sorted) };
-        _ = WriteQuietlyAsync(_options.Store, TomlEmitter.Emit(doc));
+        EditorAsync.Track(_options.Store.WriteAsync(TomlEmitter.Emit(doc)), "hierarchy.save_prefs");
     }
 
     private void SetOpen(IReadOnlyList<string> keys, bool to)
@@ -543,7 +545,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
         var args = new JsonObject { ["entities"] = JsonUtil.StringArray(chosen.Ids) };
         if (chosen.Active is not null) args["active"] = chosen.Active;
         if (_registry is not null)
-            _ = _registry.RunAsync("selection.set", args, CommandSource.Button, interactive: false);
+            EditorAsync.Track(_registry.RunAsync("selection.set", args, CommandSource.Button, interactive: false), "cmd:selection.set");
         else
             _options.Selection.Set(chosen);
         Invalidate();
@@ -902,7 +904,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
     }
 
     private void RunButton(string id, JsonNode? args = null) =>
-        _ = _registry?.RunAsync(id, args, CommandSource.Button, interactive: true);
+        EditorAsync.Track(_registry?.RunAsync(id, args, CommandSource.Button, interactive: true), $"cmd:{id}");
 
     private void Invalidate()
     {
@@ -910,9 +912,4 @@ public sealed partial class HierarchyPanel : IEditorPanel
         _options.Rebuild();
     }
 
-    private static async Task WriteQuietlyAsync(ILayoutStore store, string text)
-    {
-        try { await store.WriteAsync(text); }
-        catch { /* Persisting expanded state is best-effort. */ }
-    }
 }

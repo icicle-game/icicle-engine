@@ -433,7 +433,7 @@ public sealed class VfxGraphPanel : IEditorPanel
     /// <summary>Forgets the open asset and loads persisted node positions for the newly opened project.</summary>
     public async Task OpenedAsync()
     {
-        _ = _gestures.CancelAsync();
+        EditorAsync.Track(_gestures.CancelAsync(), "vfx.cancel_gestures");
         _open = null;
         _openRef = null;
         _views.Clear();
@@ -445,7 +445,11 @@ public sealed class VfxGraphPanel : IEditorPanel
         if (_options.Store is not null)
         {
             try { text = await _options.Store.ReadAsync(); }
-            catch { text = null; }
+            catch (Exception ex)
+            {
+                EditorAsync.ReportIfUnexpectedParseOrIo("vfx.load_places", ex);
+                text = null;
+            }
         }
         _places = ParsePlaces(text);
         Bump();
@@ -474,8 +478,9 @@ public sealed class VfxGraphPanel : IEditorPanel
                 result[assetPath] = map;
             }
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpectedParseOrIo("vfx.parse_places", ex);
             return new Dictionary<string, Dictionary<string, VfxVec2>>(StringComparer.Ordinal);
         }
         return result;
@@ -497,13 +502,7 @@ public sealed class VfxGraphPanel : IEditorPanel
     private void SavePlaces()
     {
         if (_options.Store is null) return;
-        _ = SwallowWriteAsync(_options.Store, EmitPlacesToml());
-    }
-
-    private static async Task SwallowWriteAsync(ILayoutStore store, string toml)
-    {
-        try { await store.WriteAsync(toml); }
-        catch { /* best-effort node position persistence */ }
+        EditorAsync.Track(_options.Store.WriteAsync(EmitPlacesToml()), "vfx.save_places");
     }
 
     private LaidOutUiNode? CanvasBox() => _options.Surface()?.Tree.FindKey(CanvasKey);
@@ -562,7 +561,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                 Undone: () => ShowPlaces(path, before),
                 Redone: () => ShowPlaces(path, after)));
         }
-        catch
+        catch (Exception)
         {
             ShowPlaces(path, before);
             throw;
@@ -576,7 +575,7 @@ public sealed class VfxGraphPanel : IEditorPanel
         _documents.Changed([path]);
         if (_open is not null && string.Equals(_open.Path, path, StringComparison.Ordinal))
             return;
-        _ = _gestures.CancelAsync();
+        EditorAsync.Track(_gestures.CancelAsync(), "vfx.cancel_gestures");
         _open = _documents.At(path);
         _openRef = _options.Assets.RefOf(VfxKind, path) ?? $"{VfxKind}:{path}";
         _selection = Selection<string>.Empty;
@@ -1268,7 +1267,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             var path = _open.Path;
             var after = new Dictionary<string, VfxVec2>(PlacesOf(path), StringComparer.Ordinal);
             ShowPlaces(path, after);
-            _ = _options.Main.Undo.GroupAsync(
+            EditorAsync.Track(_options.Main.Undo.GroupAsync(
                 static m => m.Get("vfx", "moveNodes"),
                 group =>
                 {
@@ -1276,7 +1275,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                         undo: () => { ShowPlaces(path, mg.Before); return Task.CompletedTask; },
                         redo: () => { ShowPlaces(path, after); return Task.CompletedTask; })));
                     return Task.CompletedTask;
-                });
+                }), "vfx.move_nodes");
         }
         else if (g is BoxGesture bg)
         {
@@ -1314,18 +1313,18 @@ public sealed class VfxGraphPanel : IEditorPanel
                 {
                     var openDoc = _open;
                     var connectedDoc = VfxGraphModel.Connect(baseDoc, cg.From, target);
-                    _ = _options.Main.Undo.GroupAsync(
+                    EditorAsync.Track(_options.Main.Undo.GroupAsync(
                         static m => m.Get("vfx", "connect"),
-                        group => openDoc.CommitAsync(connectedDoc, group));
+                        group => openDoc.CommitAsync(connectedDoc, group)), "vfx.connect");
                 }
             }
             else if (target is null && cg.Detach is { } dIdx2)
             {
                 var openDoc = _open;
                 var disconnectedDoc = VfxGraphModel.Disconnect(doc, dIdx2);
-                _ = _options.Main.Undo.GroupAsync(
+                EditorAsync.Track(_options.Main.Undo.GroupAsync(
                     static m => m.Get("vfx", "disconnect"),
-                    group => openDoc.CommitAsync(disconnectedDoc, group));
+                    group => openDoc.CommitAsync(disconnectedDoc, group)), "vfx.disconnect");
             }
         }
         Bump();
@@ -1476,14 +1475,14 @@ public sealed class VfxGraphPanel : IEditorPanel
                     Label: label,
                     Value: ReadDouble(raw),
                     Number: param.Number,
-                    OnEdit: e => _ = EditFieldAsync(
+                    OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         key,
                         () => ReadDouble(ReadSlot(slot)),
                         v => WriteSlot(slot, param.Number?.Integer == true
                             ? JsonValue.Create((long)Math.Round(v))
                             : JsonValue.Create(v)),
                         undoLabel,
-                        e)));
+                        e), "vfx.edit_number")));
 
             case ParamKind.Vector:
                 var size = param.Size;
@@ -1493,24 +1492,24 @@ public sealed class VfxGraphPanel : IEditorPanel
                     Label: label,
                     Values: vec.Select(FieldValue<double>.Of).ToArray(),
                     Number: param.Number,
-                    OnEdit: e => _ = EditFieldAsync(
+                    OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         key,
                         () => ReadVector(ReadSlot(slot), size),
                         v => WriteSlot(slot, MakeDoubleArray(v)),
                         undoLabel,
-                        e)));
+                        e), "vfx.edit_vector")));
 
             case ParamKind.Color:
                 return fields.Color(ctx, new ColorFieldSpec(
                     Key: key,
                     Label: label,
                     Value: ReadColor(raw),
-                    OnEdit: e => _ = EditFieldAsync(
+                    OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         key,
                         () => ReadColor(ReadSlot(slot)),
                         c => WriteSlot(slot, MakeDoubleArray(c.R, c.G, c.B, c.A)),
                         undoLabel,
-                        e)));
+                        e), "vfx.edit_color")));
 
             case ParamKind.Toggle:
                 var bVal = JsonNodeHelpers.TryGetBool(raw, out var bv) && bv;
@@ -1518,12 +1517,12 @@ public sealed class VfxGraphPanel : IEditorPanel
                     Key: key,
                     Label: label,
                     Value: bVal,
-                    OnEdit: e => _ = EditFieldAsync(
+                    OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         key,
                         () => JsonNodeHelpers.TryGetBool(ReadSlot(slot), out var cur) && cur,
                         v => WriteSlot(slot, JsonValue.Create(v)),
                         undoLabel,
-                        e)));
+                        e), "vfx.edit_bool")));
 
             case ParamKind.Choice:
                 var cVal = JsonNodeHelpers.TryGetString(raw, out var cs) ? cs : string.Empty;
@@ -1533,12 +1532,12 @@ public sealed class VfxGraphPanel : IEditorPanel
                     Label: label,
                     Value: cVal,
                     Options: opts,
-                    OnEdit: e => _ = EditFieldAsync(
+                    OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         key,
                         () => JsonNodeHelpers.TryGetString(ReadSlot(slot), out var cur) ? cur : string.Empty,
                         v => WriteSlot(slot, JsonValue.Create(v)),
                         undoLabel,
-                        e)));
+                        e), "vfx.edit_choice")));
 
             case ParamKind.Text:
                 var tVal = JsonNodeHelpers.TryGetString(raw, out var ts) ? ts : string.Empty;
@@ -1546,12 +1545,12 @@ public sealed class VfxGraphPanel : IEditorPanel
                     Key: key,
                     Label: label,
                     Value: tVal,
-                    OnEdit: e => _ = EditFieldAsync(
+                    OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         key,
                         () => JsonNodeHelpers.TryGetString(ReadSlot(slot), out var cur) ? cur : string.Empty,
                         v => WriteSlot(slot, JsonValue.Create(v)),
                         undoLabel,
-                        e)));
+                        e), "vfx.edit_text")));
 
             case ParamKind.Asset:
                 var assets = _options.Assets;
@@ -1559,12 +1558,12 @@ public sealed class VfxGraphPanel : IEditorPanel
                 var currentRef = JsonNodeHelpers.TryGetString(raw, out var rs) && rs.Length > 0 ? rs : null;
                 var shownAsset = currentRef is null ? null : assets.Shown(currentRef);
                 var look = assets.LookOf(kind, ctx.Tokens);
-                void ApplyRef(FieldEdit<string?> e) => _ = EditFieldAsync(
+                void ApplyRef(FieldEdit<string?> e) => EditorAsync.Track(EditFieldAsync(
                     key,
                     () => JsonNodeHelpers.TryGetString(ReadSlot(slot), out var cur) && cur.Length > 0 ? cur : null,
                     v => WriteSlot(slot, JsonValue.Create(v ?? string.Empty)),
                     undoLabel,
-                    e);
+                    e), "vfx.edit_asset");
 
                 var node = fields.Asset(ctx, new AssetFieldSpec(
                     Key: key,
@@ -1573,9 +1572,9 @@ public sealed class VfxGraphPanel : IEditorPanel
                     AssetKind: kind,
                     Look: look,
                     Asset: shownAsset,
-                    OnPick: anchor => _ = PickAssetForSlotAsync(kind, currentRef, anchor, ApplyRef),
+                    OnPick: anchor => EditorAsync.Track(PickAssetForSlotAsync(kind, currentRef, anchor, ApplyRef), "vfx.pick_asset"),
                     OnEdit: ApplyRef,
-                    OnPaste: text => _ = PasteAssetForSlotAsync(kind, text, look.Label, ApplyRef)));
+                    OnPaste: text => EditorAsync.Track(PasteAssetForSlotAsync(kind, text, look.Label, ApplyRef), "vfx.paste_asset")));
 
                 var entries = shownAsset is not null && currentRef is not null && _options.AssetMenuEntries is not null
                     ? _options.AssetMenuEntries(shownAsset, currentRef)
@@ -1645,7 +1644,7 @@ public sealed class VfxGraphPanel : IEditorPanel
         {
             if (_open is not { HasFile: true } openDoc) return;
             var updated = VfxGraphModel.WithParam(openDoc.File!, slot.EmitterIndex, param.Path, next);
-            _ = _options.Main.Undo.GroupAsync(label, group => openDoc.CommitAsync(updated, group));
+            EditorAsync.Track(_options.Main.Undo.GroupAsync(label, group => openDoc.CommitAsync(updated, group)), "vfx.edit_list");
         }
 
         UiNode ListButton(string key, IconName glyph, string name, Action press) =>

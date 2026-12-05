@@ -45,9 +45,15 @@ public class ProtocolClient
     public const string EndpointFileName = EndpointFile.EndpointFileName;
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
 
-    private readonly ProtocolSend _send;
+    private readonly ProtocolSend? _send;
+    private readonly IInProcessRpcTransport? _direct;
     private readonly Func<string, TimeSpan?> _timeoutFor;
     private long _nextId;
+
+    public bool IsDirectInProcess => _direct is not null;
+
+    /// <summary>Current monotonic change version when backed by an <see cref="IVersionedRpcTransport"/>, else <see langword="null"/>.</summary>
+    public long? ChangeVersion => (_direct as IVersionedRpcTransport)?.ChangeVersion;
 
     public ProtocolClient(ProtocolSend send, TimeSpan? timeout = null)
         : this(send, _ => timeout ?? DefaultTimeout)
@@ -59,7 +65,34 @@ public class ProtocolClient
         ArgumentNullException.ThrowIfNull(send);
         ArgumentNullException.ThrowIfNull(timeoutFor);
         _send = send;
+        _direct = send.Target as IInProcessRpcTransport;
         _timeoutFor = timeoutFor;
+    }
+
+    public ProtocolClient(IInProcessRpcTransport transport, TimeSpan? timeout = null)
+        : this(transport, _ => timeout ?? DefaultTimeout)
+    {
+    }
+
+    public ProtocolClient(IInProcessRpcTransport transport, Func<string, TimeSpan?> timeoutFor)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(timeoutFor);
+        _direct = transport;
+        _timeoutFor = timeoutFor;
+    }
+
+    /// <summary>Calls <paramref name="method"/> directly via <see cref="IInProcessRpcTransport"/> when available, avoiding string serialization.</summary>
+    public Task<JsonNode?> CallNodeAsync(
+        string method,
+        JsonNode? parameters = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (_direct is not null)
+            return CallDirectAsync(_direct, method, parameters, cancellationToken);
+        if (parameters is not null && parameters is not JsonObject)
+            return Task.FromException<JsonNode?>(IcicleError.InvalidParams("", "must be an object"));
+        return CallAsync(method, parameters as JsonObject, cancellationToken);
     }
 
     public async Task<JsonNode?> CallAsync(
@@ -67,6 +100,9 @@ public class ProtocolClient
         JsonObject? parameters = null,
         CancellationToken cancellationToken = default)
     {
+        if (_direct is not null)
+            return await CallDirectAsync(_direct, method, parameters, cancellationToken).ConfigureAwait(false);
+
         var id = Interlocked.Increment(ref _nextId);
         var req = new JsonObject
         {
@@ -84,7 +120,7 @@ public class ProtocolClient
         string? raw;
         try
         {
-            raw = await _send(JsonUtil.ToCompactJson(req), cts.Token).ConfigureAwait(false);
+            raw = await _send!(JsonUtil.ToCompactJson(req), cts.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && timeout.HasValue)
         {
@@ -110,15 +146,65 @@ public class ProtocolClient
         return resp["result"];
     }
 
+    private async Task<JsonNode?> CallDirectAsync(
+        IInProcessRpcTransport direct,
+        string method,
+        JsonNode? parameters,
+        CancellationToken cancellationToken)
+    {
+        var timeout = _timeoutFor(method);
+        var hasTimeout = timeout.HasValue && timeout.Value != Timeout.InfiniteTimeSpan;
+        CancellationTokenSource? cts = null;
+        var token = cancellationToken;
+        if (hasTimeout)
+        {
+            cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            cts.CancelAfter(timeout!.Value);
+            token = cts.Token;
+        }
+        try
+        {
+            return await direct.CallNodeAsync(method, parameters, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && hasTimeout)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.Timeout,
+                $"Call to \"{method}\" timed out after {timeout!.Value.TotalMilliseconds:0} ms.",
+                innerException: ex);
+        }
+        catch (IcicleError err) when (err.Code == IcicleErrorCodes.Disconnected && !cancellationToken.IsCancellationRequested && hasTimeout && cts!.IsCancellationRequested)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.Timeout,
+                $"Call to \"{method}\" timed out after {timeout!.Value.TotalMilliseconds:0} ms.",
+                innerException: err);
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw new IcicleError(IcicleErrorCodes.Disconnected, "The request was canceled.", innerException: ex);
+        }
+        finally
+        {
+            cts?.Dispose();
+        }
+    }
+
     public async Task NotifyAsync(string method, JsonObject? parameters = null, CancellationToken cancellationToken = default)
     {
+        if (_direct is not null)
+        {
+            try { await _direct.CallNodeAsync(method, parameters, cancellationToken).ConfigureAwait(false); }
+            catch (IcicleError) { /* JSON-RPC notifications suppress error responses */ }
+            return;
+        }
         var req = new JsonObject
         {
             ["jsonrpc"] = "2.0",
             ["method"] = method,
             ["params"] = parameters?.DeepClone() ?? new JsonObject(),
         };
-        await _send(JsonUtil.ToCompactJson(req), cancellationToken).ConfigureAwait(false);
+        await _send!(JsonUtil.ToCompactJson(req), cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<JsonNode?>> BatchAsync(
@@ -126,6 +212,15 @@ public class ProtocolClient
         CancellationToken cancellationToken = default)
     {
         if (calls.Count == 0) return [];
+        if (_direct is not null)
+        {
+            var directResults = new JsonNode?[calls.Count];
+            for (var i = 0; i < calls.Count; i++)
+            {
+                directResults[i] = await _direct.CallNodeAsync(calls[i].Method, calls[i].Params, cancellationToken).ConfigureAwait(false);
+            }
+            return directResults;
+        }
         var arr = new JsonArray();
         var ids = new long[calls.Count];
         for (var i = 0; i < calls.Count; i++)
@@ -139,7 +234,7 @@ public class ProtocolClient
                 ["params"] = calls[i].Params?.DeepClone() ?? new JsonObject(),
             });
         }
-        var raw = await _send(JsonUtil.ToCompactJson(arr), cancellationToken).ConfigureAwait(false);
+        var raw = await _send!(JsonUtil.ToCompactJson(arr), cancellationToken).ConfigureAwait(false);
         if (string.IsNullOrEmpty(raw)) return new JsonNode?[calls.Count];
         var respArr = JsonNode.Parse(raw) as JsonArray
             ?? throw new IcicleError(IcicleErrorCodes.ParseError, "JSON-RPC batch response was not an array.");

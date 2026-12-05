@@ -101,6 +101,50 @@ public sealed class ViewportPanel : IEditorPanel
     private const double CompassShortSize = 48.0;
     private const int VolumePollStride = 4;
 
+    private readonly record struct SizeSyncKey(string Window, int Width, int Height);
+    private readonly record struct CameraSyncKey(
+        string Window,
+        Vec3D Position,
+        double Yaw,
+        double Pitch,
+        double Distance,
+        CameraProjection Projection,
+        double FovY,
+        double Near,
+        double Far)
+    {
+        public static CameraSyncKey From(string window, EditorCamera c) =>
+            new(window, c.Position, c.Yaw, c.Pitch, c.Distance, c.Projection, c.FovY, c.Near, c.Far);
+    }
+    private readonly record struct ModeSyncKey(string Window, string Mode);
+    private readonly record struct GridSyncKey(string Window, bool Visible);
+    private readonly record struct ScreenLayoutSyncKey(string Window, double Scale, double Toolbar, double Bottom);
+    private readonly record struct EnabledSyncKey(string Window, bool Enabled);
+    private readonly record struct HighlightSyncKey(string Layer, int Order, UiColor Color, int WindowCount, ulong[] Entities) : IEquatable<HighlightSyncKey>
+    {
+        public bool Equals(HighlightSyncKey other) =>
+            Order == other.Order &&
+            WindowCount == other.WindowCount &&
+            Color.Equals(other.Color) &&
+            string.Equals(Layer, other.Layer, StringComparison.Ordinal) &&
+            Entities.AsSpan().SequenceEqual(other.Entities);
+
+        public override int GetHashCode() =>
+            HashCode.Combine(StringComparer.Ordinal.GetHashCode(Layer), Order, Color, WindowCount, Entities.Length);
+    }
+    private readonly record struct VolumesSyncKey(string Window, bool Visible, ImmutableArray<VolumeGizmoInfo> Volumes, string SelectionKey) : IEquatable<VolumesSyncKey>
+    {
+        public bool Equals(VolumesSyncKey other) =>
+            Visible == other.Visible &&
+            string.Equals(Window, other.Window, StringComparison.Ordinal) &&
+            Volumes == other.Volumes &&
+            string.Equals(SelectionKey, other.SelectionKey, StringComparison.Ordinal);
+
+        public override int GetHashCode() =>
+            HashCode.Combine(StringComparer.Ordinal.GetHashCode(Window), Visible, Volumes.IsDefault ? 0 : Volumes.Length, StringComparer.Ordinal.GetHashCode(SelectionKey));
+    }
+    private readonly record struct EmptyGizmoSyncKey(string Window);
+
     private sealed class CellState
     {
         public string Mode { get; set; } = "lit";
@@ -212,11 +256,13 @@ public sealed class ViewportPanel : IEditorPanel
     private string _cachedSelectionKey = string.Empty;
     private double _lastGizmoRead = double.NegativeInfinity;
     private bool _readingGizmo;
+    private (AppSession? App, long Version)? _lastGizmoStamp;
 
     private ImmutableArray<VolumeGizmoInfo> _volumes = [];
     private bool _volumesDisabled;
     private bool _readingVolumes;
     private int _volumeFrameCounter;
+    private (AppSession? App, long Version)? _lastVolumesStamp;
 
     private readonly HashSet<string> _extraWindowsOpen = new(StringComparer.Ordinal);
     private EditorCamera?[] _savedEditCameras = new EditorCamera?[4];
@@ -248,7 +294,7 @@ public sealed class ViewportPanel : IEditorPanel
         {
             HandleAppReplaced(options.Main);
             if (_requestedUpscaling is not null)
-                _ = SwallowAsync(() => options.Main.CallAsync("render.set_upscaling", (JsonObject)_requestedUpscaling.DeepClone()));
+                EditorAsync.Track(options.Main.CallAsync("render.set_upscaling", (JsonObject)_requestedUpscaling.DeepClone()), "viewport.restore_upscaling");
         });
         options.Game.OnReplaced(() => HandleAppReplaced(options.Game));
     }
@@ -308,7 +354,9 @@ public sealed class ViewportPanel : IEditorPanel
         _cachedGizmoTargets = [];
         _cachedGizmoEntities = [];
         _cachedSelectionKey = string.Empty;
+        _lastGizmoStamp = null;
         _volumes = [];
+        _lastVolumesStamp = null;
         Bump();
     }
 
@@ -397,8 +445,9 @@ public sealed class ViewportPanel : IEditorPanel
                     ["y"] = px.Value.Y,
                 }) as JsonObject;
             }
-            catch
+            catch (Exception ex)
             {
+                EditorAsync.ReportIfUnexpected("viewport.pick", ex);
                 return new ViewportPickResult(null, null, null, false);
             }
             if (raw is null) return new ViewportPickResult(null, null, null, false);
@@ -498,11 +547,12 @@ public sealed class ViewportPanel : IEditorPanel
                 var h = Math.Max(0, (int)Math.Round(snapped.Height));
                 if (w > 0 && h > 0)
                 {
-                    _app.Sync($"size:{win}", "render.set_window_size", new JsonObject
+                    var sizeKey = new SizeSyncKey(win, w, h);
+                    _app.Sync($"size:{win}", "render.set_window_size", in sizeKey, static k => new JsonObject
                     {
-                        ["window"] = win,
-                        ["width"] = w,
-                        ["height"] = h,
+                        ["window"] = k.Window,
+                        ["width"] = k.Width,
+                        ["height"] = k.Height,
                     });
                 }
             }
@@ -512,7 +562,7 @@ public sealed class ViewportPanel : IEditorPanel
                 if (i == 0 || _cells[0].Camera is null)
                 {
                     cell.ReadingCamera = true;
-                    _ = ReadCameraAsync(i);
+                    EditorAsync.Track(ReadCameraAsync(i), "viewport.read_camera");
                 }
                 else if (_cells[0].Camera is { } mainCam)
                 {
@@ -533,30 +583,34 @@ public sealed class ViewportPanel : IEditorPanel
 
             if (cell.Camera is { } activeCam)
             {
-                _app.Sync($"camera:{win}", "render.set_view_override", new JsonObject
+                var camKey = CameraSyncKey.From(win, activeCam);
+                _app.Sync($"camera:{win}", "render.set_view_override", in camKey, _ => new JsonObject
                 {
                     ["window"] = win,
                     ["override"] = CameraMath.ViewOverrideJson(activeCam),
                 });
             }
 
-            _app.Sync($"mode:{win}", "render.set_view_mode", new JsonObject
+            var modeKey = new ModeSyncKey(win, cell.Mode);
+            _app.Sync($"mode:{win}", "render.set_view_mode", in modeKey, static k => new JsonObject
             {
-                ["window"] = win,
-                ["mode"] = cell.Mode,
+                ["window"] = k.Window,
+                ["mode"] = k.Mode,
             });
 
-            _app.Sync($"grid:{win}", "render.set_grid", new JsonObject
+            var gridKey = new GridSyncKey(win, _show.Grid);
+            _app.Sync($"grid:{win}", "render.set_grid", in gridKey, static k => new JsonObject
             {
-                ["window"] = win,
-                ["visible"] = _show.Grid,
+                ["window"] = k.Window,
+                ["visible"] = k.Visible,
             });
 
-            if (_theme is not null)
+            if (_theme is { } theme)
             {
                 var bottom = i == _focused ? (_foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize) : 0.0;
-                _app.Sync($"screen:{win}", "render.set_screen_layout",
-                    FrameStatsOverlay.ScreenLayout(_theme, dpr, win, bottom));
+                var screenKey = new ScreenLayoutSyncKey(win, dpr, theme.Size.Toolbar, bottom);
+                _app.Sync($"screen:{win}", "render.set_screen_layout", in screenKey,
+                    k => FrameStatsOverlay.ScreenLayout(theme, k.Scale, k.Window, k.Bottom));
             }
         }
 
@@ -1006,7 +1060,10 @@ public sealed class ViewportPanel : IEditorPanel
                 finally
                 {
                     if (_options.PullFeed is not null)
-                        await SwallowAsync(_options.PullFeed);
+                    {
+                        try { await _options.PullFeed(); }
+                        catch (Exception ex) { EditorAsync.ReportIfUnexpected("viewport.pull_feed", ex); }
+                    }
                     Bump();
                 }
                 return null;
@@ -1138,7 +1195,7 @@ public sealed class ViewportPanel : IEditorPanel
                     if (e.Button == 2 && _grab is not null)
                     {
                         e.Stop();
-                        _ = CancelGrabAsync();
+                        EditorAsync.Track(CancelGrabAsync(), "viewport.cancel_grab");
                     }
                 },
                 OnWheel = e => OnWheel(index, e),
@@ -1285,7 +1342,7 @@ public sealed class ViewportPanel : IEditorPanel
                 Key: "more",
                 Tooltip: new UiTooltip(m.Get("viewport", "more")),
                 Icon: IconName.More,
-                OnClick: () => _ = PickCommandAsync(
+                OnClick: () => EditorAsync.Track(PickCommandAsync(
                 [
                     "viewport.toggle-space",
                     "viewport.toggle-snap",
@@ -1293,7 +1350,7 @@ public sealed class ViewportPanel : IEditorPanel
                     "viewport.toggle-angle-snap",
                     "viewport.angle-snap-step",
                 ],
-                msg => msg.Get("viewport", "searchCommands")))));
+                msg => msg.Get("viewport", "searchCommands")), "viewport.pick_command"))));
         }
         return EditorControls.ChromeGroup(t, "tools", m.Get("viewport", "groupTools"), children);
     }
@@ -1354,9 +1411,9 @@ public sealed class ViewportPanel : IEditorPanel
                 Icon: IconName.ShowFlags,
                 Chevron: true,
                 Tooltip: new UiTooltip(m.Get("viewport", "show")),
-                OnClick: () => _ = PickCommandAsync(
+                OnClick: () => EditorAsync.Track(PickCommandAsync(
                     ShowFlags.Select(static f => $"viewport.toggle-{f.Flag}").ToArray(),
-                    msg => msg.Get("viewport", "searchCommands")))),
+                    msg => msg.Get("viewport", "searchCommands")), "viewport.pick_show"))),
             CommandButton(ctx, "viewport.cells", "cells",
                 icon: IconName.ViewportCells,
                 chevron: true),
@@ -1568,7 +1625,7 @@ public sealed class ViewportPanel : IEditorPanel
             {
                 e.Capture();
                 _gesture = StartGesture(GestureKind.Gizmo, cellIndex, e);
-                _ = BeginGrabAsync(cellIndex, placement, handle.Value, lens, px.X, px.Y, shift);
+                EditorAsync.Track(BeginGrabAsync(cellIndex, placement, handle.Value, lens, px.X, px.Y, shift), "viewport.begin_grab");
                 return;
             }
             e.Capture();
@@ -1643,7 +1700,7 @@ public sealed class ViewportPanel : IEditorPanel
             {
                 _lastHoverPoll = now;
                 _pickingHover = true;
-                _ = PollHoverAsync(cellIndex, e.X, e.Y);
+                EditorAsync.Track(PollHoverAsync(cellIndex, e.X, e.Y), "viewport.poll_hover");
             }
         }
     }
@@ -1660,11 +1717,11 @@ public sealed class ViewportPanel : IEditorPanel
                 Bump();
                 break;
             case GestureKind.Select:
-                _ = CompleteClickPickAsync(cellIndex, e.X, e.Y, g.Modifiers, g.ClickCount);
+                EditorAsync.Track(CompleteClickPickAsync(cellIndex, e.X, e.Y, g.Modifiers, g.ClickCount), "viewport.click_pick");
                 break;
             case GestureKind.Marquee:
                 Bump();
-                _ = CompleteMarqueePickAsync(cellIndex, g.StartX, g.StartY, e.X, e.Y, g.Modifiers);
+                EditorAsync.Track(CompleteMarqueePickAsync(cellIndex, g.StartX, g.StartY, e.X, e.Y, g.Modifiers), "viewport.marquee_pick");
                 break;
             case GestureKind.Gizmo:
                 ReleaseGrab();
@@ -1676,7 +1733,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         if (_grab is not null)
         {
-            _ = CancelGrabAsync();
+            EditorAsync.Track(CancelGrabAsync(), "viewport.cancel_grab");
             return;
         }
         if (_gesture is not null)
@@ -1784,7 +1841,7 @@ public sealed class ViewportPanel : IEditorPanel
             var effectiveMods = mods.HasFlag(InputModifier.Meta) ? mods | InputModifier.Control : mods;
             _options.Selection.Set(SelectionOps.Boxed(_options.Selection.Current, distinct, effectiveMods, StringComparer.Ordinal));
         }
-        catch { /* host may omit pick_rect */ }
+        catch (Exception ex) { EditorAsync.ReportIfUnexpected("viewport.pick_rect", ex); }
     }
 
     private string ResolveSelectionId(ulong entity, string? sceneId, bool drillIn)
@@ -1852,7 +1909,7 @@ public sealed class ViewportPanel : IEditorPanel
             if (duplicateFirst && placement.Tool == GizmoTool.Move && _registry is not null)
             {
                 await _registry.RunAsync("entity.duplicate", null, CommandSource.Button, interactive: false);
-                await ReadSelectedTargetsAsync();
+                await ReadSelectedTargetsAsync(_app, _app.ChangeVersion);
             }
 
             if (_cachedGizmoEntities.Length == 0 || _cachedGizmoTargets.Length != _cachedGizmoEntities.Length)
@@ -1882,8 +1939,9 @@ public sealed class ViewportPanel : IEditorPanel
             _hotCell = cellIndex;
             _options.RequestFrame();
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("viewport.begin_grab", ex);
             await undo.CancelAsync();
         }
     }
@@ -1906,7 +1964,7 @@ public sealed class ViewportPanel : IEditorPanel
             scale: scale);
         grab.Dirty = true;
         if (!grab.Pumping)
-            _ = PumpGrabAsync(grab);
+            EditorAsync.Track(PumpGrabAsync(grab), "viewport.pump_grab");
         _options.RequestFrame();
     }
 
@@ -1959,7 +2017,7 @@ public sealed class ViewportPanel : IEditorPanel
                     grab.Undo.Record(UndoWrite.FromInverse(inv));
             }
         }
-        catch { /* cancelled or entity disappeared */ }
+        catch (Exception ex) { EditorAsync.ReportIfUnexpected("viewport.pump_grab", ex); }
         finally
         {
             grab.Pumping = false;
@@ -1975,6 +2033,7 @@ public sealed class ViewportPanel : IEditorPanel
         {
             _cachedSelectionKey = key;
             _lastGizmoRead = double.NegativeInfinity;
+            _lastGizmoStamp = null;
             if (sel.Ids.Length == 0)
             {
                 _cachedGizmoEntities = [];
@@ -1983,11 +2042,18 @@ public sealed class ViewportPanel : IEditorPanel
             }
         }
 
-        if (_grab is null && sel.Ids.Length > 0 && !_readingGizmo && now - _lastGizmoRead >= GizmoReadMs)
+        var gizmoVersion = _app.ChangeVersion;
+        var gizmoIdle = gizmoVersion.HasValue &&
+            _lastGizmoStamp is { } gs &&
+            ReferenceEquals(gs.App, _app) &&
+            gs.Version == gizmoVersion.Value;
+        var gizmoVersionChanged = gizmoVersion.HasValue && !gizmoIdle;
+        if (_grab is null && sel.Ids.Length > 0 && !_readingGizmo && !gizmoIdle &&
+            (gizmoVersionChanged || now - _lastGizmoRead >= GizmoReadMs))
         {
             _lastGizmoRead = now;
             _readingGizmo = true;
-            _ = ReadSelectedTargetsAsync();
+            EditorAsync.Track(ReadSelectedTargetsAsync(_app, gizmoVersion), "viewport.read_gizmo");
         }
 
         var placement = _grab is not null ? _grab.Drag.Gizmo : CurrentGizmoPlacement();
@@ -1999,27 +2065,32 @@ public sealed class ViewportPanel : IEditorPanel
         {
             var win = Windows[i];
             var layer = $"editor.gizmo:{win}";
-            JsonArray shapes;
             if (placement is not null && palette is not null && LensOf(i) is { } lens)
             {
                 var hot = _hotCell == i ? _hotHandle : null;
                 var drag = _grab is not null && _grab.Cell == i ? _grab.Drag : null;
-                shapes = TransformGizmo.ShapesJson(placement, lens, dpr, palette, hot, drag);
+                var shapes = TransformGizmo.ShapesJson(placement, lens, dpr, palette, hot, drag);
+                _app.Sync($"gizmo:{win}", "render.debug_draw", new JsonObject
+                {
+                    ["window"] = win,
+                    ["layer"] = layer,
+                    ["shapes"] = shapes,
+                });
             }
             else
             {
-                shapes = new JsonArray();
+                var emptyKey = new EmptyGizmoSyncKey(win);
+                _app.Sync($"gizmo:{win}", "render.debug_draw", in emptyKey, k => new JsonObject
+                {
+                    ["window"] = k.Window,
+                    ["layer"] = layer,
+                    ["shapes"] = new JsonArray(),
+                });
             }
-            _app.Sync($"gizmo:{win}", "render.debug_draw", new JsonObject
-            {
-                ["window"] = win,
-                ["layer"] = layer,
-                ["shapes"] = shapes,
-            });
         }
     }
 
-    private async Task ReadSelectedTargetsAsync()
+    private async Task ReadSelectedTargetsAsync(AppSession targetApp, long? versionBefore)
     {
         try
         {
@@ -2105,14 +2176,18 @@ public sealed class ViewportPanel : IEditorPanel
                 var bObj = await _app.CallAsync("render.bounds", new JsonObject { ["entities"] = boundsArr }) as JsonObject;
                 _cachedBoxCenter = ReadBox(bObj)?.Center;
             }
-            catch
+            catch (Exception ex)
             {
+                EditorAsync.ReportIfUnexpected("viewport.bounds", ex);
                 _cachedBoxCenter = null;
             }
+            if (versionBefore.HasValue)
+                _lastGizmoStamp = (targetApp, versionBefore.Value);
         }
-        catch
+        catch (Exception ex)
         {
             // Keep last valid cache on transient read failure.
+            EditorAsync.ReportIfUnexpected("viewport.read_gizmo", ex);
         }
         finally
         {
@@ -2129,10 +2204,11 @@ public sealed class ViewportPanel : IEditorPanel
                 var win = Windows[i];
                 if (_app.IsSynced($"volumes:{win}"))
                 {
-                    _app.Sync($"volumes:{win}", "render.debug_draw", new JsonObject
+                    var hideKey = new VolumesSyncKey(win, false, ImmutableArray<VolumeGizmoInfo>.Empty, string.Empty);
+                    _app.Sync($"volumes:{win}", "render.debug_draw", in hideKey, static k => new JsonObject
                     {
-                        ["window"] = win,
-                        ["layer"] = $"editor.volumes:{win}",
+                        ["window"] = k.Window,
+                        ["layer"] = $"editor.volumes:{k.Window}",
                         ["shapes"] = new JsonArray(),
                     });
                 }
@@ -2140,38 +2216,51 @@ public sealed class ViewportPanel : IEditorPanel
             return;
         }
 
-        if (!_volumesDisabled && !_readingVolumes && (_volumeFrameCounter++ % VolumePollStride) == 0)
+        var volumesVersion = _app.ChangeVersion;
+        var volumesIdle = volumesVersion.HasValue &&
+            _lastVolumesStamp is { } vs &&
+            ReferenceEquals(vs.App, _app) &&
+            vs.Version == volumesVersion.Value;
+        if (!_volumesDisabled && !_readingVolumes && !volumesIdle &&
+            (volumesVersion.HasValue || (_volumeFrameCounter++ % VolumePollStride) == 0))
         {
             _readingVolumes = true;
-            _ = PollVolumesAsync();
+            EditorAsync.Track(PollVolumesAsync(_app, volumesVersion), "viewport.poll_volumes");
         }
 
         if (_volumes.IsDefaultOrEmpty && !_app.IsSynced($"volumes:{Windows[0]}"))
             return;
 
-        var selectedSet = new HashSet<ulong>(ResolvedEntities(_options.Selection.Current.Ids));
-        var shapes = VolumeGizmo.ShapesJson(_volumes, selectedSet);
+        JsonArray? builtShapes = null;
         for (var i = 0; i < _count; i++)
         {
             var win = Windows[i];
-            _app.Sync($"volumes:{win}", "render.debug_draw", new JsonObject
+            var volKey = new VolumesSyncKey(win, true, _volumes, _cachedSelectionKey);
+            _app.Sync($"volumes:{win}", "render.debug_draw", in volKey, k =>
             {
-                ["window"] = win,
-                ["layer"] = $"editor.volumes:{win}",
-                ["shapes"] = shapes.DeepClone(),
+                builtShapes ??= VolumeGizmo.ShapesJson(_volumes, new HashSet<ulong>(ResolvedEntities(_options.Selection.Current.Ids)));
+                return new JsonObject
+                {
+                    ["window"] = k.Window,
+                    ["layer"] = $"editor.volumes:{k.Window}",
+                    ["shapes"] = builtShapes.DeepClone(),
+                };
             });
         }
     }
 
-    private async Task PollVolumesAsync()
+    private async Task PollVolumesAsync(AppSession targetApp, long? versionBefore)
     {
         try
         {
             var res = await _app.CallAsync("volume.list");
             _volumes = VolumeGizmo.ParseList(res);
+            if (versionBefore.HasValue)
+                _lastVolumesStamp = (targetApp, versionBefore.Value);
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("viewport.poll_volumes", ex);
             _volumesDisabled = true;
             _volumes = [];
         }
@@ -2185,32 +2274,35 @@ public sealed class ViewportPanel : IEditorPanel
     {
         if (_theme is null) return;
         var vpColors = _theme.Color.Viewport;
-        var shown = new JsonArray();
-        for (var i = 0; i < _count; i++) shown.Add((JsonNode?)JsonValue.Create(Windows[i]));
-
         var sel = _options.Selection.Current;
         var hoverList = _show.Outline && _hoveredEntity.HasValue ? new[] { _hoveredEntity.Value } : Array.Empty<ulong>();
-        var selList = _show.Outline ? ResolvedEntities(sel.Ids) : [];
+        var selList = _show.Outline ? ResolvedEntities(sel.Ids).ToArray() : Array.Empty<ulong>();
         var activeEnt = _show.Outline && sel.Active is { } act ? ResolveSingleEntity(act) : null;
         var activeList = activeEnt.HasValue ? new[] { activeEnt.Value } : Array.Empty<ulong>();
 
-        SyncHighlightLayer("hover", 0, hoverList, vpColors.Hover, shown);
-        SyncHighlightLayer("selection", 1, selList, vpColors.Selection, shown);
-        SyncHighlightLayer("active", 2, activeList, vpColors.Active, shown);
+        SyncHighlightLayer("hover", 0, hoverList, vpColors.Hover, _count);
+        SyncHighlightLayer("selection", 1, selList, vpColors.Selection, _count);
+        SyncHighlightLayer("active", 2, activeList, vpColors.Active, _count);
     }
 
-    private void SyncHighlightLayer(string layer, int order, IReadOnlyList<ulong> entities, UiColor color, JsonArray windows)
+    private void SyncHighlightLayer(string layer, int order, ulong[] entities, UiColor color, int windowCount)
     {
-        var lin = ColorMath.LinearColor(color);
-        var entArr = new JsonArray();
-        foreach (var e in entities) entArr.Add((JsonNode?)JsonValue.Create(e));
-        _app.Sync($"highlight:{layer}", "render.set_highlight", new JsonObject
+        var key = new HighlightSyncKey(layer, order, color, windowCount, entities);
+        _app.Sync($"highlight:{layer}", "render.set_highlight", in key, static k =>
         {
-            ["entities"] = entArr,
-            ["layer"] = layer,
-            ["order"] = order,
-            ["color"] = new JsonArray(lin.R, lin.G, lin.B, lin.A),
-            ["windows"] = windows.DeepClone(),
+            var lin = ColorMath.LinearColor(k.Color);
+            var entArr = new JsonArray();
+            foreach (var e in k.Entities) entArr.Add((JsonNode?)JsonValue.Create(e));
+            var winArr = new JsonArray();
+            for (var i = 0; i < k.WindowCount; i++) winArr.Add((JsonNode?)JsonValue.Create(Windows[i]));
+            return new JsonObject
+            {
+                ["entities"] = entArr,
+                ["layer"] = k.Layer,
+                ["order"] = k.Order,
+                ["color"] = new JsonArray(lin.R, lin.G, lin.B, lin.A),
+                ["windows"] = winArr,
+            };
         });
     }
 
@@ -2234,19 +2326,21 @@ public sealed class ViewportPanel : IEditorPanel
             var want = i < _count;
             if (want && _extraWindowsOpen.Add(win))
             {
-                _app.Sync($"add:{win}", "render.add_window", new JsonObject
+                var addKey = new SizeSyncKey(win, 1, 1);
+                _app.Sync($"add:{win}", "render.add_window", in addKey, static k => new JsonObject
                 {
-                    ["window"] = win,
-                    ["width"] = 1,
-                    ["height"] = 1,
+                    ["window"] = k.Window,
+                    ["width"] = k.Width,
+                    ["height"] = k.Height,
                 });
             }
             if (want || _extraWindowsOpen.Contains(win) || _app.IsSynced($"enabled:{win}"))
             {
-                _app.Sync($"enabled:{win}", "render.set_enabled", new JsonObject
+                var enabledKey = new EnabledSyncKey(win, want);
+                _app.Sync($"enabled:{win}", "render.set_enabled", in enabledKey, static k => new JsonObject
                 {
-                    ["window"] = win,
-                    ["enabled"] = want,
+                    ["window"] = k.Window,
+                    ["enabled"] = k.Enabled,
                 });
             }
         }
@@ -2280,7 +2374,7 @@ public sealed class ViewportPanel : IEditorPanel
                 }
             }
         }
-        catch { /* renderer may not have a view yet */ }
+        catch (Exception ex) { EditorAsync.ReportIfUnexpected("viewport.read_camera", ex); }
         finally
         {
             _cells[index].ReadingCamera = false;
@@ -2290,11 +2384,8 @@ public sealed class ViewportPanel : IEditorPanel
     private void AdoptCamera(int index, EditorCamera camera)
     {
         var win = Windows[index];
-        _app.Assume($"camera:{win}", new JsonObject
-        {
-            ["window"] = win,
-            ["override"] = CameraMath.ViewOverrideJson(camera),
-        });
+        var camKey = CameraSyncKey.From(win, camera);
+        _app.Assume($"camera:{win}", in camKey);
         _cells[index].Camera = camera;
         _cells[index].Stale = false;
     }
@@ -2427,6 +2518,7 @@ public sealed class ViewportPanel : IEditorPanel
         _extraWindowsOpen.Clear();
         _volumesDisabled = false;
         _volumes = [];
+        _lastVolumesStamp = null;
         _hoveredEntity = null;
         InvalidateGizmoCache();
         foreach (var cell in _cells)
@@ -2442,6 +2534,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         _cachedSelectionKey = string.Empty;
         _lastGizmoRead = double.NegativeInfinity;
+        _lastGizmoStamp = null;
     }
 
     private bool UpdateFold()
@@ -2507,7 +2600,7 @@ public sealed class ViewportPanel : IEditorPanel
     private void RunCommand(string id)
     {
         if (_registry is not null)
-            _ = _registry.RunAsync(id, null, CommandSource.Button, interactive: true);
+            EditorAsync.Track(_registry.RunAsync(id, null, CommandSource.Button, interactive: true), $"cmd:{id}");
     }
 
     private async Task PickCommandAsync(IReadOnlyList<string> ids, Func<MessageCatalog, string> placeholder)
@@ -2529,7 +2622,7 @@ public sealed class ViewportPanel : IEditorPanel
     private void Remember(string key, JsonNode value)
     {
         if (_options.Preferences is { } prefs)
-            _ = SwallowAsync(() => prefs.WriteSettingAsync("viewport", key, value));
+            EditorAsync.Track(prefs.WriteSettingAsync("viewport", key, value), $"viewport.save:{key}");
     }
 
     private bool GetShowFlag(string flag) => flag switch
@@ -2634,9 +2727,4 @@ public sealed class ViewportPanel : IEditorPanel
         return min.HasValue && max.HasValue ? new WorldBox(min.Value, max.Value) : null;
     }
 
-    private static async Task SwallowAsync(Func<Task> action)
-    {
-        try { await action(); }
-        catch { /* fire-and-forget RPC */ }
-    }
 }

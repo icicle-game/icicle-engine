@@ -12,6 +12,7 @@ using Icicle.Editor.I18n;
 using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Undo;
+using Icicle.Gpu;
 using Icicle.Text;
 using Icicle.UI;
 using Icicle.UI.Icons;
@@ -32,7 +33,8 @@ public sealed record InspectorPanelOptions(
     Action Rebuild,
     Func<double> Now,
     IUserPreferenceStore? Preferences = null,
-    Func<MessageCatalog, string?>? SceneName = null);
+    Func<MessageCatalog, string?>? SceneName = null,
+    Func<string, IGpuTexture?>? ThumbnailTexture = null);
 
 /// <summary>
 /// Dynamic schema-driven Inspector panel for single/multi-entity component editing, Scene resources,
@@ -79,8 +81,88 @@ public sealed class InspectorPanel : IEditorPanel
         public Task RevertAsync() => revert();
     }
 
-    // shortcut: caches typed Euler triples per 32-bit quaternion key so pole-adjacent values round-trip cleanly.
-    private static readonly Dictionary<string, double[]> EulerCache = new(StringComparer.Ordinal);
+    internal const int MaxEulerCacheEntries = 512;
+
+    private readonly record struct QuatCacheKey(int X, int Y, int Z, int W)
+    {
+        public static QuatCacheKey From(double[] q) => new(
+            NormalizeFloatBits((float)q[0]),
+            NormalizeFloatBits((float)q[1]),
+            NormalizeFloatBits((float)q[2]),
+            NormalizeFloatBits((float)q[3]));
+
+        private static int NormalizeFloatBits(float f) =>
+            f == 0f ? 0 : BitConverter.SingleToInt32Bits(f);
+    }
+
+    // Bounded LRU of typed Euler triples per 32-bit quaternion key so pole-adjacent values round-trip cleanly.
+    private static readonly Lock EulerCacheGate = new();
+    private static readonly Dictionary<QuatCacheKey, LinkedListNode<(QuatCacheKey Key, double[] Euler)>> EulerCache = new(MaxEulerCacheEntries);
+    private static readonly LinkedList<(QuatCacheKey Key, double[] Euler)> EulerLru = new();
+
+    internal static int EulerCacheCount
+    {
+        get { lock (EulerCacheGate) return EulerCache.Count; }
+    }
+
+    internal static void ClearEulerCache()
+    {
+        lock (EulerCacheGate)
+        {
+            EulerCache.Clear();
+            EulerLru.Clear();
+        }
+    }
+
+    internal static bool TryGetCachedEuler(double[] q, out double[] euler)
+    {
+        var key = QuatCacheKey.From(q);
+        lock (EulerCacheGate)
+        {
+            if (EulerCache.TryGetValue(key, out var node))
+            {
+                if (!ReferenceEquals(node, EulerLru.First))
+                {
+                    EulerLru.Remove(node);
+                    EulerLru.AddFirst(node);
+                }
+                euler = node.Value.Euler;
+                return true;
+            }
+        }
+        euler = [];
+        return false;
+    }
+
+    internal static void SetCachedEuler(double[] q, double[] euler)
+    {
+        var key = QuatCacheKey.From(q);
+        var copy = new[] { euler[0], euler[1], euler[2] };
+        lock (EulerCacheGate)
+        {
+            if (EulerCache.TryGetValue(key, out var existing))
+            {
+                existing.Value = (key, copy);
+                if (!ReferenceEquals(existing, EulerLru.First))
+                {
+                    EulerLru.Remove(existing);
+                    EulerLru.AddFirst(existing);
+                }
+                return;
+            }
+            if (EulerCache.Count >= MaxEulerCacheEntries && EulerLru.Last is { } oldest)
+            {
+                EulerLru.RemoveLast();
+                EulerCache.Remove(oldest.Value.Key);
+                oldest.Value = (key, copy);
+                EulerLru.AddFirst(oldest);
+                EulerCache[key] = oldest;
+                return;
+            }
+            var node = EulerLru.AddFirst((key, copy));
+            EulerCache[key] = node;
+        }
+    }
 
     private readonly InspectorPanelOptions _options;
     private readonly MaterialFiles _materials;
@@ -90,6 +172,7 @@ public sealed class InspectorPanel : IEditorPanel
     private readonly HashSet<string> _openGroups = new(StringComparer.Ordinal);
 
     private EditorCommandRegistry? _registry;
+    private JsonObject? _cachedSchemaSource;
     private Dictionary<string, JsonObject>? _componentSchemas;
     private Dictionary<string, JsonObject>? _resourceSchemas;
     private LockTarget? _locked;
@@ -130,7 +213,7 @@ public sealed class InspectorPanel : IEditorPanel
             _materials.Changed(paths);
             Invalidate();
         });
-        _thumbnails = new AssetThumbnails(options.Main, options.Assets, Invalidate);
+        _thumbnails = new AssetThumbnails(options.Main, options.Assets, Invalidate, sharedTexture: options.ThumbnailTexture);
     }
 
     public Task CancelGesturesAsync() => _gestures.CancelAsync();
@@ -222,7 +305,7 @@ public sealed class InspectorPanel : IEditorPanel
             _frameSig = sig;
             Invalidate();
         }
-        _ = RefreshAsync();
+        EditorAsync.Track(RefreshAsync(), "inspector.refresh");
         _materials.Frame(ShownMaterial());
     }
 
@@ -247,8 +330,19 @@ public sealed class InspectorPanel : IEditorPanel
         try
         {
             var schemaObj = await app.OnceAsync("registry.schema") as JsonObject;
-            var nextComps = ParseSchemaMap(schemaObj?["components"]);
-            var nextRes = ParseSchemaMap(schemaObj?["resources"]);
+            Dictionary<string, JsonObject> nextComps;
+            Dictionary<string, JsonObject> nextRes;
+            if (schemaObj is not null && ReferenceEquals(schemaObj, _cachedSchemaSource) &&
+                _componentSchemas is not null && _resourceSchemas is not null)
+            {
+                nextComps = _componentSchemas;
+                nextRes = _resourceSchemas;
+            }
+            else
+            {
+                nextComps = ParseSchemaMap(schemaObj?["components"]);
+                nextRes = ParseSchemaMap(schemaObj?["resources"]);
+            }
 
             if (sel.IsEmpty)
             {
@@ -265,8 +359,9 @@ public sealed class InspectorPanel : IEditorPanel
                         var r = await app.CallAsync("world.get_components", new JsonObject { ["entity"] = id }) as JsonObject;
                         return (Id: id, Values: ParseValueMap(r?["components"]), Ok: r is not null);
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        EditorAsync.ReportIfUnexpected("inspector.get_components", ex);
                         return (Id: id, Values: new Dictionary<string, JsonNode?>(StringComparer.Ordinal), Ok: false);
                     }
                 }));
@@ -281,13 +376,15 @@ public sealed class InspectorPanel : IEditorPanel
                 }
             }
 
+            _cachedSchemaSource = schemaObj;
             _componentSchemas = nextComps;
             _resourceSchemas = nextRes;
             if (since == _writes) _shownKey = key;
             else _stale = true;
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("inspector.refresh", ex);
             _stale = true;
         }
         finally
@@ -410,7 +507,7 @@ public sealed class InspectorPanel : IEditorPanel
                 Icon: IconName.Lock,
                 Tooltip: ctx.CommandTooltip("inspector.toggle-lock"),
                 On: _locked is not null,
-                OnClick: e => _ = _registry?.RunAsync("inspector.toggle-lock", null, CommandSource.Button, interactive: false))),
+                OnClick: e => EditorAsync.Track(_registry?.RunAsync("inspector.toggle-lock", null, CommandSource.Button, interactive: false), "cmd:inspector.toggle-lock"))),
         ];
     }
 
@@ -1003,8 +1100,8 @@ public sealed class InspectorPanel : IEditorPanel
                 double? def = JsonNodeHelpers.TryGetDouble(defShown, out var dd) ? dd : null;
                 return _options.Fields.Number(ctx, new NumberFieldSpec(
                     key, f.Label, val,
-                    e => _ = EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
-                        e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetDouble(cur, out var cv) ? cv : 0.0)))),
+                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                        e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetDouble(cur, out var cv) ? cv : 0.0)))), "inspector.edit_number"),
                     num.Spec, def, disabled));
             }
             case VectorFieldShape or RotationFieldShape:
@@ -1037,14 +1134,14 @@ public sealed class InspectorPanel : IEditorPanel
                     {
                         _scaleLock = !_scaleLock;
                         if (_options.Preferences is { } prefs)
-                            _ = prefs.WriteSettingAsync("inspector", "scaleLock", JsonValue.Create(_scaleLock));
+                            EditorAsync.Track(prefs.WriteSettingAsync("inspector", "scaleLock", JsonValue.Create(_scaleLock)), "inspector.save_scale_lock");
                         Invalidate();
                     })
                     : null;
                 return _options.Fields.Vector(ctx, new VectorFieldSpec(
                     key, f.Label, elemVals,
-                    e => _ = EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
-                        e.Phase, cur => DoubleArrayNode(e.Apply(ReadDoubleArray(cur, n) ?? new double[n])))),
+                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                        e.Phase, cur => DoubleArrayNode(e.Apply(ReadDoubleArray(cur, n) ?? new double[n])))), "inspector.edit_vector"),
                     f.Shape is VectorFieldShape v ? v.Spec : new NumberSpec(Unit: "°"),
                     defArr,
                     disabled,
@@ -1062,13 +1159,13 @@ public sealed class InspectorPanel : IEditorPanel
                     : null;
                 return _options.Fields.Color(ctx, new ColorFieldSpec(
                     key, f.Label, cval,
-                    e => _ = EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
                         e.Phase, cur =>
                         {
                             var arr = ReadDoubleArray(cur, 4) ?? [0, 0, 0, 1];
                             var next = e.Apply(new UiColor(arr[0], arr[1], arr[2], arr[3]));
                             return DoubleArrayNode([next.R, next.G, next.B, next.A]);
-                        })),
+                        })), "inspector.edit_color"),
                     DefaultValue: defColor,
                     Disabled: disabled));
             }
@@ -1081,8 +1178,8 @@ public sealed class InspectorPanel : IEditorPanel
                 return _options.Fields.Dropdown(ctx, new DropdownFieldSpec(
                     key, f.Label, val,
                     en.Options.Select(static o => new DropdownOption(o, o)).ToArray(),
-                    e => _ = EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
-                        e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetString(cur, out var cs) ? cs : string.Empty)))),
+                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                        e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetString(cur, out var cs) ? cs : string.Empty)))), "inspector.edit_enum"),
                     def, disabled));
             }
             case BoolFieldShape:
@@ -1093,8 +1190,8 @@ public sealed class InspectorPanel : IEditorPanel
                 var hasDef = JsonNodeHelpers.TryGetBool(defShown, out var db);
                 return _options.Fields.Checkbox(ctx, new FieldSpec<bool>(
                     key, f.Label, val,
-                    e => _ = EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
-                        e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetBool(cur, out var cb) && cb)))),
+                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                        e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetBool(cur, out var cb) && cb)))), "inspector.edit_bool"),
                     hasDef, db, disabled));
             }
             case StringFieldShape:
@@ -1105,8 +1202,8 @@ public sealed class InspectorPanel : IEditorPanel
                 var def = JsonNodeHelpers.TryGetString(defShown, out var ds) ? ds : null;
                 return _options.Fields.Text(ctx, new TextFieldSpec(
                     key, f.Label, val,
-                    e => _ = EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
-                        e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetString(cur, out var cs) ? cs : string.Empty)))),
+                    e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                        e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetString(cur, out var cs) ? cs : string.Empty)))), "inspector.edit_string"),
                     DefaultValue: def, Disabled: disabled));
             }
             case AssetFieldShape af:
@@ -1125,14 +1222,14 @@ public sealed class InspectorPanel : IEditorPanel
                     AssetKind: af.AssetKind,
                     Look: _options.Assets.LookOf(af.AssetKind, ctx.Tokens),
                     Asset: detailed?.ToSummary(),
-                    OnPick: anchor => _ = PickAssetAsync(bound, af.AssetKind, refStr, anchor),
-                    OnEdit: e => _ = EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
+                    OnPick: anchor => EditorAsync.Track(PickAssetAsync(bound, af.AssetKind, refStr, anchor), "inspector.pick_asset"),
+                    OnEdit: e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
                         e.Phase, cur =>
                         {
                             var prev = JsonNodeHelpers.TryGetString(cur, out var ps) ? ps : null;
                             var nxt = e.Apply(prev);
                             return nxt is null ? null : JsonValue.Create(nxt);
-                        })),
+                        })), "inspector.edit_asset"),
                     Thumbnail: thumbImg,
                     DefaultValue: null,
                     HasDefault: true,
@@ -1271,7 +1368,7 @@ public sealed class InspectorPanel : IEditorPanel
                 {
                     if (!_collapsed.Remove(id)) _collapsed.Add(id);
                     if (_options.Preferences is { } prefs)
-                        _ = prefs.WriteSettingAsync("inspector", "collapsed", JsonUtil.StringArray(_collapsed));
+                        EditorAsync.Track(prefs.WriteSettingAsync("inspector", "collapsed", JsonUtil.StringArray(_collapsed)), "inspector.save_collapsed");
                     Invalidate();
                 },
                 Children =
@@ -1359,7 +1456,7 @@ public sealed class InspectorPanel : IEditorPanel
         {
             _nameDraft = null;
             if (single is null || string.Equals(text, single, StringComparison.Ordinal)) return;
-            _ = RenameEntityAsync(single, text);
+            EditorAsync.Track(RenameEntityAsync(single, text), "inspector.rename");
         }
 
         var kids = new List<UiNode>(3)
@@ -1431,12 +1528,12 @@ public sealed class InspectorPanel : IEditorPanel
                             ["components"] = new JsonObject { [VisibilityComponent] = new JsonObject { ["mode"] = mode } },
                         });
                     }
-                    _ = app.Undo.GroupAsync(lbl, async group =>
+                    EditorAsync.Track(app.Undo.GroupAsync(lbl, async group =>
                     {
                         _writes++;
                         await SendOpsAsync(app, ops, lbl, group);
                         _stale = true;
-                    });
+                    }), "inspector.toggle_visibility");
                 }));
             kids.Add(btn with
             {
@@ -1601,11 +1698,11 @@ public sealed class InspectorPanel : IEditorPanel
                         Color: t.Color.Text.Tertiary,
                         Size: t.Size.ControlSm,
                         Glyph: t.Size.IconXs,
-                        OnClick: e => _ = _registry?.RunAsync(
+                        OnClick: e => EditorAsync.Track(_registry?.RunAsync(
                             "assets.copy-id",
                             new JsonObject { ["ref"] = _options.Assets.RefOf(kind, path) },
                             CommandSource.Button,
-                            interactive: false))),
+                            interactive: false), "cmd:assets.copy-id"))),
                 ],
             });
         }
@@ -1685,8 +1782,8 @@ public sealed class InspectorPanel : IEditorPanel
                     var chosen = e.Apply(current);
                     var picked = models.FirstOrDefault(m => string.Equals(m.Id, chosen, StringComparison.Ordinal));
                     if (picked is null || string.Equals(picked.Id, current, StringComparison.Ordinal)) return;
-                    _ = _options.Main.Undo.GroupAsync(lbl, group =>
-                        docEntry.CommitAsync(MaterialFiles.WithShadingModel(docEntry.File, picked), group));
+                    EditorAsync.Track(_options.Main.Undo.GroupAsync(lbl, group =>
+                        docEntry.CommitAsync(MaterialFiles.WithShadingModel(docEntry.File, picked), group)), "inspector.shading_model");
                 })),
         };
 
@@ -1804,7 +1901,7 @@ public sealed class InspectorPanel : IEditorPanel
                     OnClick = e =>
                     {
                         _addFromNodeId = e.NodeId;
-                        _ = _registry?.RunAsync("inspector.add-component", null, CommandSource.Button, interactive: true);
+                        EditorAsync.Track(_registry?.RunAsync("inspector.add-component", null, CommandSource.Button, interactive: true), "cmd:inspector.add-component");
                     },
                     Children =
                     [
@@ -1930,8 +2027,7 @@ public sealed class InspectorPanel : IEditorPanel
         if (shape is RotationFieldShape)
         {
             var q = ReadDoubleArray(wire, 4) ?? [0.0, 0.0, 0.0, 1.0];
-            var key = QuatKey(q);
-            var euler = EulerCache.TryGetValue(key, out var cached) ? cached : InspectorSchema.EulerOf(q);
+            var euler = TryGetCachedEuler(q, out var cached) ? cached : InspectorSchema.EulerOf(q);
             return DoubleArrayNode(euler);
         }
         if (shape is ColorFieldShape cf)
@@ -1952,7 +2048,7 @@ public sealed class InspectorPanel : IEditorPanel
         {
             var e = ReadDoubleArray(display, 3) ?? [0.0, 0.0, 0.0];
             var q = InspectorSchema.QuaternionOf(e);
-            EulerCache[QuatKey(q)] = [e[0], e[1], e[2]];
+            SetCachedEuler(q, e);
             return DoubleArrayNode(q);
         }
         if (shape is ColorFieldShape cf)
@@ -1971,9 +2067,6 @@ public sealed class InspectorPanel : IEditorPanel
 
     private static double ToLinear(double c) =>
         c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
-
-    private static string QuatKey(double[] q) =>
-        string.Create(CultureInfo.InvariantCulture, $"{(float)q[0]:R},{(float)q[1]:R},{(float)q[2]:R},{(float)q[3]:R}");
 
     private static UiNode Caption(BuildContext ctx, string key, string content, bool verbatim = false) => new()
     {
@@ -2055,7 +2148,7 @@ public sealed class InspectorPanel : IEditorPanel
         {
             foreach (var (k, v) in obj)
             {
-                if (v is JsonObject so) map[k] = (JsonObject)so.DeepClone();
+                if (v is JsonObject so) map[k] = so;
             }
         }
         return map;

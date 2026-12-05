@@ -396,4 +396,39 @@ public sealed class InspectorPanelTests
         await panel.RefreshAsync();
         CorePanelTestHarness.BuildTwoFrames(tree);
     }
+
+    [Fact]
+    public void EulerCacheStaysBoundedAtMaxCapacityWithLruEviction()
+    {
+        InspectorPanel.ClearEulerCache();
+        var cap = InspectorPanel.MaxEulerCacheEntries;
+        Assert.Equal(512, cap);
+
+        var firstQuat = InspectorSchema.QuaternionOf([10.0, 20.0, 30.0]);
+        InspectorPanel.SetCachedEuler(firstQuat, [10.0, 20.0, 30.0]);
+
+        var secondQuat = InspectorSchema.QuaternionOf([11.0, 20.0, 30.0]);
+        InspectorPanel.SetCachedEuler(secondQuat, [11.0, 20.0, 30.0]);
+
+        for (var i = 2; i < cap; i++)
+        {
+            var e = new[] { 1.0 + i * 0.13, 2.0 + i * 0.07, 3.0 + i * 0.03 };
+            InspectorPanel.SetCachedEuler(InspectorSchema.QuaternionOf(e), e);
+        }
+        Assert.Equal(cap, InspectorPanel.EulerCacheCount);
+
+        // Promote firstQuat to MRU so secondQuat becomes LRU.
+        Assert.True(InspectorPanel.TryGetCachedEuler(firstQuat, out var hit));
+        Assert.Equal([10.0, 20.0, 30.0], hit);
+
+        // Insert 100 more unique rotations; size must remain capped at 512.
+        for (var i = 0; i < 100; i++)
+        {
+            var e = new[] { 0.25 * (i + 1), 45.5, 90.25 };
+            InspectorPanel.SetCachedEuler(InspectorSchema.QuaternionOf(e), e);
+        }
+        Assert.Equal(cap, InspectorPanel.EulerCacheCount);
+        Assert.True(InspectorPanel.TryGetCachedEuler(firstQuat, out _));
+        Assert.False(InspectorPanel.TryGetCachedEuler(secondQuat, out _));
+    }
 }

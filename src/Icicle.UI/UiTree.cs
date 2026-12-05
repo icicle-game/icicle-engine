@@ -555,6 +555,9 @@ public sealed record LaidOutUiNode
 public interface IUiBuildContext
 {
     UiNode Memo(string key, IReadOnlyList<object?> deps, Func<UiNode> build);
+    UiNode Memo<TDeps>(string key, in TDeps deps, Func<UiNode> build)
+        where TDeps : struct, IEquatable<TDeps> =>
+        Memo(key, [deps], build);
     UiStateStore State { get; }
 }
 
@@ -729,7 +732,105 @@ public sealed class UiTree
         Right,
     }
 
-    private sealed record MemoEntry(object?[] Deps, UiNode Node, List<string> Nested);
+    private abstract class MemoEntryBase(UiNode node, List<string> nested)
+    {
+        public UiNode Node { get; } = node;
+        public List<string> Nested { get; } = nested;
+    }
+
+    private sealed class ListMemoEntry(object?[] deps, UiNode node, List<string> nested)
+        : MemoEntryBase(node, nested)
+    {
+        public object?[] Deps { get; } = deps;
+    }
+
+    private sealed class ValueMemoEntry<TDeps>(TDeps deps, UiNode node, List<string> nested)
+        : MemoEntryBase(node, nested)
+        where TDeps : struct, IEquatable<TDeps>
+    {
+        public TDeps Deps { get; } = deps;
+    }
+
+    private readonly record struct MountsKey(TextEngine? Engine, int? EngineRevision, string? Locale)
+    {
+        public bool Equals(MountsKey other) =>
+            ReferenceEquals(Engine, other.Engine) &&
+            EngineRevision == other.EngineRevision &&
+            string.Equals(Locale, other.Locale, StringComparison.Ordinal);
+
+        public override int GetHashCode() =>
+            HashCode.Combine(
+                Engine is null ? 0 : RuntimeHelpers.GetHashCode(Engine),
+                EngineRevision,
+                Locale is null ? 0 : StringComparer.Ordinal.GetHashCode(Locale));
+    }
+
+    private readonly record struct LayoutKey(
+        UiNode? Root,
+        double Width,
+        double Height,
+        TextEngine? Engine,
+        string? Locale,
+        int? EngineRevision,
+        int ScrollGeneration,
+        DragPreviewRecord? DragPreview,
+        TooltipRecord? Tooltip)
+    {
+        public bool Equals(LayoutKey other) =>
+            ReferenceEquals(Root, other.Root) &&
+            DoubleBitsEqual(Width, other.Width) &&
+            DoubleBitsEqual(Height, other.Height) &&
+            ReferenceEquals(Engine, other.Engine) &&
+            string.Equals(Locale, other.Locale, StringComparison.Ordinal) &&
+            EngineRevision == other.EngineRevision &&
+            ScrollGeneration == other.ScrollGeneration &&
+            ReferenceEquals(DragPreview, other.DragPreview) &&
+            ReferenceEquals(Tooltip, other.Tooltip);
+
+        public override int GetHashCode() =>
+            HashCode.Combine(
+                Root is null ? 0 : RuntimeHelpers.GetHashCode(Root),
+                Width,
+                Height,
+                Engine is null ? 0 : RuntimeHelpers.GetHashCode(Engine),
+                ScrollGeneration);
+    }
+
+    private readonly record struct PaintHeaderKey(
+        int LayoutGeneration,
+        int AtlasGeneration,
+        double Width,
+        double Height,
+        double Scale,
+        UiColor Clear,
+        int? SurfaceRevision,
+        string? DisplayText)
+    {
+        public bool Equals(PaintHeaderKey other) =>
+            LayoutGeneration == other.LayoutGeneration &&
+            AtlasGeneration == other.AtlasGeneration &&
+            DoubleBitsEqual(Width, other.Width) &&
+            DoubleBitsEqual(Height, other.Height) &&
+            DoubleBitsEqual(Scale, other.Scale) &&
+            Clear.Equals(other.Clear) &&
+            SurfaceRevision == other.SurfaceRevision &&
+            string.Equals(DisplayText, other.DisplayText, StringComparison.Ordinal);
+
+        public override int GetHashCode() =>
+            HashCode.Combine(LayoutGeneration, AtlasGeneration, Width, Height, Scale, Clear, SurfaceRevision);
+    }
+
+    private readonly record struct ScrollbarKey(string Id, int Axis, double Opacity, bool Hovered)
+    {
+        public bool Equals(ScrollbarKey other) =>
+            string.Equals(Id, other.Id, StringComparison.Ordinal) &&
+            Axis == other.Axis &&
+            DoubleBitsEqual(Opacity, other.Opacity) &&
+            Hovered == other.Hovered;
+
+        public override int GetHashCode() =>
+            HashCode.Combine(StringComparer.Ordinal.GetHashCode(Id), Axis, Opacity, Hovered);
+    }
 
     private sealed class Mounted
     {
@@ -757,30 +858,54 @@ public sealed class UiTree
 
     private sealed record DragPreviewRecord(UiNode Node, (double X, double Y) At);
     private sealed record TooltipRecord(string Anchor, bool Closing, UiTooltip? Cut);
-    private sealed record ScrollbarDraw(LaidOutUiNode Entry, int Axis, double Opacity, bool Hovered);
-    private sealed record ClipState(int Index, UiClip? Clip);
-    private sealed record PaintCache(UiInstanceList List, object?[] Key);
+    private readonly record struct ScrollbarDraw(LaidOutUiNode Entry, int Axis, double Opacity, bool Hovered);
+    private readonly record struct ClipState(int Index, UiClip? Clip);
 
-    private sealed class BuildContext(UiStateStore state, Func<string, IReadOnlyList<object?>, Func<UiNode>, UiNode> memo)
-        : IUiBuildContext
+    private sealed class BuildContext(UiTree owner) : IUiBuildContext
     {
-        public UiStateStore State { get; } = state;
-        public UiNode Memo(string key, IReadOnlyList<object?> deps, Func<UiNode> build) => memo(key, deps, build);
+        public UiStateStore State => owner.State;
+        public UiNode Memo(string key, IReadOnlyList<object?> deps, Func<UiNode> build) => owner.MemoList(key, deps, build);
+        public UiNode Memo<TDeps>(string key, in TDeps deps, Func<UiNode> build)
+            where TDeps : struct, IEquatable<TDeps> => owner.MemoValue(key, in deps, build);
     }
 
     private readonly UiBuild? _build;
+    private readonly BuildContext _buildContext;
     private readonly Dictionary<string, int> _virtualIndex = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _portalOpened = new(StringComparer.Ordinal);
     private readonly HashSet<string> _dismissed = new(StringComparer.Ordinal);
     private readonly ConditionalWeakTable<UiVirtual, VirtualCache> _virtualBuilt = new();
+    private readonly Stack<List<string>> _memoNesting = new();
+    private readonly List<ScrollbarDraw> _scrollbarScratch = [];
+    private readonly List<Action> _paintOutlines = [];
+    private readonly List<LaidOutUiNode> _paintOpen = [];
+    private readonly Stack<List<ScrollbarDraw>> _barBucketPool = new();
+    private readonly Dictionary<LaidOutUiNode, double> _paintOpacities = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<LaidOutUiNode, UiColor> _paintColors = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<LaidOutUiNode, UiStyle> _paintResolved = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<LaidOutUiNode, LaidOutUiNode> _paintPlaced = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<LaidOutUiNode, (double Dx, double Dy)> _paintOffsets = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<LaidOutUiNode, ClipState> _paintChildClips = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<LaidOutUiNode, List<ScrollbarDraw>> _paintBarsOf = new(ReferenceEqualityComparer.Instance);
     private ConditionalWeakTable<UiNode, MountRecord> _mounts = new();
-    private Dictionary<string, MemoEntry> _memo = new(StringComparer.Ordinal);
+    private Dictionary<string, MemoEntryBase> _memo = new(StringComparer.Ordinal);
+    private Dictionary<string, MemoEntryBase> _memoNext = new(StringComparer.Ordinal);
+    private bool _checkBoundariesActive;
+    private bool _checkingBoundary;
     private List<LaidOutUiNode> _paintList = [];
     private Dictionary<string, LaidOutUiNode> _byId = new(StringComparer.Ordinal);
     private List<(string Id, double ViewWidth, double ViewHeight, double PadH)> _virtualSizes = [];
-    private object?[] _mountsFor = [];
-    private object?[] _layoutKey = [];
-    private PaintCache? _painted;
+    private MountsKey _mountsFor;
+    private bool _hasMountsFor;
+    private LayoutKey _layoutKey;
+    private bool _hasLayoutKey;
+    private UiInstanceList? _paintedList;
+    private PaintHeaderKey _paintedHeader;
+    private List<IGpuTexture?> _paintedImages = [];
+    private List<IGpuTexture?> _currentImages = [];
+    private List<ScrollbarKey> _paintedBars = [];
+    private List<ScrollbarKey> _currentBars = [];
+    private bool _hasPainted;
     private DragPreviewRecord? _dragPreview;
     private TooltipRecord? _tooltip;
     private TextEngine? _engine;
@@ -828,6 +953,7 @@ public sealed class UiTree
         Height = height;
         _ownScale = ClampScale(scale);
         _root = root;
+        _buildContext = new BuildContext(this);
         Motion = CreateMotion();
     }
 
@@ -840,6 +966,7 @@ public sealed class UiTree
         _build = build;
         _root = new UiNode();
         _dirty = true;
+        _buildContext = new BuildContext(this);
         Motion = CreateMotion();
     }
 
@@ -1034,101 +1161,146 @@ public sealed class UiTree
             return false;
         }
         _dirty = false;
-        var previous = _memo;
-        var next = new Dictionary<string, MemoEntry>(StringComparer.Ordinal);
-        var nesting = new Stack<List<string>>();
-        var checkBoundaries = CheckBoundaries;
-        var checking = false;
+        _memoNext.Clear();
+        _memoNesting.Clear();
+        _checkBoundariesActive = CheckBoundaries;
+        _checkingBoundary = false;
 
-        void Claim(string key)
+        try
         {
-            if (next.ContainsKey(key))
-            {
-                throw new InvalidOperationException($"Build Boundary key \"{key}\" is used twice in one build");
-            }
-            if (nesting.Count > 0)
-            {
-                nesting.Peek().Add(key);
-            }
+            _root = _build(_buildContext);
+        }
+        catch
+        {
+            _memoNext.Clear();
+            _memoNesting.Clear();
+            _checkingBoundary = false;
+            throw;
         }
 
-        void Keep(string key, MemoEntry entry)
-        {
-            if (next.ContainsKey(key))
-            {
-                throw new InvalidOperationException($"Build Boundary key \"{key}\" is used twice in one build");
-            }
-            next[key] = entry;
-            for (var i = 0; i < entry.Nested.Count; i++)
-            {
-                var inner = entry.Nested[i];
-                if (previous.TryGetValue(inner, out var kept))
-                {
-                    Keep(inner, kept);
-                }
-            }
-        }
-
-        void CheckStale(string key, UiNode kept, Func<UiNode> buildNode)
-        {
-            checking = true;
-            try
-            {
-                var fresh = buildNode();
-                var stale = FindNodeDifference(kept, fresh, string.Empty);
-                if (stale is not null)
-                {
-                    throw new InvalidOperationException($"Build Boundary \"{key}\" is stale at {stale}");
-                }
-            }
-            finally
-            {
-                checking = false;
-            }
-        }
-
-        var ctx = new BuildContext(State, (key, deps, buildNode) =>
-        {
-            ArgumentNullException.ThrowIfNull(key);
-            ArgumentNullException.ThrowIfNull(deps);
-            ArgumentNullException.ThrowIfNull(buildNode);
-            if (checking)
-            {
-                return buildNode();
-            }
-            Claim(key);
-            if (previous.TryGetValue(key, out var last) && SameKeyList(last.Deps, deps))
-            {
-                if (checkBoundaries)
-                {
-                    CheckStale(key, last.Node, buildNode);
-                }
-                Keep(key, last);
-                return last.Node;
-            }
-            var nested = new List<string>();
-            nesting.Push(nested);
-            UiNode built;
-            try
-            {
-                built = buildNode();
-            }
-            finally
-            {
-                nesting.Pop();
-            }
-            var copy = new object?[deps.Count];
-            for (var i = 0; i < deps.Count; i++)
-            {
-                copy[i] = deps[i];
-            }
-            next[key] = new MemoEntry(copy, built, nested);
-            return built;
-        });
-
-        _root = _build(ctx);
-        _memo = next;
+        (_memo, _memoNext) = (_memoNext, _memo);
+        _memoNext.Clear();
         return true;
+    }
+
+    private void ClaimMemo(string key)
+    {
+        if (_memoNext.ContainsKey(key))
+        {
+            throw new InvalidOperationException($"Build Boundary key \"{key}\" is used twice in one build");
+        }
+        if (_memoNesting.Count > 0)
+        {
+            _memoNesting.Peek().Add(key);
+        }
+    }
+
+    private void KeepMemo(string key, MemoEntryBase entry)
+    {
+        if (_memoNext.ContainsKey(key))
+        {
+            throw new InvalidOperationException($"Build Boundary key \"{key}\" is used twice in one build");
+        }
+        _memoNext[key] = entry;
+        for (var i = 0; i < entry.Nested.Count; i++)
+        {
+            var inner = entry.Nested[i];
+            if (_memo.TryGetValue(inner, out var kept))
+            {
+                KeepMemo(inner, kept);
+            }
+        }
+    }
+
+    private void CheckMemoStale(string key, UiNode kept, Func<UiNode> buildNode)
+    {
+        _checkingBoundary = true;
+        try
+        {
+            var fresh = buildNode();
+            var stale = FindNodeDifference(kept, fresh);
+            if (stale is not null)
+            {
+                throw new InvalidOperationException($"Build Boundary \"{key}\" is stale at {stale}");
+            }
+        }
+        finally
+        {
+            _checkingBoundary = false;
+        }
+    }
+
+    private UiNode MemoList(string key, IReadOnlyList<object?> deps, Func<UiNode> buildNode)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(deps);
+        ArgumentNullException.ThrowIfNull(buildNode);
+        if (_checkingBoundary)
+        {
+            return buildNode();
+        }
+        ClaimMemo(key);
+        if (_memo.TryGetValue(key, out var raw) && raw is ListMemoEntry last && SameKeyList(last.Deps, deps))
+        {
+            if (_checkBoundariesActive)
+            {
+                CheckMemoStale(key, last.Node, buildNode);
+            }
+            KeepMemo(key, last);
+            return last.Node;
+        }
+        var nested = new List<string>();
+        _memoNesting.Push(nested);
+        UiNode built;
+        try
+        {
+            built = buildNode();
+        }
+        finally
+        {
+            _memoNesting.Pop();
+        }
+        var copy = new object?[deps.Count];
+        for (var i = 0; i < deps.Count; i++)
+        {
+            copy[i] = deps[i];
+        }
+        _memoNext[key] = new ListMemoEntry(copy, built, nested);
+        return built;
+    }
+
+    private UiNode MemoValue<TDeps>(string key, in TDeps deps, Func<UiNode> buildNode)
+        where TDeps : struct, IEquatable<TDeps>
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(buildNode);
+        if (_checkingBoundary)
+        {
+            return buildNode();
+        }
+        ClaimMemo(key);
+        if (_memo.TryGetValue(key, out var raw) && raw is ValueMemoEntry<TDeps> last && last.Deps.Equals(deps))
+        {
+            if (_checkBoundariesActive)
+            {
+                CheckMemoStale(key, last.Node, buildNode);
+            }
+            KeepMemo(key, last);
+            return last.Node;
+        }
+        var nested = new List<string>();
+        _memoNesting.Push(nested);
+        UiNode built;
+        try
+        {
+            built = buildNode();
+        }
+        finally
+        {
+            _memoNesting.Pop();
+        }
+        _memoNext[key] = new ValueMemoEntry<TDeps>(deps, built, nested);
+        return built;
     }
 
     /// <summary>Builds when stale, mounts and lays out base tree and all Portals in layer/open order.</summary>
@@ -1259,7 +1431,7 @@ public sealed class UiTree
             {
                 return;
             }
-            var fades = _painted is not null && _clocked;
+            var fades = _hasPainted && _clocked;
             _tooltip = fades && Motion.Presence(TooltipPortalId, false).Mounted
                 ? was with { Closing = true }
                 : null;
@@ -1413,8 +1585,7 @@ public sealed class UiTree
         Build();
         SetViewport(dw / s, dh / s);
         var engine = atlas.Engine;
-        var layoutKey = new object?[]
-        {
+        var layoutKey = new LayoutKey(
             _root,
             Width,
             Height,
@@ -1423,9 +1594,8 @@ public sealed class UiTree
             engine.Revision,
             _scrollGeneration,
             _dragPreview,
-            _tooltip,
-        };
-        if (_scrollAnimating || !SameKeyList(_layoutKey, layoutKey))
+            _tooltip);
+        if (_scrollAnimating || !_hasLayoutKey || !_layoutKey.Equals(layoutKey))
         {
             Layout(engine);
         }
@@ -1434,8 +1604,7 @@ public sealed class UiTree
         var focused = input?.FocusedId is { } fid && _byId.TryGetValue(fid, out var fe) ? fe : null;
 
         // Resolve image sources every frame so cached uploads stay alive and replaced window textures invalidate paint.
-        var keyList = new List<object?>(16)
-        {
+        var headerKey = new PaintHeaderKey(
             _layoutGeneration,
             atlas.Generation,
             dw,
@@ -1443,27 +1612,28 @@ public sealed class UiTree
             s,
             target.Clear ?? UiColor.Transparent,
             surface?.Revision,
-            focused is not null && surface is not null ? surface.DisplayTextFor(focused) : null,
-        };
+            focused is not null && surface is not null ? surface.DisplayTextFor(focused) : null);
+        _currentImages.Clear();
         for (var i = 0; i < _paintList.Count; i++)
         {
             if (_paintList[i].Node.Image is { } img)
             {
-                keyList.Add(images?.Resolve(img.Source));
+                _currentImages.Add(images?.Resolve(img.Source));
             }
         }
         var bars = CollectScrollbars(input);
+        _currentBars.Clear();
         for (var i = 0; i < bars.Count; i++)
         {
             var bar = bars[i];
-            keyList.Add(bar.Entry.Id);
-            keyList.Add(bar.Axis);
-            keyList.Add(bar.Opacity);
-            keyList.Add(bar.Hovered);
+            _currentBars.Add(new ScrollbarKey(bar.Entry.Id, bar.Axis, bar.Opacity, bar.Hovered));
         }
-        var key = keyList.ToArray();
-        if (!animating && _painted is { } last && ReferenceEquals(last.List, list) && SameKeyList(last.Key, key))
+        if (!animating && _hasPainted && ReferenceEquals(_paintedList, list) &&
+            _paintedHeader.Equals(headerKey) &&
+            SameTextureList(_paintedImages, _currentImages) &&
+            SameScrollbarList(_paintedBars, _currentBars))
         {
+            _currentImages.Clear();
             return new UiPaintResult(false);
         }
 
@@ -1473,7 +1643,13 @@ public sealed class UiTree
             list.Rect(new DeviceRect(0.0, 0.0, dw, dh), Radii.Zero, clear);
         }
         PaintInto(list, s, atlas, surface, images, bars);
-        _painted = new PaintCache(list, key);
+        _paintedList = list;
+        _paintedHeader = headerKey;
+        (_paintedImages, _currentImages) = (_currentImages, _paintedImages);
+        _currentImages.Clear();
+        (_paintedBars, _currentBars) = (_currentBars, _paintedBars);
+        _currentBars.Clear();
+        _hasPainted = true;
         return new UiPaintResult(true);
     }
 
@@ -1574,11 +1750,12 @@ public sealed class UiTree
         _virtualIndex.Clear();
         var present = new HashSet<string>(StringComparer.Ordinal);
         var portals = new List<Mounted>();
-        var measuredBy = new object?[] { engine, engine?.Revision, Locale };
-        if (!SameKeyList(_mountsFor, measuredBy))
+        var measuredBy = new MountsKey(engine, engine?.Revision, Locale);
+        if (!_hasMountsFor || !_mountsFor.Equals(measuredBy))
         {
             _mounts = new ConditionalWeakTable<UiNode, MountRecord>();
             _mountsFor = measuredBy;
+            _hasMountsFor = true;
         }
         var mounts = _mounts;
 
@@ -1934,8 +2111,7 @@ public sealed class UiTree
         _paintList = flat;
         _byId = byId;
         _modalFloor = modalFloor;
-        _layoutKey =
-        [
+        _layoutKey = new LayoutKey(
             _root,
             Width,
             Height,
@@ -1944,8 +2120,8 @@ public sealed class UiTree
             engine?.Revision,
             _scrollGeneration,
             _dragPreview,
-            _tooltip,
-        ];
+            _tooltip);
+        _hasLayoutKey = true;
         _engine = engine;
         _scrollAnimating = animating;
         _layoutGeneration++;
@@ -1965,7 +2141,8 @@ public sealed class UiTree
 
     private List<ScrollbarDraw> CollectScrollbars(UiInputState? input)
     {
-        var bars = new List<ScrollbarDraw>();
+        var bars = _scrollbarScratch;
+        bars.Clear();
         var now = Time;
         var px = input?.PointerX ?? double.NaN;
         var py = input?.PointerY ?? double.NaN;
@@ -2017,17 +2194,21 @@ public sealed class UiTree
         List<ScrollbarDraw> bars)
     {
         var input = surface?.State;
-        var outlines = new List<Action>();
-        var opacities = new Dictionary<LaidOutUiNode, double>(ReferenceEqualityComparer.Instance);
-        var colors = new Dictionary<LaidOutUiNode, UiColor>(ReferenceEqualityComparer.Instance);
-        var resolved = new Dictionary<LaidOutUiNode, UiStyle>(ReferenceEqualityComparer.Instance);
-        var placed = new Dictionary<LaidOutUiNode, LaidOutUiNode>(ReferenceEqualityComparer.Instance);
-        var offsets = new Dictionary<LaidOutUiNode, (double Dx, double Dy)>(ReferenceEqualityComparer.Instance);
-        var childClips = new Dictionary<LaidOutUiNode, ClipState>(ReferenceEqualityComparer.Instance);
+        var outlines = _paintOutlines;
+        var opacities = _paintOpacities;
+        var colors = _paintColors;
+        var resolved = _paintResolved;
+        var placed = _paintPlaced;
+        var offsets = _paintOffsets;
+        var childClips = _paintChildClips;
+        var barsOf = _paintBarsOf;
+        var open = _paintOpen;
         var hoverLambda = Motion.Tokens.Hover.Lambda;
         var pressLambda = Motion.Tokens.Press.Lambda;
         var layoutSpring = Motion.Tokens.Layout;
 
+        try
+        {
         double? LambdaOf(LaidOutUiNode entry)
         {
             var mode = entry.Node.Transition ?? (UiNodeHelpers.IsInteractive(entry.Node) ? UiTransitionMode.Auto : UiTransitionMode.None);
@@ -2059,22 +2240,67 @@ public sealed class UiTree
             if (LambdaOf(entry) is { } lambda)
             {
                 var ring = Motion.DampColor(entry.Id, "outline", style.Outline?.Color, lambda);
-                UiFill? bg = style.Background is { IsGradient: false } solid
-                    ? Motion.DampColor(entry.Id, "background", solid.Color, lambda) is { } dampedBg ? dampedBg : null
-                    : style.Background;
-                UiBorder? border = style.Border is { } b
-                    ? b with { Color = Motion.DampColor(entry.Id, "border", b.Color, lambda) ?? b.Color }
-                    : null;
-                UiOutline? outline = style.Outline is { } o && ring is { } rc
-                    ? o with { Color = rc }
-                    : null;
-                style = style with
+                UiFill? bg = style.Background;
+                var bgChanged = false;
+                if (style.Background is { IsGradient: false } solid)
                 {
-                    Background = bg,
-                    Border = border,
-                    Opacity = Motion.Damp(entry.Id, "opacity", style.Opacity ?? 1.0, lambda),
-                    Outline = outline,
-                };
+                    var dampedBg = Motion.DampColor(entry.Id, "background", solid.Color, lambda);
+                    if (dampedBg is { } dc)
+                    {
+                        if (!dc.Equals(solid.Color))
+                        {
+                            bg = dc;
+                            bgChanged = true;
+                        }
+                    }
+                    else
+                    {
+                        bg = null;
+                        bgChanged = true;
+                    }
+                }
+                UiBorder? border = style.Border;
+                var borderChanged = false;
+                if (style.Border is { } b)
+                {
+                    var dampedBorder = Motion.DampColor(entry.Id, "border", b.Color, lambda) ?? b.Color;
+                    if (!dampedBorder.Equals(b.Color))
+                    {
+                        border = b with { Color = dampedBorder };
+                        borderChanged = true;
+                    }
+                }
+                UiOutline? outline = style.Outline;
+                var outlineChanged = false;
+                if (style.Outline is { } o)
+                {
+                    if (ring is { } rc)
+                    {
+                        if (!rc.Equals(o.Color))
+                        {
+                            outline = o with { Color = rc };
+                            outlineChanged = true;
+                        }
+                    }
+                    else
+                    {
+                        outline = null;
+                        outlineChanged = true;
+                    }
+                }
+                var baseOpacity = style.Opacity ?? 1.0;
+                var dampedOpacity = Motion.Damp(entry.Id, "opacity", baseOpacity, lambda);
+                var opacityChanged = !DoubleBitsEqual(dampedOpacity, baseOpacity);
+                if (bgChanged || borderChanged || outlineChanged || opacityChanged)
+                {
+                    style = style with
+                    {
+                        Background = bg,
+                        Border = border,
+                        Opacity = opacityChanged ? dampedOpacity : style.Opacity,
+                        Outline = outline,
+                    };
+                }
             }
             resolved[entry] = style;
             return style;
@@ -2115,13 +2341,12 @@ public sealed class UiTree
             return own;
         }
 
-        var barsOf = new Dictionary<LaidOutUiNode, List<ScrollbarDraw>>(ReferenceEqualityComparer.Instance);
         for (var i = 0; i < bars.Count; i++)
         {
             var bar = bars[i];
             if (!barsOf.TryGetValue(bar.Entry, out var bucket))
             {
-                bucket = [];
+                bucket = _barBucketPool.Count > 0 ? _barBucketPool.Pop() : [];
                 barsOf[bar.Entry] = bucket;
             }
             bucket.Add(bar);
@@ -2156,7 +2381,6 @@ public sealed class UiTree
             }
         }
 
-        var open = new List<LaidOutUiNode>();
         static bool Within(LaidOutUiNode item, LaidOutUiNode box)
         {
             for (var p = item.Parent; p is not null; p = p.Parent)
@@ -2266,6 +2490,25 @@ public sealed class UiTree
         }
         CloseUntil(null);
         FlushOutlines(outlines);
+        }
+        finally
+        {
+            outlines.Clear();
+            open.Clear();
+            opacities.Clear();
+            colors.Clear();
+            resolved.Clear();
+            placed.Clear();
+            offsets.Clear();
+            childClips.Clear();
+            foreach (var bucket in barsOf.Values)
+            {
+                bucket.Clear();
+                _barBucketPool.Push(bucket);
+            }
+            barsOf.Clear();
+            bars.Clear();
+        }
     }
 
     private void PaintNode(
@@ -2494,359 +2737,364 @@ public sealed class UiTree
         }
     }
 
-    // ---- BuildBoundary zero-reflection structural diff ----
+    // ---- BuildBoundary zero-reflection structural diff (paths materialized only on mismatch) ----
 
-    private string? FindNodeDifference(UiNode? a, UiNode? b, string path)
+    private string? FindNodeDifference(UiNode? a, UiNode? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
+        if (a is null || b is null) return Diff(string.Empty, a, b);
 
-        return DiffValue(a.Key, b.Key, At(path, "key"))
-            ?? DiffValue(a.Role, b.Role, At(path, "role"))
-            ?? DiffValue(a.Name, b.Name, At(path, "name"))
-            ?? DiffStyle(a.Style, b.Style, At(path, "style"))
-            ?? DiffVariants(a.Variants, b.Variants, At(path, "variants"))
-            ?? DiffValue(a.States, b.States, At(path, "states"))
-            ?? DiffUiText(a.Text, b.Text, At(path, "text"))
-            ?? DiffTextInput(a.TextInput, b.TextInput, At(path, "textInput"))
-            ?? DiffImage(a.Image, b.Image, At(path, "image"))
-            ?? DiffValue(a.Icon, b.Icon, At(path, "icon"))
-            ?? DiffVectorPaths(a.VectorPaths, b.VectorPaths, At(path, "vectorPaths"))
-            ?? DiffPortal(a.Portal, b.Portal, At(path, "portal"))
-            ?? DiffValue(a.Transition, b.Transition, At(path, "transition"))
-            ?? DiffValue(a.LayoutTransition, b.LayoutTransition, At(path, "layoutTransition"))
-            ?? DiffValue(a.Presence, b.Presence, At(path, "presence"))
-            ?? DiffTooltip(a.Tooltip, b.Tooltip, At(path, "tooltip"))
-            ?? DiffValue(a.Visible, b.Visible, At(path, "visible"))
-            ?? DiffChildren(a.Children, b.Children, At(path, "children"))
-            ?? DiffVirtual(a.Virtual, b.Virtual, At(path, "virtual"))
-            ?? DiffValue(a.Interactive, b.Interactive, At(path, "interactive"))
-            ?? DiffValue(a.PointerEvents, b.PointerEvents, At(path, "pointerEvents"))
-            ?? DiffValue(a.HitSlop, b.HitSlop, At(path, "hitSlop"))
-            ?? DiffValue(a.PrimaryButtonOnly, b.PrimaryButtonOnly, At(path, "primaryButtonOnly"))
-            ?? DiffValue(a.Focusable, b.Focusable, At(path, "focusable"))
-            ?? DiffValue(a.Panel, b.Panel, At(path, "panel"))
-            ?? DiffValue(a.DefaultFocus, b.DefaultFocus, At(path, "defaultFocus"))
-            ?? DiffValue(a.AutoFocus, b.AutoFocus, At(path, "autoFocus"))
-            ?? DiffDrag(a.Drag, b.Drag, At(path, "drag"))
-            ?? DiffDrop(a.Drop, b.Drop, At(path, "drop"))
-            ?? DiffHoverIntent(a.HoverIntent, b.HoverIntent, At(path, "hoverIntent"))
-            ?? DiffDelegate(a.OnClick, b.OnClick, At(path, "onClick"))
-            ?? DiffDelegate(a.OnRightClick, b.OnRightClick, At(path, "onRightClick"))
-            ?? DiffDelegate(a.OnPointerDown, b.OnPointerDown, At(path, "onPointerDown"))
-            ?? DiffDelegate(a.OnPointerUp, b.OnPointerUp, At(path, "onPointerUp"))
-            ?? DiffDelegate(a.OnPointerMove, b.OnPointerMove, At(path, "onPointerMove"))
-            ?? DiffDelegate(a.OnPointerCancel, b.OnPointerCancel, At(path, "onPointerCancel"))
-            ?? DiffDelegate(a.OnCapturePress, b.OnCapturePress, At(path, "onCapturePress"))
-            ?? DiffDelegate(a.OnPointerEnter, b.OnPointerEnter, At(path, "onPointerEnter"))
-            ?? DiffDelegate(a.OnPointerLeave, b.OnPointerLeave, At(path, "onPointerLeave"))
-            ?? DiffDelegate(a.OnDrag, b.OnDrag, At(path, "onDrag"))
-            ?? DiffDelegate(a.OnWheel, b.OnWheel, At(path, "onWheel"))
-            ?? DiffDelegate(a.OnKeyDown, b.OnKeyDown, At(path, "onKeyDown"))
-            ?? DiffDelegate(a.OnFocus, b.OnFocus, At(path, "onFocus"))
-            ?? DiffDelegate(a.OnBlur, b.OnBlur, At(path, "onBlur"));
+        return DiffValue(a.Key, b.Key, "key")
+            ?? DiffValue(a.Role, b.Role, "role")
+            ?? DiffValue(a.Name, b.Name, "name")
+            ?? Prefix("style", DiffStyle(a.Style, b.Style))
+            ?? Prefix("variants", DiffVariants(a.Variants, b.Variants))
+            ?? DiffValue(a.States, b.States, "states")
+            ?? Prefix("text", DiffUiText(a.Text, b.Text))
+            ?? Prefix("textInput", DiffTextInput(a.TextInput, b.TextInput))
+            ?? Prefix("image", DiffImage(a.Image, b.Image))
+            ?? DiffValue(a.Icon, b.Icon, "icon")
+            ?? Prefix("vectorPaths", DiffVectorPaths(a.VectorPaths, b.VectorPaths))
+            ?? Prefix("portal", DiffPortal(a.Portal, b.Portal))
+            ?? DiffValue(a.Transition, b.Transition, "transition")
+            ?? DiffValue(a.LayoutTransition, b.LayoutTransition, "layoutTransition")
+            ?? DiffValue(a.Presence, b.Presence, "presence")
+            ?? Prefix("tooltip", DiffTooltip(a.Tooltip, b.Tooltip))
+            ?? DiffValue(a.Visible, b.Visible, "visible")
+            ?? Prefix("children", DiffChildren(a.Children, b.Children))
+            ?? Prefix("virtual", DiffVirtual(a.Virtual, b.Virtual))
+            ?? DiffValue(a.Interactive, b.Interactive, "interactive")
+            ?? DiffValue(a.PointerEvents, b.PointerEvents, "pointerEvents")
+            ?? DiffValue(a.HitSlop, b.HitSlop, "hitSlop")
+            ?? DiffValue(a.PrimaryButtonOnly, b.PrimaryButtonOnly, "primaryButtonOnly")
+            ?? DiffValue(a.Focusable, b.Focusable, "focusable")
+            ?? DiffValue(a.Panel, b.Panel, "panel")
+            ?? DiffValue(a.DefaultFocus, b.DefaultFocus, "defaultFocus")
+            ?? DiffValue(a.AutoFocus, b.AutoFocus, "autoFocus")
+            ?? Prefix("drag", DiffDrag(a.Drag, b.Drag))
+            ?? Prefix("drop", DiffDrop(a.Drop, b.Drop))
+            ?? Prefix("hoverIntent", DiffHoverIntent(a.HoverIntent, b.HoverIntent))
+            ?? DiffDelegate(a.OnClick, b.OnClick, "onClick")
+            ?? DiffDelegate(a.OnRightClick, b.OnRightClick, "onRightClick")
+            ?? DiffDelegate(a.OnPointerDown, b.OnPointerDown, "onPointerDown")
+            ?? DiffDelegate(a.OnPointerUp, b.OnPointerUp, "onPointerUp")
+            ?? DiffDelegate(a.OnPointerMove, b.OnPointerMove, "onPointerMove")
+            ?? DiffDelegate(a.OnPointerCancel, b.OnPointerCancel, "onPointerCancel")
+            ?? DiffDelegate(a.OnCapturePress, b.OnCapturePress, "onCapturePress")
+            ?? DiffDelegate(a.OnPointerEnter, b.OnPointerEnter, "onPointerEnter")
+            ?? DiffDelegate(a.OnPointerLeave, b.OnPointerLeave, "onPointerLeave")
+            ?? DiffDelegate(a.OnDrag, b.OnDrag, "onDrag")
+            ?? DiffDelegate(a.OnWheel, b.OnWheel, "onWheel")
+            ?? DiffDelegate(a.OnKeyDown, b.OnKeyDown, "onKeyDown")
+            ?? DiffDelegate(a.OnFocus, b.OnFocus, "onFocus")
+            ?? DiffDelegate(a.OnBlur, b.OnBlur, "onBlur");
     }
 
-    private string? DiffChildren(IReadOnlyList<UiNode>? a, IReadOnlyList<UiNode>? b, string path)
+    private string? DiffChildren(IReadOnlyList<UiNode>? a, IReadOnlyList<UiNode>? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
+        if (a is null || b is null) return Diff(string.Empty, a, b);
         var max = Math.Max(a.Count, b.Count);
         for (var i = 0; i < max; i++)
         {
             var ca = i < a.Count ? a[i] : null;
             var cb = i < b.Count ? b[i] : null;
-            var found = FindNodeDifference(ca, cb, At(path, i.ToString(CultureInfo.InvariantCulture)));
-            if (found is not null) return found;
+            var found = FindNodeDifference(ca, cb);
+            if (found is not null) return PrefixIndex(i, found);
         }
         return null;
     }
 
-    private string? DiffVirtual(UiVirtual? a, UiVirtual? b, string path)
+    private string? DiffVirtual(UiVirtual? a, UiVirtual? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        var basic = DiffValue(a.Count, b.Count, At(path, "count"))
-            ?? DiffValue(a.RowHeight, b.RowHeight, At(path, "rowHeight"))
-            ?? DiffValue(a.CellWidth, b.CellWidth, At(path, "cellWidth"))
-            ?? DiffValue(a.Gap, b.Gap, At(path, "gap"))
-            ?? DiffValue(a.Overscan, b.Overscan, At(path, "overscan"))
-            ?? DiffDelegate(a.Item, b.Item, At(path, "item"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        var basic = DiffValue(a.Count, b.Count, "count")
+            ?? DiffValue(a.RowHeight, b.RowHeight, "rowHeight")
+            ?? DiffValue(a.CellWidth, b.CellWidth, "cellWidth")
+            ?? DiffValue(a.Gap, b.Gap, "gap")
+            ?? DiffValue(a.Overscan, b.Overscan, "overscan")
+            ?? DiffDelegate(a.Item, b.Item, "item");
         if (basic is not null) return basic;
         if (_virtualBuilt.TryGetValue(a, out var cache))
         {
             foreach (var (index, row) in cache.Rows)
             {
-                var found = FindNodeDifference(row.Item, b.Item(index), At(path, $"row {index}"));
-                if (found is not null) return found;
+                var found = FindNodeDifference(row.Item, b.Item(index));
+                if (found is not null) return Prefix(string.Create(CultureInfo.InvariantCulture, $"row {index}"), found);
             }
         }
         return null;
     }
 
-    private static string? DiffStyle(UiStyle? a, UiStyle? b, string path)
+    private static string? DiffStyle(UiStyle? a, UiStyle? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffValue(a.FlexDirection, b.FlexDirection, At(path, "flexDirection"))
-            ?? DiffValue(a.Width, b.Width, At(path, "width"))
-            ?? DiffValue(a.Height, b.Height, At(path, "height"))
-            ?? DiffValue(a.MinWidth, b.MinWidth, At(path, "minWidth"))
-            ?? DiffValue(a.MaxWidth, b.MaxWidth, At(path, "maxWidth"))
-            ?? DiffValue(a.MinHeight, b.MinHeight, At(path, "minHeight"))
-            ?? DiffValue(a.MaxHeight, b.MaxHeight, At(path, "maxHeight"))
-            ?? DiffValue(a.FlexGrow, b.FlexGrow, At(path, "flexGrow"))
-            ?? DiffValue(a.FlexShrink, b.FlexShrink, At(path, "flexShrink"))
-            ?? DiffValue(a.FlexBasis, b.FlexBasis, At(path, "flexBasis"))
-            ?? DiffValue(a.JustifyContent, b.JustifyContent, At(path, "justifyContent"))
-            ?? DiffValue(a.AlignItems, b.AlignItems, At(path, "alignItems"))
-            ?? DiffValue(a.AlignSelf, b.AlignSelf, At(path, "alignSelf"))
-            ?? DiffValue(a.FlexWrap, b.FlexWrap, At(path, "flexWrap"))
-            ?? DiffValue(a.AlignContent, b.AlignContent, At(path, "alignContent"))
-            ?? DiffValue(a.Padding, b.Padding, At(path, "padding"))
-            ?? DiffValue(a.Margin, b.Margin, At(path, "margin"))
-            ?? DiffValue(a.Gap, b.Gap, At(path, "gap"))
-            ?? DiffValue(a.Position, b.Position, At(path, "position"))
-            ?? DiffValue(a.Top, b.Top, At(path, "top"))
-            ?? DiffValue(a.Right, b.Right, At(path, "right"))
-            ?? DiffValue(a.Bottom, b.Bottom, At(path, "bottom"))
-            ?? DiffValue(a.Left, b.Left, At(path, "left"))
-            ?? DiffValue(a.Overflow, b.Overflow, At(path, "overflow"))
-            ?? DiffValue(a.ScrollAxis, b.ScrollAxis, At(path, "scrollAxis"))
-            ?? DiffFill(a.Background, b.Background, At(path, "background"))
-            ?? DiffValue(a.Border, b.Border, At(path, "border"))
-            ?? DiffValue(a.Radius, b.Radius, At(path, "radius"))
-            ?? DiffValue(a.Outline, b.Outline, At(path, "outline"))
-            ?? DiffList(a.Shadows, b.Shadows, At(path, "shadows"))
-            ?? DiffValue(a.BackdropBlur, b.BackdropBlur, At(path, "backdropBlur"))
-            ?? DiffValue(a.Opacity, b.Opacity, At(path, "opacity"))
-            ?? DiffValue(a.Color, b.Color, At(path, "color"))
-            ?? DiffValue(a.ScrollbarColor, b.ScrollbarColor, At(path, "scrollbarColor"))
-            ?? DiffValue(a.Cursor, b.Cursor, At(path, "cursor"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return DiffValue(a.FlexDirection, b.FlexDirection, "flexDirection")
+            ?? DiffValue(a.Width, b.Width, "width")
+            ?? DiffValue(a.Height, b.Height, "height")
+            ?? DiffValue(a.MinWidth, b.MinWidth, "minWidth")
+            ?? DiffValue(a.MaxWidth, b.MaxWidth, "maxWidth")
+            ?? DiffValue(a.MinHeight, b.MinHeight, "minHeight")
+            ?? DiffValue(a.MaxHeight, b.MaxHeight, "maxHeight")
+            ?? DiffValue(a.FlexGrow, b.FlexGrow, "flexGrow")
+            ?? DiffValue(a.FlexShrink, b.FlexShrink, "flexShrink")
+            ?? DiffValue(a.FlexBasis, b.FlexBasis, "flexBasis")
+            ?? DiffValue(a.JustifyContent, b.JustifyContent, "justifyContent")
+            ?? DiffValue(a.AlignItems, b.AlignItems, "alignItems")
+            ?? DiffValue(a.AlignSelf, b.AlignSelf, "alignSelf")
+            ?? DiffValue(a.FlexWrap, b.FlexWrap, "flexWrap")
+            ?? DiffValue(a.AlignContent, b.AlignContent, "alignContent")
+            ?? DiffValue(a.Padding, b.Padding, "padding")
+            ?? DiffValue(a.Margin, b.Margin, "margin")
+            ?? DiffValue(a.Gap, b.Gap, "gap")
+            ?? DiffValue(a.Position, b.Position, "position")
+            ?? DiffValue(a.Top, b.Top, "top")
+            ?? DiffValue(a.Right, b.Right, "right")
+            ?? DiffValue(a.Bottom, b.Bottom, "bottom")
+            ?? DiffValue(a.Left, b.Left, "left")
+            ?? DiffValue(a.Overflow, b.Overflow, "overflow")
+            ?? DiffValue(a.ScrollAxis, b.ScrollAxis, "scrollAxis")
+            ?? Prefix("background", DiffFill(a.Background, b.Background))
+            ?? DiffValue(a.Border, b.Border, "border")
+            ?? DiffValue(a.Radius, b.Radius, "radius")
+            ?? DiffValue(a.Outline, b.Outline, "outline")
+            ?? Prefix("shadows", DiffList(a.Shadows, b.Shadows))
+            ?? DiffValue(a.BackdropBlur, b.BackdropBlur, "backdropBlur")
+            ?? DiffValue(a.Opacity, b.Opacity, "opacity")
+            ?? DiffValue(a.Color, b.Color, "color")
+            ?? DiffValue(a.ScrollbarColor, b.ScrollbarColor, "scrollbarColor")
+            ?? DiffValue(a.Cursor, b.Cursor, "cursor");
     }
 
-    private static string? DiffPaintStyle(UiPaintStyle? a, UiPaintStyle? b, string path)
+    private static string? DiffPaintStyle(UiPaintStyle? a, UiPaintStyle? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffFill(a.Background, b.Background, At(path, "background"))
-            ?? DiffValue(a.Border, b.Border, At(path, "border"))
-            ?? DiffValue(a.Radius, b.Radius, At(path, "radius"))
-            ?? DiffValue(a.Outline, b.Outline, At(path, "outline"))
-            ?? DiffList(a.Shadows, b.Shadows, At(path, "shadows"))
-            ?? DiffValue(a.BackdropBlur, b.BackdropBlur, At(path, "backdropBlur"))
-            ?? DiffValue(a.Opacity, b.Opacity, At(path, "opacity"))
-            ?? DiffValue(a.Color, b.Color, At(path, "color"))
-            ?? DiffValue(a.ScrollbarColor, b.ScrollbarColor, At(path, "scrollbarColor"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return Prefix("background", DiffFill(a.Background, b.Background))
+            ?? DiffValue(a.Border, b.Border, "border")
+            ?? DiffValue(a.Radius, b.Radius, "radius")
+            ?? DiffValue(a.Outline, b.Outline, "outline")
+            ?? Prefix("shadows", DiffList(a.Shadows, b.Shadows))
+            ?? DiffValue(a.BackdropBlur, b.BackdropBlur, "backdropBlur")
+            ?? DiffValue(a.Opacity, b.Opacity, "opacity")
+            ?? DiffValue(a.Color, b.Color, "color")
+            ?? DiffValue(a.ScrollbarColor, b.ScrollbarColor, "scrollbarColor");
     }
 
-    private static string? DiffVariants(UiVariants? a, UiVariants? b, string path)
+    private static string? DiffVariants(UiVariants? a, UiVariants? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffPaintStyle(a.Hover, b.Hover, At(path, "hover"))
-            ?? DiffPaintStyle(a.Press, b.Press, At(path, "press"))
-            ?? DiffPaintStyle(a.DropTarget, b.DropTarget, At(path, "dropTarget"))
-            ?? DiffPaintStyle(a.FocusVisible, b.FocusVisible, At(path, "focusVisible"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return Prefix("hover", DiffPaintStyle(a.Hover, b.Hover))
+            ?? Prefix("press", DiffPaintStyle(a.Press, b.Press))
+            ?? Prefix("dropTarget", DiffPaintStyle(a.DropTarget, b.DropTarget))
+            ?? Prefix("focusVisible", DiffPaintStyle(a.FocusVisible, b.FocusVisible));
     }
 
-    private static string? DiffFill(UiFill? a, UiFill? b, string path)
+    private static string? DiffFill(UiFill? a, UiFill? b)
     {
         if (a is null && b is null) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        if (a.Value.IsGradient != b.Value.IsGradient) return Diff(path, a, b);
-        if (!a.Value.IsGradient) return DiffValue(a.Value.Color, b.Value.Color, path);
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        if (a.Value.IsGradient != b.Value.IsGradient) return Diff(string.Empty, a, b);
+        if (!a.Value.IsGradient) return DiffValue(a.Value.Color, b.Value.Color, string.Empty);
         var ga = a.Value.Gradient!;
         var gb = b.Value.Gradient!;
-        return DiffValue(ga.Kind, gb.Kind, At(path, "kind"))
-            ?? DiffValue(ga.Angle, gb.Angle, At(path, "angle"))
-            ?? DiffValue(ga.Center, gb.Center, At(path, "center"))
-            ?? DiffValue(ga.Radius, gb.Radius, At(path, "radius"))
-            ?? DiffValue(ga.Space, gb.Space, At(path, "space"))
-            ?? DiffList(ga.Stops, gb.Stops, At(path, "stops"));
+        return DiffValue(ga.Kind, gb.Kind, "kind")
+            ?? DiffValue(ga.Angle, gb.Angle, "angle")
+            ?? DiffValue(ga.Center, gb.Center, "center")
+            ?? DiffValue(ga.Radius, gb.Radius, "radius")
+            ?? DiffValue(ga.Space, gb.Space, "space")
+            ?? Prefix("stops", DiffList(ga.Stops, gb.Stops));
     }
 
-    private static string? DiffTextStyle(TextStyle? a, TextStyle? b, string path)
+    private static string? DiffTextStyle(TextStyle? a, TextStyle? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffValue(a.Family, b.Family, At(path, "family"))
-            ?? DiffValue(a.Size, b.Size, At(path, "size"))
-            ?? DiffValue(a.LineHeight, b.LineHeight, At(path, "lineHeight"))
-            ?? DiffValue(a.Weight, b.Weight, At(path, "weight"))
-            ?? DiffList(a.Features, b.Features, At(path, "features"))
-            ?? DiffValue(a.Lang, b.Lang, At(path, "lang"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return DiffValue(a.Family, b.Family, "family")
+            ?? DiffValue(a.Size, b.Size, "size")
+            ?? DiffValue(a.LineHeight, b.LineHeight, "lineHeight")
+            ?? DiffValue(a.Weight, b.Weight, "weight")
+            ?? Prefix("features", DiffList(a.Features, b.Features))
+            ?? DiffValue(a.Lang, b.Lang, "lang");
     }
 
-    private static string? DiffTextStyleOverride(TextStyleOverride? a, TextStyleOverride? b, string path)
+    private static string? DiffTextStyleOverride(TextStyleOverride? a, TextStyleOverride? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffValue(a.Family, b.Family, At(path, "family"))
-            ?? DiffValue(a.Size, b.Size, At(path, "size"))
-            ?? DiffValue(a.LineHeight, b.LineHeight, At(path, "lineHeight"))
-            ?? DiffValue(a.Weight, b.Weight, At(path, "weight"))
-            ?? DiffList(a.Features, b.Features, At(path, "features"))
-            ?? DiffValue(a.Lang, b.Lang, At(path, "lang"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return DiffValue(a.Family, b.Family, "family")
+            ?? DiffValue(a.Size, b.Size, "size")
+            ?? DiffValue(a.LineHeight, b.LineHeight, "lineHeight")
+            ?? DiffValue(a.Weight, b.Weight, "weight")
+            ?? Prefix("features", DiffList(a.Features, b.Features))
+            ?? DiffValue(a.Lang, b.Lang, "lang");
     }
 
-    private static string? DiffUiText(UiText? a, UiText? b, string path)
+    private static string? DiffUiText(UiText? a, UiText? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        var d = DiffValue(a.Text, b.Text, At(path, "content"))
-            ?? DiffTextStyle(a.Style, b.Style, At(path, "style"))
-            ?? DiffValue(a.Verbatim, b.Verbatim, At(path, "verbatim"))
-            ?? DiffValue(a.Wrap, b.Wrap, At(path, "wrap"))
-            ?? DiffValue(a.MaxLines, b.MaxLines, At(path, "maxLines"))
-            ?? DiffValue(a.Overflow, b.Overflow, At(path, "overflow"))
-            ?? DiffValue(a.Align, b.Align, At(path, "align"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        var d = DiffValue(a.Text, b.Text, "content")
+            ?? Prefix("style", DiffTextStyle(a.Style, b.Style))
+            ?? DiffValue(a.Verbatim, b.Verbatim, "verbatim")
+            ?? DiffValue(a.Wrap, b.Wrap, "wrap")
+            ?? DiffValue(a.MaxLines, b.MaxLines, "maxLines")
+            ?? DiffValue(a.Overflow, b.Overflow, "overflow")
+            ?? DiffValue(a.Align, b.Align, "align");
         if (d is not null) return d;
         if (ReferenceEquals(a.Spans, b.Spans)) return null;
-        if (a.Spans is null || b.Spans is null) return Diff(At(path, "spans"), a.Spans, b.Spans);
+        if (a.Spans is null || b.Spans is null) return Diff("spans", a.Spans, b.Spans);
         var max = Math.Max(a.Spans.Count, b.Spans.Count);
         for (var i = 0; i < max; i++)
         {
-            var sp = At(path, $"spans.{i}");
-            if (i >= a.Spans.Count || i >= b.Spans.Count) return Diff(sp, i < a.Spans.Count ? a.Spans[i] : null, i < b.Spans.Count ? b.Spans[i] : null);
+            if (i >= a.Spans.Count || i >= b.Spans.Count)
+                return Diff(string.Create(CultureInfo.InvariantCulture, $"spans.{i}"), i < a.Spans.Count ? a.Spans[i] : null, i < b.Spans.Count ? b.Spans[i] : null);
             var sa = a.Spans[i];
             var sb = b.Spans[i];
-            var sd = DiffValue(sa.Text, sb.Text, At(sp, "text"))
-                ?? DiffTextStyleOverride(sa.Style, sb.Style, At(sp, "style"))
-                ?? DiffValue(sa.Decoration, sb.Decoration, At(sp, "decoration"));
-            if (sd is not null) return sd;
+            var sd = DiffValue(sa.Text, sb.Text, "text")
+                ?? Prefix("style", DiffTextStyleOverride(sa.Style, sb.Style))
+                ?? DiffValue(sa.Decoration, sb.Decoration, "decoration");
+            if (sd is not null) return Prefix("spans", PrefixIndex(i, sd));
         }
         return null;
     }
 
-    private static string? DiffTextInput(UiTextInput? a, UiTextInput? b, string path)
+    private static string? DiffTextInput(UiTextInput? a, UiTextInput? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffValue(a.Value, b.Value, At(path, "value"))
-            ?? DiffTextStyle(a.Style, b.Style, At(path, "style"))
-            ?? DiffValue(a.Placeholder, b.Placeholder, At(path, "placeholder"))
-            ?? DiffValue(a.Multiline, b.Multiline, At(path, "multiline"))
-            ?? DiffValue(a.SelectionColor, b.SelectionColor, At(path, "selectionColor"))
-            ?? DiffValue(a.SelectOnFocus, b.SelectOnFocus, At(path, "selectOnFocus"))
-            ?? DiffDelegate(a.OnChange, b.OnChange, At(path, "onChange"))
-            ?? DiffDelegate(a.OnSubmit, b.OnSubmit, At(path, "onSubmit"))
-            ?? DiffDelegate(a.OnEscape, b.OnEscape, At(path, "onEscape"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return DiffValue(a.Value, b.Value, "value")
+            ?? Prefix("style", DiffTextStyle(a.Style, b.Style))
+            ?? DiffValue(a.Placeholder, b.Placeholder, "placeholder")
+            ?? DiffValue(a.Multiline, b.Multiline, "multiline")
+            ?? DiffValue(a.SelectionColor, b.SelectionColor, "selectionColor")
+            ?? DiffValue(a.SelectOnFocus, b.SelectOnFocus, "selectOnFocus")
+            ?? DiffDelegate(a.OnChange, b.OnChange, "onChange")
+            ?? DiffDelegate(a.OnSubmit, b.OnSubmit, "onSubmit")
+            ?? DiffDelegate(a.OnEscape, b.OnEscape, "onEscape");
     }
 
-    private static string? DiffImage(UiImage? a, UiImage? b, string path)
+    private static string? DiffImage(UiImage? a, UiImage? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
+        if (a is null || b is null) return Diff(string.Empty, a, b);
         var sa = a.Source;
         var sb = b.Source;
-        if (!ReferenceEquals(sa.Texture, sb.Texture)) return Diff(At(path, "source.texture"), sa.Texture, sb.Texture);
-        return DiffValue(sa.WindowTexture, sb.WindowTexture, At(path, "source.windowTexture"))
-            ?? DiffValue(sa.CacheKey, sb.CacheKey, At(path, "source.cacheKey"))
-            ?? DiffValue(sa.Pixels?.Width, sb.Pixels?.Width, At(path, "source.pixels.width"))
-            ?? DiffValue(sa.Pixels?.Height, sb.Pixels?.Height, At(path, "source.pixels.height"))
-            ?? (!ReferenceEquals(sa.Pixels?.Data, sb.Pixels?.Data) ? Diff(At(path, "source.pixels.data"), sa.Pixels?.Data, sb.Pixels?.Data) : null)
-            ?? DiffValue(a.Fit, b.Fit, At(path, "fit"))
-            ?? DiffValue(a.Sampling, b.Sampling, At(path, "sampling"))
-            ?? DiffValue(a.Opaque, b.Opaque, At(path, "opaque"))
-            ?? DiffValue(a.Tint, b.Tint, At(path, "tint"))
-            ?? DiffValue(a.NineSlice, b.NineSlice, At(path, "nineSlice"));
+        if (!ReferenceEquals(sa.Texture, sb.Texture)) return Diff("source.texture", sa.Texture, sb.Texture);
+        return DiffValue(sa.WindowTexture, sb.WindowTexture, "source.windowTexture")
+            ?? DiffValue(sa.CacheKey, sb.CacheKey, "source.cacheKey")
+            ?? DiffValue(sa.Pixels?.Width, sb.Pixels?.Width, "source.pixels.width")
+            ?? DiffValue(sa.Pixels?.Height, sb.Pixels?.Height, "source.pixels.height")
+            ?? (!ReferenceEquals(sa.Pixels?.Data, sb.Pixels?.Data) ? Diff("source.pixels.data", sa.Pixels?.Data, sb.Pixels?.Data) : null)
+            ?? DiffValue(a.Fit, b.Fit, "fit")
+            ?? DiffValue(a.Sampling, b.Sampling, "sampling")
+            ?? DiffValue(a.Opaque, b.Opaque, "opaque")
+            ?? DiffValue(a.Tint, b.Tint, "tint")
+            ?? DiffValue(a.NineSlice, b.NineSlice, "nineSlice");
     }
 
-    private static string? DiffVectorPaths(IReadOnlyList<UiVectorStroke>? a, IReadOnlyList<UiVectorStroke>? b, string path)
+    private static string? DiffVectorPaths(IReadOnlyList<UiVectorStroke>? a, IReadOnlyList<UiVectorStroke>? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
+        if (a is null || b is null) return Diff(string.Empty, a, b);
         var max = Math.Max(a.Count, b.Count);
         for (var i = 0; i < max; i++)
         {
-            var p = At(path, i.ToString(CultureInfo.InvariantCulture));
-            if (i >= a.Count || i >= b.Count) return Diff(p, i < a.Count ? a[i] : null, i < b.Count ? b[i] : null);
+            if (i >= a.Count || i >= b.Count)
+                return Diff(i.ToString(CultureInfo.InvariantCulture), i < a.Count ? a[i] : null, i < b.Count ? b[i] : null);
             var va = a[i];
             var vb = b[i];
-            var d = DiffList(va.Points, vb.Points, At(p, "points"))
-                ?? DiffValue(va.Width, vb.Width, At(p, "width"))
-                ?? DiffValue(va.Color, vb.Color, At(p, "color"))
-                ?? DiffValue(va.Closed, vb.Closed, At(p, "closed"))
-                ?? DiffValue(va.Cap, vb.Cap, At(p, "cap"))
-                ?? DiffValue(va.Curve, vb.Curve, At(p, "curve"));
-            if (d is not null) return d;
+            var d = Prefix("points", DiffList(va.Points, vb.Points))
+                ?? DiffValue(va.Width, vb.Width, "width")
+                ?? DiffValue(va.Color, vb.Color, "color")
+                ?? DiffValue(va.Closed, vb.Closed, "closed")
+                ?? DiffValue(va.Cap, vb.Cap, "cap")
+                ?? DiffValue(va.Curve, vb.Curve, "curve");
+            if (d is not null) return PrefixIndex(i, d);
         }
         return null;
     }
 
-    private static string? DiffPortal(UiPortal? a, UiPortal? b, string path)
+    private static string? DiffPortal(UiPortal? a, UiPortal? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffValue(a.Layer, b.Layer, At(path, "layer"))
-            ?? DiffValue(a.Anchor, b.Anchor, At(path, "anchor"))
-            ?? DiffValue(a.Modal, b.Modal, At(path, "modal"))
-            ?? DiffDelegate(a.OnDismiss, b.OnDismiss, At(path, "onDismiss"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return DiffValue(a.Layer, b.Layer, "layer")
+            ?? DiffValue(a.Anchor, b.Anchor, "anchor")
+            ?? DiffValue(a.Modal, b.Modal, "modal")
+            ?? DiffDelegate(a.OnDismiss, b.OnDismiss, "onDismiss");
     }
 
-    private static string? DiffTooltip(UiTooltip? a, UiTooltip? b, string path)
+    private static string? DiffTooltip(UiTooltip? a, UiTooltip? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffValue(a.Title, b.Title, At(path, "title"))
-            ?? DiffValue(a.Description, b.Description, At(path, "description"))
-            ?? DiffList(a.Data, b.Data, At(path, "data"))
-            ?? DiffValue(a.Shortcut, b.Shortcut, At(path, "shortcut"))
-            ?? DiffValue(a.Reason, b.Reason, At(path, "reason"))
-            ?? DiffValue(a.Doc, b.Doc, At(path, "doc"))
-            ?? DiffValue(a.Placement, b.Placement, At(path, "placement"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return DiffValue(a.Title, b.Title, "title")
+            ?? DiffValue(a.Description, b.Description, "description")
+            ?? Prefix("data", DiffList(a.Data, b.Data))
+            ?? DiffValue(a.Shortcut, b.Shortcut, "shortcut")
+            ?? DiffValue(a.Reason, b.Reason, "reason")
+            ?? DiffValue(a.Doc, b.Doc, "doc")
+            ?? DiffValue(a.Placement, b.Placement, "placement");
     }
 
-    private static string? DiffDrag(UiDrag? a, UiDrag? b, string path)
+    private static string? DiffDrag(UiDrag? a, UiDrag? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffDelegate(a.Payload, b.Payload, At(path, "payload"))
-            ?? DiffDelegate(a.Preview, b.Preview, At(path, "preview"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return DiffDelegate(a.Payload, b.Payload, "payload")
+            ?? DiffDelegate(a.Preview, b.Preview, "preview");
     }
 
-    private static string? DiffDrop(UiDrop? a, UiDrop? b, string path)
+    private static string? DiffDrop(UiDrop? a, UiDrop? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffDelegate(a.Accept, b.Accept, At(path, "accept"))
-            ?? DiffDelegate(a.OnDrop, b.OnDrop, At(path, "onDrop"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return DiffDelegate(a.Accept, b.Accept, "accept")
+            ?? DiffDelegate(a.OnDrop, b.OnDrop, "onDrop");
     }
 
-    private static string? DiffHoverIntent(UiHoverIntent? a, UiHoverIntent? b, string path)
+    private static string? DiffHoverIntent(UiHoverIntent? a, UiHoverIntent? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
-        return DiffValue(a.Delay, b.Delay, At(path, "delay"))
-            ?? DiffValue(a.DuringDrag, b.DuringDrag, At(path, "duringDrag"))
-            ?? DiffValue(a.SafeTriangle, b.SafeTriangle, At(path, "safeTriangle"))
-            ?? DiffDelegate(a.OnIntent, b.OnIntent, At(path, "onIntent"));
+        if (a is null || b is null) return Diff(string.Empty, a, b);
+        return DiffValue(a.Delay, b.Delay, "delay")
+            ?? DiffValue(a.DuringDrag, b.DuringDrag, "duringDrag")
+            ?? DiffValue(a.SafeTriangle, b.SafeTriangle, "safeTriangle")
+            ?? DiffDelegate(a.OnIntent, b.OnIntent, "onIntent");
     }
 
-    private static string? DiffDelegate(Delegate? a, Delegate? b, string path) =>
-        (a is null) == (b is null) ? null : Diff(path, a is null ? null : "<delegate>", b is null ? null : "<delegate>");
+    private static string? DiffDelegate(Delegate? a, Delegate? b, string field) =>
+        (a is null) == (b is null) ? null : Diff(field, a is null ? null : "<delegate>", b is null ? null : "<delegate>");
 
-    private static string? DiffList<T>(IReadOnlyList<T>? a, IReadOnlyList<T>? b, string path)
+    private static string? DiffList<T>(IReadOnlyList<T>? a, IReadOnlyList<T>? b)
     {
         if (ReferenceEquals(a, b)) return null;
-        if (a is null || b is null) return Diff(path, a, b);
+        if (a is null || b is null) return Diff(string.Empty, a, b);
         var max = Math.Max(a.Count, b.Count);
         for (var i = 0; i < max; i++)
         {
-            var p = At(path, i.ToString(CultureInfo.InvariantCulture));
-            if (i >= a.Count || i >= b.Count) return Diff(p, i < a.Count ? a[i] : default, i < b.Count ? b[i] : default);
-            var d = DiffValue(a[i], b[i], p);
-            if (d is not null) return d;
+            if (i >= a.Count || i >= b.Count)
+                return Diff(i.ToString(CultureInfo.InvariantCulture), i < a.Count ? a[i] : default, i < b.Count ? b[i] : default);
+            if (!EqualityComparer<T>.Default.Equals(a[i], b[i]))
+                return Diff(i.ToString(CultureInfo.InvariantCulture), a[i], b[i]);
         }
         return null;
     }
 
-    private static string? DiffValue<T>(T a, T b, string path) =>
-        EqualityComparer<T>.Default.Equals(a, b) ? null : Diff(path, a, b);
+    private static string? DiffValue<T>(T a, T b, string field) =>
+        EqualityComparer<T>.Default.Equals(a, b) ? null : Diff(field, a, b);
 
-    private static string At(string path, string key) =>
-        path.Length == 0 ? key : $"{path}.{key}";
+    private static string? Prefix(string field, string? diff) =>
+        diff is null ? null : diff.StartsWith(':') ? $"{field}{diff}" : $"{field}.{diff}";
+
+    private static string PrefixIndex(int index, string diff) =>
+        diff.StartsWith(':')
+            ? string.Create(CultureInfo.InvariantCulture, $"{index}{diff}")
+            : string.Create(CultureInfo.InvariantCulture, $"{index}.{diff}");
 
     private static string Diff(string path, object? a, object? b) =>
         $"{path}: {ShortText(a)}, not {ShortText(b)}";
@@ -2865,6 +3113,30 @@ public sealed class UiTree
     // ---- Helpers ----
 
     private static double ClampScale(double scale) => Math.Clamp(scale, MinScale, MaxScale);
+
+    private static bool DoubleBitsEqual(double a, double b) =>
+        (double.IsNaN(a) && double.IsNaN(b)) ||
+        BitConverter.DoubleToInt64Bits(a) == BitConverter.DoubleToInt64Bits(b);
+
+    private static bool SameTextureList(List<IGpuTexture?> a, List<IGpuTexture?> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (!ReferenceEquals(a[i], b[i])) return false;
+        }
+        return true;
+    }
+
+    private static bool SameScrollbarList(List<ScrollbarKey> a, List<ScrollbarKey> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (!a[i].Equals(b[i])) return false;
+        }
+        return true;
+    }
 
     private static bool SameKeyList(IReadOnlyList<object?> a, IReadOnlyList<object?> b)
     {

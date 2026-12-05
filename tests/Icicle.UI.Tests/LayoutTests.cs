@@ -424,4 +424,57 @@ public sealed class LayoutTests
         ]);
         Assert.Equal([15.0, 15.0], scrollX.Children.Select(c => c.Height).ToArray());
     }
+
+    [Fact]
+    public void InlineMeasurementCacheHitsRecentSizesAndEvictsLeastRecentlyUsed()
+    {
+        var calls = 0;
+        var leaf = new LayoutNode
+        {
+            Measure = (avail, _) =>
+            {
+                calls++;
+                var w = avail ?? 100.0;
+                return (Math.Min(w, 100.0), w < 50.0 ? 40.0 : 20.0);
+            },
+        };
+
+        static ComputedLayout MeasureAt(LayoutNode child, double width) =>
+            Layout.ComputeLayout(
+                new LayoutNode
+                {
+                    Style = new LayoutStyle { FlexDirection = FlexDirection.Row, Width = width, Height = 100 },
+                    Children = [child],
+                },
+                width,
+                100);
+
+        // Fill 4 inline LRU slots with distinct widths.
+        MeasureAt(leaf, 10);
+        MeasureAt(leaf, 20);
+        MeasureAt(leaf, 30);
+        MeasureAt(leaf, 40);
+        Assert.Equal(4, calls);
+
+        // Touching width 10 promotes it to MRU (making width 20 the LRU) with zero new Measure calls.
+        MeasureAt(leaf, 10);
+        MeasureAt(leaf, 30);
+        MeasureAt(leaf, 40);
+        Assert.Equal(4, calls);
+
+        // 5th distinct width evicts width 20 (LRU).
+        MeasureAt(leaf, 60);
+        Assert.Equal(5, calls);
+
+        // Widths 10, 30, 40, 60 remain cached hits.
+        MeasureAt(leaf, 10);
+        MeasureAt(leaf, 30);
+        MeasureAt(leaf, 40);
+        MeasureAt(leaf, 60);
+        Assert.Equal(5, calls);
+
+        // Width 20 was evicted and must re-measure once.
+        MeasureAt(leaf, 20);
+        Assert.Equal(6, calls);
+    }
 }

@@ -1,14 +1,25 @@
 using System.Collections.Frozen;
 using System.Text.Json.Nodes;
+using Icicle.Core;
 using Icicle.Editor.Inspector;
+using Icicle.Gpu;
 using Icicle.UI;
 
 namespace Icicle.Editor.Assets;
 
-/// <summary>Decoded thumbnail pixel image and stable upload cache key.</summary>
-public sealed record ThumbnailImage(RgbaImage Pixels, string CacheKey)
+/// <summary>Thumbnail image backed by either a shared GPU texture or decoded RGBA pixels and a cache key.</summary>
+public sealed record ThumbnailImage(RgbaImage Pixels, string CacheKey, IGpuTexture? Texture = null)
 {
-    public UiImageSource ToImageSource() => UiImageSource.FromPixels(Pixels, CacheKey);
+    public static ThumbnailImage FromTexture(IGpuTexture texture, string cacheKey)
+    {
+        ArgumentNullException.ThrowIfNull(texture);
+        ArgumentException.ThrowIfNullOrEmpty(cacheKey);
+        return new ThumbnailImage(new RgbaImage((int)texture.Width, (int)texture.Height, []), cacheKey, texture);
+    }
+
+    public UiImageSource ToImageSource() => Texture is not null
+        ? UiImageSource.FromTexture(Texture)
+        : UiImageSource.FromPixels(Pixels, CacheKey);
 }
 
 /// <summary>Lazy per-reference thumbnail cache fed by <c>render.thumbnail</c>.</summary>
@@ -32,6 +43,7 @@ public sealed class AssetThumbnails : IAssetThumbnails
 
     private readonly AppSession _app;
     private readonly Action _changed;
+    private readonly Func<string, IGpuTexture?>? _sharedTexture;
     private readonly int _maxTries;
     private readonly int _retryDelayMs;
     private readonly Dictionary<string, ThumbnailImage?> _images = new(StringComparer.Ordinal);
@@ -43,11 +55,13 @@ public sealed class AssetThumbnails : IAssetThumbnails
         AssetCatalogue assets,
         Action changed,
         int maxTries = DefaultMaxTries,
-        int retryDelayMs = DefaultRetryDelayMs)
+        int retryDelayMs = DefaultRetryDelayMs,
+        Func<string, IGpuTexture?>? sharedTexture = null)
     {
         _app = app ?? throw new ArgumentNullException(nameof(app));
         ArgumentNullException.ThrowIfNull(assets);
         _changed = changed ?? throw new ArgumentNullException(nameof(changed));
+        _sharedTexture = sharedTexture;
         _maxTries = Math.Max(1, maxTries);
         _retryDelayMs = Math.Max(0, retryDelayMs);
 
@@ -79,9 +93,15 @@ public sealed class AssetThumbnails : IAssetThumbnails
         ArgumentNullException.ThrowIfNull(reference);
         if (!_images.TryGetValue(reference, out var image))
         {
+            if (_sharedTexture?.Invoke(reference) is { } shared)
+            {
+                var wrapped = ThumbnailImage.FromTexture(shared, $"thumbnail:{reference}");
+                _images[reference] = wrapped;
+                return wrapped;
+            }
             _images[reference] = null;
             _queue.Enqueue(reference);
-            _ = DrainAsync();
+            EditorAsync.Track(DrainAsync(), "thumbnails.drain");
             return null;
         }
         return image;
@@ -99,14 +119,15 @@ public sealed class AssetThumbnails : IAssetThumbnails
             _images[reference] = image;
             _changed();
         }
-        catch
+        catch (Exception ex)
         {
-            // Keep kind icon when thumbnail rendering fails.
+            // Keep kind icon when thumbnail rendering fails; report unexpected programming errors.
+            EditorAsync.ReportIfUnexpected("thumbnails.draw", ex);
         }
         finally
         {
             _busy = false;
-            if (_queue.Count > 0) _ = DrainAsync();
+            if (_queue.Count > 0) EditorAsync.Track(DrainAsync(), "thumbnails.drain");
         }
     }
 
@@ -115,6 +136,8 @@ public sealed class AssetThumbnails : IAssetThumbnails
         await _app.CallAsync("asset.load", new JsonObject { ["ref"] = reference });
         for (var tries = 1; ; tries++)
         {
+            if (_sharedTexture?.Invoke(reference) is { } shared)
+                return ThumbnailImage.FromTexture(shared, $"thumbnail:{reference}");
             try
             {
                 var answer = await _app.CallAsync("render.thumbnail", new JsonObject
@@ -132,7 +155,7 @@ public sealed class AssetThumbnails : IAssetThumbnails
                 var hash = JsonNodeHelpers.TryGetString(answer["pixelHash"], out var ph) ? ph : string.Empty;
                 return new ThumbnailImage(PngDecoder.DecodeRgba(base64), $"thumbnail:{reference}:{hash}");
             }
-            catch
+            catch (Exception ex) when (tries < _maxTries || ex is IcicleError or InvalidOperationException)
             {
                 var info = await _app.CallAsync("asset.info", new JsonObject { ["ref"] = reference }) as JsonObject;
                 var state = info is not null && JsonNodeHelpers.TryGetString(info["state"], out var s) ? s : null;

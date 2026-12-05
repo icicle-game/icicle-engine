@@ -117,8 +117,29 @@ public sealed class DockView : IDisposable
 
     private readonly record struct DockDrop(DockTarget Target, DockPreview Preview);
 
+    private readonly record struct PanelMemoDeps(
+        DesignTokens Tokens,
+        MessageCatalog Messages,
+        int ContentVersion,
+        int PanelBump) : IEquatable<PanelMemoDeps>
+    {
+        public bool Equals(PanelMemoDeps other) =>
+            ReferenceEquals(Tokens, other.Tokens) &&
+            ReferenceEquals(Messages, other.Messages) &&
+            ContentVersion == other.ContentVersion &&
+            PanelBump == other.PanelBump;
+
+        public override int GetHashCode() =>
+            HashCode.Combine(
+                System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Tokens),
+                System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Messages),
+                ContentVersion,
+                PanelBump);
+    }
+
     private readonly DockOptions _options;
     private readonly Dictionary<string, DockPanel> _panelById = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _panelBoundaryKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TabFit> _fits = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (double X, double Width)> _marks = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _panelVersions = new(StringComparer.Ordinal);
@@ -143,7 +164,10 @@ public sealed class DockView : IDisposable
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         foreach (var panel in options.Panels)
+        {
             _panelById[panel.Spec.Id] = panel;
+            _panelBoundaryKeys[panel.Spec.Id] = $"panel:{panel.Spec.Id}";
+        }
     }
 
     public DockLayout? Layout => _layout;
@@ -209,7 +233,11 @@ public sealed class DockView : IDisposable
 
         string? text;
         try { text = await _options.Store.ReadAsync(); }
-        catch { text = null; }
+        catch (Exception ex)
+        {
+            EditorAsync.ReportIfUnexpectedParseOrIo("dock.load", ex);
+            text = null;
+        }
         if (text is null) return;
 
         _layout = DockModel.ParseLayout(text, _panelById.ContainsKey);
@@ -692,13 +720,7 @@ public sealed class DockView : IDisposable
         }
         if (snapshot is null || _options.Store is null) return;
         var text = DockModel.ToToml(snapshot, meta);
-        _ = WriteQuietlyAsync(_options.Store, text);
-    }
-
-    private static async Task WriteQuietlyAsync(ILayoutStore store, string text)
-    {
-        try { await store.WriteAsync(text); }
-        catch { /* Persisting layout is best-effort. */ }
+        EditorAsync.Track(_options.Store.WriteAsync(text), "dock.save");
     }
 
     private double GroupMin(IEnumerable<string> panels, DockAxis axis)
@@ -1169,12 +1191,19 @@ public sealed class DockView : IDisposable
             OnPointerUp: moreHandlers.OnPointerUp)));
 
         var panelBump = _panelVersions.GetValueOrDefault(shown.Spec.Id);
-        var bodyContent = ctx.Ui is not null
-            ? ctx.Ui.Memo(
-                $"panel:{shown.Spec.Id}",
-                [ctx.Tokens, ctx.Messages, shown.Content.Version, panelBump],
-                () => shown.Content.Build(ctx))
-            : shown.Content.Build(ctx);
+        UiNode bodyContent;
+        if (ctx.Ui is not null)
+        {
+            var memoDeps = new PanelMemoDeps(ctx.Tokens, ctx.Messages, shown.Content.Version, panelBump);
+            bodyContent = ctx.Ui.Memo(
+                _panelBoundaryKeys[shown.Spec.Id],
+                in memoDeps,
+                () => shown.Content.Build(ctx));
+        }
+        else
+        {
+            bodyContent = shown.Content.Build(ctx);
+        }
 
         return new UiNode
         {

@@ -155,24 +155,37 @@ public sealed partial class SceneSession
         try
         {
             var manifest = await _options.Call("host.project") as JsonObject;
-            if (manifest is null || !JsonNodeHelpers.TryGetString(manifest["assets"], out var dir))
+            var nested = manifest?["manifest"] as JsonObject;
+            if (manifest is null ||
+                (!JsonNodeHelpers.TryGetString(manifest["assets"], out var dir) &&
+                 !JsonNodeHelpers.TryGetString(nested?["assets"], out dir)))
+            {
                 return;
+            }
             _assetsDir = dir;
             try { await _options.Assets.PullAsync(); }
-            catch { /* continue even if catalogue pull fails */ }
-            var startScene = JsonNodeHelpers.TryGetString(manifest["startScenePath"], out var sp) ? sp : null;
+            catch (Exception ex) { EditorAsync.ReportIfUnexpected("scene.assets_pull", ex); }
+            var startScene = JsonNodeHelpers.TryGetString(manifest["startScenePath"], out var sp) ||
+                             JsonNodeHelpers.TryGetString(manifest["startScene"], out sp)
+                ? sp
+                : null;
             var initial = ProjectPathOf(_options.StartedFrom?.Invoke(), project) ?? startScene;
             _scene = MakeScene(initial, _options.Undo.Position);
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("scene.start", ex);
             return;
         }
 
         if (_options.Recovery is not null)
         {
             try { _pendingRecovery = await _options.Recovery.ReadAsync(); }
-            catch { _pendingRecovery = null; }
+            catch (Exception ex)
+            {
+                EditorAsync.ReportIfUnexpectedParseOrIo("scene.recovery_read", ex);
+                _pendingRecovery = null;
+            }
         }
         if (_pendingRecovery is not null)
         {
@@ -193,7 +206,7 @@ public sealed partial class SceneSession
         _writing = true;
         _lastWrite = now;
         var at = _options.Undo.Position;
-        _ = WriteRecoveryAsync(at);
+        EditorAsync.Track(WriteRecoveryAsync(at), "scene.recovery_write");
     }
 
     public static bool IsValidScenePath(string path) =>
@@ -368,7 +381,7 @@ public sealed partial class SceneSession
     {
         _recoveredPosition = null;
         if (_options.Recovery is { } rec)
-            _ = SwallowRemoveAsync(rec);
+            EditorAsync.Track(rec.RemoveAsync(), "scene.recovery_remove");
     }
 
     private void Loaded(string? path)
@@ -445,20 +458,15 @@ public sealed partial class SceneSession
                 if (!IsDirty) ForgetRecovery();
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Ignore recovery write failures.
+            EditorAsync.ReportIfUnexpected("scene.recovery_write", ex);
         }
         finally
         {
             _writing = false;
         }
-    }
-
-    private static async Task SwallowRemoveAsync(IRecoveryStore store)
-    {
-        try { await store.RemoveAsync(); }
-        catch { /* ignore cleanup failure */ }
     }
 
     private static string? ProjectPathOf(string? path, string root)

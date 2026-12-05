@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 
 namespace Icicle.UI;
@@ -169,7 +168,7 @@ public sealed record LayoutStyle
 /// <summary>Returns intrinsic <c>(Width, Height)</c> for a node when a dimension is auto or intrinsic.</summary>
 public delegate (double Width, double Height) LayoutMeasure(double? availableWidth, MeasureMode mode);
 
-/// <summary>Input node for <see cref="Layout.ComputeLayout"/>; cached by object identity.</summary>
+/// <summary>Input node for <see cref="Layout.ComputeLayout"/>; cached inline per node instance.</summary>
 public sealed class LayoutNode
 {
     public string? Id { get; init; }
@@ -177,6 +176,10 @@ public sealed class LayoutNode
     public LayoutMeasure? Measure { get; init; }
     public IReadOnlyList<LayoutNode>? Children { get; init; }
     public bool Visible { get; init; } = true;
+
+    internal Layout.InlineMeasureCache MeasureCache;
+    internal LayoutRect? LastParentClip;
+    internal ComputedLayout? LastComputed;
 }
 
 public readonly record struct LayoutRect(double X, double Y, double Width, double Height);
@@ -204,25 +207,88 @@ public static class Layout
 {
     private const double Epsilon = 1e-9;
 
-    private enum SizingMode : byte
+    internal enum SizingMode : byte
     {
         Fit,
         MinContent,
         MaxContent,
     }
 
-    private readonly record struct ContentCacheKey(
+    internal readonly record struct ContentCacheKey(
         double? InnerWidth,
         double? InnerHeight,
         SizingMode Mode,
         bool Exact);
 
-    private sealed record LayoutCacheEntry(LayoutRect? ParentClip, ComputedLayout Computed);
-
-    private sealed class NodeCache
+    internal struct ContentCacheSlot
     {
-        public readonly ConcurrentDictionary<ContentCacheKey, (double Width, double Height)> Content = new();
-        public volatile LayoutCacheEntry? LastLayout;
+        public ContentCacheKey Key;
+        public (double Width, double Height) Value;
+    }
+
+    [InlineArray(InlineCacheCapacity)]
+    internal struct ContentCacheSlots
+    {
+        private ContentCacheSlot _element0;
+    }
+
+    internal const int InlineCacheCapacity = 4;
+
+    internal struct InlineMeasureCache
+    {
+        private ContentCacheSlots _slots;
+        private byte _count;
+
+        public bool TryGet(in ContentCacheKey key, out (double Width, double Height) value)
+        {
+            for (var i = 0; i < _count; i++)
+            {
+                if (_slots[i].Key.Equals(key))
+                {
+                    var entry = _slots[i];
+                    if (i > 0)
+                    {
+                        for (var j = i; j > 0; j--)
+                        {
+                            _slots[j] = _slots[j - 1];
+                        }
+                        _slots[0] = entry;
+                    }
+                    value = entry.Value;
+                    return true;
+                }
+            }
+            value = default;
+            return false;
+        }
+
+        public void Put(in ContentCacheKey key, (double Width, double Height) value)
+        {
+            var limit = _count;
+            for (var i = 0; i < limit; i++)
+            {
+                if (_slots[i].Key.Equals(key))
+                {
+                    for (var j = i; j > 0; j--)
+                    {
+                        _slots[j] = _slots[j - 1];
+                    }
+                    _slots[0] = new ContentCacheSlot { Key = key, Value = value };
+                    return;
+                }
+            }
+
+            var shiftEnd = limit < InlineCacheCapacity ? limit : InlineCacheCapacity - 1;
+            for (var j = shiftEnd; j > 0; j--)
+            {
+                _slots[j] = _slots[j - 1];
+            }
+            _slots[0] = new ContentCacheSlot { Key = key, Value = value };
+            if (limit < InlineCacheCapacity)
+            {
+                _count = (byte)(limit + 1);
+            }
+        }
     }
 
     private sealed class FlexItem
@@ -243,8 +309,6 @@ public static class Layout
         public double? MinCross;
         public double? MaxCross;
     }
-
-    private static readonly ConditionalWeakTable<LayoutNode, NodeCache> Cache = new();
 
     public static Edges ResolveEdges(Edges? edges) => edges ?? Edges.Zero;
 
@@ -318,9 +382,8 @@ public static class Layout
         SizingMode mode,
         bool exact)
     {
-        var nodeCache = Cache.GetOrCreateValue(node);
         var key = new ContentCacheKey(innerWidth, innerHeight, mode, exact);
-        if (nodeCache.Content.TryGetValue(key, out var hit))
+        if (node.MeasureCache.TryGet(in key, out var hit))
         {
             return hit;
         }
@@ -408,7 +471,7 @@ public static class Layout
                 (isRow ? crossSum : mainMax) + pad.Top + pad.Bottom);
         }
 
-        nodeCache.Content[key] = size;
+        node.MeasureCache.Put(in key, size);
         return size;
     }
 
@@ -522,20 +585,20 @@ public static class Layout
         double height,
         LayoutRect? parentClip)
     {
-        var nodeCache = Cache.GetOrCreateValue(node);
-        var last = nodeCache.LastLayout;
+        var last = node.LastComputed;
         if (last is not null &&
-            last.Computed.X == x &&
-            last.Computed.Y == y &&
-            last.Computed.Width == width &&
-            last.Computed.Height == height &&
-            Nullable.Equals(last.ParentClip, parentClip))
+            last.X == x &&
+            last.Y == y &&
+            last.Width == width &&
+            last.Height == height &&
+            Nullable.Equals(node.LastParentClip, parentClip))
         {
-            return last.Computed;
+            return last;
         }
 
         var computed = LayoutFresh(node, x, y, width, height, parentClip);
-        nodeCache.LastLayout = new LayoutCacheEntry(parentClip, computed);
+        node.LastParentClip = parentClip;
+        node.LastComputed = computed;
         return computed;
     }
 

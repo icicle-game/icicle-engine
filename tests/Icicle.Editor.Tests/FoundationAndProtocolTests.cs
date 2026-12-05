@@ -207,6 +207,49 @@ public sealed class FoundationAndProtocolTests
         Assert.Equal("scene.save", ctx.CommandTooltip("scene.save").Title);
     }
 
+    [Fact]
+    public async Task EditorTaskPumpReportsUnexpectedExceptionsAndMarshalsContinuationsToDrainThread()
+    {
+        var reported = new List<EditorAsyncFailure>();
+        var frameRequests = 0;
+        var pump = new EditorTaskPump(f => reported.Add(f), () => Interlocked.Increment(ref frameRequests));
+
+        // 1. Expected boundary errors are non-fatal and ignored.
+        pump.RunBackground(_ => Task.FromCanceled(new CancellationToken(canceled: true)), "poll.canceled");
+        pump.RunBackground(_ => Task.FromException(new IcicleError(IcicleErrorCodes.Disconnected, "bye")), "poll.disconnected");
+        pump.RunBackground(_ => Task.FromException(new IOException("disk")), "poll.io");
+        pump.Drain();
+        Assert.Empty(reported);
+
+        // 2. Synchronous and asynchronous unexpected exceptions are reported with context.
+        pump.RunBackground(_ => throw new NullReferenceException("sync bug"), "sync.op");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int continuationThread = -1;
+        pump.RunBackground(async _ =>
+        {
+            await gate.Task;
+            continuationThread = Environment.CurrentManagedThreadId;
+            throw new NullReferenceException("async bug");
+        }, "async.op");
+
+        gate.SetResult();
+        // Wait briefly for TaskCompletionSource continuation to be posted onto the pump queue.
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (pump.PendingContinuations == 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(5);
+
+        Assert.Equal(-1, continuationThread);
+        var drainThread = Environment.CurrentManagedThreadId;
+        pump.Drain();
+        Assert.Equal(drainThread, continuationThread);
+        Assert.Equal(2, reported.Count);
+        Assert.Equal("sync.op", reported[0].Context);
+        Assert.IsType<NullReferenceException>(reported[0].Exception);
+        Assert.Equal("async.op", reported[1].Context);
+        Assert.IsType<NullReferenceException>(reported[1].Exception);
+        Assert.True(frameRequests > 0);
+    }
+
     private sealed class StubServices(ISelectionStore selection) : IEditorServices
     {
         public ISelectionStore Selection { get; } = selection;

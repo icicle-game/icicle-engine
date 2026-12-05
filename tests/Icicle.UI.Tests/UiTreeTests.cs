@@ -558,4 +558,87 @@ public sealed class UiTreeTests
         Assert.Equal("base", nodeObj["layer"]!.GetValue<string>());
         Assert.Equal("Ctrl+S", nodeObj["tooltip"]!["shortcut"]!.GetValue<string>());
     }
+
+    private readonly record struct PairDeps(int A, int B);
+
+    [Fact]
+    public void BuildBoundaryDiffsDeepPathsWithoutAllocatingPathsForEqualTrees()
+    {
+        static UiNode MakeClone(double width) => new()
+        {
+            Key = "panel",
+            Style = new UiStyle { FlexDirection = FlexDirection.Column, Padding = 4 },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "item",
+                    Role = UiRole.Button,
+                    Name = "Save",
+                    Style = new UiStyle
+                    {
+                        Width = width,
+                        Height = 24,
+                        Background = new UiColor(0.2, 0.3, 0.4, 1.0),
+                        Radius = Radii.All(4),
+                    },
+                    Variants = new UiVariants
+                    {
+                        Hover = new UiPaintStyle { Background = new UiColor(0.3, 0.4, 0.5, 1.0) },
+                    },
+                    States = new UiStates { Selected = false },
+                    Text = new UiText("Save", new TextStyle("ui", 13, 18)),
+                    OnClick = static _ => { },
+                },
+            ],
+        };
+
+        var cachedClone = MakeClone(80);
+        var equalClone = MakeClone(80);
+        var staleClone = MakeClone(96);
+        var returnNode = cachedClone;
+        var deps = new PairDeps(1, 2);
+        var builds = 0;
+
+        var tree = new UiTree(ctx => ctx.Memo("box", in deps, () =>
+        {
+            builds++;
+            return returnNode;
+        }))
+        {
+            CheckBoundaries = true,
+        };
+
+        // Initial build populates memo cache.
+        tree.Build();
+        Assert.Equal(1, builds);
+
+        // Warm up diff path with equal (distinct-instance) clone.
+        returnNode = equalClone;
+        tree.Invalidate();
+        tree.Build();
+        Assert.Equal(2, builds);
+
+        // Verify zero path-string allocations while structurally diffing equal trees.
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 20; i++)
+        {
+            tree.Invalidate();
+            tree.Build();
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(allocated < 4096, $"Expected minimal allocations for 20 equal boundary diffs, got {allocated} bytes.");
+
+        // Stale nested property still reports the exact dotted path.
+        returnNode = staleClone;
+        tree.Invalidate();
+        var ex = Assert.Throws<InvalidOperationException>(() => tree.Build());
+        Assert.Contains("Build Boundary \"box\" is stale at children.0.style.width:", ex.Message, StringComparison.Ordinal);
+
+        // Changing value-type deps updates the boundary without error.
+        deps = new PairDeps(1, 3);
+        tree.Invalidate();
+        tree.Build();
+        Assert.Same(staleClone, tree.Root);
+    }
 }

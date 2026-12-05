@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Editor.I18n;
 using Icicle.UI.Tokens;
@@ -17,6 +16,8 @@ public sealed class FrameStatsOverlay
     public const double CompassSize = 64.0;
     public const double ChromeInset = 8.0;
     private const double IdleFps = 10.0;
+
+    private readonly record struct StatsSyncState(bool Clear, string Key, string? Text, string? Window);
 
     private readonly AppSession _app;
     private readonly string _key;
@@ -63,14 +64,17 @@ public sealed class FrameStatsOverlay
         _lastPoll = now;
         _reading = true;
         var mine = _turn;
-        _ = PollAsync(mine, view);
+        EditorAsync.Track(PollAsync(mine, view), "frame_stats.poll");
     }
 
     public void Hide()
     {
         Stop();
         if (_app.IsSynced(_syncName))
-            _app.Sync(_syncName, "screen.clear", new JsonObject { ["key"] = _key });
+        {
+            var clearState = new StatsSyncState(true, _key, null, null);
+            _app.Sync(_syncName, "screen.clear", in clearState, static s => new JsonObject { ["key"] = s.Key });
+        }
     }
 
     private void Stop()
@@ -128,23 +132,22 @@ public sealed class FrameStatsOverlay
             {
                 var lines = new List<string>(3)
                 {
-                    msg.Format("viewport", "statsFrame",
-                        ("fps", fps.ToString("0", CultureInfo.InvariantCulture)),
-                        ("ms", (1000.0 / fps).ToString("0.0", CultureInfo.InvariantCulture))),
+                    msg.Format("viewport", "statsFrame", "fps", fps, "ms", 1000.0 / fps),
                 };
                 if (_cpuMs.HasValue && !view.Short)
-                    lines.Add(msg.Format("viewport", "statsCpu", ("ms", _cpuMs.Value.ToString("0.0", CultureInfo.InvariantCulture))));
+                    lines.Add(msg.Format("viewport", "statsCpu", "ms", _cpuMs.Value));
                 if (!view.Short && JsonNodeHelpers.TryGetDouble(read["gpuFrameMs"], out var gpuMs))
-                    lines.Add(msg.Format("viewport", "statsGpu", ("ms", gpuMs.ToString("0.0", CultureInfo.InvariantCulture))));
+                    lines.Add(msg.Format("viewport", "statsGpu", "ms", gpuMs));
                 text = string.Join('\n', lines);
             }
 
-            _app.Sync(_syncName, "screen.print", new JsonObject
+            var printState = new StatsSyncState(false, _key, text, view.Window);
+            _app.Sync(_syncName, "screen.print", in printState, static s => new JsonObject
             {
-                ["key"] = _key,
-                ["text"] = text,
+                ["key"] = s.Key,
+                ["text"] = s.Text,
                 ["duration"] = null,
-                ["window"] = view.Window,
+                ["window"] = s.Window,
             });
         }
         finally
@@ -156,6 +159,10 @@ public sealed class FrameStatsOverlay
     private async Task<JsonNode?> TryCallAsync(string method, JsonObject? parameters)
     {
         try { return await _app.CallAsync(method, parameters); }
-        catch { return null; }
+        catch (Exception ex)
+        {
+            EditorAsync.ReportIfUnexpected($"frame_stats:{method}", ex);
+            return null;
+        }
     }
 }

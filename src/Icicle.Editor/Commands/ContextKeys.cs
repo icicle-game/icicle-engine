@@ -111,7 +111,7 @@ public readonly record struct ContextValue
 }
 
 /// <summary>Typed snapshot of all 16 Editor context keys.</summary>
-public sealed record EditorContextSnapshot(
+public readonly record struct EditorContextSnapshot(
     string FocusedPanel = "none",
     bool TextInputFocus = false,
     bool ListFocus = false,
@@ -129,9 +129,11 @@ public sealed record EditorContextSnapshot(
     bool CanUndo = false,
     bool CanRedo = false)
 {
+    public EditorContextSnapshot() : this(FocusedPanel: "none") { }
+
     public Dictionary<string, ContextValue> ToDictionary() => new(16, StringComparer.Ordinal)
     {
-        [ContextKeyNames.FocusedPanel] = FocusedPanel,
+        [ContextKeyNames.FocusedPanel] = FocusedPanel ?? string.Empty,
         [ContextKeyNames.TextInputFocus] = TextInputFocus,
         [ContextKeyNames.ListFocus] = ListFocus,
         [ContextKeyNames.PopupOpen] = PopupOpen,
@@ -140,11 +142,11 @@ public sealed record EditorContextSnapshot(
         [ContextKeyNames.ProjectOpen] = ProjectOpen,
         [ContextKeyNames.SceneOpen] = SceneOpen,
         [ContextKeyNames.SceneDirty] = SceneDirty,
-        [ContextKeyNames.PlayState] = PlayState,
+        [ContextKeyNames.PlayState] = PlayState ?? string.Empty,
         [ContextKeyNames.InputToGame] = InputToGame,
         [ContextKeyNames.SelectionCount] = SelectionCount,
         [ContextKeyNames.Flying] = Flying,
-        [ContextKeyNames.ViewportTool] = ViewportTool,
+        [ContextKeyNames.ViewportTool] = ViewportTool ?? string.Empty,
         [ContextKeyNames.CanUndo] = CanUndo,
         [ContextKeyNames.CanRedo] = CanRedo,
     };

@@ -243,7 +243,7 @@ public sealed class SettingsModal
     }
 
     private void Run(string id, JsonNode? args = null) =>
-        _ = _host.Registry.RunAsync(id, args, CommandSource.Button, interactive: true);
+        EditorAsync.Track(_host.Registry.RunAsync(id, args, CommandSource.Button, interactive: true), $"cmd:{id}");
 
     private void Select(string next)
     {

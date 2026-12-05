@@ -45,14 +45,14 @@ public sealed class GameCode
         if (_polling || now - _polled < AppSession.StatsMs) return;
         _polled = now;
         _polling = true;
-        _ = PollAsync();
+        EditorAsync.Track(PollAsync(), "game_code.poll");
     }
 
     /// <summary>Resolves once <c>main</c> runs current code, reports failure, or exceeds <see cref="GameCodeOptions.BuildWaitMs"/>.</summary>
     public async Task CurrentAsync()
     {
         try { await FollowAsync(); }
-        catch { /* ignore polling failure */ }
+        catch (Exception ex) { EditorAsync.ReportIfUnexpected("game_code.follow", ex); }
         await WaitBuiltAsync();
     }
 
@@ -67,7 +67,7 @@ public sealed class GameCode
                 await WaitBuiltAsync();
                 var app = await FindMainAppAsync();
                 var made = RebuildAsync(app);
-                _building = SwallowAsync(made);
+                _building = EditorAsync.IgnoreForQueueAsync(made);
                 await made;
                 return null;
             })
@@ -80,7 +80,7 @@ public sealed class GameCode
     private async Task PollAsync()
     {
         try { await FollowAsync(); }
-        catch { /* ignore transient poll errors */ }
+        catch (Exception ex) { EditorAsync.ReportIfUnexpected("game_code.poll", ex); }
         finally { _polling = false; }
     }
 
@@ -103,9 +103,10 @@ public sealed class GameCode
         {
             _options.Toast(ce.Toast);
         }
-        catch
+        catch (Exception ex)
         {
             // Another client rebuilt first or main disappeared.
+            EditorAsync.ReportIfUnexpected("game_code.rebuild", ex);
         }
     }
 
@@ -169,9 +170,4 @@ public sealed class GameCode
         Actions: ["project.rebuild"],
         Key: FailedToastKey);
 
-    private static async Task SwallowAsync(Task task)
-    {
-        try { await task; }
-        catch { /* surfaced directly to caller */ }
-    }
 }

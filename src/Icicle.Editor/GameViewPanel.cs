@@ -249,7 +249,7 @@ public sealed class GameViewPanel : IEditorPanel
         if (!_inputToGame) return;
         _inputToGame = false;
         Bump();
-        _ = ReleaseFocusAsync();
+        EditorAsync.Track(ReleaseFocusAsync(), "game_view.release_focus");
     }
 
     /// <summary>Tracks panel size, syncs the Play App's window size and screen layout, updates frame stats, and polls input release.</summary>
@@ -282,19 +282,21 @@ public sealed class GameViewPanel : IEditorPanel
         var fitted = CurrentFit();
         if (area is not null && fitted.WindowWidth > 0 && fitted.WindowHeight > 0)
         {
-            _options.Game.Sync("size:main", "render.set_window_size", new JsonObject
+            var sizeKey = new GameSizeKey(fitted.WindowWidth, fitted.WindowHeight);
+            _options.Game.Sync("size:main", "render.set_window_size", in sizeKey, static k => new JsonObject
             {
                 ["window"] = "main",
-                ["width"] = fitted.WindowWidth,
-                ["height"] = fitted.WindowHeight,
+                ["width"] = k.Width,
+                ["height"] = k.Height,
             });
         }
 
         if (_built is { } b)
         {
             var ratio = (_options.Surface()?.Tree.Scale ?? 1.0) / _scale;
-            _options.Game.Sync("screen:main", "render.set_screen_layout",
-                FrameStatsOverlay.ScreenLayout(b.Tokens, ratio, "main"));
+            var screenKey = new GameScreenKey(ratio, b.Tokens.Size.Toolbar);
+            _options.Game.Sync("screen:main", "render.set_screen_layout", in screenKey,
+                k => FrameStatsOverlay.ScreenLayout(b.Tokens, k.Ratio, "main"));
             if (_showStats)
                 _stats.Frame(now, new FrameStatsView("main", fitted.PictureHeight < ShortStatsHeight, b.Messages));
             else
@@ -303,8 +305,11 @@ public sealed class GameViewPanel : IEditorPanel
 
         if (!_inputToGame || now - _polled < FocusPollMs) return;
         _polled = now;
-        _ = PollInputFocusAsync();
+        EditorAsync.Track(PollInputFocusAsync(), "game_view.poll_focus");
     }
+
+    private readonly record struct GameSizeKey(int Width, int Height);
+    private readonly record struct GameScreenKey(double Ratio, double Toolbar);
 
     /// <summary>Returns the <c>editor.state.gameView</c> snapshot.</summary>
     public EditorGameViewState State() => new(_size, _scale, _showStats);
@@ -455,7 +460,7 @@ public sealed class GameViewPanel : IEditorPanel
             ["width"] = r.Width * k,
             ["height"] = r.Height * k,
         };
-        _ = RequestFocusAsync(rect);
+        EditorAsync.Track(RequestFocusAsync(rect), "game_view.request_focus");
     }
 
     private async Task RequestFocusAsync(JsonObject rect)
@@ -472,9 +477,10 @@ public sealed class GameViewPanel : IEditorPanel
             _polled = double.NegativeInfinity;
             Bump();
         }
-        catch
+        catch (Exception ex)
         {
             // A Host without a native window has no input to hand over.
+            EditorAsync.ReportIfUnexpected("game_view.request_focus", ex);
         }
     }
 
@@ -487,7 +493,7 @@ public sealed class GameViewPanel : IEditorPanel
                 ["appId"] = null,
             });
         }
-        catch { /* headless host */ }
+        catch (Exception ex) { EditorAsync.ReportIfUnexpected("game_view.focus", ex); }
     }
 
     private async Task PollInputFocusAsync()
@@ -505,13 +511,13 @@ public sealed class GameViewPanel : IEditorPanel
                 Bump();
             }
         }
-        catch { /* headless host */ }
+        catch (Exception ex) { EditorAsync.ReportIfUnexpected("game_view.focus", ex); }
     }
 
     private void RunCommand(string id)
     {
         if (_registry is not null)
-            _ = _registry.RunAsync(id, null, CommandSource.Button, interactive: true);
+            EditorAsync.Track(_registry.RunAsync(id, null, CommandSource.Button, interactive: true), $"cmd:{id}");
     }
 
     private void Bump()

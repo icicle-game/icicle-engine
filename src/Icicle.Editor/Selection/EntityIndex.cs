@@ -145,10 +145,7 @@ public sealed class EntityIndexReader
     private async Task<EntityIndex> RunSerialAsync(Task<EntityIndex>? before, int structure)
     {
         if (before is not null)
-        {
-            try { await before; }
-            catch { /* start clean after prior failure */ }
-        }
+            await EditorAsync.IgnoreForQueueAsync(before);
         try
         {
             var next = await RereadAsync(structure);
@@ -157,7 +154,7 @@ public sealed class EntityIndexReader
             _changed?.Invoke(prev, next);
             return next;
         }
-        catch
+        catch (Exception)
         {
             _rows = null;
             throw;
@@ -177,11 +174,20 @@ public sealed class EntityIndexReader
         {
             rowsTask = ReadAllRowsAsync();
         }
-        var orderTask = _call("world.hierarchy", null);
-        await Task.WhenAll(rowsTask, orderTask);
-
-        var map = rowsTask.Result;
-        var order = WorldCache.ReadOrder((orderTask.Result as JsonObject)?["order"]);
+        Dictionary<ulong, Row> map;
+        ImmutableArray<ulong> order;
+        if (_cache.HasHierarchy)
+        {
+            order = _cache.Hierarchy;
+            map = await rowsTask;
+        }
+        else
+        {
+            var orderTask = _call("world.hierarchy", null);
+            await Task.WhenAll(rowsTask, orderTask);
+            map = rowsTask.Result;
+            order = WorldCache.ReadHierarchyOrder(orderTask.Result as JsonObject);
+        }
         _rows = (structure, map);
         return BuildIndex(map, order);
     }
@@ -240,8 +246,9 @@ public sealed class EntityIndexReader
             {
                 read = await _call("world.get_components", new JsonObject { ["entity"] = entity }) as JsonObject;
             }
-            catch
+            catch (Exception ex)
             {
+                EditorAsync.ReportIfUnexpected("entity_index.get_components", ex);
                 read = null;
             }
             return (entity, read);

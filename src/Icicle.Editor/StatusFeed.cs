@@ -243,6 +243,10 @@ public sealed partial class StatusFeed : IStatusFeedSnapshot
     private static async Task<JsonNode?> TryCallAsync(Func<Task<JsonNode?>> call)
     {
         try { return await call(); }
-        catch { return null; }
+        catch (Exception ex)
+        {
+            EditorAsync.ReportIfUnexpected("status_feed.poll", ex);
+            return null;
+        }
     }
 }

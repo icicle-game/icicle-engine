@@ -7,6 +7,20 @@ namespace Icicle.Core.Protocol;
 /// <summary>Transport delegate carrying raw JSON-RPC 2.0 request/response strings (<see langword="null"/> for notifications).</summary>
 public delegate Task<string?> ProtocolSend(string message, CancellationToken cancellationToken = default);
 
+/// <summary>Direct in-process JSON-RPC transport bypassing string serialization and parsing round-trips.</summary>
+public interface IInProcessRpcTransport
+{
+    /// <summary>Invokes <paramref name="method"/> directly with <paramref name="parameters"/> and returns the result node.</summary>
+    Task<JsonNode?> CallNodeAsync(string method, JsonNode? parameters = null, CancellationToken cancellationToken = default);
+}
+
+/// <summary>In-process JSON-RPC transport exposing a monotonic change version so local callers skip redundant idle polls.</summary>
+public interface IVersionedRpcTransport : IInProcessRpcTransport
+{
+    /// <summary>Monotonic stamp advancing when the target App steps, mutates via RPC or World changes, writes logs, or is replaced.</summary>
+    long ChangeVersion { get; }
+}
+
 public sealed record InspectionServeOptions(
     bool ReadOnly = false,
     Action<string>? Notify = null,
@@ -47,6 +61,44 @@ public sealed class InspectionServer
     private readonly App _app;
     private readonly Dictionary<string, RegistryEntry<InspectionMethodDefinition>> _entries;
     private readonly Dictionary<string, InspectionMethodDefinition> _methods;
+    private long _changeVersion = 1;
+
+    private sealed class DirectServerTransport(
+        InspectionServer server,
+        InspectionServeOptions opts,
+        InspectionConnection conn) : IVersionedRpcTransport
+    {
+        private ProtocolSend? _raw;
+
+        public long ChangeVersion => server.ChangeVersion;
+
+        public Task<JsonNode?> CallNodeAsync(string method, JsonNode? parameters = null, CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(method);
+            JsonObject paramObj;
+            if (parameters is null)
+            {
+                paramObj = new JsonObject();
+            }
+            else if (parameters is JsonObject po)
+            {
+                paramObj = po;
+            }
+            else
+            {
+                return Task.FromException<JsonNode?>(IcicleError.InvalidParams("", "must be an object"));
+            }
+            return server.InvokeDirectAsync(method, paramObj, opts, conn, cancellationToken);
+        }
+
+        public Task<string?> SendRawAsync(string message, CancellationToken cancellationToken = default)
+        {
+            _raw ??= WrapJsonRpc((method, parameters) =>
+                new ValueTask<JsonNode?>(server.InvokeMethodCoreAsync(method, parameters, opts, conn)),
+                opts.CancellationToken);
+            return _raw(message, cancellationToken);
+        }
+    }
 
     public InspectionServer(App app)
     {
@@ -60,14 +112,40 @@ public sealed class InspectionServer
         _app = app;
         _entries = entries.ToDictionary(static e => e.Id, StringComparer.Ordinal);
         _methods = entries.ToDictionary(static e => e.Id, static e => e.Value, StringComparer.Ordinal);
-        app.OnStep(() => PollSubscriptions(app));
+        app.OnStep(() =>
+        {
+            Interlocked.Increment(ref _changeVersion);
+            PollSubscriptions(app);
+        });
+        var prevObserve = app.World.Observe;
+        app.World.Observe = (kind, entity, components) =>
+        {
+            prevObserve?.Invoke(kind, entity, components);
+            Interlocked.Increment(ref _changeVersion);
+        };
     }
 
     public App App => _app;
     public IReadOnlyDictionary<string, InspectionMethodDefinition> Methods => _methods;
 
-    /// <summary>Builds a <see cref="ProtocolSend"/> handler over this server with the requested options.</summary>
+    /// <summary>Monotonic stamp combining RPC/step/structural mutations, log cursor, and world tick.</summary>
+    public long ChangeVersion => unchecked(Volatile.Read(ref _changeVersion) + _app.Log.End + _app.World.Tick);
+
+    /// <summary>Explicitly advances <see cref="ChangeVersion"/>.</summary>
+    public void BumpChangeVersion() => Interlocked.Increment(ref _changeVersion);
+
+    /// <summary>Creates a direct in-process transport bypassing JSON string serialization and parsing.</summary>
+    public IVersionedRpcTransport CreateDirectTransport(InspectionServeOptions? options = null) =>
+        CreateDirectAdapter(options);
+
+    /// <summary>Builds a wire JSON-RPC <see cref="ProtocolSend"/> handler over this server with the requested options.</summary>
     public ProtocolSend CreateHandler(InspectionServeOptions? options = null)
+    {
+        var adapter = CreateDirectAdapter(options);
+        return (message, ct) => adapter.SendRawAsync(message, ct);
+    }
+
+    private DirectServerTransport CreateDirectAdapter(InspectionServeOptions? options)
     {
         var opts = options ?? new InspectionServeOptions();
         var conn = new InspectionConnection(
@@ -84,40 +162,74 @@ public sealed class InspectionServer
                     opts.Notify(JsonUtil.ToCompactJson(notif));
                 },
             opts.CancellationToken);
+        return new DirectServerTransport(this, opts, conn);
+    }
 
-        return WrapJsonRpc(async (method, parameters) =>
+    private async Task<JsonNode?> InvokeDirectAsync(
+        string method,
+        JsonObject parameters,
+        InspectionServeOptions opts,
+        InspectionConnection conn,
+        CancellationToken callToken)
+    {
+        try
         {
-            if (_app.Stepping)
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.Busy,
-                    "The App is in the middle of a Step.",
-                    hint: "Inspection Methods run between Steps; call them from outside Systems.");
-            }
-            if (!_methods.TryGetValue(method, out var def))
-                throw IcicleError.UnknownMethod(method, _methods.Keys);
+            if (opts.CancellationToken.IsCancellationRequested || callToken.IsCancellationRequested)
+                throw new IcicleError(IcicleErrorCodes.Disconnected, "This connection has ended.");
+            var result = await InvokeMethodCoreAsync(method, parameters, opts, conn).ConfigureAwait(false);
+            return result is { Parent: not null } ? result.DeepClone() : result;
+        }
+        catch (IcicleError)
+        {
+            throw;
+        }
+        catch (OperationCanceledException ex)
+        {
+            throw new IcicleError(IcicleErrorCodes.Disconnected, "This connection has ended.", innerException: ex);
+        }
+        catch (Exception ex)
+        {
+            throw new IcicleError(IcicleErrorCodes.MethodFailed, $"Method \"{method}\" failed: {ex.Message}", innerException: ex);
+        }
+    }
 
-            var effect = InspectionEffectExtensions.CallEffect(def.Effect, def.WriteParams, parameters);
-            try
+    private async Task<JsonNode?> InvokeMethodCoreAsync(
+        string method,
+        JsonObject parameters,
+        InspectionServeOptions opts,
+        InspectionConnection conn)
+    {
+        if (_app.Stepping)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.Busy,
+                "The App is in the middle of a Step.",
+                hint: "Inspection Methods run between Steps; call them from outside Systems.");
+        }
+        if (!_methods.TryGetValue(method, out var def))
+            throw IcicleError.UnknownMethod(method, _methods.Keys);
+
+        var effect = InspectionEffectExtensions.CallEffect(def.Effect, def.WriteParams, parameters);
+        try
+        {
+            return await RunMethodAsync(
+                def.Id,
+                def.Effect,
+                def.WriteParams,
+                def.ParamsSchema,
+                parameters,
+                opts.ReadOnly,
+                () => def.InvokeAsync(parameters, new InspectionContext(_app, conn))).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (effect != InspectionEffect.Read)
             {
-                return await RunMethodAsync(
-                    def.Id,
-                    def.Effect,
-                    def.WriteParams,
-                    def.ParamsSchema,
-                    parameters,
-                    opts.ReadOnly,
-                    () => def.InvokeAsync(parameters, new InspectionContext(_app, conn))).ConfigureAwait(false);
+                Interlocked.Increment(ref _changeVersion);
+                PollSubscriptions(_app);
+                _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
             }
-            finally
-            {
-                if (effect != InspectionEffect.Read)
-                {
-                    PollSubscriptions(_app);
-                    _app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
-                }
-            }
-        }, opts.CancellationToken);
+        }
     }
 
     public Task<string?> HandleMessageAsync(string message, InspectionServeOptions? options = null) =>

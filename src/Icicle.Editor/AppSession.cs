@@ -25,10 +25,19 @@ public sealed class AppSession
     /// <summary>Milliseconds between cached <c>render.view_info</c> reads and frame stats polling.</summary>
     public const double StatsMs = 250.0;
 
+    private abstract class SyncSlot;
+
+    private sealed class TypedSyncSlot<TState>(TState value) : SyncSlot
+        where TState : struct, IEquatable<TState>
+    {
+        public TState Value = value;
+    }
+
     private readonly AppSessionOptions _options;
     private readonly List<Action> _replacedListeners = [];
     private readonly Dictionary<string, Task<JsonNode?>> _facts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _sent = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SyncSlot> _typedSent = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (double At, Task<JsonNode?> Answer)> _views = new(StringComparer.Ordinal);
 
     private ProtocolClient? _client;
@@ -38,11 +47,12 @@ public sealed class AppSession
     public WorldCache Cache { get; }
     public UndoStack Undo { get; }
     public EntityIndex? LastIndex => _entities.Last;
+    public long? ChangeVersion => EnsureClient().ChangeVersion;
 
     public AppSession(AppSessionOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
-        Cache = new WorldCache(CallAsync, options.Changed, HandleReplaced);
+        Cache = new WorldCache(CallAsync, options.Changed, HandleReplaced, () => ChangeVersion);
         _entities = CreateReader();
         Undo = new UndoStack(ApplyOpsAsync, options.Selection, options.Files);
     }
@@ -57,14 +67,14 @@ public sealed class AppSession
         if (method != "render.view_info")
             return SendAsync(method, parameters);
 
-        var key = JsonUtil.ToCompactJson(parameters ?? new JsonObject());
+        var key = parameters is null || parameters.Count == 0 ? "{}" : JsonUtil.ToCompactJson(parameters);
         if (_views.TryGetValue(key, out var last) && _options.Now() - last.At < StatsMs)
             return last.Answer;
 
         var answer = SendAsync(method, parameters);
         var entry = (_options.Now(), answer);
         _views[key] = entry;
-        _ = EvictOnFailureAsync(_views, key, answer);
+        EditorAsync.Track(EvictOnFailureAsync(_views, key, answer), "app.view_info.evict");
         return answer;
     }
 
@@ -73,8 +83,8 @@ public sealed class AppSession
     /// <summary>Flushes any in-flight pull plus one fresh pull before returning the current <see cref="EntityIndex"/>.</summary>
     public async Task<EntityIndex> CurrentAsync()
     {
-        await Cache.PullAsync();
-        await Cache.PullAsync();
+        await Cache.PullAsync(force: true);
+        await Cache.PullAsync(force: true);
         return await _entities.IndexAsync();
     }
 
@@ -86,8 +96,41 @@ public sealed class AppSession
             return known;
         var read = CallAsync(method);
         _facts[method] = read;
-        _ = EvictFactOnFailureAsync(method, read);
+        EditorAsync.Track(EvictFactOnFailureAsync(method, read), $"app.once.evict:{method}");
         return read;
+    }
+
+    /// <summary>Sends a state-sync call only when <paramref name="state"/> changed, avoiding <see cref="JsonObject"/> allocation on idle frames.</summary>
+    public void Sync<TState>(string key, string method, in TState state, Func<TState, JsonObject> buildParams)
+        where TState : struct, IEquatable<TState>
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        ArgumentException.ThrowIfNullOrEmpty(method);
+        ArgumentNullException.ThrowIfNull(buildParams);
+        if (_typedSent.TryGetValue(key, out var raw) && raw is TypedSyncSlot<TState> slot)
+        {
+            if (slot.Value.Equals(state))
+                return;
+            slot.Value = state;
+        }
+        else
+        {
+            _typedSent[key] = new TypedSyncSlot<TState>(state);
+        }
+        _sent.Remove(key);
+        EditorAsync.Track(CallAsync(method, buildParams(state)), $"sync:{method}");
+    }
+
+    /// <summary>Records <paramref name="state"/> as already sent for <paramref name="key"/> without allocating JSON.</summary>
+    public void Assume<TState>(string key, in TState state)
+        where TState : struct, IEquatable<TState>
+    {
+        ArgumentException.ThrowIfNullOrEmpty(key);
+        if (_typedSent.TryGetValue(key, out var raw) && raw is TypedSyncSlot<TState> slot)
+            slot.Value = state;
+        else
+            _typedSent[key] = new TypedSyncSlot<TState>(state);
+        _sent.Remove(key);
     }
 
     /// <summary>Sends a state-sync call only when <paramref name="parameters"/> changed since the last send for <paramref name="key"/>.</summary>
@@ -98,18 +141,20 @@ public sealed class AppSession
         var text = JsonUtil.ToCompactJson(parameters);
         if (_sent.TryGetValue(key, out var prev) && string.Equals(prev, text, StringComparison.Ordinal))
             return;
+        _typedSent.Remove(key);
         _sent[key] = text;
-        _ = SwallowCallAsync(method, parameters);
+        EditorAsync.Track(CallAsync(method, parameters), $"sync:{method}");
     }
 
     public void Assume(string key, JsonObject parameters)
     {
         ArgumentException.ThrowIfNullOrEmpty(key);
         ArgumentNullException.ThrowIfNull(parameters);
+        _typedSent.Remove(key);
         _sent[key] = JsonUtil.ToCompactJson(parameters);
     }
 
-    public bool IsSynced(string key) => _sent.ContainsKey(key);
+    public bool IsSynced(string key) => _typedSent.ContainsKey(key) || _sent.ContainsKey(key);
 
     public void OnReplaced(Action listener)
     {
@@ -125,11 +170,14 @@ public sealed class AppSession
         HandleReplaced();
     }
 
+    private ProtocolClient EnsureClient() =>
+        _client ??= new ProtocolClient(_options.Connect(_options.Id));
+
     private Task<JsonNode?> SendAsync(string method, JsonObject? parameters)
     {
-        _client ??= new ProtocolClient(_options.Connect(_options.Id));
+        var client = EnsureClient();
         var converted = parameters is null ? null : SelectionIds.WithEntityRefs(parameters) as JsonObject;
-        return _client.CallAsync(method, converted);
+        return client.CallAsync(method, converted);
     }
 
     private async Task<IReadOnlyList<JsonObject>> ApplyOpsAsync(IReadOnlyList<JsonObject> ops)
@@ -164,6 +212,7 @@ public sealed class AppSession
         _entities = CreateReader();
         _facts.Clear();
         _sent.Clear();
+        _typedSent.Clear();
         _views.Clear();
         foreach (var fn in _replacedListeners) fn();
     }
@@ -171,8 +220,9 @@ public sealed class AppSession
     private async Task EvictFactOnFailureAsync(string method, Task<JsonNode?> task)
     {
         try { await task; }
-        catch
+        catch (Exception)
         {
+            // Caller awaiting the returned task observes the failure; evict cached faulted entry.
             if (_facts.TryGetValue(method, out var cur) && ReferenceEquals(cur, task))
                 _facts.Remove(method);
         }
@@ -184,16 +234,11 @@ public sealed class AppSession
         Task<JsonNode?> task)
     {
         try { await task; }
-        catch
+        catch (Exception)
         {
+            // Caller awaiting the returned task observes the failure; evict cached faulted entry.
             if (map.TryGetValue(key, out var cur) && ReferenceEquals(cur.Answer, task))
                 map.Remove(key);
         }
-    }
-
-    private async Task SwallowCallAsync(string method, JsonObject parameters)
-    {
-        try { await CallAsync(method, parameters); }
-        catch { /* fire-and-forget render state sync */ }
     }
 }

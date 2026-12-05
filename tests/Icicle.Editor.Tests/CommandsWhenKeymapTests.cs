@@ -385,4 +385,68 @@ public sealed class CommandsWhenKeymapTests
         Assert.False(manager.IsRebound("scene.save"));
         Assert.Equal<string>(["Ctrl+S"], manager.KeysOf(registry.Get("scene.save")!));
     }
+
+    [Fact]
+    public void WhenClauseCompiledAstMatchesDictionaryAndAllocatesZeroOnStructSnapshot()
+    {
+        var snap = new EditorContextSnapshot(
+            FocusedPanel: "viewport",
+            TextInputFocus: false,
+            ListFocus: false,
+            PopupOpen: false,
+            ModalOpen: false,
+            Gesture: false,
+            ProjectOpen: true,
+            SceneOpen: true,
+            SceneDirty: true,
+            PlayState: "paused",
+            InputToGame: false,
+            SelectionCount: 2,
+            Flying: true,
+            ViewportTool: "scale",
+            CanUndo: true,
+            CanRedo: false);
+        var dict = snap.ToDictionary();
+
+        string[] clauses =
+        [
+            "sceneOpen",
+            "!textInputFocus",
+            "canUndo && !canRedo",
+            "canRedo || flying",
+            "focusedPanel == 'viewport' && playState != 'running'",
+            "focusedPanel != 'hierarchy' && viewportTool == 'scale'",
+            "(popupOpen || modalOpen) || (projectOpen && sceneDirty && selectionCount >= 2)",
+            "selectionCount > 1 && selectionCount < 5 && selectionCount <= 2",
+            "!(gesture || listFocus || inputToGame)",
+            "unknownKey",
+            "!unknownKey",
+            "unknownKey == 'x'",
+            "unknownKey != 'x'",
+            "focusedPanel",
+            "selectionCount",
+        ];
+
+        foreach (var src in clauses)
+        {
+            var compiled = WhenClause.Parse(src);
+            var expected = compiled.Evaluate(dict);
+            Assert.Equal(expected, compiled.Evaluate(in snap));
+            Assert.Equal(expected, WhenClause.Holds(src, in snap));
+        }
+
+        // Default parameterless struct constructor preserves documented default strings.
+        var defaults = new EditorContextSnapshot();
+        Assert.True(WhenClause.Holds("focusedPanel == 'none' && playState == 'stopped' && viewportTool == 'move'", in defaults));
+
+        // Zero heap allocations when evaluating cached compiled clauses over struct snapshot.
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++)
+        {
+            foreach (var src in clauses)
+                _ = WhenClause.Holds(src, in snap);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0L, allocated);
+    }
 }

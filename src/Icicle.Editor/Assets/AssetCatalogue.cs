@@ -254,8 +254,9 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
                 }
                 return found;
             }
-            catch
+            catch (Exception ex)
             {
+                EditorAsync.ReportIfUnexpected("assets.refs", ex);
                 return [];
             }
         });
@@ -275,8 +276,9 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
         {
             found = await _main.CallAsync("asset.resolve", new JsonObject { ["ref"] = text.Trim() }) as JsonObject;
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("assets.ref_from", ex);
             return null;
         }
         if (found is null) return null;
@@ -315,9 +317,10 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
                 return named.Ref;
             if (made.Count == 1) return made[0].Ref;
         }
-        catch
+        catch (Exception ex)
         {
             // Fall through to whole-file mapping.
+            EditorAsync.ReportIfUnexpected("assets.sub_asset", ex);
         }
         var whole = AssetOf(path);
         return whole is not null && string.Equals(whole.Kind, kind, StringComparison.Ordinal)
@@ -349,7 +352,11 @@ public sealed class AssetCatalogue : IAssetCatalogue, IAssetFileSource
         ArgumentNullException.ThrowIfNull(ctx);
         IReadOnlyList<string> refs;
         try { refs = await RefsOfAsync(kind); }
-        catch { refs = []; }
+        catch (Exception ex)
+        {
+            EditorAsync.ReportIfUnexpected("assets.pick_refs", ex);
+            refs = [];
+        }
 
         var items = new List<QuickPickItem<string?>>(refs.Count + 1)
         {

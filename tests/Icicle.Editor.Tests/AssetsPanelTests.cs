@@ -12,6 +12,7 @@ using Icicle.Editor.Menus;
 using Icicle.Editor.Selection;
 using Icicle.Editor.Themes;
 using Icicle.Editor.Undo;
+using Icicle.Gpu;
 using Icicle.UI;
 using Icicle.UI.Icons;
 using Icicle.UI.Tokens;
@@ -489,6 +490,60 @@ public sealed class AssetsPanelTests
         // App replacement clears cache
         main.Forget();
         Assert.Null(thumbs.Get("icicle.material:assets/mat.material"));
+    }
+
+    private sealed class FakeGpuTexture(uint width, uint height) : IGpuTexture
+    {
+        public string Label { get; set; } = "fake-thumb";
+        public uint Width { get; } = width;
+        public uint Height { get; } = height;
+        public uint DepthOrArrayLayers => 1;
+        public uint MipLevelCount => 1;
+        public uint SampleCount => 1;
+        public GpuTextureDimension Dimension => GpuTextureDimension.D2;
+        public GpuTextureFormat Format => GpuTextureFormat.Rgba8Unorm;
+        public GpuTextureUsage Usage => GpuTextureUsage.TextureBinding;
+        public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null) => throw new NotSupportedException();
+        public void Destroy() { }
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task AssetThumbnailsReusesSharedGpuTextureWithoutPngRpcRoundTrip()
+    {
+        var rpcCalls = 0;
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, _) =>
+            {
+                if (method == "asset.kinds") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetKindsResponse());
+                if (method == "asset.importers") return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetImportersResponse());
+                if (method == "asset.file_changes") return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() });
+                if (method == "asset.list")
+                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.AssetListResponse(["assets/tex.png"]));
+                if (method == "render.thumbnail")
+                    rpcCalls++;
+                return Task.FromResult<JsonNode?>(new JsonObject());
+            },
+        };
+
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var cat = new AssetCatalogue(main);
+        await cat.PullAsync();
+
+        var shared = new FakeGpuTexture(64, 64);
+        var thumbs = new AssetThumbnails(
+            main,
+            cat,
+            () => { },
+            sharedTexture: r => r == "icicle.texture:assets/tex.png" ? shared : null);
+
+        var img = thumbs.Get("icicle.texture:assets/tex.png");
+        Assert.NotNull(img);
+        Assert.Same(shared, img!.Texture);
+        Assert.Same(shared, img.ToImageSource().Texture);
+        Assert.Equal(0, rpcCalls);
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Icicle.UI.Tokens;
 
 namespace Icicle.UI;
@@ -14,6 +15,22 @@ public sealed class UiAnimationStore
     private const double MaxDt = 1.0 / 15.0;
     private const double ColorEpsilon = 0.5 / 255.0;
     private const string PresenceSlot = "motion:presence";
+    private static readonly ConcurrentDictionary<string, string> CustomSlots = new(StringComparer.Ordinal);
+
+    private static string SlotOf(string prop) => prop switch
+    {
+        "outline" => "motion:outline",
+        "background" => "motion:background",
+        "border" => "motion:border",
+        "opacity" => "motion:opacity",
+        "color" => "motion:color",
+        "x" => "motion:x",
+        "y" => "motion:y",
+        "width" => "motion:width",
+        "height" => "motion:height",
+        "presence" => PresenceSlot,
+        _ => CustomSlots.GetOrAdd(prop, static p => $"motion:{p}"),
+    };
 
     private sealed class DampedChannel
     {
@@ -85,7 +102,7 @@ public sealed class UiAnimationStore
     /// <summary>Exponentially damps <paramref name="prop"/> toward <paramref name="target"/> at rate <paramref name="lambda"/>/s.</summary>
     public double Damp(string id, string prop, double target, double lambda, double epsilon = ColorEpsilon)
     {
-        var slot = $"motion:{prop}";
+        var slot = SlotOf(prop);
         var ch = _state.Get<DampedChannel>(id, slot);
         if (ch is null)
         {
@@ -112,7 +129,7 @@ public sealed class UiAnimationStore
     /// <summary>Exponentially damps a color through Oklab; appearing or disappearing colors fade alpha keeping hue.</summary>
     public UiColor? DampColor(string id, string prop, UiColor? target, double lambda)
     {
-        var slot = $"motion:{prop}";
+        var slot = SlotOf(prop);
         var ch = _state.Get<DampedColorChannel>(id, slot);
         if (ch is null)
         {
@@ -234,7 +251,7 @@ public sealed class UiAnimationStore
     /// <summary>Analytically steps a unit-mass spring toward <paramref name="target"/>, preserving velocity on retarget.</summary>
     public double Spring(string id, string prop, double target, UiSpring spring, double epsilon = 0.01)
     {
-        var slot = $"motion:{prop}";
+        var slot = SlotOf(prop);
         var ch = _state.Get<SpringChannel>(id, slot);
         if (ch is null)
         {

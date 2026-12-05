@@ -620,7 +620,7 @@ public sealed class ConsolePanel : IEditorPanel
                 ],
                 OnClick = off
                     ? null
-                    : e => { _ = _registry?.RunAsync("console.source", new JsonObject { ["source"] = wire }, CommandSource.Button, interactive: false); },
+                    : e => EditorAsync.Track(_registry?.RunAsync("console.source", new JsonObject { ["source"] = wire }, CommandSource.Button, interactive: false), "cmd:console.source"),
             };
         }
 
@@ -645,7 +645,7 @@ public sealed class ConsolePanel : IEditorPanel
                 Key: "console-clear",
                 Icon: IconName.Delete,
                 Tooltip: ctx.CommandTooltip("console.clear"),
-                OnClick: e => { _ = _registry?.RunAsync("console.clear", null, CommandSource.Button, interactive: false); })),
+                OnClick: e => EditorAsync.Track(_registry?.RunAsync("console.clear", null, CommandSource.Button, interactive: false), "cmd:console.clear"))),
         ];
     }
 

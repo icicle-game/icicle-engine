@@ -80,7 +80,7 @@ public sealed class PlaySession
         _polled = now;
         _polling = true;
         var asked = _state;
-        _ = PollClockAsync(asked);
+        EditorAsync.Track(PollClockAsync(asked), "play.poll_clock");
     }
 
     public void Register(EditorCommandRegistry registry)
@@ -220,8 +220,9 @@ public sealed class PlaySession
                 _options.Changed();
             }
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("play.poll_clock", ex);
             if (!_busy) SetState(PlayState.Stopped);
         }
         finally

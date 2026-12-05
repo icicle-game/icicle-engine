@@ -410,7 +410,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
         {
             _confirming = false;
             _draft = null;
-            _ = _host.RunAsync("view.delete-theme", new JsonObject { ["id"] = d.Id });
+            EditorAsync.Track(_host.RunAsync("view.delete-theme", new JsonObject { ["id"] = d.Id }), "cmd:view.delete-theme");
             Bump();
         }
         var title = msg.Format("themeEditor", "deleteTitle", ("name", d.Name));
@@ -627,7 +627,7 @@ public sealed class ThemeEditorPanel : IEditorPanel
             Style = new UiStyle { FlexDirection = FlexDirection.Row, Padding = Edges.Symmetric(4.0, t.Size.Pad.Panel) },
             Children =
             [
-                ActionButton(t, "add-override", msg.Get("themeEditor", "addOverride"), () => _ = AddOverrideAsync()),
+                ActionButton(t, "add-override", msg.Get("themeEditor", "addOverride"), () => EditorAsync.Track(AddOverrideAsync(), "theme.add_override")),
             ],
         });
 
@@ -729,10 +729,10 @@ public sealed class ThemeEditorPanel : IEditorPanel
             }));
         }
         actionChildren.Add(ActionButton(t, "revert", msg.Get("common", "revert"), Revert, disabled: !dirty));
-        actionChildren.Add(ActionButton(t, "save-as", msg.Get("common", "saveAs"), () => _ = SaveAsAsync(), primary: builtin));
+        actionChildren.Add(ActionButton(t, "save-as", msg.Get("common", "saveAs"), () => EditorAsync.Track(SaveAsAsync(), "theme.save_as"), primary: builtin));
         if (!builtin)
         {
-            actionChildren.Add(ActionButton(t, "save", msg.Get("common", "save"), () => _ = SaveAsync(), primary: true));
+            actionChildren.Add(ActionButton(t, "save", msg.Get("common", "save"), () => EditorAsync.Track(SaveAsync(), "theme.save"), primary: true));
         }
 
         var rootChildren = new List<UiNode>(3)

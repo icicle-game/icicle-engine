@@ -64,8 +64,9 @@ public static class DndCommands
                         });
                         return true;
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        EditorAsync.ReportIfUnexpected("dnd.probe", ex);
                         return false;
                     }
                 });

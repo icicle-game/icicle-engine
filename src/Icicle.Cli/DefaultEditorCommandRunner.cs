@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -103,7 +104,8 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                     : null,
                 NotAProject: target.NotAProject,
                 VfxGraph: target.Files?.VfxGraph,
-                Assets: target.Files?.Assets));
+                Assets: target.Files?.Assets,
+                ThumbnailTexture: reference => host.WindowTextures.Get(PanelCatalog.EditedApp, $"thumbnail:{reference}")));
 
         var initialW = launch.Window?.Width ?? DefaultServeWidth;
         var initialH = launch.Window?.Height ?? DefaultServeHeight;
@@ -224,21 +226,67 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
     }
 
     /// <summary>
-    /// Wraps <see cref="NativeAppHost.Connect"/> so Editor-driven <c>render.set_window_size</c> and
-    /// <c>render.create_window</c> calls also resize the target App's offscreen <see cref="WindowTextureTarget"/>.
+    /// Creates an in-process <see cref="IVersionedRpcTransport"/>-backed <see cref="ProtocolSend"/> bound to
+    /// <paramref name="host"/> that dispatches App RPCs directly without JSON string serialization round-trips
+    /// and resizes offscreen <see cref="WindowTextureTarget"/> instances on window size/create calls.
     /// </summary>
-    internal static Func<string, ProtocolSend> WrapConnect(NativeAppHost host) => appId =>
+    internal static Func<string, ProtocolSend> WrapConnect(NativeAppHost host) =>
+        appId => new DirectHostAppTransport(host, appId).SendRawAsync;
+
+    private sealed class DirectHostAppTransport(NativeAppHost host, string appId) : IVersionedRpcTransport
     {
-        var inner = host.Connect(appId);
-        return async (message, ct) =>
+        private readonly ProtocolSend _fallback = host.Connect(appId);
+        private readonly ConditionalWeakTable<App, IVersionedRpcTransport> _appTransports = new();
+        private readonly Lock _versionGate = new();
+        private ProtocolClient? _fallbackClient;
+        private App? _lastApp;
+        private long _lastAppVersion;
+        private long _monotonic = 1;
+
+        public long ChangeVersion
         {
-            var tag = InspectRequestAndSyncWindowSize(host, appId, message);
-            var response = await inner(message, ct).ConfigureAwait(false);
-            return tag is not null && response is not null
-                ? NormalizeHostResponse(tag, response)
-                : response;
-        };
-    };
+            get
+            {
+                var app = host.TryGetApp(appId);
+                var appVer = app is null ? 0L : GetTransport(app).ChangeVersion;
+                lock (_versionGate)
+                {
+                    if (!ReferenceEquals(app, _lastApp) || appVer != _lastAppVersion)
+                    {
+                        _lastApp = app;
+                        _lastAppVersion = appVer;
+                        _monotonic++;
+                    }
+                    return _monotonic;
+                }
+            }
+        }
+
+        public Task<JsonNode?> CallNodeAsync(string method, JsonNode? parameters = null, CancellationToken cancellationToken = default)
+        {
+            if (parameters is JsonObject po)
+                SyncWindowSize(host, appId, method, po);
+
+            if (method != "rpc.discover" && !method.StartsWith("host.", StringComparison.Ordinal))
+            {
+                var app = host.TryGetApp(appId);
+                if (app is not null)
+                    return GetTransport(app).CallNodeAsync(method, parameters, cancellationToken);
+            }
+
+            _fallbackClient ??= new ProtocolClient(_fallback);
+            return _fallbackClient.CallNodeAsync(method, parameters, cancellationToken);
+        }
+
+        public Task<string?> SendRawAsync(string message, CancellationToken cancellationToken = default)
+        {
+            SyncWindowSizeFromRaw(host, appId, message);
+            return _fallback(message, cancellationToken);
+        }
+
+        private IVersionedRpcTransport GetTransport(App app) =>
+            _appTransports.GetValue(app, static a => (a.Inspection ?? new InspectionServer(a)).CreateDirectTransport());
+    }
 
     /// <summary>
     /// Ensures every headless <see cref="OnDemandTargets"/> <c>main</c> presentation target starts with a
@@ -263,79 +311,41 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
         };
     }
 
-    private static string? InspectRequestAndSyncWindowSize(NativeAppHost host, string appId, string rawMessage)
+    private static void SyncWindowSize(NativeAppHost host, string appId, string method, JsonObject p)
     {
-        var maybeNormalize = rawMessage.Contains("host.project", StringComparison.Ordinal) ||
-                             rawMessage.Contains("world.hierarchy", StringComparison.Ordinal);
-        var maybeResize = rawMessage.Contains("render.set_window_size", StringComparison.Ordinal) ||
-                          rawMessage.Contains("render.create_window", StringComparison.Ordinal);
-        if (!maybeNormalize && !maybeResize)
-            return null;
-        try
+        if (method == "render.set_window_size")
         {
-            if (JsonNode.Parse(rawMessage) is not JsonObject req) return null;
-            if (req["method"] is not JsonValue mv || !mv.TryGetValue<string>(out var method)) return null;
-            if (method is "host.project" or "world.hierarchy")
-                return method;
-            if (req["params"] is not JsonObject p) return null;
-
-            if (method == "render.set_window_size")
+            var win = p["window"] is JsonValue wv && wv.TryGetValue<string>(out var ws) && ws.Length > 0 ? ws : "main";
+            if (TryGetPositiveUint(p["width"], out var w) && TryGetPositiveUint(p["height"], out var h))
+                host.WindowTextures.PresentationTargets(appId).GetOrCreate(win).Resize(w, h, scaleFactor: 1f);
+        }
+        else if (method == "render.create_window")
+        {
+            if (p["id"] is JsonValue idv && idv.TryGetValue<string>(out var id) && id.Length > 0 &&
+                TryGetPositiveUint(p["width"], out var w) && TryGetPositiveUint(p["height"], out var h))
             {
-                var win = p["window"] is JsonValue wv && wv.TryGetValue<string>(out var ws) && ws.Length > 0 ? ws : "main";
-                if (TryGetPositiveUint(p["width"], out var w) && TryGetPositiveUint(p["height"], out var h))
-                    host.WindowTextures.PresentationTargets(appId).GetOrCreate(win).Resize(w, h, scaleFactor: 1f);
-            }
-            else if (method == "render.create_window")
-            {
-                if (p["id"] is JsonValue idv && idv.TryGetValue<string>(out var id) && id.Length > 0 &&
-                    TryGetPositiveUint(p["width"], out var w) && TryGetPositiveUint(p["height"], out var h))
-                {
-                    host.WindowTextures.PresentationTargets(appId).GetOrCreate(id).Resize(w, h, scaleFactor: 1f);
-                }
+                host.WindowTextures.PresentationTargets(appId).GetOrCreate(id).Resize(w, h, scaleFactor: 1f);
             }
         }
-        catch
-        {
-            // Invalid JSON-RPC messages are validated by the target App's InspectionServer.
-        }
-        return null;
     }
 
-    private static string NormalizeHostResponse(string method, string rawResponse)
+    private static void SyncWindowSizeFromRaw(NativeAppHost host, string appId, string rawMessage)
     {
+        if (!rawMessage.Contains("render.set_window_size", StringComparison.Ordinal) &&
+            !rawMessage.Contains("render.create_window", StringComparison.Ordinal))
+        {
+            return;
+        }
         try
         {
-            if (JsonNode.Parse(rawResponse) is not JsonObject resp || resp["result"] is not JsonObject result)
-                return rawResponse;
-            if (method == "host.project")
-            {
-                if (result["manifest"] is JsonObject manifest)
-                {
-                    if (!result.ContainsKey("assets") && manifest["assets"] is { } a)
-                        result["assets"] = a.DeepClone();
-                    if (!result.ContainsKey("code") && manifest["code"] is { } c)
-                        result["code"] = c.DeepClone();
-                }
-                if (!result.ContainsKey("startScenePath") && result["startScene"] is { } sp)
-                    result["startScenePath"] = sp.DeepClone();
-                if (!result.ContainsKey("gamePath") && result["game"] is { } gp)
-                    result["gamePath"] = gp.DeepClone();
-            }
-            else if (method == "world.hierarchy" && !result.ContainsKey("order") && result["entities"] is JsonArray ents)
-            {
-                var order = new JsonArray();
-                foreach (var item in ents)
-                {
-                    if (item is JsonObject eo && eo["entity"] is { } idNode)
-                        order.Add(idNode.DeepClone());
-                }
-                result["order"] = order;
-            }
-            return JsonUtil.ToCompactJson(resp);
+            if (JsonNode.Parse(rawMessage) is not JsonObject req) return;
+            if (req["method"] is not JsonValue mv || !mv.TryGetValue<string>(out var method)) return;
+            if (req["params"] is JsonObject p)
+                SyncWindowSize(host, appId, method, p);
         }
-        catch
+        catch (System.Text.Json.JsonException)
         {
-            return rawResponse;
+            // Invalid JSON-RPC messages are validated by the target App's InspectionServer.
         }
     }
 

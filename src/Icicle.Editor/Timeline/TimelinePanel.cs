@@ -393,8 +393,9 @@ public sealed class TimelinePanel : IEditorPanel
                     ["components"] = JsonUtil.StringArray([PlayerComponent, InstanceComponent, ChildOfComponent]),
                 }) as JsonObject;
             }
-            catch
+            catch (Exception ex)
             {
+                EditorAsync.ReportIfUnexpected("timeline.read", ex);
                 read = null;
             }
             if (read is null) break;
@@ -460,9 +461,10 @@ public sealed class TimelinePanel : IEditorPanel
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Ignore failed model asset listing.
+            EditorAsync.ReportIfUnexpected("timeline.list_models", ex);
         }
         return result;
     }
@@ -487,7 +489,7 @@ public sealed class TimelinePanel : IEditorPanel
 
         if (!keep)
         {
-            if (_posed) _ = EndPreviewAsync();
+            if (_posed) EditorAsync.Track(EndPreviewAsync(), "timeline.end_preview");
             ShowClip(clips.Length > 0 ? clips[0] : null);
         }
         Bump();
@@ -540,9 +542,10 @@ public sealed class TimelinePanel : IEditorPanel
         {
             await _options.Main.CallAsync("animation.clear_preview");
         }
-        catch
+        catch (Exception ex)
         {
             // Ignore when preview is already inactive.
+            EditorAsync.ReportIfUnexpected("timeline.end_preview", ex);
         }
     }
 
@@ -593,8 +596,9 @@ public sealed class TimelinePanel : IEditorPanel
             if (info is null || !JsonNodeHelpers.TryGetBool(info["pending"], out var pend) || !pend)
                 _reloading = false;
         }
-        catch
+        catch (Exception ex)
         {
+            EditorAsync.ReportIfUnexpected("timeline.reload", ex);
             _reloading = false;
         }
         finally
@@ -638,9 +642,10 @@ public sealed class TimelinePanel : IEditorPanel
                 Bump();
             }
         }
-        catch
+        catch (Exception ex)
         {
             // Ignore transient reads during Play teardown.
+            EditorAsync.ReportIfUnexpected("timeline.follow_play", ex);
         }
         finally
         {
@@ -839,7 +844,7 @@ public sealed class TimelinePanel : IEditorPanel
         var g = _gesture;
         _gesture = null;
         if (g is KeysGesture { Group: { } group })
-            _ = group.CancelAsync();
+            EditorAsync.Track(group.CancelAsync(), "timeline.cancel_keys");
         Bump();
     }
 
@@ -1272,7 +1277,7 @@ public sealed class TimelinePanel : IEditorPanel
             Interactive = true,
             OnPointerDown = PressTracks,
             OnDrag = DragTracks,
-            OnPointerUp = e => { _ = ReleaseTracksAsync(); },
+            OnPointerUp = e => EditorAsync.Track(ReleaseTracksAsync(), "timeline.release_tracks"),
             OnPointerCancel = CancelTracks,
         };
 
@@ -1419,7 +1424,7 @@ public sealed class TimelinePanel : IEditorPanel
         if (!string.Equals(key, _followed, StringComparison.Ordinal))
         {
             _followed = key;
-            _ = FollowAsync(active);
+            EditorAsync.Track(FollowAsync(active), "timeline.follow");
         }
 
         if (_gesture is not KeysGesture)
@@ -1435,9 +1440,9 @@ public sealed class TimelinePanel : IEditorPanel
         }
 
         if (isPlayMode && (_posed || _playing))
-            _ = EndPreviewAsync().ContinueWith(_ => Bump(), TaskScheduler.Default);
+            EditorAsync.Run(EndPreviewAndBumpAsync, "timeline.end_preview");
         if (isPlayMode)
-            _ = FollowPlayAsync();
+            EditorAsync.Track(FollowPlayAsync(), "timeline.follow_play");
 
         if (data is not null && !_view.HasValue)
         {
@@ -1469,8 +1474,14 @@ public sealed class TimelinePanel : IEditorPanel
             Bump();
         }
 
-        _ = CheckReloadAsync();
-        _ = SendPoseAsync();
+        EditorAsync.Track(CheckReloadAsync(), "timeline.check_reload");
+        EditorAsync.Track(SendPoseAsync(), "timeline.send_pose");
+    }
+
+    private async Task EndPreviewAndBumpAsync()
+    {
+        await EndPreviewAsync();
+        Bump();
     }
 
     // ---- Command registration (18 commands) ----
@@ -1668,7 +1679,7 @@ public sealed class TimelinePanel : IEditorPanel
             Run: (ctx, args) =>
             {
                 var clipRef = ((JsonObject)args!)["clip"]!.GetValue<string>();
-                if (_posed) _ = EndPreviewAsync();
+                if (_posed) EditorAsync.Track(EndPreviewAsync(), "timeline.end_preview");
                 ShowClip(clipRef);
                 Bump();
                 return Task.FromResult<JsonNode?>(null);
