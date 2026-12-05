@@ -89,6 +89,7 @@ public sealed class HttpServing : IServing
     private readonly CancellationTokenSource _cts;
     private readonly Lock _endpointGate = new();
     private (string Root, EndpointFileHandle Handle)? _endpoint;
+    private bool _endpointClosed;
     private Task? _closeTask;
 
     internal HttpServing(
@@ -121,6 +122,8 @@ public sealed class HttpServing : IServing
 
         lock (_endpointGate)
         {
+            if (_endpointClosed)
+                return;
             if (!string.Equals(_endpoint?.Root, root, StringComparison.Ordinal))
             {
                 oldHandle = _endpoint?.Handle;
@@ -161,6 +164,7 @@ public sealed class HttpServing : IServing
         EndpointFileHandle? handle;
         lock (_endpointGate)
         {
+            _endpointClosed = true;
             handle = _endpoint?.Handle;
             _endpoint = null;
         }
