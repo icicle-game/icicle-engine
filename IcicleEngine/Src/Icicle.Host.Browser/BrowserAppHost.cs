@@ -279,7 +279,12 @@ public sealed class BrowserAppHost : IAsyncDisposable
                     {
                         if (entryRef is null) return;
                         entryRef.Paused = isPaused;
-                        if (reason is not null) entryRef.LastError = reason;
+                        if (reason is not null)
+                        {
+                            entryRef.LastError = reason;
+                            if (OperatingSystem.IsBrowser())
+                                Console.Error.WriteLine($"[icicle] app '{options.AppId}' paused: {reason}");
+                        }
                         NotifyTableChanged();
                     }));
 

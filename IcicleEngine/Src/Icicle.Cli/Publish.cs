@@ -1093,10 +1093,24 @@ public static partial class Publish
               globalThis.dotnetSidecar = true;
               const dotnetUrl = init.dotnetUrl || new URL('./_framework/dotnet.js', import.meta.url).href;
               const { dotnet } = await import(dotnetUrl);
-              // Dedicated Workers permit Atomics.wait and synchronous rAF/resize callbacks.
-              const { getAssemblyExports, getConfig } = await dotnet
-                .withConfig({ jsThreadBlockingMode: 'DangerousAllowBlockingWait' })
-                .create();
+              const poolSize = Math.min(28, Math.max(16, Math.min(globalThis.navigator?.hardwareConcurrency || 4, 10) + 14));
+              // Work around .NET 11 dotnet.native.js capturing ENVIRONMENT_IS_WORKER before initializeReplacements,
+              // and pre-size the pthread pool for Mono runtime threads plus ParallelExecutor workers.
+              const savedWgs = globalThis.WorkerGlobalScope;
+              let runtime;
+              try {
+                if (savedWgs !== undefined) globalThis.WorkerGlobalScope = undefined;
+                runtime = await dotnet
+                  .withConfig({
+                    jsThreadBlockingMode: 'DangerousAllowBlockingWait',
+                    pthreadPoolInitialSize: poolSize,
+                    pthreadPoolUnusedSize: 6,
+                  })
+                  .create();
+              } finally {
+                if (savedWgs !== undefined) globalThis.WorkerGlobalScope = savedWgs;
+              }
+              const { getAssemblyExports, getConfig } = runtime;
               const config = getConfig();
               const exports = await getAssemblyExports(config.mainAssemblyName);
               const rootUrl = new URL('./', import.meta.url).href;

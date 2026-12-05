@@ -598,6 +598,8 @@ public sealed class PreviewAndPublishTests : IDisposable
         var importIdx = workerJs.IndexOf("await import(dotnetUrl)", StringComparison.Ordinal);
         Assert.True(sidecarIdx >= 0 && importIdx > sidecarIdx, "globalThis.dotnetSidecar must be set before importing dotnet.js in a Dedicated Worker.");
         Assert.Contains("DangerousAllowBlockingWait", workerJs);
+        Assert.Contains("pthreadPoolInitialSize", workerJs);
+        Assert.Contains("WorkerGlobalScope", workerJs);
         Assert.Contains("icicle:ready", workerJs);
         Assert.Contains("icicle:error", workerJs);
         Assert.DoesNotContain("document.", workerJs);

@@ -215,6 +215,31 @@ export function requestFrame(callback) {
   return token;
 }
 
+export function requestFrameAsync(token) {
+  return new Promise((resolve) => {
+    const done = (ts) => {
+      if (!pendingFrames.delete(token)) { resolve(-1); return; }
+      resolve(ts);
+    };
+    if (typeof globalThis.requestAnimationFrame === "function") {
+      const rafId = globalThis.requestAnimationFrame(done);
+      pendingFrames.set(token, () => {
+        globalThis.cancelAnimationFrame?.(rafId);
+        resolve(-1);
+      });
+    } else {
+      let cancelled = false;
+      pendingFrames.set(token, () => {
+        cancelled = true;
+        resolve(-1);
+      });
+      queueMicrotask(() => {
+        if (!cancelled) done(perfNow());
+      });
+    }
+  });
+}
+
 export function cancelFrame(token) {
   const cancel = pendingFrames.get(token);
   if (cancel) {

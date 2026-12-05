@@ -50,6 +50,9 @@ public static partial class BrowserInterop
     [JSImport("requestFrame", ModuleName)]
     public static partial int RequestFrame([JSMarshalAs<JSType.Function<JSType.Number>>] Action<double> callback);
 
+    [JSImport("requestFrameAsync", ModuleName)]
+    public static partial Task<double> RequestFrameAsync(int token);
+
     [JSImport("cancelFrame", ModuleName)]
     public static partial void CancelFrame(int token);
 
@@ -517,13 +520,41 @@ public static partial class BrowserInterop
         return new BrowserTextInitResult(version, sha);
     }
 
+    private static int s_asyncFrameToken;
+
+    /// <summary>
+    /// Awaits a Promise-backed rAF timestamp on multithreaded WebAssembly so frame stepping
+    /// never runs inside a synchronous JS->C# transition where re-entrant <c>[JSImport]</c> calls fail.
+    /// Negative timestamps indicate cancellation via <see cref="CancelFrame"/>.
+    /// </summary>
+    internal static async Task DispatchFramePromiseAsync(Task<double> frameTask, Action<double> callback)
+    {
+        try
+        {
+            var ts = await frameTask.ConfigureAwait(false);
+            if (ts >= 0.0) callback(ts);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[icicle] async frame callback failed: {ex.Message}");
+        }
+    }
+
     private sealed class DefaultBrowserBridge : IBrowserBridge
     {
         public static readonly DefaultBrowserBridge Instance = new();
 
         public BrowserEnvironmentInfo GetEnvironmentInfo() => ParseEnvInfo(EnvInfo());
         public double PerfNow() => BrowserInterop.PerfNow();
-        public int RequestAnimationFrame(Action<double> callback) => RequestFrame(callback);
+        public int RequestAnimationFrame(Action<double> callback)
+        {
+            if (!System.Runtime.CompilerServices.RuntimeFeature.IsMultithreadingSupported)
+                return RequestFrame(callback);
+            var token = Interlocked.Decrement(ref s_asyncFrameToken);
+            if (token >= 0) token = Interlocked.Exchange(ref s_asyncFrameToken, -1);
+            _ = DispatchFramePromiseAsync(RequestFrameAsync(token), callback);
+            return token;
+        }
         public void CancelAnimationFrame(int token) => CancelFrame(token);
         public async Task<byte[]> EncodePngAsync(int width, int height, byte[] rgbaBytes)
         {
