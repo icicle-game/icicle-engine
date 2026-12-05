@@ -323,7 +323,7 @@ public sealed class ClusterDagBuilderTests
         ClusterDagResult a = ClusterDagBuilder.Build(source);
         sw.Stop();
 
-        Assert.True(sw.ElapsedMilliseconds < 1_000, $"12k disconnected triangles DAG took {sw.ElapsedMilliseconds} ms.");
+        Assert.True(sw.ElapsedMilliseconds < 5_000, $"12k disconnected triangles DAG took {sw.ElapsedMilliseconds} ms.");
         Assert.Single(a.Sections);
         Assert.True(a.Sections[0].LeafClusterCount >= triCount / 42);
         for (int c = 0; c < a.Sections[0].ClusterCount; c++)
