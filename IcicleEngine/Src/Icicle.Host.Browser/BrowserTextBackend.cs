@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.Versioning;
 using Icicle.Text;
@@ -11,6 +12,7 @@ namespace Icicle.Host.Browser;
 public sealed class BrowserTextBackend : ITextRasterBackend
 {
     private const string TrapPrefix = "ICICLE_WASM_TRAP:";
+    private const int StackShapeGlyphCap = 256;
 
     private readonly IBrowserBridge _bridge;
 
@@ -67,6 +69,16 @@ public sealed class BrowserTextBackend : ITextRasterBackend
         }
     }
 
+    public void UnloadFace(int face)
+    {
+        if (face < 0) return;
+        RunGuarded(() =>
+        {
+            _bridge.TextUnloadFace(face);
+            return 0;
+        });
+    }
+
     public int GetInstance(int face, float wght, float opsz) =>
         RunGuarded(() => _bridge.TextGetInstance(face, wght, opsz));
 
@@ -93,11 +105,71 @@ public sealed class BrowserTextBackend : ITextRasterBackend
         return glyphs;
     }
 
+    public int ShapeInto(int inst, ReadOnlySpan<char> utf16, string features, uint script, string lang, Span<ShapedGlyph> destination)
+    {
+        if (utf16.IsEmpty) return 0;
+        var cap = destination.Length;
+        var neededInts = checked(cap * 5);
+        int[]? rented = cap > StackShapeGlyphCap ? ArrayPool<int>.Shared.Rent(neededInts) : null;
+        Span<int> raw = cap == 0
+            ? []
+            : rented is not null ? rented.AsSpan(0, neededInts) : stackalloc int[neededInts];
+        try
+        {
+            int count;
+            try
+            {
+                count = _bridge.TextShapeInto(inst, utf16, features ?? string.Empty, unchecked((int)script), lang ?? "en", raw);
+            }
+            catch (Exception ex) when (ex.Message.Contains(TrapPrefix, StringComparison.Ordinal))
+            {
+                throw WrapTrap(ex);
+            }
+            if (count <= 0) return 0;
+            var toCopy = Math.Min(count, cap);
+            for (var i = 0; i < toCopy; i++)
+            {
+                var off = i * 5;
+                destination[i] = new ShapedGlyph(inst, raw[off], raw[off + 1], raw[off + 2], raw[off + 3], raw[off + 4]);
+            }
+            return count;
+        }
+        finally
+        {
+            if (rented is not null)
+                ArrayPool<int>.Shared.Return(rented);
+        }
+    }
+
     public int GlyphFor(int inst, uint codePoint) =>
         RunGuarded(() => _bridge.TextGlyphFor(inst, unchecked((int)codePoint)));
 
     public uint ScriptFor(uint codePoint) =>
         unchecked((uint)RunGuarded(() => _bridge.TextScriptFor(unchecked((int)codePoint))));
+
+    public void AnalyzeCodePoints(ReadOnlySpan<uint> codePoints, ReadOnlySpan<int> instances, Span<uint> scripts, Span<byte> coverage)
+    {
+        if (codePoints.IsEmpty) return;
+        if (!scripts.IsEmpty && scripts.Length < codePoints.Length)
+            throw new ArgumentException("Scripts span is shorter than codePoints.", nameof(scripts));
+        var covLen = checked(codePoints.Length * instances.Length);
+        if (!coverage.IsEmpty && coverage.Length < covLen)
+            throw new ArgumentException("Coverage span is shorter than codePoints * instances.", nameof(coverage));
+        try
+        {
+            var rc = _bridge.TextAnalyzeCodePoints(
+                codePoints,
+                instances,
+                scripts.IsEmpty ? default : scripts[..codePoints.Length],
+                coverage.IsEmpty || covLen == 0 ? default : coverage[..covLen]);
+            if (rc < 0)
+                throw new InvalidOperationException($"Code point analysis failed with status {rc}.");
+        }
+        catch (Exception ex) when (ex.Message.Contains(TrapPrefix, StringComparison.Ordinal))
+        {
+            throw WrapTrap(ex);
+        }
+    }
 
     public FontMetrics GetMetrics(int inst)
     {

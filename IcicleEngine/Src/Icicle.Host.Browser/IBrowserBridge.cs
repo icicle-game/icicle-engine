@@ -194,10 +194,36 @@ public interface IBrowserBridge
     Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes);
     string TextVersion();
     int TextLoadFace(ReadOnlySpan<byte> bytes, int index, int hinting);
+    void TextUnloadFace(int face) { }
     int TextGetInstance(int face, float wght, float opsz);
     int[] TextShape(int inst, ReadOnlySpan<char> text, string features, int script, string lang);
+    int TextShapeInto(int inst, ReadOnlySpan<char> text, string features, int script, string lang, Span<int> destination)
+    {
+        var raw = TextShape(inst, text, features, script, lang);
+        var count = raw.Length / 5;
+        var toCopy = Math.Min(count, destination.Length / 5) * 5;
+        if (toCopy > 0)
+            raw.AsSpan(0, toCopy).CopyTo(destination);
+        return count;
+    }
     int TextGlyphFor(int inst, int codePoint);
     int TextScriptFor(int codePoint);
+    int TextAnalyzeCodePoints(ReadOnlySpan<uint> codePoints, ReadOnlySpan<int> instances, Span<uint> scripts, Span<byte> coverage)
+    {
+        for (var c = 0; c < codePoints.Length; c++)
+        {
+            var cp = unchecked((int)codePoints[c]);
+            if (!scripts.IsEmpty)
+                scripts[c] = unchecked((uint)TextScriptFor(cp));
+            if (!coverage.IsEmpty && !instances.IsEmpty)
+            {
+                var row = c * instances.Length;
+                for (var i = 0; i < instances.Length; i++)
+                    coverage[row + i] = TextGlyphFor(instances[i], cp) != 0 ? (byte)1 : (byte)0;
+            }
+        }
+        return 0;
+    }
     int[] TextMetrics(int inst);
     byte[] TextRasterize(int inst, int glyphId, int size26_6, int bin);
     int TextProbeFace(ReadOnlySpan<byte> bytes, int index, int hinting, int testCodePoint);

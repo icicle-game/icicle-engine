@@ -2524,7 +2524,17 @@ const textInstances = [];
 let textScratch = createEmptyTextScratch();
 
 function createEmptyTextScratch() {
-  return { utf16Ptr: 0, utf16Cap: 0, featPtr: 0, featCap: 0, langPtr: 0, langCap: 0, metricsPtr: 0 };
+  return {
+    utf16Ptr: 0, utf16Cap: 0,
+    featPtr: 0, featCap: 0,
+    langPtr: 0, langCap: 0,
+    shapeOutPtr: 0, shapeOutCap: 0,
+    cpPtr: 0, cpCap: 0,
+    instPtr: 0, instCap: 0,
+    scriptPtr: 0, scriptCap: 0,
+    covPtr: 0, covCap: 0,
+    metricsPtr: 0,
+  };
 }
 
 function ensureTextScratch(x, ptrKey, capKey, needed) {
@@ -2566,14 +2576,17 @@ function createWasiStubs(module, getMemory) {
   stubs.proc_exit = (code = 0) => {
     throw new Error(`ICICLE_WASM_TRAP:The Text Engine module exited with code ${code}.`);
   };
-  return { wasi_snapshot_preview1: stubs };
+  return {
+    env: { emscripten_notify_memory_growth: () => {} },
+    wasi_snapshot_preview1: stubs,
+  };
 }
 
 function instantiateTextModule(module) {
   let exportsObj = null;
   const instance = new WebAssembly.Instance(module, createWasiStubs(module, () => exportsObj.memory));
   exportsObj = instance.exports;
-  exportsObj._initialize();
+  if (typeof exportsObj._initialize === "function") exportsObj._initialize();
   return exportsObj;
 }
 
@@ -2652,9 +2665,24 @@ export function textLoadFace(bytes, index, hinting) {
   return wrapWasmCall(() => {
     const { face, at } = openFaceRaw(x, view, index, hinting);
     if (face >= 0) {
-      textFaces.push({ at, length: view.byteLength, index: index >>> 0, hinting: hinting ? 1 : 0 });
+      textFaces[face] = { at, length: view.byteLength, index: index >>> 0, hinting: hinting ? 1 : 0 };
     }
     return face;
+  });
+}
+
+export function textFaceUnload(faceHandle) {
+  const x = requireTextExports();
+  const id = faceHandle | 0;
+  return wrapWasmCall(() => {
+    const rc = x.itx_face_unload(id);
+    if (rc === 0) {
+      if (id >= 0 && id < textFaces.length) textFaces[id] = null;
+      for (let i = 0; i < textInstances.length; i++) {
+        if (textInstances[i]?.face === id) textInstances[i] = null;
+      }
+    }
+    return rc;
   });
 }
 
@@ -2662,11 +2690,33 @@ export function textGetInstance(face, wght, opsz) {
   const x = requireTextExports();
   return wrapWasmCall(() => {
     const inst = x.itx_instance(face | 0, wght, opsz);
-    if (inst >= 0 && inst === textInstances.length) {
-      textInstances.push({ face: face | 0, wght, opsz });
+    if (inst >= 0) {
+      textInstances[inst] = { face: face | 0, wght, opsz };
     }
     return inst;
   });
+}
+
+function prepareShapeInputs(x, isString, textOrUtf16Bytes, utf16View, charLen, featStr, langStr, outBytes) {
+  const utf16BytesLen = charLen * 2;
+  const featNeed = featStr.length * 3 + 1;
+  const langNeed = langStr.length * 3 + 1;
+  // Grow all scratch buffers before opening typed-array views over x.memory.buffer.
+  const utf16Ptr = ensureTextScratch(x, "utf16Ptr", "utf16Cap", utf16BytesLen);
+  const featPtr = ensureTextScratch(x, "featPtr", "featCap", featNeed);
+  const langPtr = ensureTextScratch(x, "langPtr", "langCap", langNeed);
+  const outPtr = outBytes > 0 ? ensureTextScratch(x, "shapeOutPtr", "shapeOutCap", outBytes) : 0;
+  if (!utf16Ptr || !featPtr || !langPtr || (outBytes > 0 && !outPtr)) return null;
+
+  if (isString) {
+    const view = new DataView(x.memory.buffer, utf16Ptr, utf16BytesLen);
+    for (let i = 0; i < charLen; i++) view.setUint16(i * 2, textOrUtf16Bytes.charCodeAt(i), true);
+  } else {
+    new Uint8Array(x.memory.buffer, utf16Ptr, utf16BytesLen).set(utf16View.subarray(0, utf16BytesLen));
+  }
+  writeCStringInto(x.memory, featPtr, textScratch.featCap, featStr);
+  writeCStringInto(x.memory, langPtr, textScratch.langCap, langStr);
+  return { utf16Ptr, featPtr, langPtr, outPtr };
 }
 
 export function textShape(inst, textOrUtf16Bytes, features, script, lang) {
@@ -2678,29 +2728,47 @@ export function textShape(inst, textOrUtf16Bytes, features, script, lang) {
   const featStr = features ?? "";
   const langStr = lang ?? "en";
   return wrapWasmCall(() => {
-    const utf16BytesLen = charLen * 2;
-    const featNeed = featStr.length * 3 + 1;
-    const langNeed = langStr.length * 3 + 1;
-    // Grow all scratch buffers before opening typed-array views over x.memory.buffer.
-    const utf16Ptr = ensureTextScratch(x, "utf16Ptr", "utf16Cap", utf16BytesLen);
-    const featPtr = ensureTextScratch(x, "featPtr", "featCap", featNeed);
-    const langPtr = ensureTextScratch(x, "langPtr", "langCap", langNeed);
-    if (!utf16Ptr || !featPtr || !langPtr) return new Int32Array(0);
+    const prep = prepareShapeInputs(x, isString, textOrUtf16Bytes, utf16View, charLen, featStr, langStr, 0);
+    if (!prep) return new Int32Array(0);
 
-    if (isString) {
-      const view = new DataView(x.memory.buffer, utf16Ptr, utf16BytesLen);
-      for (let i = 0; i < charLen; i++) view.setUint16(i * 2, textOrUtf16Bytes.charCodeAt(i), true);
-    } else {
-      new Uint8Array(x.memory.buffer, utf16Ptr, utf16BytesLen).set(utf16View.subarray(0, utf16BytesLen));
-    }
-    writeCStringInto(x.memory, featPtr, textScratch.featCap, featStr);
-    writeCStringInto(x.memory, langPtr, textScratch.langCap, langStr);
-
-    const count = x.itx_shape(inst | 0, utf16Ptr, charLen >>> 0, featPtr, script >>> 0, langPtr);
+    const count = x.itx_shape(inst | 0, prep.utf16Ptr, charLen >>> 0, prep.featPtr, script >>> 0, prep.langPtr);
     if (count <= 0) return new Int32Array(0);
     const bufPtr = x.itx_shape_buffer();
     if (!bufPtr) return new Int32Array(0);
     return new Int32Array(x.memory.buffer, bufPtr, count * 5).slice();
+  });
+}
+
+export function textShapeInto(inst, textOrUtf16Bytes, features, script, lang, destBytes) {
+  const x = requireTextExports();
+  const isString = typeof textOrUtf16Bytes === "string";
+  const utf16View = isString ? null : asByteView(textOrUtf16Bytes);
+  const charLen = isString ? textOrUtf16Bytes.length : (utf16View.byteLength >>> 1);
+  if (charLen === 0) return 0;
+  const dest = asByteView(destBytes);
+  const outCap = (dest.byteLength / 20) | 0;
+  const featStr = features ?? "";
+  const langStr = lang ?? "en";
+  return wrapWasmCall(() => {
+    const prep = prepareShapeInputs(x, isString, textOrUtf16Bytes, utf16View, charLen, featStr, langStr, outCap * 20);
+    if (!prep) return -1;
+
+    const count = x.itx_shape_into(
+      inst | 0,
+      prep.utf16Ptr,
+      charLen >>> 0,
+      prep.featPtr,
+      script >>> 0,
+      prep.langPtr,
+      prep.outPtr,
+      outCap >>> 0,
+    );
+    if (count <= 0) return count;
+    const toCopy = Math.min(count, outCap);
+    if (toCopy > 0) {
+      dest.set(new Uint8Array(x.memory.buffer, prep.outPtr, toCopy * 20));
+    }
+    return count;
   });
 }
 
@@ -2712,6 +2780,52 @@ export function textGlyphFor(inst, codePoint) {
 export function textScriptFor(codePoint) {
   const x = requireTextExports();
   return wrapWasmCall(() => x.itx_script(codePoint >>> 0) | 0);
+}
+
+export function textAnalyzeCodepoints(codePointBytes, instanceBytes, scriptBytes, coverageBytes) {
+  const x = requireTextExports();
+  const cpView = asByteView(codePointBytes);
+  const cpCount = cpView.byteLength >>> 2;
+  if (cpCount === 0) return 0;
+  const instView = asByteView(instanceBytes);
+  const instCount = instView.byteLength >>> 2;
+  const scriptView = asByteView(scriptBytes);
+  const covView = asByteView(coverageBytes);
+  const cpBytesLen = cpCount * 4;
+  const instBytesLen = instCount * 4;
+  const covBytesLen = cpCount * instCount;
+  const wantScripts = scriptView.byteLength > 0;
+  const wantCov = covView.byteLength > 0 && instCount > 0;
+  if (wantScripts && scriptView.byteLength < cpBytesLen) return -1;
+  if (wantCov && covView.byteLength < covBytesLen) return -1;
+  return wrapWasmCall(() => {
+    const cpPtr = ensureTextScratch(x, "cpPtr", "cpCap", cpBytesLen);
+    const instPtr = wantCov ? ensureTextScratch(x, "instPtr", "instCap", instBytesLen) : 0;
+    const scriptPtr = wantScripts ? ensureTextScratch(x, "scriptPtr", "scriptCap", cpBytesLen) : 0;
+    const covPtr = wantCov ? ensureTextScratch(x, "covPtr", "covCap", covBytesLen) : 0;
+    if (!cpPtr || (wantCov && (!instPtr || !covPtr)) || (wantScripts && !scriptPtr)) return -1;
+
+    new Uint8Array(x.memory.buffer, cpPtr, cpBytesLen).set(cpView.subarray(0, cpBytesLen));
+    if (wantCov) {
+      new Uint8Array(x.memory.buffer, instPtr, instBytesLen).set(instView.subarray(0, instBytesLen));
+    }
+    const rc = x.itx_analyze_codepoints(
+      cpPtr,
+      cpCount >>> 0,
+      wantCov ? instPtr : 0,
+      wantCov ? (instCount >>> 0) : 0,
+      wantScripts ? scriptPtr : 0,
+      wantCov ? covPtr : 0,
+    );
+    if (rc !== 0) return rc;
+    if (wantScripts) {
+      scriptView.set(new Uint8Array(x.memory.buffer, scriptPtr, cpBytesLen));
+    }
+    if (wantCov) {
+      covView.set(new Uint8Array(x.memory.buffer, covPtr, covBytesLen));
+    }
+    return 0;
+  });
 }
 
 export function textMetrics(inst) {
@@ -2783,12 +2897,27 @@ export function textRebuild(replay) {
   textExports = instantiateTextModule(textModule);
   textScratch = createEmptyTextScratch();
   if (replay && oldBuffer) {
-    for (const face of textFaces) {
+    const prevFaces = textFaces.slice();
+    const prevInsts = textInstances.slice();
+    textFaces.length = 0;
+    textInstances.length = 0;
+    const faceMap = new Map();
+    for (let i = 0; i < prevFaces.length; i++) {
+      const face = prevFaces[i];
+      if (!face) continue;
       const slice = new Uint8Array(oldBuffer, face.at, face.length);
-      face.at = openFaceRaw(textExports, slice, face.index, face.hinting).at;
+      const reopened = openFaceRaw(textExports, slice, face.index, face.hinting);
+      if (reopened.face >= 0) {
+        faceMap.set(i, reopened.face);
+        textFaces[reopened.face] = { at: reopened.at, length: face.length, index: face.index, hinting: face.hinting };
+      }
     }
-    for (const m of textInstances) {
-      textExports.itx_instance(m.face, m.wght, m.opsz);
+    for (const m of prevInsts) {
+      if (!m) continue;
+      const mappedFace = faceMap.get(m.face);
+      if (mappedFace === undefined) continue;
+      const inst = textExports.itx_instance(mappedFace, m.wght, m.opsz);
+      if (inst >= 0) textInstances[inst] = { face: mappedFace, wght: m.wght, opsz: m.opsz };
     }
   } else {
     textFaces.length = 0;

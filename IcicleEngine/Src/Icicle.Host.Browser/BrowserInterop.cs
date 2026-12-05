@@ -432,17 +432,36 @@ public static partial class BrowserInterop
     [JSImport("textLoadFace", ModuleName)]
     public static partial int TextLoadFace([JSMarshalAs<JSType.MemoryView>] Span<byte> bytes, int index, int hinting);
 
+    [JSImport("textFaceUnload", ModuleName)]
+    public static partial int TextFaceUnload(int faceHandle);
+
     [JSImport("textGetInstance", ModuleName)]
     public static partial int TextGetInstance(int face, float wght, float opsz);
 
     [JSImport("textShape", ModuleName)]
     public static partial int[] TextShape(int inst, [JSMarshalAs<JSType.MemoryView>] Span<byte> utf16Bytes, string features, int script, string lang);
 
+    [JSImport("textShapeInto", ModuleName)]
+    public static partial int TextShapeInto(
+        int inst,
+        [JSMarshalAs<JSType.MemoryView>] Span<byte> utf16Bytes,
+        string features,
+        int script,
+        string lang,
+        [JSMarshalAs<JSType.MemoryView>] Span<byte> destination);
+
     [JSImport("textGlyphFor", ModuleName)]
     public static partial int TextGlyphFor(int inst, int codePoint);
 
     [JSImport("textScriptFor", ModuleName)]
     public static partial int TextScriptFor(int codePoint);
+
+    [JSImport("textAnalyzeCodepoints", ModuleName)]
+    public static partial int TextAnalyzeCodepoints(
+        [JSMarshalAs<JSType.MemoryView>] Span<byte> codePointBytes,
+        [JSMarshalAs<JSType.MemoryView>] Span<byte> instanceBytes,
+        [JSMarshalAs<JSType.MemoryView>] Span<byte> scriptBytes,
+        [JSMarshalAs<JSType.MemoryView>] Span<byte> coverageBytes);
 
     [JSImport("textMetrics", ModuleName)]
     public static partial int[] TextMetrics(int inst);
@@ -743,12 +762,27 @@ public static partial class BrowserInterop
         public string TextVersion() => BrowserInterop.TextVersion();
         public int TextLoadFace(ReadOnlySpan<byte> bytes, int index, int hinting) =>
             BrowserInterop.TextLoadFace(AsReadOnlyView(bytes), index, hinting);
+        public void TextUnloadFace(int face) => _ = BrowserInterop.TextFaceUnload(face);
         public int TextGetInstance(int face, float wght, float opsz) =>
             BrowserInterop.TextGetInstance(face, wght, opsz);
         public int[] TextShape(int inst, ReadOnlySpan<char> text, string features, int script, string lang) =>
             BrowserInterop.TextShape(inst, AsReadOnlyView(MemoryMarshal.AsBytes(text)), features, script, lang);
+        public int TextShapeInto(int inst, ReadOnlySpan<char> text, string features, int script, string lang, Span<int> destination) =>
+            BrowserInterop.TextShapeInto(
+                inst,
+                AsReadOnlyView(MemoryMarshal.AsBytes(text)),
+                features,
+                script,
+                lang,
+                MemoryMarshal.AsBytes(destination));
         public int TextGlyphFor(int inst, int codePoint) => BrowserInterop.TextGlyphFor(inst, codePoint);
         public int TextScriptFor(int codePoint) => BrowserInterop.TextScriptFor(codePoint);
+        public int TextAnalyzeCodePoints(ReadOnlySpan<uint> codePoints, ReadOnlySpan<int> instances, Span<uint> scripts, Span<byte> coverage) =>
+            BrowserInterop.TextAnalyzeCodepoints(
+                AsReadOnlyView(MemoryMarshal.AsBytes(codePoints)),
+                AsReadOnlyView(MemoryMarshal.AsBytes(instances)),
+                MemoryMarshal.AsBytes(scripts),
+                coverage);
         public int[] TextMetrics(int inst) => BrowserInterop.TextMetrics(inst);
         public byte[] TextRasterize(int inst, int glyphId, int size26_6, int bin) =>
             BrowserInterop.TextRasterize(inst, glyphId, size26_6, bin);
