@@ -3509,6 +3509,21 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
 
     public GpuCanvasConfiguration? GetConfiguration() => _config;
 
+    public static GpuSurfaceAcquireStatus ClassifyAcquireStatus(uint rawStatus, bool deviceLost) =>
+        rawStatus switch
+        {
+            WgpuSurfaceGetCurrentTextureStatus.SuccessOptimal => GpuSurfaceAcquireStatus.SuccessOptimal,
+            WgpuSurfaceGetCurrentTextureStatus.SuccessSuboptimal => GpuSurfaceAcquireStatus.SuccessSuboptimal,
+            // Native surface errors map device loss to Lost; escalate once the device is known lost.
+            _ when deviceLost => GpuSurfaceAcquireStatus.DeviceLost,
+            WgpuSurfaceGetCurrentTextureStatus.Timeout => GpuSurfaceAcquireStatus.Timeout,
+            WgpuSurfaceGetCurrentTextureStatus.Outdated => GpuSurfaceAcquireStatus.Outdated,
+            WgpuSurfaceGetCurrentTextureStatus.Lost => GpuSurfaceAcquireStatus.Lost,
+            WgpuSurfaceGetCurrentTextureStatus.Error => GpuSurfaceAcquireStatus.Error,
+            WgpuSurfaceGetCurrentTextureStatus.Occluded => GpuSurfaceAcquireStatus.Occluded,
+            _ => GpuSurfaceAcquireStatus.Unknown,
+        };
+
     public IGpuTexture GetCurrentTexture()
     {
         if (_device is null || !_configured)
@@ -3528,12 +3543,15 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
                 _needsReconfigure = false;
             }
             WgpuSurfaceTexture acquired = default;
+            var status = GpuSurfaceAcquireStatus.Unknown;
             for (var attempt = 0; attempt < 2; attempt++)
             {
+                acquired = default;
                 wgpuSurfaceGetCurrentTexture(surf, &acquired);
-                if (acquired.Status == WgpuSurfaceGetCurrentTextureStatus.SuccessOptimal)
+                status = ClassifyAcquireStatus(acquired.Status, _device.Lost.IsCompleted);
+                if (status == GpuSurfaceAcquireStatus.SuccessOptimal)
                     break;
-                if (acquired.Status == WgpuSurfaceGetCurrentTextureStatus.SuccessSuboptimal)
+                if (status == GpuSurfaceAcquireStatus.SuccessSuboptimal)
                 {
                     _needsReconfigure = true;
                     break;
@@ -3543,11 +3561,19 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
                     wgpuTextureRelease(acquired.Texture);
                     acquired.Texture = 0;
                 }
-                if (attempt == 0)
+                if (attempt == 0 && status is GpuSurfaceAcquireStatus.Outdated or GpuSurfaceAcquireStatus.Lost)
+                {
                     ApplySurfaceConfig(surf);
+                    continue;
+                }
+                break;
             }
-            if (acquired.Texture == 0)
-                throw new GpuException("getCurrentTexture: failed to acquire surface texture");
+            if (status is not (GpuSurfaceAcquireStatus.SuccessOptimal or GpuSurfaceAcquireStatus.SuccessSuboptimal) || acquired.Texture == 0)
+            {
+                if (acquired.Texture != 0)
+                    wgpuTextureRelease(acquired.Texture);
+                throw new GpuSurfaceException(status, acquired.Status);
+            }
             _currentTexHandle = acquired.Texture;
         }
 
@@ -3569,7 +3595,7 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
     public void Present()
     {
         var surf = Volatile.Read(ref _surface);
-        if (surf != 0)
+        if (surf != 0 && Volatile.Read(ref _currentTexHandle) != 0)
             wgpuSurfacePresent(surf);
         ReleaseSurfaceTextureHandle();
         ReleaseCurrentFrame();

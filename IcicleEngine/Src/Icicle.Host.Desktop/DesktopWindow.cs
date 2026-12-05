@@ -114,6 +114,7 @@ public sealed class DesktopWindow : IDisposable
     private bool _surfaceConfigured;
     private ConfiguredState? _configured;
     private (double X, double Y, int Buttons) _lastPointer;
+    private GpuSurfaceAcquireStatus? _lastSkipStatus;
 
     private DesktopWindow(
         IDesktopNativeAddon addon,
@@ -351,13 +352,44 @@ public sealed class DesktopWindow : IDisposable
         _configured = null;
     }
 
-    private IGpuTexture AcquireCurrentTexture()
+    private void SyncWindowMetrics()
+    {
+        var m = _addon.GetWindowMetrics(WindowId);
+        _pixelWidth = Math.Max(0, m.PixelWidth);
+        _pixelHeight = Math.Max(0, m.PixelHeight);
+        if (m.ScaleFactor > 0) _scaleFactor = (float)m.ScaleFactor;
+    }
+
+    private IGpuTexture? RecordSkip(GpuSurfaceException ex)
+    {
+        if (_lastSkipStatus != ex.Status)
+        {
+            _lastSkipStatus = ex.Status;
+            Console.Error.WriteLine($"[icicle] window '{WindowId}' skipped frame: status={ex.Status} (0x{ex.RawStatus:X})");
+        }
+        return null;
+    }
+
+    private IGpuTexture AcquireCurrentTexture() => AcquireCurrentTextureCore(allowSkip: false)!;
+
+    private IGpuTexture? TryAcquireCurrentTexture() => AcquireCurrentTextureCore(allowSkip: true);
+
+    private IGpuTexture? AcquireCurrentTextureCore(bool allowSkip)
     {
         if (_disposed || _configured is null)
             throw new InvalidOperationException("Desktop PresentationTarget has not been configured with a GPUDevice.");
 
         if (_pixelWidth <= 0 || _pixelHeight <= 0)
-            throw new InvalidOperationException("Desktop PresentationTarget cannot acquire a texture while minimized.");
+        {
+            if (_surface is not null && !_surfaceConfigured)
+                SyncWindowMetrics();
+            if (_pixelWidth <= 0 || _pixelHeight <= 0)
+            {
+                UnconfigureSurface();
+                if (allowSkip) return null;
+                throw new InvalidOperationException("Desktop PresentationTarget cannot acquire a texture while minimized.");
+            }
+        }
 
         var w = (uint)_pixelWidth;
         var h = (uint)_pixelHeight;
@@ -367,22 +399,51 @@ public sealed class DesktopWindow : IDisposable
                 ConfigureSurface(_configured, w, h);
             try
             {
-                return _surface.GetCurrentTexture();
+                var tex = _surface.GetCurrentTexture();
+                _lastSkipStatus = null;
+                return tex;
             }
-            catch
+            catch (GpuSurfaceException ex) when (ex.IsTransient)
             {
-                // A live resize or minimize may have raced between poll and acquire; resync and retry once.
-                var m = _addon.GetWindowMetrics(WindowId);
-                _pixelWidth = Math.Max(0, m.PixelWidth);
-                _pixelHeight = Math.Max(0, m.PixelHeight);
-                if (m.ScaleFactor > 0) _scaleFactor = (float)m.ScaleFactor;
+                if (ex.Status == GpuSurfaceAcquireStatus.Occluded)
+                {
+                    if (allowSkip) return RecordSkip(ex);
+                    throw;
+                }
+
+                var prevW = _pixelWidth;
+                var prevH = _pixelHeight;
+                SyncWindowMetrics();
                 if (_pixelWidth <= 0 || _pixelHeight <= 0)
                 {
                     UnconfigureSurface();
+                    if (allowSkip) return RecordSkip(ex);
                     throw;
                 }
+
+                if (ex.Status == GpuSurfaceAcquireStatus.Timeout && _pixelWidth == prevW && _pixelHeight == prevH)
+                {
+                    if (allowSkip) return RecordSkip(ex);
+                    throw;
+                }
+
                 ConfigureSurface(_configured, (uint)_pixelWidth, (uint)_pixelHeight);
-                return _surface.GetCurrentTexture();
+                try
+                {
+                    var tex = _surface.GetCurrentTexture();
+                    _lastSkipStatus = null;
+                    return tex;
+                }
+                catch (GpuSurfaceException retryEx) when (retryEx.IsTransient)
+                {
+                    if (ex.Status is GpuSurfaceAcquireStatus.Outdated or GpuSurfaceAcquireStatus.Lost ||
+                        retryEx.Status is GpuSurfaceAcquireStatus.Outdated or GpuSurfaceAcquireStatus.Lost)
+                    {
+                        UnconfigureSurface();
+                    }
+                    if (allowSkip) return RecordSkip(retryEx);
+                    throw;
+                }
             }
         }
 
@@ -404,6 +465,7 @@ public sealed class DesktopWindow : IDisposable
             _configured.Width = w;
             _configured.Height = h;
         }
+        _lastSkipStatus = null;
         return _configured.Offscreen;
     }
 
@@ -492,6 +554,7 @@ public sealed class DesktopWindow : IDisposable
             owner.ConfigureTarget(device, usage);
         public void Unconfigure() => owner.UnconfigureTarget();
         public IGpuTexture GetCurrentTexture() => owner.AcquireCurrentTexture();
+        public IGpuTexture? TryGetCurrentTexture() => owner.TryAcquireCurrentTexture();
         public void Present() => owner.PresentFrame();
     }
 

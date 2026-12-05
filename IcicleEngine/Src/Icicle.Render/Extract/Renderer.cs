@@ -27,6 +27,29 @@ public sealed class RenderWindow
     public IGpuTexture? OwnTexture { get; set; }
     public IGpuTexture? LastTarget { get; set; }
 
+    public IGpuTexture? TryEnsureTexture(GpuSession session)
+    {
+        if (PendingResize is { } r)
+        {
+            Size = r;
+            PendingResize = null;
+        }
+        if (Presented is not null)
+        {
+            var tex = Presented.TryGetCurrentTexture();
+            if (tex is null)
+            {
+                LastTarget = null;
+                return null;
+            }
+            if (Presented.Width > 0 && Presented.Height > 0)
+                Size = new WindowSize((int)Presented.Width, (int)Presented.Height);
+            LastTarget = tex;
+            return tex;
+        }
+        return EnsureOffscreenTexture(session);
+    }
+
     public IGpuTexture EnsureTexture(GpuSession session)
     {
         if (PendingResize is { } r)
@@ -36,10 +59,17 @@ public sealed class RenderWindow
         }
         if (Presented is not null)
         {
-            Size = new WindowSize((int)Presented.Width, (int)Presented.Height);
-            LastTarget = Presented.GetCurrentTexture();
-            return LastTarget;
+            var tex = Presented.GetCurrentTexture();
+            if (Presented.Width > 0 && Presented.Height > 0)
+                Size = new WindowSize((int)Presented.Width, (int)Presented.Height);
+            LastTarget = tex;
+            return tex;
         }
+        return EnsureOffscreenTexture(session);
+    }
+
+    private IGpuTexture EnsureOffscreenTexture(GpuSession session)
+    {
         var w = (uint)Math.Max(1, Size.Width);
         var h = (uint)Math.Max(1, Size.Height);
         if (OwnTexture is null || OwnTexture.Width != w || OwnTexture.Height != h)
