@@ -1,0 +1,68 @@
+id = "qqjezz1hvy"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.Projection" = 1
+"icicle.Transform" = 1
+"stress.AnimAssets" = 1
+"stress.Config" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.09, 0.12, 0.19, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.78
+near = 0.25
+far = 220.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 10.0, 22.0]
+rotation = [-0.21, 0.0, 0.0, 0.9777]
+
+[[entities]]
+id = "hud-camera"
+
+[entities.components."icicle.Camera"]
+target = "window"
+order = 100
+clear = "none"
+path = "icicle.ui"
+
+[entities.components."icicle.Projection"]
+kind = "orthographic"
+near = -1.0
+far = 1.0
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "stress"
+
+[entities.components."stress.Config"]
+tier = 1
+
+[entities.components."stress.AnimAssets"]
+character = "icicle.scene:g30j6fhxq2#scene"
+walk = "icicle.animationClip:g30j6fhxq2#animation/Walk"
+run = "icicle.animationClip:g30j6fhxq2#animation/Run"
+dance = "icicle.animationClip:g30j6fhxq2#animation/Dance"
+from = [
+  "icicle.material:g30j6fhxq2#material/Skin",
+  "icicle.material:g30j6fhxq2#material/Top",
+  "icicle.material:g30j6fhxq2#material/Bottom",
+  "icicle.material:g30j6fhxq2#material/Hair",
+]
+skin = "icicle.material:j7mw5b43rg"
+bottom = "icicle.material:c8vsvqa76a"
+hair = "icicle.material:n3wnv4hz2c"
+tops = [
+  "icicle.material:bf5vag8zvz",
+  "icicle.material:kvnwwf6ak3",
+  "icicle.material:znnm5kveed",
+]
