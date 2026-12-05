@@ -134,12 +134,16 @@ public sealed unsafe class Chunk : IDisposable
     public byte* BasePointer => _base;
     internal bool IsDisposed => _base is null;
 
-    public ReadOnlySpan<Entity> Entities => new(_base, Length);
-    internal Span<Entity> AllEntities => new(_base, Capacity);
-    public Span<uint> Ticks => new(_base + _ticksOffset, Archetype.Components.Count);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_base is null, this);
+
+    public ReadOnlySpan<Entity> Entities { get { ThrowIfDisposed(); return new(_base, Length); } }
+    internal Span<Entity> AllEntities { get { ThrowIfDisposed(); return new(_base, Capacity); } }
+    public Span<uint> Ticks { get { ThrowIfDisposed(); return new(_base + _ticksOffset, Archetype.Components.Count); } }
 
     public bool TryGetColumn(ComponentDefinition component, out ColumnView view)
     {
+        ThrowIfDisposed();
         if (Archetype.TryGetSlot(component, out var slot) && _columnOffsets[slot] >= 0)
         {
             view = new ColumnView(_base + _columnOffsets[slot], Capacity, component);
@@ -149,22 +153,25 @@ public sealed unsafe class Chunk : IDisposable
         return false;
     }
 
-    public ColumnView GetColumn(int slot) =>
-        _columnOffsets[slot] >= 0
+    public ColumnView GetColumn(int slot)
+    {
+        ThrowIfDisposed();
+        return _columnOffsets[slot] >= 0
             ? new ColumnView(_base + _columnOffsets[slot], Capacity, Archetype.Components[slot])
             : throw new InvalidOperationException($"Slot {slot} has no POD column.");
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal uint* ColumnWordPtr(int slot) => (uint*)(_base + _columnOffsets[slot]);
+    internal uint* ColumnWordPtr(int slot) { ThrowIfDisposed(); return (uint*)(_base + _columnOffsets[slot]); }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal float* ColumnFloatPtr(int slot) => (float*)(_base + _columnOffsets[slot]);
+    internal float* ColumnFloatPtr(int slot) { ThrowIfDisposed(); return (float*)(_base + _columnOffsets[slot]); }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal uint* TicksPtr() => (uint*)(_base + _ticksOffset);
+    internal uint* TicksPtr() { ThrowIfDisposed(); return (uint*)(_base + _ticksOffset); }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal Entity* EntitiesPtr() => (Entity*)_base;
+    internal Entity* EntitiesPtr() { ThrowIfDisposed(); return (Entity*)_base; }
 
     public object?[]? GetObjects(ComponentDefinition component) =>
         _objects is not null && Archetype.TryGetSlot(component, out var slot) ? _objects[slot] : null;
@@ -173,11 +180,12 @@ public sealed unsafe class Chunk : IDisposable
 
     internal void ClearSlotRow(int slot, int row)
     {
+        ThrowIfDisposed();
         var off = _columnOffsets[slot];
         if (off >= 0)
         {
             var stride = _strides[slot];
-            NativeMemory.Clear(_base + off + (nuint)(row * stride * 4), (nuint)(stride * 4));
+            NativeMemory.Clear(_base + off + (nuint)row * (nuint)stride * 4, (nuint)stride * 4);
         }
         else if (_objects?[slot] is { } arr)
         {
@@ -187,10 +195,12 @@ public sealed unsafe class Chunk : IDisposable
 
     internal void CopySlotRow(int dstSlot, int dstRow, Chunk src, int srcSlot, int srcRow)
     {
+        ThrowIfDisposed();
+        src.ThrowIfDisposed();
         var off = _columnOffsets[dstSlot];
         if (off >= 0)
         {
-            var bytes = (nuint)(_strides[dstSlot] * 4);
+            var bytes = (nuint)_strides[dstSlot] * 4;
             Buffer.MemoryCopy(
                 src._base + src._columnOffsets[srcSlot] + (nuint)srcRow * bytes,
                 _base + off + (nuint)dstRow * bytes,
@@ -274,29 +284,32 @@ public sealed class Archetype
         var tracked = new List<ComponentDefinition>();
         var hasSceneInstance = false;
 
-        TicksOffset = chunkRows * 8;
-        var offset = TicksOffset + components.Length * 4;
-        for (var i = 0; i < components.Length; i++)
+        checked
         {
-            var c = components[i];
-            _slots[c] = i;
-            if (c.Track) tracked.Add(c);
-            if (c.IsSceneInstance) hasSceneInstance = true;
-            if (!c.IsTag && !c.IsObject)
+            TicksOffset = chunkRows * 8;
+            var offset = TicksOffset + components.Length * 4;
+            for (var i = 0; i < components.Length; i++)
             {
-                offset = FieldSchema.RoundUp(16, offset);
-                ColumnOffsets[i] = offset;
-                var stride = c.Schema.StrideWords;
-                Strides[i] = stride;
-                offset += chunkRows * stride * 4;
+                var c = components[i];
+                _slots[c] = i;
+                if (c.Track) tracked.Add(c);
+                if (c.IsSceneInstance) hasSceneInstance = true;
+                if (!c.IsTag && !c.IsObject)
+                {
+                    offset = ((offset + 15) / 16) * 16;
+                    ColumnOffsets[i] = offset;
+                    var stride = c.Schema.StrideWords;
+                    Strides[i] = stride;
+                    offset += chunkRows * stride * 4;
+                }
+                else
+                {
+                    ColumnOffsets[i] = -1;
+                    Strides[i] = 0;
+                }
             }
-            else
-            {
-                ColumnOffsets[i] = -1;
-                Strides[i] = 0;
-            }
+            ChunkTotalBytes = Math.Max(16, ((offset + 15) / 16) * 16);
         }
-        ChunkTotalBytes = Math.Max(16, FieldSchema.RoundUp(16, offset));
         Tracked = [.. tracked];
         HasSceneInstance = hasSceneInstance;
         ChildOfSlot = _slots.TryGetValue(CoreComponents.ChildOf, out var cs) ? cs : -1;
@@ -434,27 +447,30 @@ public sealed unsafe class World : IHierarchy, IDisposable
         _resourceStrides = new int[resEntries.Count];
         _objectResources = new object?[resEntries.Count];
         var resBytes = 0;
-        for (var i = 0; i < resEntries.Count; i++)
+        checked
         {
-            var r = resEntries[i].Value;
-            _resourceDense[r] = i;
-            if (!r.IsObject)
+            for (var i = 0; i < resEntries.Count; i++)
             {
-                resBytes = FieldSchema.RoundUp(16, resBytes);
-                _resourceByteOffsets[i] = resBytes;
-                _resourceStrides[i] = Math.Max(1, r.Schema.StrideWords);
-                resBytes += _resourceStrides[i] * 4;
+                var r = resEntries[i].Value;
+                _resourceDense[r] = i;
+                if (!r.IsObject)
+                {
+                    resBytes = ((resBytes + 15) / 16) * 16;
+                    _resourceByteOffsets[i] = resBytes;
+                    _resourceStrides[i] = Math.Max(1, r.Schema.StrideWords);
+                    resBytes += _resourceStrides[i] * 4;
+                }
+                else
+                {
+                    _resourceByteOffsets[i] = -1;
+                }
             }
-            else
+            if (resBytes > 0)
             {
-                _resourceByteOffsets[i] = -1;
+                var aligned = (nuint)(((resBytes + 15) / 16) * 16);
+                _resourceBuffer = (byte*)NativeMemory.AlignedAlloc(aligned, 16);
+                NativeMemory.Clear(_resourceBuffer, aligned);
             }
-        }
-        if (resBytes > 0)
-        {
-            var aligned = (nuint)FieldSchema.RoundUp(16, resBytes);
-            _resourceBuffer = (byte*)NativeMemory.AlignedAlloc(aligned, 16);
-            NativeMemory.Clear(_resourceBuffer, aligned);
         }
 
         // Register declared Messages and Lifecycle Messages for tracked Components.
