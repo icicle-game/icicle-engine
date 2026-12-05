@@ -402,4 +402,99 @@ public sealed class SplitBundleAndPatchTests : IDisposable
             new Dictionary<string, byte[]> { ["Method.Game.dll"] = dllMethod },
             new ContentGameEntry("Method.Game.dll", "InternalGame", "Secret")));
     }
+
+    [Fact]
+    public async Task CorruptPatchJsonRollsBackAndPatchedSceneLoadsFromExternalPatchDir()
+    {
+        var (privPem, pubPem) = PatchSignature.GenerateKeyPairPem();
+        var dllV1 = CompilePureIl("SceneDemo.Game", """
+            using Icicle.Core;
+            namespace Demo;
+            public static class Entry { public static IPlugin CreatePlugin() => new PluginDefinition("scene-v1"); }
+            """);
+        var bundleDir = Path.Combine(_tempRoot, "scene-bundle");
+        var contentDir = Path.Combine(bundleDir, AssetManifest.ContentDirName);
+        Directory.CreateDirectory(contentDir);
+        File.WriteAllText(Path.Combine(bundleDir, "project.icicle"), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            startScene = "icicle.scene:sc00000001"
+            assets = "Assets"
+            code = "Src"
+            """);
+
+        var dllSha = Convert.ToHexStringLower(SHA256.HashData(dllV1));
+        var dllFile = $"{dllSha[..32]}.bin";
+        File.WriteAllBytes(Path.Combine(contentDir, dllFile), dllV1);
+
+        var sceneV1 = Encoding.UTF8.GetBytes("format = \"icicle.scene@1\"\nid = \"sc00000001\"\nname = \"v1-scene\"\n");
+        var sceneV1Sha = Convert.ToHexStringLower(SHA256.HashData(sceneV1));
+        var sceneV1File = $"{sceneV1Sha[..32]}.bin";
+        File.WriteAllBytes(Path.Combine(contentDir, sceneV1File), sceneV1);
+
+        var baseManifest = new AssetManifest(
+            AssetManifest.CurrentFormat,
+            new Dictionary<string, string> { ["Assets/Scenes/main.scene"] = sceneV1File },
+            new Dictionary<string, string> { ["Assets/Scenes/main.scene"] = "sc00000001" },
+            Assemblies: new Dictionary<string, ContentAssemblyEntry>
+            {
+                ["SceneDemo.Game.dll"] = new(dllFile, dllSha, dllV1.LongLength),
+            },
+            GameEntry: new ContentGameEntry("SceneDemo.Game.dll", "Demo.Entry", "CreatePlugin"),
+            AssetHashes: new Dictionary<string, string> { [sceneV1File] = sceneV1Sha });
+        File.WriteAllText(Path.Combine(contentDir, "manifest.json"), baseManifest.ToJsonString());
+
+        // External patch directory outside bundleDir.
+        var externalPatchDir = Path.Combine(_tempRoot, "external-patches");
+        var patchSrc = Path.Combine(_tempRoot, "scene-patch-src");
+        var patchContent = Path.Combine(patchSrc, AssetManifest.ContentDirName);
+        Directory.CreateDirectory(patchContent);
+        var sceneV2 = Encoding.UTF8.GetBytes("format = \"icicle.scene@1\"\nid = \"sc00000001\"\nname = \"v2-patched-scene\"\n");
+        var sceneV2Sha = Convert.ToHexStringLower(SHA256.HashData(sceneV2));
+        var sceneV2File = $"{sceneV2Sha[..32]}.bin";
+        File.WriteAllBytes(Path.Combine(patchContent, sceneV2File), sceneV2);
+        var patchManifest = new AssetManifest(
+            AssetManifest.CurrentFormat,
+            new Dictionary<string, string> { ["Assets/Scenes/main.scene"] = sceneV2File },
+            new Dictionary<string, string>(),
+            AssetHashes: new Dictionary<string, string> { [sceneV2File] = sceneV2Sha });
+        var pmBytes = Encoding.UTF8.GetBytes(patchManifest.ToJsonString());
+        File.WriteAllBytes(Path.Combine(patchSrc, "manifest.json"), pmBytes);
+        var meta = new PatchManifest(PatchManifest.CurrentFormat, "1.0.2", "manifest.json", Convert.ToHexStringLower(SHA256.HashData(pmBytes)), "1.3.0");
+        var metaBytes = Encoding.UTF8.GetBytes(meta.ToJsonString());
+        File.WriteAllBytes(Path.Combine(patchSrc, PatchManifest.FileName), metaBytes);
+        File.WriteAllText(Path.Combine(patchSrc, PatchManifest.SignatureFileName), PatchSignature.Sign(metaBytes, privPem));
+
+        await BundledPatchStore.ApplyPatchAsync(patchSrc, externalPatchDir, contentDir, "1.3.0", pubPem);
+        using (var opened = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
+        {
+            BundleDir = bundleDir,
+            PatchDir = externalPatchDir,
+            EngineVersion = "1.3.0",
+            PublicKeyPem = pubPem,
+        }))
+        {
+            Assert.Equal("1.0.2", opened.ActivePatchVersion);
+            var sceneDoc = await opened.ReadSceneAsync();
+            Assert.NotNull(sceneDoc);
+            Assert.Equal("v2-patched-scene", sceneDoc!["name"]?.GetValue<string>());
+            await opened.MarkBootHealthyAsync();
+        }
+
+        // Corrupt patch.json syntax (triggers JsonException) -> must roll back cleanly to base v1 instead of crashing.
+        File.WriteAllText(Path.Combine(externalPatchDir, "1.0.2", PatchManifest.FileName), "{not-valid-json");
+        using (var rolledBack = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
+        {
+            BundleDir = bundleDir,
+            PatchDir = externalPatchDir,
+            EngineVersion = "1.3.0",
+            PublicKeyPem = pubPem,
+        }))
+        {
+            Assert.Null(rolledBack.ActivePatchVersion);
+            Assert.Equal("1.0.2", rolledBack.RolledBackFrom);
+            var baseScene = await rolledBack.ReadSceneAsync();
+            Assert.Equal("v1-scene", baseScene!["name"]?.GetValue<string>());
+        }
+    }
 }

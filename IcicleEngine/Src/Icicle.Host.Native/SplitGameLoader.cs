@@ -153,14 +153,8 @@ public static class SplitGameLoader
         }
     }
 
-    private static bool IsDynamicCodeCompiledEffective()
-    {
-        if (AppContext.TryGetSwitch("System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled", out var compiled) && !compiled)
-            return false;
-        if (AppContext.TryGetSwitch("System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported", out var supported) && !supported)
-            return false;
-        return RuntimeFeature.IsDynamicCodeCompiled;
-    }
+    private static bool IsDynamicCodeCompiledEffective() =>
+        RuntimeFeature.IsDynamicCodeCompiled;
 
     private static bool IsSameAssemblyAccessible(MethodBase method) =>
         method.IsPublic || method.IsAssembly || method.IsFamilyOrAssembly;

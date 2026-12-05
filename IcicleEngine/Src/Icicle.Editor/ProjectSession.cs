@@ -511,7 +511,7 @@ public sealed partial class ProjectController
                     ["outDir"] = new JsonObject { ["type"] = "string" },
                     ["name"] = new JsonObject { ["type"] = "string" },
                     ["bake"] = new JsonObject { ["type"] = "boolean" },
-                    ["profile"] = new JsonObject { ["enum"] = JsonUtil.StringArray(["aot", "split"]) },
+                    ["profile"] = new JsonObject { ["enum"] = JsonUtil.StringArray(["aot", "split", "release"]) },
                     ["threads"] = new JsonObject { ["type"] = "boolean" },
                     ["includeFonts"] = new JsonObject { ["type"] = "boolean" },
                 },

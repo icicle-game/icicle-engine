@@ -452,13 +452,7 @@ public sealed partial record AssetManifest(
             ? new HashSet<string>(patchManifest.Deleted, StringComparer.Ordinal)
             : null;
 
-        bool IsDeleted(string key)
-        {
-            if (deleted is null) return false;
-            if (deleted.Contains(key)) return true;
-            var sep = key.IndexOf('#');
-            return sep > 0 && deleted.Contains(key[..sep]);
-        }
+        bool IsDeleted(string key) => IsDeletedKey(deleted, key);
 
         var assets = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (k, v) in baseManifest.Assets)
@@ -653,7 +647,7 @@ public sealed partial record AssetManifest(
             if (!IsSafeManifestPath(k, allowSubAsset: true))
                 throw new FormatException($"Invalid asset path \"{k}\" in Asset Manifest.");
             if (validateValues && !IsSafeManifestPath(s, allowSubAsset: false))
-                throw new FormatException($"Invalid baked file path \"{s}\" in Asset Manifest.");
+                throw new FormatException($"Invalid content file path \"{s}\" in Asset Manifest.");
             map[k] = s;
         }
         return map;
@@ -662,6 +656,13 @@ public sealed partial record AssetManifest(
     private static bool IsSafeManifestPath(string path, bool allowSubAsset) =>
         AssetPath.TryNormalize(path, out var canonical) &&
         (allowSubAsset || !canonical.Contains('#', StringComparison.Ordinal));
+    internal static bool IsDeletedKey(HashSet<string>? deleted, string key)
+    {
+        if (deleted is null) return false;
+        if (deleted.Contains(key)) return true;
+        var sep = key.IndexOf('#');
+        return sep > 0 && deleted.Contains(key[..sep]);
+    }
 }
 
 /// <summary>Single immutable layer of packaged content (<see cref="AssetManifest"/> + file reader).</summary>
@@ -680,13 +681,7 @@ public sealed class ContentAssetLayer
     public AssetManifest Manifest { get; }
     public Func<string, Task<byte[]>> ReadFile { get; }
 
-    public bool IsDeleted(string key)
-    {
-        if (_deleted is null) return false;
-        if (_deleted.Contains(key)) return true;
-        var sep = key.IndexOf('#');
-        return sep > 0 && _deleted.Contains(key[..sep]);
-    }
+    public bool IsDeleted(string key) => AssetManifest.IsDeletedKey(_deleted, key);
 }
 
 /// <summary>Read-only packaged <see cref="IAssetSource"/> reading a patch layer over a base layer with tombstone deletion and atomic swap.</summary>
@@ -720,10 +715,10 @@ public sealed class OverlayAssetSource : IAssetSource
             if (patch.Manifest.Assets.TryGetValue(key, out var patchedFile))
                 return patch.ReadFile(patchedFile);
             if (patch.IsDeleted(key))
-                return Task.FromException<byte[]>(new NotFoundError($"No Baked Data for \"{key}\"."));
+                return Task.FromException<byte[]>(new NotFoundError($"No packaged content for \"{key}\"."));
         }
         if (!_baseLayer.Manifest.Assets.TryGetValue(key, out var baseFile))
-            return Task.FromException<byte[]>(new NotFoundError($"No Baked Data for \"{key}\"."));
+            return Task.FromException<byte[]>(new NotFoundError($"No packaged content for \"{key}\"."));
         return _baseLayer.ReadFile(baseFile);
     }
 

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -34,6 +35,7 @@ public sealed class OpenedSplitBundle : IDisposable
         OverlayAssetSource primarySource,
         IReadOnlyList<OverlayAssetSource> sources,
         string? startSceneFile,
+        string? startSceneAssetPath,
         string? activePatchVersion,
         string? rolledBackFrom,
         Func<CancellationToken, Task> markHealthy)
@@ -44,6 +46,7 @@ public sealed class OpenedSplitBundle : IDisposable
         Sources = sources;
         AssetPlugin = new PluginDefinition(ContentDirectoryPlugin.PluginName, register: [.. sources]);
         StartSceneFile = startSceneFile;
+        StartSceneAssetPath = startSceneAssetPath;
         ActivePatchVersion = activePatchVersion;
         RolledBackFrom = rolledBackFrom;
         _markHealthy = markHealthy;
@@ -55,8 +58,33 @@ public sealed class OpenedSplitBundle : IDisposable
     public IReadOnlyList<OverlayAssetSource> Sources { get; }
     public IPlugin AssetPlugin { get; }
     public string? StartSceneFile { get; }
+    public string? StartSceneAssetPath { get; }
     public string? ActivePatchVersion { get; }
     public string? RolledBackFrom { get; }
+
+    /// <summary>Reads and parses a Scene document directly through the SHA-256 verified overlay sources (patch-first, works with external patch directories).</summary>
+    public async Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default)
+    {
+        var target = string.IsNullOrEmpty(sceneAssetPath) ? StartSceneAssetPath : sceneAssetPath;
+        if (string.IsNullOrEmpty(target))
+            return null;
+        var norm = AssetPath.Normalize(target);
+        OverlayAssetSource? matched = null;
+        foreach (var src in Sources)
+        {
+            if (norm.StartsWith(src.Prefix, StringComparison.Ordinal) &&
+                (matched is null || src.Prefix.Length > matched.Prefix.Length))
+            {
+                matched = src;
+            }
+        }
+        if (matched is null)
+            throw new NotFoundError($"No scene \"{target}\".");
+        var rel = norm[matched.Prefix.Length..];
+        return await ProjectManifestCodec.ReadSceneRawAsync(
+            norm,
+            async () => Encoding.UTF8.GetString(await matched.ReadAsync(rel, cancellationToken).ConfigureAwait(false))).ConfigureAwait(false);
+    }
 
     /// <summary>Resets the startup crash counter for the active patch once the host reaches a healthy state.</summary>
     public Task MarkBootHealthyAsync(CancellationToken cancellationToken = default) =>
@@ -76,6 +104,7 @@ public static class BundledPatchStore
 
     private const string ActiveFileName = "active.json";
     private const string StateFileName = "state.json";
+    private const int MaxCopyDepth = 32;
 
     private sealed record ActiveSlot(string? Version, string? Previous);
     private sealed record BootState(string? Version, int BootAttempts);
@@ -98,8 +127,11 @@ public static class BundledPatchStore
         ArgumentException.ThrowIfNullOrEmpty(baseContentDir);
 
         var fullSource = Path.GetFullPath(sourcePatchDir);
-        if (!Directory.Exists(fullSource))
+        var srcInfo = new DirectoryInfo(fullSource);
+        if (!srcInfo.Exists)
             throw new DirectoryNotFoundException($"Patch source directory \"{sourcePatchDir}\" does not exist.");
+        if (srcInfo.LinkTarget is not null || (srcInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Patch source directory \"{sourcePatchDir}\" must not be a symbolic link.");
 
         var baseFs = new RootFs(baseContentDir, new RootFsOptions("base-content"));
         var baseManifestText = Encoding.UTF8.GetString(await baseFs.ReadAsync("manifest.json", cancellationToken).ConfigureAwait(false));
@@ -111,14 +143,12 @@ public static class BundledPatchStore
         var stagingDir = patchFs.Inside(stagingName);
         try
         {
-            CopyDirectorySkippingSymlinks(fullSource, stagingDir, cancellationToken);
+            CopyDirectoryRejectingSymlinks(fullSource, stagingDir, cancellationToken, depth: 0);
             var verified = await VerifyPatchAsync(patchFs, stagingName, baseManifest, engineVersion, publicKeyPem, cancellationToken).ConfigureAwait(false);
 
             var targetName = verified.Meta.PatchVersion;
             var targetDir = patchFs.Inside(targetName);
-            if (Directory.Exists(targetDir))
-                Directory.Delete(targetDir, recursive: true);
-            Directory.Move(stagingDir, targetDir);
+            ReplaceDirectoryWithBackup(stagingDir, targetDir, patchFs.Inside($"backup-{Guid.NewGuid():N}"));
 
             var currentActive = await TryReadActiveAsync(patchFs, cancellationToken).ConfigureAwait(false);
             var prev = currentActive?.Version is { Length: > 0 } cur && !string.Equals(cur, targetName, StringComparison.Ordinal)
@@ -211,7 +241,7 @@ public static class BundledPatchStore
                     await WriteStateAsync(patchFs, new BootState(ver, nextAttempts), cancellationToken).ConfigureAwait(false);
 
                     var merged = AssetManifest.Merge(baseManifest, verified.Manifest);
-                    var asmBytes = await ReadMergedAssembliesAsync(baseManifest, baseContentFs, verified.Manifest, verified.ContentFs, merged, cancellationToken).ConfigureAwait(false);
+                    var asmBytes = await ReadMergedAssembliesAsync(baseContentFs, verified.Manifest, verified.ContentFs, merged, cancellationToken).ConfigureAwait(false);
                     var entry = merged.GameEntry ?? throw new InvalidDataException("Split bundle manifest is missing gameEntry.");
                     loadedGame = SplitGameLoader.Load(asmBytes, entry, options.NoJit, options.IsDynamicCodeCompiled);
                     activePatch = verified;
@@ -223,7 +253,7 @@ public static class BundledPatchStore
                     }
                     break;
                 }
-                catch (Exception ex) when (ex is InvalidDataException or FormatException or NotFoundError or IOException or CryptographicException)
+                catch (Exception ex) when (ex is InvalidDataException or FormatException or JsonException or ArgumentOutOfRangeException or NotFoundError or IOException or CryptographicException)
                 {
                     rolledBackFrom ??= ver;
                     loadedGame?.Dispose();
@@ -242,48 +272,57 @@ public static class BundledPatchStore
         if (loadedGame is null)
         {
             var entry = baseManifest.GameEntry ?? throw new InvalidDataException("Split bundle base manifest is missing gameEntry.");
-            var baseAsms = await ReadMergedAssembliesAsync(baseManifest, baseContentFs, null, null, baseManifest, cancellationToken).ConfigureAwait(false);
+            var baseAsms = await ReadMergedAssembliesAsync(baseContentFs, null, null, baseManifest, cancellationToken).ConfigureAwait(false);
             loadedGame = SplitGameLoader.Load(baseAsms, entry, options.NoJit, options.IsDynamicCodeCompiled);
         }
 
-        var effectiveManifest = AssetManifest.Merge(baseManifest, activePatch?.Manifest);
-        var baseLayer = new ContentAssetLayer(baseManifest, file => ReadVerifiedBlobAsync(baseContentFs, file, baseManifest.AssetHashes, required: false));
-        ContentAssetLayer? patchLayer = activePatch is null
-            ? null
-            : new ContentAssetLayer(activePatch.Manifest, file => ReadVerifiedBlobAsync(activePatch.ContentFs, file, activePatch.Manifest.AssetHashes, required: true));
-
-        var mounts = AssetMounts.ContentMounts(bundleDir, projectManifest);
-        var sources = new OverlayAssetSource[mounts.Count];
-        for (var i = 0; i < mounts.Count; i++)
-            sources[i] = new OverlayAssetSource(mounts[i].Id, mounts[i].Prefix, baseLayer, patchLayer);
-
-        var primarySource = sources.FirstOrDefault(static s => s.Id == ContentDirectoryPlugin.PluginName) ?? sources[0];
-        var effectiveJson = effectiveManifest.ToJsonString();
-        var opened = await ProjectManifestCodec.OpenProjectAsync(
-            bundleDir,
-            path => string.Equals(path, AssetManifest.ManifestRelativePath, StringComparison.Ordinal)
-                ? Task.FromResult(effectiveJson)
-                : ReadTextAsync(bundleFs, path),
-            baked: true).ConfigureAwait(false);
-        var startScene = await opened.GetStartScenePathAsync().ConfigureAwait(false);
-        var startSceneFile = startScene is null ? null : GameLoader.SceneFileOf(opened, startScene);
-        var activeVersion = activePatch?.Meta.PatchVersion;
-
-        async Task MarkHealthyAsync(CancellationToken ct)
+        try
         {
-            if (patchFs is not null && activeVersion is not null)
-                await WriteStateAsync(patchFs, new BootState(activeVersion, 0), ct).ConfigureAwait(false);
-        }
+            var effectiveManifest = AssetManifest.Merge(baseManifest, activePatch?.Manifest);
+            var baseLayer = new ContentAssetLayer(baseManifest, file => ReadVerifiedBlobAsync(baseContentFs, file, baseManifest.AssetHashes, required: false));
+            ContentAssetLayer? patchLayer = activePatch is null
+                ? null
+                : new ContentAssetLayer(activePatch.Manifest, file => ReadVerifiedBlobAsync(activePatch.ContentFs, file, activePatch.Manifest.AssetHashes, required: true));
 
-        return new OpenedSplitBundle(
-            opened,
-            loadedGame,
-            primarySource,
-            sources,
-            startSceneFile,
-            activeVersion,
-            rolledBackFrom,
-            MarkHealthyAsync);
+            var mounts = AssetMounts.ContentMounts(bundleDir, projectManifest);
+            var sources = new OverlayAssetSource[mounts.Count];
+            for (var i = 0; i < mounts.Count; i++)
+                sources[i] = new OverlayAssetSource(mounts[i].Id, mounts[i].Prefix, baseLayer, patchLayer);
+
+            var primarySource = sources.FirstOrDefault(static s => s.Id == ContentDirectoryPlugin.PluginName) ?? sources[0];
+            var effectiveJson = effectiveManifest.ToJsonString();
+            var opened = await ProjectManifestCodec.OpenProjectAsync(
+                bundleDir,
+                path => string.Equals(path, AssetManifest.ManifestRelativePath, StringComparison.Ordinal)
+                    ? Task.FromResult(effectiveJson)
+                    : ReadTextAsync(bundleFs, path),
+                baked: true).ConfigureAwait(false);
+            var startScene = await opened.GetStartScenePathAsync().ConfigureAwait(false);
+            var startSceneFile = startScene is null ? null : GameLoader.SceneFileOf(opened, startScene);
+            var activeVersion = activePatch?.Meta.PatchVersion;
+
+            async Task MarkHealthyAsync(CancellationToken ct)
+            {
+                if (patchFs is not null && activeVersion is not null)
+                    await WriteStateAsync(patchFs, new BootState(activeVersion, 0), ct).ConfigureAwait(false);
+            }
+
+            return new OpenedSplitBundle(
+                opened,
+                loadedGame,
+                primarySource,
+                sources,
+                startSceneFile,
+                startScene,
+                activeVersion,
+                rolledBackFrom,
+                MarkHealthyAsync);
+        }
+        catch
+        {
+            loadedGame.Dispose();
+            throw;
+        }
     }
 
     private static async Task<VerifiedPatch> VerifyPatchAsync(
@@ -300,7 +339,7 @@ public static class BundledPatchStore
         {
             meta = PatchManifest.Parse(Encoding.UTF8.GetString(patchBytes));
         }
-        catch (FormatException ex)
+        catch (Exception ex) when (ex is FormatException or JsonException)
         {
             throw new InvalidDataException($"Invalid {PatchManifest.FileName}: {ex.Message}", ex);
         }
@@ -325,7 +364,7 @@ public static class BundledPatchStore
         {
             manifest = AssetManifest.Parse(Encoding.UTF8.GetString(manifestBytes));
         }
-        catch (FormatException ex)
+        catch (Exception ex) when (ex is FormatException or JsonException)
         {
             throw new InvalidDataException($"Invalid patch asset manifest: {ex.Message}", ex);
         }
@@ -369,10 +408,9 @@ public static class BundledPatchStore
     }
 
     private static async Task<Dictionary<string, byte[]>> ReadMergedAssembliesAsync(
-        AssetManifest baseManifest,
-        RootFs baseBakedFs,
+        RootFs baseContentFs,
         AssetManifest? patchManifest,
-        RootFs? patchBakedFs,
+        RootFs? patchContentFs,
         AssetManifest merged,
         CancellationToken ct)
     {
@@ -383,9 +421,9 @@ public static class BundledPatchStore
         foreach (var (asmName, entry) in merged.Assemblies)
         {
             var fromPatch = patchManifest?.Assemblies is not null &&
-                            patchBakedFs is not null &&
+                            patchContentFs is not null &&
                             patchManifest.Assemblies.ContainsKey(asmName);
-            var fs = fromPatch ? patchBakedFs! : baseBakedFs;
+            var fs = fromPatch ? patchContentFs! : baseContentFs;
             var bytes = await ReadRequiredAsync(fs, entry.File, $"assembly \"{asmName}\"", ct).ConfigureAwait(false);
             if (bytes.LongLength != entry.Bytes)
                 throw new InvalidDataException($"Assembly \"{asmName}\" size mismatch.");
@@ -451,7 +489,7 @@ public static class BundledPatchStore
             string? prev = TryGetString(obj["previous"], out var p) && PatchManifest.IsSafeVersion(p) ? p : null;
             return new ActiveSlot(ver, prev);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return null;
         }
@@ -475,7 +513,7 @@ public static class BundledPatchStore
             var attempts = obj["bootAttempts"] is JsonValue jv && jv.TryGetValue<int>(out var n) && n >= 0 ? n : 0;
             return new BootState(ver, attempts);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return null;
         }
@@ -499,17 +537,44 @@ public static class BundledPatchStore
         return false;
     }
 
-    private static void CopyDirectorySkippingSymlinks(string sourceDir, string destDir, CancellationToken ct)
+    private static void ReplaceDirectoryWithBackup(string stagingDir, string targetDir, string backupDir)
     {
+        var hadTarget = Directory.Exists(targetDir);
+        if (hadTarget)
+            Directory.Move(targetDir, backupDir);
+        try
+        {
+            Directory.Move(stagingDir, targetDir);
+        }
+        catch
+        {
+            if (hadTarget && Directory.Exists(backupDir) && !Directory.Exists(targetDir))
+            {
+                try { Directory.Move(backupDir, targetDir); }
+                catch { /* Preserve original move failure. */ }
+            }
+            throw;
+        }
+        if (hadTarget && Directory.Exists(backupDir))
+        {
+            try { Directory.Delete(backupDir, recursive: true); }
+            catch { /* Best-effort cleanup of replaced backup directory. */ }
+        }
+    }
+
+    private static void CopyDirectoryRejectingSymlinks(string sourceDir, string destDir, CancellationToken ct, int depth)
+    {
+        if (depth > MaxCopyDepth)
+            throw new InvalidDataException($"Patch directory exceeds maximum nesting depth ({MaxCopyDepth}).");
         Directory.CreateDirectory(destDir);
         foreach (var entry in new DirectoryInfo(sourceDir).EnumerateFileSystemInfos())
         {
             ct.ThrowIfCancellationRequested();
-            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException($"Patch source must not contain symbolic link \"{entry.Name}\".");
             var target = Path.Combine(destDir, entry.Name);
             if (entry is DirectoryInfo sub)
-                CopyDirectorySkippingSymlinks(sub.FullName, target, ct);
+                CopyDirectoryRejectingSymlinks(sub.FullName, target, ct, depth + 1);
             else if (entry is FileInfo file)
                 file.CopyTo(target, overwrite: true);
         }

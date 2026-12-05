@@ -28,10 +28,13 @@ public sealed class SplitPublishTests : IDisposable
 
     [Theory]
     [InlineData("ios-arm64", true)]
+    [InlineData("iossimulator", true)]
     [InlineData("iossimulator-arm64", true)]
     [InlineData("iossimulator-x64", true)]
     [InlineData("maccatalyst-arm64", true)]
     [InlineData("tvos-arm64", true)]
+    [InlineData("tvossimulator", true)]
+    [InlineData("tvossimulator-arm64", true)]
     [InlineData("ios", true)]
     [InlineData("tvos", true)]
     [InlineData("maccatalyst", true)]
@@ -75,6 +78,7 @@ public sealed class SplitPublishTests : IDisposable
 
         var hostNoJit = Publish.GenerateDesktopSplitHostCsproj("MyGame", repo, noJit: true);
         Assert.Contains("<UseMonoRuntime>false</UseMonoRuntime>", hostNoJit);
+        Assert.Contains("<UseInterpreter>true</UseInterpreter>", hostNoJit);
         Assert.Contains("<DynamicCodeSupport>false</DynamicCodeSupport>", hostNoJit);
         Assert.Contains("<TieredCompilation>false</TieredCompilation>", hostNoJit);
         Assert.Contains("Include=\"System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled\" Value=\"false\"", hostNoJit);
@@ -89,6 +93,9 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Contains("Mounts = []", splitProg);
         Assert.Contains("Baked = true", splitProg);
         Assert.Contains("PluginRef.From(split.AssetPlugin)", splitProg);
+        Assert.Contains("split.ReadSceneAsync", splitProg);
+        Assert.Contains("SceneDocument = sceneDoc", splitProg);
+        Assert.Contains("ctx.OnStep", splitProg);
         Assert.Contains("split.MarkBootHealthyAsync", splitProg);
 
         var aotWithRefs = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, userProjectRefs: userRefs);
@@ -148,8 +155,17 @@ public sealed class SplitPublishTests : IDisposable
 
         var sharedDir = Path.Combine(_tempRoot, "SharedLib");
         Directory.CreateDirectory(sharedDir);
+        var utilCsproj = Path.Combine(sharedDir, "CoreUtil.csproj");
+        File.WriteAllText(utilCsproj, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+
         var sharedCsproj = Path.Combine(sharedDir, "SharedLib.csproj");
-        File.WriteAllText(sharedCsproj, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
+        File.WriteAllText(sharedCsproj, """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup>
+                <ProjectReference Include="CoreUtil.csproj" />
+              </ItemGroup>
+            </Project>
+            """);
 
         var analyzerCsproj = Path.Combine(sharedDir, "MyAnalyzer.csproj");
         File.WriteAllText(analyzerCsproj, "<Project Sdk=\"Microsoft.NET.Sdk\" />");
@@ -167,7 +183,7 @@ public sealed class SplitPublishTests : IDisposable
             """);
 
         var refs = Publish.DiscoverUserProjectReferences(projDir, repoRoot);
-        Assert.Equal([Path.GetFullPath(sharedCsproj)], refs);
+        Assert.Equal([Path.GetFullPath(utilCsproj), Path.GetFullPath(sharedCsproj)], refs);
 
         // Reject DTD/XXE.
         var xxeProj = CreateMinimalProject("xxe-proj");
@@ -308,9 +324,14 @@ public sealed class SplitPublishTests : IDisposable
         var projDir = CreateMinimalProject("cli-pub");
         var fakeNativeDir = CreateFakeNativeDir();
         var pureIlDll = ReadSamplePureIlDll();
-        var (_, pubPem) = PatchSignature.GenerateKeyPairPem();
+        var (privPem, pubPem) = PatchSignature.GenerateKeyPairPem();
         var pubKeyPath = Path.Combine(_tempRoot, "pub.pem");
+        var privKeyPath = Path.Combine(_tempRoot, "priv.pem");
         await File.WriteAllTextAsync(pubKeyPath, pubPem, Encoding.UTF8);
+        await File.WriteAllTextAsync(privKeyPath, privPem, Encoding.UTF8);
+        Assert.False(PatchSignature.IsValidPublicKeyPem(privPem));
+        var sampleSig = PatchSignature.Sign("hi"u8, privPem);
+        Assert.False(PatchSignature.Verify("hi"u8, sampleSig, privPem));
 
         var opts = new CliAppOptions
         {
@@ -355,10 +376,11 @@ public sealed class SplitPublishTests : IDisposable
         Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--profile", "aot", "--no-jit"], opts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--profile", "aot", "--pub-key", pubKeyPath], opts)).Code);
 
-        // Reject invalid PEM file.
+        // Reject invalid PEM file and private key mistakenly passed to --pub-key.
         var badKey = Path.Combine(_tempRoot, "bad.pem");
         await File.WriteAllTextAsync(badKey, "not-a-pem");
         Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--profile", "split", "--pub-key", badKey], opts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--profile", "split", "--pub-key", privKeyPath], opts)).Code);
     }
 
     private static async Task<(int Code, string Stdout, string Stderr)> RunCliAsync(string[] args, CliAppOptions opts)

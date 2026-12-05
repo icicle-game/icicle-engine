@@ -443,14 +443,19 @@ public static partial class Publish
         !string.IsNullOrEmpty(rid) &&
         (rid.Equals("ios", StringComparison.OrdinalIgnoreCase) ||
          rid.StartsWith("ios-", StringComparison.OrdinalIgnoreCase) ||
+         rid.Equals("iossimulator", StringComparison.OrdinalIgnoreCase) ||
          rid.StartsWith("iossimulator-", StringComparison.OrdinalIgnoreCase) ||
          rid.Equals("maccatalyst", StringComparison.OrdinalIgnoreCase) ||
          rid.StartsWith("maccatalyst-", StringComparison.OrdinalIgnoreCase) ||
          rid.Equals("tvos", StringComparison.OrdinalIgnoreCase) ||
-         rid.StartsWith("tvos-", StringComparison.OrdinalIgnoreCase));
+         rid.StartsWith("tvos-", StringComparison.OrdinalIgnoreCase) ||
+         rid.Equals("tvossimulator", StringComparison.OrdinalIgnoreCase) ||
+         rid.StartsWith("tvossimulator-", StringComparison.OrdinalIgnoreCase));
+
+    private const int MaxProjectRefDepth = 16;
 
     /// <summary>
-    /// Discovers non-engine, non-analyzer <c>&lt;ProjectReference&gt;</c> paths declared by top-level <c>.csproj</c> files in <paramref name="projectDir"/>.
+    /// Discovers direct and transitive non-engine, non-analyzer <c>&lt;ProjectReference&gt;</c> paths declared by top-level <c>.csproj</c> files in <paramref name="projectDir"/>.
     /// Rejects DTD/XXE XML and symbolic links.
     /// </summary>
     public static IReadOnlyList<string> DiscoverUserProjectReferences(string projectDir, string repoRoot)
@@ -462,6 +467,7 @@ public static partial class Publish
             return [];
 
         var engineSrcRoot = EnsureTrailingSeparator(Path.GetFullPath(Path.Combine(repoRoot, "Src")));
+        var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var xmlSettings = new XmlReaderSettings
         {
             DtdProcessing = DtdProcessing.Prohibit,
@@ -469,27 +475,38 @@ public static partial class Publish
         };
 
         var discovered = new SortedSet<string>(StringComparer.Ordinal);
-        var csprojFiles = new DirectoryInfo(fullProjectDir)
-            .EnumerateFiles("*.csproj", SearchOption.TopDirectoryOnly)
-            .OrderBy(static f => f.Name, StringComparer.Ordinal);
+        var visited = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var queue = new Queue<(string Path, int Depth)>();
 
-        foreach (var file in csprojFiles)
+        foreach (var file in new DirectoryInfo(fullProjectDir)
+                     .EnumerateFiles("*.csproj", SearchOption.TopDirectoryOnly)
+                     .OrderBy(static f => f.Name, StringComparer.Ordinal))
         {
             if (file.LinkTarget is not null || (file.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Project file \"{file.Name}\" must not be a symbolic link.");
+            if (visited.Add(file.FullName))
+                queue.Enqueue((file.FullName, 0));
+        }
+
+        while (queue.Count > 0)
+        {
+            var (csprojPath, depth) = queue.Dequeue();
+            if (depth >= MaxProjectRefDepth)
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Project reference nesting exceeds maximum depth ({MaxProjectRefDepth}).");
 
             XDocument doc;
             try
             {
-                using var stream = File.OpenRead(file.FullName);
+                using var stream = File.OpenRead(csprojPath);
                 using var reader = XmlReader.Create(stream, xmlSettings);
                 doc = XDocument.Load(reader);
             }
             catch (XmlException ex)
             {
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid XML in project file \"{file.Name}\": {ex.Message}");
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid XML in project file \"{Path.GetFileName(csprojPath)}\": {ex.Message}");
             }
 
+            var baseDir = Path.GetDirectoryName(csprojPath)!;
             foreach (var elem in doc.Descendants())
             {
                 if (!string.Equals(elem.Name.LocalName, "ProjectReference", StringComparison.Ordinal))
@@ -509,9 +526,7 @@ public static partial class Publish
                 {
                     continue;
                 }
-                var resolved = Path.GetFullPath(Path.IsPathRooted(normalized) ? normalized : Path.Combine(fullProjectDir, normalized));
-
-                var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                var resolved = Path.GetFullPath(Path.IsPathRooted(normalized) ? normalized : Path.Combine(baseDir, normalized));
                 if (resolved.StartsWith(engineSrcRoot, cmp))
                     continue;
                 if (!File.Exists(resolved))
@@ -522,6 +537,8 @@ public static partial class Publish
                     throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Referenced project \"{include}\" must not be a symbolic link.");
 
                 discovered.Add(resolved);
+                if (visited.Add(resolved))
+                    queue.Enqueue((resolved, depth + 1));
             }
         }
 
@@ -633,6 +650,7 @@ public static partial class Publish
         if (noJit)
         {
             sb.AppendLine("    <UseMonoRuntime>false</UseMonoRuntime>");
+            sb.AppendLine("    <UseInterpreter>true</UseInterpreter>");
             sb.AppendLine("    <DynamicCodeSupport>false</DynamicCodeSupport>");
             sb.AppendLine("    <TieredCompilation>false</TieredCompilation>");
         }
@@ -762,9 +780,21 @@ public static partial class Publish
                         NoJit = {{noJitLit}},
                     }, cts.Token).ConfigureAwait(false);
 
+                    var sceneDoc = await split.ReadSceneAsync(scene, cts.Token).ConfigureAwait(false);
+                    var markedHealthy = 0;
+                    Task? healthTask = null;
+                    var healthPlugin = new PluginDefinition(
+                        "icicle.split.health",
+                        startSync: (ctx, _) => ctx.OnStep(() =>
+                        {
+                            if (Interlocked.Exchange(ref markedHealthy, 1) == 0)
+                                healthTask = split.MarkBootHealthyAsync(CancellationToken.None);
+                        }));
+
                     IReadOnlyList<PluginRef> extras =
                     [
-            {{extraLines}}        ];
+            {{extraLines}}            PluginRef.From(healthPlugin),
+                    ];
 
                     var launch = new AppLaunchInputs
                     {
@@ -772,7 +802,7 @@ public static partial class Publish
                         Mounts = [],
                         Baked = true,
                         Root = split.Project.Root,
-                        ScenePath = scene is null ? split.StartSceneFile : GameLoader.SceneFileOf(split.Project, scene),
+                        SceneDocument = sceneDoc,
                         Mode = AppMode.Play,
                         GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
                         ExtraPlugins = extras,
@@ -797,7 +827,10 @@ public static partial class Publish
                             },
                         },
                     }, cts.Token).ConfigureAwait(false);
-                    await split.MarkBootHealthyAsync(CancellationToken.None).ConfigureAwait(false);
+                    if (healthTask is not null)
+                        await healthTask.ConfigureAwait(false);
+                    else
+                        await split.MarkBootHealthyAsync(CancellationToken.None).ConfigureAwait(false);
                     return 0;
                 }
             }
@@ -1513,7 +1546,7 @@ public static partial class Publish
         {
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
-                "Desktop split publishing requires baked assets (omit --no-bake).");
+                "Desktop split publishing requires packaged content (omit --no-bake).");
         }
         if (!string.IsNullOrWhiteSpace(options.PublicKeyPem) && !PatchSignature.IsValidPublicKeyPem(options.PublicKeyPem))
         {
@@ -1865,7 +1898,7 @@ public static partial class Publish
                 {
                     throw new IcicleError(
                         IcicleErrorCodes.InvalidInput,
-                        "Web publishing requires baked assets (omit --no-bake).");
+                        "Web publishing requires packaged content (omit --no-bake).");
                 }
 
                 if (Directory.Exists(stage.OutputDir))

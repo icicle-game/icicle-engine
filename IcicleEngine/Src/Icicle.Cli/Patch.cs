@@ -255,7 +255,7 @@ public static class Patch
             }
             foreach (var key in baseManifest.Ids.Keys)
             {
-                if (!curManifest.Ids.ContainsKey(key))
+                if (!curManifest.Ids.ContainsKey(key) && !curManifest.Assets.ContainsKey(key))
                     deleted.Add(key);
             }
 
@@ -331,22 +331,58 @@ public static class Patch
             if (!string.IsNullOrWhiteSpace(options.PrivateKeyPem))
                 signature = PatchSignature.Sign(patchBytes, options.PrivateKeyPem);
 
-            // Commit output only after every build, diff, and signature step succeeds.
-            if (Directory.Exists(outDir))
-                Directory.Delete(outDir, recursive: true);
-            var outContentDir = Path.Combine(outDir, AssetManifest.ContentDirName);
-            Directory.CreateDirectory(outContentDir);
-
-            foreach (var blobFile in neededAllBlobs)
+            // Stage output in a sibling directory and swap atomically so an existing patch directory is preserved on failure.
+            var parentDir = Path.GetDirectoryName(outDir)
+                ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output directory \"{options.OutDir}\" cannot be a filesystem root.");
+            Directory.CreateDirectory(parentDir);
+            var outStaging = Path.Combine(parentDir, $".icicle-patch-stage-{Guid.NewGuid():N}");
+            var outBackup = Path.Combine(parentDir, $".icicle-patch-bak-{Guid.NewGuid():N}");
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                File.Copy(Path.Combine(stageContentDir, blobFile), Path.Combine(outContentDir, blobFile), overwrite: true);
-            }
+                var outContentDir = Path.Combine(outStaging, AssetManifest.ContentDirName);
+                Directory.CreateDirectory(outContentDir);
 
-            await AtomicFile.WriteWholeAsync(Path.Combine(outDir, "manifest.json"), manifestBytes, cancellationToken).ConfigureAwait(false);
-            await AtomicFile.WriteWholeAsync(Path.Combine(outDir, PatchManifest.FileName), patchBytes, cancellationToken).ConfigureAwait(false);
-            if (signature is not null)
-                await AtomicFile.WriteWholeAsync(Path.Combine(outDir, PatchManifest.SignatureFileName), Utf8NoBom.GetBytes(signature), cancellationToken).ConfigureAwait(false);
+                foreach (var blobFile in neededAllBlobs)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    File.Copy(Path.Combine(stageContentDir, blobFile), Path.Combine(outContentDir, blobFile), overwrite: true);
+                }
+
+                await AtomicFile.WriteWholeAsync(Path.Combine(outStaging, "manifest.json"), manifestBytes, cancellationToken).ConfigureAwait(false);
+                await AtomicFile.WriteWholeAsync(Path.Combine(outStaging, PatchManifest.FileName), patchBytes, cancellationToken).ConfigureAwait(false);
+                if (signature is not null)
+                    await AtomicFile.WriteWholeAsync(Path.Combine(outStaging, PatchManifest.SignatureFileName), Utf8NoBom.GetBytes(signature), cancellationToken).ConfigureAwait(false);
+
+                var hadOut = Directory.Exists(outDir);
+                if (hadOut)
+                    Directory.Move(outDir, outBackup);
+                try
+                {
+                    Directory.Move(outStaging, outDir);
+                }
+                catch
+                {
+                    if (hadOut && Directory.Exists(outBackup) && !Directory.Exists(outDir))
+                    {
+                        try { Directory.Move(outBackup, outDir); }
+                        catch { /* Preserve original move failure. */ }
+                    }
+                    throw;
+                }
+                if (hadOut && Directory.Exists(outBackup))
+                {
+                    try { Directory.Delete(outBackup, recursive: true); }
+                    catch { /* Best-effort cleanup of replaced backup directory. */ }
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(outStaging))
+                {
+                    try { Directory.Delete(outStaging, recursive: true); }
+                    catch { /* Best-effort cleanup of staging directory. */ }
+                }
+            }
 
             return new BuildPatchResult(
                 options.PatchVersion,

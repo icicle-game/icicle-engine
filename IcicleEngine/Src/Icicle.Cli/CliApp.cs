@@ -626,9 +626,7 @@ public static class CliApp
             var fullKey = Path.GetFullPath(pubKeyPath);
             if (!File.Exists(fullKey))
                 throw Launch.UsageError($"Public key file \"{pubKeyPath}\" does not exist.");
-            var info = new FileInfo(fullKey);
-            if (info.LinkTarget is not null || (info.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw Launch.UsageError($"Public key file \"{pubKeyPath}\" must not be a symbolic link.");
+            Patch.EnsureNotSymlinkIfExists(fullKey, "public key");
             publicKeyPem = await File.ReadAllTextAsync(fullKey, Encoding.UTF8, ct).ConfigureAwait(false);
             if (!PatchSignature.IsValidPublicKeyPem(publicKeyPem))
                 throw Launch.UsageError($"Public key file \"{pubKeyPath}\" is not a valid ECDSA NIST P-256 PEM.");

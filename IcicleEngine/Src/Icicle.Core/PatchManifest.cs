@@ -48,18 +48,22 @@ public sealed partial record PatchManifest(
         }
 
         string? minVer = null;
-        if (JsonSchemaValidator.TryGetString(root["minEngineVersion"], out var mn))
+        (int Major, int Minor, int Patch)? minParsed = null;
+        if (root["minEngineVersion"] is { } minNode)
         {
-            if (!TryParseCoreSemVer(mn, out _))
-                throw new FormatException($"Invalid minEngineVersion \"{mn}\".");
+            if (!JsonSchemaValidator.TryGetString(minNode, out var mn) || !TryParseCoreSemVer(mn, out var mp))
+                throw new FormatException($"Invalid minEngineVersion in {FileName}.");
             minVer = mn;
+            minParsed = mp;
         }
 
         string? maxVer = null;
-        if (JsonSchemaValidator.TryGetString(root["maxEngineVersion"], out var mx))
+        if (root["maxEngineVersion"] is { } maxNode)
         {
-            if (!TryParseCoreSemVer(mx, out _))
-                throw new FormatException($"Invalid maxEngineVersion \"{mx}\".");
+            if (!JsonSchemaValidator.TryGetString(maxNode, out var mx) || !TryParseCoreSemVer(mx, out var mxp))
+                throw new FormatException($"Invalid maxEngineVersion in {FileName}.");
+            if (minParsed is { } mnVal && mnVal.CompareTo(mxp) > 0)
+                throw new FormatException($"minEngineVersion \"{minVer}\" must not be greater than maxEngineVersion \"{mx}\".");
             maxVer = mx;
         }
 
@@ -149,7 +153,7 @@ public static class PatchSignature
 
     public static bool Verify(ReadOnlySpan<byte> payload, string signatureBase64, string publicKeyPem)
     {
-        if (string.IsNullOrWhiteSpace(signatureBase64) || string.IsNullOrWhiteSpace(publicKeyPem))
+        if (string.IsNullOrWhiteSpace(signatureBase64) || !IsPublicKeyPemBlock(publicKeyPem))
             return false;
         try
         {
@@ -178,7 +182,7 @@ public static class PatchSignature
 
     public static bool IsValidPublicKeyPem(string? publicKeyPem)
     {
-        if (string.IsNullOrWhiteSpace(publicKeyPem))
+        if (!IsPublicKeyPemBlock(publicKeyPem))
             return false;
         try
         {
@@ -190,6 +194,20 @@ public static class PatchSignature
         {
             return false;
         }
+    }
+
+    private static bool IsPublicKeyPemBlock(string? pem)
+    {
+        if (string.IsNullOrWhiteSpace(pem))
+            return false;
+        var span = pem.AsSpan().Trim();
+        if (!PemEncoding.TryFind(span, out var fields))
+            return false;
+        if (!span[fields.Label].SequenceEqual("PUBLIC KEY"))
+            return false;
+        var trailing = span[fields.Location.End..].Trim();
+        var leading = span[..fields.Location.Start].Trim();
+        return leading.IsEmpty && trailing.IsEmpty;
     }
 
     private static void EnsureP256(ECDsa key)

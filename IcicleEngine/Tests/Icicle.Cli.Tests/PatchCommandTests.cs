@@ -200,6 +200,33 @@ public sealed class PatchCommandTests : IDisposable
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", baseManifestPath, "--out", Path.Combine(_tempRoot, "o1"), "--patch-version", "../evil", "--assets-only"], opts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", baseManifestPath, "--out", Path.Combine(_tempRoot, "o2"), "--patch-version", "1.0.1", "--key", badKey, "--assets-only"], opts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", baseManifestPath, "--out", Path.Combine(_tempRoot, "o3"), "--patch-version", "1.0.1", "--min-engine", "2.0.0", "--max-engine", "1.0.0", "--assets-only"], opts)).Code);
+
+        // PatchManifest.Parse rejects inverted min/max engine versions and non-string values.
+        var validSha = new string('a', 64);
+        Assert.Throws<FormatException>(() => PatchManifest.Parse(
+            $"{{\"format\":\"icicle.patch@1\",\"patchVersion\":\"1.0.1\",\"manifestFile\":\"manifest.json\",\"manifestSha256\":\"{validSha}\",\"minEngineVersion\":\"2.0.0\",\"maxEngineVersion\":\"1.0.0\"}}"));
+        Assert.Throws<FormatException>(() => PatchManifest.Parse(
+            $"{{\"format\":\"icicle.patch@1\",\"patchVersion\":\"1.0.1\",\"manifestFile\":\"manifest.json\",\"manifestSha256\":\"{validSha}\",\"minEngineVersion\":123}}"));
+
+        // Removing only a .uid sidecar must NOT tombstone a still-present asset.
+        var uidProj = CreateProject("uid-proj");
+        var uidSidecar = Path.Combine(uidProj, "Assets", "msg.txt.uid");
+        await File.WriteAllTextAsync(uidSidecar, "id = \"ms00000001\"\n");
+        var baseStage = Path.Combine(_tempRoot, "uid-base");
+        await ProjectBaker.BakeAsync(uidProj, baseStage, CliEnginePlugins.OfflineAssets);
+        File.Delete(uidSidecar);
+        var uidPatchOut = Path.Combine(_tempRoot, "uid-patch");
+        var uidRes = await Patch.BuildPatchAsync(new BuildPatchOptions
+        {
+            ProjectDir = uidProj,
+            BasePath = baseStage,
+            OutDir = uidPatchOut,
+            PatchVersion = "1.0.4",
+            AssetsOnly = true,
+        });
+        Assert.Equal(0, uidRes.DeletedEntries);
+        var uidManifest = AssetManifest.Parse(await File.ReadAllTextAsync(Path.Combine(uidPatchOut, "manifest.json")));
+        Assert.Null(uidManifest.Deleted);
     }
 
     private static async Task<(int Code, string Stdout, string Stderr)> RunCliAsync(string[] args, CliAppOptions opts)
