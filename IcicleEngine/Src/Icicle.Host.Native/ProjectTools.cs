@@ -1,12 +1,7 @@
-using System.Buffers;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.IO;
@@ -19,7 +14,16 @@ public sealed record ProjectIdsResult(
 
 public sealed record BakeResult(
     IReadOnlyList<string> Problems,
-    int Assets);
+    int Assets,
+    string? PackPath = null,
+    string? HeaderSha256 = null,
+    long? BuildTimestamp = null);
+
+public sealed record CollectedContent(
+    IReadOnlyList<string> Problems,
+    IReadOnlyDictionary<string, byte[]> Assets,
+    IReadOnlyDictionary<string, byte[]> Chunks,
+    IReadOnlyDictionary<string, string> Ids);
 
 public sealed record ImportedFile(string Source, string Path);
 public sealed record FailedImport(string Source, string Error);
@@ -220,16 +224,10 @@ public static class ProjectIds
     }
 }
 
-/// <summary>Offline content-hashed asset packager producing <c>content/&lt;sha256[..32]&gt;.bin</c> and <c>content/manifest.json</c>.</summary>
+/// <summary>Offline asset packager producing immutable <c>content/base-&lt;timestamp&gt;.icpak</c> archives.</summary>
 public static class ProjectBaker
 {
-    private static readonly JsonWriterOptions IndentedJson = new()
-    {
-        Indented = true,
-        IndentSize = 2,
-        NewLine = "\n",
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     public static string BrokenRefText(BrokenAssetRef b)
     {
@@ -247,9 +245,9 @@ public static class ProjectBaker
         return $"{b.File}: \"{b.Ref}\" {reason}.";
     }
 
-    public static async Task<BakeResult> BakeAsync(
+    /// <summary>Imports and collects all Project assets, chunks, and Asset Ids in memory without writing loose files.</summary>
+    public static async Task<CollectedContent> CollectContentAsync(
         string dir,
-        string? outDir = null,
         IReadOnlyList<PluginRef>? extraPlugins = null,
         IPlugin? gamePlugin = null,
         CancellationToken cancellationToken = default)
@@ -260,44 +258,19 @@ public static class ProjectBaker
                 $"\"{dir}\" is not a Project directory.",
                 hint: ProjectManifestCodec.NoProjectManifestHint);
 
-        var outputRoot = Path.GetFullPath(outDir ?? Path.Combine(project.Root, "dist"));
-        var bakedDir = Path.Combine(outputRoot, AssetManifest.ContentDirName);
-        var manifestFile = Path.Combine(bakedDir, "manifest.json");
-
-        string? preservedGame = null;
-        if (File.Exists(manifestFile))
-        {
-            try
-            {
-                var prevText = await File.ReadAllTextAsync(manifestFile, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
-                preservedGame = AssetManifest.Parse(prevText).Game;
-            }
-            catch
-            {
-                // Corrupt or unreadable previous manifest is overwritten.
-            }
-        }
-
-        if (preservedGame is null)
-        {
-            if (File.Exists(manifestFile))
-                File.Delete(manifestFile);
-        }
-        else
-        {
-            await WriteManifestAsync(
-                manifestFile,
-                new AssetManifest(AssetManifest.CurrentFormat, new Dictionary<string, string>(), new Dictionary<string, string>(), preservedGame),
-                cancellationToken).ConfigureAwait(false);
-        }
-
         return await ProjectIds.WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
         {
             var broken = (await AssetAuthoring.FindBrokenRefsAsync(app.Assets).ConfigureAwait(false))
                 .Where(b => own(b.File))
                 .ToArray();
             if (broken.Length > 0)
-                return new BakeResult(broken.Select(BrokenRefText).ToArray(), 0);
+            {
+                return new CollectedContent(
+                    broken.Select(BrokenRefText).ToArray(),
+                    new Dictionary<string, byte[]>(),
+                    new Dictionary<string, byte[]>(),
+                    new Dictionary<string, string>());
+            }
 
             var store = app.Assets;
             var allFiles = await store.ListFilesAsync(cancellationToken).ConfigureAwait(false);
@@ -315,32 +288,15 @@ public static class ProjectBaker
 
             files.Sort(StringComparer.Ordinal);
 
-            var written = new SortedDictionary<string, string>(StringComparer.Ordinal);
-            var writtenChunks = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            var collectedAssets = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+            var collectedChunks = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
             var problems = new List<string>();
             var mappers = app.Registry.GetEntries(MaterialMapperDefinition.Kind)
                 .Where(static e => e.Enabled)
                 .Select(static e => e.Value)
                 .ToArray();
-            var hashWrites = new ConcurrentDictionary<string, Task<string>>(StringComparer.Ordinal);
-            var fullHashes = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
 
-            Task<string> WriteHashedAsync(byte[] bytes, CancellationToken ct)
-            {
-                var fullHash = Convert.ToHexStringLower(SHA256.HashData(bytes));
-                var fileName = $"{fullHash[..32]}.bin";
-                fullHashes.TryAdd(fileName, fullHash);
-                return hashWrites.GetOrAdd(
-                    fileName,
-                    static async (name, state) =>
-                    {
-                        await AtomicFile.WriteWholeAsync(Path.Combine(state.Dir, name), state.Bytes, state.Ct).ConfigureAwait(false);
-                        return name;
-                    },
-                    (Dir: bakedDir, Bytes: bytes, Ct: ct));
-            }
-
-            async Task<(List<(string Key, string Value)>? Assets, List<(string Key, string Value)>? Chunks, List<string>? Errors)> BakeOneAsync(
+            async Task<(List<(string Key, byte[] Bytes)>? Assets, List<(string Key, byte[] Bytes)>? Chunks, List<string>? Errors)> BakeOneAsync(
                 string file,
                 CancellationToken ct)
             {
@@ -352,8 +308,7 @@ public static class ProjectBaker
                 if (importer is null)
                 {
                     var raw = await store.ReadFileAsync(file, ct).ConfigureAwait(false);
-                    var hashed = await WriteHashedAsync(raw, ct).ConfigureAwait(false);
-                    return ([(file, hashed)], null, null);
+                    return ([(file, raw)], null, null);
                 }
 
                 ImportResult imported;
@@ -371,18 +326,18 @@ public static class ProjectBaker
                     return (null, null, [$"\"{file}\" failed to import: {ex.Message}"]);
                 }
 
-                var localAssets = new List<(string Key, string Value)>(imported.Assets.Count);
+                var localAssets = new List<(string Key, byte[] Bytes)>(imported.Assets.Count);
                 foreach (var (name, bytes) in imported.Assets)
                 {
                     var key = name.Length == 0 ? file : $"{file}#{name}";
-                    localAssets.Add((key, await WriteHashedAsync(bytes, ct).ConfigureAwait(false)));
+                    localAssets.Add((key, bytes));
                 }
 
-                List<(string Key, string Value)>? localChunks = null;
+                List<(string Key, byte[] Bytes)>? localChunks = null;
                 List<string>? localErrors = null;
                 if (imported.ChunkIds is { Count: > 0 } chunkIds)
                 {
-                    localChunks = new List<(string Key, string Value)>(chunkIds.Count);
+                    localChunks = new List<(string Key, byte[] Bytes)>(chunkIds.Count);
                     foreach (var chunkId in chunkIds)
                     {
                         byte[]? chunkBytes = null;
@@ -394,14 +349,14 @@ public static class ProjectBaker
                             (localErrors ??= []).Add($"\"{file}\" is missing emitted chunk \"{chunkId}\".");
                             continue;
                         }
-                        localChunks.Add(($"{file}#{chunkId}", await WriteHashedAsync(chunkBytes, ct).ConfigureAwait(false)));
+                        localChunks.Add(($"{file}#{chunkId}", chunkBytes));
                     }
                 }
 
                 return (localAssets, localChunks, localErrors);
             }
 
-            var outcomes = new (List<(string Key, string Value)>? Assets, List<(string Key, string Value)>? Chunks, List<string>? Errors)[files.Count];
+            var outcomes = new (List<(string Key, byte[] Bytes)>? Assets, List<(string Key, byte[] Bytes)>? Chunks, List<string>? Errors)[files.Count];
             if (RuntimeFeature.IsMultithreadingSupported && Environment.ProcessorCount > 1 && files.Count > 1)
             {
                 await Parallel.ForEachAsync(
@@ -428,21 +383,27 @@ public static class ProjectBaker
                     problems.AddRange(localErrors);
                 if (localAssets is not null)
                 {
-                    foreach (var (key, value) in localAssets)
-                        written[key] = value;
+                    foreach (var (key, bytes) in localAssets)
+                        collectedAssets[key] = bytes;
                 }
                 if (localChunks is not null)
                 {
-                    foreach (var (key, value) in localChunks)
-                        writtenChunks[key] = value;
+                    foreach (var (key, bytes) in localChunks)
+                        collectedChunks[key] = bytes;
                 }
             }
 
             if (problems.Count > 0)
-                return new BakeResult(problems, 0);
+            {
+                return new CollectedContent(
+                    problems,
+                    new Dictionary<string, byte[]>(),
+                    new Dictionary<string, byte[]>(),
+                    new Dictionary<string, string>());
+            }
 
             var ids = new SortedDictionary<string, string>(StringComparer.Ordinal);
-            foreach (var key in written.Keys)
+            foreach (var key in collectedAssets.Keys)
             {
                 var hashIdx = key.IndexOf('#');
                 var sourceFile = hashIdx < 0 ? key : key[..hashIdx];
@@ -452,58 +413,83 @@ public static class ProjectBaker
                     ids[sourceFile] = id;
             }
 
-            var sortedHashes = fullHashes.Count > 0
-                ? new SortedDictionary<string, string>(fullHashes, StringComparer.Ordinal)
-                : null;
-            var manifest = new AssetManifest(
-                AssetManifest.CurrentFormat,
-                written,
-                ids,
-                preservedGame,
-                writtenChunks.Count > 0 ? writtenChunks : null,
-                AssetHashes: sortedHashes);
-            await WriteManifestAsync(manifestFile, manifest, cancellationToken).ConfigureAwait(false);
-            return new BakeResult([], written.Count);
+            return new CollectedContent([], collectedAssets, collectedChunks, ids);
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    private static Task WriteManifestAsync(string file, AssetManifest manifest, CancellationToken ct)
+    public static async Task<BakeResult> BakeAsync(
+        string dir,
+        string? outDir = null,
+        IReadOnlyList<PluginRef>? extraPlugins = null,
+        IPlugin? gamePlugin = null,
+        CancellationToken cancellationToken = default,
+        long? buildTimestamp = null,
+        IReadOnlyDictionary<string, byte[]>? assemblies = null,
+        ContentGameEntry? gameEntry = null,
+        bool writePackIndex = false)
     {
-        var buffer = new ArrayBufferWriter<byte>(256);
-        using (var writer = new Utf8JsonWriter(buffer, IndentedJson))
+        var timestamp = buildTimestamp ?? ContentPack.CurrentBuildTimestamp();
+        if (timestamp <= 0)
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid 64-bit build timestamp {timestamp} (must be positive).");
+
+        var project = await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
+            ?? throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"\"{dir}\" is not a Project directory.",
+                hint: ProjectManifestCodec.NoProjectManifestHint);
+
+        var collected = await CollectContentAsync(dir, extraPlugins, gamePlugin, cancellationToken).ConfigureAwait(false);
+        if (collected.Problems.Count > 0)
+            return new BakeResult(collected.Problems, 0);
+
+        var outputRoot = Path.GetFullPath(outDir ?? Path.Combine(project.Root, "dist"));
+        var contentDir = Path.Combine(outputRoot, AssetManifest.ContentDirName);
+        ContentPackStore.RejectDirectorySymlink(new DirectoryInfo(outputRoot), outputRoot);
+        ContentPackStore.RejectDirectorySymlink(new DirectoryInfo(contentDir), contentDir);
+
+        var packFileName = $"base-{timestamp.ToString(System.Globalization.CultureInfo.InvariantCulture)}{ContentPack.FileExtension}";
+        var packPath = Path.Combine(contentDir, packFileName);
+        var priorBasePacks = Directory.Exists(contentDir)
+            ? Directory.GetFiles(contentDir, $"base-*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly)
+            : [];
+
+        var (header, _) = await ContentPackStore.WritePackAtomicAsync(
+            packPath,
+            new ContentPackWriteRequest
+            {
+                BuildTimestamp = timestamp,
+                Assets = collected.Assets,
+                Ids = collected.Ids,
+                Chunks = collected.Chunks.Count > 0 ? collected.Chunks : null,
+                Assemblies = assemblies is { Count: > 0 } ? assemblies : null,
+                GameEntry = gameEntry,
+            },
+            privateKeyPem: null,
+            cancellationToken).ConfigureAwait(false);
+
+        // Remove superseded base-*.icpak archives after atomic write so re-baking cannot revive deleted assets.
+        var pathCmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        foreach (var oldPack in priorBasePacks)
         {
-            writer.WriteStartObject();
-            writer.WriteString("format", manifest.Format);
-            if (manifest.Game is not null)
-                writer.WriteString("game", manifest.Game);
-            writer.WriteStartObject("assets");
-            foreach (var (k, v) in manifest.Assets.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                writer.WriteString(k, v);
-            writer.WriteEndObject();
-            writer.WriteStartObject("ids");
-            foreach (var (k, v) in manifest.Ids.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                writer.WriteString(k, v);
-            writer.WriteEndObject();
-            if (manifest.Chunks is { Count: > 0 })
-            {
-                writer.WriteStartObject("chunks");
-                foreach (var (k, v) in manifest.Chunks.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                    writer.WriteString(k, v);
-                writer.WriteEndObject();
-            }
-            if (manifest.AssetHashes is { Count: > 0 })
-            {
-                writer.WriteStartObject("assetHashes");
-                foreach (var (k, v) in manifest.AssetHashes.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                    writer.WriteString(k, v.ToLowerInvariant());
-                writer.WriteEndObject();
-            }
-            writer.WriteEndObject();
+            if (string.Equals(Path.GetFullPath(oldPack), packPath, pathCmp))
+                continue;
+            File.Delete(oldPack);
+            var oldSig = oldPack + ContentPack.SignatureExtension;
+            if (File.Exists(oldSig))
+                File.Delete(oldSig);
         }
-        var output = new byte[buffer.WrittenCount + 1];
-        buffer.WrittenSpan.CopyTo(output);
-        output[^1] = (byte)'\n';
-        return AtomicFile.WriteWholeAsync(file, output, ct);
+
+        if (writePackIndex)
+        {
+            var indexPath = Path.Combine(contentDir, ContentPack.IndexFileName);
+            ContentPackStore.RejectSymlink(indexPath, "content pack index");
+            var indexJson = ContentPack.FormatPackIndex([packFileName]);
+            await AtomicFile.WriteWholeAsync(indexPath, Utf8NoBom.GetBytes(indexJson), cancellationToken).ConfigureAwait(false);
+        }
+
+        return new BakeResult([], collected.Assets.Count, packPath, header.HeaderSha256Hex, timestamp);
     }
 }
 
@@ -651,12 +637,27 @@ public sealed class PublishStageContext(
     public string OutputDir { get; } = outputDir;
     public bool ShouldBake { get; } = shouldBake;
 
-    public async Task<int> BakeIntoAsync(string destDir, CancellationToken cancellationToken = default)
+    public async Task<BakeResult> BakeIntoAsync(
+        string destDir,
+        CancellationToken cancellationToken = default,
+        long? buildTimestamp = null,
+        IReadOnlyDictionary<string, byte[]>? assemblies = null,
+        ContentGameEntry? gameEntry = null,
+        bool writePackIndex = false)
     {
-        var result = await ProjectBaker.BakeAsync(ProjectDir, destDir, extraPlugins, gamePlugin, cancellationToken).ConfigureAwait(false);
+        var result = await ProjectBaker.BakeAsync(
+            ProjectDir,
+            destDir,
+            extraPlugins,
+            gamePlugin,
+            cancellationToken,
+            buildTimestamp,
+            assemblies,
+            gameEntry,
+            writePackIndex: writePackIndex).ConfigureAwait(false);
         if (result.Problems.Count > 0)
             throw new IcicleError(IcicleErrorCodes.InvalidInput, string.Join('\n', result.Problems));
-        return result.Assets;
+        return result;
     }
 }
 

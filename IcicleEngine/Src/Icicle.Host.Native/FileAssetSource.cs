@@ -134,7 +134,7 @@ public static class AssetDirectoryPlugin
     }
 }
 
-/// <summary>Plugin (<c>icicle.content</c>) lazily reading <c>content/manifest.json</c> for each mount.</summary>
+/// <summary>Plugin (<c>icicle.content</c>) mounting all versioned <c>*.icpak</c> packs under each mount root with highest-version override.</summary>
 public static class ContentDirectoryPlugin
 {
     public const string PluginName = "icicle.content";
@@ -142,33 +142,38 @@ public static class ContentDirectoryPlugin
     public static PluginDefinition Create(IReadOnlyList<AssetMount> mounts)
     {
         ArgumentNullException.ThrowIfNull(mounts);
+        var byRoot = new Dictionary<string, ContentPackSet>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var sources = new IRegistrable[mounts.Count];
-        for (var i = 0; i < mounts.Count; i++)
+        try
         {
-            var mount = mounts[i];
-            var fileSource = new FileAssetSource(mount);
-            var gate = new Lock();
-            AssetManifest? cached = null;
-            AssetManifest LoadManifest()
+            for (var i = 0; i < mounts.Count; i++)
             {
-                lock (gate)
+                var mount = mounts[i];
+                var fullRoot = Path.GetFullPath(mount.Root);
+                if (!byRoot.TryGetValue(fullRoot, out var packSet))
                 {
-                    if (cached is null)
-                    {
-                        var text = File.ReadAllText(Path.Combine(mount.Root, "manifest.json"), Encoding.UTF8);
-                        cached = AssetManifest.Parse(text);
-                    }
-                    return cached;
+                    packSet = ContentPackSet.OpenFromDirectories([fullRoot]);
+                    byRoot[fullRoot] = packSet;
                 }
+                sources[i] = packSet.CreateSources([mount])[0];
             }
-
-            sources[i] = new ContentAssetSource(
-                mount.Id,
-                mount.Prefix,
-                path => fileSource.ReadAsync(path),
-                LoadManifest);
+        }
+        catch
+        {
+            foreach (var s in byRoot.Values)
+                s.Dispose();
+            throw;
         }
 
-        return new PluginDefinition(PluginName, register: sources);
+        var owned = byRoot.Values.ToArray();
+        return new PluginDefinition(
+            PluginName,
+            register: sources,
+            disposeSync: (_, _) =>
+            {
+                foreach (var s in owned)
+                    s.Dispose();
+            });
     }
 }

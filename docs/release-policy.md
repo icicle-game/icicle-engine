@@ -38,6 +38,12 @@
 - **禁止豁免**：任何 **Critical** 级可利用漏洞、已被公开主动利用（如 CISA KEV）的漏洞、以及 §2.1 所列全部红线项均**禁止豁免**。
 - **豁免条件**：每条豁免必须在当次审查报告中记录漏洞 ID、受影响组件与版本、级别/CVSS、无补丁或不可达证据、缓解措施、**到期日（不超过 30 天）**与维护者签字。到期未修复则自动阻断下一次 Engine Release。
 
+### 2.3 安全审查修复边界（禁止借审查改动业务逻辑）
+
+- **仅修复已确认的安全问题**：发布安全审查后的代码改动**必须严格限定**于修复已确认的安全漏洞、越界/溢出/符号链接/验签等边界缺陷或 §2.1 供应链红线项。
+- **禁止影响业务逻辑**：**严禁**借安全审查之名做特殊改动、重构、新增隐式回退/降级/兼容别名，或擅自改变既有业务行为与外部契约。
+- **非安全改进延后单列**：审查过程中顺带发现的风格、性能或功能改进建议，仅可在审查记录备注或另开独立 Issue 讨论，经维护者明确决策后再单独实施，不得混入当次发版安全修复提交。
+
 ---
 
 ## 3. 强制审查清单与执行命令
@@ -55,8 +61,8 @@ export DOTNET_NOLOGO=1
 
 - [ ] **全量 Diff 独立复核**：对上一发行 tag 至候选 commit（`git log <prev-tag>..HEAD --stat` / `git diff <prev-tag>..HEAD`）完成独立人工审查（可辅以 AI 审查，但不可替代维护者签核），**禁止只扫网络入口**，必须同时覆盖以下 4 个审查面：
   1. **构建、补丁与源生成器**：`IcicleEngine/Native/`（C/C++、`wgpu-native.patch` 逐块核查、`sha256.h` 等密码学常量核对标准值、`CMakeLists.txt`）、`IcicleEngine/Scripts/`、`.github/workflows/`、`Directory.*.props`、`global.json`、各 `*.csproj`、`Icicle.Generators`（确认纯内存语法树生成，零文件/网络/进程 I/O）。
-  2. **本地服务、MCP、CLI 与路径边界**：`RootFs`（防符号链接逃逸与 TOCTOU）、`InspectionTransport.cs` / `LocalInspectionHttp.cs`（仅绑定 `127.0.0.1`、鉴权 Bearer Token 与 `0600` 权限、`Content-Type: application/json`、同端口 `Origin`、并发与超时上限）、`EndpointFileHandle.cs`（经 `RootFs` 读取、仅限 `http://` + loopback、`AllowAutoRedirect = false`）、`McpServer.cs`（`--read-only` 必须 Fail-Closed、`appId` 白名单）、`PreviewServer.cs`（安全头与 `Host` 校验）、`Publish.cs`（`ValidateBundleName` 白名单 + `.csproj` MSBuild 元字符 `%`/`$`/`@`/`;`/`(`/`)` 转义 + 禁止 DTD/XXE 的多项目引用解析 + 拷贝跳过 symlink + 安全回滚 + Web 强制全量 AOT 拒绝 `split`）、`Patch.cs`（离线增量补丁构建、`0600` 私钥落盘、拒绝符号链接含悬空链接）、`BundledPatchStore.cs`（`RootFs` 隔离、完整 64 位 SHA-256 与常时间比对、ECDSA NIST P-256 失败即拒绝验签与显式 `active.json` 激活，不自动静默降级）、`SplitGameLoader.cs`（`PureIlInspector` 强制纯 IL + iOS/`--no-jit` 运行期无 JIT 守卫 + 仅内存流加载）、`ProjectTools.cs`、`RoslynGameLoader.cs`（`PublishAot=true` 剔除）。
-  3. **不可信资产解码器与语法解析器（纯 C#）**：`BakedMesh`、`BakedTexture`、`PngCodec`、`JpegCodec`、`GltfImporter`/`GltfDocument`、`TomlCodec`、`WeslParser`/`WeslLinker`、`Audio` 头解析、`SfntInspector`、`SceneCodec`、`AssetIdScanner`、`JsonSchemaValidator`——确认先验界再分配（`checked`/`long`）、拒绝负长度/负偏移、具备像素/大小/解压预算、显式递归深度上限（防不可捕获 `StackOverflowException`）及正则 `matchTimeout`。
+  2. **本地服务、MCP、CLI 与路径边界**：`RootFs`（防符号链接逃逸与 TOCTOU）、`InspectionTransport.cs` / `LocalInspectionHttp.cs`（仅绑定 `127.0.0.1`、鉴权 Bearer Token 与 `0600` 权限、`Content-Type: application/json`、同端口 `Origin`、并发与超时上限）、`EndpointFileHandle.cs`（经 `RootFs` 读取、仅限 `http://` + loopback、`AllowAutoRedirect = false`）、`McpServer.cs`（`--read-only` 必须 Fail-Closed、`appId` 白名单）、`PreviewServer.cs`（安全头与 `Host` 校验）、`Publish.cs`（`ValidateBundleName` 白名单 + `.csproj` MSBuild 元字符 `%`/`$`/`@`/`;`/`(`/`)` 转义 + 禁止 DTD/XXE 的多项目引用解析 + 拷贝跳过 symlink + 安全回滚 + Web 强制全量 AOT 拒绝 `split` + `--pub-key` 钉扎基础包 64 字节包头 SHA-256）、`Patch.cs`（离线增量 `.icpak` 构建、`0600` 私钥落盘、拒绝符号链接含悬空链接、禁止覆写基线包、严格要求 64 位构建时间戳递增）、`ContentPack.cs` / `ContentPackStore.cs`（64 字节小端包头与正 64 位 `Int64` 构建时间戳、包头与 TOC 时间戳一致校验、`flags == 0`、TOC SHA-256 与切片偏移/长度防溢出验界、重复时间戳 fail-closed、读取时完整 64 位 SHA-256 常时间比对、ECDSA NIST P-256 `.icpak.sig` 64 字节包头验签与 `BasePackHeaderSha256` 钉扎，校验失败直接报错不自动降级）、`SplitGameLoader.cs`（`PureIlInspector` 强制纯 IL + iOS/`--no-jit` 运行期无 JIT 守卫 + 仅内存流加载）、`ProjectTools.cs`、`RoslynGameLoader.cs`（`PublishAot=true` 剔除）。
+  3. **不可信资产解码器与语法解析器（纯 C#）**：`ContentPack`、`BakedMesh`、`BakedTexture`、`PngCodec`、`JpegCodec`、`GltfImporter`/`GltfDocument`、`TomlCodec`、`WeslParser`/`WeslLinker`、`Audio` 头解析、`SfntInspector`、`SceneCodec`、`AssetIdScanner`、`JsonSchemaValidator`——确认先验界再分配（`checked`/`long`）、拒绝负长度/负偏移、具备像素/大小/解压预算、显式递归深度上限（防不可捕获 `StackOverflowException`）及正则 `matchTimeout`。
   4. **GPU 着色器、浏览器桥与原生 FFI 边界**：禁止对外部/不可信 WGSL 无条件调用 `wgpuDeviceCreateShaderModuleTrusted(..., ShaderRuntimeChecksNone)`；浏览器 `icicle-browser.js` / `worker.js` 核查 `postMessage` 与 `dotnetUrl` 同源、WASM scratch 上限 `<= 0x7fff_ffff`（防 `ToUint32` 截断）、命令回放拒绝负长度；原生侧核查 Windows `LoadLibraryEx(..., LOAD_LIBRARY_SEARCH_*)`、超分库先匹配 GPU 且校验权限与 SHA-256、Release 禁用向上遍历父目录找库、`icicle_desktop_set_env` 变量名白名单、自定义分配器 `SIZE_MAX` 溢出、音频 PCM 解压上限及同世界并发锁。
 - [ ] **禁止危险模式与构建钩子**：确认无 `UseShellExecute = true`、无字符串拼接 shell 命令、无 `eval()` / `new Function()`、无 `[DllImport]`、无反射 `JsonSerializer`、无自定义 MSBuild 执行钩子、无非预期 `.git/hooks/`：
 

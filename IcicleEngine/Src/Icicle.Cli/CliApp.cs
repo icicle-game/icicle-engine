@@ -567,8 +567,9 @@ public static class CliApp
         var bag = Launch.ParseArgs(args, Launch.BakeFlags);
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var outDir = bag.GetString("out") ?? Path.Combine(dir, "dist");
+        var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
         var extraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets;
-        var result = await ProjectBaker.BakeAsync(dir, outDir, extraPlugins, cancellationToken: ct).ConfigureAwait(false);
+        var result = await ProjectBaker.BakeAsync(dir, outDir, extraPlugins, cancellationToken: ct, buildTimestamp: buildTimestamp).ConfigureAwait(false);
         if (result.Problems.Count > 0)
         {
             foreach (var p in result.Problems)
@@ -576,7 +577,7 @@ public static class CliApp
             return 1;
         }
 
-        await io.Stdout.WriteLineAsync($"Packaged {result.Assets} Assets into {Path.Combine(outDir, AssetManifest.ContentDirName)}.").ConfigureAwait(false);
+        await io.Stdout.WriteLineAsync($"Packaged {result.Assets} Assets into {result.PackPath}.").ConfigureAwait(false);
         return 0;
     }
 
@@ -634,12 +635,14 @@ public static class CliApp
 
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var outDir = bag.GetString("out") ?? Path.Combine(dir, "release");
+        var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
         var result = await Publish.PublishProjectAsync(new PublishProjectOptions
         {
             ProjectDir = dir,
             Target = target,
             OutDir = outDir,
             Name = bag.GetString("name"),
+            BuildTimestamp = buildTimestamp,
             Bake = !bag.GetBool("no-bake"),
             Profile = profile,
             NoJit = noJit,
@@ -680,9 +683,9 @@ public static class CliApp
             return 0;
         }
 
-        var basePath = bag.GetString("base") ?? throw Launch.UsageError("Missing required flag --base <bundleDir|manifest.json>.");
-        var outDir = bag.GetString("out") ?? throw Launch.UsageError("Missing required flag --out <dir>.");
-        var patchVersion = bag.GetString("patch-version") ?? throw Launch.UsageError("Missing required flag --patch-version <ver>.");
+        var basePath = bag.GetString("base") ?? throw Launch.UsageError("Missing required flag --base <bundleDir|packDir|pack.icpak>.");
+        var outPath = bag.GetString("out") ?? throw Launch.UsageError("Missing required flag --out <dir|pack.icpak>.");
+        var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
         var keyPath = bag.GetString("key");
 
         string? privateKeyPem = null;
@@ -700,8 +703,8 @@ public static class CliApp
         {
             ProjectDir = dir,
             BasePath = basePath,
-            OutDir = outDir,
-            PatchVersion = patchVersion,
+            OutPath = outPath,
+            BuildTimestamp = buildTimestamp,
             Name = bag.GetString("name"),
             MinEngineVersion = bag.GetString("min-engine"),
             MaxEngineVersion = bag.GetString("max-engine"),
@@ -894,6 +897,15 @@ public static class CliApp
         CliAppOptions opts,
         CancellationToken ct) =>
         Bench.BenchRunner.RunCommandAsync(args, io, opts, ct);
+
+    private static long? ParseOptionalTimestamp(string? raw)
+    {
+        if (raw is null)
+            return null;
+        if (!ContentPack.TryParseBuildTimestamp(raw, out var ts))
+            throw Launch.UsageError($"Invalid --timestamp \"{raw}\"; expected a positive 64-bit integer (Int64).");
+        return ts;
+    }
 
     private static IReadOnlyList<string> DefaultTemplateRoots(string? repoRootOverride)
     {

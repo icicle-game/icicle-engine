@@ -188,9 +188,13 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         var deskProg = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo");
         Assert.Contains("global::Demo.Game.CreatePlugin()", deskProg);
-        Assert.Contains("OpenBundledProjectAsync", deskProg);
+        Assert.Contains("ContentPackStore.OpenPackBundleAsync", deskProg);
+        Assert.Contains("--patch-dir", deskProg);
         Assert.Contains("NativeRenderHostAdapter.Wrap", deskProg);
         Assert.DoesNotContain("Upscaler => null", deskProg);
+
+        var unbakedDeskProg = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo", includeImporters: true);
+        Assert.Contains("OpenBundledProjectAsync", unbakedDeskProg);
 
         var webProg = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", "assets", "src", "assets/scenes/main.scene");
         Assert.Contains("[JSExport]", webProg);
@@ -339,8 +343,12 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Equal(Path.Combine(outDir, $"demo-app-{Publish.ResolveCurrentRid()}"), result.OutputDir);
         Assert.True(File.Exists(result.Entry));
         Assert.True(result.BakedAssets >= 2);
+        Assert.True(result.BuildTimestamp is > 0);
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
-        Assert.True(File.Exists(Path.Combine(result.OutputDir, "content", "manifest.json")));
+        var desktopContentDir = Path.Combine(result.OutputDir, "content");
+        Assert.True(File.Exists(Path.Combine(desktopContentDir, $"base-{result.BuildTimestamp}.icpak")));
+        Assert.False(File.Exists(Path.Combine(desktopContentDir, "manifest.json")));
+        Assert.Empty(Directory.GetFiles(desktopContentDir, "*.bin"));
         foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text" })
             Assert.True(File.Exists(Path.Combine(result.OutputDir, Publish.SharedLibFileName(lib))));
         Assert.False(File.Exists(Path.Combine(result.OutputDir, Publish.SharedLibFileName("icicle_webgpu"))));
@@ -414,7 +422,17 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.False(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "JoltPhysics-MIT.txt")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "_framework", "dotnet.js")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
-        Assert.True(File.Exists(Path.Combine(result.OutputDir, "content", "manifest.json")));
+        Assert.True(result.BuildTimestamp is > 0);
+        var expectedWebPack = $"base-{result.BuildTimestamp}.icpak";
+        var webContentDir = Path.Combine(result.OutputDir, "content");
+        Assert.True(File.Exists(Path.Combine(webContentDir, expectedWebPack)));
+        Assert.True(File.Exists(Path.Combine(webContentDir, ContentPack.IndexFileName)));
+        Assert.Equal(
+            [expectedWebPack],
+            ContentPack.ParsePackIndex(await File.ReadAllTextAsync(Path.Combine(webContentDir, ContentPack.IndexFileName))));
+        Assert.False(File.Exists(Path.Combine(webContentDir, "manifest.json")));
+        Assert.Empty(Directory.GetFiles(webContentDir, "*.bin"));
+        Assert.Equal("application/octet-stream", PreviewServer.MimeTypeForPath(expectedWebPack));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "FTL.txt")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "HarfBuzz-MIT.txt")));
 

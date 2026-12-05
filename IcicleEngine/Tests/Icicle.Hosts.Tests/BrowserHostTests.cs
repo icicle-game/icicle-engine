@@ -556,29 +556,61 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task BrowserContentAssetsLoadsManifestAndFetchesHashedFiles()
+    public async Task BrowserContentAssetsLoadsVersionedPacksAndAppliesHigherVersionOverrides()
     {
-        var manifest = new AssetManifest(
-            AssetManifest.CurrentFormat,
-            new Dictionary<string, string> { ["assets/tex.png"] = "abcdef1234.bin" },
-            new Dictionary<string, string> { ["assets/tex.png"] = "uid-tex" },
-            Chunks: new Dictionary<string, string> { ["assets/tex.png"] = "chunk999.bin" });
+        static async Task<byte[]> BuildPackAsync(ContentPackWriteRequest req)
+        {
+            using var ms = new MemoryStream();
+            await ContentPack.WriteAsync(ms, req);
+            return ms.ToArray();
+        }
+
+        var basePack = await BuildPackAsync(new ContentPackWriteRequest
+        {
+            BuildTimestamp = 1_796_507_438_000L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["assets/tex.png"] = [1, 2, 3],
+                ["assets/old.png"] = [7, 7],
+            },
+            Ids = new Dictionary<string, string>
+            {
+                ["assets/tex.png"] = "uid-tex",
+                ["assets/old.png"] = "uid-old",
+            },
+            Chunks = new Dictionary<string, byte[]>
+            {
+                ["assets/tex.png"] = [4, 5],
+            },
+        });
+        var patchPack = await BuildPackAsync(new ContentPackWriteRequest
+        {
+            BuildTimestamp = 1_796_507_439_000L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["assets/tex.png"] = [9, 8, 7],
+            },
+            Deleted = ["assets/old.png"],
+        });
 
         var bridge = new FakeBrowserBridge();
-        bridge.HttpResponses["https://cdn.test/game/content/manifest.json"] =
-            new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(manifest.ToJsonString()));
-        bridge.HttpResponses["https://cdn.test/game/content/abcdef1234.bin"] =
-            new BrowserFetchResult(200, "OK", "application/octet-stream", [9, 8, 7]);
-        bridge.HttpResponses["https://cdn.test/game/content/chunk999.bin"] =
-            new BrowserFetchResult(200, "OK", "application/octet-stream", [4, 5]);
+        bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
+            new BrowserFetchResult(200, "OK", "application/json",
+                Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1796507438000.icpak", "patch-1796507439000.icpak"])));
+        bridge.HttpResponses["https://cdn.test/game/content/base-1796507438000.icpak"] =
+            new BrowserFetchResult(200, "OK", "application/octet-stream", basePack);
+        bridge.HttpResponses["https://cdn.test/game/content/patch-1796507439000.icpak"] =
+            new BrowserFetchResult(200, "OK", "application/octet-stream", patchPack);
 
         var baked = await BrowserContentAssets.LoadAsync(bridge, "https://cdn.test/game");
+        Assert.Equal(1_796_507_439_000L, baked.HighestBuildTimestamp);
         var source = baked.CreateSource("icicle.project", "assets/");
         Assert.True(source.IsBaked);
         Assert.Equal(new byte[] { 9, 8, 7 }, await source.ReadAsync("tex.png"));
         Assert.Equal(new byte[] { 4, 5 }, await source.ReadChunkAsync("tex.png"));
         Assert.Equal(["tex.png"], await source.ListAsync());
         Assert.Equal([("tex.png", "uid-tex")], source.GetIds([]).ToArray());
+        await Assert.ThrowsAsync<NotFoundError>(() => source.ReadAsync("old.png"));
         await Assert.ThrowsAsync<NotFoundError>(() => source.ReadAsync("missing.png"));
     }
 

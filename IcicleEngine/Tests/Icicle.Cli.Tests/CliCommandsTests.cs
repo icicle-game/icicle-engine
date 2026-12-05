@@ -331,13 +331,18 @@ public sealed class CliCommandsTests : IDisposable
         Assert.Equal(0, listCode);
         Assert.Contains("assets/textures/dot.png", listOut);
 
-        // Bake project with ImportersPlugin into custom --out.
+        // Bake project with ImportersPlugin into custom --out and explicit 64-bit --timestamp.
         var bakeOutDir = Path.Combine(_tempRoot, "baked-dist");
-        var (bakeCode, bakeOut, bakeErr) = await ExecAsync(["bake", projDir, "--out", bakeOutDir]);
+        const long bakeTs = 1_796_507_438_500L;
+        var (bakeCode, bakeOut, bakeErr) = await ExecAsync(["bake", projDir, "--out", bakeOutDir, "--timestamp", bakeTs.ToString()]);
         Assert.Equal(0, bakeCode);
         Assert.Equal(string.Empty, bakeErr);
         Assert.Contains("Packaged ", bakeOut);
-        Assert.True(File.Exists(Path.Combine(bakeOutDir, "content", "manifest.json")));
+        Assert.True(File.Exists(Path.Combine(bakeOutDir, "content", $"base-{bakeTs}.icpak")));
+        Assert.False(File.Exists(Path.Combine(bakeOutDir, "content", "manifest.json")));
+        Assert.Empty(Directory.GetFiles(Path.Combine(bakeOutDir, "content"), "*.bin"));
+        Assert.Equal(2, (await ExecAsync(["bake", projDir, "--out", bakeOutDir, "--timestamp", "0"])).Code);
+        Assert.Equal(2, (await ExecAsync(["bake", projDir, "--out", bakeOutDir, "--timestamp", "bad"])).Code);
     }
 
     [Fact]

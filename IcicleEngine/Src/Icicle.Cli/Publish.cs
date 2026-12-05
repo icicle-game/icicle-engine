@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -9,7 +8,6 @@ using System.Xml;
 using System.Xml.Linq;
 using Icicle.Core;
 using Icicle.Host.Native;
-using Icicle.IO;
 
 namespace Icicle.Cli;
 
@@ -59,7 +57,9 @@ public sealed record PublishProjectOptions
     public bool NoJit { get; init; }
     /// <summary>Optional ECDSA NIST P-256 public key PEM embedded into split hosts for patch signature verification.</summary>
     public string? PublicKeyPem { get; init; }
-    /// <summary>Engine version string embedded into split hosts for patch compatibility checks; defaults to CLI version.</summary>
+    /// <summary>Optional positive 64-bit build timestamp stamped into <c>content/base-&lt;timestamp&gt;.icpak</c> (defaults to current UTC Unix ms).</summary>
+    public long? BuildTimestamp { get; init; }
+    /// <summary>Engine version string embedded into published hosts for pack compatibility checks; defaults to CLI version.</summary>
     public string? EngineVersion { get; init; }
     /// <summary>Enables WebAssembly threading (<c>WasmEnableThreads=true</c>) for Web targets.</summary>
     public bool Threads { get; init; }
@@ -78,10 +78,12 @@ public sealed record PublishProjectResult(
     string OutputDir,
     string Entry,
     int BakedAssets,
-    string Profile = "aot")
+    string Profile = "aot",
+    long? BuildTimestamp = null)
 {
-    public JsonObject ToJson() =>
-        new()
+    public JsonObject ToJson()
+    {
+        var obj = new JsonObject
         {
             ["ok"] = true,
             ["target"] = Target == PublishTarget.Web ? "web" : "desktop",
@@ -90,6 +92,10 @@ public sealed record PublishProjectResult(
             ["entry"] = Entry,
             ["bakedAssets"] = BakedAssets,
         };
+        if (BuildTimestamp is { } ts)
+            obj["buildTimestamp"] = ts;
+        return obj;
+    }
 }
 
 public sealed record NamedArtifact(string FileName, string SourcePath);
@@ -461,6 +467,7 @@ public static partial class Publish
         if (!Directory.Exists(fullProjectDir))
             return [];
 
+        var engineRoot = EnsureTrailingSeparator(Path.GetFullPath(repoRoot));
         var engineSrcRoot = EnsureTrailingSeparator(Path.GetFullPath(Path.Combine(repoRoot, "Src")));
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var xmlSettings = new XmlReaderSettings
@@ -514,7 +521,8 @@ public static partial class Publish
                 var include = elem.Attribute("Include")?.Value?.Trim();
                 if (string.IsNullOrEmpty(include))
                     continue;
-                var normalized = include.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+                var expanded = include.Replace("$(IcicleEngineRoot)", engineRoot, StringComparison.Ordinal);
+                var normalized = expanded.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
                 var resolved = Path.GetFullPath(Path.IsPathRooted(normalized) ? normalized : Path.Combine(baseDir, normalized));
                 if (resolved.StartsWith(engineSrcRoot, cmp))
                     continue;
@@ -656,13 +664,14 @@ public static partial class Publish
         return sb.ToString();
     }
 
-    /// <summary>Generates the desktop split-mode entry point that loads verified pure-IL customer assemblies and assets through <see cref="BundledPatchStore"/>.</summary>
+    /// <summary>Generates the desktop split-mode entry point that loads verified pure-IL customer assemblies and assets through <see cref="ContentPackStore"/>.</summary>
     public static string GenerateDesktopSplitProgram(
         string appTitle,
         string engineVersion,
         string? publicKeyPem = null,
         bool noJit = false,
-        PublishFeatures? features = null)
+        PublishFeatures? features = null,
+        string? basePackHeaderSha256 = null)
     {
         var feat = features ?? PublishFeatures.All(importers: false);
         var usings = new StringBuilder();
@@ -686,6 +695,7 @@ public static partial class Publish
         var safeTitle = ToSafeStringLiteral(appTitle);
         var safeEngineVer = ToSafeStringLiteral(engineVersion);
         var safePubKey = string.IsNullOrWhiteSpace(publicKeyPem) ? "null" : ToSafeStringLiteral(publicKeyPem);
+        var safeBaseHash = string.IsNullOrWhiteSpace(basePackHeaderSha256) ? "null" : ToSafeStringLiteral(basePackHeaderSha256);
         var noJitLit = noJit ? "true" : "false";
         return $$"""
             using System.Globalization;
@@ -760,12 +770,13 @@ public static partial class Publish
                         : PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
 
             {{fontReg}}        var bundleDir = AppContext.BaseDirectory;
-                    using var split = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
+                    using var split = await ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
                     {
                         BundleDir = bundleDir,
                         PatchDir = patchDir,
                         EngineVersion = {{safeEngineVer}},
                         PublicKeyPem = {{safePubKey}},
+                        BasePackHeaderSha256 = {{safeBaseHash}},
                         NoJit = {{noJitLit}},
                     }, cts.Token).ConfigureAwait(false);
 
@@ -816,12 +827,14 @@ public static partial class Publish
         string gameExpr,
         string appTitle,
         bool includeImporters = false,
-        PublishFeatures? features = null)
+        PublishFeatures? features = null,
+        string? engineVersion = null)
     {
         var feat = features ?? PublishFeatures.All(includeImporters);
         if (includeImporters && !feat.Importers)
             feat = feat with { Importers = true };
 
+        var baked = !feat.Importers;
         var usings = new StringBuilder();
         if (feat.Audio) usings.Append("using Icicle.Audio;\n");
         if (feat.Importers) usings.Append("using Icicle.Importers;\n");
@@ -830,6 +843,7 @@ public static partial class Publish
         if (feat.Ui) usings.Append("using Icicle.UI;\n");
 
         var extraLines = new StringBuilder();
+        if (baked) extraLines.Append("            PluginRef.From(bundle.AssetPlugin),\n");
         extraLines.Append("            RenderPlugins.Default,\n");
         if (feat.Audio) extraLines.Append("            AudioPlugin.Instance,\n");
         if (feat.Physics)
@@ -842,6 +856,58 @@ public static partial class Publish
 
         var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
         var safeTitle = ToSafeStringLiteral(appTitle);
+        var safeEngineVer = string.IsNullOrWhiteSpace(engineVersion) ? "null" : ToSafeStringLiteral(engineVersion);
+        var patchFlagHelp = baked ? " --patch-dir <dir>" : string.Empty;
+        var patchDirDecl = baked ? "        string? patchDir = null;\n" : string.Empty;
+        var patchDirCase = baked
+            ? "                case \"--patch-dir\" when i + 1 < args.Length:\n                    patchDir = args[++i];\n                    break;\n"
+            : string.Empty;
+        var openAndLaunch = baked
+            ? $$"""
+                    using var bundle = await ContentPackStore.OpenPackBundleAsync(
+                        bundleDir,
+                        game,
+                        patchDir: patchDir,
+                        engineVersion: {{safeEngineVer}},
+                        cancellationToken: cts.Token).ConfigureAwait(false);
+                    var sceneDoc = await bundle.ReadSceneAsync(scene, cts.Token).ConfigureAwait(false);
+                    IReadOnlyList<PluginRef> extras =
+                    [
+            {{extraLines}}        ];
+
+                    var launch = new AppLaunchInputs
+                    {
+                        GamePlugin = bundle.Game,
+                        Mounts = [],
+                        Baked = true,
+                        Root = bundle.Project.Root,
+                        SceneDocument = sceneDoc,
+                        Mode = AppMode.Play,
+                        GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
+                        ExtraPlugins = extras,
+                        WrapHost = NativeRenderHostAdapter.Wrap,
+                    };
+            """
+            : $$"""
+                    var bundled = await GameLoader.OpenBundledProjectAsync(bundleDir, game, baked: false, cancellationToken: cts.Token).ConfigureAwait(false);
+                    IReadOnlyList<PluginRef> extras =
+                    [
+            {{extraLines}}        ];
+
+                    var launch = new AppLaunchInputs
+                    {
+                        GamePlugin = bundled.Game,
+                        Mounts = bundled.Mounts,
+                        Baked = bundled.Project.Baked,
+                        Root = bundled.Project.Root,
+                        ScenePath = scene is null ? bundled.StartSceneFile : GameLoader.SceneFileOf(bundled.Project, scene),
+                        Mode = AppMode.Play,
+                        GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
+                        ExtraPlugins = extras,
+                        WrapHost = NativeRenderHostAdapter.Wrap,
+                    };
+            """;
+
         return $$"""
             using System.Globalization;
             using System.Runtime.InteropServices;
@@ -866,14 +932,14 @@ public static partial class Publish
                     var title = {{safeTitle}};
                     var upscaler = "auto";
                     string? scene = null;
-
+            {{patchDirDecl}}
                     for (var i = 0; i < args.Length; i++)
                     {
                         switch (args[i])
                         {
                             case "-h":
                             case "--help":
-                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path>");
+                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path>{{patchFlagHelp}}");
                                 return 0;
                             case "--headless": headless = true; break;
                             case "--software": software = true; break;
@@ -901,7 +967,7 @@ public static partial class Publish
                             case "--scene" when i + 1 < args.Length:
                                 scene = args[++i];
                                 break;
-                        }
+            {{patchDirCase}}            }
                     }
 
                     using var cts = new CancellationTokenSource();
@@ -912,23 +978,7 @@ public static partial class Publish
 
             {{fontReg}}        var bundleDir = AppContext.BaseDirectory;
                     var game = {{gameExpr}};
-                    var bundled = await GameLoader.OpenBundledProjectAsync(bundleDir, game, baked: {{(feat.Importers ? "false" : "true")}}, cancellationToken: cts.Token).ConfigureAwait(false);
-                    IReadOnlyList<PluginRef> extras =
-                    [
-            {{extraLines}}        ];
-
-                    var launch = new AppLaunchInputs
-                    {
-                        GamePlugin = bundled.Game,
-                        Mounts = bundled.Mounts,
-                        Baked = bundled.Project.Baked,
-                        Root = bundled.Project.Root,
-                        ScenePath = scene is null ? bundled.StartSceneFile : GameLoader.SceneFileOf(bundled.Project, scene),
-                        Mode = AppMode.Play,
-                        GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
-                        ExtraPlugins = extras,
-                        WrapHost = NativeRenderHostAdapter.Wrap,
-                    };
+            {{openAndLaunch}}
 
                     await DesktopDriver.RunAsync(new RunDesktopAppOptions
                     {
@@ -1568,18 +1618,10 @@ public static partial class Publish
                 Directory.CreateDirectory(stage.OutputDir);
 
                 var bakedAssets = 0;
-                if (stage.ShouldBake)
-                {
-                    bakedAssets = await stage.BakeIntoAsync(stage.OutputDir, ct).ConfigureAwait(false);
-                    File.Copy(
-                        Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
-                        Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
-                        overwrite: true);
-                }
-                else
-                {
-                    CopyUnbakedProject(stage.ProjectDir, stage.OutputDir, ct);
-                }
+                long? buildTimestamp = null;
+                var engineVersion = string.IsNullOrWhiteSpace(options.EngineVersion)
+                    ? CliApp.VersionString()
+                    : options.EngineVersion;
 
                 var tempDir = CreateTempStagingDir();
                 try
@@ -1591,8 +1633,7 @@ public static partial class Publish
 
                     if (profile == PublishProfile.Split)
                     {
-                        var contentDir = Path.Combine(stage.OutputDir, AssetManifest.ContentDirName);
-                        var (assemblies, gameEntry) = await BuildCustomerAssembliesAsync(
+                        var (assemblyBytes, gameEntry) = await BuildCustomerAssembliesAsync(
                             stage.Name,
                             stage.ProjectDir,
                             repoRoot,
@@ -1601,23 +1642,24 @@ public static partial class Publish
                             entryFull,
                             features,
                             userRefs,
-                            contentDir,
                             runner,
                             ct).ConfigureAwait(false);
 
-                        var manifestPath = Path.Combine(contentDir, "manifest.json");
-                        var baseManifest = AssetManifest.Parse(await File.ReadAllTextAsync(manifestPath, Encoding.UTF8, ct).ConfigureAwait(false));
-                        var updatedManifest = baseManifest with
-                        {
-                            Assemblies = assemblies,
-                            GameEntry = gameEntry,
-                        };
-                        await AtomicFile.WriteWholeAsync(manifestPath, Utf8NoBom.GetBytes(updatedManifest.ToJsonString()), ct).ConfigureAwait(false);
+                        var bakeRes = await stage.BakeIntoAsync(
+                            stage.OutputDir,
+                            ct,
+                            buildTimestamp: options.BuildTimestamp,
+                            assemblies: assemblyBytes,
+                            gameEntry: gameEntry).ConfigureAwait(false);
+                        bakedAssets = bakeRes.Assets;
+                        buildTimestamp = bakeRes.BuildTimestamp;
+                        File.Copy(
+                            Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
+                            Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
+                            overwrite: true);
 
                         var noJit = options.NoJit || IsNoJitRid(rid);
-                        var engineVersion = string.IsNullOrWhiteSpace(options.EngineVersion)
-                            ? CliApp.VersionString()
-                            : options.EngineVersion;
+                        var pinnedBaseHash = string.IsNullOrWhiteSpace(options.PublicKeyPem) ? null : bakeRes.HeaderSha256;
                         var hostCsprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
                         var hostProgramPath = Path.Combine(tempDir, "Program.cs");
                         var publishOut = Path.Combine(tempDir, "out");
@@ -1629,7 +1671,7 @@ public static partial class Publish
                             ct).ConfigureAwait(false);
                         await File.WriteAllTextAsync(
                             hostProgramPath,
-                            GenerateDesktopSplitProgram(stage.Name, engineVersion, options.PublicKeyPem, noJit, features),
+                            GenerateDesktopSplitProgram(stage.Name, engineVersion, options.PublicKeyPem, noJit, features, pinnedBaseHash),
                             Utf8NoBom,
                             ct).ConfigureAwait(false);
 
@@ -1659,6 +1701,21 @@ public static partial class Publish
                     }
                     else
                     {
+                        if (stage.ShouldBake)
+                        {
+                            var bakeRes = await stage.BakeIntoAsync(stage.OutputDir, ct, buildTimestamp: options.BuildTimestamp).ConfigureAwait(false);
+                            bakedAssets = bakeRes.Assets;
+                            buildTimestamp = bakeRes.BuildTimestamp;
+                            File.Copy(
+                                Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
+                                Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
+                                overwrite: true);
+                        }
+                        else
+                        {
+                            CopyUnbakedProject(stage.ProjectDir, stage.OutputDir, ct);
+                        }
+
                         var gameExpr = DiscoverGameEntryExpression(sources, entryFull);
                         var csprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
                         var programPath = Path.Combine(tempDir, "Program.cs");
@@ -1671,7 +1728,7 @@ public static partial class Publish
                             ct).ConfigureAwait(false);
                         await File.WriteAllTextAsync(
                             programPath,
-                            GenerateDesktopProgram(gameExpr, stage.Name, includeImporters: !stage.ShouldBake, features),
+                            GenerateDesktopProgram(gameExpr, stage.Name, includeImporters: !stage.ShouldBake, features, engineVersion),
                             Utf8NoBom,
                             ct).ConfigureAwait(false);
 
@@ -1713,7 +1770,7 @@ public static partial class Publish
                     }
 
                     var profileSlug = profile == PublishProfile.Split ? "split" : "aot";
-                    return new PublishProjectResult(PublishTarget.Desktop, stage.OutputDir, destExe, bakedAssets, profileSlug);
+                    return new PublishProjectResult(PublishTarget.Desktop, stage.OutputDir, destExe, bakedAssets, profileSlug, buildTimestamp);
                 }
                 finally
                 {
@@ -1723,7 +1780,7 @@ public static partial class Publish
             ct).ConfigureAwait(false);
     }
 
-    internal static async Task<(Dictionary<string, ContentAssemblyEntry> Assemblies, ContentGameEntry GameEntry)> BuildCustomerAssembliesAsync(
+    internal static async Task<(Dictionary<string, byte[]> Assemblies, ContentGameEntry GameEntry)> BuildCustomerAssembliesAsync(
         string bundleName,
         string projectDir,
         string repoRoot,
@@ -1732,7 +1789,6 @@ public static partial class Publish
         string entryFull,
         PublishFeatures features,
         IReadOnlyList<string> userProjectRefs,
-        string contentDir,
         PublishProcessRunner runner,
         CancellationToken ct)
     {
@@ -1768,10 +1824,9 @@ public static partial class Publish
                 throw new IcicleError("icicle.build_failed", $"Failed to build customer game assemblies: {FormatProcessFailure(proc)}");
 
             if (!Directory.Exists(gameOut))
-                throw new IcicleError("icicle.build_failed", $"Expected customer assembly output directory was not produced.");
+                throw new IcicleError("icicle.build_failed", "Expected customer assembly output directory was not produced.");
 
-            Directory.CreateDirectory(contentDir);
-            var assemblies = new Dictionary<string, ContentAssemblyEntry>(StringComparer.Ordinal);
+            var assemblies = new Dictionary<string, byte[]>(StringComparer.Ordinal);
             var dlls = new DirectoryInfo(gameOut)
                 .EnumerateFiles("*.dll", SearchOption.TopDirectoryOnly)
                 .OrderBy(static f => f.Name, StringComparer.Ordinal);
@@ -1792,10 +1847,7 @@ public static partial class Publish
                 if (!PureIlInspector.IsPureIl(bytes, out var reason))
                     throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Customer assembly \"{fileName}\" is not pure IL: {reason}");
 
-                var fullHash = Convert.ToHexStringLower(SHA256.HashData(bytes));
-                var binFile = $"{fullHash[..32]}.bin";
-                await AtomicFile.WriteWholeAsync(Path.Combine(contentDir, binFile), bytes, ct).ConfigureAwait(false);
-                assemblies[isEntry ? entryAsmFile : fileName] = new ContentAssemblyEntry(binFile, fullHash, bytes.LongLength);
+                assemblies[isEntry ? entryAsmFile : fileName] = bytes;
             }
 
             if (!assemblies.ContainsKey(entryAsmFile))
@@ -1945,7 +1997,12 @@ public static partial class Publish
                         ct).ConfigureAwait(false);
 
                     // Bake before calling dotnet publish so broken asset refs fail fast.
-                    var bakedAssets = await stage.BakeIntoAsync(stage.OutputDir, ct).ConfigureAwait(false);
+                    var bakeRes = await stage.BakeIntoAsync(
+                        stage.OutputDir,
+                        ct,
+                        buildTimestamp: options.BuildTimestamp,
+                        writePackIndex: true).ConfigureAwait(false);
+                    var bakedAssets = bakeRes.Assets;
 
                     var artifactsDir = PublishCacheDir(stage.ProjectDir, options.Threads ? "web-mt" : "web", profile);
                     var pubArgs = new[]
@@ -2009,7 +2066,7 @@ public static partial class Publish
                     }
 
                     var entryHtml = Path.Combine(stage.OutputDir, "index.html");
-                    return new PublishProjectResult(PublishTarget.Web, stage.OutputDir, entryHtml, bakedAssets);
+                    return new PublishProjectResult(PublishTarget.Web, stage.OutputDir, entryHtml, bakedAssets, BuildTimestamp: bakeRes.BuildTimestamp);
                 }
                 finally
                 {

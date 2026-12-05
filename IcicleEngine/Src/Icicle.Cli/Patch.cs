@@ -10,10 +10,12 @@ namespace Icicle.Cli;
 public sealed record BuildPatchOptions
 {
     public required string ProjectDir { get; init; }
-    /// <summary>Base published bundle directory (containing <c>content/manifest.json</c>) or a direct path to a base <c>manifest.json</c>.</summary>
+    /// <summary>Base published bundle directory (containing <c>content/*.icpak</c>), directory of <c>*.icpak</c> files, or single <c>.icpak</c> file.</summary>
     public required string BasePath { get; init; }
-    public required string OutDir { get; init; }
-    public required string PatchVersion { get; init; }
+    /// <summary>Output directory (writes <c>patch-&lt;timestamp&gt;.icpak</c>) or explicit destination <c>.icpak</c> file path.</summary>
+    public required string OutPath { get; init; }
+    /// <summary>Optional positive 64-bit build timestamp (defaults to current UTC Unix ms); must be strictly greater than the base highest build timestamp.</summary>
+    public long? BuildTimestamp { get; init; }
     public string? Name { get; init; }
     public string? MinEngineVersion { get; init; }
     public string? MaxEngineVersion { get; init; }
@@ -27,36 +29,44 @@ public sealed record BuildPatchOptions
 }
 
 public sealed record BuildPatchResult(
-    string PatchVersion,
-    string OutDir,
+    long BuildTimestamp,
+    string PackPath,
+    string? SignaturePath,
+    string HeaderSha256,
     int AddedAssets,
     int ChangedAssets,
     int DeletedEntries,
     int UpdatedAssemblies,
     int UnchangedSkipped,
-    bool Signed,
-    string ManifestSha256)
+    bool Signed)
 {
-    public JsonObject ToJson() =>
-        new()
+    public JsonObject ToJson()
+    {
+        var obj = new JsonObject
         {
             ["ok"] = true,
-            ["patchVersion"] = PatchVersion,
-            ["outDir"] = OutDir,
+            ["buildTimestamp"] = BuildTimestamp,
+            ["packPath"] = PackPath,
+            ["headerSha256"] = HeaderSha256,
             ["addedAssets"] = AddedAssets,
             ["changedAssets"] = ChangedAssets,
             ["deletedEntries"] = DeletedEntries,
             ["updatedAssemblies"] = UpdatedAssemblies,
             ["unchangedSkipped"] = UnchangedSkipped,
             ["signed"] = Signed,
-            ["manifestSha256"] = ManifestSha256,
         };
+        if (SignaturePath is not null)
+            obj["signaturePath"] = SignaturePath;
+        return obj;
+    }
 }
 
-/// <summary>Generates ECDSA NIST P-256 signing keys and incremental joint asset + pure-IL assembly patches.</summary>
+/// <summary>Generates ECDSA NIST P-256 signing keys and incremental <c>.icpak</c> delta packs stamped with 64-bit build timestamps.</summary>
 public static class Patch
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private static readonly StringComparison PathCmp =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>Generates a new ECDSA NIST P-256 key pair, writing the private key atomically with <c>0600</c> Unix permissions.</summary>
     public static async Task<(string PrivateKeyPath, string PublicKeyPath)> GenerateKeyPairAsync(
@@ -81,362 +91,306 @@ public static class Patch
         return (fullPriv, fullPub);
     }
 
-    /// <summary>Builds an incremental patch directory containing changed/added assets, pure-IL customer assemblies, tombstones, and optional ECDSA P-256 signature.</summary>
+    /// <summary>Builds a single immutable delta <c>.icpak</c> archive (and optional <c>.icpak.sig</c>) against the merged state of <see cref="BuildPatchOptions.BasePath"/>.</summary>
     public static async Task<BuildPatchResult> BuildPatchAsync(
         BuildPatchOptions options,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if (!PatchManifest.IsSafeVersion(options.PatchVersion))
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid patch version \"{options.PatchVersion}\".");
+        var buildTimestamp = options.BuildTimestamp ?? ContentPack.CurrentBuildTimestamp();
+        if (buildTimestamp <= 0)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Invalid 64-bit build timestamp {buildTimestamp}; expected a positive Int64 integer.");
+        }
 
+        string? minEngine = null;
         (int Major, int Minor, int Patch)? minVer = null;
         if (!string.IsNullOrWhiteSpace(options.MinEngineVersion))
         {
-            if (!PatchManifest.TryParseCoreSemVer(options.MinEngineVersion, out var parsed))
+            minEngine = options.MinEngineVersion.Trim();
+            if (!PatchManifest.TryParseCoreSemVer(minEngine, out var parsed))
                 throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid --min-engine version \"{options.MinEngineVersion}\".");
             minVer = parsed;
         }
+        string? maxEngine = null;
         if (!string.IsNullOrWhiteSpace(options.MaxEngineVersion))
         {
-            if (!PatchManifest.TryParseCoreSemVer(options.MaxEngineVersion, out var parsed))
+            maxEngine = options.MaxEngineVersion.Trim();
+            if (!PatchManifest.TryParseCoreSemVer(maxEngine, out var parsed))
                 throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid --max-engine version \"{options.MaxEngineVersion}\".");
             if (minVer is { } mn && mn.CompareTo(parsed) > 0)
                 throw new IcicleError(IcicleErrorCodes.InvalidInput, "--min-engine must not be greater than --max-engine.");
         }
 
-        if (!string.IsNullOrWhiteSpace(options.PrivateKeyPem))
-            ValidatePrivateKeyPem(options.PrivateKeyPem);
+        var privateKeyPem = string.IsNullOrWhiteSpace(options.PrivateKeyPem) ? null : options.PrivateKeyPem;
+        if (privateKeyPem is not null)
+            ValidatePrivateKeyPem(privateKeyPem);
 
-        var projectDir = Path.GetFullPath(options.ProjectDir);
-        var outDir = Path.GetFullPath(options.OutDir);
-        var baseManifestPath = ResolveBaseManifestPath(options.BasePath);
-        EnsureNotSymlinkIfExists(baseManifestPath, "base manifest");
-
-        var outInfo = new DirectoryInfo(outDir);
-        if (outInfo.LinkTarget is not null || (outInfo.Exists && (outInfo.Attributes & FileAttributes.ReparsePoint) != 0))
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output directory \"{options.OutDir}\" must not be a symbolic link.");
-
-        if (PublishStage.ContainsPath(outDir, projectDir) || PublishStage.ContainsPath(outDir, Path.GetDirectoryName(baseManifestPath)!))
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, "Patch output directory must not contain the Project or base manifest directory.");
+        if (string.IsNullOrWhiteSpace(options.BasePath))
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, "--base is required.");
+        if (string.IsNullOrWhiteSpace(options.OutPath))
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, "--out is required.");
 
         AssetManifest baseManifest;
+        long baseHighest;
+        string[] basePackPaths;
         try
         {
-            var baseText = await File.ReadAllTextAsync(baseManifestPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
-            baseManifest = AssetManifest.Parse(baseText);
+            using var baseSet = ContentPackSet.OpenPath(options.BasePath);
+            baseManifest = baseSet.MergedManifest;
+            baseHighest = baseSet.HighestBuildTimestamp;
+            basePackPaths = baseSet.PacksAscending.Select(static p => p.FilePath).ToArray();
         }
-        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or InvalidDataException or FormatException or System.Text.Json.JsonException)
         {
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid base Asset Manifest \"{baseManifestPath}\": {ex.Message}");
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid base content packs \"{options.BasePath}\": {ex.Message}");
         }
 
+        if (buildTimestamp <= baseHighest)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Patch build timestamp {buildTimestamp} must be strictly greater than base highest build timestamp {baseHighest}.");
+        }
+
+        var outPackPath = ResolveOutputPackPath(options.OutPath, buildTimestamp, basePackPaths);
+
+        var projectDir = Path.GetFullPath(options.ProjectDir);
         var opened = await GameLoader.OpenProjectAsync(projectDir, baked: false, cancellationToken).ConfigureAwait(false)
             ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"\"{options.ProjectDir}\" is not a Project directory.");
 
         var bundleName = ResolveBundleName(options.Name, baseManifest, projectDir);
         Publish.ValidateBundleName(bundleName);
 
-        var tempDir = Path.Combine(Path.GetTempPath(), $"icicle-patch-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        try
+        var extraPlugins = options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets;
+        var collected = await ProjectBaker.CollectContentAsync(projectDir, extraPlugins, options.GamePlugin, cancellationToken).ConfigureAwait(false);
+        if (collected.Problems.Count > 0)
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, string.Join(Environment.NewLine, collected.Problems));
+
+        Dictionary<string, byte[]>? curAssemblies = null;
+        ContentGameEntry? curGameEntry = null;
+        if (!options.AssetsOnly)
         {
-            var stageRoot = Path.Combine(tempDir, "stage");
-            var stageContentDir = Path.Combine(stageRoot, AssetManifest.ContentDirName);
-            var extraPlugins = options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets;
-            var bakeRes = await ProjectBaker.BakeAsync(projectDir, stageRoot, extraPlugins, options.GamePlugin, cancellationToken).ConfigureAwait(false);
-            if (bakeRes.Problems.Count > 0)
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, string.Join(Environment.NewLine, bakeRes.Problems));
+            var repoRoot = options.RepoRoot ?? Publish.FindRepoRoot()
+                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
+            var codeDir = Path.Combine(projectDir, opened.Manifest.CodeDir);
+            var entryRel = await opened.GetGamePathAsync().ConfigureAwait(false);
+            var entryFull = Path.GetFullPath(Path.Combine(projectDir, entryRel));
+            if (!File.Exists(entryFull))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Game entry \"{entryRel}\" does not exist.");
 
-            var curManifestPath = Path.Combine(stageContentDir, "manifest.json");
-            var curManifest = AssetManifest.Parse(await File.ReadAllTextAsync(curManifestPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false));
+            var sources = Publish.CollectCSharpSources(codeDir);
+            var userRefs = Publish.DiscoverUserProjectReferences(projectDir, repoRoot);
+            var allScanSources = Publish.CollectScanSources(sources, userRefs);
+            var assetsDir = Path.Combine(projectDir, opened.Manifest.AssetsDir);
+            var features = Publish.DetectFeatures(allScanSources, assetsDir, includeImporters: false, includeFonts: options.IncludeFonts);
+            var runner = options.RunProcess ?? Publish.DefaultProcessRunner;
 
-            Dictionary<string, ContentAssemblyEntry>? curAssemblies = null;
-            ContentGameEntry? curGameEntry = null;
-            if (!options.AssetsOnly)
+            (curAssemblies, curGameEntry) = await Publish.BuildCustomerAssembliesAsync(
+                bundleName,
+                projectDir,
+                repoRoot,
+                codeDir,
+                sources,
+                entryFull,
+                features,
+                userRefs,
+                runner,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        var patchAssets = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var patchIds = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var patchChunks = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var patchAssemblies = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var deleted = new SortedSet<string>(StringComparer.Ordinal);
+
+        int addedAssets = 0, changedAssets = 0, updatedAssemblies = 0, unchangedSkipped = 0;
+
+        foreach (var (key, bytes) in collected.Assets)
+        {
+            var sha = Sha256Hex(bytes);
+            if (!baseManifest.Assets.TryGetValue(key, out var baseSha))
             {
-                var repoRoot = options.RepoRoot ?? Publish.FindRepoRoot()
-                    ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
-                var codeDir = Path.Combine(projectDir, opened.Manifest.CodeDir);
-                var entryRel = await opened.GetGamePathAsync().ConfigureAwait(false);
-                var entryFull = Path.GetFullPath(Path.Combine(projectDir, entryRel));
-                if (!File.Exists(entryFull))
-                    throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Game entry \"{entryRel}\" does not exist.");
-
-                var sources = Publish.CollectCSharpSources(codeDir);
-                var userRefs = Publish.DiscoverUserProjectReferences(projectDir, repoRoot);
-                var allScanSources = Publish.CollectScanSources(sources, userRefs);
-                var assetsDir = Path.Combine(projectDir, opened.Manifest.AssetsDir);
-                var features = Publish.DetectFeatures(allScanSources, assetsDir, includeImporters: false, includeFonts: options.IncludeFonts);
-                var runner = options.RunProcess ?? Publish.DefaultProcessRunner;
-
-                (curAssemblies, curGameEntry) = await Publish.BuildCustomerAssembliesAsync(
-                    bundleName,
-                    projectDir,
-                    repoRoot,
-                    codeDir,
-                    sources,
-                    entryFull,
-                    features,
-                    userRefs,
-                    stageContentDir,
-                    runner,
-                    cancellationToken).ConfigureAwait(false);
+                addedAssets++;
+                patchAssets[key] = bytes;
             }
-
-            var patchAssets = new SortedDictionary<string, string>(StringComparer.Ordinal);
-            var patchIds = new SortedDictionary<string, string>(StringComparer.Ordinal);
-            var patchChunks = new SortedDictionary<string, string>(StringComparer.Ordinal);
-            var patchAssemblies = new SortedDictionary<string, ContentAssemblyEntry>(StringComparer.Ordinal);
-            var deleted = new SortedSet<string>(StringComparer.Ordinal);
-            var neededAssetBlobs = new SortedSet<string>(StringComparer.Ordinal);
-            var neededAllBlobs = new SortedSet<string>(StringComparer.Ordinal);
-
-            int addedAssets = 0, changedAssets = 0, updatedAssemblies = 0, unchangedSkipped = 0;
-
-            foreach (var (key, file) in curManifest.Assets)
+            else if (!string.Equals(sha, baseSha, StringComparison.Ordinal))
             {
-                if (!baseManifest.Assets.TryGetValue(key, out var baseFile))
-                {
-                    addedAssets++;
-                    patchAssets[key] = file;
-                    neededAssetBlobs.Add(file);
-                    neededAllBlobs.Add(file);
-                }
-                else if (!SameBlob(file, curManifest.AssetHashes, baseFile, baseManifest.AssetHashes))
-                {
-                    changedAssets++;
-                    patchAssets[key] = file;
-                    neededAssetBlobs.Add(file);
-                    neededAllBlobs.Add(file);
-                }
-                else
+                changedAssets++;
+                patchAssets[key] = bytes;
+            }
+            else
+            {
+                unchangedSkipped++;
+            }
+        }
+        foreach (var key in baseManifest.Assets.Keys)
+        {
+            if (!collected.Assets.ContainsKey(key))
+                deleted.Add(key);
+        }
+
+        foreach (var (key, bytes) in collected.Chunks)
+        {
+            var sha = Sha256Hex(bytes);
+            if (baseManifest.Chunks is null ||
+                !baseManifest.Chunks.TryGetValue(key, out var baseSha) ||
+                !string.Equals(sha, baseSha, StringComparison.Ordinal))
+            {
+                patchChunks[key] = bytes;
+            }
+            else
+            {
+                unchangedSkipped++;
+            }
+        }
+        if (baseManifest.Chunks is not null)
+        {
+            foreach (var key in baseManifest.Chunks.Keys)
+            {
+                if (!collected.Chunks.ContainsKey(key) && !collected.Assets.ContainsKey(key))
+                    deleted.Add(key);
+            }
+        }
+
+        foreach (var (key, id) in collected.Ids)
+        {
+            if (!baseManifest.Ids.TryGetValue(key, out var baseId) || !string.Equals(id, baseId, StringComparison.Ordinal))
+                patchIds[key] = id;
+        }
+        foreach (var key in baseManifest.Ids.Keys)
+        {
+            if (!collected.Ids.ContainsKey(key) && !collected.Assets.ContainsKey(key))
+                deleted.Add(key);
+        }
+
+        // Preserve any surviving sub-key (`file#sub`) whose parent key was tombstoned in the same pack.
+        if (deleted.Count > 0)
+        {
+            foreach (var (key, bytes) in collected.Assets)
+            {
+                if (!patchAssets.ContainsKey(key) && AssetManifest.IsDeletedKey(deleted, key))
+                    patchAssets[key] = bytes;
+            }
+            foreach (var (key, bytes) in collected.Chunks)
+            {
+                if (!patchChunks.ContainsKey(key) && AssetManifest.IsDeletedKey(deleted, key))
+                    patchChunks[key] = bytes;
+            }
+            foreach (var (key, id) in collected.Ids)
+            {
+                if (!patchIds.ContainsKey(key) && AssetManifest.IsDeletedKey(deleted, key))
+                    patchIds[key] = id;
+            }
+        }
+
+        ContentGameEntry? patchGameEntry = null;
+        if (curAssemblies is not null)
+        {
+            foreach (var (asmName, bytes) in curAssemblies)
+            {
+                var sha = Sha256Hex(bytes);
+                if (baseManifest.Assemblies is not null &&
+                    baseManifest.Assemblies.TryGetValue(asmName, out var baseEntry) &&
+                    string.Equals(sha, baseEntry.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                    bytes.LongLength == baseEntry.Bytes)
                 {
                     unchangedSkipped++;
                 }
-            }
-            foreach (var key in baseManifest.Assets.Keys)
-            {
-                if (!curManifest.Assets.ContainsKey(key))
-                    deleted.Add(key);
-            }
-
-            if (curManifest.Chunks is not null)
-            {
-                foreach (var (key, file) in curManifest.Chunks)
-                {
-                    if (baseManifest.Chunks is null ||
-                        !baseManifest.Chunks.TryGetValue(key, out var baseFile) ||
-                        !SameBlob(file, curManifest.AssetHashes, baseFile, baseManifest.AssetHashes))
-                    {
-                        patchChunks[key] = file;
-                        neededAssetBlobs.Add(file);
-                        neededAllBlobs.Add(file);
-                    }
-                    else
-                    {
-                        unchangedSkipped++;
-                    }
-                }
-            }
-            if (baseManifest.Chunks is not null)
-            {
-                foreach (var key in baseManifest.Chunks.Keys)
-                {
-                    if (curManifest.Chunks is null || !curManifest.Chunks.ContainsKey(key))
-                        deleted.Add(key);
-                }
-            }
-
-            foreach (var (key, id) in curManifest.Ids)
-            {
-                if (!baseManifest.Ids.TryGetValue(key, out var baseId) || !string.Equals(id, baseId, StringComparison.Ordinal))
-                    patchIds[key] = id;
-            }
-            foreach (var key in baseManifest.Ids.Keys)
-            {
-                if (!curManifest.Ids.ContainsKey(key) && !curManifest.Assets.ContainsKey(key))
-                    deleted.Add(key);
-            }
-
-            ContentGameEntry? patchGameEntry = null;
-            if (curAssemblies is not null)
-            {
-                foreach (var (asmName, entry) in curAssemblies)
-                {
-                    if (baseManifest.Assemblies is not null &&
-                        baseManifest.Assemblies.TryGetValue(asmName, out var baseEntry) &&
-                        string.Equals(entry.Sha256, baseEntry.Sha256, StringComparison.OrdinalIgnoreCase) &&
-                        entry.Bytes == baseEntry.Bytes &&
-                        string.Equals(entry.File, baseEntry.File, StringComparison.Ordinal))
-                    {
-                        unchangedSkipped++;
-                    }
-                    else
-                    {
-                        updatedAssemblies++;
-                        patchAssemblies[asmName] = entry;
-                        neededAllBlobs.Add(entry.File);
-                    }
-                }
-                if (baseManifest.Assemblies is not null)
-                {
-                    foreach (var asmName in baseManifest.Assemblies.Keys)
-                    {
-                        if (!curAssemblies.ContainsKey(asmName))
-                            deleted.Add(asmName);
-                    }
-                }
-                if (curGameEntry is not null && curGameEntry != baseManifest.GameEntry)
-                    patchGameEntry = curGameEntry;
-            }
-
-            var patchAssetHashes = new SortedDictionary<string, string>(StringComparer.Ordinal);
-            foreach (var blobFile in neededAssetBlobs)
-            {
-                if (curManifest.AssetHashes is not null && curManifest.AssetHashes.TryGetValue(blobFile, out var hash))
-                {
-                    patchAssetHashes[blobFile] = hash;
-                }
                 else
                 {
-                    var blobBytes = await File.ReadAllBytesAsync(Path.Combine(stageContentDir, blobFile), cancellationToken).ConfigureAwait(false);
-                    patchAssetHashes[blobFile] = Convert.ToHexStringLower(SHA256.HashData(blobBytes));
+                    updatedAssemblies++;
+                    patchAssemblies[asmName] = bytes;
                 }
             }
-
-            var patchManifest = new AssetManifest(
-                AssetManifest.CurrentFormat,
-                patchAssets,
-                patchIds,
-                Game: string.Equals(curManifest.Game, baseManifest.Game, StringComparison.Ordinal) ? null : curManifest.Game,
-                Chunks: patchChunks.Count > 0 ? patchChunks : null,
-                Assemblies: patchAssemblies.Count > 0 ? patchAssemblies : null,
-                GameEntry: patchGameEntry,
-                Deleted: deleted.Count > 0 ? deleted.ToArray() : null,
-                AssetHashes: patchAssetHashes.Count > 0 ? patchAssetHashes : null);
-
-            var manifestBytes = Utf8NoBom.GetBytes(patchManifest.ToJsonString());
-            var manifestSha = Convert.ToHexStringLower(SHA256.HashData(manifestBytes));
-            var meta = new PatchManifest(
-                PatchManifest.CurrentFormat,
-                options.PatchVersion,
-                "manifest.json",
-                manifestSha,
-                string.IsNullOrWhiteSpace(options.MinEngineVersion) ? null : options.MinEngineVersion.Trim(),
-                string.IsNullOrWhiteSpace(options.MaxEngineVersion) ? null : options.MaxEngineVersion.Trim(),
-                DateTimeOffset.UtcNow.ToString("O"));
-            var patchBytes = Utf8NoBom.GetBytes(meta.ToJsonString());
-            string? signature = null;
-            if (!string.IsNullOrWhiteSpace(options.PrivateKeyPem))
-                signature = PatchSignature.Sign(patchBytes, options.PrivateKeyPem);
-
-            // Stage output in a sibling directory and swap atomically so an existing patch directory is preserved on failure.
-            var parentDir = Path.GetDirectoryName(outDir)
-                ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output directory \"{options.OutDir}\" cannot be a filesystem root.");
-            Directory.CreateDirectory(parentDir);
-            var outStaging = Path.Combine(parentDir, $".icicle-patch-stage-{Guid.NewGuid():N}");
-            var outBackup = Path.Combine(parentDir, $".icicle-patch-bak-{Guid.NewGuid():N}");
-            try
+            if (baseManifest.Assemblies is not null)
             {
-                var outContentDir = Path.Combine(outStaging, AssetManifest.ContentDirName);
-                Directory.CreateDirectory(outContentDir);
-
-                foreach (var blobFile in neededAllBlobs)
+                foreach (var asmName in baseManifest.Assemblies.Keys)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    File.Copy(Path.Combine(stageContentDir, blobFile), Path.Combine(outContentDir, blobFile), overwrite: true);
-                }
-
-                await AtomicFile.WriteWholeAsync(Path.Combine(outStaging, "manifest.json"), manifestBytes, cancellationToken).ConfigureAwait(false);
-                await AtomicFile.WriteWholeAsync(Path.Combine(outStaging, PatchManifest.FileName), patchBytes, cancellationToken).ConfigureAwait(false);
-                if (signature is not null)
-                    await AtomicFile.WriteWholeAsync(Path.Combine(outStaging, PatchManifest.SignatureFileName), Utf8NoBom.GetBytes(signature), cancellationToken).ConfigureAwait(false);
-
-                var hadOut = Directory.Exists(outDir);
-                if (hadOut)
-                    Directory.Move(outDir, outBackup);
-                try
-                {
-                    Directory.Move(outStaging, outDir);
-                }
-                catch
-                {
-                    if (hadOut && Directory.Exists(outBackup) && !Directory.Exists(outDir))
-                    {
-                        try { Directory.Move(outBackup, outDir); }
-                        catch { /* Preserve original move failure. */ }
-                    }
-                    throw;
-                }
-                if (hadOut && Directory.Exists(outBackup))
-                {
-                    try { Directory.Delete(outBackup, recursive: true); }
-                    catch { /* Best-effort cleanup of replaced backup directory. */ }
+                    if (!curAssemblies.ContainsKey(asmName))
+                        deleted.Add(asmName);
                 }
             }
-            finally
-            {
-                if (Directory.Exists(outStaging))
-                {
-                    try { Directory.Delete(outStaging, recursive: true); }
-                    catch { /* Best-effort cleanup of staging directory. */ }
-                }
-            }
-
-            return new BuildPatchResult(
-                options.PatchVersion,
-                outDir,
-                addedAssets,
-                changedAssets,
-                deleted.Count,
-                updatedAssemblies,
-                unchangedSkipped,
-                Signed: signature is not null,
-                ManifestSha256: manifestSha);
+            if (curGameEntry is not null && curGameEntry != baseManifest.GameEntry)
+                patchGameEntry = curGameEntry;
         }
-        finally
-        {
-            try
+
+        var (header, _) = await ContentPackStore.WritePackAtomicAsync(
+            outPackPath,
+            new ContentPackWriteRequest
             {
-                if (Directory.Exists(tempDir))
-                    Directory.Delete(tempDir, recursive: true);
-            }
-            catch
-            {
-                // Best-effort cleanup of temp staging directory.
-            }
-        }
+                BuildTimestamp = buildTimestamp,
+                Assets = patchAssets,
+                Ids = patchIds.Count > 0 ? patchIds : null,
+                Chunks = patchChunks.Count > 0 ? patchChunks : null,
+                Assemblies = patchAssemblies.Count > 0 ? patchAssemblies : null,
+                GameEntry = patchGameEntry,
+                Deleted = deleted.Count > 0 ? deleted.ToArray() : null,
+                MinEngineVersion = minEngine,
+                MaxEngineVersion = maxEngine,
+            },
+            privateKeyPem,
+            cancellationToken).ConfigureAwait(false);
+
+        var sigPath = privateKeyPem is not null ? outPackPath + ContentPack.SignatureExtension : null;
+        return new BuildPatchResult(
+            buildTimestamp,
+            outPackPath,
+            sigPath,
+            header.HeaderSha256Hex,
+            addedAssets,
+            changedAssets,
+            deleted.Count,
+            updatedAssemblies,
+            unchangedSkipped,
+            Signed: privateKeyPem is not null);
     }
 
-    private static bool SameBlob(
-        string curFile,
-        IReadOnlyDictionary<string, string>? curHashes,
-        string baseFile,
-        IReadOnlyDictionary<string, string>? baseHashes) =>
-        string.Equals(curFile, baseFile, StringComparison.Ordinal) &&
-        curHashes is not null &&
-        baseHashes is not null &&
-        curHashes.TryGetValue(curFile, out var ch) &&
-        baseHashes.TryGetValue(baseFile, out var bh) &&
-        string.Equals(ch, bh, StringComparison.OrdinalIgnoreCase);
-
-    private static string ResolveBaseManifestPath(string basePath)
+    private static string ResolveOutputPackPath(string rawOutPath, long buildTimestamp, string[] basePackPaths)
     {
-        if (string.IsNullOrWhiteSpace(basePath))
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, "--base is required.");
-        var full = Path.GetFullPath(basePath);
-        if (Directory.Exists(full))
+        var fullOut = Path.GetFullPath(rawOutPath);
+        string outFile;
+        string parentDir;
+        if (fullOut.EndsWith(ContentPack.FileExtension, StringComparison.OrdinalIgnoreCase))
         {
-            var candidate = Path.Combine(full, AssetManifest.ContentDirName, "manifest.json");
-            if (!File.Exists(candidate))
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Base bundle \"{basePath}\" is missing {AssetManifest.ManifestRelativePath}.");
-            return candidate;
+            if (Directory.Exists(fullOut))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output path \"{rawOutPath}\" is a directory.");
+            outFile = fullOut;
+            var fileName = Path.GetFileName(outFile);
+            if (!ContentPack.IsSafePackFileName(fileName))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid content pack file name \"{fileName}\".");
+            parentDir = Path.GetDirectoryName(outFile)
+                ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output path \"{rawOutPath}\" has no parent directory.");
         }
-        if (File.Exists(full))
-            return full;
-        throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Base path \"{basePath}\" does not exist.");
+        else
+        {
+            if (File.Exists(fullOut))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output directory \"{rawOutPath}\" is an existing file; use a directory or a *{ContentPack.FileExtension} file path.");
+            parentDir = fullOut;
+            outFile = Path.Combine(fullOut, $"patch-{buildTimestamp.ToString(System.Globalization.CultureInfo.InvariantCulture)}{ContentPack.FileExtension}");
+        }
+
+        var dirInfo = new DirectoryInfo(parentDir);
+        if (dirInfo.LinkTarget is not null || (dirInfo.Exists && (dirInfo.Attributes & FileAttributes.ReparsePoint) != 0))
+            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output directory \"{parentDir}\" must not be a symbolic link.");
+
+        EnsureNotSymlinkIfExists(outFile, "content pack");
+        EnsureNotSymlinkIfExists(outFile + ContentPack.SignatureExtension, "content pack signature");
+
+        foreach (var baseFile in basePackPaths)
+        {
+            if (string.Equals(outFile, baseFile, PathCmp))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output file \"{outFile}\" must not overwrite a base content pack.");
+        }
+
+        return outFile;
     }
+
+    private static string Sha256Hex(byte[] bytes) =>
+        Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     private static string ResolveBundleName(string? explicitName, AssetManifest baseManifest, string projectDir)
     {

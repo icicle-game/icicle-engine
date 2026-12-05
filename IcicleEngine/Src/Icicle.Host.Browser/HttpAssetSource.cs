@@ -209,24 +209,28 @@ public sealed class HttpAssetSource : IAssetSource
     }
 }
 
-/// <summary>Loads <c>content/manifest.json</c> over HTTP and builds <see cref="ContentAssetSource"/> instances fetching <c>content/&lt;hash&gt;.bin</c>.</summary>
+/// <summary>
+/// Loads <c>content/packs.json</c> and every listed versioned <c>.icpak</c> archive over HTTP,
+/// building <see cref="LayeredPackAssetSource"/> mounts where higher versions override lower ones.
+/// </summary>
 public sealed class BrowserContentAssets
 {
-    private readonly IBrowserBridge _bridge;
-    private readonly string _contentBaseUrl;
+    private readonly ContentPackLayer[] _layers;
 
-    public BrowserContentAssets(IBrowserBridge bridge, string rootUrl, AssetManifest manifest)
+    public BrowserContentAssets(string rootUrl, IReadOnlyList<ContentPackLayer> layers)
     {
-        ArgumentNullException.ThrowIfNull(bridge);
-        ArgumentNullException.ThrowIfNull(manifest);
-        _bridge = bridge;
+        ArgumentNullException.ThrowIfNull(layers);
+        if (layers.Count == 0)
+            throw new InvalidDataException("At least one content pack is required.");
         RootUrl = HttpFileFetcher.EnsureTrailingSlash(rootUrl);
-        _contentBaseUrl = RootUrl + AssetManifest.ContentDirName + "/";
-        Manifest = manifest;
+        _layers = layers.OrderBy(static l => l.Toc.BuildTimestamp).ToArray();
+        Manifest = ContentPackToc.MergeToManifest(_layers.Select(static l => l.Toc).ToArray());
+        HighestBuildTimestamp = _layers[^1].Toc.BuildTimestamp;
     }
 
     public string RootUrl { get; }
     public AssetManifest Manifest { get; }
+    public long HighestBuildTimestamp { get; }
 
     public static async Task<BrowserContentAssets> LoadAsync(
         IBrowserBridge bridge,
@@ -235,28 +239,36 @@ public sealed class BrowserContentAssets
     {
         ArgumentNullException.ThrowIfNull(bridge);
         var normalized = HttpFileFetcher.EnsureTrailingSlash(rootUrl);
-        var bytes = await HttpFileFetcher.FetchAsync(
+        var contentBaseUrl = normalized + AssetManifest.ContentDirName + "/";
+        var indexRel = $"{AssetManifest.ContentDirName}/{ContentPack.IndexFileName}";
+        var indexBytes = await HttpFileFetcher.FetchAsync(
             bridge,
-            normalized + AssetManifest.ManifestRelativePath,
-            AssetManifest.ManifestRelativePath,
+            contentBaseUrl + ContentPack.IndexFileName,
+            indexRel,
             noStore: false,
             cancellationToken).ConfigureAwait(false);
-        var manifest = AssetManifest.Parse(Encoding.UTF8.GetString(bytes));
-        return new BrowserContentAssets(bridge, normalized, manifest);
+        var packNames = ContentPack.ParsePackIndex(Encoding.UTF8.GetString(indexBytes));
+
+        var layers = new ContentPackLayer[packNames.Count];
+        for (var i = 0; i < packNames.Count; i++)
+        {
+            var packName = packNames[i];
+            var url = HttpFileFetcher.BuildProjectFileUrl(contentBaseUrl, packName, rawQuery: false);
+            var bytes = await HttpFileFetcher.FetchAsync(
+                bridge,
+                url,
+                $"{AssetManifest.ContentDirName}/{packName}",
+                noStore: false,
+                cancellationToken).ConfigureAwait(false);
+            layers[i] = ContentPack.ParseFromMemory(bytes);
+        }
+        return new BrowserContentAssets(normalized, layers);
     }
 
-    public ContentAssetSource CreateSource(string id, string prefix) =>
-        new(
-            id,
-            prefix,
-            hashed =>
-            {
-                var url = HttpFileFetcher.BuildProjectFileUrl(_contentBaseUrl, hashed, rawQuery: false);
-                return HttpFileFetcher.FetchAsync(_bridge, url, $"{AssetManifest.ContentDirName}/{hashed}", noStore: false);
-            },
-            () => Manifest);
+    public LayeredPackAssetSource CreateSource(string id, string prefix) =>
+        new(id, prefix, _layers);
 
-    public IReadOnlyList<ContentAssetSource> CreateProjectSources(string assetsDir = "assets", string codeDir = "src") =>
+    public IReadOnlyList<LayeredPackAssetSource> CreateProjectSources(string assetsDir = "assets", string codeDir = "src") =>
     [
         CreateSource("icicle.project", EnsureDirPrefix(assetsDir)),
         CreateSource("icicle.code", EnsureDirPrefix(codeDir)),

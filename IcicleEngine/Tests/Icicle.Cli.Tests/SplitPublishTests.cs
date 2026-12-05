@@ -84,10 +84,17 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Contains("Include=\"System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled\" Value=\"false\"", hostNoJit);
 
         var (_, pubPem) = PatchSignature.GenerateKeyPairPem();
-        var splitProg = Publish.GenerateDesktopSplitProgram("MyGame", engineVersion: "1.3.0", publicKeyPem: pubPem, noJit: true);
+        var fakeBaseHash = new string('a', 64);
+        var splitProg = Publish.GenerateDesktopSplitProgram(
+            "MyGame",
+            engineVersion: "1.3.0",
+            publicKeyPem: pubPem,
+            noJit: true,
+            basePackHeaderSha256: fakeBaseHash);
         Assert.Contains("--patch-dir", splitProg);
-        Assert.Contains("BundledPatchStore.OpenSplitBundleAsync", splitProg);
+        Assert.Contains("ContentPackStore.OpenSplitBundleAsync", splitProg);
         Assert.Contains("EngineVersion = \"1.3.0\"", splitProg);
+        Assert.Contains($"BasePackHeaderSha256 = \"{fakeBaseHash}\"", splitProg);
         Assert.Contains("NoJit = true", splitProg);
         Assert.Contains("BEGIN PUBLIC KEY", splitProg);
         Assert.Contains("Mounts = []", splitProg);
@@ -175,6 +182,7 @@ public sealed class SplitPublishTests : IDisposable
             <Project Sdk="Microsoft.NET.Sdk">
               <ItemGroup>
                 <ProjectReference Include="{engineCore}" />
+                <ProjectReference Include="$(IcicleEngineRoot)Src/Icicle.Core/Icicle.Core.csproj" />
                 <ProjectReference Include="../SharedLib/SharedLib.csproj" />
                 <ProjectReference Include="../SharedLib/MyAnalyzer.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
               </ItemGroup>
@@ -281,21 +289,27 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Contains("NoJit = true", capturedHostProgram!);
         Assert.Contains("<OutputType>Library</OutputType>", capturedGameCsproj!);
 
-        var manifestPath = Path.Combine(result.OutputDir, "content", "manifest.json");
-        var manifest = AssetManifest.Parse(await File.ReadAllTextAsync(manifestPath));
-        Assert.NotNull(manifest.AssetHashes);
-        Assert.All(manifest.Assets.Values, file => Assert.True(AssetManifest.IsValidSha256Hex(manifest.AssetHashes![file])));
+        var contentDir = Path.Combine(result.OutputDir, "content");
+        Assert.True(result.BuildTimestamp is > 0);
+        var packPath = Path.Combine(contentDir, $"base-{result.BuildTimestamp}.icpak");
+        Assert.True(File.Exists(packPath));
+        Assert.False(File.Exists(Path.Combine(contentDir, "manifest.json")));
+        Assert.Empty(Directory.GetFiles(contentDir, "*.bin"));
+
+        using var packSet = ContentPackSet.OpenFromDirectories([contentDir]);
+        Assert.Equal(result.BuildTimestamp!.Value, packSet.HighestBuildTimestamp);
+        var manifest = packSet.MergedManifest;
         Assert.NotNull(manifest.GameEntry);
         Assert.Equal("SplitDemo.Game.dll", manifest.GameEntry!.Assembly);
         Assert.Equal("SampleGame", manifest.GameEntry.Type);
         Assert.Equal("CreatePlugin", manifest.GameEntry.Member);
         Assert.NotNull(manifest.Assemblies);
         Assert.Equal(3, manifest.Assemblies!.Count);
-        Assert.Equal($"{pureIlSha[..32]}.bin", manifest.Assemblies["SplitDemo.Game.dll"].File);
         Assert.Equal(pureIlSha, manifest.Assemblies["SplitDemo.Game.dll"].Sha256);
         Assert.True(manifest.Assemblies.ContainsKey("SharedLogic.dll"));
         Assert.True(manifest.Assemblies.ContainsKey("Microsoft.Custom.Ext.dll"));
-        Assert.True(File.Exists(Path.Combine(result.OutputDir, "content", $"{pureIlSha[..32]}.bin")));
+        var readAsms = await packSet.ReadMergedAssembliesAsync();
+        Assert.Equal(pureIlDll, readAsms["SplitDemo.Game.dll"]);
 
         // Split rejects --no-bake.
         var noBakeErr = await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(new PublishProjectOptions
@@ -372,12 +386,23 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Equal("aot", JsonNode.Parse(outAot)?["profile"]?.GetValue<string>());
         Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--profile", "release"], opts)).Code);
 
-        // Split accepts --no-jit, --pub-key, --rid.
+        // Split accepts --no-jit, --pub-key, --rid, --timestamp (full 64-bit integer).
+        var r2Dir = Path.Combine(_tempRoot, "r2");
+        const long explicitTs = 9_223_372_036_854_775_800L;
         var (rcSplit, outSplit, _) = await RunCliAsync(
-            ["publish", projDir, "--profile", "split", "--no-jit", "--pub-key", pubKeyPath, "--rid", "linux-x64", "--name", "App", "--out", Path.Combine(_tempRoot, "r2")],
+            ["publish", projDir, "--profile", "split", "--no-jit", "--pub-key", pubKeyPath, "--rid", "linux-x64", "--timestamp", explicitTs.ToString(), "--name", "App", "--out", r2Dir],
             opts);
         Assert.Equal(0, rcSplit);
-        Assert.Equal("split", JsonNode.Parse(outSplit)?["profile"]?.GetValue<string>());
+        var splitJson = JsonNode.Parse(outSplit)!;
+        Assert.Equal("split", splitJson["profile"]?.GetValue<string>());
+        Assert.Equal(explicitTs, splitJson["buildTimestamp"]?.GetValue<long>());
+        Assert.True(File.Exists(Path.Combine(r2Dir, "App-linux-x64", "content", $"base-{explicitTs}.icpak")));
+
+        // Reject invalid --timestamp and removed --pack-version.
+        Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--timestamp", "0"], opts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--timestamp", "-1"], opts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--timestamp", "1.2.3"], opts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--pack-version", "1.0.0"], opts)).Code);
 
         // Reject removed --no-aot and --profile fast.
         Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--no-aot"], opts)).Code);

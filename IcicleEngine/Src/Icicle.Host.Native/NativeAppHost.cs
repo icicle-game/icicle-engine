@@ -536,7 +536,9 @@ public sealed class NativeAppHost : IAsyncDisposable
                     }
                     else if (request.ScenePath is not null)
                     {
-                        var sceneDoc = await ReadSceneFileAsync(launch, request.ScenePath, ct).ConfigureAwait(false);
+                        var sceneDoc = launch.Resolved.Baked
+                            ? await ReadPackagedSceneAsync(app, launch, request.ScenePath, ct).ConfigureAwait(false)
+                            : await ReadSceneFileAsync(launch, request.ScenePath, ct).ConfigureAwait(false);
                         SceneCodec.LoadScene(app.World, sceneDoc, SceneLoadMode.Replace);
                     }
                 },
@@ -1219,7 +1221,9 @@ public sealed class NativeAppHost : IAsyncDisposable
                     ? await project.GetGamePathAsync().ConfigureAwait(false)
                     : null;
                 var startRel = inputs.ScenePath ?? await project.GetStartScenePathAsync().ConfigureAwait(false);
-                var startFile = startRel is null ? null : GameLoader.SceneFileOf(project, startRel);
+                var startFile = startRel is null
+                    ? null
+                    : (project.Baked ? startRel : GameLoader.SceneFileOf(project, startRel));
                 var entryFull = gameRel is null ? null : Path.Combine(project.Root, gameRel);
                 var codeRoot = Path.Combine(project.Root, project.Manifest.CodeDir);
                 var resolved = inputs with
@@ -1251,8 +1255,24 @@ public sealed class NativeAppHost : IAsyncDisposable
         }
 
         var directLabel = inputs.GamePlugin?.Name ?? "game";
-        var directScene = inputs.ScenePath is null ? null : Path.GetFullPath(inputs.ScenePath, inputs.Root ?? ".");
+        var directScene = inputs.ScenePath is null
+            ? null
+            : (inputs.Baked ? inputs.ScenePath : Path.GetFullPath(inputs.ScenePath, inputs.Root ?? "."));
         return new LaunchState(inputs, null, directScene, null, null, directLabel);
+    }
+
+    private static async Task<JsonObject> ReadPackagedSceneAsync(App app, LaunchState launch, string scenePath, CancellationToken ct)
+    {
+        var assetPath = scenePath;
+        if (Path.IsPathRooted(scenePath))
+        {
+            var root = launch.Project?.Root ?? launch.Resolved.Root ?? ".";
+            assetPath = Path.GetRelativePath(root, scenePath).Replace('\\', '/');
+        }
+        var norm = AssetPath.Normalize(assetPath);
+        return await ProjectManifestCodec.ReadSceneRawAsync(
+            norm,
+            async () => Encoding.UTF8.GetString(await app.Assets.ReadFileAsync(norm, ct).ConfigureAwait(false))).ConfigureAwait(false);
     }
 
     private static async Task<JsonObject> ReadSceneFileAsync(LaunchState launch, string scenePath, CancellationToken ct)

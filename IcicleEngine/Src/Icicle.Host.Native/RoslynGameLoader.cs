@@ -65,7 +65,22 @@ public static class GameLoader
             return null;
 
         var root = Path.GetFullPath(dir);
-        Task<string> ReadAsync(string relative) => ReadProjectTextAsync(root, relative, cancellationToken);
+        var contentDir = Path.Combine(root, AssetManifest.ContentDirName);
+        Task<string> ReadAsync(string relative)
+        {
+            if (string.Equals(relative, AssetManifest.ManifestRelativePath, StringComparison.Ordinal))
+            {
+                if (!baked)
+                    return Task.FromException<string>(new NotFoundError($"No packaged content at \"{contentDir}\"."));
+                var dirInfo = new DirectoryInfo(contentDir);
+                ContentPackStore.RejectDirectorySymlink(dirInfo, contentDir);
+                if (!dirInfo.Exists || !dirInfo.EnumerateFiles($"*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly).Any())
+                    return Task.FromException<string>(new NotFoundError($"No \"{ContentPack.FileExtension}\" content packs found in \"{contentDir}\"."));
+                using var packSet = ContentPackSet.OpenFromDirectories([contentDir]);
+                return Task.FromResult(packSet.MergedManifest.ToJsonString());
+            }
+            return ReadProjectTextAsync(root, relative, cancellationToken);
+        }
         Task<IEnumerable<(string Path, string Id)>> IdsAsync(IReadOnlyList<string> dirs, IReadOnlyList<string> authored)
         {
             var scanner = new AssetIdScanner(root, dirs);
@@ -107,7 +122,9 @@ public static class GameLoader
             ? AssetMounts.ContentMounts(project.Root, project.Manifest)
             : AssetMounts.ProjectMounts(project.Root, project.Manifest, assetsOverride is null ? null : Path.GetFullPath(assetsOverride));
         var startScene = await project.GetStartScenePathAsync().ConfigureAwait(false);
-        var startSceneFile = startScene is null ? null : SceneFileOf(project, startScene);
+        var startSceneFile = startScene is null
+            ? null
+            : (project.Baked ? startScene : SceneFileOf(project, startScene));
         return new BundledProject(project, game, mounts, startSceneFile);
     }
 
