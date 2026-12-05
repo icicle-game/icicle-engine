@@ -18,6 +18,12 @@ public sealed class ExamplesAndTemplatesTests
         { "Examples/Swarm", "st7v2ewyhr" },
         { "Examples/UiUpscale", "zrjyjqbm9p" },
         { "Examples/VirtualGeometry", "e832kyftpd" },
+        { "Examples/StressEcsGeometry", "z6b4gw1pqd" },
+        { "Examples/StressParticles", "rfabggqb87" },
+        { "Examples/StressPhysics", "hpedsjpn6a" },
+        { "Examples/StressSprites", "wqvat7r4jj" },
+        { "Examples/StressGiLighting", "e865r7bdae" },
+        { "Examples/StressUiAnimation", "m6w71afd0m" },
     };
 
     private static string RepoRoot()

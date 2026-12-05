@@ -204,4 +204,73 @@ public sealed class BenchAndStressTests : IDisposable
         var md = await File.ReadAllTextAsync(outMd);
         Assert.Contains("Comparison vs Baseline", md, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task CliBenchRunsAll21MicroBenchmarksInSmokeTier()
+    {
+        var (listCode, listOut, _) = await ExecAsync(["bench", "--list"]);
+        Assert.Equal(0, listCode);
+        var listObj = JsonNode.Parse(listOut)!.AsObject();
+        var suites = listObj["suites"]!.AsArray();
+        Assert.Equal(21, suites.Count);
+
+        var templates = listObj["templates"]!.AsArray();
+        Assert.Equal(6, templates.Count);
+        foreach (var t in templates)
+            Assert.True(t!["present"]!.GetValue<bool>(), $"Missing template {t["slug"]}");
+
+        var (runCode, runOut, _) = await ExecAsync(["bench", "--suite", "all", "--tier", "smoke", "--warmup", "0", "--iterations", "1"]);
+        Assert.Equal(0, runCode);
+        var runObj = JsonNode.Parse(runOut)!.AsObject();
+        Assert.True(runObj["ok"]!.GetValue<bool>());
+        var cases = runObj["cases"]!.AsArray();
+        Assert.Equal(21, cases.Count);
+        foreach (var c in cases)
+        {
+            Assert.Equal("smoke", c!["tier"]!.GetValue<string>());
+            Assert.True(c["stats"]!["meanMs"]!.GetValue<double>() >= 0.0);
+        }
+    }
+
+    [Theory]
+    [InlineData("stress-ecs-geometry", "Examples/StressEcsGeometry")]
+    [InlineData("stress-particles", "Examples/StressParticles")]
+    [InlineData("stress-physics", "Examples/StressPhysics")]
+    [InlineData("stress-sprites", "Examples/StressSprites")]
+    [InlineData("stress-gi-lighting", "Examples/StressGiLighting")]
+    [InlineData("stress-ui-animation", "Examples/StressUiAnimation")]
+    public async Task StressTemplateCanBeScaffoldedAndPassesSmokeChecksRun(string slug, string relDir)
+    {
+        Assert.Contains(slug, Launch.ProjectTemplates);
+
+        var destDir = Path.Combine(_tempRoot, slug);
+        var (newCode, newOut, _) = await ExecAsync(["new", destDir, "--template", slug]);
+        Assert.True(newCode == 0, $"icicle new --template {slug} failed: {newOut}");
+        Assert.True(File.Exists(Path.Combine(destDir, "project.icicle")));
+        Assert.True(File.Exists(Path.Combine(destDir, "Src", "Game.cs")));
+
+        var projectDir = Path.Combine(RepoRoot(), relDir);
+        var scriptPath = Path.Combine(projectDir, "checks.run");
+        Assert.True(File.Exists(scriptPath), $"Missing {scriptPath}");
+
+        var (runCode, runOut, runErr) = await ExecAsync(
+            ["run", projectDir, "--script", scriptPath, "--adapter", "software"]);
+        Assert.True(runCode == 0, $"checks.run failed for {slug} (exit {runCode}):\nOUT: {runOut}\nERR: {runErr}");
+        var res = JsonNode.Parse(runOut)!.AsObject();
+        Assert.True(res["ok"]!.GetValue<bool>(), $"checks.run ok=false for {slug}: {runOut}");
+    }
+
+    [Fact]
+    public async Task CliBenchInjectsStressTierOnStressTemplate()
+    {
+        var (code, stdout, stderr) = await ExecAsync(
+            ["bench", "--templates", "stress-sprites", "--tier", "smoke", "--warmup", "1", "--frames", "2", "--adapter", "software"]);
+        Assert.True(code == 0, $"bench failed: {stdout}\n{stderr}");
+        var obj = JsonNode.Parse(stdout)!.AsObject();
+        Assert.True(obj["ok"]!.GetValue<bool>());
+        var c = obj["cases"]!.AsArray()[0]!.AsObject();
+        Assert.Equal("stress-sprites", c["id"]!.GetValue<string>());
+        Assert.Equal("tier=smoke", c["notes"]!.GetValue<string>());
+        Assert.Equal(2001.0, c["counters"]!["icicle.render.sprites"]!.GetValue<double>());
+    }
 }

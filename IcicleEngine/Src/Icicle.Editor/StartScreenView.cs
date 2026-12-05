@@ -67,6 +67,12 @@ public static class StartScreenView
             ["orrery"] = IconName.Orbit,
             ["swarm"] = IconName.ForceField,
             ["physics-pile"] = IconName.RigidBody,
+            ["stress-ecs-geometry"] = IconName.Model,
+            ["stress-particles"] = IconName.Vfx,
+            ["stress-physics"] = IconName.RigidBody,
+            ["stress-sprites"] = IconName.Sprite,
+            ["stress-gi-lighting"] = IconName.LightDirectional,
+            ["stress-ui-animation"] = IconName.Avatar,
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>Shortens <paramref name="text"/> in its middle with <c>…</c> to fit inside <paramref name="maxWidth"/>, keeping slightly more tail.</summary>

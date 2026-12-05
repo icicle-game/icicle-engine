@@ -119,6 +119,8 @@ public static partial class Launch
     [
         "3d", "2d", "virtual-geometry", "realtime-gi", "particles",
         "showcase", "crowd", "orrery", "swarm", "physics-pile",
+        "stress-ecs-geometry", "stress-particles", "stress-physics",
+        "stress-sprites", "stress-gi-lighting", "stress-ui-animation",
     ];
 
     public static IReadOnlyList<FlagSpec> AppFlags { get; } =

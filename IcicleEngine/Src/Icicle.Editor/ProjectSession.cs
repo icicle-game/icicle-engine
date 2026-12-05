@@ -140,6 +140,12 @@ public sealed partial class ProjectController
             ["orrery"] = ("templateOrrery", "templateHintOrrery"),
             ["swarm"] = ("templateSwarm", "templateHintSwarm"),
             ["physics-pile"] = ("templatePhysicsPile", "templateHintPhysicsPile"),
+            ["stress-ecs-geometry"] = ("templateStressEcsGeometry", "templateHintStressEcsGeometry"),
+            ["stress-particles"] = ("templateStressParticles", "templateHintStressParticles"),
+            ["stress-physics"] = ("templateStressPhysics", "templateHintStressPhysics"),
+            ["stress-sprites"] = ("templateStressSprites", "templateHintStressSprites"),
+            ["stress-gi-lighting"] = ("templateStressGiLighting", "templateHintStressGiLighting"),
+            ["stress-ui-animation"] = ("templateStressUiAnimation", "templateHintStressUiAnimation"),
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
     private sealed record RecentProject(string Path, string Opened);
