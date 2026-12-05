@@ -636,14 +636,32 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     public Entity[] OverlapShape(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
-        if (!IsFinite(pose.Translation)) return [];
+        return CopyEntities(OverlapShapeCore(in shape, in pose, filter));
+    }
+
+    public int OverlapShape(in QueryShape shape, in QueryPose pose, List<Entity> destination, PhysicsQueryFilter? filter = null)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        ThrowIfDisposed();
+        destination.Clear();
+        var n = OverlapShapeCore(in shape, in pose, filter);
+        if (n == 0) return 0;
+        destination.EnsureCapacity(n);
+        for (var i = 0; i < n; i++)
+            destination.Add(new Entity(_queryEntityBuf[i]));
+        return n;
+    }
+
+    private int OverlapShapeCore(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter)
+    {
+        if (!IsFinite(pose.Translation)) return 0;
         var mask = ResolveFilter(filter, out var exclude);
-        if (mask == 0u) return [];
+        if (mask == 0u) return 0;
 
         ReadOnlySpan<float> hullVerts = default;
         uint hullCount = 0u;
         if (shape.Kind == ColliderShapeKind.ConvexHull && !TryGetHull3D(shape.Vertices, out hullVerts, out hullCount))
-            return [];
+            return 0;
 
         var rot = NormalizeOrIdentity(pose.Rotation, planar: false);
         var q = new IjOverlapShapeQuery
@@ -670,7 +688,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             _queryEntityBuf = new ulong[NextCapacity(count)];
             count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, _queryEntityBuf);
         }
-        return CopyEntities(count);
+        return Math.Min(count, _queryEntityBuf.Length);
     }
 
     public Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null)

@@ -444,6 +444,7 @@ public static partial class MicroBenchmarkRegistry
 
         var overlapSphere = QueryShape.Sphere(1.4f);
         var castSphere = QueryShape.Sphere(0.35f);
+        var overlapScratch = new List<Entity>(32);
         var maxDist = MathF.Max(12f, span * 0.75f);
         long lastHits = 0;
 
@@ -467,7 +468,7 @@ public static partial class MicroBenchmarkRegistry
                             break;
                         case 1:
                             var pose = QueryPose.At(origins[i]);
-                            hits += world.OverlapShape(in overlapSphere, in pose).Length;
+                            hits += world.OverlapShape(in overlapSphere, in pose, overlapScratch);
                             break;
                         default:
                             var castPose = QueryPose.At(origins[i]);

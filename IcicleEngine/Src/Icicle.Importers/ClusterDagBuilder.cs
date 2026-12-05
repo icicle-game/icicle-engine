@@ -497,13 +497,16 @@ public static class ClusterDagBuilder
                 }
             }
 
-            (uint[] ids, uint[] first) = RowIds.Compute(edges.AsSpan(0, edgeCount * 2), 2);
-            int[] last = ArrayPool<int>.Shared.Rent(first.Length);
+            uint[] ids = ArrayPool<uint>.Shared.Rent(edgeCount);
+            uint[] first = ArrayPool<uint>.Shared.Rent(edgeCount);
+            int[]? last = null;
             int[] before = ArrayPool<int>.Shared.Rent(edgeCount);
             ulong[] pairs = ArrayPool<ulong>.Shared.Rent(Math.Max(16, edgeCount * 2));
             try
             {
-                Array.Fill(last, -1, 0, first.Length);
+                int uniqueEdges = RowIds.Compute(edges.AsSpan(0, edgeCount * 2), 2, ids.AsSpan(0, edgeCount), first.AsSpan(0, edgeCount));
+                last = ArrayPool<int>.Shared.Rent(uniqueEdges);
+                Array.Fill(last, -1, 0, uniqueEdges);
                 int pairCount = 0;
                 for (int e = 0; e < edgeCount; e++)
                 {
@@ -566,7 +569,9 @@ public static class ClusterDagBuilder
             }
             finally
             {
-                ArrayPool<int>.Shared.Return(last);
+                ArrayPool<uint>.Shared.Return(ids);
+                ArrayPool<uint>.Shared.Return(first);
+                if (last is not null) ArrayPool<int>.Shared.Return(last);
                 ArrayPool<int>.Shared.Return(before);
                 ArrayPool<ulong>.Shared.Return(pairs);
             }
@@ -826,6 +831,19 @@ public static class ClusterDagBuilder
             return [];
 
         var (indices, positions, vertices) = CompactTriangles(meshIndices, meshPositions, localOf);
+        return BuildCompactedClusters(indices, positions, vertices, lodLevel, isLeaf, lodSphere, lodError, rawGroupId);
+    }
+
+    private static List<DagCluster> BuildCompactedClusters(
+        ReadOnlySpan<uint> indices,
+        ReadOnlySpan<float> positions,
+        ReadOnlySpan<uint> vertices,
+        int lodLevel,
+        bool isLeaf,
+        Sphere? lodSphere,
+        float lodError,
+        int rawGroupId)
+    {
         var built = MeshOptimizer.BuildMeshletsFlex(
             indices,
             positions,
@@ -851,7 +869,7 @@ public static class ClusterDagBuilder
 
             uint[] meshVerts = new uint[vCount];
             for (int k = 0; k < vCount; k++)
-                meshVerts[k] = vertices[localVerts[k]];
+                meshVerts[k] = vertices[(int)localVerts[k]];
 
             var cull = new Sphere(b.Center.X, b.Center.Y, b.Center.Z, b.Radius);
             var sphere = lodSphere ?? cull;
@@ -875,8 +893,8 @@ public static class ClusterDagBuilder
 
     private static Sphere MergeLodSpheres(ReadOnlySpan<DagCluster> children)
     {
-        float[] centers = new float[children.Length * 3];
-        float[] radii = new float[children.Length];
+        Span<float> centers = children.Length <= 16 ? stackalloc float[children.Length * 3] : new float[children.Length * 3];
+        Span<float> radii = children.Length <= 16 ? stackalloc float[children.Length] : new float[children.Length];
         for (int i = 0; i < children.Length; i++)
         {
             var s = children[i].LodSphere;
@@ -1008,26 +1026,15 @@ public static class ClusterDagBuilder
                 float simplifyError = float.IsFinite(rawError) && rawError > 0f ? rawError : 0f;
                 float groupError = (float)Math.Max((double)maxChildError + simplifyError, maxChildError);
 
-                uint[] remapped = ArrayPool<uint>.Shared.Rent(simplified.Length);
-                List<DagCluster> parents;
-                try
-                {
-                    for (int i = 0; i < simplified.Length; i++)
-                        remapped[i] = compVertices[simplified[i]];
-                    parents = BuildSectionClusters(
-                        remapped.AsSpan(0, simplified.Length),
-                        meshPositions,
-                        localOf,
-                        childLod,
-                        isLeaf: false,
-                        lodSphere: groupSphere,
-                        lodError: groupError,
-                        rawGroupId: 0);
-                }
-                finally
-                {
-                    ArrayPool<uint>.Shared.Return(remapped);
-                }
+                List<DagCluster> parents = BuildCompactedClusters(
+                    simplified,
+                    compPositions,
+                    compVertices,
+                    childLod,
+                    isLeaf: false,
+                    lodSphere: groupSphere,
+                    lodError: groupError,
+                    rawGroupId: 0);
 
                 return new GroupSimplifyOutput(children, groupSphere, groupError, parents);
             }

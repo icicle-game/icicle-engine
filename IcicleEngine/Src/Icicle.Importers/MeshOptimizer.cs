@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Numerics;
+using System.Runtime.InteropServices;
 
 namespace Icicle.Importers;
 
@@ -24,6 +26,12 @@ public readonly record struct MeshletBounds(
 public static class MeshOptimizer
 {
     private const double RegularizeWeight = 1e-4;
+    private const int MaxRetainedSimplifyTriangles = 32768;
+    private const int MaxRetainedSimplifyVertices = 16384;
+    private const int MaxRetainedAdjCapacity = 256;
+
+    [ThreadStatic]
+    private static SimplifyScratch? t_simplifyScratch;
 
     private static readonly double[] RitterAxes =
     [
@@ -48,15 +56,27 @@ public static class MeshOptimizer
         if (vertexCount == 0)
             return [];
 
-        int[] rows = new int[checked(vertexCount * 3)];
-        for (int i = 0; i < rows.Length; i++)
-            rows[i] = RowIds.CanonicalFloatBits(positions[i]);
+        int rowLen = checked(vertexCount * 3);
+        int[] rows = ArrayPool<int>.Shared.Rent(rowLen);
+        uint[] ids = ArrayPool<uint>.Shared.Rent(vertexCount);
+        uint[] first = ArrayPool<uint>.Shared.Rent(vertexCount);
+        try
+        {
+            for (int i = 0; i < rowLen; i++)
+                rows[i] = RowIds.CanonicalFloatBits(positions[i]);
 
-        (uint[] ids, uint[] first) = RowIds.Compute(rows, 3);
-        uint[] remap = new uint[vertexCount];
-        for (int i = 0; i < vertexCount; i++)
-            remap[i] = first[ids[i]];
-        return remap;
+            RowIds.Compute(rows.AsSpan(0, rowLen), 3, ids.AsSpan(0, vertexCount), first.AsSpan(0, vertexCount));
+            uint[] remap = new uint[vertexCount];
+            for (int i = 0; i < vertexCount; i++)
+                remap[i] = first[ids[i]];
+            return remap;
+        }
+        finally
+        {
+            ArrayPool<int>.Shared.Return(rows);
+            ArrayPool<uint>.Shared.Return(ids);
+            ArrayPool<uint>.Shared.Return(first);
+        }
     }
 
     /// <summary>
@@ -231,317 +251,350 @@ public static class MeshOptimizer
         ValidateMeshIndicesAndPositions(indices, positions, vertexCount);
 
         int triCount = indices.Length / 3;
-        int[] liveTriangles = new int[vertexCount];
-        for (int t = 0; t < triCount; t++)
+        int[] liveTriangles = ArrayPool<int>.Shared.Rent(vertexCount);
+        int[] offsets = ArrayPool<int>.Shared.Rent(vertexCount + 1);
+        int[]? adjTris = null;
+        int[] cursor = ArrayPool<int>.Shared.Rent(vertexCount);
+        double[] triCenter = ArrayPool<double>.Shared.Rent(triCount * 3);
+        double[] triNormal = ArrayPool<double>.Shared.Rent(triCount * 3);
+        ulong[] mortonKeys = ArrayPool<ulong>.Shared.Rent(triCount);
+        int[] seedOrder = ArrayPool<int>.Shared.Rent(triCount);
+        int[] seedPos = ArrayPool<int>.Shared.Rent(triCount);
+        int[] prevAlive = ArrayPool<int>.Shared.Rent(triCount);
+        int[] nextAlive = ArrayPool<int>.Shared.Rent(triCount);
+        short[] used = ArrayPool<short>.Shared.Rent(vertexCount);
+        bool[] emitted = ArrayPool<bool>.Shared.Rent(triCount);
+        int[] candStamp = ArrayPool<int>.Shared.Rent(triCount);
+        uint[] localVerts = ArrayPool<uint>.Shared.Rent(maxVertices);
+        try
         {
-            uint a = indices[t * 3], b = indices[t * 3 + 1], c = indices[t * 3 + 2];
-            liveTriangles[a]++;
-            if (b != a) liveTriangles[b]++;
-            if (c != a && c != b) liveTriangles[c]++;
-        }
-
-        int[] offsets = new int[vertexCount + 1];
-        for (int v = 0; v < vertexCount; v++)
-            offsets[v + 1] = offsets[v] + liveTriangles[v];
-
-        int[] adjTris = new int[offsets[vertexCount]];
-        int[] cursor = new int[vertexCount];
-        for (int t = 0; t < triCount; t++)
-        {
-            uint a = indices[t * 3], b = indices[t * 3 + 1], c = indices[t * 3 + 2];
-            adjTris[offsets[a] + cursor[a]++] = t;
-            if (b != a) adjTris[offsets[b] + cursor[b]++] = t;
-            if (c != a && c != b) adjTris[offsets[c] + cursor[c]++] = t;
-        }
-
-        double[] triCenter = new double[triCount * 3];
-        double[] triNormal = new double[triCount * 3];
-        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
-        double totalArea = 0.0;
-
-        for (int t = 0; t < triCount; t++)
-        {
-            int ia = (int)indices[t * 3] * 3;
-            int ib = (int)indices[t * 3 + 1] * 3;
-            int ic = (int)indices[t * 3 + 2] * 3;
-            double ax = positions[ia], ay = positions[ia + 1], az = positions[ia + 2];
-            double bx = positions[ib], by = positions[ib + 1], bz = positions[ib + 2];
-            double cx = positions[ic], cy = positions[ic + 1], cz = positions[ic + 2];
-            double mx = (ax + bx + cx) * (1.0 / 3.0);
-            double my = (ay + by + cy) * (1.0 / 3.0);
-            double mz = (az + bz + cz) * (1.0 / 3.0);
-            triCenter[t * 3] = mx; triCenter[t * 3 + 1] = my; triCenter[t * 3 + 2] = mz;
-            if (mx < minX) minX = mx; if (mx > maxX) maxX = mx;
-            if (my < minY) minY = my; if (my > maxY) maxY = my;
-            if (mz < minZ) minZ = mz; if (mz > maxZ) maxZ = mz;
-
-            double abx = bx - ax, aby = by - ay, abz = bz - az;
-            double acx = cx - ax, acy = cy - ay, acz = cz - az;
-            double nx = aby * acz - abz * acy;
-            double ny = abz * acx - abx * acz;
-            double nz = abx * acy - aby * acx;
-            double len = Math.Sqrt(nx * nx + ny * ny + nz * nz);
-            if (len > 0.0)
+            Array.Clear(liveTriangles, 0, vertexCount);
+            for (int t = 0; t < triCount; t++)
             {
-                totalArea += 0.5 * len;
-                triNormal[t * 3] = nx / len;
-                triNormal[t * 3 + 1] = ny / len;
-                triNormal[t * 3 + 2] = nz / len;
+                uint a = indices[t * 3], b = indices[t * 3 + 1], c = indices[t * 3 + 2];
+                liveTriangles[a]++;
+                if (b != a) liveTriangles[b]++;
+                if (c != a && c != b) liveTriangles[c]++;
             }
-        }
 
-        double extX = Math.Max(maxX - minX, 1e-6);
-        double extY = Math.Max(maxY - minY, 1e-6);
-        double extZ = Math.Max(maxZ - minZ, 1e-6);
-        ulong[] mortonKeys = new ulong[triCount];
-        for (int t = 0; t < triCount; t++)
-        {
-            uint code = Morton30(
-                (triCenter[t * 3] - minX) / extX,
-                (triCenter[t * 3 + 1] - minY) / extY,
-                (triCenter[t * 3 + 2] - minZ) / extZ);
-            mortonKeys[t] = ((ulong)code << 32) | (uint)t;
-        }
-        Array.Sort(mortonKeys);
-        int[] seedOrder = new int[triCount];
-        int[] seedPos = new int[triCount];
-        int[] prevAlive = new int[triCount];
-        int[] nextAlive = new int[triCount];
-        for (int i = 0; i < triCount; i++)
-        {
-            int t = (int)mortonKeys[i];
-            seedOrder[i] = t;
-            seedPos[t] = i;
-            prevAlive[i] = i - 1;
-            nextAlive[i] = i + 1 < triCount ? i + 1 : -1;
-        }
-        int firstAlive = 0;
-        const int FallbackWindow = 64;
+            offsets[0] = 0;
+            for (int v = 0; v < vertexCount; v++)
+                offsets[v + 1] = offsets[v] + liveTriangles[v];
 
-        double avgArea = totalArea > 0.0 ? totalArea / triCount : 1e-6;
-        double expectedRadius = Math.Max(Math.Sqrt(avgArea * maxTriangles) * 0.5, 1e-6);
-        double cw = Math.Min(coneWeight, 1.0);
-        double splitDist = splitFactor > 0f ? expectedRadius * splitFactor : double.PositiveInfinity;
-        double splitDistSq = double.IsInfinity(splitDist) ? double.PositiveInfinity : splitDist * splitDist;
-
-        short[] used = new short[vertexCount];
-        Array.Fill(used, (short)-1);
-        bool[] emitted = new bool[triCount];
-        int[] candStamp = new int[triCount];
-
-        var meshlets = new List<Meshlet>(triCount / Math.Max(1, minTriangles) + 1);
-        var outVertices = new List<uint>((int)Math.Min((long)indices.Length, (long)vertexCount * 2L + 16L));
-        var outTriangles = new byte[indices.Length];
-        int triWritePos = 0;
-
-        var localVerts = new uint[maxVertices];
-        var candidates = new List<int>(maxTriangles * 4);
-        var boundaryVerts = new List<uint>(maxVertices);
-        int meshletStamp = 0;
-        int remaining = triCount;
-        int lastEmittedPos = -1;
-        double lastCx = 0.0, lastCy = 0.0, lastCz = 0.0;
-
-        while (remaining > 0)
-        {
-            int seed = -1;
-            int bestLive = int.MaxValue;
-            double bestSeedDist = double.PositiveInfinity;
-            for (int i = 0; i < boundaryVerts.Count; i++)
+            adjTris = ArrayPool<int>.Shared.Rent(offsets[vertexCount]);
+            Array.Clear(cursor, 0, vertexCount);
+            for (int t = 0; t < triCount; t++)
             {
-                uint v = boundaryVerts[i];
-                int live = liveTriangles[v];
-                if (live <= 0)
-                    continue;
-                int start = offsets[v], end = offsets[v + 1];
-                for (int j = start; j < end; j++)
+                uint a = indices[t * 3], b = indices[t * 3 + 1], c = indices[t * 3 + 2];
+                adjTris[offsets[a] + cursor[a]++] = t;
+                if (b != a) adjTris[offsets[b] + cursor[b]++] = t;
+                if (c != a && c != b) adjTris[offsets[c] + cursor[c]++] = t;
+            }
+
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+            double totalArea = 0.0;
+
+            for (int t = 0; t < triCount; t++)
+            {
+                int ia = (int)indices[t * 3] * 3;
+                int ib = (int)indices[t * 3 + 1] * 3;
+                int ic = (int)indices[t * 3 + 2] * 3;
+                double ax = positions[ia], ay = positions[ia + 1], az = positions[ia + 2];
+                double bx = positions[ib], by = positions[ib + 1], bz = positions[ib + 2];
+                double cx = positions[ic], cy = positions[ic + 1], cz = positions[ic + 2];
+                double mx = (ax + bx + cx) * (1.0 / 3.0);
+                double my = (ay + by + cy) * (1.0 / 3.0);
+                double mz = (az + bz + cz) * (1.0 / 3.0);
+                triCenter[t * 3] = mx; triCenter[t * 3 + 1] = my; triCenter[t * 3 + 2] = mz;
+                if (mx < minX) minX = mx; if (mx > maxX) maxX = mx;
+                if (my < minY) minY = my; if (my > maxY) maxY = my;
+                if (mz < minZ) minZ = mz; if (mz > maxZ) maxZ = mz;
+
+                double abx = bx - ax, aby = by - ay, abz = bz - az;
+                double acx = cx - ax, acy = cy - ay, acz = cz - az;
+                double nx = aby * acz - abz * acy;
+                double ny = abz * acx - abx * acz;
+                double nz = abx * acy - aby * acx;
+                double len = Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                if (len > 0.0)
                 {
-                    int t = adjTris[j];
-                    if (emitted[t])
-                        continue;
-                    double dx = triCenter[t * 3] - lastCx;
-                    double dy = triCenter[t * 3 + 1] - lastCy;
-                    double dz = triCenter[t * 3 + 2] - lastCz;
-                    double d = dx * dx + dy * dy + dz * dz;
-                    if (live < bestLive || (live == bestLive && (d < bestSeedDist || (d == bestSeedDist && t < seed))))
-                    {
-                        bestLive = live;
-                        bestSeedDist = d;
-                        seed = t;
-                    }
+                    totalArea += 0.5 * len;
+                    triNormal[t * 3] = nx / len;
+                    triNormal[t * 3 + 1] = ny / len;
+                    triNormal[t * 3 + 2] = nz / len;
+                }
+                else
+                {
+                    triNormal[t * 3] = 0.0;
+                    triNormal[t * 3 + 1] = 0.0;
+                    triNormal[t * 3 + 2] = 0.0;
                 }
             }
 
-            if (seed < 0)
-                seed = seedOrder[firstAlive];
-
-            meshletStamp++;
-            int vCount = 0;
-            int tCount = 0;
-            uint vOffset = (uint)outVertices.Count;
-            uint tOffset = (uint)triWritePos;
-            double sumCx = 0.0, sumCy = 0.0, sumCz = 0.0;
-            double sumNx = 0.0, sumNy = 0.0, sumNz = 0.0;
-            candidates.Clear();
-
-            void EmitTriangle(int t, ReadOnlySpan<uint> idxSpan)
+            double extX = Math.Max(maxX - minX, 1e-6);
+            double extY = Math.Max(maxY - minY, 1e-6);
+            double extZ = Math.Max(maxZ - minZ, 1e-6);
+            for (int t = 0; t < triCount; t++)
             {
-                emitted[t] = true;
-                remaining--;
-                int sp = seedPos[t];
-                int prev = prevAlive[sp];
-                int next = nextAlive[sp];
-                if (prev >= 0) nextAlive[prev] = next; else firstAlive = next;
-                if (next >= 0) prevAlive[next] = prev;
-                lastEmittedPos = sp;
-                uint i0 = idxSpan[t * 3], i1 = idxSpan[t * 3 + 1], i2 = idxSpan[t * 3 + 2];
+                uint code = Morton30(
+                    (triCenter[t * 3] - minX) / extX,
+                    (triCenter[t * 3 + 1] - minY) / extY,
+                    (triCenter[t * 3 + 2] - minZ) / extZ);
+                mortonKeys[t] = ((ulong)code << 32) | (uint)t;
+            }
+            Array.Sort(mortonKeys, 0, triCount);
+            for (int i = 0; i < triCount; i++)
+            {
+                int t = (int)mortonKeys[i];
+                seedOrder[i] = t;
+                seedPos[t] = i;
+                prevAlive[i] = i - 1;
+                nextAlive[i] = i + 1 < triCount ? i + 1 : -1;
+            }
+            int firstAlive = 0;
+            const int FallbackWindow = 64;
 
-                byte AddVert(uint v)
+            double avgArea = totalArea > 0.0 ? totalArea / triCount : 1e-6;
+            double expectedRadius = Math.Max(Math.Sqrt(avgArea * maxTriangles) * 0.5, 1e-6);
+            double cw = Math.Min(coneWeight, 1.0);
+            double splitDist = splitFactor > 0f ? expectedRadius * splitFactor : double.PositiveInfinity;
+            double splitDistSq = double.IsInfinity(splitDist) ? double.PositiveInfinity : splitDist * splitDist;
+
+            Array.Fill(used, (short)-1, 0, vertexCount);
+            Array.Clear(emitted, 0, triCount);
+            Array.Clear(candStamp, 0, triCount);
+
+            var meshlets = new List<Meshlet>(triCount / Math.Max(1, minTriangles) + 1);
+            var outVertices = new List<uint>((int)Math.Min((long)indices.Length, (long)vertexCount * 2L + 16L));
+            var outTriangles = new byte[indices.Length];
+            int triWritePos = 0;
+
+            var candidates = new List<int>(maxTriangles * 4);
+            var boundaryVerts = new List<uint>(maxVertices);
+            int meshletStamp = 0;
+            int remaining = triCount;
+            int lastEmittedPos = -1;
+            double lastCx = 0.0, lastCy = 0.0, lastCz = 0.0;
+
+            while (remaining > 0)
+            {
+                int seed = -1;
+                int bestLive = int.MaxValue;
+                double bestSeedDist = double.PositiveInfinity;
+                for (int i = 0; i < boundaryVerts.Count; i++)
                 {
-                    short slot = used[v];
-                    if (slot < 0)
+                    uint v = boundaryVerts[i];
+                    int live = liveTriangles[v];
+                    if (live <= 0)
+                        continue;
+                    int start = offsets[v], end = offsets[v + 1];
+                    for (int j = start; j < end; j++)
                     {
-                        slot = (short)vCount;
-                        used[v] = slot;
-                        localVerts[vCount++] = v;
-                        outVertices.Add(v);
-                        int aStart = offsets[v], aEnd = offsets[v + 1];
-                        for (int k = aStart; k < aEnd; k++)
+                        int t = adjTris[j];
+                        if (emitted[t])
+                            continue;
+                        double dx = triCenter[t * 3] - lastCx;
+                        double dy = triCenter[t * 3 + 1] - lastCy;
+                        double dz = triCenter[t * 3 + 2] - lastCz;
+                        double d = dx * dx + dy * dy + dz * dz;
+                        if (live < bestLive || (live == bestLive && (d < bestSeedDist || (d == bestSeedDist && t < seed))))
                         {
-                            int nt = adjTris[k];
-                            if (!emitted[nt] && candStamp[nt] != meshletStamp)
+                            bestLive = live;
+                            bestSeedDist = d;
+                            seed = t;
+                        }
+                    }
+                }
+
+                if (seed < 0)
+                    seed = seedOrder[firstAlive];
+
+                meshletStamp++;
+                int vCount = 0;
+                int tCount = 0;
+                uint vOffset = (uint)outVertices.Count;
+                uint tOffset = (uint)triWritePos;
+                double sumCx = 0.0, sumCy = 0.0, sumCz = 0.0;
+                double sumNx = 0.0, sumNy = 0.0, sumNz = 0.0;
+                candidates.Clear();
+
+                void EmitTriangle(int t, ReadOnlySpan<uint> idxSpan)
+                {
+                    emitted[t] = true;
+                    remaining--;
+                    int sp = seedPos[t];
+                    int prev = prevAlive[sp];
+                    int next = nextAlive[sp];
+                    if (prev >= 0) nextAlive[prev] = next; else firstAlive = next;
+                    if (next >= 0) prevAlive[next] = prev;
+                    lastEmittedPos = sp;
+                    uint i0 = idxSpan[t * 3], i1 = idxSpan[t * 3 + 1], i2 = idxSpan[t * 3 + 2];
+
+                    byte AddVert(uint v)
+                    {
+                        short slot = used[v];
+                        if (slot < 0)
+                        {
+                            slot = (short)vCount;
+                            used[v] = slot;
+                            localVerts[vCount++] = v;
+                            outVertices.Add(v);
+                            int aStart = offsets[v], aEnd = offsets[v + 1];
+                            for (int k = aStart; k < aEnd; k++)
                             {
-                                candStamp[nt] = meshletStamp;
-                                candidates.Add(nt);
+                                int nt = adjTris[k];
+                                if (!emitted[nt] && candStamp[nt] != meshletStamp)
+                                {
+                                    candStamp[nt] = meshletStamp;
+                                    candidates.Add(nt);
+                                }
+                            }
+                        }
+                        return (byte)slot;
+                    }
+
+                    outTriangles[triWritePos++] = AddVert(i0);
+                    outTriangles[triWritePos++] = AddVert(i1);
+                    outTriangles[triWritePos++] = AddVert(i2);
+                    liveTriangles[i0]--;
+                    if (i1 != i0) liveTriangles[i1]--;
+                    if (i2 != i0 && i2 != i1) liveTriangles[i2]--;
+
+                    sumCx += triCenter[t * 3]; sumCy += triCenter[t * 3 + 1]; sumCz += triCenter[t * 3 + 2];
+                    sumNx += triNormal[t * 3]; sumNy += triNormal[t * 3 + 1]; sumNz += triNormal[t * 3 + 2];
+                    tCount++;
+                }
+
+                EmitTriangle(seed, indices);
+
+                while (tCount < maxTriangles)
+                {
+                    double invT = 1.0 / tCount;
+                    double avgCx = sumCx * invT, avgCy = sumCy * invT, avgCz = sumCz * invT;
+                    double nLen = Math.Sqrt(sumNx * sumNx + sumNy * sumNy + sumNz * sumNz);
+                    double ax = nLen > 0.0 ? sumNx / nLen : 0.0;
+                    double ay = nLen > 0.0 ? sumNy / nLen : 0.0;
+                    double az = nLen > 0.0 ? sumNz / nLen : 0.0;
+                    bool checkSplit = splitFactor > 0f && tCount >= minTriangles;
+
+                    int bestTri = -1;
+                    int bestExtra = int.MaxValue;
+                    double bestScore = double.PositiveInfinity;
+
+                    for (int ci = candidates.Count - 1; ci >= 0; ci--)
+                    {
+                        int t = candidates[ci];
+                        if (emitted[t])
+                        {
+                            candidates[ci] = candidates[^1];
+                            candidates.RemoveAt(candidates.Count - 1);
+                            continue;
+                        }
+
+                        uint a = indices[t * 3], b = indices[t * 3 + 1], c = indices[t * 3 + 2];
+                        int extra = 0;
+                        if (used[a] < 0) extra++;
+                        if (b != a && used[b] < 0) extra++;
+                        if (c != a && c != b && used[c] < 0) extra++;
+                        if (vCount + extra > maxVertices)
+                            continue;
+
+                        double dx = triCenter[t * 3] - avgCx;
+                        double dy = triCenter[t * 3 + 1] - avgCy;
+                        double dz = triCenter[t * 3 + 2] - avgCz;
+                        double distSq = dx * dx + dy * dy + dz * dz;
+                        if (checkSplit && distSq > splitDistSq)
+                            continue;
+
+                        // Prioritize zero-extra triangles (free hole fills), then meshoptimizer cone/distance score.
+                        int extraBucket = extra == 0 ? 0 : 1;
+                        double spread = triNormal[t * 3] * ax + triNormal[t * 3 + 1] * ay + triNormal[t * 3 + 2] * az;
+                        double cone = Math.Max(1.0 - spread * cw, 1e-3);
+                        double score = (1.0 + Math.Sqrt(distSq) / expectedRadius * (1.0 - cw)) * cone;
+                        if (extra == 1)
+                            score *= 0.9;
+
+                        if (extraBucket < bestExtra ||
+                            (extraBucket == bestExtra && (score < bestScore || (score == bestScore && t < bestTri))))
+                        {
+                            bestExtra = extraBucket;
+                            bestScore = score;
+                            bestTri = t;
+                        }
+                    }
+
+                    if (bestTri < 0 && remaining > 0 && vCount + 3 <= maxVertices)
+                    {
+                        double bestFallbackSq = checkSplit ? splitDistSq : double.PositiveInfinity;
+                        // Bounded window around the just-unlinked Morton slot keeps disconnected meshes O(T log T).
+                        int step = 0;
+                        for (int p = prevAlive[lastEmittedPos]; p >= 0 && step < FallbackWindow; p = prevAlive[p], step++)
+                        {
+                            int t = seedOrder[p];
+                            double dx = triCenter[t * 3] - avgCx;
+                            double dy = triCenter[t * 3 + 1] - avgCy;
+                            double dz = triCenter[t * 3 + 2] - avgCz;
+                            double d = dx * dx + dy * dy + dz * dz;
+                            if (d < bestFallbackSq || (d == bestFallbackSq && !double.IsInfinity(d) && (bestTri < 0 || t < bestTri)))
+                            {
+                                bestFallbackSq = d;
+                                bestTri = t;
+                            }
+                        }
+                        step = 0;
+                        for (int p = nextAlive[lastEmittedPos]; p >= 0 && step < FallbackWindow; p = nextAlive[p], step++)
+                        {
+                            int t = seedOrder[p];
+                            double dx = triCenter[t * 3] - avgCx;
+                            double dy = triCenter[t * 3 + 1] - avgCy;
+                            double dz = triCenter[t * 3 + 2] - avgCz;
+                            double d = dx * dx + dy * dy + dz * dz;
+                            if (d < bestFallbackSq || (d == bestFallbackSq && !double.IsInfinity(d) && (bestTri < 0 || t < bestTri)))
+                            {
+                                bestFallbackSq = d;
+                                bestTri = t;
                             }
                         }
                     }
-                    return (byte)slot;
+
+                    if (bestTri < 0)
+                        break;
+                    EmitTriangle(bestTri, indices);
                 }
 
-                outTriangles[triWritePos++] = AddVert(i0);
-                outTriangles[triWritePos++] = AddVert(i1);
-                outTriangles[triWritePos++] = AddVert(i2);
-                liveTriangles[i0]--;
-                if (i1 != i0) liveTriangles[i1]--;
-                if (i2 != i0 && i2 != i1) liveTriangles[i2]--;
-
-                sumCx += triCenter[t * 3]; sumCy += triCenter[t * 3 + 1]; sumCz += triCenter[t * 3 + 2];
-                sumNx += triNormal[t * 3]; sumNy += triNormal[t * 3 + 1]; sumNz += triNormal[t * 3 + 2];
-                tCount++;
-            }
-
-            EmitTriangle(seed, indices);
-
-            while (tCount < maxTriangles)
-            {
-                double invT = 1.0 / tCount;
-                double avgCx = sumCx * invT, avgCy = sumCy * invT, avgCz = sumCz * invT;
-                double nLen = Math.Sqrt(sumNx * sumNx + sumNy * sumNy + sumNz * sumNz);
-                double ax = nLen > 0.0 ? sumNx / nLen : 0.0;
-                double ay = nLen > 0.0 ? sumNy / nLen : 0.0;
-                double az = nLen > 0.0 ? sumNz / nLen : 0.0;
-                bool checkSplit = splitFactor > 0f && tCount >= minTriangles;
-
-                int bestTri = -1;
-                int bestExtra = int.MaxValue;
-                double bestScore = double.PositiveInfinity;
-
-                for (int ci = candidates.Count - 1; ci >= 0; ci--)
+                meshlets.Add(new Meshlet(vOffset, tOffset, (uint)vCount, (uint)tCount));
+                lastCx = sumCx / tCount; lastCy = sumCy / tCount; lastCz = sumCz / tCount;
+                boundaryVerts.Clear();
+                for (int i = 0; i < vCount; i++)
                 {
-                    int t = candidates[ci];
-                    if (emitted[t])
-                    {
-                        candidates[ci] = candidates[^1];
-                        candidates.RemoveAt(candidates.Count - 1);
-                        continue;
-                    }
-
-                    uint a = indices[t * 3], b = indices[t * 3 + 1], c = indices[t * 3 + 2];
-                    int extra = 0;
-                    if (used[a] < 0) extra++;
-                    if (b != a && used[b] < 0) extra++;
-                    if (c != a && c != b && used[c] < 0) extra++;
-                    if (vCount + extra > maxVertices)
-                        continue;
-
-                    double dx = triCenter[t * 3] - avgCx;
-                    double dy = triCenter[t * 3 + 1] - avgCy;
-                    double dz = triCenter[t * 3 + 2] - avgCz;
-                    double distSq = dx * dx + dy * dy + dz * dz;
-                    if (checkSplit && distSq > splitDistSq)
-                        continue;
-
-                    // Prioritize zero-extra triangles (free hole fills), then meshoptimizer cone/distance score.
-                    int extraBucket = extra == 0 ? 0 : 1;
-                    double spread = triNormal[t * 3] * ax + triNormal[t * 3 + 1] * ay + triNormal[t * 3 + 2] * az;
-                    double cone = Math.Max(1.0 - spread * cw, 1e-3);
-                    double score = (1.0 + Math.Sqrt(distSq) / expectedRadius * (1.0 - cw)) * cone;
-                    if (extra == 1)
-                        score *= 0.9;
-
-                    if (extraBucket < bestExtra ||
-                        (extraBucket == bestExtra && (score < bestScore || (score == bestScore && t < bestTri))))
-                    {
-                        bestExtra = extraBucket;
-                        bestScore = score;
-                        bestTri = t;
-                    }
+                    uint v = localVerts[i];
+                    used[v] = -1;
+                    if (liveTriangles[v] > 0)
+                        boundaryVerts.Add(v);
                 }
-
-                if (bestTri < 0 && remaining > 0 && vCount + 3 <= maxVertices)
-                {
-                    double bestFallbackSq = checkSplit ? splitDistSq : double.PositiveInfinity;
-                    // Bounded window around the just-unlinked Morton slot keeps disconnected meshes O(T log T).
-                    int step = 0;
-                    for (int p = prevAlive[lastEmittedPos]; p >= 0 && step < FallbackWindow; p = prevAlive[p], step++)
-                    {
-                        int t = seedOrder[p];
-                        double dx = triCenter[t * 3] - avgCx;
-                        double dy = triCenter[t * 3 + 1] - avgCy;
-                        double dz = triCenter[t * 3 + 2] - avgCz;
-                        double d = dx * dx + dy * dy + dz * dz;
-                        if (d < bestFallbackSq || (d == bestFallbackSq && !double.IsInfinity(d) && (bestTri < 0 || t < bestTri)))
-                        {
-                            bestFallbackSq = d;
-                            bestTri = t;
-                        }
-                    }
-                    step = 0;
-                    for (int p = nextAlive[lastEmittedPos]; p >= 0 && step < FallbackWindow; p = nextAlive[p], step++)
-                    {
-                        int t = seedOrder[p];
-                        double dx = triCenter[t * 3] - avgCx;
-                        double dy = triCenter[t * 3 + 1] - avgCy;
-                        double dz = triCenter[t * 3 + 2] - avgCz;
-                        double d = dx * dx + dy * dy + dz * dz;
-                        if (d < bestFallbackSq || (d == bestFallbackSq && !double.IsInfinity(d) && (bestTri < 0 || t < bestTri)))
-                        {
-                            bestFallbackSq = d;
-                            bestTri = t;
-                        }
-                    }
-                }
-
-                if (bestTri < 0)
-                    break;
-                EmitTriangle(bestTri, indices);
             }
 
-            meshlets.Add(new Meshlet(vOffset, tOffset, (uint)vCount, (uint)tCount));
-            lastCx = sumCx / tCount; lastCy = sumCy / tCount; lastCz = sumCz / tCount;
-            boundaryVerts.Clear();
-            for (int i = 0; i < vCount; i++)
-            {
-                uint v = localVerts[i];
-                used[v] = -1;
-                if (liveTriangles[v] > 0)
-                    boundaryVerts.Add(v);
-            }
+            return new MeshletBuildResult([.. meshlets], [.. outVertices], outTriangles);
         }
-
-        return new MeshletBuildResult([.. meshlets], [.. outVertices], outTriangles);
+        finally
+        {
+            ArrayPool<int>.Shared.Return(liveTriangles);
+            ArrayPool<int>.Shared.Return(offsets);
+            if (adjTris is not null) ArrayPool<int>.Shared.Return(adjTris);
+            ArrayPool<int>.Shared.Return(cursor);
+            ArrayPool<double>.Shared.Return(triCenter);
+            ArrayPool<double>.Shared.Return(triNormal);
+            ArrayPool<ulong>.Shared.Return(mortonKeys);
+            ArrayPool<int>.Shared.Return(seedOrder);
+            ArrayPool<int>.Shared.Return(seedPos);
+            ArrayPool<int>.Shared.Return(prevAlive);
+            ArrayPool<int>.Shared.Return(nextAlive);
+            ArrayPool<short>.Shared.Return(used);
+            ArrayPool<bool>.Shared.Return(emitted);
+            ArrayPool<int>.Shared.Return(candStamp);
+            ArrayPool<uint>.Shared.Return(localVerts);
+        }
     }
 
     /// <summary>Computes bounding sphere and backface-culling normal cone for a single meshlet.</summary>
@@ -558,7 +611,7 @@ public static class MeshOptimizer
             return new MeshletBounds(Vector3.Zero, 0f, Vector3.Zero, Vector3.Zero, 1f);
 
         int vCount = meshletVertices.Length;
-        float[] localPos = new float[vCount * 3];
+        Span<float> localPos = vCount <= 256 ? stackalloc float[vCount * 3] : new float[vCount * 3];
         for (int i = 0; i < vCount; i++)
         {
             uint v = meshletVertices[i];
@@ -576,8 +629,8 @@ public static class MeshOptimizer
         (float cx, float cy, float cz, float radius) = ComputeSphereBounds(localPos, [], vCount);
         var center = new Vector3(cx, cy, cz);
 
-        float[] normals = new float[triangleCount * 3];
-        float[] origins = new float[triangleCount * 3];
+        Span<float> normals = triangleCount <= 256 ? stackalloc float[triangleCount * 3] : new float[triangleCount * 3];
+        Span<float> origins = triangleCount <= 256 ? stackalloc float[triangleCount * 3] : new float[triangleCount * 3];
         int validNormals = 0;
         for (int t = 0; t < triangleCount; t++)
         {
@@ -608,7 +661,7 @@ public static class MeshOptimizer
         if (validNormals == 0)
             return new MeshletBounds(center, radius, center, Vector3.Zero, 1f);
 
-        (float anx, float any, float anz, _) = ComputeSphereBounds(normals.AsSpan(0, validNormals * 3), [], validNormals);
+        (float anx, float any, float anz, _) = ComputeSphereBounds(normals[..(validNormals * 3)], [], validNormals);
         double axisLen = Math.Sqrt((double)anx * anx + (double)any * any + (double)anz * anz);
         if (axisLen == 0.0)
             return new MeshletBounds(center, radius, center, Vector3.Zero, 1f);
@@ -672,450 +725,513 @@ public static class MeshOptimizer
             return (indices.ToArray(), 0f);
 
         // Compact canonical positions to dense 0..canonCount-1 IDs.
-        int[] posRows = new int[checked(vertexCount * 3)];
-        for (int i = 0; i < posRows.Length; i++)
-            posRows[i] = RowIds.CanonicalFloatBits(positions[i]);
-        (uint[] vToCanon, uint[] canonFirst) = RowIds.Compute(posRows, 3);
-        int canonCount = canonFirst.Length;
-
-        uint[] canonRep = (uint[])canonFirst.Clone();
-        bool[] locked = new bool[canonCount];
-        bool hasLocks = !vertexLock.IsEmpty;
-        if (hasLocks)
+        int rowLen = checked(vertexCount * 3);
+        int triCount = indices.Length / 3;
+        int canonCount = 0;
+        int adjUsed = 0;
+        int[] posRows = ArrayPool<int>.Shared.Rent(rowLen);
+        uint[] vToCanon = ArrayPool<uint>.Shared.Rent(vertexCount);
+        uint[] canonFirst = ArrayPool<uint>.Shared.Rent(vertexCount);
+        uint[]? canonRep = null;
+        bool[]? locked = null;
+        double[]? cPos = null;
+        uint[]? triOrig = null;
+        uint[]? triCanon = null;
+        bool[]? triAlive = null;
+        int[]? origLockedUses = null;
+        Quadric[]? quadrics = null;
+        bool[]? alive = null;
+        int[]? version = null;
+        SimplifyScratch? scratch = null;
+        try
         {
-            for (int v = 0; v < vertexCount; v++)
+            for (int i = 0; i < rowLen; i++)
+                posRows[i] = RowIds.CanonicalFloatBits(positions[i]);
+            canonCount = RowIds.Compute(posRows.AsSpan(0, rowLen), 3, vToCanon.AsSpan(0, vertexCount), canonFirst.AsSpan(0, vertexCount));
+
+            // Compute AABB over referenced vertices and normalize coordinates to [0, 1].
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+            for (int i = 0; i < indices.Length; i++)
             {
-                if (vertexLock[v] != 0)
+                int p = (int)indices[i] * 3;
+                double x = positions[p], y = positions[p + 1], z = positions[p + 2];
+                if (x < minX) minX = x; if (x > maxX) maxX = x;
+                if (y < minY) minY = y; if (y > maxY) maxY = y;
+                if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+            }
+            double scale = Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ));
+            if (scale == 0.0)
+                return (indices.ToArray(), 0f);
+            double invScale = 1.0 / scale;
+
+            canonRep = ArrayPool<uint>.Shared.Rent(canonCount);
+            canonFirst.AsSpan(0, canonCount).CopyTo(canonRep);
+            locked = ArrayPool<bool>.Shared.Rent(canonCount);
+            Array.Clear(locked, 0, canonCount);
+            bool hasLocks = !vertexLock.IsEmpty;
+            if (hasLocks)
+            {
+                for (int v = 0; v < vertexCount; v++)
                 {
-                    uint c = vToCanon[v];
-                    if (!locked[c])
-                        canonRep[c] = (uint)v;
-                    locked[c] = true;
+                    if (vertexLock[v] != 0)
+                    {
+                        uint c = vToCanon[v];
+                        if (!locked[c])
+                            canonRep[c] = (uint)v;
+                        locked[c] = true;
+                    }
                 }
             }
-        }
 
-        // Compute AABB over referenced vertices and normalize coordinates to [0, 1].
-        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
-        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
-        for (int i = 0; i < indices.Length; i++)
-        {
-            int p = (int)indices[i] * 3;
-            double x = positions[p], y = positions[p + 1], z = positions[p + 2];
-            if (x < minX) minX = x; if (x > maxX) maxX = x;
-            if (y < minY) minY = y; if (y > maxY) maxY = y;
-            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-        }
-        double scale = Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ));
-        if (scale == 0.0)
-            return (indices.ToArray(), 0f);
-        double invScale = 1.0 / scale;
+            cPos = ArrayPool<double>.Shared.Rent(canonCount * 3);
+            for (int c = 0; c < canonCount; c++)
+            {
+                int p = (int)canonFirst[c] * 3;
+                cPos[c * 3] = (positions[p] - minX) * invScale;
+                cPos[c * 3 + 1] = (positions[p + 1] - minY) * invScale;
+                cPos[c * 3 + 2] = (positions[p + 2] - minZ) * invScale;
+            }
 
-        double[] cPos = new double[canonCount * 3];
-        for (int c = 0; c < canonCount; c++)
-        {
-            int p = (int)canonFirst[c] * 3;
-            cPos[c * 3] = (positions[p] - minX) * invScale;
-            cPos[c * 3 + 1] = (positions[p + 1] - minY) * invScale;
-            cPos[c * 3 + 2] = (positions[p + 2] - minZ) * invScale;
-        }
+            triOrig = ArrayPool<uint>.Shared.Rent(indices.Length);
+            indices.CopyTo(triOrig);
+            triCanon = ArrayPool<uint>.Shared.Rent(indices.Length);
+            triAlive = ArrayPool<bool>.Shared.Rent(triCount);
+            Array.Clear(triAlive, 0, triCount);
 
-        int triCount = indices.Length / 3;
-        uint[] triOrig = indices.ToArray();
-        uint[] triCanon = new uint[indices.Length];
-        bool[] triAlive = new bool[triCount];
-        var adj = new List<int>[canonCount];
-        for (int c = 0; c < canonCount; c++)
-            adj[c] = [];
-
-        int[] origLockedUses = hasLocks ? new int[vertexCount] : [];
-        var edgeCounts = new Dictionary<ulong, int>(triCount * 3 / 2 + 1);
-        var borderEdgeTri = new Dictionary<ulong, int>();
-        int liveTriangles = 0;
-
-        for (int t = 0; t < triCount; t++)
-        {
-            uint o0 = triOrig[t * 3], o1 = triOrig[t * 3 + 1], o2 = triOrig[t * 3 + 2];
-            uint c0 = vToCanon[o0], c1 = vToCanon[o1], c2 = vToCanon[o2];
-            triCanon[t * 3] = c0; triCanon[t * 3 + 1] = c1; triCanon[t * 3 + 2] = c2;
-            if (c0 == c1 || c1 == c2 || c2 == c0)
-                continue;
-
-            triAlive[t] = true;
-            liveTriangles++;
-            adj[c0].Add(t);
-            adj[c1].Add(t);
-            adj[c2].Add(t);
+            scratch = t_simplifyScratch ??= new SimplifyScratch();
+            List<List<int>> adj = scratch.Adj;
+            if (adj.Capacity < canonCount)
+                adj.Capacity = canonCount;
+            while (adj.Count < canonCount)
+                adj.Add(new List<int>(8));
+            adjUsed = canonCount;
 
             if (hasLocks)
             {
-                if (vertexLock[(int)o0] != 0) origLockedUses[o0]++;
-                if (vertexLock[(int)o1] != 0) origLockedUses[o1]++;
-                if (vertexLock[(int)o2] != 0) origLockedUses[o2]++;
+                origLockedUses = ArrayPool<int>.Shared.Rent(vertexCount);
+                Array.Clear(origLockedUses, 0, vertexCount);
             }
 
-            CountEdge(edgeCounts, borderEdgeTri, c0, c1, t);
-            CountEdge(edgeCounts, borderEdgeTri, c1, c2, t);
-            CountEdge(edgeCounts, borderEdgeTri, c2, c0, t);
-        }
+            Dictionary<ulong, int> edgeCounts = scratch.EdgeCounts;
+            edgeCounts.Clear();
+            edgeCounts.EnsureCapacity(triCount * 3 / 2 + 1);
+            Dictionary<ulong, int>? borderEdgeTri = lockBorder ? null : scratch.BorderEdgeTri;
+            borderEdgeTri?.Clear();
+            int liveTriangles = 0;
 
-        var protectedEdges = new HashSet<ulong>();
-        foreach (var (key, count) in edgeCounts)
-        {
-            uint a = (uint)(key >> 32);
-            uint b = (uint)(key & 0xffffffffu);
-            bool isBorder = count == 1;
-            if (isBorder && lockBorder)
+            for (int t = 0; t < triCount; t++)
             {
-                locked[a] = true;
-                locked[b] = true;
-                protectedEdges.Add(key);
-            }
-            else if (locked[a] && locked[b])
-            {
-                protectedEdges.Add(key);
-            }
-        }
+                uint o0 = triOrig[t * 3], o1 = triOrig[t * 3 + 1], o2 = triOrig[t * 3 + 2];
+                uint c0 = vToCanon[o0], c1 = vToCanon[o1], c2 = vToCanon[o2];
+                triCanon[t * 3] = c0; triCanon[t * 3 + 1] = c1; triCanon[t * 3 + 2] = c2;
+                if (c0 == c1 || c1 == c2 || c2 == c0)
+                    continue;
 
-        var quadrics = new Quadric[canonCount];
-        for (int t = 0; t < triCount; t++)
-        {
-            if (!triAlive[t])
-                continue;
-            uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
-            ComputeTriangleNormal(cPos, a, b, c, out double nx, out double ny, out double nz, out double len);
-            if (len <= 0.0)
-                continue;
-            nx /= len; ny /= len; nz /= len;
-            double d = -(nx * cPos[a * 3] + ny * cPos[a * 3 + 1] + nz * cPos[a * 3 + 2]);
-            double w = Math.Sqrt(0.5 * len);
-            var q = Quadric.FromPlane(nx, ny, nz, d, w);
-            quadrics[a].Add(in q);
-            quadrics[b].Add(in q);
-            quadrics[c].Add(in q);
-        }
+                triAlive[t] = true;
+                liveTriangles++;
+                adj[(int)c0].Add(t);
+                adj[(int)c1].Add(t);
+                adj[(int)c2].Add(t);
 
-        if (!lockBorder)
-        {
+                if (hasLocks)
+                {
+                    if (vertexLock[(int)o0] != 0) origLockedUses![o0]++;
+                    if (vertexLock[(int)o1] != 0) origLockedUses![o1]++;
+                    if (vertexLock[(int)o2] != 0) origLockedUses![o2]++;
+                }
+
+                CountEdge(edgeCounts, borderEdgeTri, c0, c1, t);
+                CountEdge(edgeCounts, borderEdgeTri, c1, c2, t);
+                CountEdge(edgeCounts, borderEdgeTri, c2, c0, t);
+            }
+
+            HashSet<ulong> protectedEdges = scratch.ProtectedEdges;
+            protectedEdges.Clear();
             foreach (var (key, count) in edgeCounts)
             {
-                if (count != 1)
-                    continue;
                 uint a = (uint)(key >> 32);
                 uint b = (uint)(key & 0xffffffffu);
-                int t = borderEdgeTri[key];
-                ComputeTriangleNormal(cPos, triCanon[t * 3], triCanon[t * 3 + 1], triCanon[t * 3 + 2], out double tnx, out double tny, out double tnz, out double tLen);
-                if (tLen <= 0.0)
+                bool isBorder = count == 1;
+                if (isBorder && lockBorder)
+                {
+                    locked[a] = true;
+                    locked[b] = true;
+                    protectedEdges.Add(key);
+                }
+                else if (locked[a] && locked[b])
+                {
+                    protectedEdges.Add(key);
+                }
+            }
+
+            quadrics = ArrayPool<Quadric>.Shared.Rent(canonCount);
+            Array.Clear(quadrics, 0, canonCount);
+            for (int t = 0; t < triCount; t++)
+            {
+                if (!triAlive[t])
                     continue;
-                double ex = cPos[b * 3] - cPos[a * 3];
-                double ey = cPos[b * 3 + 1] - cPos[a * 3 + 1];
-                double ez = cPos[b * 3 + 2] - cPos[a * 3 + 2];
-                double eLen = Math.Sqrt(ex * ex + ey * ey + ez * ez);
-                double bnx = ey * tnz - ez * tny;
-                double bny = ez * tnx - ex * tnz;
-                double bnz = ex * tny - ey * tnx;
-                double bLen = Math.Sqrt(bnx * bnx + bny * bny + bnz * bnz);
-                if (bLen <= 0.0)
+                uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
+                ComputeTriangleNormal(cPos, a, b, c, out double nx, out double ny, out double nz, out double len);
+                if (len <= 0.0)
                     continue;
-                bnx /= bLen; bny /= bLen; bnz /= bLen;
-                double d = -(bnx * cPos[a * 3] + bny * cPos[a * 3 + 1] + bnz * cPos[a * 3 + 2]);
-                var q = Quadric.FromPlane(bnx, bny, bnz, d, 10.0 * eLen);
+                nx /= len; ny /= len; nz /= len;
+                double d = -(nx * cPos[a * 3] + ny * cPos[a * 3 + 1] + nz * cPos[a * 3 + 2]);
+                double w = Math.Sqrt(0.5 * len);
+                var q = Quadric.FromPlane(nx, ny, nz, d, w);
                 quadrics[a].Add(in q);
                 quadrics[b].Add(in q);
+                quadrics[c].Add(in q);
             }
-        }
 
-        double errorLimit = !float.IsFinite(targetError) || targetError >= 1e30f
-            ? double.PositiveInfinity
-            : Math.Max(0.0, errorAbsolute ? targetError / scale : targetError);
-        double stopPriority = regularize && !double.IsInfinity(errorLimit)
-            ? errorLimit + RegularizeWeight * 3.0
-            : errorLimit;
-
-        bool[] alive = new bool[canonCount];
-        Array.Fill(alive, true);
-        int[] version = new int[canonCount];
-        var heap = new PriorityQueue<(uint From, uint To, int VerFrom, int VerTo), CollapseKey>(CollapseKeyComparer.Instance);
-
-        void PushCandidate(uint from, uint to)
-        {
-            if (locked[from] || from == to || !alive[from] || !alive[to])
-                return;
-            double err = EvalCollapseError(in quadrics[from], in quadrics[to], cPos, to);
-            if (err > errorLimit)
-                return;
-            double priority = err;
-            if (regularize)
+            if (borderEdgeTri is not null)
             {
-                double dx = cPos[to * 3] - cPos[from * 3];
-                double dy = cPos[to * 3 + 1] - cPos[from * 3 + 1];
-                double dz = cPos[to * 3 + 2] - cPos[from * 3 + 2];
-                priority += RegularizeWeight * (dx * dx + dy * dy + dz * dz);
-            }
-            heap.Enqueue((from, to, version[from], version[to]), new CollapseKey(priority, from, to));
-        }
-
-        foreach (ulong key in edgeCounts.Keys)
-        {
-            uint a = (uint)(key >> 32);
-            uint b = (uint)(key & 0xffffffffu);
-            PushCandidate(a, b);
-            PushCandidate(b, a);
-        }
-
-        var neighborsU = new HashSet<uint>();
-        var opposite = new HashSet<uint>();
-        var uTris = new List<int>();
-        var elimTris = new List<int>();
-        var lockedDec = new Dictionary<uint, int>();
-        var updatedNeighbors = new HashSet<uint>();
-
-        int targetTriangles = targetIndexCount / 3;
-        double maxError = 0.0;
-
-        while (liveTriangles > targetTriangles && heap.TryDequeue(out var cand, out var key))
-        {
-            if (key.Priority > stopPriority)
-                break;
-
-            uint u = cand.From, v = cand.To;
-            if (!alive[u] || !alive[v] || locked[u] || cand.VerFrom != version[u] || cand.VerTo != version[v])
-                continue;
-
-            double edgeError = EvalCollapseError(in quadrics[u], in quadrics[v], cPos, v);
-            if (edgeError > errorLimit)
-                continue;
-
-            uTris.Clear();
-            elimTris.Clear();
-            neighborsU.Clear();
-            opposite.Clear();
-
-            List<int> listU = adj[u];
-            for (int i = 0; i < listU.Count; i++)
-            {
-                int t = listU[i];
-                if (!triAlive[t])
-                    continue;
-                uTris.Add(t);
-                uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
-                bool hasV = a == v || b == v || c == v;
-                if (hasV)
+                foreach (var (key, count) in edgeCounts)
                 {
-                    elimTris.Add(t);
-                    uint w = a != u && a != v ? a : b != u && b != v ? b : c;
-                    opposite.Add(w);
-                    neighborsU.Add(w);
-                }
-                else
-                {
-                    if (a != u) neighborsU.Add(a);
-                    if (b != u) neighborsU.Add(b);
-                    if (c != u) neighborsU.Add(c);
+                    if (count != 1)
+                        continue;
+                    uint a = (uint)(key >> 32);
+                    uint b = (uint)(key & 0xffffffffu);
+                    int t = borderEdgeTri[key];
+                    ComputeTriangleNormal(cPos, triCanon[t * 3], triCanon[t * 3 + 1], triCanon[t * 3 + 2], out double tnx, out double tny, out double tnz, out double tLen);
+                    if (tLen <= 0.0)
+                        continue;
+                    double ex = cPos[b * 3] - cPos[a * 3];
+                    double ey = cPos[b * 3 + 1] - cPos[a * 3 + 1];
+                    double ez = cPos[b * 3 + 2] - cPos[a * 3 + 2];
+                    double eLen = Math.Sqrt(ex * ex + ey * ey + ez * ez);
+                    double bnx = ey * tnz - ez * tny;
+                    double bny = ez * tnx - ex * tnz;
+                    double bnz = ex * tny - ey * tnx;
+                    double bLen = Math.Sqrt(bnx * bnx + bny * bny + bnz * bnz);
+                    if (bLen <= 0.0)
+                        continue;
+                    bnx /= bLen; bny /= bLen; bnz /= bLen;
+                    double d = -(bnx * cPos[a * 3] + bny * cPos[a * 3 + 1] + bnz * cPos[a * 3 + 2]);
+                    var q = Quadric.FromPlane(bnx, bny, bnz, d, 10.0 * eLen);
+                    quadrics[a].Add(in q);
+                    quadrics[b].Add(in q);
                 }
             }
 
-            if (elimTris.Count == 0)
-                continue;
+            double errorLimit = !float.IsFinite(targetError) || targetError >= 1e30f
+                ? double.PositiveInfinity
+                : Math.Max(0.0, errorAbsolute ? targetError / scale : targetError);
+            double stopPriority = regularize && !double.IsInfinity(errorLimit)
+                ? errorLimit + RegularizeWeight * 3.0
+                : errorLimit;
 
-            // Link condition: common 1-ring neighbors of u and v must match opposite vertices of eliminated triangles.
-            List<int> listV = adj[v];
-            int vAliveCount = 0;
-            bool linkOk = true;
-            for (int i = 0; i < listV.Count; i++)
+            alive = ArrayPool<bool>.Shared.Rent(canonCount);
+            Array.Fill(alive, true, 0, canonCount);
+            version = ArrayPool<int>.Shared.Rent(canonCount);
+            Array.Clear(version, 0, canonCount);
+            var heap = scratch.Heap;
+            heap.Clear();
+            heap.EnsureCapacity(triCount * 4);
+
+            void PushCandidate(uint from, uint to)
             {
-                int t = listV[i];
-                if (!triAlive[t])
-                    continue;
-                vAliveCount++;
-                uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
-                if (a != u && a != v && neighborsU.Contains(a) && !opposite.Contains(a)) { linkOk = false; break; }
-                if (b != u && b != v && neighborsU.Contains(b) && !opposite.Contains(b)) { linkOk = false; break; }
-                if (c != u && c != v && neighborsU.Contains(c) && !opposite.Contains(c)) { linkOk = false; break; }
-            }
-            if (!linkOk)
-                continue;
-
-            // Keep every locked canonical vertex referenced.
-            int survivingU = uTris.Count - elimTris.Count;
-            if (locked[v] && (vAliveCount - elimTris.Count + survivingU) <= 0)
-                continue;
-
-            // Verify protected edges (border + locked-to-locked) and locked opposite vertices survive.
-            bool topologySafe = true;
-            foreach (uint w in opposite)
-            {
-                if (locked[w] && !HasSurvivingTriangleOutside(adj[w], triAlive, triCanon, u, v))
+                if (locked[from] || from == to || !alive[from] || !alive[to])
+                    return;
+                double err = EvalCollapseError(in quadrics[from], in quadrics[to], cPos, to);
+                if (err > errorLimit)
+                    return;
+                double priority = err;
+                if (regularize)
                 {
-                    topologySafe = false;
+                    double dx = cPos[to * 3] - cPos[from * 3];
+                    double dy = cPos[to * 3 + 1] - cPos[from * 3 + 1];
+                    double dz = cPos[to * 3 + 2] - cPos[from * 3 + 2];
+                    priority += RegularizeWeight * (dx * dx + dy * dy + dz * dz);
+                }
+                heap.Enqueue((from, to, version[from], version[to]), new CollapseKey(priority, from, to));
+            }
+
+            foreach (ulong key in edgeCounts.Keys)
+            {
+                uint a = (uint)(key >> 32);
+                uint b = (uint)(key & 0xffffffffu);
+                PushCandidate(a, b);
+                PushCandidate(b, a);
+            }
+
+            HashSet<uint> neighborsU = scratch.NeighborsU;
+            HashSet<uint> opposite = scratch.Opposite;
+            List<int> uTris = scratch.UTris;
+            List<int> elimTris = scratch.ElimTris;
+            Dictionary<uint, int> lockedDec = scratch.LockedDec;
+            HashSet<uint> updatedNeighbors = scratch.UpdatedNeighbors;
+
+            int targetTriangles = targetIndexCount / 3;
+            double maxError = 0.0;
+
+            while (liveTriangles > targetTriangles && heap.TryDequeue(out var cand, out var key))
+            {
+                if (key.Priority > stopPriority)
                     break;
-                }
-                ulong eKey = EdgeKey(v, w);
-                if (protectedEdges.Contains(eKey))
-                {
-                    bool preserved = false;
-                    // Check if another non-eliminated triangle already owns {v, w}.
-                    for (int i = 0; i < listV.Count && !preserved; i++)
-                    {
-                        int t = listV[i];
-                        if (!triAlive[t]) continue;
-                        uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
-                        if (a == u || b == u || c == u) continue;
-                        if (a == w || b == w || c == w) preserved = true;
-                    }
-                    // Or a surviving triangle on {u, w} transfers cleanly onto {v, w}.
-                    for (int i = 0; i < uTris.Count && !preserved; i++)
-                    {
-                        int t = uTris[i];
-                        uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
-                        if (a == v || b == v || c == v) continue;
-                        if (a == w || b == w || c == w) preserved = true;
-                    }
-                    if (!preserved)
-                    {
-                        topologySafe = false;
-                        break;
-                    }
-                }
-            }
-            if (!topologySafe)
-                continue;
 
-            // Verify no referenced locked original vertex index drops to zero uses.
-            if (hasLocks)
-            {
-                lockedDec.Clear();
-                for (int i = 0; i < elimTris.Count; i++)
+                uint u = cand.From, v = cand.To;
+                if (!alive[u] || !alive[v] || locked[u] || cand.VerFrom != version[u] || cand.VerTo != version[v])
+                    continue;
+
+                double edgeError = EvalCollapseError(in quadrics[u], in quadrics[v], cPos, v);
+                if (edgeError > errorLimit)
+                    continue;
+
+                uTris.Clear();
+                elimTris.Clear();
+                neighborsU.Clear();
+                opposite.Clear();
+
+                List<int> listU = adj[(int)u];
+                for (int i = 0; i < listU.Count; i++)
                 {
-                    int t = elimTris[i];
-                    for (int k = 0; k < 3; k++)
+                    int t = listU[i];
+                    if (!triAlive[t])
+                        continue;
+                    uTris.Add(t);
+                    uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
+                    bool hasV = a == v || b == v || c == v;
+                    if (hasV)
                     {
-                        uint ov = triOrig[t * 3 + k];
-                        if (vertexLock[(int)ov] != 0)
-                            lockedDec[ov] = lockedDec.TryGetValue(ov, out int cur) ? cur + 1 : 1;
+                        elimTris.Add(t);
+                        uint w = a != u && a != v ? a : b != u && b != v ? b : c;
+                        opposite.Add(w);
+                        neighborsU.Add(w);
+                    }
+                    else
+                    {
+                        if (a != u) neighborsU.Add(a);
+                        if (b != u) neighborsU.Add(b);
+                        if (c != u) neighborsU.Add(c);
                     }
                 }
-                foreach (var (ov, dec) in lockedDec)
+
+                if (elimTris.Count == 0)
+                    continue;
+
+                // Link condition: common 1-ring neighbors of u and v must match opposite vertices of eliminated triangles.
+                List<int> listV = adj[(int)v];
+                int vAliveCount = 0;
+                bool linkOk = true;
+                for (int i = 0; i < listV.Count; i++)
                 {
-                    int gain = (ov == canonRep[v] && vertexLock[(int)ov] != 0) ? survivingU : 0;
-                    if (origLockedUses[ov] - dec + gain <= 0)
+                    int t = listV[i];
+                    if (!triAlive[t])
+                        continue;
+                    vAliveCount++;
+                    uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
+                    if (a != u && a != v && neighborsU.Contains(a) && !opposite.Contains(a)) { linkOk = false; break; }
+                    if (b != u && b != v && neighborsU.Contains(b) && !opposite.Contains(b)) { linkOk = false; break; }
+                    if (c != u && c != v && neighborsU.Contains(c) && !opposite.Contains(c)) { linkOk = false; break; }
+                }
+                if (!linkOk)
+                    continue;
+
+                // Keep every locked canonical vertex referenced.
+                int survivingU = uTris.Count - elimTris.Count;
+                if (locked[v] && (vAliveCount - elimTris.Count + survivingU) <= 0)
+                    continue;
+
+                // Verify protected edges (border + locked-to-locked) and locked opposite vertices survive.
+                bool topologySafe = true;
+                foreach (uint w in opposite)
+                {
+                    if (locked[w] && !HasSurvivingTriangleOutside(adj[(int)w], triAlive, triCanon, u, v))
                     {
                         topologySafe = false;
                         break;
+                    }
+                    ulong eKey = EdgeKey(v, w);
+                    if (protectedEdges.Contains(eKey))
+                    {
+                        bool preserved = false;
+                        // Check if another non-eliminated triangle already owns {v, w}.
+                        for (int i = 0; i < listV.Count && !preserved; i++)
+                        {
+                            int t = listV[i];
+                            if (!triAlive[t]) continue;
+                            uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
+                            if (a == u || b == u || c == u) continue;
+                            if (a == w || b == w || c == w) preserved = true;
+                        }
+                        // Or a surviving triangle on {u, w} transfers cleanly onto {v, w}.
+                        for (int i = 0; i < uTris.Count && !preserved; i++)
+                        {
+                            int t = uTris[i];
+                            uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
+                            if (a == v || b == v || c == v) continue;
+                            if (a == w || b == w || c == w) preserved = true;
+                        }
+                        if (!preserved)
+                        {
+                            topologySafe = false;
+                            break;
+                        }
                     }
                 }
                 if (!topologySafe)
                     continue;
-            }
 
-            // Normal-flip and zero-area sliver guard on surviving triangles moved from u to v.
-            bool geomSafe = true;
-            for (int i = 0; i < uTris.Count; i++)
-            {
-                int t = uTris[i];
-                uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
-                if (a == v || b == v || c == v)
+                // Verify no referenced locked original vertex index drops to zero uses.
+                if (hasLocks)
+                {
+                    lockedDec.Clear();
+                    for (int i = 0; i < elimTris.Count; i++)
+                    {
+                        int t = elimTris[i];
+                        for (int k = 0; k < 3; k++)
+                        {
+                            uint ov = triOrig[t * 3 + k];
+                            if (vertexLock[(int)ov] != 0)
+                                CollectionsMarshal.GetValueRefOrAddDefault(lockedDec, ov, out _)++;
+                        }
+                    }
+                    foreach (var (ov, dec) in lockedDec)
+                    {
+                        int gain = (ov == canonRep[v] && vertexLock[(int)ov] != 0) ? survivingU : 0;
+                        if (origLockedUses![ov] - dec + gain <= 0)
+                        {
+                            topologySafe = false;
+                            break;
+                        }
+                    }
+                    if (!topologySafe)
+                        continue;
+                }
+
+                // Normal-flip and zero-area sliver guard on surviving triangles moved from u to v.
+                bool geomSafe = true;
+                for (int i = 0; i < uTris.Count; i++)
+                {
+                    int t = uTris[i];
+                    uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
+                    if (a == v || b == v || c == v)
+                        continue;
+                    ComputeTriangleNormal(cPos, a, b, c, out double ox, out double oy, out double oz, out double oLen);
+                    uint na = a == u ? v : a;
+                    uint nb = b == u ? v : b;
+                    uint nc = c == u ? v : c;
+                    ComputeTriangleNormal(cPos, na, nb, nc, out double nx, out double ny, out double nz, out double nLen);
+                    if (nLen <= 1e-12)
+                    {
+                        geomSafe = false;
+                        break;
+                    }
+                    if (oLen > 1e-12 && ox * nx + oy * ny + oz * nz <= 0.0)
+                    {
+                        geomSafe = false;
+                        break;
+                    }
+                }
+                if (!geomSafe)
                     continue;
-                ComputeTriangleNormal(cPos, a, b, c, out double ox, out double oy, out double oz, out double oLen);
-                uint na = a == u ? v : a;
-                uint nb = b == u ? v : b;
-                uint nc = c == u ? v : c;
-                ComputeTriangleNormal(cPos, na, nb, nc, out double nx, out double ny, out double nz, out double nLen);
-                if (nLen <= 1e-12)
-                {
-                    geomSafe = false;
-                    break;
-                }
-                if (oLen > 1e-12 && ox * nx + oy * ny + oz * nz <= 0.0)
-                {
-                    geomSafe = false;
-                    break;
-                }
-            }
-            if (!geomSafe)
-                continue;
 
-            // Execute half-edge collapse u -> v.
-            if (edgeError > maxError)
-                maxError = edgeError;
-            quadrics[v].Add(in quadrics[u]);
-            alive[u] = false;
-            version[u]++;
-            version[v]++;
+                // Execute half-edge collapse u -> v.
+                if (edgeError > maxError)
+                    maxError = edgeError;
+                quadrics[v].Add(in quadrics[u]);
+                alive[u] = false;
+                version[u]++;
+                version[v]++;
 
-            uint repV = canonRep[v];
-            for (int i = 0; i < uTris.Count; i++)
-            {
-                int t = uTris[i];
-                int tb = t * 3;
-                uint a = triCanon[tb], b = triCanon[tb + 1], c = triCanon[tb + 2];
-                if (a == v || b == v || c == v)
+                uint repV = canonRep[v];
+                for (int i = 0; i < uTris.Count; i++)
                 {
-                    triAlive[t] = false;
-                    liveTriangles--;
-                    if (hasLocks)
+                    int t = uTris[i];
+                    int tb = t * 3;
+                    uint a = triCanon[tb], b = triCanon[tb + 1], c = triCanon[tb + 2];
+                    if (a == v || b == v || c == v)
+                    {
+                        triAlive[t] = false;
+                        liveTriangles--;
+                        if (hasLocks)
+                        {
+                            for (int k = 0; k < 3; k++)
+                            {
+                                uint ov = triOrig[tb + k];
+                                if (vertexLock[(int)ov] != 0) origLockedUses![ov]--;
+                            }
+                        }
+                    }
+                    else
                     {
                         for (int k = 0; k < 3; k++)
                         {
-                            uint ov = triOrig[tb + k];
-                            if (vertexLock[(int)ov] != 0) origLockedUses[ov]--;
+                            if (triCanon[tb + k] == u)
+                            {
+                                triCanon[tb + k] = v;
+                                triOrig[tb + k] = repV;
+                                if (hasLocks && vertexLock[(int)repV] != 0)
+                                    origLockedUses![repV]++;
+                            }
                         }
+                        listV.Add(t);
                     }
                 }
-                else
+                listU.Clear();
+
+                // Compact v's adjacency list periodically and re-enqueue updated edges around v.
+                updatedNeighbors.Clear();
+                int write = 0;
+                for (int i = 0; i < listV.Count; i++)
                 {
-                    for (int k = 0; k < 3; k++)
-                    {
-                        if (triCanon[tb + k] == u)
-                        {
-                            triCanon[tb + k] = v;
-                            triOrig[tb + k] = repV;
-                            if (hasLocks && vertexLock[(int)repV] != 0)
-                                origLockedUses[repV]++;
-                        }
-                    }
-                    listV.Add(t);
+                    int t = listV[i];
+                    if (!triAlive[t])
+                        continue;
+                    listV[write++] = t;
+                    uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
+                    if (a != v) updatedNeighbors.Add(a);
+                    if (b != v) updatedNeighbors.Add(b);
+                    if (c != v) updatedNeighbors.Add(c);
+                }
+                if (write < listV.Count)
+                    listV.RemoveRange(write, listV.Count - write);
+
+                foreach (uint nb in updatedNeighbors)
+                {
+                    PushCandidate(v, nb);
+                    PushCandidate(nb, v);
                 }
             }
-            listU.Clear();
 
-            // Compact v's adjacency list periodically and re-enqueue updated edges around v.
-            updatedNeighbors.Clear();
-            int write = 0;
-            for (int i = 0; i < listV.Count; i++)
+            uint[] result = new uint[liveTriangles * 3];
+            int outPos = 0;
+            for (int t = 0; t < triCount; t++)
             {
-                int t = listV[i];
                 if (!triAlive[t])
                     continue;
-                listV[write++] = t;
-                uint a = triCanon[t * 3], b = triCanon[t * 3 + 1], c = triCanon[t * 3 + 2];
-                if (a != v) updatedNeighbors.Add(a);
-                if (b != v) updatedNeighbors.Add(b);
-                if (c != v) updatedNeighbors.Add(c);
+                result[outPos++] = triOrig[t * 3];
+                result[outPos++] = triOrig[t * 3 + 1];
+                result[outPos++] = triOrig[t * 3 + 2];
             }
-            if (write < listV.Count)
-                listV.RemoveRange(write, listV.Count - write);
 
-            foreach (uint nb in updatedNeighbors)
-            {
-                PushCandidate(v, nb);
-                PushCandidate(nb, v);
-            }
+            float reportedError = (float)(errorAbsolute ? maxError * scale : maxError);
+            return (result, reportedError);
         }
-
-        uint[] result = new uint[liveTriangles * 3];
-        int outPos = 0;
-        for (int t = 0; t < triCount; t++)
+        finally
         {
-            if (!triAlive[t])
-                continue;
-            result[outPos++] = triOrig[t * 3];
-            result[outPos++] = triOrig[t * 3 + 1];
-            result[outPos++] = triOrig[t * 3 + 2];
+            if (scratch is not null)
+            {
+                if (triCount > MaxRetainedSimplifyTriangles || canonCount > MaxRetainedSimplifyVertices)
+                    t_simplifyScratch = null;
+                else
+                    scratch.Reset(adjUsed);
+            }
+            ArrayPool<int>.Shared.Return(posRows);
+            ArrayPool<uint>.Shared.Return(vToCanon);
+            ArrayPool<uint>.Shared.Return(canonFirst);
+            if (canonRep is not null) ArrayPool<uint>.Shared.Return(canonRep);
+            if (locked is not null) ArrayPool<bool>.Shared.Return(locked);
+            if (cPos is not null) ArrayPool<double>.Shared.Return(cPos);
+            if (triOrig is not null) ArrayPool<uint>.Shared.Return(triOrig);
+            if (triCanon is not null) ArrayPool<uint>.Shared.Return(triCanon);
+            if (triAlive is not null) ArrayPool<bool>.Shared.Return(triAlive);
+            if (origLockedUses is not null) ArrayPool<int>.Shared.Return(origLockedUses);
+            if (quadrics is not null) ArrayPool<Quadric>.Shared.Return(quadrics);
+            if (alive is not null) ArrayPool<bool>.Shared.Return(alive);
+            if (version is not null) ArrayPool<int>.Shared.Return(version);
         }
-
-        float reportedError = (float)(errorAbsolute ? maxError * scale : maxError);
-        return (result, reportedError);
     }
 
     private static void ValidateMeshIndicesAndPositions(ReadOnlySpan<uint> indices, ReadOnlySpan<float> positions, int vertexCount)
@@ -1135,16 +1251,13 @@ public static class MeshOptimizer
     private static ulong EdgeKey(uint a, uint b) =>
         a < b ? ((ulong)a << 32) | b : ((ulong)b << 32) | a;
 
-    private static void CountEdge(Dictionary<ulong, int> counts, Dictionary<ulong, int> firstTri, uint a, uint b, int tri)
+    private static void CountEdge(Dictionary<ulong, int> counts, Dictionary<ulong, int>? firstTri, uint a, uint b, int tri)
     {
         ulong key = EdgeKey(a, b);
-        if (counts.TryGetValue(key, out int c))
-            counts[key] = c + 1;
-        else
-        {
-            counts[key] = 1;
+        ref int count = ref CollectionsMarshal.GetValueRefOrAddDefault(counts, key, out bool exists);
+        count++;
+        if (!exists && firstTri is not null)
             firstTri[key] = tri;
-        }
     }
 
     private static bool HasSurvivingTriangleOutside(List<int> listW, bool[] triAlive, uint[] triCanon, uint u, uint v)
@@ -1240,6 +1353,43 @@ public static class MeshOptimizer
     }
 
     private readonly record struct CollapseKey(double Priority, uint From, uint To);
+
+    private sealed class SimplifyScratch
+    {
+        public readonly Dictionary<ulong, int> EdgeCounts = [];
+        public readonly Dictionary<ulong, int> BorderEdgeTri = [];
+        public readonly HashSet<ulong> ProtectedEdges = [];
+        public readonly PriorityQueue<(uint From, uint To, int VerFrom, int VerTo), CollapseKey> Heap = new(CollapseKeyComparer.Instance);
+        public readonly HashSet<uint> NeighborsU = [];
+        public readonly HashSet<uint> Opposite = [];
+        public readonly List<int> UTris = [];
+        public readonly List<int> ElimTris = [];
+        public readonly Dictionary<uint, int> LockedDec = [];
+        public readonly HashSet<uint> UpdatedNeighbors = [];
+        public readonly List<List<int>> Adj = [];
+
+        public void Reset(int adjUsed)
+        {
+            EdgeCounts.Clear();
+            BorderEdgeTri.Clear();
+            ProtectedEdges.Clear();
+            Heap.Clear();
+            NeighborsU.Clear();
+            Opposite.Clear();
+            UTris.Clear();
+            ElimTris.Clear();
+            LockedDec.Clear();
+            UpdatedNeighbors.Clear();
+            for (int i = 0; i < adjUsed; i++)
+            {
+                List<int> list = Adj[i];
+                if (list.Capacity > MaxRetainedAdjCapacity)
+                    Adj[i] = new List<int>(8);
+                else
+                    list.Clear();
+            }
+        }
+    }
 
     private sealed class CollapseKeyComparer : IComparer<CollapseKey>
     {
