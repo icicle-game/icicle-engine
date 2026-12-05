@@ -74,6 +74,7 @@ public static class CliApp
         new("editor", "[projectDir | Game.cs] [flags]", "Opens the Editor, main in Edit Mode, on the Start Screen without a Project.\nInput methods work on X11 only: not on native Wayland, Windows or macOS.", Launch.EditorFlags, EditorCommandAsync),
         new("editor-shot", "<projectDir> | --demo --out <dir> [flags]", "Runs main and the Editor App headlessly, sets each named state via RPC, and writes screenshots to --out.", Launch.EditorShotFlags, EditorShotCommandAsync),
         new("theme", "list [--json] | check <id | file.toml> [--json] | init <id> [flags]", "Lists, checks, or creates Themes.", Launch.ThemeFlags, ThemeCommandAsync),
+        new("bench", "[Game.cs | projectDir] [flags]", "Runs micro-benchmarks and/or end-to-end Project stress benchmarks and emits JSON/Markdown reports.", Launch.BenchFlags, BenchCommandAsync),
     ];
 
     private static readonly Dictionary<string, CommandDef> Commands =
@@ -795,6 +796,13 @@ public static class CliApp
         CliAppOptions opts,
         CancellationToken ct) =>
         ThemeCommand.RunAsync(args, io.Stdout, opts.ConfigDir, ct);
+
+    private static Task<int> BenchCommandAsync(
+        IReadOnlyList<string> args,
+        CliIo io,
+        CliAppOptions opts,
+        CancellationToken ct) =>
+        Bench.BenchRunner.RunCommandAsync(args, io, opts, ct);
 
     private static IReadOnlyList<string> DefaultTemplateRoots(string? repoRootOverride)
     {

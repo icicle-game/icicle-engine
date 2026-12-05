@@ -287,6 +287,24 @@ public static partial class Launch
         new("out", "Output file path for `theme init`", "<file>"),
     ];
 
+    public static IReadOnlyList<FlagSpec> BenchFlags { get; } =
+    [
+        .. StartFlags,
+        new("suite", "Micro-benchmark id, category prefix (e.g. ecs, physics, importer, ui, text), or all", "<name|all>", Multiple: true),
+        new("templates", "Stress Project Template slug (comma-separated) or all", "<slug|all>", Multiple: true),
+        new("tier", "Pressure tier: smoke, heavy or extreme; smoke by default", "smoke|heavy|extreme"),
+        new("warmup", "Warmup iterations or frames before measurement", "<n>"),
+        new("iterations", "Measured iterations for micro-benchmarks", "<n>"),
+        new("frames", "Measured Steps for Project benchmarks", "<n>"),
+        new("dt", "Seconds per Step for Project benchmarks; 1/60 by default", "<seconds>"),
+        new("pass-timing", "Enables per-pass GPU timestamp queries when supported", IsBoolean: true),
+        new("gpu-sync", "Waits for submitted GPU work after each measured Step", IsBoolean: true),
+        new("list", "Lists available micro-benchmarks and stress Project Templates as JSON", IsBoolean: true),
+        new("out", "Writes the JSON benchmark report to a file", "<file>"),
+        new("markdown", "Writes a Markdown summary report to a file", "<file>"),
+        new("compare", "Compares results against a previously saved JSON benchmark report", "<baseline.json>"),
+    ];
+
     public static IcicleError UsageError(string message) => CliFlagParser.UsageError(message);
 
     public static string OrList(IReadOnlyList<string> choices)

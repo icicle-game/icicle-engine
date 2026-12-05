@@ -71,7 +71,7 @@ public sealed class CliCommandsTests : IDisposable
         string[] allCommands =
         [
             "run", "serve", "rpc", "schema", "diff", "bake", "publish",
-            "preview", "ids", "new", "desktop", "editor", "editor-shot", "theme",
+            "preview", "ids", "new", "desktop", "editor", "editor-shot", "theme", "bench",
         ];
         foreach (var cmd in allCommands)
         {
