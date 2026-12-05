@@ -66,7 +66,7 @@
     "templatePhysicsPile": "物理积木",
     "templateHintPhysicsPile": "可以用球击倒的积木塔",
     "templateStressEcsGeometry": "极压：ECS 与几何",
-    "templateHintStressEcsGeometry": "最高 4.9 万实例、16 种材质与 256 盏动态光",
+    "templateHintStressEcsGeometry": "最高 13 万实例、16 种材质与 256 盏动态光",
     "templateStressParticles": "极压：GPU 粒子",
     "templateHintStressParticles": "最高 157 万 GPU 粒子与 64 个力场",
     "templateStressPhysics": "极压：Jolt 物理",

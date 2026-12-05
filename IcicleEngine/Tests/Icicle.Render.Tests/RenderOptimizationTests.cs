@@ -574,4 +574,128 @@ public sealed class RenderOptimizationTests
         globalSdf.Reconfigure(2, 10, radii);
         await VerifyVolumeAsync(10);
     }
+
+    [Fact]
+    public async Task ClusterCullerFoldsIndirectDispatchInto2DAbove65535Chunks()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var geometry = new GeometryPool(session);
+        using var instances = new InstancePool(session);
+        var box = geometry.Add(Primitives.CreateBox(0.5f, 0.5f, 0.5f));
+        var section = Assert.Single(box.Sections);
+        Assert.Equal(1, section.ClusterCount);
+
+        const int count = 65_600; // > WebGPU 65,535 maxComputeWorkgroupsPerDimension (folds to 65535 x 2 x 1).
+        var world = (float[])ViewMath.Identity3x4.Clone();
+        world[11] = -5f;
+        var bounds = new[] { 0f, 0f, 0f, 1f };
+        for (var i = 0; i < count; i++)
+        {
+            var slot = instances.Allocate((1UL << 32) | (uint)(i + 1), 1);
+            instances.Write(slot, new InstanceRecord
+            {
+                World = world,
+                Bounds = bounds,
+                FirstCluster = (uint)section.FirstCluster,
+                ClusterCount = (uint)section.ClusterCount,
+                Material = 0u,
+                Flags = 0u,
+                PageBase = uint.MaxValue,
+            });
+        }
+
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new GpuExtent3D(16, 16),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        using var basesBuf = session.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "bases",
+            Size = 512,
+            Usage = GpuBufferUsage.Storage | GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst,
+        });
+        using var matBuf = session.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "mats",
+            Size = 64,
+            Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst,
+        });
+        using var dispatchReadback = session.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "dispatch-readback",
+            Size = 32,
+            Usage = GpuBufferUsage.CopyDst | GpuBufferUsage.MapRead,
+        });
+        using var culler = new ClusterCuller(
+            session,
+            geometry,
+            instances,
+            new ClusterCullerPassConfig(4, 0, 1, 0u, 3),
+            new VirtualGeometryOptions { EnableOcclusion = false, EnableConeCull = false, EnableLodCut = false });
+
+        var identity4 = new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+        var proj = new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0.1f, 0 };
+        var planes = new float[24];
+        for (var p = 0; p < 6; p++) planes[p * 4 + 3] = 100f;
+
+        var path = new RenderPath("test", ["test.cull"]);
+        var view = new RenderView("v", path, target);
+        using var graph = new RenderGraph(session, new RenderGraphOptions
+        {
+            Features =
+            [
+                new ActionViewFeature("test.cull", (g, _) =>
+                {
+                    var state = culler.SetupPass1(g, new ViewCullFrame
+                    {
+                        ViewId = "v",
+                        Width = 16,
+                        Height = 16,
+                        ViewFromWorld = identity4,
+                        Projection = proj,
+                        CameraPos = [0, 0, 0],
+                        CameraPlanes = planes,
+                        ShadowPlanes = planes,
+                        ShadowTexel = 0.1f,
+                        SunDirection = [0, 1, 0],
+                        BucketCount = 1,
+                        TotalCapacity = count * 3,
+                        PrimaryCapacity = count,
+                        BasesBuffer = basesBuf,
+                        InstanceBuffer = g.ImportBuffer("inst", instances.Upload(session)),
+                        MaterialBuffer = g.ImportBuffer("mat", matBuf),
+                        GeometryBuffer = g.ImportBuffer("geom", geometry.Buffer),
+                    });
+                    var dst = g.ImportBuffer("dispatch-rb", dispatchReadback);
+                    g.CopyPass(
+                        "copy-dispatch",
+                        new PassDeclaration
+                        {
+                            Reads = [GraphAccess.Read(state.CullDispatch, GraphBufferUsage.CopySrc)],
+                            Writes = [GraphAccess.Write(dst, GraphBufferUsage.CopyDst)],
+                        },
+                        (enc, r) => enc.CopyBufferToBuffer(r.Buffer(state.CullDispatch), 0, r.Buffer(dst), 0, 32));
+                    g.Output(dst);
+                    g.Output(state.CullWork);
+                }),
+            ],
+        });
+
+        await culler.ReadyAsync();
+        graph.Render([view]);
+
+        await dispatchReadback.MapAsync(GpuMapMode.Read);
+        var args = MemoryMarshal.Cast<byte, uint>(dispatchReadback.GetMappedRange(0, 32)).ToArray();
+        dispatchReadback.Unmap();
+        Assert.Equal(65_535u, args[0]);
+        Assert.Equal(2u, args[1]);
+        Assert.Equal(1u, args[2]);
+
+        var stats = await culler.ReadStatsAsync("v");
+        Assert.Equal((uint)count, stats.CandidateClusters);
+    }
 }
