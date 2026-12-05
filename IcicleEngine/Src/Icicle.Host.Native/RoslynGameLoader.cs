@@ -104,7 +104,7 @@ public static class GameLoader
                 hint: ProjectManifestCodec.NoProjectManifestHint);
 
         var mounts = project.Baked
-            ? AssetMounts.BakedMounts(project.Root, project.Manifest)
+            ? AssetMounts.ContentMounts(project.Root, project.Manifest)
             : AssetMounts.ProjectMounts(project.Root, project.Manifest, assetsOverride is null ? null : Path.GetFullPath(assetsOverride));
         var startScene = await project.GetStartScenePathAsync().ConfigureAwait(false);
         var startSceneFile = startScene is null ? null : SceneFileOf(project, startScene);
@@ -239,11 +239,20 @@ public static class RoslynGameLoader
     /// </summary>
     public static string DiscoverEntryExpression(
         IReadOnlyList<string> sourceFiles,
+        string? entryScriptPath = null) =>
+        DiscoverEntryTarget(sourceFiles, entryScriptPath).Expr;
+
+    /// <summary>
+    /// Discovers the Game <see cref="IPlugin"/> entry point as a CLR reflection type name (with <c>+</c> for nested types),
+    /// member name (<c>CreatePlugin</c>, <c>Default</c>, or <c>.ctor</c>), and static C# instantiation expression.
+    /// </summary>
+    public static (string ReflectionType, string Member, string Expr) DiscoverEntryTarget(
+        IReadOnlyList<string> sourceFiles,
         string? entryScriptPath = null)
     {
         ArgumentNullException.ThrowIfNull(sourceFiles);
         var stem = string.IsNullOrEmpty(entryScriptPath) ? null : Path.GetFileNameWithoutExtension(entryScriptPath);
-        var candidates = new List<(int Priority, string TypeName, string Expr)>();
+        var candidates = new List<(int Priority, string TypeName, string ReflectionType, string Member, string Expr)>();
 
         foreach (var file in sourceFiles)
         {
@@ -260,6 +269,7 @@ public static class RoslynGameLoader
 
                 var typeName = typeDecl.Identifier.ValueText;
                 var fqn = BuildGlobalTypeName(typeDecl);
+                var reflectionType = BuildReflectionTypeName(typeDecl);
                 var isEntryMatch = !string.IsNullOrEmpty(stem) &&
                     (string.Equals(typeName, stem, StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(typeName, $"{stem}Plugin", StringComparison.OrdinalIgnoreCase));
@@ -267,19 +277,19 @@ public static class RoslynGameLoader
 
                 if (HasStaticCreatePlugin(typeDecl))
                 {
-                    candidates.Add((basePrio + 0, fqn, $"{fqn}.CreatePlugin()"));
+                    candidates.Add((basePrio + 0, fqn, reflectionType, "CreatePlugin", $"{fqn}.CreatePlugin()"));
                     continue;
                 }
                 if (HasStaticDefault(typeDecl))
                 {
-                    candidates.Add((basePrio + 1, fqn, $"{fqn}.Default"));
+                    candidates.Add((basePrio + 1, fqn, reflectionType, "Default", $"{fqn}.Default"));
                     continue;
                 }
                 if (!HasModifier(typeDecl.Modifiers, SyntaxKind.AbstractKeyword) &&
                     !HasModifier(typeDecl.Modifiers, SyntaxKind.StaticKeyword) &&
                     ImplementsIPlugin(typeDecl))
                 {
-                    candidates.Add((basePrio + 2, fqn, $"new {fqn}()"));
+                    candidates.Add((basePrio + 2, fqn, reflectionType, ".ctor", $"new {fqn}()"));
                 }
             }
         }
@@ -297,7 +307,8 @@ public static class RoslynGameLoader
             var c = a.Priority.CompareTo(b.Priority);
             return c != 0 ? c : string.CompareOrdinal(a.TypeName, b.TypeName);
         });
-        return candidates[0].Expr;
+        var best = candidates[0];
+        return (best.ReflectionType, best.Member, best.Expr);
     }
 
     private static bool IsAccessibleFromSameAssembly(TypeDeclarationSyntax typeDecl)
@@ -345,6 +356,23 @@ public static class RoslynGameLoader
         }
         parts.Reverse();
         return $"global::{string.Join('.', parts)}";
+    }
+
+    private static string BuildReflectionTypeName(TypeDeclarationSyntax typeDecl)
+    {
+        var types = new List<string>(2);
+        var namespaces = new List<string>(2);
+        for (SyntaxNode? cur = typeDecl; cur is not null; cur = cur.Parent)
+        {
+            if (cur is TypeDeclarationSyntax td)
+                types.Add(td.Identifier.ValueText);
+            else if (cur is BaseNamespaceDeclarationSyntax ns)
+                namespaces.Add(ns.Name.ToString());
+        }
+        types.Reverse();
+        namespaces.Reverse();
+        var typePart = string.Join('+', types);
+        return namespaces.Count == 0 ? typePart : $"{string.Join('.', namespaces)}.{typePart}";
     }
 
     private static bool IsPluginReturnType(TypeSyntax type) =>

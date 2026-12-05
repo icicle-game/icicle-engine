@@ -136,7 +136,7 @@ public static partial class Launch
         .. AppFlags,
         new("scene", "A Scene file from the Project root, or the working directory for a Game module; the start Scene by default", "<file>"),
         new("assets", "The directory of the assets, from the working directory; the Project's by default", "<dir>"),
-        new("baked", "Requires pre-baked assets from baked/manifest.json", IsBoolean: true),
+        new("baked", "Requires pre-packaged assets from content/manifest.json", IsBoolean: true),
         new("seed", "The random seed; 0 by default", "<n>"),
         new("executor", "auto, single or parallel", "auto|single|parallel"),
         new("threads", "Task Pool Workers; more than 1 picks the Parallel Executor", "<n>"),
@@ -245,13 +245,29 @@ public static partial class Launch
     public static IReadOnlyList<FlagSpec> PublishFlags { get; } =
     [
         new("target", "desktop or web; desktop by default", "<desktop|web>"),
-        new("profile", "release (AOT, default) or fast (JIT / Mono IL)", "<release|fast>"),
+        new("profile", "aot (full AOT, default; accepts release alias) or split (desktop only: R2R engine + pure-IL game DLL in content/)", "<aot|split>"),
         new("out", "Where to write the published bundle; <projectDir>/release by default", "<dir>"),
         new("name", "Name of the published bundle; the Project folder name by default", "<name>"),
-        new("no-bake", "Skip baking Assets before publishing", IsBoolean: true),
-        new("no-aot", "Alias for --profile fast (trimmed self-contained desktop or Mono IL web)", IsBoolean: true),
+        new("rid", "Target runtime identifier for desktop bundles (e.g. linux-x64, win-x64, ios-arm64)", "<rid>"),
+        new("no-bake", "Skip baking Assets before publishing (desktop aot only)", IsBoolean: true),
+        new("no-jit", "Disable runtime JIT compilation for split bundles (auto-enabled on iOS/tvOS/MacCatalyst RIDs)", IsBoolean: true),
+        new("pub-key", "ECDSA NIST P-256 public key PEM embedded into split hosts to verify patch.json.sig", "<file>"),
         new("threads", "Enable WebAssembly multithreading (WasmEnableThreads) for web bundles", IsBoolean: true),
         new("include-fonts", "Always link built-in embedded fonts even without detected UI/text usage", IsBoolean: true),
+    ];
+
+    public static IReadOnlyList<FlagSpec> PatchFlags { get; } =
+    [
+        new("keygen", "Generate an ECDSA NIST P-256 key pair: `icicle patch --keygen <private.pem> <public.pem>`", IsBoolean: true),
+        new("base", "Base split bundle directory (containing content/manifest.json) or base manifest.json path", "<path>"),
+        new("out", "Output directory for the incremental patch bundle", "<dir>"),
+        new("patch-version", "Safe patch version identifier (e.g. 1.0.2)", "<ver>"),
+        new("name", "Bundle name override (defaults to base gameEntry assembly stem or Project folder name)", "<name>"),
+        new("min-engine", "Minimum compatible engine SemVer (e.g. 1.3.0)", "<ver>"),
+        new("max-engine", "Maximum compatible engine SemVer (optional)", "<ver>"),
+        new("key", "ECDSA NIST P-256 private key PEM used to write patch.json.sig", "<file>"),
+        new("assets-only", "Diff and package Assets only without rebuilding pure-IL customer assemblies", IsBoolean: true),
+        new("include-fonts", "Always link built-in embedded fonts when building customer assemblies", IsBoolean: true),
     ];
 
     public static IReadOnlyList<FlagSpec> PreviewFlags { get; } =

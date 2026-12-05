@@ -556,7 +556,7 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task BrowserBakedAssetsLoadsManifestAndFetchesHashedFiles()
+    public async Task BrowserContentAssetsLoadsManifestAndFetchesHashedFiles()
     {
         var manifest = new AssetManifest(
             AssetManifest.CurrentFormat,
@@ -565,14 +565,14 @@ public sealed class BrowserHostTests
             Chunks: new Dictionary<string, string> { ["assets/tex.png"] = "chunk999.bin" });
 
         var bridge = new FakeBrowserBridge();
-        bridge.HttpResponses["https://cdn.test/game/baked/manifest.json"] =
+        bridge.HttpResponses["https://cdn.test/game/content/manifest.json"] =
             new BrowserFetchResult(200, "OK", "application/json", Encoding.UTF8.GetBytes(manifest.ToJsonString()));
-        bridge.HttpResponses["https://cdn.test/game/baked/abcdef1234.bin"] =
+        bridge.HttpResponses["https://cdn.test/game/content/abcdef1234.bin"] =
             new BrowserFetchResult(200, "OK", "application/octet-stream", [9, 8, 7]);
-        bridge.HttpResponses["https://cdn.test/game/baked/chunk999.bin"] =
+        bridge.HttpResponses["https://cdn.test/game/content/chunk999.bin"] =
             new BrowserFetchResult(200, "OK", "application/octet-stream", [4, 5]);
 
-        var baked = await BrowserBakedAssets.LoadAsync(bridge, "https://cdn.test/game");
+        var baked = await BrowserContentAssets.LoadAsync(bridge, "https://cdn.test/game");
         var source = baked.CreateSource("icicle.project", "assets/");
         Assert.True(source.IsBaked);
         Assert.Equal(new byte[] { 9, 8, 7 }, await source.ReadAsync("tex.png"));

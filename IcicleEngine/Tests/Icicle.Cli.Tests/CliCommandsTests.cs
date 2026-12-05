@@ -336,8 +336,8 @@ public sealed class CliCommandsTests : IDisposable
         var (bakeCode, bakeOut, bakeErr) = await ExecAsync(["bake", projDir, "--out", bakeOutDir]);
         Assert.Equal(0, bakeCode);
         Assert.Equal(string.Empty, bakeErr);
-        Assert.Contains("Baked ", bakeOut);
-        Assert.True(File.Exists(Path.Combine(bakeOutDir, "baked", "manifest.json")));
+        Assert.Contains("Packaged ", bakeOut);
+        Assert.True(File.Exists(Path.Combine(bakeOutDir, "content", "manifest.json")));
     }
 
     [Fact]

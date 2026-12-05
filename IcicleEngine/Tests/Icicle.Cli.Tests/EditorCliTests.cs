@@ -130,15 +130,23 @@ public sealed class EditorCliTests : IDisposable
             outDir,
             Name: "ed-web",
             Bake: true,
-            Profile: "fast",
+            Profile: "aot",
             Threads: true,
             IncludeFonts: true));
 
-        Assert.Contains("<RunAOTCompilation>false</RunAOTCompilation>", capturedCsproj!);
+        Assert.Contains("<RunAOTCompilation>true</RunAOTCompilation>", capturedCsproj!);
+        Assert.Contains("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", capturedCsproj!);
         Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", capturedCsproj!);
         Assert.Contains("BuiltInFonts.Register();", capturedProgram!);
         Assert.True(File.Exists(Path.Combine(res.OutputDir, "worker.js")));
         Assert.True(File.Exists(Path.Combine(res.OutputDir, "icicle-text.wasm")));
+
+        var badWebSplit = await Assert.ThrowsAsync<IcicleError>(() => session.PublishAsync(new PublishProjectRequest(
+            Editor.PublishTarget.Web,
+            outDir,
+            Name: "ed-web",
+            Profile: "split")));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, badWebSplit.Code);
 
         var bad = await Assert.ThrowsAsync<IcicleError>(() => session.PublishAsync(new PublishProjectRequest(
             Editor.PublishTarget.Web,

@@ -511,7 +511,7 @@ public sealed partial class ProjectController
                     ["outDir"] = new JsonObject { ["type"] = "string" },
                     ["name"] = new JsonObject { ["type"] = "string" },
                     ["bake"] = new JsonObject { ["type"] = "boolean" },
-                    ["profile"] = new JsonObject { ["enum"] = JsonUtil.StringArray(["release", "fast"]) },
+                    ["profile"] = new JsonObject { ["enum"] = JsonUtil.StringArray(["aot", "split", "release"]) },
                     ["threads"] = new JsonObject { ["type"] = "boolean" },
                     ["includeFonts"] = new JsonObject { ["type"] = "boolean" },
                 },
@@ -519,12 +519,19 @@ public sealed partial class ProjectController
             },
             CustomArgsValidator = args =>
             {
-                if (args is JsonObject obj &&
-                    obj["name"] is not null &&
-                    JsonNodeHelpers.TryGetString(obj["name"], out var name) &&
-                    !IsValidProjectName(name))
+                if (args is JsonObject obj)
                 {
-                    return new SchemaMismatch("$.name", NotAName);
+                    if (obj["name"] is not null &&
+                        JsonNodeHelpers.TryGetString(obj["name"], out var name) &&
+                        !IsValidProjectName(name))
+                    {
+                        return new SchemaMismatch("$.name", NotAName);
+                    }
+                    if (JsonNodeHelpers.TryGetString(obj["target"], out var t) && t == "web" &&
+                        JsonNodeHelpers.TryGetString(obj["profile"], out var p) && p == "split")
+                    {
+                        return new SchemaMismatch("$.profile", "Web publishing only supports full AOT mode (\"aot\").");
+                    }
                 }
                 return null;
             },

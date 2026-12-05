@@ -118,8 +118,8 @@ public sealed class OpenedProject
         if (Baked && _packed is not null && !path.StartsWith('/'))
         {
             var normalized = NormalizeSegments(path);
-            if (_packed.Assets.TryGetValue(normalized, out var bakedName))
-                return $"baked/{bakedName}";
+            if (_packed.Assets.TryGetValue(normalized, out var contentName))
+                return $"{AssetManifest.ContentDirName}/{contentName}";
         }
         return path;
     }
@@ -278,15 +278,15 @@ public static class ProjectManifestCodec
         AssetManifest? packed = null;
         try
         {
-            packed = AssetManifest.Parse(await read("baked/manifest.json").ConfigureAwait(false));
+            packed = AssetManifest.Parse(await read(AssetManifest.ManifestRelativePath).ConfigureAwait(false));
         }
         catch (NotFoundError)
         {
-            // No baked output; run from source.
+            // No packaged content output; run from source.
         }
         catch (Exception ex) when (baked)
         {
-            throw Bad("Asset Manifest", "baked/manifest.json", ex, "Run bake again to write it anew.");
+            throw Bad("Asset Manifest", AssetManifest.ManifestRelativePath, ex, "Run bake again to write it anew.");
         }
 
         return new OpenedProject(root, manifest, packed, baked && packed is not null, read, ids);

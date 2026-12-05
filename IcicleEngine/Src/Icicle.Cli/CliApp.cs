@@ -67,6 +67,7 @@ public static class CliApp
         new("diff", "<a.json | dirA> <b.json | dirB>", "Names the first frame two --hash-every Run Results or run output directories part at.", null, DiffCommandAsync),
         new("bake", "[projectDir] [flags]", "Bakes a Project's Assets for release.", Launch.BakeFlags, BakeCommandAsync),
         new("publish", "[projectDir] [flags]", "Publishes a Project as a standalone desktop bundle or a static web bundle.", Launch.PublishFlags, PublishCommandAsync),
+        new("patch", "[projectDir] [flags] | --keygen <private.pem> <public.pem>", "Generates ECDSA signing keys or an incremental asset + pure-IL assembly patch against a base release.", Launch.PatchFlags, PatchCommandAsync),
         new("preview", "[dir] [flags]", "Serves a published Web bundle over HTTP with COOP/COEP headers for SharedArrayBuffer.", Launch.PreviewFlags, PreviewCommandAsync),
         new("ids", "[projectDir] [--list | --check | --fix]", "Gives each file of a Project an Asset Id, and refers by it where a file refers by path.", Launch.IdsFlags, IdsCommandAsync),
         new("new", "<dir> [flags]", "Creates a Project from a Project Template.", Launch.NewFlags, NewCommandAsync),
@@ -258,7 +259,7 @@ public static class CliApp
         if (parsed.App.Baked && appHost.Project is { Baked: false })
         {
             throw Launch.UsageError(
-                $"Project \"{appHost.Project.Root}\" has no baked assets (missing baked/manifest.json).");
+                $"Project \"{appHost.Project.Root}\" has no packaged content (missing {AssetManifest.ManifestRelativePath}).");
         }
 
         if (parsed.Http is not null)
@@ -575,7 +576,7 @@ public static class CliApp
             return 1;
         }
 
-        await io.Stdout.WriteLineAsync($"Baked {result.Assets} Assets into {Path.Combine(outDir, "baked")}.").ConfigureAwait(false);
+        await io.Stdout.WriteLineAsync($"Packaged {result.Assets} Assets into {Path.Combine(outDir, AssetManifest.ContentDirName)}.").ConfigureAwait(false);
         return 0;
     }
 
@@ -594,16 +595,42 @@ public static class CliApp
             _ => throw Launch.UsageError($"Unknown publish target \"{targetText}\"; use desktop or web."),
         };
 
-        var profileText = Launch.OneOf("profile", bag.GetString("profile"), ["release", "fast"]);
-        PublishProfile? profile = profileText switch
+        var profileText = Launch.OneOf("profile", bag.GetString("profile"), ["aot", "split", "release"]);
+        var profile = profileText switch
         {
-            "release" => PublishProfile.Release,
-            "fast" => PublishProfile.Fast,
-            _ => null,
+            "split" => PublishProfile.Split,
+            "aot" or "release" or null => PublishProfile.Aot,
+            _ => throw Launch.UsageError($"Unknown publish profile \"{profileText}\"; use aot or split."),
         };
-        var noAot = bag.GetBool("no-aot");
-        if (noAot && profile == PublishProfile.Release)
-            throw Launch.UsageError("Pick one of --profile release and --no-aot.");
+        var noJit = bag.GetBool("no-jit");
+        var pubKeyPath = bag.GetString("pub-key");
+        var rid = bag.GetString("rid");
+
+        if (target == PublishTarget.Web)
+        {
+            if (profile != PublishProfile.Aot)
+                throw Launch.UsageError("Web publishing only supports full AOT mode (--profile aot).");
+            if (noJit || pubKeyPath is not null)
+                throw Launch.UsageError("--no-jit and --pub-key are only valid for desktop split bundles.");
+            if (rid is not null)
+                throw Launch.UsageError("--rid is only valid for desktop bundles.");
+        }
+        else if (profile == PublishProfile.Aot && (noJit || pubKeyPath is not null))
+        {
+            throw Launch.UsageError("--no-jit and --pub-key are only valid with --profile split.");
+        }
+
+        string? publicKeyPem = null;
+        if (pubKeyPath is not null)
+        {
+            var fullKey = Path.GetFullPath(pubKeyPath);
+            if (!File.Exists(fullKey))
+                throw Launch.UsageError($"Public key file \"{pubKeyPath}\" does not exist.");
+            Patch.EnsureNotSymlinkIfExists(fullKey, "public key");
+            publicKeyPem = await File.ReadAllTextAsync(fullKey, Encoding.UTF8, ct).ConfigureAwait(false);
+            if (!PatchSignature.IsValidPublicKeyPem(publicKeyPem))
+                throw Launch.UsageError($"Public key file \"{pubKeyPath}\" is not a valid ECDSA NIST P-256 PEM.");
+        }
 
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
         var outDir = bag.GetString("out") ?? Path.Combine(dir, "release");
@@ -614,12 +641,75 @@ public static class CliApp
             OutDir = outDir,
             Name = bag.GetString("name"),
             Bake = !bag.GetBool("no-bake"),
-            Aot = !noAot && profile != PublishProfile.Fast,
-            Profile = profile ?? (noAot ? PublishProfile.Fast : PublishProfile.Release),
+            Aot = profile == PublishProfile.Aot,
+            Profile = profile,
+            NoJit = noJit,
+            PublicKeyPem = publicKeyPem,
+            EngineVersion = VersionString(),
+            RuntimeIdentifier = rid,
             Threads = bag.GetBool("threads"),
             IncludeFonts = bag.GetBool("include-fonts"),
             RepoRoot = opts.RepoRoot,
             NativeBuildDir = opts.NativeBuildDir,
+            ExtraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,
+            RunProcess = opts.ProcessRunner,
+        }, ct).ConfigureAwait(false);
+
+        await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(result.ToJson())).ConfigureAwait(false);
+        return 0;
+    }
+
+    private static async Task<int> PatchCommandAsync(
+        IReadOnlyList<string> args,
+        CliIo io,
+        CliAppOptions opts,
+        CancellationToken ct)
+    {
+        var bag = Launch.ParseArgs(args, Launch.PatchFlags);
+        if (bag.GetBool("keygen"))
+        {
+            if (bag.Positionals.Count != 2)
+                throw Launch.UsageError("Usage: icicle patch --keygen <private.pem> <public.pem>");
+            var (privPath, pubPath) = await Patch.GenerateKeyPairAsync(bag.Positionals[0], bag.Positionals[1], ct).ConfigureAwait(false);
+            var outObj = new JsonObject
+            {
+                ["ok"] = true,
+                ["privateKey"] = privPath,
+                ["publicKey"] = pubPath,
+            };
+            await io.Stdout.WriteLineAsync(JsonUtil.ToCompactJson(outObj)).ConfigureAwait(false);
+            return 0;
+        }
+
+        var basePath = bag.GetString("base") ?? throw Launch.UsageError("Missing required flag --base <bundleDir|manifest.json>.");
+        var outDir = bag.GetString("out") ?? throw Launch.UsageError("Missing required flag --out <dir>.");
+        var patchVersion = bag.GetString("patch-version") ?? throw Launch.UsageError("Missing required flag --patch-version <ver>.");
+        var keyPath = bag.GetString("key");
+
+        string? privateKeyPem = null;
+        if (keyPath is not null)
+        {
+            var fullKey = Path.GetFullPath(keyPath);
+            if (!File.Exists(fullKey))
+                throw Launch.UsageError($"Private key file \"{keyPath}\" does not exist.");
+            Patch.EnsureNotSymlinkIfExists(fullKey, "private key");
+            privateKeyPem = await File.ReadAllTextAsync(fullKey, Encoding.UTF8, ct).ConfigureAwait(false);
+        }
+
+        var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
+        var result = await Patch.BuildPatchAsync(new BuildPatchOptions
+        {
+            ProjectDir = dir,
+            BasePath = basePath,
+            OutDir = outDir,
+            PatchVersion = patchVersion,
+            Name = bag.GetString("name"),
+            MinEngineVersion = bag.GetString("min-engine"),
+            MaxEngineVersion = bag.GetString("max-engine"),
+            PrivateKeyPem = privateKeyPem,
+            AssetsOnly = bag.GetBool("assets-only"),
+            IncludeFonts = bag.GetBool("include-fonts"),
+            RepoRoot = opts.RepoRoot,
             ExtraPlugins = opts.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,
             RunProcess = opts.ProcessRunner,
         }, ct).ConfigureAwait(false);

@@ -953,8 +953,16 @@ _Avoid_: Extract（那是渲染阶段）, Export, Unpack, Convert
 _Avoid_: Build, Cook, Export, Compile
 
 **Asset Manifest**:
-Bake 产出的索引，把 Asset Path 与 Asset Id 对应到 Baked Data 文件；发行版只靠它加载 Asset。
+Bake 产出的 `content/manifest.json` 索引，把 Asset Path、Asset Id、完整 SHA-256（`assetHashes`）以及分离发布模式下的纯 IL 客户程序集（`assemblies`、`gameEntry`）和删除墓碑（`deleted`）对应到 `content/<hash>.bin`；发行版只靠它加载内容。
 _Avoid_: Bundle, Pak, Catalog
+
+**Split Bundle**:
+桌面端 `--profile split` 产出的发行包形态：引擎宿主以自包含 ReadyToRun 预编译，客户代码编为纯 IL 程序集（`<Name>.Game.dll` 及非引擎 `<ProjectReference>`）随资产统一存放在 `content/` 中，并支持在 iOS/tvOS/MacCatalyst RID 或 `--no-jit` 下禁用运行期 JIT；Web 端不支持此形态（仅允许全量 AOT）。
+_Avoid_: Partial AOT, Mixed bundle
+
+**Patch Bundle**:
+由 `icicle patch` 离线产出的增量更新目录（`content/<hash>.bin`、`manifest.json`、`patch.json` 及可选 ECDSA NIST P-256 签名 `patch.json.sig`），可原子联合更新资产与纯 IL 客户程序集，由 `BundledPatchStore` 完成验签、纯 IL 校验、原子激活与连续启动失败自动回滚。
+_Avoid_: Hotfix server, Auto-updater
 
 **Material Mapper**:
 Importer 用来把源格式里的材质描述（例如某个 glTF 材质扩展）翻译成某个 Shading Model 的 Material 的可注册部件。

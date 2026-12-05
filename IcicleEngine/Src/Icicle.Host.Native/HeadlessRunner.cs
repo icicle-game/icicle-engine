@@ -869,13 +869,13 @@ public static class HeadlessRunner
                     {
                         throw new IcicleError(
                             IcicleErrorCodes.InvalidInput,
-                            $"Project \"{project.Root}\" has no baked assets (missing baked/manifest.json).",
+                            $"Project \"{project.Root}\" has no packaged content (missing {AssetManifest.ManifestRelativePath}).",
                             hint: "Run `icicle bake` first or omit --baked.");
                     }
                     root = options.Root ?? project.Root;
                     baked = project.Baked;
                     mounts ??= baked
-                        ? AssetMounts.BakedMounts(project.Root, project.Manifest)
+                        ? AssetMounts.ContentMounts(project.Root, project.Manifest)
                         : AssetMounts.ProjectMounts(project.Root, project.Manifest, options.AssetsDir is null ? null : Path.GetFullPath(options.AssetsDir));
                     var startRel = options.ScenePath ?? await project.GetStartScenePathAsync().ConfigureAwait(false);
                     sceneFile = startRel is null ? null : GameLoader.SceneFileOf(project, startRel);
@@ -944,7 +944,7 @@ public static class HeadlessRunner
                 StoragePlugin.Instance,
             };
             if (mounts is { Count: > 0 })
-                plugins.Add(baked ? BakedDirectoryPlugin.Create(mounts) : AssetDirectoryPlugin.Create(mounts));
+                plugins.Add(baked ? ContentDirectoryPlugin.Create(mounts) : AssetDirectoryPlugin.Create(mounts));
             plugins.Add(PluginRef.From(plugin));
             if (options.ExtraPlugins is { Count: > 0 } extras)
                 plugins.AddRange(extras);

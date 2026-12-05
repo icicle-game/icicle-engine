@@ -220,7 +220,7 @@ public static class ProjectIds
     }
 }
 
-/// <summary>Offline content-hashed asset baker producing <c>baked/&lt;sha256[..32]&gt;.bin</c> and <c>baked/manifest.json</c>.</summary>
+/// <summary>Offline content-hashed asset packager producing <c>content/&lt;sha256[..32]&gt;.bin</c> and <c>content/manifest.json</c>.</summary>
 public static class ProjectBaker
 {
     private static readonly JsonWriterOptions IndentedJson = new()
@@ -261,7 +261,7 @@ public static class ProjectBaker
                 hint: ProjectManifestCodec.NoProjectManifestHint);
 
         var outputRoot = Path.GetFullPath(outDir ?? Path.Combine(project.Root, "dist"));
-        var bakedDir = Path.Combine(outputRoot, "baked");
+        var bakedDir = Path.Combine(outputRoot, AssetManifest.ContentDirName);
         var manifestFile = Path.Combine(bakedDir, "manifest.json");
 
         string? preservedGame = null;
@@ -323,11 +323,13 @@ public static class ProjectBaker
                 .Select(static e => e.Value)
                 .ToArray();
             var hashWrites = new ConcurrentDictionary<string, Task<string>>(StringComparer.Ordinal);
+            var fullHashes = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
 
             Task<string> WriteHashedAsync(byte[] bytes, CancellationToken ct)
             {
-                var hash = Convert.ToHexStringLower(SHA256.HashData(bytes))[..32];
-                var fileName = $"{hash}.bin";
+                var fullHash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                var fileName = $"{fullHash[..32]}.bin";
+                fullHashes.TryAdd(fileName, fullHash);
                 return hashWrites.GetOrAdd(
                     fileName,
                     static async (name, state) =>
@@ -450,12 +452,16 @@ public static class ProjectBaker
                     ids[sourceFile] = id;
             }
 
+            var sortedHashes = fullHashes.Count > 0
+                ? new SortedDictionary<string, string>(fullHashes, StringComparer.Ordinal)
+                : null;
             var manifest = new AssetManifest(
                 AssetManifest.CurrentFormat,
                 written,
                 ids,
                 preservedGame,
-                writtenChunks.Count > 0 ? writtenChunks : null);
+                writtenChunks.Count > 0 ? writtenChunks : null,
+                AssetHashes: sortedHashes);
             await WriteManifestAsync(manifestFile, manifest, cancellationToken).ConfigureAwait(false);
             return new BakeResult([], written.Count);
         }, cancellationToken).ConfigureAwait(false);
@@ -483,6 +489,13 @@ public static class ProjectBaker
                 writer.WriteStartObject("chunks");
                 foreach (var (k, v) in manifest.Chunks.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
                     writer.WriteString(k, v);
+                writer.WriteEndObject();
+            }
+            if (manifest.AssetHashes is { Count: > 0 })
+            {
+                writer.WriteStartObject("assetHashes");
+                foreach (var (k, v) in manifest.AssetHashes.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                    writer.WriteString(k, v.ToLowerInvariant());
                 writer.WriteEndObject();
             }
             writer.WriteEndObject();
