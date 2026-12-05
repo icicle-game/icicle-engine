@@ -78,6 +78,11 @@ public sealed class PreviewServer : IAsyncDisposable
         return MimeTypes.TryGetValue(ext, out var mime) ? mime : "application/octet-stream";
     }
 
+    /// <summary>Returns whether <paramref name="requestHost"/> is allowed when listening on <paramref name="bindHost"/>.</summary>
+    public static bool IsHostAllowed(string bindHost, string? requestHost) =>
+        !LocalInspectionHttp.IsLocalHost(FormatPrefixHost(bindHost)) ||
+        LocalInspectionHttp.IsLocalHost(requestHost);
+
     /// <summary>Starts listening and serving static files from <see cref="PreviewServerOptions.Dir"/>.</summary>
     public static Task<PreviewServer> StartAsync(PreviewServerOptions options, CancellationToken cancellationToken = default)
     {
@@ -100,6 +105,7 @@ public sealed class PreviewServer : IAsyncDisposable
         }
 
         var host = string.IsNullOrWhiteSpace(options.Host) ? "127.0.0.1" : options.Host.Trim();
+        var requireLocalHost = LocalInspectionHttp.IsLocalHost(FormatPrefixHost(host));
         var rootFs = new RootFs(root, new RootFsOptions(Label: "Preview"));
         var (listener, boundPort) = BindListener(host, options.Port);
         var formattedHost = host.Contains(':', StringComparison.Ordinal) && !host.StartsWith('[')
@@ -107,7 +113,7 @@ public sealed class PreviewServer : IAsyncDisposable
             : host;
         var url = $"http://{formattedHost}:{boundPort}/";
         var cts = new CancellationTokenSource();
-        var loop = RunLoopAsync(listener, rootFs, cts.Token);
+        var loop = RunLoopAsync(listener, rootFs, requireLocalHost, cts.Token);
         return Task.FromResult(new PreviewServer(listener, url, boundPort, cts, loop));
     }
 
@@ -191,7 +197,7 @@ public sealed class PreviewServer : IAsyncDisposable
         return port;
     }
 
-    private static async Task RunLoopAsync(HttpListener listener, RootFs rootFs, CancellationToken ct)
+    private static async Task RunLoopAsync(HttpListener listener, RootFs rootFs, bool requireLocalHost, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested && listener.IsListening)
         {
@@ -209,7 +215,7 @@ public sealed class PreviewServer : IAsyncDisposable
             {
                 try
                 {
-                    await HandleRequestAsync(ctx, rootFs, ct).ConfigureAwait(false);
+                    await HandleRequestAsync(ctx, rootFs, requireLocalHost, ct).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -219,15 +225,22 @@ public sealed class PreviewServer : IAsyncDisposable
         }
     }
 
-    private static async Task HandleRequestAsync(HttpListenerContext ctx, RootFs rootFs, CancellationToken ct)
+    private static async Task HandleRequestAsync(HttpListenerContext ctx, RootFs rootFs, bool requireLocalHost, CancellationToken ct)
     {
         var req = ctx.Request;
         var res = ctx.Response;
         res.Headers["Cross-Origin-Opener-Policy"] = "same-origin";
         res.Headers["Cross-Origin-Embedder-Policy"] = "require-corp";
         res.Headers["Cross-Origin-Resource-Policy"] = "same-origin";
+        res.Headers["X-Content-Type-Options"] = "nosniff";
+        res.Headers["Referrer-Policy"] = "no-referrer";
 
         var isHead = string.Equals(req.HttpMethod, "HEAD", StringComparison.OrdinalIgnoreCase);
+        if (requireLocalHost && !LocalInspectionHttp.IsLocalHost(req.Headers["Host"]))
+        {
+            await WriteTextAsync(res, 403, "Forbidden", isHead, ct).ConfigureAwait(false);
+            return;
+        }
         if (!isHead && !string.Equals(req.HttpMethod, "GET", StringComparison.OrdinalIgnoreCase))
         {
             await WriteTextAsync(res, 405, "Method Not Allowed", isHead: false, ct).ConfigureAwait(false);
@@ -259,7 +272,7 @@ public sealed class PreviewServer : IAsyncDisposable
         var segments = decoded.Split('/');
         foreach (var seg in segments)
         {
-            if (seg == "..")
+            if (seg.Length > 0 && seg[0] == '.')
             {
                 await WriteTextAsync(res, 403, "Forbidden", isHead, ct).ConfigureAwait(false);
                 return;
