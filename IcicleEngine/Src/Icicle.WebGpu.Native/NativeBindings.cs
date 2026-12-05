@@ -34,12 +34,12 @@ internal static unsafe partial class NativeBindings
 
     internal static string? TryResolveFromEnvValue(string? fromEnv)
     {
-        if (string.IsNullOrEmpty(fromEnv))
+        if (string.IsNullOrWhiteSpace(fromEnv) || !Path.IsPathFullyQualified(fromEnv))
             return null;
         var expectedName = NativeLibSearch.PlatformFileName(LibraryName);
         if (string.Equals(Path.GetFileName(fromEnv), expectedName, StringComparison.OrdinalIgnoreCase))
             return File.Exists(fromEnv) ? fromEnv : null;
-        var dir = Path.GetDirectoryName(fromEnv);
+        var dir = Directory.Exists(fromEnv) ? fromEnv : Path.GetDirectoryName(fromEnv);
         if (!string.IsNullOrEmpty(dir))
         {
             var sibling = Path.Combine(dir, expectedName);
@@ -52,7 +52,7 @@ internal static unsafe partial class NativeBindings
     private static nint LoadWgpuNative() =>
         TryLoadFromEnv("ICICLE_WGPU_NATIVE_LIB") is var h1 && h1 != 0 ? h1
         : TryLoadFromEnv("ICICLE_WEBGPU_LIB") is var h2 && h2 != 0 ? h2
-        : NativeLibSearch.Load(LibraryName, "ICICLE_WGPU_NATIVE_LIB");
+        : NativeLibSearch.Load(LibraryName, envVar: null, typeof(NativeBindings).Assembly);
 
     private static nint TryLoadFromEnv(string envVar)
     {
@@ -230,6 +230,10 @@ internal static unsafe partial class NativeBindings
     internal static partial void wgpuBindGroupRelease(nint bindGroup);
 
     // --- Shaders & Pipelines ---
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreateShaderModule(
+        nint device, WgpuShaderModuleDescriptor* descriptor);
 
     [LibraryImport(LibraryName)]
     internal static partial nint wgpuDeviceCreateShaderModuleTrusted(
