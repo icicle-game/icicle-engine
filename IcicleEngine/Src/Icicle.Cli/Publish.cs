@@ -53,10 +53,8 @@ public sealed record PublishProjectOptions
     public required string OutDir { get; init; }
     public string? Name { get; init; }
     public bool Bake { get; init; } = true;
-    /// <summary>When <see langword="true"/> (default), selects <see cref="PublishProfile.Aot"/>; <see langword="false"/> selects <see cref="PublishProfile.Split"/> when <see cref="Profile"/> is unset.</summary>
-    public bool Aot { get; init; } = true;
-    /// <summary>Build packaging profile (<see cref="PublishProfile.Aot"/> or desktop-only <see cref="PublishProfile.Split"/>); defaults from <see cref="Aot"/>.</summary>
-    public PublishProfile? Profile { get; init; }
+    /// <summary>Build packaging profile (<see cref="PublishProfile.Aot"/> or desktop-only <see cref="PublishProfile.Split"/>).</summary>
+    public PublishProfile Profile { get; init; } = PublishProfile.Aot;
     /// <summary>Disables runtime JIT compilation for desktop split bundles (auto-enabled for iOS/tvOS/MacCatalyst RIDs).</summary>
     public bool NoJit { get; init; }
     /// <summary>Optional ECDSA NIST P-256 public key PEM embedded into split hosts for patch signature verification.</summary>
@@ -73,9 +71,6 @@ public sealed record PublishProjectOptions
     public IPlugin? GamePlugin { get; init; }
     public IReadOnlyList<PluginRef>? ExtraPlugins { get; init; }
     public PublishProcessRunner? RunProcess { get; init; }
-
-    public PublishProfile ResolveProfile() =>
-        Profile ?? (Aot ? PublishProfile.Aot : PublishProfile.Split);
 }
 
 public sealed record PublishProjectResult(
@@ -520,12 +515,6 @@ public static partial class Publish
                 if (string.IsNullOrEmpty(include))
                     continue;
                 var normalized = include.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
-                var projFileName = Path.GetFileName(normalized);
-                if (projFileName.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) &&
-                    EngineAssemblyNames.Contains(Path.GetFileNameWithoutExtension(projFileName) + ".dll"))
-                {
-                    continue;
-                }
                 var resolved = Path.GetFullPath(Path.IsPathRooted(normalized) ? normalized : Path.Combine(baseDir, normalized));
                 if (resolved.StartsWith(engineSrcRoot, cmp))
                     continue;
@@ -1520,7 +1509,7 @@ public static partial class Publish
         PublishProjectOptions options,
         CancellationToken ct)
     {
-        var profile = options.ResolveProfile();
+        var profile = options.Profile;
         if (profile == PublishProfile.Aot && (options.NoJit || !string.IsNullOrWhiteSpace(options.PublicKeyPem)))
         {
             throw new IcicleError(
@@ -1791,10 +1780,10 @@ public static partial class Publish
             {
                 ct.ThrowIfCancellationRequested();
                 if (dll.LinkTarget is not null || (dll.Attributes & FileAttributes.ReparsePoint) != 0)
-                    continue;
+                    throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Customer assembly \"{dll.Name}\" must not be a symbolic link.");
                 var fileName = dll.Name;
                 var isEntry = string.Equals(fileName, entryAsmFile, StringComparison.OrdinalIgnoreCase);
-                if (!isEntry && IsFrameworkOrEngineAssembly(fileName))
+                if (!isEntry && EngineAssemblyNames.Contains(fileName))
                     continue;
                 if (!AssetManifest.IsSafeAssemblyName(fileName))
                     throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Unsafe customer assembly name \"{fileName}\".");
@@ -1836,18 +1825,11 @@ public static partial class Publish
 
     internal static PublishProcessRunner DefaultProcessRunner => RunProcessAsync;
 
-    private static bool IsFrameworkOrEngineAssembly(string fileName) =>
-        EngineAssemblyNames.Contains(fileName) ||
-        fileName.StartsWith("System.", StringComparison.OrdinalIgnoreCase) ||
-        fileName.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase) ||
-        fileName.Equals("mscorlib.dll", StringComparison.OrdinalIgnoreCase) ||
-        fileName.Equals("netstandard.dll", StringComparison.OrdinalIgnoreCase);
-
     private static async Task<PublishProjectResult> PublishWebAsync(
         PublishProjectOptions options,
         CancellationToken ct)
     {
-        var profile = options.ResolveProfile();
+        var profile = options.Profile;
         if (profile != PublishProfile.Aot)
             throw new IcicleError(IcicleErrorCodes.InvalidInput, "Web publishing only supports full AOT mode (--profile aot).");
         if (options.NoJit || !string.IsNullOrWhiteSpace(options.PublicKeyPem))

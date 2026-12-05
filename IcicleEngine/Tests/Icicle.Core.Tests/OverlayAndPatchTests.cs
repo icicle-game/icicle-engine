@@ -110,15 +110,19 @@ public sealed class OverlayAndPatchTests
             ["a2.bin"] = "added-v2"u8.ToArray(),
         };
 
-        var overlay = new OverlayAssetSource(
+        var baseOnly = new OverlayAssetSource(
             "icicle.content",
             "Assets/",
             new ContentAssetLayer(baseManifest, f => Task.FromResult(baseBlobs[f])));
 
-        Assert.Equal("update-v1", Encoding.UTF8.GetString(await overlay.ReadAsync("update.txt")));
-        Assert.Equal("remove-v1", Encoding.UTF8.GetString(await overlay.ReadAsync("remove.txt")));
+        Assert.Equal("update-v1", Encoding.UTF8.GetString(await baseOnly.ReadAsync("update.txt")));
+        Assert.Equal("remove-v1", Encoding.UTF8.GetString(await baseOnly.ReadAsync("remove.txt")));
 
-        overlay.SetPatch(new ContentAssetLayer(patchManifest, f => Task.FromResult(patchBlobs[f])));
+        var overlay = new OverlayAssetSource(
+            "icicle.content",
+            "Assets/",
+            new ContentAssetLayer(baseManifest, f => Task.FromResult(baseBlobs[f])),
+            new ContentAssetLayer(patchManifest, f => Task.FromResult(patchBlobs[f])));
 
         Assert.Equal("keep-base", Encoding.UTF8.GetString(await overlay.ReadAsync("keep.txt")));
         Assert.Equal("update-v2", Encoding.UTF8.GetString(await overlay.ReadAsync("update.txt")));
@@ -195,5 +199,13 @@ public sealed class OverlayAndPatchTests
         Assert.True(parsed.IsEngineCompatible("1.4.0"));
         Assert.False(parsed.IsEngineCompatible("1.2.9"));
         Assert.False(parsed.IsEngineCompatible("1.4.1"));
+        Assert.False(PatchManifest.TryParseCoreSemVer("v1.3.0", out _));
+        Assert.False(PatchManifest.TryParseCoreSemVer("1.3", out _));
+
+        // Wrong JSON types on optional manifest fields fail closed instead of silently becoming null.
+        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"assemblies":123}"""));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"deleted":"not-array"}"""));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"game":42}"""));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"assetHashes":[]}"""));
     }
 }

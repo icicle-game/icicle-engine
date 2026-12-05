@@ -222,10 +222,9 @@ public sealed class CliProjectSession : IProjectSession
         var cliTarget = request.Target == EditorPublishTarget.Web
             ? CliPublishTarget.Web
             : CliPublishTarget.Desktop;
-        PublishProfile? profile = request.Profile switch
+        var profile = request.Profile switch
         {
-            null or "" => null,
-            "aot" or "release" => PublishProfile.Aot,
+            null or "" or "aot" => PublishProfile.Aot,
             "split" => PublishProfile.Split,
             var bad => throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
@@ -238,7 +237,6 @@ public sealed class CliProjectSession : IProjectSession
             OutDir = Path.GetFullPath(Expand(request.OutDir)),
             Name = request.Name,
             Bake = request.Bake ?? true,
-            Aot = profile != PublishProfile.Split,
             Profile = profile,
             EngineVersion = CliApp.VersionString(),
             Threads = request.Threads ?? false,

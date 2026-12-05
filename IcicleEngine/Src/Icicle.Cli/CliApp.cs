@@ -595,11 +595,11 @@ public static class CliApp
             _ => throw Launch.UsageError($"Unknown publish target \"{targetText}\"; use desktop or web."),
         };
 
-        var profileText = Launch.OneOf("profile", bag.GetString("profile"), ["aot", "split", "release"]);
+        var profileText = Launch.OneOf("profile", bag.GetString("profile"), ["aot", "split"]);
         var profile = profileText switch
         {
             "split" => PublishProfile.Split,
-            "aot" or "release" or null => PublishProfile.Aot,
+            "aot" or null => PublishProfile.Aot,
             _ => throw Launch.UsageError($"Unknown publish profile \"{profileText}\"; use aot or split."),
         };
         var noJit = bag.GetBool("no-jit");
@@ -641,7 +641,6 @@ public static class CliApp
             OutDir = outDir,
             Name = bag.GetString("name"),
             Bake = !bag.GetBool("no-bake"),
-            Aot = profile == PublishProfile.Aot,
             Profile = profile,
             NoJit = noJit,
             PublicKeyPem = publicKeyPem,

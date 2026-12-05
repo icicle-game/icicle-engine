@@ -208,7 +208,7 @@ public static class BundledPatchStore
         try
         {
             var effectiveManifest = AssetManifest.Merge(baseManifest, activePatch?.Manifest);
-            var baseLayer = new ContentAssetLayer(baseManifest, file => ReadVerifiedBlobAsync(baseContentFs, file, baseManifest.AssetHashes, required: false));
+            var baseLayer = new ContentAssetLayer(baseManifest, file => ReadVerifiedBlobAsync(baseContentFs, file, baseManifest.AssetHashes, required: true));
             ContentAssetLayer? patchLayer = activePatch is null
                 ? null
                 : new ContentAssetLayer(activePatch.Manifest, file => ReadVerifiedBlobAsync(activePatch.ContentFs, file, activePatch.Manifest.AssetHashes, required: true));

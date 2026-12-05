@@ -413,18 +413,13 @@ public static class Patch
         string curFile,
         IReadOnlyDictionary<string, string>? curHashes,
         string baseFile,
-        IReadOnlyDictionary<string, string>? baseHashes)
-    {
-        if (!string.Equals(curFile, baseFile, StringComparison.Ordinal))
-            return false;
-        if (curHashes is not null && baseHashes is not null &&
-            curHashes.TryGetValue(curFile, out var ch) &&
-            baseHashes.TryGetValue(baseFile, out var bh))
-        {
-            return string.Equals(ch, bh, StringComparison.OrdinalIgnoreCase);
-        }
-        return true;
-    }
+        IReadOnlyDictionary<string, string>? baseHashes) =>
+        string.Equals(curFile, baseFile, StringComparison.Ordinal) &&
+        curHashes is not null &&
+        baseHashes is not null &&
+        curHashes.TryGetValue(curFile, out var ch) &&
+        baseHashes.TryGetValue(baseFile, out var bh) &&
+        string.Equals(ch, bh, StringComparison.OrdinalIgnoreCase);
 
     private static string ResolveBaseManifestPath(string basePath)
     {

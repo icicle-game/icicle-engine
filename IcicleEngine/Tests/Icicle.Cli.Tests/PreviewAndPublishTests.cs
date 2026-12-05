@@ -318,7 +318,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = outDir,
             Name = "demo-app",
             Bake = true,
-            Aot = true,
+            Profile = PublishProfile.Aot,
             NativeBuildDir = fakeNativeDir,
             RunProcess = async (file, args, workDir, ct) =>
             {
@@ -735,7 +735,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             OutDir = Path.Combine(_tempRoot, "out-with-jolt-desk"),
             Name = "phys-desk",
             Bake = true,
-            Aot = true,
+            Profile = PublishProfile.Aot,
             NativeBuildDir = fakeNativeDir,
             RunProcess = async (_, args, workDir, ct) =>
             {

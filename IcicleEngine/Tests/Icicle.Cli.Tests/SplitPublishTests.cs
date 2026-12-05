@@ -175,7 +175,6 @@ public sealed class SplitPublishTests : IDisposable
             <Project Sdk="Microsoft.NET.Sdk">
               <ItemGroup>
                 <ProjectReference Include="{engineCore}" />
-                <ProjectReference Include="../../Src/Icicle.Render/Icicle.Render.csproj" />
                 <ProjectReference Include="../SharedLib/SharedLib.csproj" />
                 <ProjectReference Include="../SharedLib/MyAnalyzer.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
               </ItemGroup>
@@ -184,6 +183,17 @@ public sealed class SplitPublishTests : IDisposable
 
         var refs = Publish.DiscoverUserProjectReferences(projDir, repoRoot);
         Assert.Equal([Path.GetFullPath(utilCsproj), Path.GetFullPath(sharedCsproj)], refs);
+
+        // Broken engine-named relative ProjectReference fails closed instead of silently skipping by filename.
+        var brokenRefProj = CreateMinimalProject("broken-engine-ref");
+        File.WriteAllText(Path.Combine(brokenRefProj, "Broken.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <ItemGroup>
+                <ProjectReference Include="../../Src/Icicle.Render/Icicle.Render.csproj" />
+              </ItemGroup>
+            </Project>
+            """);
+        Assert.Throws<IcicleError>(() => Publish.DiscoverUserProjectReferences(brokenRefProj, repoRoot));
 
         // Reject DTD/XXE.
         var xxeProj = CreateMinimalProject("xxe-proj");
@@ -244,9 +254,9 @@ public sealed class SplitPublishTests : IDisposable
                     capturedGameCsproj = await File.ReadAllTextAsync(args[1], ct);
                     await File.WriteAllBytesAsync(Path.Combine(outDir, "SplitDemo.Game.dll"), pureIlDll, ct);
                     await File.WriteAllBytesAsync(Path.Combine(outDir, "SharedLogic.dll"), pureIlDll, ct);
-                    // Engine/BCL assemblies must be filtered out.
+                    // Only exact engine assemblies are excluded; non-engine Microsoft.* extensions are kept.
                     await File.WriteAllBytesAsync(Path.Combine(outDir, "Icicle.Core.dll"), pureIlDll, ct);
-                    await File.WriteAllBytesAsync(Path.Combine(outDir, "System.Runtime.dll"), pureIlDll, ct);
+                    await File.WriteAllBytesAsync(Path.Combine(outDir, "Microsoft.Custom.Ext.dll"), pureIlDll, ct);
                 }
                 else
                 {
@@ -280,10 +290,11 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Equal("SampleGame", manifest.GameEntry.Type);
         Assert.Equal("CreatePlugin", manifest.GameEntry.Member);
         Assert.NotNull(manifest.Assemblies);
-        Assert.Equal(2, manifest.Assemblies!.Count);
+        Assert.Equal(3, manifest.Assemblies!.Count);
         Assert.Equal($"{pureIlSha[..32]}.bin", manifest.Assemblies["SplitDemo.Game.dll"].File);
         Assert.Equal(pureIlSha, manifest.Assemblies["SplitDemo.Game.dll"].Sha256);
         Assert.True(manifest.Assemblies.ContainsKey("SharedLogic.dll"));
+        Assert.True(manifest.Assemblies.ContainsKey("Microsoft.Custom.Ext.dll"));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "content", $"{pureIlSha[..32]}.bin")));
 
         // Split rejects --no-bake.
@@ -353,12 +364,13 @@ public sealed class SplitPublishTests : IDisposable
             },
         };
 
-        // "release" stays a backward-compatible alias for "aot".
-        var (rcAlias, outAlias, _) = await RunCliAsync(
-            ["publish", projDir, "--profile", "release", "--name", "App", "--out", Path.Combine(_tempRoot, "r1")],
+        // Explicit --profile aot succeeds; removed legacy "release" alias is rejected.
+        var (rcAot, outAot, _) = await RunCliAsync(
+            ["publish", projDir, "--profile", "aot", "--name", "App", "--out", Path.Combine(_tempRoot, "r1")],
             opts);
-        Assert.Equal(0, rcAlias);
-        Assert.Equal("aot", JsonNode.Parse(outAlias)?["profile"]?.GetValue<string>());
+        Assert.Equal(0, rcAot);
+        Assert.Equal("aot", JsonNode.Parse(outAot)?["profile"]?.GetValue<string>());
+        Assert.NotEqual(0, (await RunCliAsync(["publish", projDir, "--profile", "release"], opts)).Code);
 
         // Split accepts --no-jit, --pub-key, --rid.
         var (rcSplit, outSplit, _) = await RunCliAsync(

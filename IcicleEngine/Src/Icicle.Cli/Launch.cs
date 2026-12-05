@@ -245,7 +245,7 @@ public static partial class Launch
     public static IReadOnlyList<FlagSpec> PublishFlags { get; } =
     [
         new("target", "desktop or web; desktop by default", "<desktop|web>"),
-        new("profile", "aot (full AOT, default; accepts release alias) or split (desktop only: R2R engine + pure-IL game DLL in content/)", "<aot|split>"),
+        new("profile", "aot (full AOT, default) or split (desktop only: R2R engine + pure-IL game DLL in content/)", "<aot|split>"),
         new("out", "Where to write the published bundle; <projectDir>/release by default", "<dir>"),
         new("name", "Name of the published bundle; the Project folder name by default", "<name>"),
         new("rid", "Target runtime identifier for desktop bundles (e.g. linux-x64, win-x64, ios-arm64)", "<rid>"),

@@ -90,18 +90,18 @@ public sealed partial record PatchManifest(
         version = default;
         if (string.IsNullOrWhiteSpace(text)) return false;
         var span = text.AsSpan().Trim();
-        if (span.StartsWith("v", StringComparison.OrdinalIgnoreCase))
-            span = span[1..];
         var cut = span.IndexOfAny('-', '+');
         if (cut >= 0) span = span[..cut];
         var p1 = span.IndexOf('.');
         if (p1 <= 0) return false;
         var rest = span[(p1 + 1)..];
         var p2 = rest.IndexOf('.');
+        if (p2 <= 0) return false;
         ReadOnlySpan<char> majorSpan = span[..p1];
-        ReadOnlySpan<char> minorSpan = p2 < 0 ? rest : rest[..p2];
-        ReadOnlySpan<char> patchSpan = p2 < 0 ? "0".AsSpan() : rest[(p2 + 1)..];
-        if (!int.TryParse(majorSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var major) ||
+        ReadOnlySpan<char> minorSpan = rest[..p2];
+        ReadOnlySpan<char> patchSpan = rest[(p2 + 1)..];
+        if (patchSpan.Length == 0 ||
+            !int.TryParse(majorSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var major) ||
             !int.TryParse(minorSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var minor) ||
             !int.TryParse(patchSpan, NumberStyles.None, CultureInfo.InvariantCulture, out var patch))
         {

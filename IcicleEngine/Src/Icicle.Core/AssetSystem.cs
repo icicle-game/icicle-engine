@@ -428,18 +428,33 @@ public sealed partial record AssetManifest(
         var assets = ReadPathMap(assetsObj, validateValues: true);
         var ids = ReadPathMap(idsObj, validateValues: false);
         string? game = null;
-        if (JsonSchemaValidator.TryGetString(root["game"], out var g))
+        if (root["game"] is { } gameNode)
         {
-            if (!IsSafeManifestPath(g, allowSubAsset: false))
-                throw new FormatException($"Invalid game path \"{g}\" in Asset Manifest.");
+            if (!JsonSchemaValidator.TryGetString(gameNode, out var g) || !IsSafeManifestPath(g, allowSubAsset: false))
+                throw new FormatException("Invalid \"game\" field in Asset Manifest.");
             game = g;
         }
-        var chunks = root["chunks"] is JsonObject chunksObj ? ReadPathMap(chunksObj, validateValues: true) : null;
-        var assemblies = root["assemblies"] is JsonObject asmObj ? ReadAssemblies(asmObj) : null;
-        var gameEntry = root["gameEntry"] is JsonObject entryObj ? ReadGameEntry(entryObj) : null;
-        var deleted = root["deleted"] is JsonArray delArr ? ReadDeleted(delArr) : null;
-        var assetHashes = root["assetHashes"] is JsonObject hashObj ? ReadAssetHashes(hashObj) : null;
+        var chunks = ReadOptionalObject(root, "chunks", static o => ReadPathMap(o, validateValues: true));
+        var assemblies = ReadOptionalObject(root, "assemblies", ReadAssemblies);
+        var gameEntry = ReadOptionalObject(root, "gameEntry", ReadGameEntry);
+        string[]? deleted = null;
+        if (root["deleted"] is { } delNode)
+        {
+            if (delNode is not JsonArray delArr)
+                throw new FormatException("Invalid \"deleted\" field in Asset Manifest (expected array).");
+            deleted = ReadDeleted(delArr);
+        }
+        var assetHashes = ReadOptionalObject(root, "assetHashes", ReadAssetHashes);
         return new AssetManifest(format, assets, ids, game, chunks, assemblies, gameEntry, deleted, assetHashes);
+    }
+
+    private static T? ReadOptionalObject<T>(JsonObject root, string field, Func<JsonObject, T> parse) where T : class
+    {
+        if (root[field] is not { } node)
+            return null;
+        if (node is not JsonObject obj)
+            throw new FormatException($"Invalid \"{field}\" field in Asset Manifest (expected object).");
+        return parse(obj);
     }
 
     /// <summary>Merges a patch manifest over a base manifest, applying <see cref="Deleted"/> tombstones.</summary>
@@ -688,7 +703,7 @@ public sealed class ContentAssetLayer
 public sealed class OverlayAssetSource : IAssetSource
 {
     private readonly ContentAssetLayer _baseLayer;
-    private ContentAssetLayer? _patchLayer;
+    private readonly ContentAssetLayer? _patchLayer;
 
     public OverlayAssetSource(string id, string prefix, ContentAssetLayer baseLayer, ContentAssetLayer? patchLayer = null)
     {
@@ -701,20 +716,15 @@ public sealed class OverlayAssetSource : IAssetSource
     public string Id { get; }
     public string Prefix { get; }
     public bool IsBaked => true;
-    public ContentAssetLayer? CurrentPatch => Volatile.Read(ref _patchLayer);
-
-    /// <summary>Atomically swaps or clears the active patch layer.</summary>
-    public void SetPatch(ContentAssetLayer? patchLayer) => Volatile.Write(ref _patchLayer, patchLayer);
 
     public Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
     {
         var key = Prefix + relativePath;
-        var patch = Volatile.Read(ref _patchLayer);
-        if (patch is not null)
+        if (_patchLayer is not null)
         {
-            if (patch.Manifest.Assets.TryGetValue(key, out var patchedFile))
-                return patch.ReadFile(patchedFile);
-            if (patch.IsDeleted(key))
+            if (_patchLayer.Manifest.Assets.TryGetValue(key, out var patchedFile))
+                return _patchLayer.ReadFile(patchedFile);
+            if (_patchLayer.IsDeleted(key))
                 return Task.FromException<byte[]>(new NotFoundError($"No packaged content for \"{key}\"."));
         }
         if (!_baseLayer.Manifest.Assets.TryGetValue(key, out var baseFile))
@@ -725,12 +735,11 @@ public sealed class OverlayAssetSource : IAssetSource
     public async Task<byte[]?> ReadChunkAsync(string relativePath, CancellationToken cancellationToken = default)
     {
         var key = Prefix + relativePath;
-        var patch = Volatile.Read(ref _patchLayer);
-        if (patch is not null)
+        if (_patchLayer is not null)
         {
-            if (patch.Manifest.Chunks is { } pc && pc.TryGetValue(key, out var patchedChunk))
-                return await patch.ReadFile(patchedChunk).ConfigureAwait(false);
-            if (patch.IsDeleted(key))
+            if (_patchLayer.Manifest.Chunks is { } pc && pc.TryGetValue(key, out var patchedChunk))
+                return await _patchLayer.ReadFile(patchedChunk).ConfigureAwait(false);
+            if (_patchLayer.IsDeleted(key))
                 return null;
         }
         var chunks = _baseLayer.Manifest.Chunks;
@@ -740,17 +749,16 @@ public sealed class OverlayAssetSource : IAssetSource
 
     public Task<IReadOnlyList<string>> ListAsync(CancellationToken cancellationToken = default)
     {
-        var patch = Volatile.Read(ref _patchLayer);
         var set = new SortedSet<string>(StringComparer.Ordinal);
         foreach (var key in _baseLayer.Manifest.Assets.Keys)
         {
             if (!key.StartsWith(Prefix, StringComparison.Ordinal) || key.Contains('#')) continue;
-            if (patch is not null && patch.IsDeleted(key)) continue;
+            if (_patchLayer is not null && _patchLayer.IsDeleted(key)) continue;
             set.Add(key[Prefix.Length..]);
         }
-        if (patch is not null)
+        if (_patchLayer is not null)
         {
-            foreach (var key in patch.Manifest.Assets.Keys)
+            foreach (var key in _patchLayer.Manifest.Assets.Keys)
             {
                 if (!key.StartsWith(Prefix, StringComparison.Ordinal) || key.Contains('#')) continue;
                 set.Add(key[Prefix.Length..]);
@@ -761,17 +769,16 @@ public sealed class OverlayAssetSource : IAssetSource
 
     public IEnumerable<(string Path, string Id)> GetIds(IReadOnlyList<string> authoredEndings)
     {
-        var patch = Volatile.Read(ref _patchLayer);
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (k, v) in _baseLayer.Manifest.Ids)
         {
             if (!k.StartsWith(Prefix, StringComparison.Ordinal)) continue;
-            if (patch is not null && patch.IsDeleted(k)) continue;
+            if (_patchLayer is not null && _patchLayer.IsDeleted(k)) continue;
             map[k[Prefix.Length..]] = v;
         }
-        if (patch is not null)
+        if (_patchLayer is not null)
         {
-            foreach (var (k, v) in patch.Manifest.Ids)
+            foreach (var (k, v) in _patchLayer.Manifest.Ids)
             {
                 if (!k.StartsWith(Prefix, StringComparison.Ordinal)) continue;
                 map[k[Prefix.Length..]] = v;
