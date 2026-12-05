@@ -680,6 +680,7 @@ public sealed class NativeHostTests : IDisposable
 
         // GET /__icicle/apps lists main (game) and editor (editor).
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+        http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.AuthToken);
         var appsUrl = server.Url.Replace("/__icicle/rpc", "/__icicle/apps", StringComparison.Ordinal);
         var appsJson = JsonNode.Parse(await http.GetStringAsync(appsUrl))!.AsArray();
         Assert.Equal(2, appsJson.Count);

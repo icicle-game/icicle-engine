@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -11,12 +13,16 @@ namespace Icicle.IO;
 /// <summary>Options for <see cref="EndpointFileHandle"/>.</summary>
 public sealed record EndpointFileOptions(Action<Exception>? OnError = null);
 
+/// <summary>Resolved HTTP RPC endpoint URL and optional Bearer authentication token.</summary>
+public sealed record ResolvedEndpoint(string Url, string? Token);
+
 /// <summary>
 /// Manages a Project's <c>.icicle/endpoint.json</c> with serialized atomic writes, auto-URL
 /// resolution, and ownership-checked cleanup on close.
 /// </summary>
 public sealed partial class EndpointFileHandle : IAsyncDisposable
 {
+    private const UnixFileMode EndpointFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const string DisconnectedHint =
         "Start the Editor, a dev server or icicle serve --http on the Project, or give the url.";
 
@@ -29,7 +35,6 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
     };
 
     private readonly RootFs _fs;
-    private readonly string _file;
     private readonly Action<Exception>? _onError;
     private readonly Lock _sync = new();
     private string? _currentUrl;
@@ -41,12 +46,15 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
         ArgumentException.ThrowIfNullOrEmpty(root);
         var top = Path.GetFullPath(root);
         _fs = new RootFs(top, new RootFsOptions(Label: "Project root"));
-        _file = Path.Combine(top, EndpointFile.EndpointFileName);
         _onError = options?.OnError;
     }
 
     [GeneratedRegex(@"^auto(/.*)?$")]
     private static partial Regex AutoUrlRegex();
+
+    /// <summary>Generates a 256-bit cryptographically random Bearer token as 64 lowercase hex characters.</summary>
+    public static string GenerateAuthToken() =>
+        Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 
     /// <summary>Creates an <see cref="EndpointFileHandle"/> for the Project at <paramref name="root"/>.</summary>
     public static EndpointFileHandle Create(string root, EndpointFileOptions? options = null) =>
@@ -64,17 +72,56 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(url);
         ArgumentException.ThrowIfNullOrEmpty(project);
 
-        var match = AutoUrlRegex().Match(url);
-        if (!match.Success)
+        if (!AutoUrlRegex().IsMatch(url))
             return url;
 
-        var file = Path.Combine(Path.GetFullPath(project), EndpointFile.EndpointFileName);
+        var resolved = await ResolveEndpointAsync(url, project, cancellationToken).ConfigureAwait(false);
+        return resolved.Url;
+    }
+
+    /// <summary>
+    /// Resolves <c>auto</c> or <c>auto/&lt;appId&gt;</c> via <see cref="RootFs"/>, validating the stored URL is a local
+    /// <c>http</c> endpoint and returning any stored Bearer token. For explicit URLs, attaches the stored token only
+    /// when scheme, host, port, and RPC path match <c>.icicle/endpoint.json</c>.
+    /// </summary>
+    public static async Task<ResolvedEndpoint> ResolveEndpointAsync(
+        string url,
+        string project,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        ArgumentException.ThrowIfNullOrEmpty(project);
+
+        var top = Path.GetFullPath(project);
+        var fs = new RootFs(top, new RootFsOptions(Label: "Project root"));
+        var match = AutoUrlRegex().Match(url);
+        if (!match.Success)
+        {
+            var matchedToken = await TryReadMatchingTokenAsync(fs, url, cancellationToken).ConfigureAwait(false);
+            return new ResolvedEndpoint(url, matchedToken);
+        }
+
+        var suffix = string.Empty;
+        if (match.Groups[1].Success)
+        {
+            var appId = match.Groups[1].Value[1..];
+            if (!LocalInspectionHttp.IsValidAppId(appId))
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.InvalidInput,
+                    $"Invalid App id \"{appId}\" in endpoint url \"{url}\".");
+            }
+            suffix = $"/{appId}";
+        }
+
+        var file = Path.Combine(top, EndpointFile.EndpointFileName);
         string text;
         try
         {
-            text = await File.ReadAllTextAsync(file, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+            var raw = await fs.ReadAsync(EndpointFile.EndpointFileName, cancellationToken).ConfigureAwait(false);
+            text = DecodeUtf8(raw);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotFoundError or ArgumentOutOfRangeException)
         {
             throw new IcicleError(
                 IcicleErrorCodes.Disconnected,
@@ -83,8 +130,8 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
                 innerException: ex);
         }
 
-        var baseUrl = ParseEndpointUrl(text);
-        if (baseUrl is null)
+        var parsed = ParseEndpoint(text);
+        if (parsed is null)
         {
             throw new IcicleError(
                 IcicleErrorCodes.Disconnected,
@@ -92,17 +139,20 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
                 hint: DisconnectedHint);
         }
 
-        var suffix = match.Groups[1].Success ? match.Groups[1].Value : string.Empty;
-        return $"{baseUrl}{suffix}";
+        return new ResolvedEndpoint($"{parsed.Url}{suffix}", parsed.Token);
     }
 
-    /// <summary>Atomically writes the Endpoint File, serialized strictly in call order.</summary>
-    public Task WriteAsync(string url, IReadOnlyList<string> apps, CancellationToken cancellationToken = default)
+    /// <summary>Atomically writes the Endpoint File (owner-only <c>0600</c> on Unix), serialized strictly in call order.</summary>
+    public Task WriteAsync(
+        string url,
+        IReadOnlyList<string> apps,
+        CancellationToken cancellationToken = default,
+        string? token = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(url);
         ArgumentNullException.ThrowIfNull(apps);
 
-        var bytes = SerializeRecord(url, apps);
+        var bytes = SerializeRecord(url, apps, token);
         lock (_sync)
         {
             if (_closed)
@@ -142,7 +192,8 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
         string now;
         try
         {
-            now = await File.ReadAllTextAsync(_file, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+            var raw = await _fs.ReadAsync(EndpointFile.EndpointFileName, cancellationToken).ConfigureAwait(false);
+            now = DecodeUtf8(raw);
         }
         catch
         {
@@ -153,7 +204,7 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
         {
             try
             {
-                File.Delete(_file);
+                File.Delete(_fs.Inside(EndpointFile.EndpointFileName));
             }
             catch
             {
@@ -172,7 +223,11 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
             if (_closed)
                 return;
         }
-        await _fs.WriteAsync(EndpointFile.EndpointFileName, bytes, cancellationToken).ConfigureAwait(false);
+        await AtomicFile.WriteWholeAsync(
+            _fs.Inside(EndpointFile.EndpointFileName),
+            bytes,
+            cancellationToken,
+            unixCreateMode: EndpointFileMode).ConfigureAwait(false);
     }
 
     private static async Task CatchToHandlerAsync(Task task, Action<Exception> onError)
@@ -199,7 +254,73 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
         }
     }
 
-    private static string? ParseEndpointUrl(string text)
+    private static async Task<string?> TryReadMatchingTokenAsync(
+        RootFs fs,
+        string explicitUrl,
+        CancellationToken cancellationToken)
+    {
+        if (!TryParseLocalHttpUri(explicitUrl, out var targetUri))
+            return null;
+
+        byte[] raw;
+        try
+        {
+            raw = await fs.ReadAsync(EndpointFile.EndpointFileName, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotFoundError or ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+
+        var parsed = ParseEndpoint(DecodeUtf8(raw));
+        if (parsed?.Token is null || !TryParseLocalHttpUri(parsed.Url, out var baseUri))
+            return null;
+
+        if (!string.Equals(targetUri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) ||
+            targetUri.Port != baseUri.Port)
+        {
+            return null;
+        }
+
+        var basePath = baseUri.AbsolutePath.TrimEnd('/');
+        var targetPath = targetUri.AbsolutePath;
+        var pathMatches = string.Equals(targetPath, basePath, StringComparison.Ordinal) ||
+            (targetPath.Length > basePath.Length &&
+             targetPath.StartsWith(basePath, StringComparison.Ordinal) &&
+             targetPath[basePath.Length] == '/');
+        return pathMatches ? parsed.Token : null;
+    }
+
+    private static string DecodeUtf8(byte[] raw)
+    {
+        var span = raw.AsSpan();
+        if (span.StartsWith(Encoding.UTF8.Preamble))
+            span = span[Encoding.UTF8.Preamble.Length..];
+        return Encoding.UTF8.GetString(span);
+    }
+
+    private static bool TryParseLocalHttpUri([NotNullWhen(true)] string? value, [NotNullWhen(true)] out Uri? uri)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(value) || value.IndexOfAny(['?', '#']) >= 0)
+            return false;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var parsed))
+            return false;
+        if (!string.Equals(parsed.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) ||
+            !string.IsNullOrEmpty(parsed.UserInfo) ||
+            !string.IsNullOrEmpty(parsed.Query) ||
+            !string.IsNullOrEmpty(parsed.Fragment) ||
+            !LocalInspectionHttp.IsLocalHostname(parsed.Host))
+        {
+            return false;
+        }
+        uri = parsed;
+        return true;
+    }
+
+    private static string? ParseEndpointUrl(string text) => ParseEndpoint(text)?.Url;
+
+    private static ResolvedEndpoint? ParseEndpoint(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
             return null;
@@ -207,13 +328,27 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
         try
         {
             using var doc = JsonDocument.Parse(text);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                doc.RootElement.TryGetProperty("url", out var prop) &&
-                prop.ValueKind == JsonValueKind.String)
+            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
+                !doc.RootElement.TryGetProperty("url", out var prop) ||
+                prop.ValueKind != JsonValueKind.String)
             {
-                var value = prop.GetString();
-                return !string.IsNullOrEmpty(value) ? value : null;
+                return null;
             }
+
+            var value = prop.GetString();
+            if (!TryParseLocalHttpUri(value, out _))
+                return null;
+
+            string? token = null;
+            if (doc.RootElement.TryGetProperty("token", out var tokenProp) &&
+                tokenProp.ValueKind == JsonValueKind.String)
+            {
+                var t = tokenProp.GetString();
+                if (!string.IsNullOrEmpty(t))
+                    token = t;
+            }
+
+            return new ResolvedEndpoint(value, token);
         }
         catch (JsonException)
         {
@@ -223,14 +358,16 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
         return null;
     }
 
-    private static byte[] SerializeRecord(string url, IReadOnlyList<string> apps)
+    private static byte[] SerializeRecord(string url, IReadOnlyList<string> apps, string? token)
     {
-        var buffer = new ArrayBufferWriter<byte>(192);
+        var buffer = new ArrayBufferWriter<byte>(256);
         using (var writer = new Utf8JsonWriter(buffer, IndentedWriterOptions))
         {
             writer.WriteStartObject();
             writer.WriteString("format", EndpointFile.CurrentFormat);
             writer.WriteString("url", url);
+            if (!string.IsNullOrEmpty(token))
+                writer.WriteString("token", token);
             writer.WriteStartArray("apps");
             foreach (var app in apps)
                 writer.WriteStringValue(app);

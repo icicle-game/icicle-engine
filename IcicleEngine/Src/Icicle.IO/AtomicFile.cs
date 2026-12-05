@@ -23,7 +23,8 @@ public static partial class AtomicFile
     public static async Task WriteWholeAsync(
         string file,
         ReadOnlyMemory<byte> bytes,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        UnixFileMode? unixCreateMode = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(file);
         var parent = Path.GetDirectoryName(file);
@@ -33,7 +34,24 @@ public static partial class AtomicFile
         var temp = $"{file}.{Guid.NewGuid():D}.tmp";
         try
         {
-            await File.WriteAllBytesAsync(temp, bytes, cancellationToken).ConfigureAwait(false);
+            if (unixCreateMode is { } mode && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+            {
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    Options = FileOptions.Asynchronous | FileOptions.SequentialScan,
+                    UnixCreateMode = mode,
+                    PreallocationSize = bytes.Length,
+                };
+                await using var stream = new FileStream(temp, options);
+                await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await File.WriteAllBytesAsync(temp, bytes, cancellationToken).ConfigureAwait(false);
+            }
             File.Move(temp, file, overwrite: true);
         }
         catch
