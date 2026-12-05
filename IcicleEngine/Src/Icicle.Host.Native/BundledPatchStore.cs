@@ -8,11 +8,11 @@ using Icicle.IO;
 
 namespace Icicle.Host.Native;
 
-/// <summary>Options for opening a split-mode published bundle with optional signed patch overlay and crash rollback.</summary>
+/// <summary>Options for opening a split-mode published bundle with optional signed patch overlay.</summary>
 public sealed record SplitBundleOptions
 {
     public required string BundleDir { get; init; }
-    /// <summary>Writable directory containing installed patches (<c>active.json</c>, <c>state.json</c>, <c>&lt;ver&gt;/</c>). Defaults to <c>&lt;BundleDir&gt;/patches</c>.</summary>
+    /// <summary>Directory containing installed patches (<c>active.json</c>, <c>&lt;ver&gt;/</c>). Defaults to <c>&lt;BundleDir&gt;/patches</c>.</summary>
     public string? PatchDir { get; init; }
     public required string EngineVersion { get; init; }
     /// <summary>Optional ECDSA NIST P-256 public key PEM. When supplied, all external patches require a valid <c>patch.json.sig</c>.</summary>
@@ -23,11 +23,10 @@ public sealed record SplitBundleOptions
     public Func<bool>? IsDynamicCodeCompiled { get; init; }
 }
 
-/// <summary>Opened split-mode bundle with overlaid baked asset plugin, loaded pure-IL game plugin, and boot-health commitment.</summary>
+/// <summary>Opened split-mode bundle with overlaid content asset plugin and loaded pure-IL game plugin.</summary>
 public sealed class OpenedSplitBundle : IDisposable
 {
     private readonly LoadedSplitGame _loadedGame;
-    private readonly Func<CancellationToken, Task> _markHealthy;
 
     internal OpenedSplitBundle(
         OpenedProject project,
@@ -36,9 +35,7 @@ public sealed class OpenedSplitBundle : IDisposable
         IReadOnlyList<OverlayAssetSource> sources,
         string? startSceneFile,
         string? startSceneAssetPath,
-        string? activePatchVersion,
-        string? rolledBackFrom,
-        Func<CancellationToken, Task> markHealthy)
+        string? activePatchVersion)
     {
         Project = project;
         _loadedGame = loadedGame;
@@ -48,8 +45,6 @@ public sealed class OpenedSplitBundle : IDisposable
         StartSceneFile = startSceneFile;
         StartSceneAssetPath = startSceneAssetPath;
         ActivePatchVersion = activePatchVersion;
-        RolledBackFrom = rolledBackFrom;
-        _markHealthy = markHealthy;
     }
 
     public OpenedProject Project { get; }
@@ -60,7 +55,6 @@ public sealed class OpenedSplitBundle : IDisposable
     public string? StartSceneFile { get; }
     public string? StartSceneAssetPath { get; }
     public string? ActivePatchVersion { get; }
-    public string? RolledBackFrom { get; }
 
     /// <summary>Reads and parses a Scene document directly through the SHA-256 verified overlay sources (patch-first, works with external patch directories).</summary>
     public async Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default)
@@ -86,28 +80,18 @@ public sealed class OpenedSplitBundle : IDisposable
             async () => Encoding.UTF8.GetString(await matched.ReadAsync(rel, cancellationToken).ConfigureAwait(false))).ConfigureAwait(false);
     }
 
-    /// <summary>Resets the startup crash counter for the active patch once the host reaches a healthy state.</summary>
-    public Task MarkBootHealthyAsync(CancellationToken cancellationToken = default) =>
-        _markHealthy(cancellationToken);
-
     public void Dispose() => _loadedGame.Dispose();
 }
 
 /// <summary>
 /// Manages root-confined, SHA-256 and ECDSA P-256 verified incremental patches (assets + pure-IL customer assemblies)
-/// with atomic activation and automatic crash rollback.
+/// with fail-closed verification and explicit activation.
 /// </summary>
 public static class BundledPatchStore
 {
-    /// <summary>Maximum consecutive unconfirmed boots before a patch automatically rolls back.</summary>
-    public const int MaxBootAttempts = 2;
-
     private const string ActiveFileName = "active.json";
-    private const string StateFileName = "state.json";
     private const int MaxCopyDepth = 32;
 
-    private sealed record ActiveSlot(string? Version, string? Previous);
-    private sealed record BootState(string? Version, int BootAttempts);
     private sealed record VerifiedPatch(PatchManifest Meta, AssetManifest Manifest, RootFs ContentFs);
 
     /// <summary>
@@ -150,13 +134,7 @@ public static class BundledPatchStore
             var targetDir = patchFs.Inside(targetName);
             ReplaceDirectoryWithBackup(stagingDir, targetDir, patchFs.Inside($"backup-{Guid.NewGuid():N}"));
 
-            var currentActive = await TryReadActiveAsync(patchFs, cancellationToken).ConfigureAwait(false);
-            var prev = currentActive?.Version is { Length: > 0 } cur && !string.Equals(cur, targetName, StringComparison.Ordinal)
-                ? cur
-                : currentActive?.Previous;
-
-            await WriteActiveAsync(patchFs, new ActiveSlot(targetName, prev), cancellationToken).ConfigureAwait(false);
-            await WriteStateAsync(patchFs, new BootState(targetName, 0), cancellationToken).ConfigureAwait(false);
+            await WriteActiveVersionAsync(patchFs, targetName, cancellationToken).ConfigureAwait(false);
             return verified.Meta;
         }
         finally
@@ -169,9 +147,23 @@ public static class BundledPatchStore
         }
     }
 
+    /// <summary>Explicitly clears <c>active.json</c> so the next boot loads the base bundle.</summary>
+    public static Task ClearActivePatchAsync(string patchRootDir, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(patchRootDir);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!Directory.Exists(patchRootDir))
+            return Task.CompletedTask;
+        var patchFs = new RootFs(patchRootDir, new RootFsOptions("patches"));
+        var activePath = patchFs.Inside(ActiveFileName);
+        if (File.Exists(activePath))
+            File.Delete(activePath);
+        return Task.CompletedTask;
+    }
+
     /// <summary>
-    /// Opens a split-mode bundle, verifying and overlaying the active patch (if any) and automatically rolling back
-    /// to the previous patch or base bundle when verification/load fails or startup crash count reaches <see cref="MaxBootAttempts"/>.
+    /// Opens a split-mode bundle, strictly verifying and overlaying the active patch (if any).
+    /// Fails closed on any missing, corrupted, untrusted, or incompatible active patch instead of downgrading silently.
     /// </summary>
     public static async Task<OpenedSplitBundle> OpenSplitBundleAsync(
         SplitBundleOptions options,
@@ -192,84 +184,21 @@ public static class BundledPatchStore
             ? Path.Combine(bundleDir, "patches")
             : Path.GetFullPath(options.PatchDir);
         RootFs? patchFs = Directory.Exists(patchDir) ? new RootFs(patchDir, new RootFsOptions("patches")) : null;
+        var activeVer = patchFs is not null
+            ? await ReadActiveVersionAsync(patchFs, cancellationToken).ConfigureAwait(false)
+            : null;
 
-        string? rolledBackFrom = null;
         VerifiedPatch? activePatch = null;
-        LoadedSplitGame? loadedGame = null;
-        ActiveSlot? active = patchFs is not null ? await TryReadActiveAsync(patchFs, cancellationToken).ConfigureAwait(false) : null;
-        BootState? state = patchFs is not null ? await TryReadStateAsync(patchFs, cancellationToken).ConfigureAwait(false) : null;
-
-        var candidates = new List<string>(2);
-        if (active?.Version is { Length: > 0 } primaryVer)
+        LoadedSplitGame loadedGame;
+        if (patchFs is not null && activeVer is not null)
         {
-            if (state is not null &&
-                string.Equals(state.Version, primaryVer, StringComparison.Ordinal) &&
-                state.BootAttempts >= MaxBootAttempts)
-            {
-                rolledBackFrom = primaryVer;
-                if (active.Previous is { Length: > 0 } prevVer && !string.Equals(prevVer, primaryVer, StringComparison.Ordinal))
-                {
-                    candidates.Add(prevVer);
-                    await WriteActiveAsync(patchFs!, new ActiveSlot(prevVer, null), cancellationToken).ConfigureAwait(false);
-                    await WriteStateAsync(patchFs!, new BootState(prevVer, 0), cancellationToken).ConfigureAwait(false);
-                    state = new BootState(prevVer, 0);
-                }
-                else
-                {
-                    await WriteActiveAsync(patchFs!, new ActiveSlot(null, null), cancellationToken).ConfigureAwait(false);
-                    await WriteStateAsync(patchFs!, new BootState(null, 0), cancellationToken).ConfigureAwait(false);
-                }
-            }
-            else
-            {
-                candidates.Add(primaryVer);
-                if (active.Previous is { Length: > 0 } prevVer && !string.Equals(prevVer, primaryVer, StringComparison.Ordinal))
-                    candidates.Add(prevVer);
-            }
+            activePatch = await VerifyPatchAsync(patchFs, activeVer, baseManifest, options.EngineVersion, options.PublicKeyPem, cancellationToken).ConfigureAwait(false);
+            var merged = AssetManifest.Merge(baseManifest, activePatch.Manifest);
+            var asmBytes = await ReadMergedAssembliesAsync(baseContentFs, activePatch.Manifest, activePatch.ContentFs, merged, cancellationToken).ConfigureAwait(false);
+            var entry = merged.GameEntry ?? throw new InvalidDataException("Split bundle manifest is missing gameEntry.");
+            loadedGame = SplitGameLoader.Load(asmBytes, entry, options.NoJit, options.IsDynamicCodeCompiled);
         }
-
-        if (patchFs is not null)
-        {
-            foreach (var ver in candidates)
-            {
-                try
-                {
-                    var verified = await VerifyPatchAsync(patchFs, ver, baseManifest, options.EngineVersion, options.PublicKeyPem, cancellationToken).ConfigureAwait(false);
-                    var nextAttempts = state is not null && string.Equals(state.Version, ver, StringComparison.Ordinal)
-                        ? state.BootAttempts + 1
-                        : 1;
-                    await WriteStateAsync(patchFs, new BootState(ver, nextAttempts), cancellationToken).ConfigureAwait(false);
-
-                    var merged = AssetManifest.Merge(baseManifest, verified.Manifest);
-                    var asmBytes = await ReadMergedAssembliesAsync(baseContentFs, verified.Manifest, verified.ContentFs, merged, cancellationToken).ConfigureAwait(false);
-                    var entry = merged.GameEntry ?? throw new InvalidDataException("Split bundle manifest is missing gameEntry.");
-                    loadedGame = SplitGameLoader.Load(asmBytes, entry, options.NoJit, options.IsDynamicCodeCompiled);
-                    activePatch = verified;
-
-                    if (rolledBackFrom is not null)
-                    {
-                        var remainingPrev = candidates.Count > 1 && !string.Equals(candidates[^1], ver, StringComparison.Ordinal) ? candidates[^1] : null;
-                        await WriteActiveAsync(patchFs, new ActiveSlot(ver, remainingPrev), cancellationToken).ConfigureAwait(false);
-                    }
-                    break;
-                }
-                catch (Exception ex) when (ex is InvalidDataException or FormatException or JsonException or ArgumentOutOfRangeException or NotFoundError or IOException or CryptographicException)
-                {
-                    rolledBackFrom ??= ver;
-                    loadedGame?.Dispose();
-                    loadedGame = null;
-                    activePatch = null;
-                }
-            }
-
-            if (activePatch is null && rolledBackFrom is not null)
-            {
-                await WriteActiveAsync(patchFs, new ActiveSlot(null, null), cancellationToken).ConfigureAwait(false);
-                await WriteStateAsync(patchFs, new BootState(null, 0), cancellationToken).ConfigureAwait(false);
-            }
-        }
-
-        if (loadedGame is null)
+        else
         {
             var entry = baseManifest.GameEntry ?? throw new InvalidDataException("Split bundle base manifest is missing gameEntry.");
             var baseAsms = await ReadMergedAssembliesAsync(baseContentFs, null, null, baseManifest, cancellationToken).ConfigureAwait(false);
@@ -299,14 +228,6 @@ public static class BundledPatchStore
                 baked: true).ConfigureAwait(false);
             var startScene = await opened.GetStartScenePathAsync().ConfigureAwait(false);
             var startSceneFile = startScene is null ? null : GameLoader.SceneFileOf(opened, startScene);
-            var activeVersion = activePatch?.Meta.PatchVersion;
-
-            async Task MarkHealthyAsync(CancellationToken ct)
-            {
-                if (patchFs is not null && activeVersion is not null)
-                    await WriteStateAsync(patchFs, new BootState(activeVersion, 0), ct).ConfigureAwait(false);
-            }
-
             return new OpenedSplitBundle(
                 opened,
                 loadedGame,
@@ -314,9 +235,7 @@ public static class BundledPatchStore
                 sources,
                 startSceneFile,
                 startScene,
-                activeVersion,
-                rolledBackFrom,
-                MarkHealthyAsync);
+                activePatch?.Meta.PatchVersion);
         }
         catch
         {
@@ -479,62 +398,40 @@ public static class BundledPatchStore
         return CryptographicOperations.FixedTimeEquals(actual, expected);
     }
 
-    private static async Task<ActiveSlot?> TryReadActiveAsync(RootFs patchFs, CancellationToken ct)
+    private static async Task<string?> ReadActiveVersionAsync(RootFs patchFs, CancellationToken ct)
     {
+        byte[] bytes;
         try
         {
-            var raw = Encoding.UTF8.GetString(await patchFs.ReadAsync(ActiveFileName, ct).ConfigureAwait(false));
-            if (JsonNode.Parse(raw) is not JsonObject obj) return null;
-            string? ver = TryGetString(obj["version"], out var v) && PatchManifest.IsSafeVersion(v) ? v : null;
-            string? prev = TryGetString(obj["previous"], out var p) && PatchManifest.IsSafeVersion(p) ? p : null;
-            return new ActiveSlot(ver, prev);
+            bytes = await patchFs.ReadAsync(ActiveFileName, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (NotFoundError)
         {
             return null;
         }
+
+        JsonObject obj;
+        try
+        {
+            obj = JsonNode.Parse(Encoding.UTF8.GetString(bytes)) as JsonObject
+                ?? throw new InvalidDataException($"Invalid {ActiveFileName}: expected a JSON object.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidDataException($"Invalid {ActiveFileName}: {ex.Message}", ex);
+        }
+
+        if (obj["version"] is null)
+            return null;
+        if (obj["version"] is not JsonValue jv || !jv.TryGetValue<string>(out var ver) || !PatchManifest.IsSafeVersion(ver))
+            throw new InvalidDataException($"Invalid active patch version in {ActiveFileName}.");
+        return ver;
     }
 
-    private static Task WriteActiveAsync(RootFs patchFs, ActiveSlot slot, CancellationToken ct)
+    private static Task WriteActiveVersionAsync(RootFs patchFs, string version, CancellationToken ct)
     {
-        var obj = new JsonObject();
-        if (slot.Version is not null) obj["version"] = slot.Version;
-        if (slot.Previous is not null) obj["previous"] = slot.Previous;
+        var obj = new JsonObject { ["version"] = version };
         return patchFs.WriteAsync(ActiveFileName, Encoding.UTF8.GetBytes(JsonUtil.ToCompactJson(obj)), ct);
-    }
-
-    private static async Task<BootState?> TryReadStateAsync(RootFs patchFs, CancellationToken ct)
-    {
-        try
-        {
-            var raw = Encoding.UTF8.GetString(await patchFs.ReadAsync(StateFileName, ct).ConfigureAwait(false));
-            if (JsonNode.Parse(raw) is not JsonObject obj) return null;
-            string? ver = TryGetString(obj["version"], out var v) && PatchManifest.IsSafeVersion(v) ? v : null;
-            var attempts = obj["bootAttempts"] is JsonValue jv && jv.TryGetValue<int>(out var n) && n >= 0 ? n : 0;
-            return new BootState(ver, attempts);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            return null;
-        }
-    }
-
-    private static Task WriteStateAsync(RootFs patchFs, BootState state, CancellationToken ct)
-    {
-        var obj = new JsonObject { ["bootAttempts"] = state.BootAttempts };
-        if (state.Version is not null) obj["version"] = state.Version;
-        return patchFs.WriteAsync(StateFileName, Encoding.UTF8.GetBytes(JsonUtil.ToCompactJson(obj)), ct);
-    }
-
-    private static bool TryGetString(JsonNode? node, out string value)
-    {
-        if (node is JsonValue jv && jv.TryGetValue<string>(out var s))
-        {
-            value = s;
-            return true;
-        }
-        value = string.Empty;
-        return false;
     }
 
     private static void ReplaceDirectoryWithBackup(string stagingDir, string targetDir, string backupDir)

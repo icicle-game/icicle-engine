@@ -95,8 +95,8 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Contains("PluginRef.From(split.AssetPlugin)", splitProg);
         Assert.Contains("split.ReadSceneAsync", splitProg);
         Assert.Contains("SceneDocument = sceneDoc", splitProg);
-        Assert.Contains("ctx.OnStep", splitProg);
-        Assert.Contains("split.MarkBootHealthyAsync", splitProg);
+        Assert.DoesNotContain("icicle.split.health", splitProg);
+        Assert.DoesNotContain("MarkBootHealthyAsync", splitProg);
 
         var aotWithRefs = Publish.GenerateDesktopCsproj("MyGame", repo, codeDir, sources, userProjectRefs: userRefs);
         Assert.Contains("<PublishAot>true</PublishAot>", aotWithRefs);

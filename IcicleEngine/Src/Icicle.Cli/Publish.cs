@@ -781,20 +781,9 @@ public static partial class Publish
                     }, cts.Token).ConfigureAwait(false);
 
                     var sceneDoc = await split.ReadSceneAsync(scene, cts.Token).ConfigureAwait(false);
-                    var markedHealthy = 0;
-                    Task? healthTask = null;
-                    var healthPlugin = new PluginDefinition(
-                        "icicle.split.health",
-                        startSync: (ctx, _) => ctx.OnStep(() =>
-                        {
-                            if (Interlocked.Exchange(ref markedHealthy, 1) == 0)
-                                healthTask = split.MarkBootHealthyAsync(CancellationToken.None);
-                        }));
-
                     IReadOnlyList<PluginRef> extras =
                     [
-            {{extraLines}}            PluginRef.From(healthPlugin),
-                    ];
+            {{extraLines}}        ];
 
                     var launch = new AppLaunchInputs
                     {
@@ -827,10 +816,6 @@ public static partial class Publish
                             },
                         },
                     }, cts.Token).ConfigureAwait(false);
-                    if (healthTask is not null)
-                        await healthTask.ConfigureAwait(false);
-                    else
-                        await split.MarkBootHealthyAsync(CancellationToken.None).ConfigureAwait(false);
                     return 0;
                 }
             }

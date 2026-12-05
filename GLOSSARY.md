@@ -961,7 +961,7 @@ _Avoid_: Bundle, Pak, Catalog
 _Avoid_: Partial AOT, Mixed bundle
 
 **Patch Bundle**:
-由 `icicle patch` 离线产出的增量更新目录（`content/<hash>.bin`、`manifest.json`、`patch.json` 及可选 ECDSA NIST P-256 签名 `patch.json.sig`），可原子联合更新资产与纯 IL 客户程序集，由 `BundledPatchStore` 完成验签、纯 IL 校验、原子激活与连续启动失败自动回滚。
+由 `icicle patch` 离线产出的增量更新目录（`content/<hash>.bin`、`manifest.json`、`patch.json` 及可选 ECDSA NIST P-256 签名 `patch.json.sig`），可原子联合更新资产与纯 IL 客户程序集，由 `BundledPatchStore` 完成验签、纯 IL 校验与显式激活（校验失败直接报错，不自动降级）。
 _Avoid_: Hotfix server, Auto-updater
 
 **Material Mapper**:

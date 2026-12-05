@@ -1,5 +1,10 @@
 # Conventions
 
+## Explicit behavior and decision boundaries
+
+- **Fail closed, stay explicit**: when input, state, signatures, or assets are missing, corrupted, tampered, or incompatible, throw/return the error directly and leave recovery to the caller. Keep behavior deterministic and observable rather than adding implicit magic (silent fallbacks, automatic rollbacks/downgrades, heuristic retry/crash counters, hidden lifecycle plugins, or background state rewrites) unless the user explicitly asks for it.
+- **Implement only agreed policy**: when recovery, fallback, compatibility, or lifecycle policy is not specified in the request, pick the minimal direct behavior and surface the option to the user instead of inventing policy on your own. This still applies during autonomous runs—only make the smallest explicit mechanics required by the request.
+
 ## Source text
 
 Code comments, log and error messages, and test names describe behavior directly. They never cite a document, ADR, issue or PR (no `See docs/...`, `Fixes #42`, `issue_42_...`, `ADR-0076`).

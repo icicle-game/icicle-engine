@@ -285,26 +285,28 @@ public sealed class SplitBundleAndPatchTests : IDisposable
             Assert.Equal("game-v2", openV2.Game.Name);
             Assert.Equal("hello-v2", Encoding.UTF8.GetString(await openV2.PrimarySource.ReadAsync("msg.txt")));
             await Assert.ThrowsAsync<NotFoundError>(() => openV2.PrimarySource.ReadAsync("old.txt"));
-            await openV2.MarkBootHealthyAsync();
         }
 
-        // 4. Apply v3 and simulate 2 consecutive startup crashes (never calling MarkBootHealthyAsync) -> auto-rollback to v2.
+        // 4. Applying v3 activates deterministically with no state.json or implicit downgrade after repeated opens.
         var patchV3Src = CreateSignedPatch("p-v3", "1.0.3", privPem, dllV3, "hello-v3"u8.ToArray());
         await BundledPatchStore.ApplyPatchAsync(patchV3Src, patchDir, Path.Combine(bundleDir, "content"), "1.3.0", pubPem);
-        for (var attempt = 0; attempt < BundledPatchStore.MaxBootAttempts; attempt++)
+        Assert.False(File.Exists(Path.Combine(patchDir, "state.json")));
+        for (var i = 0; i < 3; i++)
         {
-            using var crashed = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
+            using var openV3 = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
             {
                 BundleDir = bundleDir,
                 PatchDir = patchDir,
                 EngineVersion = "1.3.0",
                 PublicKeyPem = pubPem,
             });
-            Assert.Equal("1.0.3", crashed.ActivePatchVersion);
-            Assert.Equal("game-v3", crashed.Game.Name);
+            Assert.Equal("1.0.3", openV3.ActivePatchVersion);
+            Assert.Equal("game-v3", openV3.Game.Name);
         }
 
-        using (var rolledBack = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
+        // 5. Explicit ClearActivePatchAsync returns cleanly to the base bundle.
+        await BundledPatchStore.ClearActivePatchAsync(patchDir);
+        using (var baseAgain = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
         {
             BundleDir = bundleDir,
             PatchDir = patchDir,
@@ -312,35 +314,9 @@ public sealed class SplitBundleAndPatchTests : IDisposable
             PublicKeyPem = pubPem,
         }))
         {
-            Assert.Equal("1.0.2", rolledBack.ActivePatchVersion);
-            Assert.Equal("1.0.3", rolledBack.RolledBackFrom);
-            Assert.Equal("game-v2", rolledBack.Game.Name);
-        }
-
-        // One more crash on v2 (since the rolledBack boot above did not mark healthy -> 2 total crashes) -> falls back to base v1.
-        using (var crashV2 = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = patchDir,
-            EngineVersion = "1.3.0",
-            PublicKeyPem = pubPem,
-        }))
-        {
-            Assert.Equal("1.0.2", crashV2.ActivePatchVersion);
-        }
-
-        using (var fellBackBase = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = patchDir,
-            EngineVersion = "1.3.0",
-            PublicKeyPem = pubPem,
-        }))
-        {
-            Assert.Null(fellBackBase.ActivePatchVersion);
-            Assert.Equal("1.0.2", fellBackBase.RolledBackFrom);
-            Assert.Equal("game-v1", fellBackBase.Game.Name);
-            Assert.Equal("hello-v1", Encoding.UTF8.GetString(await fellBackBase.PrimarySource.ReadAsync("msg.txt")));
+            Assert.Null(baseAgain.ActivePatchVersion);
+            Assert.Equal("game-v1", baseAgain.Game.Name);
+            Assert.Equal("hello-v1", Encoding.UTF8.GetString(await baseAgain.PrimarySource.ReadAsync("msg.txt")));
         }
     }
 
@@ -404,7 +380,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
     }
 
     [Fact]
-    public async Task CorruptPatchJsonRollsBackAndPatchedSceneLoadsFromExternalPatchDir()
+    public async Task CorruptPatchJsonFailsClosedAndPatchedSceneLoadsFromExternalPatchDir()
     {
         var (privPem, pubPem) = PatchSignature.GenerateKeyPairPem();
         var dllV1 = CompilePureIl("SceneDemo.Game", """
@@ -478,23 +454,26 @@ public sealed class SplitBundleAndPatchTests : IDisposable
             var sceneDoc = await opened.ReadSceneAsync();
             Assert.NotNull(sceneDoc);
             Assert.Equal("v2-patched-scene", sceneDoc!["name"]?.GetValue<string>());
-            await opened.MarkBootHealthyAsync();
         }
 
-        // Corrupt patch.json syntax (triggers JsonException) -> must roll back cleanly to base v1 instead of crashing.
+        // Corrupt patch.json fails closed instead of silently downgrading to base.
         File.WriteAllText(Path.Combine(externalPatchDir, "1.0.2", PatchManifest.FileName), "{not-valid-json");
-        using (var rolledBack = await BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
+        await Assert.ThrowsAsync<InvalidDataException>(() => BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
         {
             BundleDir = bundleDir,
             PatchDir = externalPatchDir,
             EngineVersion = "1.3.0",
             PublicKeyPem = pubPem,
-        }))
+        }));
+
+        // Corrupt active.json also fails closed.
+        File.WriteAllText(Path.Combine(externalPatchDir, "active.json"), "{broken");
+        await Assert.ThrowsAsync<InvalidDataException>(() => BundledPatchStore.OpenSplitBundleAsync(new SplitBundleOptions
         {
-            Assert.Null(rolledBack.ActivePatchVersion);
-            Assert.Equal("1.0.2", rolledBack.RolledBackFrom);
-            var baseScene = await rolledBack.ReadSceneAsync();
-            Assert.Equal("v1-scene", baseScene!["name"]?.GetValue<string>());
-        }
+            BundleDir = bundleDir,
+            PatchDir = externalPatchDir,
+            EngineVersion = "1.3.0",
+            PublicKeyPem = pubPem,
+        }));
     }
 }
