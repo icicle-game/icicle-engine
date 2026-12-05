@@ -605,7 +605,7 @@ public sealed partial record AssetManifest(
         return map;
     }
 
-    private static ContentGameEntry ReadGameEntry(JsonObject obj)
+    internal static ContentGameEntry ReadGameEntry(JsonObject obj)
     {
         if (!JsonSchemaValidator.TryGetString(obj["assembly"], out var asm) ||
             !IsSafeAssemblyName(asm) ||
@@ -621,7 +621,7 @@ public sealed partial record AssetManifest(
         return new ContentGameEntry(asm, typeName, member);
     }
 
-    private static string[] ReadDeleted(JsonArray arr)
+    internal static string[] ReadDeleted(JsonArray arr)
     {
         var list = new List<string>(arr.Count);
         foreach (var node in arr)
@@ -668,7 +668,7 @@ public sealed partial record AssetManifest(
         return map;
     }
 
-    private static bool IsSafeManifestPath(string path, bool allowSubAsset) =>
+    internal static bool IsSafeManifestPath(string path, bool allowSubAsset) =>
         AssetPath.TryNormalize(path, out var canonical) &&
         (allowSubAsset || !canonical.Contains('#', StringComparison.Ordinal));
     internal static bool IsDeletedKey(HashSet<string>? deleted, string key)
