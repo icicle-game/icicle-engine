@@ -949,19 +949,23 @@ _Avoid_: Fingerprint, Checksum, Cache key
 _Avoid_: Extract（那是渲染阶段）, Export, Unpack, Convert
 
 **Bake**:
-在发行前对除代码之外的每个 Asset 文件运行 Importer 或原样收下，产出按内容命名的 Baked Data 文件和 Asset Manifest。
+在发行前对除代码之外的每个 Asset 文件运行 Importer 或原样收下，按内容 SHA-256 去重后打包进带 64 位整数构建时间戳的 **Content Pack**（`content/base-<timestamp>.icpak`）。
 _Avoid_: Build, Cook, Export, Compile
 
+**Content Pack**:
+不可变、自描述的合并资产包文件（`.icpak`）：由 64 字节固定小端包头（魔数 `ICPAK\0\0\x01`、正 64 位 `Int64` 构建时间戳 `buildTimestamp`、`tocOffset`、`tocLength`、`flags == 0` 与 32 字节 TOC SHA-256）、按 SHA-256 字典序去重排列的原始载荷区，以及尾部紧凑 UTF-8 JSON 目录（`icicle.contentPack@1`，含 `buildTimestamp`、`entries`、`assets`、`ids`、可选 `chunks`/`assemblies`/`gameEntry`/`deleted`/`minEngineVersion`/`maxEngineVersion`）组成。运行时挂载全部 `*.icpak`（`content/` 及可选 `--patch-dir`；Web 端经 `content/packs.json` 列出），按 64 位 `buildTimestamp` 从高到低解析读取（新包覆盖旧包，`deleted` 墓碑阻断旧包命中，重复时间戳直接 fail-closed 报错）。
+_Avoid_: Loose blobs, Mutable archive, CASC database
+
 **Asset Manifest**:
-Bake 产出的 `content/manifest.json` 索引，把 Asset Path、Asset Id、完整 SHA-256（`assetHashes`）以及分离发布模式下的纯 IL 客户程序集（`assemblies`、`gameEntry`）和删除墓碑（`deleted`）对应到 `content/<hash>.bin`；发行版只靠它加载内容。
+`icicle.assetManifest@1` 内存/JSON 索引视图（由多个 `Content Pack` 的 TOC 按 `buildTimestamp` 升序合并得出），把 Asset Path、Asset Id、完整 SHA-256 以及分离发布模式下的纯 IL 客户程序集（`assemblies`、`gameEntry`）映射到对应载荷。
 _Avoid_: Bundle, Pak, Catalog
 
 **Split Bundle**:
-桌面端 `--profile split` 产出的发行包形态：引擎宿主以自包含 ReadyToRun 预编译，客户代码编为纯 IL 程序集（`<Name>.Game.dll` 及非引擎 `<ProjectReference>`）随资产统一存放在 `content/` 中，并支持在 iOS/tvOS/MacCatalyst RID 或 `--no-jit` 下禁用运行期 JIT；Web 端不支持此形态（仅允许全量 AOT）。
+桌面端 `--profile split` 产出的发行包形态：引擎宿主以自包含 ReadyToRun 预编译，客户代码编为纯 IL 程序集（`<Name>.Game.dll` 及非引擎 `<ProjectReference>`）随资产统一合并写入 `content/base-<timestamp>.icpak`，并支持在 iOS/tvOS/MacCatalyst RID 或 `--no-jit` 下禁用运行期 JIT；Web 端不支持此形态（仅允许全量 AOT）。
 _Avoid_: Partial AOT, Mixed bundle
 
 **Patch Bundle**:
-由 `icicle patch` 离线产出的增量更新目录（`content/<hash>.bin`、`manifest.json`、`patch.json` 及可选 ECDSA NIST P-256 签名 `patch.json.sig`），可原子联合更新资产与纯 IL 客户程序集，由 `BundledPatchStore` 完成验签、纯 IL 校验与显式激活（校验失败直接报错，不自动降级）。
+由 `icicle patch` 离线产出的单个增量 **Content Pack** 文件（`patch-<timestamp>.icpak` 及可选对 64 字节包头的 ECDSA NIST P-256 签名 `<pack>.icpak.sig`），其 64 位 `buildTimestamp` 必须严格大于基线最高时间戳，仅收录新增/变更资产、纯 IL 客户程序集与 `deleted` 墓碑；放入 `content/` 或显式 `--patch-dir` 后由 `ContentPackStore` 自动按时间戳高值覆盖加载（校验/验签/纯 IL 检查失败或时间戳重复一律 fail-closed 报错，不自动降级）。
 _Avoid_: Hotfix server, Auto-updater
 
 **Material Mapper**:
