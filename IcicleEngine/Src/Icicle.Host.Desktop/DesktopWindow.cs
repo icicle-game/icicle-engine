@@ -94,6 +94,7 @@ public sealed class DesktopWindow : IDisposable
     }
 
     private readonly IDesktopNativeAddon _addon;
+    private readonly DesktopWindowThread? _thread;
     private readonly IGpuCanvasContext? _surface;
     private readonly Action? _onCloseRequest;
     private readonly GpuTextureFormat _defaultFormat;
@@ -108,9 +109,9 @@ public sealed class DesktopWindow : IDisposable
     private int _pixelWidth;
     private int _pixelHeight;
     private float _scaleFactor;
-    private int _presentedFrames;
-    private bool _closeRequested;
-    private bool _disposed;
+    private volatile int _presentedFrames;
+    private volatile bool _closeRequested;
+    private volatile bool _disposed;
     private bool _surfaceConfigured;
     private ConfiguredState? _configured;
     private (double X, double Y, int Buttons) _lastPointer;
@@ -119,9 +120,11 @@ public sealed class DesktopWindow : IDisposable
         IDesktopNativeAddon addon,
         CreatedWindowInfo created,
         IGpuCanvasContext? surface,
-        DesktopWindowOptions options)
+        DesktopWindowOptions options,
+        DesktopWindowThread? thread)
     {
         _addon = addon;
+        _thread = thread;
         _surface = surface;
         _onCloseRequest = options.OnCloseRequest;
         _defaultFormat = options.Format;
@@ -152,7 +155,13 @@ public sealed class DesktopWindow : IDisposable
     }
 
     /// <summary>Opens the single native window (<c>id = "main"</c>), disposing any prior active window on <paramref name="addon"/> first.</summary>
-    public static DesktopWindow Create(IDesktopNativeAddon? addon = null, DesktopWindowOptions? options = null)
+    public static DesktopWindow Create(IDesktopNativeAddon? addon = null, DesktopWindowOptions? options = null) =>
+        Create(addon, options, thread: null);
+
+    internal static DesktopWindow Create(
+        IDesktopNativeAddon? addon,
+        DesktopWindowOptions? options,
+        DesktopWindowThread? thread)
     {
         var native = addon ?? DesktopNativeAddon.Load();
         var opts = options ?? new DesktopWindowOptions();
@@ -161,6 +170,16 @@ public sealed class DesktopWindow : IDisposable
         lock (ActiveGate) ActiveWindows.TryGetValue(native, out previous);
         previous?.Dispose();
 
+        return thread is not null
+            ? thread.Invoke(() => CreateOnThread(native, opts, thread))
+            : CreateOnThread(native, opts, thread: null);
+    }
+
+    private static DesktopWindow CreateOnThread(
+        IDesktopNativeAddon native,
+        DesktopWindowOptions opts,
+        DesktopWindowThread? thread)
+    {
         var glfwPlatform = Environment.GetEnvironmentVariable("ICICLE_GLFW_PLATFORM");
         if (!string.IsNullOrEmpty(glfwPlatform))
             native.SetEnv("ICICLE_GLFW_PLATFORM", glfwPlatform);
@@ -189,7 +208,7 @@ public sealed class DesktopWindow : IDisposable
             }
         }
 
-        var win = new DesktopWindow(native, created, surface, opts);
+        var win = new DesktopWindow(native, created, surface, opts, thread);
         lock (ActiveGate) ActiveWindows.AddOrUpdate(native, win);
         return win;
     }
@@ -202,7 +221,7 @@ public sealed class DesktopWindow : IDisposable
         _pixelHeight = Math.Max(0, height);
     }
 
-    public DesktopWindowState State()
+    public DesktopWindowState State() => RunOnThread(() =>
     {
         var metrics = _addon.GetWindowMetrics(WindowId);
         var flags = _addon.GetWindowState(WindowId);
@@ -214,12 +233,23 @@ public sealed class DesktopWindow : IDisposable
             flags.Minimized,
             flags.Fullscreen,
             flags.Focused);
-    }
+    });
 
     /// <summary>Executes one of the 8 standard <c>window.control</c> actions.</summary>
     public bool Control(WindowControlParams parameters)
     {
         ArgumentNullException.ThrowIfNull(parameters);
+        // Set close without queuing so a modal OS drag loop cannot block shutdown.
+        if (string.Equals(parameters.Action, "close", StringComparison.Ordinal))
+        {
+            _closeRequested = true;
+            return true;
+        }
+        return RunOnThread(() => ControlOnThread(parameters));
+    }
+
+    private bool ControlOnThread(WindowControlParams parameters)
+    {
         switch (parameters.Action)
         {
             case "minimize":
@@ -260,10 +290,11 @@ public sealed class DesktopWindow : IDisposable
     /// <summary>Waits for submitted work on the configured device queue, ignoring lost-device errors during shutdown.</summary>
     public async Task FlushAsync()
     {
-        if (_disposed || _configured is null) return;
+        var configured = _configured;
+        if (_disposed || configured is null) return;
         try
         {
-            await _configured.Device.Queue.OnSubmittedWorkDoneAsync().ConfigureAwait(false);
+            await configured.Device.Queue.OnSubmittedWorkDoneAsync().ConfigureAwait(false);
         }
         catch
         {
@@ -272,6 +303,12 @@ public sealed class DesktopWindow : IDisposable
     }
 
     public void Dispose()
+    {
+        if (_disposed) return;
+        RunOnThread(DisposeOnThread);
+    }
+
+    private void DisposeOnThread()
     {
         if (_disposed) return;
         _disposed = true;
@@ -284,6 +321,15 @@ public sealed class DesktopWindow : IDisposable
         _surface?.Dispose();
         _addon.DestroyWindow(WindowId);
     }
+
+    private void RunOnThread(Action action)
+    {
+        if (_thread is not null) _thread.Invoke(action);
+        else action();
+    }
+
+    private T RunOnThread<T>(Func<T> func) =>
+        _thread is not null ? _thread.Invoke(func) : func();
 
     private void UnconfigureSurface()
     {
@@ -489,44 +535,57 @@ public sealed class DesktopWindow : IDisposable
         public float ScaleFactor => owner._scaleFactor;
         public GpuTextureFormat Format => owner._configured?.Format ?? owner._defaultFormat;
         public void Configure(IGpuDevice device, GpuTextureUsage usage = GpuTextureUsage.RenderAttachment) =>
-            owner.ConfigureTarget(device, usage);
-        public void Unconfigure() => owner.UnconfigureTarget();
-        public IGpuTexture GetCurrentTexture() => owner.AcquireCurrentTexture();
-        public void Present() => owner.PresentFrame();
+            owner.RunOnThread(() => owner.ConfigureTarget(device, usage));
+        public void Unconfigure() => owner.RunOnThread(owner.UnconfigureTarget);
+        public IGpuTexture GetCurrentTexture() => owner.RunOnThread(owner.AcquireCurrentTexture);
+        public void Present() => owner.RunOnThread(owner.PresentFrame);
     }
 
     private sealed class WindowHostInput(DesktopWindow owner) : IHostInput
     {
-        public IReadOnlyList<HostInputEvent> Drain()
+        public IReadOnlyList<HostInputEvent> Drain() => owner.RunOnThread<IReadOnlyList<HostInputEvent>>(() =>
         {
             if (!owner._disposed) owner.PollNativeEvents();
             if (owner._queue.Count == 0) return [];
             var result = owner._queue.ToArray();
             owner._queue.Clear();
             return result;
-        }
+        });
 
         public void SetImeState(string window, HostImeState? state)
         {
-            if (!owner._disposed) owner._addon.SetImeState(WindowId, state);
+            if (owner._disposed) return;
+            owner.RunOnThread(() => { if (!owner._disposed) owner._addon.SetImeState(WindowId, state); });
         }
 
         public void SetCursor(string window, string cursor)
         {
-            if (!owner._disposed) owner._addon.SetCursor(WindowId, cursor);
+            if (owner._disposed) return;
+            owner.RunOnThread(() => { if (!owner._disposed) owner._addon.SetCursor(WindowId, cursor); });
         }
 
         public void SetPointerLock(string window, bool locked)
         {
-            if (!owner._disposed) owner._addon.SetPointerLock(WindowId, locked);
+            if (owner._disposed) return;
+            owner.RunOnThread(() => { if (!owner._disposed) owner._addon.SetPointerLock(WindowId, locked); });
         }
 
-        public Task<string> ReadClipboardAsync(CancellationToken ct = default) =>
-            Task.FromResult(owner._disposed ? string.Empty : owner._addon.GetClipboardText(WindowId));
+        public Task<string> ReadClipboardAsync(CancellationToken ct = default)
+        {
+            if (ct.IsCancellationRequested) return Task.FromCanceled<string>(ct);
+            if (owner._disposed) return Task.FromResult(string.Empty);
+            return owner._thread is { } thread
+                ? thread.InvokeAsync(() => owner._disposed ? string.Empty : owner._addon.GetClipboardText(WindowId))
+                : Task.FromResult(owner._addon.GetClipboardText(WindowId));
+        }
 
         public Task WriteClipboardAsync(string text, CancellationToken ct = default)
         {
-            if (!owner._disposed) owner._addon.SetClipboardText(WindowId, text);
+            if (ct.IsCancellationRequested) return Task.FromCanceled(ct);
+            if (owner._disposed) return Task.CompletedTask;
+            if (owner._thread is { } thread)
+                return thread.InvokeAsync(() => { if (!owner._disposed) owner._addon.SetClipboardText(WindowId, text); });
+            owner._addon.SetClipboardText(WindowId, text);
             return Task.CompletedTask;
         }
     }
