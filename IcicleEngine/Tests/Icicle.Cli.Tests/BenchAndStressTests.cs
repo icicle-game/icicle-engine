@@ -55,6 +55,7 @@ public sealed class BenchAndStressTests : IDisposable
         Assert.Equal(1_000_000.0 / 30.0, stats.ItemsPerSec, 3);
 
         Assert.Throws<ArgumentException>(() => BenchStats.Compute([], 1.0));
+        Assert.Throws<ArgumentException>(() => BenchStats.Compute([double.PositiveInfinity], 1.0));
         Assert.Throws<ArgumentOutOfRangeException>(() => BenchStats.Compute([1.0], -1.0));
     }
 
@@ -138,6 +139,12 @@ public sealed class BenchAndStressTests : IDisposable
         var (emptyCode, emptyOut, _) = await ExecAsync(["bench"]);
         Assert.Equal(2, emptyCode);
         Assert.False(JsonNode.Parse(emptyOut)!["ok"]!.GetValue<bool>());
+
+        var badBaseline = Path.Combine(_tempRoot, "bad.json");
+        await File.WriteAllTextAsync(badBaseline, "{not-valid-json");
+        var (badCmpCode, badCmpOut, _) = await ExecAsync(["bench", "--suite", "ecs.query-iterate", "--tier", "smoke", "--warmup", "0", "--iterations", "1", "--compare", badBaseline]);
+        Assert.Equal(2, badCmpCode);
+        Assert.False(JsonNode.Parse(badCmpOut)!["ok"]!.GetValue<bool>());
     }
 
     [Fact]

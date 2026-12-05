@@ -87,7 +87,7 @@ public static class Game
     }
 
     private static readonly ObjectResourceDefinition<StressState> StateRes =
-        ResourceDefinition.DefineObject<StressState>("stress.State", state: false);
+        ResourceDefinition.DefineObject<StressState>("stress.State", state: false, threadSafe: true);
 
     private static double Smooth(double shown, double ms) => shown == 0.0 ? ms : shown + (ms - shown) * 0.05;
 
@@ -108,7 +108,7 @@ public static class Game
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
-            ["state"] = SystemParam.Res(StateRes),
+            ["state"] = SystemParam.ResMut(StateRes),
             ["pointer"] = SystemParam.ResMut(Pointer),
             ["configs"] = SystemParam.Query([QueryTerm.Write(Config)]),
         },
@@ -258,7 +258,7 @@ public static class Game
         on: CoreSchedules.Update,
         paramsMap: new()
         {
-            ["state"] = SystemParam.Res(StateRes),
+            ["state"] = SystemParam.ResMut(StateRes),
             ["pointer"] = SystemParam.Res(Pointer),
             ["time"] = SystemParam.Res(CoreResources.Time),
             ["boids"] = SystemParam.Query([QueryTerm.Read(Boid), QueryTerm.Read(CoreComponents.Transform)]),
@@ -467,7 +467,7 @@ public static class Game
                     : string.Empty;
                 var msg = string.Create(
                     CultureInfo.InvariantCulture,
-                    $"tier {tier} ({TierNames[tier]}) | {SpriteCounts[tier]:N0} sprites | 4 layers | {SortGroupCount} sort groups{times}");
+                    $"tier {tier} ({TierNames[tier]}) | {SpriteCounts[tier]:N0} sprites | 4 layers | {SortGroupCount} sort orders{times}");
                 ctx.Screen.Print(msg, new ScreenPrintOptions
                 {
                     Key = "stress.tier",

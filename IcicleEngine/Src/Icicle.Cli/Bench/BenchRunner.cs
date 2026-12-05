@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
@@ -12,7 +13,7 @@ using Icicle.Render.Extract;
 
 namespace Icicle.Cli.Bench;
 
-/// <summary>Pressure tier shared across micro-benchmarks and stress Project Templates.</summary>
+/// <summary>Pressure tier shared across micro-benchmarks and stress Project Templates (index 1 is reserved for each template's interactive default tier).</summary>
 public enum BenchTier
 {
     Smoke = 0,
@@ -71,7 +72,7 @@ public sealed record BenchStats(
         double total = 0.0;
         for (var i = 0; i < sorted.Length; i++)
         {
-            if (double.IsNaN(sorted[i]) || sorted[i] < 0.0)
+            if (!double.IsFinite(sorted[i]) || sorted[i] < 0.0)
                 throw new ArgumentException("Timing samples must be non-negative finite numbers.", nameof(samplesMs));
             total += sorted[i];
         }
@@ -794,9 +795,9 @@ public static class StressTemplateCatalog
         ("stress-ecs-geometry", "Examples/StressEcsGeometry", "Virtual Geometry Cluster DAG, HZB, Visibility Buffer, 16 Draw Buckets, 256 dynamic lights"),
         ("stress-particles", "Examples/StressParticles", "Million-scale GPU VFX particles, sub-emitters, 64 Force Fields, Global SDF collision"),
         ("stress-physics", "Examples/StressPhysics", "Jolt 3D rigid body tower collapse, sensors, CCD volley, high-frequency Physics Queries"),
-        ("stress-sprites", "Examples/StressSprites", "500k 2D Sprite Pool, dynamic Sort Key & Sort Group reordering, parallel spatial boids"),
+        ("stress-sprites", "Examples/StressSprites", "500k 2D Sprite Pool, 4-layer dynamic Sort Key & Sorting.order buckets, parallel spatial boids"),
         ("stress-gi-lighting", "Examples/StressGiLighting", "Global SDF, DDGI Probe Cascade, moving Mesh SDF occluders, 256 dynamic lights, TSR"),
-        ("stress-ui-animation", "Examples/StressUiAnimation", "Skinned 60-joint Skeleton crowd + Spring Bone + GPU Deformer + GPU UI & CJK Text Engine"),
+        ("stress-ui-animation", "Examples/StressUiAnimation", "Skinned 60-joint Skeleton crowd + GPU Deformer + TSR + GPU UI & CJK Text Engine"),
     ];
 }
 
@@ -965,7 +966,16 @@ public static class BenchRunner
             if (!File.Exists(fullCompare))
                 throw Launch.UsageError($"Baseline report not found: \"{comparePath}\".");
             var baseText = await File.ReadAllTextAsync(fullCompare, Encoding.UTF8, ct).ConfigureAwait(false);
-            var baseNode = JsonNode.Parse(baseText) as JsonObject
+            JsonNode? parsedBase;
+            try
+            {
+                parsedBase = JsonNode.Parse(baseText);
+            }
+            catch (JsonException ex)
+            {
+                throw Launch.UsageError($"Baseline report \"{comparePath}\" contains invalid JSON: {ex.Message}");
+            }
+            var baseNode = parsedBase as JsonObject
                 ?? throw Launch.UsageError($"Baseline report \"{comparePath}\" is not a valid JSON object.");
             comparison = BenchCompare.Diff(BenchReport.FromJson(baseNode), report);
         }
@@ -1097,7 +1107,7 @@ public static class BenchRunner
 
             // Settle initial assets & shader pipelines during warmup so measurements capture steady-state execution.
             await app.Assets.SettledAsync().ConfigureAwait(false);
-            var totalWarmup = Math.Max(1, warmup);
+            var totalWarmup = Math.Max(0, warmup);
             for (var w = 0; w < totalWarmup; w++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -1109,7 +1119,7 @@ public static class BenchRunner
             if (hasRender)
             {
                 await TryCallAsync(client, "render.ready", null, ct).ConfigureAwait(false);
-                await DrainGpuQueueAsync(app).ConfigureAwait(false);
+                await DrainGpuQueueAsync(app, throwOnError: false).ConfigureAwait(false);
             }
 
             var stepCursor = app.Profiles.End;
@@ -1127,7 +1137,7 @@ public static class BenchRunner
                 var t0 = Stopwatch.GetTimestamp();
                 app.Step(runOpts.Dt);
                 if (gpuSync && hasRender)
-                    await DrainGpuQueueAsync(app).ConfigureAwait(false);
+                    await DrainGpuQueueAsync(app, throwOnError: true).ConfigureAwait(false);
                 var t1 = Stopwatch.GetTimestamp();
                 samples[f] = (t1 - t0) * TicksToMs;
             }
@@ -1142,7 +1152,7 @@ public static class BenchRunner
 
             if (hasRender)
             {
-                await DrainGpuQueueAsync(app).ConfigureAwait(false);
+                await DrainGpuQueueAsync(app, throwOnError: gpuSync).ConfigureAwait(false);
                 await Task.Yield();
             }
 
@@ -1182,20 +1192,20 @@ public static class BenchRunner
             _ = Renderer.Of(app);
             return true;
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return false;
         }
     }
 
-    private static async Task DrainGpuQueueAsync(App app)
+    private static async Task DrainGpuQueueAsync(App app, bool throwOnError)
     {
         try
         {
             var device = Renderer.Of(app).Session.Device;
             await device.Queue.OnSubmittedWorkDoneAsync().ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex) when (!throwOnError && ex is not OperationCanceledException)
         {
             // Ignore when a headless app has no active GPU session.
         }
@@ -1362,7 +1372,7 @@ public static class BenchRunner
         {
             return await client.CallAsync(method, parameters, ct).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return null;
         }
@@ -1399,7 +1409,7 @@ public static class BenchRunner
         if (slash > 0 &&
             double.TryParse(raw[..slash], NumberStyles.Float, CultureInfo.InvariantCulture, out var num) &&
             double.TryParse(raw[(slash + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out var den) &&
-            den > 0.0 && num > 0.0)
+            den > 0.0 && num > 0.0 && double.IsFinite(num / den))
         {
             return num / den;
         }
@@ -1418,7 +1428,16 @@ public static class BenchRunner
             if (eq <= 0)
                 throw Launch.UsageError($"Invalid --config \"{item}\": expected <plugin>=<JSON object>.");
             var plugin = item[..eq].Trim();
-            var parsed = JsonNode.Parse(item[(eq + 1)..]) as JsonObject
+            JsonNode? parsedNode;
+            try
+            {
+                parsedNode = JsonNode.Parse(item[(eq + 1)..]);
+            }
+            catch (JsonException ex)
+            {
+                throw Launch.UsageError($"Invalid --config \"{item}\": {ex.Message}");
+            }
+            var parsed = parsedNode as JsonObject
                 ?? throw Launch.UsageError($"Invalid --config \"{item}\": value must be a JSON object.");
             map[plugin] = parsed;
         }

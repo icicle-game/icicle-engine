@@ -76,6 +76,7 @@ prewarm = true
 
 [emitters.spawn]
 rate = 48000.0
+subEmitter = { source = 0, trigger = "onCollision", count = 2, inheritVelocity = 0.25, inheritColor = true }
 
 [[emitters.spawn.bursts]]
 time = 0.0

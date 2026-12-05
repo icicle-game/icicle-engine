@@ -21,12 +21,20 @@ namespace Icicle.Cli.Bench;
 public static partial class MicroBenchmarkRegistry
 {
     private static readonly double SubTicksToMs = 1000.0 / Stopwatch.Frequency;
-    private static int s_fontsRegistered;
+    private static readonly Lock s_fontLock = new();
+    private static bool s_fontsRegistered;
 
     private static void EnsureBundledFonts()
     {
-        if (Interlocked.Exchange(ref s_fontsRegistered, 1) == 0)
+        if (Volatile.Read(ref s_fontsRegistered))
+            return;
+        lock (s_fontLock)
+        {
+            if (s_fontsRegistered)
+                return;
             BuiltInFonts.Register();
+            Volatile.Write(ref s_fontsRegistered, true);
+        }
     }
 
     static partial void AddSubsystemBenchmarks(List<MicroBenchmarkSpec> list)
@@ -1212,8 +1220,15 @@ public static partial class MicroBenchmarkRegistry
             },
             ct: ct);
 
+        var bakedTexels = Math.Max(1.0, lastStats?.BakedTexels ?? 0);
+        var updatedStats = res.Stats with
+        {
+            ItemsPerSec = res.Stats.MeanMs > 0.0 ? bakedTexels * (1000.0 / res.Stats.MeanMs) : 0.0,
+        };
         return res with
         {
+            ItemsPerSample = bakedTexels,
+            Stats = updatedStats,
             Counters = new Dictionary<string, double>(StringComparer.Ordinal)
             {
                 ["instances"] = instCount,
@@ -1469,7 +1484,10 @@ public static partial class MicroBenchmarkRegistry
 
         var wCount = warmup ?? defWarmup;
         var iCount = Math.Max(1, iterations ?? defIters);
-        var totalRuns = (wCount + iCount) * runCount;
+        var totalRunsLong = ((long)wCount + iCount) * runCount;
+        if (totalRunsLong > Array.MaxLength)
+            throw Launch.UsageError("text.shape-raster requested too many total runs for a single benchmark array.");
+        var totalRuns = (int)totalRunsLong;
         var texts = new string[totalRuns];
         for (var i = 0; i < totalRuns; i++)
         {
@@ -1492,7 +1510,7 @@ public static partial class MicroBenchmarkRegistry
             itemsPerSample: runCount,
             step: _ =>
             {
-                var start = batchIdx++ * runCount;
+                var start = (int)((long)batchIdx++ * runCount);
                 long glyphs = 0;
                 long rasters = 0;
                 var seen = new HashSet<(int Instance, int Glyph, uint Size)>();

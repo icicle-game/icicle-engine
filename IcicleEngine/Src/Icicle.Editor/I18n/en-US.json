@@ -76,7 +76,7 @@
     "templateStressGiLighting": "Stress: Real-Time GI",
     "templateHintStressGiLighting": "High-tier DDGI probes, SDF occluders and 256 lights",
     "templateStressUiAnimation": "Stress: UI & Animation",
-    "templateHintStressUiAnimation": "Up to 640 skinned rigs and 12K GPU UI items",
+    "templateHintStressUiAnimation": "Up to 640 skinned characters and 12K GPU UI items",
     "recentProjects": "Recent Projects",
     "open": "Open…",
     "name": "Name",

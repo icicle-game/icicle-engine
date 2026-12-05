@@ -388,7 +388,7 @@ public static class Game
             flying.Sort(static (a, b) => a.Serial.CompareTo(b.Serial));
 
             var cmd = ctx.Commands;
-            var drop = Math.Max(0, flying.Count + totalNew - MaxCannonballs);
+            var drop = Math.Min(flying.Count, Math.Max(0, flying.Count + totalNew - MaxCannonballs));
             for (var i = 0; i < drop; i++) cmd.Despawn(flying[i].Entity);
 
             var ccdFlags = (uint)(RigidBodyFlags.Ccd | RigidBodyFlags.CanSleep);

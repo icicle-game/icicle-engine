@@ -46,7 +46,7 @@ public static partial class MicroBenchmarkRegistry
     private static readonly ComponentDefinition[] TagDefs = CreateTagDefs(12);
 
     private static readonly MessageDefinition<BenchMessagePod> BenchMsgDef = MessageDefinition.Define<BenchMessagePod>(
-        "bench.Event",
+        "bench.Telemetry",
         ComponentSchema.Create(
             ("seq", FieldSchema.U32),
             ("x", FieldSchema.F32),
@@ -799,7 +799,7 @@ public static partial class MicroBenchmarkRegistry
             step: iter =>
             {
                 var t0 = Stopwatch.GetTimestamp();
-                var baseSeq = (uint)(Math.Max(0, iter) * count);
+                var baseSeq = unchecked((uint)((long)Math.Max(0, iter) * count));
                 for (var i = 0; i < count; i++)
                 {
                     var msg = new BenchMessagePod(baseSeq + (uint)i, i * 0.5f, -i * 0.25f, (uint)(i & 15));

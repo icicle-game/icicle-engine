@@ -425,7 +425,6 @@ public static class Game
         paramsMap: new()
         {
             ["lights"] = SystemParam.ParallelQuery([QueryTerm.Read(DynamicLight), QueryTerm.Write(CoreComponents.Transform)]),
-            ["suns"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform)], new QueryFilter(With: [SunOrbit])),
             ["time"] = SystemParam.Res(CoreResources.Time),
         },
         run: static ctx =>
@@ -459,7 +458,20 @@ public static class Game
                     }
                 }
             });
+        });
 
+    private static readonly SystemDefinition AnimateSunSystem = SystemDefinition.Define(
+        "stress.gi.animateSun",
+        on: CoreSchedules.Update,
+        after: ["stress.gi.build"],
+        paramsMap: new()
+        {
+            ["suns"] = SystemParam.Query([QueryTerm.Write(CoreComponents.Transform)], new QueryFilter(With: [SunOrbit])),
+            ["time"] = SystemParam.Res(CoreResources.Time),
+        },
+        run: static ctx =>
+        {
+            var elapsed = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
             var sunRot = Quaternion.CreateFromAxisAngle(Vector3.UnitY, elapsed * 0.32f + 0.4f) *
                          Quaternion.CreateFromAxisAngle(Vector3.UnitX, -0.92f + MathF.Sin(elapsed * 0.2f) * 0.14f);
             ctx.Query("suns").ForEach((_, row) =>
@@ -517,7 +529,7 @@ public static class Game
         register:
         [
             Config, Assets, Occluder, DynamicLight, SunOrbit, ToggleTsr, State, RuntimeRes,
-            InputSystem, BuildSystem, AnimateOccludersSystem, AnimateLightsSystem, HudSystem,
+            InputSystem, BuildSystem, AnimateOccludersSystem, AnimateLightsSystem, AnimateSunSystem, HudSystem,
         ],
         startSync: static (ctx, _) =>
         {

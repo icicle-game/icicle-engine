@@ -56,6 +56,10 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop my-game
 # Run a headless deterministic script with GPU screenshots
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- run IcicleEngine/Examples/Showcase --script IcicleEngine/Examples/Showcase/checks.run
 
+# Run zero-dependency stress micro-benchmarks or extreme Project Templates (smoke|heavy|extreme)
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --suite all --tier extreme --markdown bench-micro.md
+dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --templates all --tier extreme --adapter hardware --pass-timing --markdown bench-gpu.md
+
 # Publish a standalone NativeAOT Desktop executable or static Mono browser-wasm Web bundle
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target desktop
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target web
@@ -92,12 +96,12 @@ dotnet run --project IcicleEngine/Src/Icicle.Mcp -- --url auto my-game
 | `Icicle.Render` | Pure C# WESL linker, Forward+, Visibility Buffer & `GeometryStreamer`, 2D path, Deformer, Toon/VRM, GPU Particles/VFX, Global SDF + DDGI, Lightmap GI, Motion Vectors + TSR/WGSL-FSR/FSR1, 31+ RPCs |
 | `Icicle.Importers` | 100% pure C# PNG/JPEG codecs, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
-| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`11` panels, `200` commands, `1,039` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
+| `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`11` panels, `200` commands, `1,051` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
 | `Icicle.IO` | Anti-symlink-escape `RootFs`, atomic file writes, `AssetIdScanner`, preference store, loopback HTTP server, template copier |
 | `Icicle.Host.Native` | Headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `--threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |
-| `Icicle.Cli` | `icicle` CLI (`run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `publish`, `preview`, `theme`) |
+| `Icicle.Cli` | `icicle` CLI (`run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `theme`, `bench`, `publish`, `preview`) |
 | `Icicle.Mcp` | Zero-dependency AOT-safe Model Context Protocol stdio server |
 | `Icicle.WebRunner` | Standalone `Microsoft.NET.Sdk.WebAssembly` browser smoke/runner app (default Mono runtime) |
 
