@@ -6,490 +6,499 @@ namespace Icicle.WebGpu.Native;
 
 internal static unsafe partial class NativeBindings
 {
-    private const string LibraryName = "icicle_webgpu";
+    private const string LibraryName = "wgpu_native";
+    private static nint s_loadedHandle;
 
     static NativeBindings()
     {
         NativeLibrary.SetDllImportResolver(typeof(NativeBindings).Assembly, ResolveLibrary);
     }
 
-    private static nint ResolveLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath)
+    internal static nint EnsureLoaded()
     {
-        if (!string.Equals(libraryName, LibraryName, StringComparison.Ordinal))
-            return 0;
-        return NativeLibSearch.Load(LibraryName, "ICICLE_WEBGPU_LIB");
+        var existing = Volatile.Read(ref s_loadedHandle);
+        if (existing != 0) return existing;
+        var loaded = LoadWgpuNative();
+        Volatile.Write(ref s_loadedHandle, loaded);
+        return loaded;
     }
 
-    /// <summary>Copies a C++ thread_local UTF-8 string immediately without freeing the native buffer.</summary>
-    internal static string ReadTlsString(nint ptr) =>
-        ptr == 0 ? string.Empty : Marshal.PtrToStringUTF8(ptr) ?? string.Empty;
+    private static nint ResolveLibrary(string libraryName, Assembly assembly, DllImportSearchPath? searchPath) =>
+        string.Equals(libraryName, LibraryName, StringComparison.Ordinal) ? EnsureLoaded() : 0;
 
-    // --- Error / Instance / Adapter (6) ---
+    internal static string? TryResolveFromEnvValue(string? fromEnv)
+    {
+        if (string.IsNullOrEmpty(fromEnv))
+            return null;
+        var expectedName = NativeLibSearch.PlatformFileName(LibraryName);
+        if (string.Equals(Path.GetFileName(fromEnv), expectedName, StringComparison.OrdinalIgnoreCase))
+            return File.Exists(fromEnv) ? fromEnv : null;
+        var dir = Path.GetDirectoryName(fromEnv);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            var sibling = Path.Combine(dir, expectedName);
+            if (File.Exists(sibling))
+                return sibling;
+        }
+        return File.Exists(fromEnv) ? fromEnv : null;
+    }
 
-    [LibraryImport(LibraryName)]
-    internal static partial nint icicle_wgpu_last_error();
+    private static nint LoadWgpuNative() =>
+        TryLoadFromEnv("ICICLE_WGPU_NATIVE_LIB") is var h1 && h1 != 0 ? h1
+        : TryLoadFromEnv("ICICLE_WEBGPU_LIB") is var h2 && h2 != 0 ? h2
+        : NativeLibSearch.Load(LibraryName, "ICICLE_WGPU_NATIVE_LIB");
 
-    [LibraryImport(LibraryName)]
-    internal static partial ulong icicle_wgpu_create_instance();
+    private static nint TryLoadFromEnv(string envVar)
+    {
+        var candidate = TryResolveFromEnvValue(Environment.GetEnvironmentVariable(envVar));
+        if (candidate is not null && NativeLibrary.TryLoad(candidate, out var handle))
+        {
+            if (NativeLibrary.TryGetExport(handle, "wgpuCreateInstance", out _))
+                return handle;
+            NativeLibrary.Free(handle);
+        }
+        return 0;
+    }
 
-    [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_instance_release(ulong inst);
+    [LibraryImport("kernel32.dll")]
+    internal static partial nint GetModuleHandleW(nint moduleName);
 
-    [LibraryImport(LibraryName)]
-    internal static partial nint icicle_wgpu_request_adapter(ulong inst, int forceFallback, int powerPref);
-
-    [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_adapter_release(ulong adapter);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial nint icicle_wgpu_adapter_request_device(ulong adapter, string descJson);
-
-    // --- Device / Async / Error Scopes (11) ---
-
-    [LibraryImport(LibraryName)]
-    internal static partial int icicle_wgpu_device_poll(ulong device, int wait);
-
-    [LibraryImport(LibraryName)]
-    internal static partial int icicle_wgpu_device_has_pending_events(ulong state);
-
-    [LibraryImport(LibraryName)]
-    internal static partial nint icicle_wgpu_device_drain_errors(ulong state);
-
-    [LibraryImport(LibraryName)]
-    internal static partial nint icicle_wgpu_device_poll_lost(ulong state);
-
-    [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_device_destroy(ulong device, ulong state);
-
-    [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_device_release(ulong device, ulong state);
+    // --- Instance / Adapter ---
 
     [LibraryImport(LibraryName)]
-    internal static partial nint icicle_wgpu_device_get_vulkan_handles(ulong device, ulong state);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial void icicle_wgpu_device_push_error_scope(ulong device, string filterStr);
+    internal static partial nint wgpuCreateInstance(WgpuInstanceDescriptor* descriptor);
 
     [LibraryImport(LibraryName)]
-    internal static partial ulong icicle_wgpu_device_pop_error_scope(ulong device);
+    internal static partial void wgpuInstanceRelease(nint instance);
 
     [LibraryImport(LibraryName)]
-    internal static partial int icicle_wgpu_async_status(ulong op);
+    internal static partial nuint wgpuInstanceEnumerateAdapters(
+        nint instance, WgpuInstanceEnumerateAdapterOptions* options, nint* adapters);
 
     [LibraryImport(LibraryName)]
-    internal static partial nint icicle_wgpu_async_poll(ulong op);
-
-    // --- Buffer (6) ---
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_buffer(
-        ulong dev, ulong size, ulong usage, int mappedAtCreation, string label);
+    internal static partial nint wgpuInstanceCreateSurface(nint instance, WgpuSurfaceDescriptor* descriptor);
 
     [LibraryImport(LibraryName)]
-    internal static partial ulong icicle_wgpu_buffer_map_async(
-        ulong buf, ulong mode, ulong offset, ulong size);
+    internal static partial void wgpuAdapterAddRef(nint adapter);
 
     [LibraryImport(LibraryName)]
-    internal static partial void* icicle_wgpu_buffer_get_mapped_range(
-        ulong buf, ulong offset, ulong size, int isReadOnly);
+    internal static partial void wgpuAdapterRelease(nint adapter);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_buffer_unmap(ulong buf);
+    internal static partial uint wgpuAdapterGetInfo(nint adapter, WgpuAdapterInfo* info);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_buffer_destroy(ulong buf);
+    internal static partial void wgpuAdapterInfoFreeMembers(WgpuAdapterInfo adapterInfo);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_buffer_release(ulong buf);
-
-    // --- Texture & View (8) ---
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_texture(ulong dev, string descJson);
+    internal static partial void wgpuAdapterGetFeatures(nint adapter, WgpuSupportedFeatures* features);
 
     [LibraryImport(LibraryName)]
-    internal static partial ulong icicle_wgpu_texture_create_view_default(ulong tex);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_texture_create_view_bin(
-        ulong tex,
-        string? fmt,
-        string? dim,
-        uint baseMip,
-        uint mipCount,
-        uint baseLayer,
-        uint layerCount,
-        uint aspectCode,
-        ulong usage,
-        string? label);
+    internal static partial void wgpuSupportedFeaturesFreeMembers(WgpuSupportedFeatures supportedFeatures);
 
     [LibraryImport(LibraryName)]
-    internal static partial ulong icicle_wgpu_texture_get_vulkan_image(ulong tex);
+    internal static partial uint wgpuAdapterGetLimits(nint adapter, WgpuLimits* limits);
 
     [LibraryImport(LibraryName)]
-    internal static partial ulong icicle_wgpu_texture_view_get_vulkan_image_view(ulong view);
+    internal static partial uint wgpuAdapterHasFeature(nint adapter, uint feature);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_texture_destroy(ulong tex);
+    internal static partial WgpuFuture wgpuAdapterRequestDevice(
+        nint adapter, WgpuDeviceDescriptor* descriptor, WgpuRequestDeviceCallbackInfo callbackInfo);
+
+    // --- Device ---
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_texture_release(ulong tex);
+    internal static partial void wgpuDeviceAddRef(nint device);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_texture_view_release(ulong view);
-
-    // --- Sampler (2) ---
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_sampler(ulong dev, string descJson);
+    internal static partial void wgpuDeviceRelease(nint device);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_sampler_release(ulong sampler);
-
-    // --- BindGroup / Layout (6) ---
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_bind_group_layout(ulong dev, string descJson);
+    internal static partial void wgpuDeviceDestroy(nint device);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_bgl_release(ulong bgl);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_pipeline_layout(
-        ulong dev, uint count, ulong* bgls, string label);
+    internal static partial nint wgpuDeviceGetQueue(nint device);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_pipeline_layout_release(ulong pl);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_bind_group_bin(
-        ulong dev, ulong layout, uint entryCount, ulong* packed, string? label);
+    internal static partial void wgpuDeviceGetFeatures(nint device, WgpuSupportedFeatures* features);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_bg_release(ulong bg);
-
-    // --- Shaders & Pipelines (8) ---
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_shader_module(ulong dev, string code, string label);
+    internal static partial uint wgpuDeviceGetLimits(nint device, WgpuLimits* limits);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_shader_module_release(ulong sm);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_compute_pipeline(ulong dev, string descJson);
+    internal static partial uint wgpuDevicePoll(nint device, uint wait, ulong* submissionIndex);
 
     [LibraryImport(LibraryName)]
-    internal static partial ulong icicle_wgpu_compute_pipeline_get_bgl(ulong pipe, uint index);
+    internal static partial void wgpuDevicePushErrorScope(nint device, uint filter);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_compute_pipeline_release(ulong pipe);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_render_pipeline(ulong dev, string descJson);
+    internal static partial WgpuFuture wgpuDevicePopErrorScope(nint device, WgpuPopErrorScopeCallbackInfo callbackInfo);
 
     [LibraryImport(LibraryName)]
-    internal static partial ulong icicle_wgpu_render_pipeline_get_bgl(ulong pipe, uint index);
+    internal static partial uint wgpuDeviceGetNativeVulkanHandles(nint device, WgpuNativeVulkanHandles* @out);
+
+    // --- Buffers ---
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pipeline_release(ulong pipe);
-
-    // --- QuerySet (3) ---
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_query_set(
-        ulong dev, string typeStr, uint count, string label);
+    internal static partial nint wgpuDeviceCreateBuffer(nint device, WgpuBufferDescriptor* descriptor);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_query_set_destroy(ulong qs);
+    internal static partial WgpuFuture wgpuBufferMapAsync(
+        nint buffer, ulong mode, nuint offset, nuint size, WgpuBufferMapCallbackInfo callbackInfo);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_query_set_release(ulong qs);
-
-    // --- Queue (5) ---
+    internal static partial void* wgpuBufferGetMappedRange(nint buffer, nuint offset, nuint size);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_queue_write_buffer(
-        ulong q, ulong buf, ulong off, void* data, ulong size);
+    internal static partial void* wgpuBufferGetConstMappedRange(nint buffer, nuint offset, nuint size);
 
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial void icicle_wgpu_queue_write_texture(
-        ulong q,
-        ulong tex,
-        uint mip,
-        uint ox,
-        uint oy,
-        uint oz,
-        string aspect,
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuBufferUnmap(nint buffer);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuBufferDestroy(nint buffer);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuBufferRelease(nint buffer);
+
+    // --- Textures & Views ---
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreateTexture(nint device, WgpuTextureDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuTextureCreateView(nint texture, WgpuTextureViewDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial uint wgpuTextureGetWidth(nint texture);
+
+    [LibraryImport(LibraryName)]
+    internal static partial uint wgpuTextureGetHeight(nint texture);
+
+    [LibraryImport(LibraryName)]
+    internal static partial uint wgpuTextureGetFormat(nint texture);
+
+    [LibraryImport(LibraryName)]
+    internal static partial ulong wgpuTextureGetUsage(nint texture);
+
+    [LibraryImport(LibraryName)]
+    internal static partial ulong wgpuTextureGetNativeVulkanImage(nint texture);
+
+    [LibraryImport(LibraryName)]
+    internal static partial ulong wgpuTextureViewGetNativeVulkanImageView(nint view);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuTextureDestroy(nint texture);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuTextureRelease(nint texture);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuTextureViewRelease(nint view);
+
+    // --- Samplers / Layouts / BindGroups ---
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreateSampler(nint device, WgpuSamplerDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuSamplerRelease(nint sampler);
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreateBindGroupLayout(nint device, WgpuBindGroupLayoutDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuBindGroupLayoutRelease(nint bindGroupLayout);
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreatePipelineLayout(nint device, WgpuPipelineLayoutDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuPipelineLayoutRelease(nint pipelineLayout);
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreateBindGroup(nint device, WgpuBindGroupDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuBindGroupRelease(nint bindGroup);
+
+    // --- Shaders & Pipelines ---
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreateShaderModuleTrusted(
+        nint device, WgpuShaderModuleDescriptor* descriptor, ulong runtimeChecks);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuShaderModuleRelease(nint shaderModule);
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreateComputePipeline(nint device, WgpuComputePipelineDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuComputePipelineGetBindGroupLayout(nint pipeline, uint groupIndex);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuComputePipelineRelease(nint pipeline);
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreateRenderPipeline(nint device, WgpuRenderPipelineDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuRenderPipelineGetBindGroupLayout(nint pipeline, uint groupIndex);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderPipelineRelease(nint pipeline);
+
+    // --- QuerySet ---
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreateQuerySet(nint device, WgpuQuerySetDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuQuerySetDestroy(nint querySet);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuQuerySetRelease(nint querySet);
+
+    // --- Queue ---
+
+    [LibraryImport(LibraryName)]
+    internal static partial float wgpuQueueGetTimestampPeriod(nint queue);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuQueueWriteBuffer(
+        nint queue, nint buffer, ulong bufferOffset, void* data, nuint size);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuQueueWriteTexture(
+        nint queue,
+        WgpuTexelCopyTextureInfo* destination,
         void* data,
-        ulong dataSize,
-        ulong off,
-        uint bpr,
-        uint rpi,
-        uint w,
-        uint h,
-        uint d);
+        nuint dataSize,
+        WgpuTexelCopyBufferLayout* dataLayout,
+        WgpuExtent3D* writeSize);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_queue_submit(ulong q, uint count, ulong* cmdBufs);
+    internal static partial void wgpuQueueSubmit(nint queue, nuint commandCount, nint* commands);
 
     [LibraryImport(LibraryName)]
-    internal static partial ulong icicle_wgpu_queue_on_submitted_work_done(ulong q);
+    internal static partial WgpuFuture wgpuQueueOnSubmittedWorkDone(nint queue, WgpuQueueWorkDoneCallbackInfo callbackInfo);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_queue_release(ulong q);
+    internal static partial void wgpuQueueRelease(nint queue);
 
-    // --- CommandEncoder & CommandBuffer (16) ---
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_command_encoder(ulong dev, string label);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_encoder_begin_render_pass_bin(ulong enc, byte* buf, string? label);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_encoder_begin_compute_pass(
-        ulong enc, string label, ulong tsQs, uint tsBegin, uint tsEnd);
+    // --- CommandEncoder & CommandBuffer ---
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_encoder_copy_buffer_to_buffer(
-        ulong enc, ulong src, ulong srcOff, ulong dst, ulong dstOff, ulong size);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial void icicle_wgpu_encoder_copy_buffer_to_texture(
-        ulong enc,
-        ulong buf,
-        ulong off,
-        uint bpr,
-        uint rpi,
-        ulong tex,
-        uint mip,
-        uint ox,
-        uint oy,
-        uint oz,
-        string aspect,
-        uint w,
-        uint h,
-        uint d);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial void icicle_wgpu_encoder_copy_texture_to_buffer(
-        ulong enc,
-        ulong tex,
-        uint mip,
-        uint ox,
-        uint oy,
-        uint oz,
-        string aspect,
-        ulong buf,
-        ulong off,
-        uint bpr,
-        uint rpi,
-        uint w,
-        uint h,
-        uint d);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial void icicle_wgpu_encoder_copy_texture_to_texture(
-        ulong enc,
-        ulong sTex,
-        uint sMip,
-        uint sx,
-        uint sy,
-        uint sz,
-        string sAspect,
-        ulong dTex,
-        uint dMip,
-        uint dx,
-        uint dy,
-        uint dz,
-        string dAspect,
-        uint w,
-        uint h,
-        uint d);
+    internal static partial nint wgpuDeviceCreateCommandEncoder(nint device, WgpuCommandEncoderDescriptor* descriptor);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_encoder_clear_buffer(ulong enc, ulong buf, ulong off, ulong size);
+    internal static partial nint wgpuCommandEncoderBeginRenderPass(nint encoder, WgpuRenderPassDescriptor* descriptor);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_encoder_resolve_query_set(
-        ulong enc, ulong qs, uint first, uint count, ulong dst, ulong dstOff);
+    internal static partial nint wgpuCommandEncoderBeginComputePass(nint encoder, WgpuComputePassDescriptor* descriptor);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_encoder_transition_textures(
-        ulong enc, uint readCount, ulong* reads, uint writeCount, ulong* writes);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial void icicle_wgpu_encoder_push_debug_group(ulong enc, string label);
+    internal static partial void wgpuCommandEncoderCopyBufferToBuffer(
+        nint encoder, nint source, ulong sourceOffset, nint destination, ulong destinationOffset, ulong size);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_encoder_pop_debug_group(ulong enc);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial void icicle_wgpu_encoder_insert_debug_marker(ulong enc, string label);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_encoder_finish(ulong enc, string label);
+    internal static partial void wgpuCommandEncoderCopyBufferToTexture(
+        nint encoder, WgpuTexelCopyBufferInfo* source, WgpuTexelCopyTextureInfo* destination, WgpuExtent3D* copySize);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_encoder_release(ulong enc);
+    internal static partial void wgpuCommandEncoderCopyTextureToBuffer(
+        nint encoder, WgpuTexelCopyTextureInfo* source, WgpuTexelCopyBufferInfo* destination, WgpuExtent3D* copySize);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_command_buffer_release(ulong cb);
-
-    // --- ComputePassEncoder (6) ---
-
-    [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_compute_pass_set_pipeline(ulong pass, ulong pipe);
+    internal static partial void wgpuCommandEncoderCopyTextureToTexture(
+        nint encoder, WgpuTexelCopyTextureInfo* source, WgpuTexelCopyTextureInfo* destination, WgpuExtent3D* copySize);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_compute_pass_set_bind_group(
-        ulong pass, uint idx, ulong bg, uint dynCount, uint* dynOffsets);
+    internal static partial void wgpuCommandEncoderClearBuffer(nint encoder, nint buffer, ulong offset, ulong size);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_compute_pass_dispatch(ulong pass, uint x, uint y, uint z);
+    internal static partial void wgpuCommandEncoderResolveQuerySet(
+        nint encoder, nint querySet, uint firstQuery, uint queryCount, nint destination, ulong destinationOffset);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_compute_pass_dispatch_indirect(ulong pass, ulong buf, ulong off);
+    internal static partial void wgpuCommandEncoderTransitionTextures(
+        nint encoder, nuint readCount, nint* readTextures, nuint writeCount, nint* writeTextures);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_compute_pass_end(ulong pass);
+    internal static partial void wgpuCommandEncoderPushDebugGroup(nint encoder, WgpuStringView groupLabel);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_compute_pass_release(ulong pass);
-
-    // --- RenderPassEncoder (19) ---
+    internal static partial void wgpuCommandEncoderPopDebugGroup(nint encoder);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_set_pipeline(ulong pass, ulong pipe);
+    internal static partial void wgpuCommandEncoderInsertDebugMarker(nint encoder, WgpuStringView markerLabel);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_set_bind_group(
-        ulong pass, uint idx, ulong bg, uint dynCount, uint* dynOffsets);
+    internal static partial nint wgpuCommandEncoderFinish(nint encoder, WgpuCommandBufferDescriptor* descriptor);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_set_vertex_buffer(
-        ulong pass, uint slot, ulong buf, ulong off, ulong size);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial void icicle_wgpu_render_pass_set_index_buffer(
-        ulong pass, ulong buf, string fmt, ulong off, ulong size);
+    internal static partial void wgpuCommandEncoderRelease(nint encoder);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_set_viewport(
-        ulong pass, float x, float y, float w, float h, float minD, float maxD);
+    internal static partial void wgpuCommandBufferRelease(nint commandBuffer);
+
+    // --- ComputePassEncoder ---
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_set_scissor_rect(
-        ulong pass, uint x, uint y, uint w, uint h);
+    internal static partial void wgpuComputePassEncoderSetPipeline(nint pass, nint pipeline);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_set_blend_constant(
-        ulong pass, double r, double g, double b, double a);
+    internal static partial void wgpuComputePassEncoderSetBindGroup(
+        nint pass, uint groupIndex, nint group, nuint dynamicOffsetCount, uint* dynamicOffsets);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_set_stencil_reference(ulong pass, uint reference);
+    internal static partial void wgpuComputePassEncoderDispatchWorkgroups(nint pass, uint x, uint y, uint z);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_draw(
-        ulong pass, uint vc, uint ic, uint fv, uint fi);
+    internal static partial void wgpuComputePassEncoderDispatchWorkgroupsIndirect(nint pass, nint buffer, ulong offset);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_draw_indexed(
-        ulong pass, uint ic, uint instc, uint fi, int bv, uint finst);
+    internal static partial void wgpuComputePassEncoderEnd(nint pass);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_draw_indirect(ulong pass, ulong buf, ulong off);
+    internal static partial void wgpuComputePassEncoderRelease(nint pass);
+
+    // --- RenderPassEncoder ---
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_draw_indexed_indirect(ulong pass, ulong buf, ulong off);
+    internal static partial void wgpuRenderPassEncoderSetPipeline(nint pass, nint pipeline);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_multi_draw_indirect(
-        ulong pass, ulong buf, ulong off, uint maxCount, ulong countBuf, ulong countOff);
+    internal static partial void wgpuRenderPassEncoderSetBindGroup(
+        nint pass, uint groupIndex, nint group, nuint dynamicOffsetCount, uint* dynamicOffsets);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_multi_draw_indexed_indirect(
-        ulong pass, ulong buf, ulong off, uint maxCount, ulong countBuf, ulong countOff);
+    internal static partial void wgpuRenderPassEncoderSetVertexBuffer(
+        nint pass, uint slot, nint buffer, ulong offset, ulong size);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_execute_bundles(ulong pass, uint count, ulong* bundles);
+    internal static partial void wgpuRenderPassEncoderSetIndexBuffer(
+        nint pass, nint buffer, uint format, ulong offset, ulong size);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_begin_occlusion_query(ulong pass, uint idx);
+    internal static partial void wgpuRenderPassEncoderSetViewport(
+        nint pass, float x, float y, float width, float height, float minDepth, float maxDepth);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_end_occlusion_query(ulong pass);
+    internal static partial void wgpuRenderPassEncoderSetScissorRect(
+        nint pass, uint x, uint y, uint width, uint height);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_end(ulong pass);
+    internal static partial void wgpuRenderPassEncoderSetBlendConstant(nint pass, WgpuColor* color);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_render_pass_release(ulong pass);
-
-    // --- RenderBundleEncoder & RenderBundle (10) ---
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_device_create_render_bundle_encoder(ulong dev, string descJson);
+    internal static partial void wgpuRenderPassEncoderSetStencilReference(nint pass, uint reference);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_rbe_set_pipeline(ulong rbe, ulong pipe);
+    internal static partial void wgpuRenderPassEncoderDraw(
+        nint pass, uint vertexCount, uint instanceCount, uint firstVertex, uint firstInstance);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_rbe_set_bind_group(
-        ulong rbe, uint idx, ulong bg, uint dynCount, uint* dynOffsets);
+    internal static partial void wgpuRenderPassEncoderDrawIndexed(
+        nint pass, uint indexCount, uint instanceCount, uint firstIndex, int baseVertex, uint firstInstance);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_rbe_set_vertex_buffer(
-        ulong rbe, uint slot, ulong buf, ulong off, ulong size);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial void icicle_wgpu_rbe_set_index_buffer(
-        ulong rbe, ulong buf, string fmt, ulong off, ulong size);
+    internal static partial void wgpuRenderPassEncoderDrawIndirect(nint pass, nint buffer, ulong offset);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_rbe_draw(ulong rbe, uint vc, uint ic, uint fv, uint fi);
+    internal static partial void wgpuRenderPassEncoderDrawIndexedIndirect(nint pass, nint buffer, ulong offset);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_rbe_draw_indexed(
-        ulong rbe, uint ic, uint instc, uint fi, int bv, uint finst);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_rbe_finish(ulong rbe, string label);
+    internal static partial void wgpuRenderPassEncoderMultiDrawIndirect(
+        nint pass, nint buffer, ulong offset, uint count);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_rbe_release(ulong rbe);
+    internal static partial void wgpuRenderPassEncoderMultiDrawIndirectCount(
+        nint pass, nint buffer, ulong offset, nint countBuffer, ulong countBufferOffset, uint maxCount);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_rb_release(ulong rb);
-
-    // --- Surface (6) ---
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial ulong icicle_wgpu_create_surface(
-        ulong inst, string kind, string displayHex, string windowHex);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    internal static partial int icicle_wgpu_surface_configure(
-        ulong surfState,
-        ulong dev,
-        ulong devState,
-        string fmt,
-        ulong usage,
-        uint w,
-        uint h,
-        string presentMode,
-        string viewFormatsJson);
+    internal static partial void wgpuRenderPassEncoderMultiDrawIndexedIndirect(
+        nint pass, nint buffer, ulong offset, uint count);
 
     [LibraryImport(LibraryName)]
-    internal static partial nint icicle_wgpu_surface_get_current_texture(ulong surfState);
+    internal static partial void wgpuRenderPassEncoderMultiDrawIndexedIndirectCount(
+        nint pass, nint buffer, ulong offset, nint countBuffer, ulong countBufferOffset, uint maxCount);
 
     [LibraryImport(LibraryName)]
-    internal static partial int icicle_wgpu_surface_present(ulong surfState);
+    internal static partial void wgpuRenderPassEncoderExecuteBundles(nint pass, nuint bundleCount, nint* bundles);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_surface_unconfigure(ulong surfState);
+    internal static partial void wgpuRenderPassEncoderBeginOcclusionQuery(nint pass, uint queryIndex);
 
     [LibraryImport(LibraryName)]
-    internal static partial void icicle_wgpu_surface_destroy(ulong surfState);
+    internal static partial void wgpuRenderPassEncoderEndOcclusionQuery(nint pass);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderPassEncoderEnd(nint pass);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderPassEncoderRelease(nint pass);
+
+    // --- RenderBundleEncoder & RenderBundle ---
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuDeviceCreateRenderBundleEncoder(
+        nint device, WgpuRenderBundleEncoderDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderBundleEncoderSetPipeline(nint rbe, nint pipeline);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderBundleEncoderSetBindGroup(
+        nint rbe, uint groupIndex, nint group, nuint dynamicOffsetCount, uint* dynamicOffsets);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderBundleEncoderSetVertexBuffer(
+        nint rbe, uint slot, nint buffer, ulong offset, ulong size);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderBundleEncoderSetIndexBuffer(
+        nint rbe, nint buffer, uint format, ulong offset, ulong size);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderBundleEncoderDraw(
+        nint rbe, uint vertexCount, uint instanceCount, uint firstVertex, uint firstInstance);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderBundleEncoderDrawIndexed(
+        nint rbe, uint indexCount, uint instanceCount, uint firstIndex, int baseVertex, uint firstInstance);
+
+    [LibraryImport(LibraryName)]
+    internal static partial nint wgpuRenderBundleEncoderFinish(nint rbe, WgpuRenderBundleDescriptor* descriptor);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderBundleEncoderRelease(nint rbe);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuRenderBundleRelease(nint bundle);
+
+    // --- Surface ---
+
+    [LibraryImport(LibraryName)]
+    internal static partial uint wgpuSurfaceGetCapabilities(nint surface, nint adapter, WgpuSurfaceCapabilities* capabilities);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuSurfaceCapabilitiesFreeMembers(WgpuSurfaceCapabilities capabilities);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuSurfaceConfigure(nint surface, WgpuSurfaceConfiguration* config);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuSurfaceGetCurrentTexture(nint surface, WgpuSurfaceTexture* surfaceTexture);
+
+    [LibraryImport(LibraryName)]
+    internal static partial uint wgpuSurfacePresent(nint surface);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuSurfaceUnconfigure(nint surface);
+
+    [LibraryImport(LibraryName)]
+    internal static partial void wgpuSurfaceRelease(nint surface);
 }

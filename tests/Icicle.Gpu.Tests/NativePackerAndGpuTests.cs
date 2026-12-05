@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.WebGpu.Native;
@@ -9,108 +11,268 @@ namespace Icicle.Gpu.Tests;
 [CollectionDefinition("LlvmpipeGpu", DisableParallelization = true)]
 public sealed class LlvmpipeGpuCollection;
 
-public sealed class NativeBinaryPackerTests
+public sealed class WgpuAbiLayoutTests
 {
+    private static int Off<T>(string field) where T : unmanaged => (int)Marshal.OffsetOf<T>(field);
+
     [Fact]
-    public void PackBindGroupItemsMatchesFourU64Layout()
+    public void WgpuStructsMatchPinnedHeaderSizesAndOffsets()
     {
-        ReadOnlySpan<NativeBinaryPackers.PackedBindGroupItem> items =
-        [
-            new(Binding: 3, Kind: 1, Handle: 0x1122334455667788UL, Offset: 256, Size: 1024),
-            new(Binding: 7, Kind: 2, Handle: 0xAABBCCDDEEFF0011UL),
-            new(Binding: 9, Kind: 3, Handle: 0x0102030405060708UL),
-        ];
-        Span<ulong> packed = stackalloc ulong[items.Length * NativeBinaryPackers.BindGroupWordsPerEntry];
-        NativeBinaryPackers.PackBindGroupItems(items, packed);
+        if (IntPtr.Size != 8)
+            return;
 
-        Assert.Equal((1UL << 32) | 3UL, packed[0]);
-        Assert.Equal(0x1122334455667788UL, packed[1]);
-        Assert.Equal(256UL, packed[2]);
-        Assert.Equal(1024UL, packed[3]);
+        Assert.Equal(16, Unsafe.SizeOf<WgpuChainedStruct>());
+        Assert.Equal(8, Off<WgpuChainedStruct>(nameof(WgpuChainedStruct.SType)));
 
-        Assert.Equal((2UL << 32) | 7UL, packed[4]);
-        Assert.Equal(0xAABBCCDDEEFF0011UL, packed[5]);
-        Assert.Equal(0UL, packed[6]);
-        Assert.Equal(0UL, packed[7]);
+        Assert.Equal(16, Unsafe.SizeOf<WgpuStringView>());
+        Assert.Equal(8, Off<WgpuStringView>(nameof(WgpuStringView.Length)));
 
-        Assert.Equal((3UL << 32) | 9UL, packed[8]);
-        Assert.Equal(0x0102030405060708UL, packed[9]);
-        Assert.Equal(0UL, packed[10]);
-        Assert.Equal(0UL, packed[11]);
+        Assert.Equal(8, Unsafe.SizeOf<WgpuFuture>());
+        Assert.Equal(32, Unsafe.SizeOf<WgpuColor>());
+        Assert.Equal(12, Unsafe.SizeOf<WgpuOrigin3D>());
+        Assert.Equal(12, Unsafe.SizeOf<WgpuExtent3D>());
+
+        Assert.Equal(32, Unsafe.SizeOf<WgpuInstanceDescriptor>());
+        Assert.Equal(24, Off<WgpuInstanceDescriptor>(nameof(WgpuInstanceDescriptor.RequiredLimits)));
+
+        Assert.Equal(24, Unsafe.SizeOf<WgpuNativeDisplayHandle>());
+        Assert.Equal(8, Off<WgpuNativeDisplayHandle>(nameof(WgpuNativeDisplayHandle.Handle)));
+
+        Assert.Equal(112, Unsafe.SizeOf<WgpuInstanceExtras>());
+        Assert.Equal(16, Off<WgpuInstanceExtras>(nameof(WgpuInstanceExtras.Backends)));
+        Assert.Equal(24, Off<WgpuInstanceExtras>(nameof(WgpuInstanceExtras.Flags)));
+        Assert.Equal(48, Off<WgpuInstanceExtras>(nameof(WgpuInstanceExtras.DxcPath)));
+        Assert.Equal(88, Off<WgpuInstanceExtras>(nameof(WgpuInstanceExtras.DisplayHandle)));
+
+        Assert.Equal(16, Unsafe.SizeOf<WgpuInstanceEnumerateAdapterOptions>());
+        Assert.Equal(8, Off<WgpuInstanceEnumerateAdapterOptions>(nameof(WgpuInstanceEnumerateAdapterOptions.Backends)));
+
+        Assert.Equal(96, Unsafe.SizeOf<WgpuAdapterInfo>());
+        Assert.Equal(72, Off<WgpuAdapterInfo>(nameof(WgpuAdapterInfo.BackendType)));
+        Assert.Equal(76, Off<WgpuAdapterInfo>(nameof(WgpuAdapterInfo.AdapterType)));
+        Assert.Equal(88, Off<WgpuAdapterInfo>(nameof(WgpuAdapterInfo.SubgroupMinSize)));
+        Assert.Equal(92, Off<WgpuAdapterInfo>(nameof(WgpuAdapterInfo.SubgroupMaxSize)));
+
+        Assert.Equal(16, Unsafe.SizeOf<WgpuSupportedFeatures>());
+
+        Assert.Equal(152, Unsafe.SizeOf<WgpuLimits>());
+        Assert.Equal(8, Off<WgpuLimits>(nameof(WgpuLimits.MaxTextureDimension1D)));
+        Assert.Equal(64, Off<WgpuLimits>(nameof(WgpuLimits.MaxUniformBufferBindingSize)));
+        Assert.Equal(72, Off<WgpuLimits>(nameof(WgpuLimits.MaxStorageBufferBindingSize)));
+        Assert.Equal(80, Off<WgpuLimits>(nameof(WgpuLimits.MinUniformBufferOffsetAlignment)));
+        Assert.Equal(88, Off<WgpuLimits>(nameof(WgpuLimits.MaxVertexBuffers)));
+        Assert.Equal(96, Off<WgpuLimits>(nameof(WgpuLimits.MaxBufferSize)));
+        Assert.Equal(104, Off<WgpuLimits>(nameof(WgpuLimits.MaxVertexAttributes)));
+        Assert.Equal(144, Off<WgpuLimits>(nameof(WgpuLimits.MaxComputeWorkgroupsPerDimension)));
+        Assert.Equal(148, Off<WgpuLimits>(nameof(WgpuLimits.MaxImmediateSize)));
+
+        Assert.Equal(24, Unsafe.SizeOf<WgpuQueueDescriptor>());
+        Assert.Equal(40, Unsafe.SizeOf<WgpuDeviceLostCallbackInfo>());
+        Assert.Equal(16, Off<WgpuDeviceLostCallbackInfo>(nameof(WgpuDeviceLostCallbackInfo.Callback)));
+        Assert.Equal(32, Unsafe.SizeOf<WgpuUncapturedErrorCallbackInfo>());
+        Assert.Equal(8, Off<WgpuUncapturedErrorCallbackInfo>(nameof(WgpuUncapturedErrorCallbackInfo.Callback)));
+
+        Assert.Equal(144, Unsafe.SizeOf<WgpuDeviceDescriptor>());
+        Assert.Equal(48, Off<WgpuDeviceDescriptor>(nameof(WgpuDeviceDescriptor.DefaultQueue)));
+        Assert.Equal(72, Off<WgpuDeviceDescriptor>(nameof(WgpuDeviceDescriptor.DeviceLostCallbackInfo)));
+        Assert.Equal(112, Off<WgpuDeviceDescriptor>(nameof(WgpuDeviceDescriptor.UncapturedErrorCallbackInfo)));
+
+        Assert.Equal(40, Unsafe.SizeOf<WgpuRequestDeviceCallbackInfo>());
+        Assert.Equal(40, Unsafe.SizeOf<WgpuPopErrorScopeCallbackInfo>());
+        Assert.Equal(40, Unsafe.SizeOf<WgpuBufferMapCallbackInfo>());
+        Assert.Equal(40, Unsafe.SizeOf<WgpuQueueWorkDoneCallbackInfo>());
+
+        Assert.Equal(48, Unsafe.SizeOf<WgpuBufferDescriptor>());
+        Assert.Equal(40, Off<WgpuBufferDescriptor>(nameof(WgpuBufferDescriptor.MappedAtCreation)));
+
+        Assert.Equal(80, Unsafe.SizeOf<WgpuTextureDescriptor>());
+        Assert.Equal(36, Off<WgpuTextureDescriptor>(nameof(WgpuTextureDescriptor.Size)));
+        Assert.Equal(48, Off<WgpuTextureDescriptor>(nameof(WgpuTextureDescriptor.Format)));
+        Assert.Equal(64, Off<WgpuTextureDescriptor>(nameof(WgpuTextureDescriptor.ViewFormatCount)));
+
+        Assert.Equal(64, Unsafe.SizeOf<WgpuTextureViewDescriptor>());
+        Assert.Equal(48, Off<WgpuTextureViewDescriptor>(nameof(WgpuTextureViewDescriptor.Aspect)));
+        Assert.Equal(56, Off<WgpuTextureViewDescriptor>(nameof(WgpuTextureViewDescriptor.Usage)));
+
+        Assert.Equal(64, Unsafe.SizeOf<WgpuSamplerDescriptor>());
+        Assert.Equal(48, Off<WgpuSamplerDescriptor>(nameof(WgpuSamplerDescriptor.LodMinClamp)));
+        Assert.Equal(60, Off<WgpuSamplerDescriptor>(nameof(WgpuSamplerDescriptor.MaxAnisotropy)));
+
+        Assert.Equal(24, Unsafe.SizeOf<WgpuBufferBindingLayout>());
+        Assert.Equal(16, Unsafe.SizeOf<WgpuSamplerBindingLayout>());
+        Assert.Equal(24, Unsafe.SizeOf<WgpuTextureBindingLayout>());
+        Assert.Equal(24, Unsafe.SizeOf<WgpuStorageTextureBindingLayout>());
+        Assert.Equal(120, Unsafe.SizeOf<WgpuBindGroupLayoutEntry>());
+        Assert.Equal(16, Off<WgpuBindGroupLayoutEntry>(nameof(WgpuBindGroupLayoutEntry.Visibility)));
+        Assert.Equal(24, Off<WgpuBindGroupLayoutEntry>(nameof(WgpuBindGroupLayoutEntry.BindingArraySize)));
+        Assert.Equal(32, Off<WgpuBindGroupLayoutEntry>(nameof(WgpuBindGroupLayoutEntry.Buffer)));
+        Assert.Equal(56, Off<WgpuBindGroupLayoutEntry>(nameof(WgpuBindGroupLayoutEntry.Sampler)));
+        Assert.Equal(72, Off<WgpuBindGroupLayoutEntry>(nameof(WgpuBindGroupLayoutEntry.Texture)));
+        Assert.Equal(96, Off<WgpuBindGroupLayoutEntry>(nameof(WgpuBindGroupLayoutEntry.StorageTexture)));
+
+        Assert.Equal(40, Unsafe.SizeOf<WgpuBindGroupLayoutDescriptor>());
+        Assert.Equal(48, Unsafe.SizeOf<WgpuPipelineLayoutDescriptor>());
+        Assert.Equal(40, Off<WgpuPipelineLayoutDescriptor>(nameof(WgpuPipelineLayoutDescriptor.ImmediateSize)));
+
+        Assert.Equal(56, Unsafe.SizeOf<WgpuBindGroupEntry>());
+        Assert.Equal(16, Off<WgpuBindGroupEntry>(nameof(WgpuBindGroupEntry.Buffer)));
+        Assert.Equal(40, Off<WgpuBindGroupEntry>(nameof(WgpuBindGroupEntry.Sampler)));
+        Assert.Equal(48, Off<WgpuBindGroupEntry>(nameof(WgpuBindGroupEntry.TextureView)));
+        Assert.Equal(48, Unsafe.SizeOf<WgpuBindGroupDescriptor>());
+
+        Assert.Equal(32, Unsafe.SizeOf<WgpuShaderSourceWgsl>());
+        Assert.Equal(16, Off<WgpuShaderSourceWgsl>(nameof(WgpuShaderSourceWgsl.Code)));
+        Assert.Equal(24, Unsafe.SizeOf<WgpuShaderModuleDescriptor>());
+
+        Assert.Equal(32, Unsafe.SizeOf<WgpuConstantEntry>());
+        Assert.Equal(24, Off<WgpuConstantEntry>(nameof(WgpuConstantEntry.Value)));
+        Assert.Equal(48, Unsafe.SizeOf<WgpuComputeState>());
+        Assert.Equal(80, Unsafe.SizeOf<WgpuComputePipelineDescriptor>());
+        Assert.Equal(32, Off<WgpuComputePipelineDescriptor>(nameof(WgpuComputePipelineDescriptor.Compute)));
+
+        Assert.Equal(32, Unsafe.SizeOf<WgpuVertexAttribute>());
+        Assert.Equal(16, Off<WgpuVertexAttribute>(nameof(WgpuVertexAttribute.Offset)));
+        Assert.Equal(24, Off<WgpuVertexAttribute>(nameof(WgpuVertexAttribute.ShaderLocation)));
+        Assert.Equal(40, Unsafe.SizeOf<WgpuVertexBufferLayout>());
+        Assert.Equal(16, Off<WgpuVertexBufferLayout>(nameof(WgpuVertexBufferLayout.ArrayStride)));
+        Assert.Equal(32, Off<WgpuVertexBufferLayout>(nameof(WgpuVertexBufferLayout.Attributes)));
+        Assert.Equal(64, Unsafe.SizeOf<WgpuVertexState>());
+        Assert.Equal(32, Unsafe.SizeOf<WgpuPrimitiveState>());
+        Assert.Equal(16, Unsafe.SizeOf<WgpuStencilFaceState>());
+        Assert.Equal(72, Unsafe.SizeOf<WgpuDepthStencilState>());
+        Assert.Equal(20, Off<WgpuDepthStencilState>(nameof(WgpuDepthStencilState.StencilFront)));
+        Assert.Equal(36, Off<WgpuDepthStencilState>(nameof(WgpuDepthStencilState.StencilBack)));
+        Assert.Equal(68, Off<WgpuDepthStencilState>(nameof(WgpuDepthStencilState.DepthBiasClamp)));
+        Assert.Equal(24, Unsafe.SizeOf<WgpuMultisampleState>());
+        Assert.Equal(12, Unsafe.SizeOf<WgpuBlendComponent>());
+        Assert.Equal(24, Unsafe.SizeOf<WgpuBlendState>());
+        Assert.Equal(32, Unsafe.SizeOf<WgpuColorTargetState>());
+        Assert.Equal(24, Off<WgpuColorTargetState>(nameof(WgpuColorTargetState.WriteMask)));
+        Assert.Equal(64, Unsafe.SizeOf<WgpuFragmentState>());
+        Assert.Equal(168, Unsafe.SizeOf<WgpuRenderPipelineDescriptor>());
+        Assert.Equal(32, Off<WgpuRenderPipelineDescriptor>(nameof(WgpuRenderPipelineDescriptor.Vertex)));
+        Assert.Equal(96, Off<WgpuRenderPipelineDescriptor>(nameof(WgpuRenderPipelineDescriptor.Primitive)));
+        Assert.Equal(128, Off<WgpuRenderPipelineDescriptor>(nameof(WgpuRenderPipelineDescriptor.DepthStencil)));
+        Assert.Equal(136, Off<WgpuRenderPipelineDescriptor>(nameof(WgpuRenderPipelineDescriptor.Multisample)));
+        Assert.Equal(160, Off<WgpuRenderPipelineDescriptor>(nameof(WgpuRenderPipelineDescriptor.Fragment)));
+
+        Assert.Equal(32, Unsafe.SizeOf<WgpuQuerySetDescriptor>());
+        Assert.Equal(16, Unsafe.SizeOf<WgpuTexelCopyBufferLayout>());
+        Assert.Equal(24, Unsafe.SizeOf<WgpuTexelCopyBufferInfo>());
+        Assert.Equal(16, Off<WgpuTexelCopyBufferInfo>(nameof(WgpuTexelCopyBufferInfo.Buffer)));
+        Assert.Equal(32, Unsafe.SizeOf<WgpuTexelCopyTextureInfo>());
+        Assert.Equal(24, Off<WgpuTexelCopyTextureInfo>(nameof(WgpuTexelCopyTextureInfo.Aspect)));
+
+        Assert.Equal(24, Unsafe.SizeOf<WgpuCommandEncoderDescriptor>());
+        Assert.Equal(24, Unsafe.SizeOf<WgpuCommandBufferDescriptor>());
+        Assert.Equal(24, Unsafe.SizeOf<WgpuPassTimestampWrites>());
+        Assert.Equal(72, Unsafe.SizeOf<WgpuRenderPassColorAttachment>());
+        Assert.Equal(16, Off<WgpuRenderPassColorAttachment>(nameof(WgpuRenderPassColorAttachment.DepthSlice)));
+        Assert.Equal(24, Off<WgpuRenderPassColorAttachment>(nameof(WgpuRenderPassColorAttachment.ResolveTarget)));
+        Assert.Equal(40, Off<WgpuRenderPassColorAttachment>(nameof(WgpuRenderPassColorAttachment.ClearValue)));
+        Assert.Equal(48, Unsafe.SizeOf<WgpuRenderPassDepthStencilAttachment>());
+        Assert.Equal(24, Off<WgpuRenderPassDepthStencilAttachment>(nameof(WgpuRenderPassDepthStencilAttachment.DepthClearValue)));
+        Assert.Equal(44, Off<WgpuRenderPassDepthStencilAttachment>(nameof(WgpuRenderPassDepthStencilAttachment.StencilReadOnly)));
+        Assert.Equal(64, Unsafe.SizeOf<WgpuRenderPassDescriptor>());
+        Assert.Equal(32, Unsafe.SizeOf<WgpuComputePassDescriptor>());
+        Assert.Equal(56, Unsafe.SizeOf<WgpuRenderBundleEncoderDescriptor>());
+        Assert.Equal(24, Unsafe.SizeOf<WgpuRenderBundleDescriptor>());
+
+        Assert.Equal(24, Unsafe.SizeOf<WgpuSurfaceDescriptor>());
+        Assert.Equal(32, Unsafe.SizeOf<WgpuSurfaceSourceXlibWindow>());
+        Assert.Equal(32, Unsafe.SizeOf<WgpuSurfaceSourceWaylandSurface>());
+        Assert.Equal(32, Unsafe.SizeOf<WgpuSurfaceSourceWindowsHwnd>());
+        Assert.Equal(24, Unsafe.SizeOf<WgpuSurfaceSourceMetalLayer>());
+        Assert.Equal(64, Unsafe.SizeOf<WgpuSurfaceCapabilities>());
+        Assert.Equal(64, Unsafe.SizeOf<WgpuSurfaceConfiguration>());
+        Assert.Equal(24, Unsafe.SizeOf<WgpuSurfaceTexture>());
+
+        Assert.Equal(56, Unsafe.SizeOf<WgpuNativeVulkanHandles>());
+        Assert.Equal(32, Off<WgpuNativeVulkanHandles>(nameof(WgpuNativeVulkanHandles.QueueFamilyIndex)));
+        Assert.Equal(40, Off<WgpuNativeVulkanHandles>(nameof(WgpuNativeVulkanHandles.GetInstanceProcAddr)));
     }
 
     [Fact]
-    public void PackRenderPassMatches64ByteHeaderAndColorAttachmentLayout()
+    public void WgpuEnumsMatchPinnedHeaderNumericValues()
     {
-        ReadOnlySpan<NativeBinaryPackers.PackedColorAttachment> colors =
-        [
-            new(
-                ViewHandle: 0x101UL,
-                ResolveTargetHandle: 0x202UL,
-                DepthSlice: 2u,
-                LoadOp: GpuLoadOp.Clear,
-                StoreOp: GpuStoreOp.Store,
-                ClearValue: new GpuColor(0.25, 0.5, 0.75, 1.0)),
-            new(
-                ViewHandle: 0x303UL,
-                ResolveTargetHandle: 0UL,
-                DepthSlice: null,
-                LoadOp: GpuLoadOp.Load,
-                StoreOp: GpuStoreOp.Discard,
-                ClearValue: null),
-        ];
-        NativeBinaryPackers.PackedDepthAttachment? depth = new(
-            ViewHandle: 0x404UL,
-            DepthClearValue: 0.0f,
-            StencilClearValue: 0x5Au,
-            DepthLoadOp: GpuLoadOp.Clear,
-            DepthStoreOp: GpuStoreOp.Store,
-            StencilLoadOp: GpuLoadOp.Load,
-            StencilStoreOp: GpuStoreOp.Discard,
-            DepthReadOnly: false,
-            StencilReadOnly: true);
-        NativeBinaryPackers.PackedTimestampWrites? ts = new(
-            QuerySetHandle: 0x505UL,
-            BeginIndex: 4u,
-            EndIndex: null);
+        // Texture format gaps (R16Unorm/Snorm 0x05..0x06, RG16Unorm/Snorm 0x11..0x12, RGBA16Unorm/Snorm 0x24..0x25).
+        Assert.Equal(0x00u, WgpuEnums.ToTextureFormat(GpuTextureFormat.Undefined));
+        Assert.Equal(0x04u, WgpuEnums.ToTextureFormat(GpuTextureFormat.R8Sint));
+        Assert.Equal(0x07u, WgpuEnums.ToTextureFormat(GpuTextureFormat.R16Uint));
+        Assert.Equal(0x10u, WgpuEnums.ToTextureFormat(GpuTextureFormat.R32Sint));
+        Assert.Equal(0x13u, WgpuEnums.ToTextureFormat(GpuTextureFormat.Rg16Uint));
+        Assert.Equal(0x16u, WgpuEnums.ToTextureFormat(GpuTextureFormat.Rgba8Unorm));
+        Assert.Equal(0x1Bu, WgpuEnums.ToTextureFormat(GpuTextureFormat.Bgra8Unorm));
+        Assert.Equal(0x23u, WgpuEnums.ToTextureFormat(GpuTextureFormat.Rg32Sint));
+        Assert.Equal(0x26u, WgpuEnums.ToTextureFormat(GpuTextureFormat.Rgba16Uint));
+        Assert.Equal(0x28u, WgpuEnums.ToTextureFormat(GpuTextureFormat.Rgba16Float));
+        Assert.Equal(0x30u, WgpuEnums.ToTextureFormat(GpuTextureFormat.Depth32Float));
+        Assert.Equal(0x65u, WgpuEnums.ToTextureFormat(GpuTextureFormat.Astc12x12UnormSrgb));
 
-        Span<byte> buf = stackalloc byte[NativeBinaryPackers.RenderPassByteLength(colors.Length)];
-        buf.Fill(0xCC); // Verify packer clears padding bytes.
-        NativeBinaryPackers.PackRenderPass(buf, colors, depth, ts, occlusionQuerySetHandle: 0x606UL);
+        foreach (var fmt in Enum.GetValues<GpuTextureFormat>())
+            Assert.Equal(fmt, WgpuEnums.FromTextureFormat(WgpuEnums.ToTextureFormat(fmt)));
 
-        Assert.Equal(192, buf.Length);
-        Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(0, 4)));
-        Assert.Equal(3u, BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(4, 4))); // depth | ts
-        Assert.Equal(0x606UL, BinaryPrimitives.ReadUInt64LittleEndian(buf.Slice(8, 8)));
-        Assert.Equal(0x505UL, BinaryPrimitives.ReadUInt64LittleEndian(buf.Slice(16, 8)));
-        Assert.Equal(4u, BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(24, 4)));
-        Assert.Equal(0xFFFFFFFFu, BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(28, 4)));
-        Assert.Equal(0x404UL, BinaryPrimitives.ReadUInt64LittleEndian(buf.Slice(32, 8)));
-        Assert.Equal(0.0f, BinaryPrimitives.ReadSingleLittleEndian(buf.Slice(40, 4)));
-        Assert.Equal(0x5Au, BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(44, 4)));
-        // depthLoad=1(clear), depthStore=1(store), stencilLoad=2(load), stencilStore=2(discard)
-        Assert.Equal(0x02020101u, BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(48, 4)));
-        Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(buf.Slice(52, 4))); // stencilReadOnly
-        Assert.Equal(0UL, BinaryPrimitives.ReadUInt64LittleEndian(buf.Slice(56, 8)));
+        // LoadOp order is reversed vs GpuLoadOp (Clear=0, Load=1 -> Load=1, Clear=2).
+        Assert.Equal(1u, WgpuEnums.ToLoadOp(GpuLoadOp.Load));
+        Assert.Equal(2u, WgpuEnums.ToLoadOp(GpuLoadOp.Clear));
+        Assert.Equal(1u, WgpuEnums.ToStoreOp(GpuStoreOp.Store));
+        Assert.Equal(2u, WgpuEnums.ToStoreOp(GpuStoreOp.Discard));
 
-        // Color 0 @64
-        var c0 = buf.Slice(64, 64);
-        Assert.Equal(0x101UL, BinaryPrimitives.ReadUInt64LittleEndian(c0.Slice(0, 8)));
-        Assert.Equal(0x202UL, BinaryPrimitives.ReadUInt64LittleEndian(c0.Slice(8, 8)));
-        Assert.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(c0.Slice(16, 4)));
-        Assert.Equal((1u << 16) | (1u << 8) | 1u, BinaryPrimitives.ReadUInt32LittleEndian(c0.Slice(20, 4)));
-        Assert.Equal(0.25, BinaryPrimitives.ReadDoubleLittleEndian(c0.Slice(24, 8)));
-        Assert.Equal(0.5, BinaryPrimitives.ReadDoubleLittleEndian(c0.Slice(32, 8)));
-        Assert.Equal(0.75, BinaryPrimitives.ReadDoubleLittleEndian(c0.Slice(40, 8)));
-        Assert.Equal(1.0, BinaryPrimitives.ReadDoubleLittleEndian(c0.Slice(48, 8)));
-        Assert.Equal(0UL, BinaryPrimitives.ReadUInt64LittleEndian(c0.Slice(56, 8)));
+        // Binding layout types offset by +2 (BindingNotUsed=0, Undefined=1).
+        Assert.Equal(2u, WgpuEnums.ToBufferBindingType(GpuBufferBindingType.Uniform));
+        Assert.Equal(4u, WgpuEnums.ToBufferBindingType(GpuBufferBindingType.ReadOnlyStorage));
+        Assert.Equal(2u, WgpuEnums.ToSamplerBindingType(GpuSamplerBindingType.Filtering));
+        Assert.Equal(4u, WgpuEnums.ToSamplerBindingType(GpuSamplerBindingType.Comparison));
+        Assert.Equal(2u, WgpuEnums.ToTextureSampleType(GpuTextureSampleType.Float));
+        Assert.Equal(6u, WgpuEnums.ToTextureSampleType(GpuTextureSampleType.Uint));
+        Assert.Equal(2u, WgpuEnums.ToStorageTextureAccess(GpuStorageTextureAccess.WriteOnly));
+        Assert.Equal(4u, WgpuEnums.ToStorageTextureAccess(GpuStorageTextureAccess.ReadWrite));
 
-        // Color 1 @128
-        var c1 = buf.Slice(128, 64);
-        Assert.Equal(0x303UL, BinaryPrimitives.ReadUInt64LittleEndian(c1.Slice(0, 8)));
-        Assert.Equal(0UL, BinaryPrimitives.ReadUInt64LittleEndian(c1.Slice(8, 8)));
-        Assert.Equal(0xFFFFFFFFu, BinaryPrimitives.ReadUInt32LittleEndian(c1.Slice(16, 4)));
-        Assert.Equal((2u << 8) | 2u, BinaryPrimitives.ReadUInt32LittleEndian(c1.Slice(20, 4))); // load=2, discard=2, no clear
+        // Vertex formats span 0x01..0x29.
+        Assert.Equal(0x01u, WgpuEnums.ToVertexFormat(GpuVertexFormat.Uint8));
+        Assert.Equal(0x1Cu, WgpuEnums.ToVertexFormat(GpuVertexFormat.Float32));
+        Assert.Equal(0x29u, WgpuEnums.ToVertexFormat(GpuVertexFormat.Unorm8x4Bgra));
+
+        // Critical SType / Feature / OptionalBool values.
+        Assert.Equal(0x00000002u, WgpuSType.ShaderSourceWgsl);
+        Assert.Equal(0x00030004u, WgpuSType.InstanceExtras);
+        Assert.Equal(2u, WgpuOptionalBool.Undefined);
+        Assert.True(WgpuEnums.TryParseFeature("multi-draw-indirect", out var mdi));
+        Assert.Equal(0x00030004u, mdi);
+        Assert.Equal("multi-draw-indirect", WgpuEnums.FeatureToString(mdi));
+        Assert.True(WgpuEnums.TryParseFeature("timestamp-query", out var tsq));
+        Assert.Equal(0x00000009u, tsq);
+        Assert.Equal("timestamp-query", WgpuEnums.FeatureToString(tsq));
+        Assert.False(WgpuEnums.TryParseFeature("does-not-exist", out _));
+    }
+
+    [Fact]
+    public void AllImportedWgpuSymbolsExistInLoadedNativeLibrary()
+    {
+        var lib = NativeBindings.EnsureLoaded();
+        var methods = typeof(NativeBindings)
+            .GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
+            .Where(m => m.Name.StartsWith("wgpu", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.True(methods.Length >= 120, $"Expected >=120 wgpu imports, found {methods.Length}");
+        foreach (var m in methods)
+            Assert.True(NativeLibrary.TryGetExport(lib, m.Name, out _), $"Missing export '{m.Name}' in wgpu_native");
+    }
+
+    [Fact]
+    public void ResolveFromLegacyEnvPathFallsBackToSiblingWgpuNative()
+    {
+        var realLib = Environment.GetEnvironmentVariable("ICICLE_WEBGPU_LIB")
+            ?? Environment.GetEnvironmentVariable("ICICLE_WGPU_NATIVE_LIB");
+        if (string.IsNullOrEmpty(realLib) || !File.Exists(realLib))
+            return;
+
+        var dir = Path.GetDirectoryName(realLib)!;
+        var missingWrapperPath = Path.Combine(dir, "nonexistent_legacy_wrapper.so");
+        var resolved = NativeBindings.TryResolveFromEnvValue(missingWrapperPath);
+        Assert.NotNull(resolved);
+        Assert.Equal(Path.GetFileName(realLib), Path.GetFileName(resolved));
     }
 
     [Fact]
@@ -818,5 +980,41 @@ public sealed class LlvmpipeNativeGpuTests(ITestOutputHelper output)
             new ComputePipelineState { Label = "ok", Compute = new ComputeStageState { EntryPoint = "main" } }));
         await cache.ReadyAsync();
         Assert.Equal(PipelineStatus.Ready, okPipe.Status);
+    }
+
+    [Fact]
+    public async Task LlvmpipeValidatesRequestDeviceFeaturesAndLimits()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => adapter!.RequestDeviceAsync(new GpuDeviceDescriptor
+        {
+            RequiredFeatures = ["nonexistent-feature"],
+        }));
+        await Assert.ThrowsAsync<GpuException>(() => adapter!.RequestDeviceAsync(new GpuDeviceDescriptor
+        {
+            RequiredLimits = new Dictionary<string, ulong> { ["unknownLimit"] = 1 },
+        }));
+        await Assert.ThrowsAsync<GpuException>(() => adapter!.RequestDeviceAsync(new GpuDeviceDescriptor
+        {
+            RequiredLimits = new Dictionary<string, ulong> { ["maxTextureDimension2D"] = adapter.Limits.MaxTextureDimension2D + 1UL },
+        }));
+        await Assert.ThrowsAsync<GpuException>(() => adapter!.RequestDeviceAsync(new GpuDeviceDescriptor
+        {
+            RequiredLimits = new Dictionary<string, ulong> { ["minUniformBufferOffsetAlignment"] = 1 },
+        }));
+
+        using var dev = await adapter!.RequestDeviceAsync(new GpuDeviceDescriptor
+        {
+            Label = "custom-limits",
+            RequiredLimits = new Dictionary<string, ulong>
+            {
+                ["maxBindGroups"] = adapter.Limits.MaxBindGroups,
+                ["maxStorageBuffersInFragmentStage"] = adapter.Limits.MaxStorageBuffersPerShaderStage,
+            },
+        });
+        Assert.Equal(adapter.Limits.MaxBindGroups, dev.Limits.MaxBindGroups);
     }
 }
