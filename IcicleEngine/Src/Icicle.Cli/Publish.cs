@@ -467,6 +467,7 @@ public static partial class Publish
         if (!Directory.Exists(fullProjectDir))
             return [];
 
+        var engineRoot = EnsureTrailingSeparator(Path.GetFullPath(repoRoot));
         var engineSrcRoot = EnsureTrailingSeparator(Path.GetFullPath(Path.Combine(repoRoot, "Src")));
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         var xmlSettings = new XmlReaderSettings
@@ -520,7 +521,8 @@ public static partial class Publish
                 var include = elem.Attribute("Include")?.Value?.Trim();
                 if (string.IsNullOrEmpty(include))
                     continue;
-                var normalized = include.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+                var expanded = include.Replace("$(IcicleEngineRoot)", engineRoot, StringComparison.Ordinal);
+                var normalized = expanded.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
                 var resolved = Path.GetFullPath(Path.IsPathRooted(normalized) ? normalized : Path.Combine(baseDir, normalized));
                 if (resolved.StartsWith(engineSrcRoot, cmp))
                     continue;

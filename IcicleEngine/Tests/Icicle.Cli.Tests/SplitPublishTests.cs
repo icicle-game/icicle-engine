@@ -182,6 +182,7 @@ public sealed class SplitPublishTests : IDisposable
             <Project Sdk="Microsoft.NET.Sdk">
               <ItemGroup>
                 <ProjectReference Include="{engineCore}" />
+                <ProjectReference Include="$(IcicleEngineRoot)Src/Icicle.Core/Icicle.Core.csproj" />
                 <ProjectReference Include="../SharedLib/SharedLib.csproj" />
                 <ProjectReference Include="../SharedLib/MyAnalyzer.csproj" ReferenceOutputAssembly="false" OutputItemType="Analyzer" />
               </ItemGroup>
