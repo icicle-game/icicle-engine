@@ -20,6 +20,7 @@ public readonly record struct PngInfo(int Width, int Height, byte BitDepth, byte
 /// <summary>Pure managed PNG decoder (all standard color types/depths and Adam7, to RGBA8) and RGBA8 PNG encoder.</summary>
 public static class PngCodec
 {
+    public const long DefaultMaxPixels = 100_000_000;
     private const ulong MaxDeflateRatio = 1032;
 
     private static ReadOnlySpan<byte> Signature => [0x89, (byte)'P', (byte)'N', (byte)'G', (byte)'\r', (byte)'\n', 0x1a, (byte)'\n'];
@@ -66,8 +67,12 @@ public static class PngCodec
     }
 
     /// <summary>Decodes any standard PNG into tightly packed top-down RGBA8 bytes.</summary>
-    public static (int Width, int Height, byte[] Pixels) DecodeRgba8(ReadOnlySpan<byte> bytes, bool verifyCrc = false)
+    public static (int Width, int Height, byte[] Pixels) DecodeRgba8(
+        ReadOnlySpan<byte> bytes,
+        bool verifyCrc = false,
+        long maxPixels = DefaultMaxPixels)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxPixels);
         if (!IsPng(bytes) || bytes.Length < 33 ||
             BinaryPrimitives.ReadUInt32BigEndian(bytes.Slice(8, 4)) != 13 ||
             !bytes.Slice(12, 4).SequenceEqual("IHDR"u8))
@@ -102,6 +107,8 @@ public static class PngCodec
             throw new InvalidDataException($"it has the unknown PNG interlace method {interlace}");
         if (width == 0 || height == 0 || width > 0x7fffffff || height > 0x7fffffff)
             throw new InvalidDataException("its PNG header has no valid size");
+        if ((long)width * height > maxPixels)
+            throw new InvalidDataException($"PNG dimensions {width}x{height} exceed maxPixels budget ({maxPixels}).");
 
         ulong compressed = 0;
         int end = 0;
@@ -311,7 +318,8 @@ public static class PngCodec
             throw new InvalidDataException("its compressed pixels do not start as a zlib stream");
         }
 
-        byte[] outBuffer = new byte[size];
+        int initial = Math.Min(size, Math.Max(256, zlib.Length > int.MaxValue / 4 ? size : zlib.Length * 4));
+        byte[] outBuffer = new byte[initial];
         try
         {
             using var input = new MemoryStream(zlib, writable: false);
@@ -319,7 +327,9 @@ public static class PngCodec
             int total = 0;
             while (total < size)
             {
-                int read = stream.Read(outBuffer, total, size - total);
+                if (total == outBuffer.Length)
+                    Array.Resize(ref outBuffer, (int)Math.Min((long)outBuffer.Length * 2L, size));
+                int read = stream.Read(outBuffer, total, outBuffer.Length - total);
                 if (read == 0)
                     break;
                 total += read;

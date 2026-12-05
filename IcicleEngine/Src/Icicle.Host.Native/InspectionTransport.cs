@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -84,7 +86,10 @@ public sealed class InProcessServing : IServing
 
 public sealed record HttpServeOptions(
     int Port = 15710,
-    bool ReadOnly = false);
+    bool ReadOnly = false,
+    string? AuthToken = null,
+    int MaxConcurrentRequests = InspectionTransport.DefaultMaxConcurrentRequests,
+    TimeSpan? RequestReadTimeout = null);
 
 /// <summary>Local loopback HTTP server (<c>127.0.0.1</c>) exposing <c>GET /__icicle/apps</c> and <c>POST /__icicle/rpc[/&lt;appId&gt;]</c>.</summary>
 public sealed class HttpServing : IServing
@@ -103,6 +108,7 @@ public sealed class HttpServing : IServing
         NativeAppHost appHost,
         HttpListener listener,
         string url,
+        string authToken,
         CancellationTokenSource cts,
         (string Root, EndpointFileHandle Handle)? endpoint,
         Task loopTask)
@@ -110,12 +116,14 @@ public sealed class HttpServing : IServing
         _appHost = appHost;
         _listener = listener;
         Url = url;
+        AuthToken = authToken;
         _cts = cts;
         _endpoint = endpoint;
         Closed = FinishAfterLoopAsync(loopTask);
     }
 
     public string Url { get; }
+    public string AuthToken { get; }
     string? IServing.Url => Url;
     public Task Closed { get; }
 
@@ -145,7 +153,7 @@ public sealed class HttpServing : IServing
         }
 
         if (currentHandle is not null)
-            _ = currentHandle.WriteAsync(Url, ids);
+            _ = currentHandle.WriteAsync(Url, ids, token: AuthToken);
     }
 
     public Task CloseAsync()
@@ -204,6 +212,10 @@ public sealed class HttpServing : IServing
 public static class InspectionTransport
 {
     public const int DefaultHttpPort = 15710;
+    public const int DefaultMaxConcurrentRequests = 64;
+    public static readonly TimeSpan DefaultRequestReadTimeout = TimeSpan.FromSeconds(30);
+
+    private static readonly byte[] TooManyRequestsBody = "{\"error\":\"Too many concurrent requests.\"}"u8.ToArray();
 
     /// <summary>Starts a paused <see cref="NativeAppHost"/> and returns direct in-process dispatchers.</summary>
     public static async Task<InProcessServing> ServeInProcessAsync(
@@ -281,6 +293,14 @@ public static class InspectionTransport
     {
         ArgumentNullException.ThrowIfNull(appHost);
         var opts = options ?? new HttpServeOptions();
+        if (opts.AuthToken is not null && string.IsNullOrWhiteSpace(opts.AuthToken))
+            throw new ArgumentException("AuthToken cannot be empty or whitespace.", nameof(options));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(opts.MaxConcurrentRequests);
+        var readTimeout = opts.RequestReadTimeout ?? DefaultRequestReadTimeout;
+        if (readTimeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), "RequestReadTimeout must be positive.");
+
+        var authToken = opts.AuthToken ?? EndpointFileHandle.GenerateAuthToken();
         var (listener, port) = BindLoopbackListener(opts.Port);
         var url = $"http://127.0.0.1:{port}/__icicle/rpc";
 
@@ -296,7 +316,7 @@ public static class InspectionTransport
             try
             {
                 var ids = appHost.Apps().Select(static a => a.AppId).ToArray();
-                await handle.WriteAsync(url, ids, cancellationToken).ConfigureAwait(false);
+                await handle.WriteAsync(url, ids, cancellationToken, token: authToken).ConfigureAwait(false);
             }
             catch
             {
@@ -307,8 +327,8 @@ public static class InspectionTransport
             }
         }
 
-        var loopTask = RunListenerLoopAsync(listener, handler, cts.Token);
-        return new HttpServing(appHost, listener, url, cts, endpoint, loopTask);
+        var loopTask = RunListenerLoopAsync(listener, handler, authToken, opts.MaxConcurrentRequests, readTimeout, cts.Token);
+        return new HttpServing(appHost, listener, url, authToken, cts, endpoint, loopTask);
     }
 
     private static (HttpListener Listener, int Port) BindLoopbackListener(int requestedPort)
@@ -354,31 +374,113 @@ public static class InspectionTransport
     private static async Task RunListenerLoopAsync(
         HttpListener listener,
         ILocalInspectionHandler handler,
+        string authToken,
+        int maxConcurrentRequests,
+        TimeSpan readTimeout,
         CancellationToken ct)
     {
-        while (!ct.IsCancellationRequested && listener.IsListening)
+        var gate = new SemaphoreSlim(maxConcurrentRequests, maxConcurrentRequests);
+        var active = new ConcurrentDictionary<Task, byte>();
+        try
         {
-            HttpListenerContext ctx;
-            try
+            while (!ct.IsCancellationRequested && listener.IsListening)
             {
-                ctx = await listener.GetContextAsync().ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException)
-            {
-                break;
-            }
-
-            _ = Task.Run(async () =>
-            {
+                HttpListenerContext ctx;
                 try
                 {
-                    await LocalInspectionHttp.HandleAsync(ctx, handler, next: null, ct).ConfigureAwait(false);
+                    ctx = await listener.GetContextAsync().ConfigureAwait(false);
                 }
-                catch
+                catch (Exception ex) when (ex is HttpListenerException or ObjectDisposedException)
                 {
-                    try { ctx.Response.Abort(); } catch { /* Ignore aborted response cleanup. */ }
+                    break;
                 }
-            }, CancellationToken.None);
+
+                if (!gate.Wait(0))
+                {
+                    RejectTooManyRequests(ctx);
+                    continue;
+                }
+
+                var worker = Task.Run(async () =>
+                {
+                    try
+                    {
+                        using var ioCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        ioCts.CancelAfter(readTimeout);
+                        using var abortReg = ioCts.Token.Register(static s =>
+                        {
+                            try { ((HttpListenerContext)s!).Response.Abort(); } catch { /* Best-effort abort on timeout/shutdown. */ }
+                        }, ctx);
+                        var scoped = new ScopedIoTimeoutHandler(handler, ioCts, readTimeout, ct);
+                        await LocalInspectionHttp.HandleAsync(ctx, scoped, next: null, ioCts.Token, authToken: authToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        try { ctx.Response.Abort(); } catch { /* Ignore aborted response cleanup. */ }
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }, CancellationToken.None);
+                active[worker] = 0;
+                _ = worker.ContinueWith(
+                    static (t, s) => ((ConcurrentDictionary<Task, byte>)s!).TryRemove(t, out _),
+                    active,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+            }
+        }
+        finally
+        {
+            if (!active.IsEmpty)
+            {
+                try { await Task.WhenAll(active.Keys).ConfigureAwait(false); }
+                catch { /* Worker exceptions are handled inside Task.Run. */ }
+            }
+            gate.Dispose();
+        }
+    }
+
+    private static void RejectTooManyRequests(HttpListenerContext ctx)
+    {
+        try
+        {
+            ctx.Response.StatusCode = 503;
+            ctx.Response.ContentType = "application/json";
+            ctx.Response.ContentLength64 = TooManyRequestsBody.Length;
+            ctx.Response.Close(TooManyRequestsBody, willBlock: false);
+        }
+        catch
+        {
+            try { ctx.Response.Abort(); } catch { /* Ignore aborted response cleanup. */ }
+        }
+    }
+
+    private sealed class ScopedIoTimeoutHandler(
+        ILocalInspectionHandler inner,
+        CancellationTokenSource ioCts,
+        TimeSpan ioTimeout,
+        CancellationToken serverCt) : ILocalInspectionHandler
+    {
+        public IReadOnlyList<ListedApp> GetApps() => inner.GetApps();
+
+        public async Task<RpcDispatchResult> DispatchRpcAsync(string? appId, string body, CancellationToken ct = default)
+        {
+            // Pause the I/O read timeout during RPC execution so long-running calls are not aborted prematurely.
+            ioCts.CancelAfter(Timeout.InfiniteTimeSpan);
+            ioCts.Token.ThrowIfCancellationRequested();
+            try
+            {
+                return await inner.DispatchRpcAsync(appId, body, serverCt).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!ioCts.IsCancellationRequested)
+                    ioCts.CancelAfter(ioTimeout);
+            }
         }
     }
 
@@ -414,11 +516,14 @@ public static class InspectionTransport
 public sealed record HttpRpcClientOptions(
     string? Project = null,
     bool Pin = false,
-    HttpClient? HttpClient = null);
+    HttpClient? HttpClient = null,
+    string? AuthToken = null);
 
 /// <summary>HTTP JSON-RPC 2.0 client supporting <c>auto[/&lt;appId&gt;]</c> endpoint discovery and instance pinning.</summary>
 public static class HttpRpcClient
 {
+    public const int DefaultMaxResponseBodyBytes = LocalInspectionHttp.DefaultMaxRequestBodyBytes;
+
     private const string DisconnectHint =
         "Check that the dev server, the Editor or icicle serve --http still serves the App at this url.";
 
@@ -427,6 +532,7 @@ public static class HttpRpcClient
     private static readonly HttpClient SharedClient = new(new SocketsHttpHandler
     {
         UseProxy = false,
+        AllowAutoRedirect = false,
         PooledConnectionLifetime = TimeSpan.FromMinutes(2),
     });
 
@@ -441,38 +547,67 @@ public static class HttpRpcClient
         var root = options?.Project ?? Directory.GetCurrentDirectory();
         var pin = options?.Pin ?? false;
         var http = options?.HttpClient ?? SharedClient;
+        var explicitToken = !string.IsNullOrEmpty(options?.AuthToken)
+            ? options.AuthToken
+            : Environment.GetEnvironmentVariable("ICICLE_RPC_TOKEN");
 
-        Task<string> ResolveAsync(CancellationToken ct) =>
-            EndpointFileHandle.EndpointUrlAsync(url, root, ct);
+        async Task<ResolvedEndpoint> ResolveAsync(CancellationToken ct)
+        {
+            if (!string.IsNullOrEmpty(explicitToken) &&
+                !string.Equals(url, "auto", StringComparison.Ordinal) &&
+                !url.StartsWith("auto/", StringComparison.Ordinal))
+            {
+                return new ResolvedEndpoint(url, explicitToken);
+            }
+
+            var resolved = await EndpointFileHandle.ResolveEndpointAsync(url, root, ct).ConfigureAwait(false);
+            return !string.IsNullOrEmpty(explicitToken) ? resolved with { Token = explicitToken } : resolved;
+        }
 
         if (!pin)
         {
             return async (message, ct) =>
-                await PostRpcAsync(http, await ResolveAsync(ct).ConfigureAwait(false), message, ct).ConfigureAwait(false);
+            {
+                var endpoint = await ResolveAsync(ct).ConfigureAwait(false);
+                return await PostRpcAsync(http, endpoint.Url, message, endpoint.Token, ct).ConfigureAwait(false);
+            };
         }
 
         var pinGate = new Lock();
-        Task<(string TargetUrl, string? AppId)>? pinTask = null;
+        Task<(string TargetUrl, string? AppId, string? Token)>? pinTask = null;
         CancellationTokenSource? pinCts = null;
         var pinWaiters = 0;
         string? pinnedInstance = null;
 
-        async Task<(string TargetUrl, string? AppId)> DiscoverPinAsync(CancellationToken ct)
+        async Task<(string TargetUrl, string? AppId, string? Token)> DiscoverPinAsync(CancellationToken ct)
         {
             var resolved = await ResolveAsync(ct).ConfigureAwait(false);
-            if (!resolved.EndsWith("/__icicle/rpc", StringComparison.Ordinal))
-                return (resolved, null);
+            if (!resolved.Url.EndsWith("/__icicle/rpc", StringComparison.Ordinal))
+                return (resolved.Url, null, resolved.Token);
 
-            var listing = $"{resolved[..^3]}apps";
+            var listing = $"{resolved.Url[..^3]}apps";
             string text;
+            HttpStatusCode statusCode;
             try
             {
-                using var resp = await http.GetAsync(listing, ct).ConfigureAwait(false);
-                text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                using var req = new HttpRequestMessage(HttpMethod.Get, listing);
+                if (!string.IsNullOrEmpty(resolved.Token))
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", resolved.Token);
+                using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                statusCode = resp.StatusCode;
+                text = await ReadBoundedUtf8Async(resp.Content, DefaultMaxResponseBodyBytes, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 throw Lost(listing, ex);
+            }
+
+            if ((int)statusCode < 200 || (int)statusCode >= 300)
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.Disconnected,
+                    $"Failed to list Apps at {listing}: HTTP {(int)statusCode}.",
+                    hint: DisconnectHint);
             }
 
             JsonArray? list;
@@ -493,6 +628,13 @@ public static class HttpRpcClient
                 {
                     if (item is not JsonObject obj || !JsonNodeRead.TryGetString(obj["appId"], out var id))
                         continue;
+                    if (!LocalInspectionHttp.IsValidAppId(id))
+                    {
+                        throw new IcicleError(
+                            IcicleErrorCodes.Disconnected,
+                            $"Invalid App id \"{id}\" reported by {listing}.",
+                            hint: DisconnectHint);
+                    }
                     chosenAny = id;
                     var role = JsonNodeRead.TryGetString(obj["role"], out var r) ? r : null;
                     if (!string.Equals(role, "editor", StringComparison.Ordinal))
@@ -505,17 +647,17 @@ public static class HttpRpcClient
             {
                 throw new IcicleError(
                     IcicleErrorCodes.Disconnected,
-                    $"No App is open at {resolved}.",
+                    $"No App is open at {resolved.Url}.",
                     hint: DisconnectHint);
             }
 
-            return ($"{resolved}/{appId}", appId);
+            return ($"{resolved.Url}/{appId}", appId, resolved.Token);
         }
 
         return async (message, ct) =>
         {
             ct.ThrowIfCancellationRequested();
-            Task<(string TargetUrl, string? AppId)> discover;
+            Task<(string TargetUrl, string? AppId, string? Token)> discover;
             lock (pinGate)
             {
                 if (pinTask is null)
@@ -528,7 +670,7 @@ public static class HttpRpcClient
                 pinWaiters++;
             }
 
-            (string targetUrl, string? appId) target;
+            (string targetUrl, string? appId, string? token) target;
             try
             {
                 target = await discover.WaitAsync(ct).ConfigureAwait(false);
@@ -574,10 +716,10 @@ public static class HttpRpcClient
             }
 
             if (target.appId is null)
-                return await PostRpcAsync(http, target.targetUrl, message, ct).ConfigureAwait(false);
+                return await PostRpcAsync(http, target.targetUrl, message, target.token, ct).ConfigureAwait(false);
 
             const string pinCheck = "{\"jsonrpc\":\"2.0\",\"id\":\"icicle.pin\",\"method\":\"app.info\",\"params\":{}}";
-            var raw = await PostRpcAsync(http, target.targetUrl, $"[{message},{pinCheck}]", ct).ConfigureAwait(false);
+            var raw = await PostRpcAsync(http, target.targetUrl, $"[{message},{pinCheck}]", target.token, ct).ConfigureAwait(false);
             if (string.IsNullOrEmpty(raw))
                 throw new IcicleError(IcicleErrorCodes.Disconnected, $"Lost the App \"{target.appId}\" at {target.targetUrl}.", hint: DisconnectHint);
 
@@ -636,20 +778,28 @@ public static class HttpRpcClient
         };
     }
 
-    private static async Task<string?> PostRpcAsync(HttpClient http, string targetUrl, string message, CancellationToken ct)
+    private static async Task<string?> PostRpcAsync(
+        HttpClient http,
+        string targetUrl,
+        string message,
+        string? authToken,
+        CancellationToken ct)
     {
-        HttpResponseMessage response;
+        HttpStatusCode statusCode;
         string text;
         try
         {
-            using var content = new StringContent(message, Encoding.UTF8, "application/json");
-            response = await http.PostAsync(targetUrl, content, ct).ConfigureAwait(false);
-            using (response)
+            using var req = new HttpRequestMessage(HttpMethod.Post, targetUrl)
             {
-                text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                if (response.StatusCode == HttpStatusCode.NoContent && text.Length == 0)
-                    return null;
-            }
+                Content = new StringContent(message, Encoding.UTF8, "application/json"),
+            };
+            if (!string.IsNullOrEmpty(authToken))
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", authToken);
+            using var response = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            statusCode = response.StatusCode;
+            text = await ReadBoundedUtf8Async(response.Content, DefaultMaxResponseBodyBytes, ct).ConfigureAwait(false);
+            if (statusCode == HttpStatusCode.NoContent && text.Length == 0)
+                return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -662,8 +812,37 @@ public static class HttpRpcClient
         var preview = text.Length > 200 ? text[..200] : text;
         throw new IcicleError(
             IcicleErrorCodes.Disconnected,
-            $"No App answers at {targetUrl}: {(int)response.StatusCode} {preview}",
+            $"No App answers at {targetUrl}: {(int)statusCode} {preview}",
             hint: DisconnectHint);
+    }
+
+    private static async Task<string> ReadBoundedUtf8Async(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength > maxBytes)
+            throw new InvalidDataException($"Response body exceeds maximum size of {maxBytes} bytes.");
+
+        await using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        var chunkSize = Math.Min(8192, maxBytes + 1);
+        var chunk = ArrayPool<byte>.Shared.Rent(chunkSize);
+        try
+        {
+            using var ms = new MemoryStream();
+            long total = 0;
+            while (true)
+            {
+                var n = await stream.ReadAsync(chunk.AsMemory(0, chunkSize), ct).ConfigureAwait(false);
+                if (n == 0) break;
+                total += n;
+                if (total > maxBytes)
+                    throw new InvalidDataException($"Response body exceeds maximum size of {maxBytes} bytes.");
+                ms.Write(chunk, 0, n);
+            }
+            return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
     }
 
     private static bool LooksLikeJsonRpc(string text)

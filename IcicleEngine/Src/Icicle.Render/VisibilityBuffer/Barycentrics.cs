@@ -46,5 +46,5 @@ fn calc_bary_deriv(
   return BaryDeriv(lambda, ddx, ddy, s > 0.0);
 }
 """,
-        });
+        }) { Trusted = true };
 }

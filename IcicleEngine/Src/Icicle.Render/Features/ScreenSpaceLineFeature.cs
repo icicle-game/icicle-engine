@@ -66,7 +66,7 @@ struct LineParams {
   let a = edge * line.color.a;
   return vec4f(line.color.rgb * a, a);
 }
-""" + FullscreenPass.VertexShader);
+""" + FullscreenPass.VertexShader, trusted: true);
 
     private static readonly GpuBlendComponent Over = new(
         GpuBlendOperation.Add,

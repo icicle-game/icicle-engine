@@ -57,10 +57,11 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
     public Func<IReadOnlyDictionary<string, JsonNode?>, GiSurfaceMaterial?>? GiSurface { get; }
     public MaterialLayout Layout { get; }
     public ShaderLibrary ParamsLibrary { get; }
+    internal bool IsTrusted { get; }
 
     public IRegistryKind Kind => RegistryKind;
 
-    private ShadingModelDefinition(ShadingModelOptions options, MaterialLayout layout, ShaderLibrary paramsLibrary)
+    private ShadingModelDefinition(ShadingModelOptions options, MaterialLayout layout, ShaderLibrary paramsLibrary, bool trusted)
     {
         Id = options.Id;
         Version = options.Version;
@@ -77,6 +78,7 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
         GiSurface = options.GiSurface;
         Layout = layout;
         ParamsLibrary = paramsLibrary;
+        IsTrusted = trusted;
     }
 
     public bool HasFunction(string name)
@@ -103,7 +105,13 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
     }
 
     /// <summary>Validates and defines a new <see cref="ShadingModelDefinition"/>.</summary>
-    public static ShadingModelDefinition Define(ShadingModelOptions options)
+    public static ShadingModelDefinition Define(ShadingModelOptions options) =>
+        DefineCore(options, trusted: false);
+
+    internal static ShadingModelDefinition DefineBuiltIn(ShadingModelOptions options) =>
+        DefineCore(options, trusted: true);
+
+    private static ShadingModelDefinition DefineCore(ShadingModelOptions options, bool trusted)
     {
         ArgumentNullException.ThrowIfNull(options);
         CheckBindings(options.Id, options.Shader);
@@ -128,8 +136,9 @@ public sealed partial class ShadingModelDefinition : IDefinedEntry
         }
 
         var layout = MaterialLayout.Compute(options.Schema);
-        var paramsLib = MaterialSchema.BuildParamsLibrary(options.Id, options.Schema, layout);
-        return new ShadingModelDefinition(options, layout, paramsLib);
+        var isTrusted = trusted && options.Shader.Library.Trusted;
+        var paramsLib = MaterialSchema.BuildParamsLibrary(options.Id, options.Schema, layout, isTrusted);
+        return new ShadingModelDefinition(options, layout, paramsLib, isTrusted);
     }
 
     private static string? CheckReplacement(ShadingModelDefinition old, ShadingModelDefinition next)

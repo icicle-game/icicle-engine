@@ -313,13 +313,15 @@ import icicle_draw::view_mode::{
         {
             ["./classify.wesl"] = ClassifyTilesShader,
         };
+        var allTrusted = true;
         foreach (var model in models)
         {
+            if (!model.IsTrusted) allTrusted = false;
             var id = MaterialSchema.SnakeCase(model.Id);
             modules[$"./raster/{id}.wesl"] = DrawShaders.ModelEntry(model, VisRasterEntry);
             modules[$"./resolve/{id}.wesl"] = DrawShaders.ModelEntry(model, ResolveEntry);
         }
-        return ShaderLibrary.GetOrAdd("icicle_vis", modules);
+        return ShaderLibrary.GetOrAdd("icicle_vis", modules, trusted: allTrusted);
     }
 
     public VisibilityBufferRenderer(OpaqueGeometryOptions options)

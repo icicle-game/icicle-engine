@@ -280,7 +280,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
   return vec4f(1.0, 0.0, 1.0, 1.0);
 }
 """,
-        });
+        }) { Trusted = true };
 
     private static readonly IReadOnlyDictionary<int, MaterialParamsMigration> MigrateFrom1 =
         new Dictionary<int, MaterialParamsMigration> { [1] = p => p };
@@ -349,7 +349,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
         })),
     ];
 
-    public static readonly ShadingModelDefinition Pbr = ShadingModelDefinition.Define(new ShadingModelOptions
+    public static readonly ShadingModelDefinition Pbr = ShadingModelDefinition.DefineBuiltIn(new ShadingModelOptions
     {
         Id = "icicle.pbr",
         Version = 2,
@@ -374,7 +374,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
         Functions = ["coverage"],
     });
 
-    public static readonly ShadingModelDefinition Unlit = ShadingModelDefinition.Define(new ShadingModelOptions
+    public static readonly ShadingModelDefinition Unlit = ShadingModelDefinition.DefineBuiltIn(new ShadingModelOptions
     {
         Id = "icicle.unlit",
         Version = 2,
@@ -384,7 +384,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
         Functions = ["coverage"],
     });
 
-    public static readonly ShadingModelDefinition Toon = ShadingModelDefinition.Define(new ShadingModelOptions
+    public static readonly ShadingModelDefinition Toon = ShadingModelDefinition.DefineBuiltIn(new ShadingModelOptions
     {
         Id = "icicle.toon",
         Version = 2,
@@ -458,7 +458,7 @@ fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
         },
     });
 
-    public static readonly ShadingModelDefinition PositionOnly = ShadingModelDefinition.Define(new ShadingModelOptions
+    public static readonly ShadingModelDefinition PositionOnly = ShadingModelDefinition.DefineBuiltIn(new ShadingModelOptions
     {
         Id = "icicle.positionOnly",
         Version = 1,

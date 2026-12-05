@@ -149,7 +149,7 @@ fn sample_mesh_sdf(sdf_id: u32, local_p: vec3f) -> MeshSdfSample {
   return MeshSdfSample(dist, grad, uv);
 }
 """,
-        });
+        }) { Trusted = true };
 
     private readonly record struct Allocation(int VoxelOffset, int VoxelCount);
 

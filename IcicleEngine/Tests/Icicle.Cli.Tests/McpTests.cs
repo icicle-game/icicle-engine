@@ -796,10 +796,10 @@ public sealed class McpTests : IDisposable
         Assert.Null(shot["isError"]);
         Assert.Equal(".icicle/out/readonly.png", shot["structuredContent"]!["path"]!.GetValue<string>());
 
-        // Unknown method passes through so App returns icicle.method_not_found with candidates.
+        // Unknown method fails closed in read-only mode instead of forwarding to the App.
         var unknown = await CallToolAsync(server, "icicle_call", new JsonObject { ["method"] = "app.inf" });
         Assert.True(unknown["isError"]!.GetValue<bool>());
-        Assert.Equal(IcicleErrorCodes.MethodNotFound, TextJsonOf(unknown)!["kind"]!.GetValue<string>());
+        Assert.Equal(IcicleErrorCodes.Forbidden, TextJsonOf(unknown)!["kind"]!.GetValue<string>());
 
         // Targeted appId also enforces read-only.
         var targetedWrite = await CallToolAsync(server, "icicle_call", new JsonObject

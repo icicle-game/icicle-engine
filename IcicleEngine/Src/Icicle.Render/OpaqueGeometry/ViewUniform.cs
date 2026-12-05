@@ -53,7 +53,7 @@ fn cascade_shadow(
   return textureSampleCompareLevel(map, compare, at, 0, p.z + shadow.y);
 }
 """,
-        });
+        }) { Trusted = true };
 
     public static ViewMatrices ComputeMatrices(CameraView view, float[] sunDirection, float distance, int shadowMapSize)
     {

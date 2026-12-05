@@ -55,6 +55,7 @@ internal class FakeGpuDevice : IGpuDevice
 
     public bool Destroyed { get; private set; }
     public int ShaderModuleCreates { get; private set; }
+    public List<bool> ShaderModuleTrustedFlags { get; } = [];
     public int RenderPipelineCreates { get; private set; }
     public int ComputePipelineCreates { get; private set; }
     public int CreatedBuffers { get; private set; }
@@ -97,6 +98,7 @@ internal class FakeGpuDevice : IGpuDevice
     public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor)
     {
         ShaderModuleCreates++;
+        ShaderModuleTrustedFlags.Add(descriptor.Trusted);
         var messages = CompileHook?.Invoke(descriptor.Code) ?? [];
         return new FakeGpuShaderModule(descriptor.Label, messages);
     }

@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security;
 using System.Text;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Host.Native;
 using Icicle.IO;
@@ -427,7 +428,7 @@ public static partial class Publish
         sb.AppendLine("    <Nullable>enable</Nullable>");
         sb.AppendLine("    <ImplicitUsings>enable</ImplicitUsings>");
         sb.AppendLine("    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>");
-        sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}</AssemblyName>");
+        sb.AppendLine($"    <AssemblyName>{EscapeMsBuildXml(assemblyName)}</AssemblyName>");
         sb.AppendLine("    <StartupObject>Icicle.Published.Program</StartupObject>");
         sb.AppendLine("    <InvariantGlobalization>true</InvariantGlobalization>");
         sb.AppendLine("    <DebuggerSupport>false</DebuggerSupport>");
@@ -482,7 +483,7 @@ public static partial class Publish
         if (feat.Importers) extraLines.Append("            ImportersPlugin.Instance,\n");
 
         var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
-        var safeTitle = JsonUtil.ToCompactJson(JsonValue.Create(appTitle));
+        var safeTitle = ToSafeStringLiteral(appTitle);
         return $$"""
             using System.Globalization;
             using System.Runtime.InteropServices;
@@ -639,7 +640,7 @@ public static partial class Publish
         }
         if (threads)
             sb.AppendLine("    <WasmEnableThreads>true</WasmEnableThreads>");
-        sb.AppendLine($"    <AssemblyName>{EscapeXml(assemblyName)}</AssemblyName>");
+        sb.AppendLine($"    <AssemblyName>{EscapeMsBuildXml(assemblyName)}</AssemblyName>");
         sb.AppendLine("  </PropertyGroup>");
         sb.AppendLine("  <ItemGroup>");
         AppendEngineReferences(sb, repoRoot, WebBaseEngineProjects, feat);
@@ -672,13 +673,13 @@ public static partial class Publish
             AppendProjectRef(sb, repoRoot, "Icicle.Importers");
 
         var genPath = Path.Combine(repoRoot, "Src", "Icicle.Generators", "Icicle.Generators.csproj");
-        sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(genPath)}\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" GlobalPropertiesToRemove=\"PublishAot;PublishTrimmed;PublishSingleFile;RunAOTCompilation;WasmEnableThreads;SelfContained;RuntimeIdentifier;TargetFramework\" />");
+        sb.AppendLine($"    <ProjectReference Include=\"{EscapeMsBuildXml(genPath)}\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" GlobalPropertiesToRemove=\"PublishAot;PublishTrimmed;PublishSingleFile;RunAOTCompilation;WasmEnableThreads;SelfContained;RuntimeIdentifier;TargetFramework\" />");
     }
 
     private static void AppendProjectRef(StringBuilder sb, string repoRoot, string proj)
     {
         var path = Path.Combine(repoRoot, "Src", proj, $"{proj}.csproj");
-        sb.AppendLine($"    <ProjectReference Include=\"{EscapeXml(path)}\" />");
+        sb.AppendLine($"    <ProjectReference Include=\"{EscapeMsBuildXml(path)}\" />");
     }
 
     /// <summary>Generates the browser WebAssembly boot class exported via <c>[JSExport]</c>.</summary>
@@ -727,9 +728,9 @@ public static partial class Publish
             ? "        var joltBridge = await BrowserJoltBridge.LoadAsync(bridgeUrl, joltWasmUrl).ConfigureAwait(false);\n        JoltPhysicsBackend.RegisterDefaultBridge(joltBridge);\n"
             : string.Empty;
         var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
-        var assetsLit = JsonUtil.ToCompactJson(JsonValue.Create(assetsDir));
-        var codeLit = JsonUtil.ToCompactJson(JsonValue.Create(codeDir));
-        var sceneLit = startSceneRel is null ? "null" : JsonUtil.ToCompactJson(JsonValue.Create(startSceneRel));
+        var assetsLit = ToSafeStringLiteral(assetsDir);
+        var codeLit = ToSafeStringLiteral(codeDir);
+        var sceneLit = startSceneRel is null ? "null" : ToSafeStringLiteral(startSceneRel);
         return $$"""
             using System.Runtime.InteropServices.JavaScript;
             using System.Runtime.Versioning;
@@ -1091,7 +1092,12 @@ public static partial class Publish
 
               // Marks this Dedicated Worker as the Mono runtime host instead of a spawned pthread worker.
               globalThis.dotnetSidecar = true;
-              const dotnetUrl = init.dotnetUrl || new URL('./_framework/dotnet.js', import.meta.url).href;
+              const rawDotnetUrl = init.dotnetUrl || new URL('./_framework/dotnet.js', import.meta.url).href;
+              const resolvedDotnet = new URL(rawDotnetUrl, self.location.href);
+              if (resolvedDotnet.origin !== self.location.origin || resolvedDotnet.origin === 'null') {
+                throw new Error('Refusing cross-origin dotnetUrl.');
+              }
+              const dotnetUrl = resolvedDotnet.href;
               const { dotnet } = await import(dotnetUrl);
               const poolSize = Math.min(28, Math.max(16, Math.min(globalThis.navigator?.hardwareConcurrency || 4, 10) + 14));
               // Work around .NET 11 dotnet.native.js capturing ENVIRONMENT_IS_WORKER before initializeReplacements,
@@ -1144,6 +1150,7 @@ public static partial class Publish
         var repoRoot = options.RepoRoot ?? FindRepoRoot()
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
         var rid = string.IsNullOrEmpty(options.RuntimeIdentifier) ? ResolveCurrentRid() : options.RuntimeIdentifier;
+        ValidateRuntimeIdentifier(rid);
 
         var runner = options.RunProcess ?? RunProcessAsync;
         var extraPlugins = options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets;
@@ -1221,7 +1228,7 @@ public static partial class Publish
                         "-r", rid,
                         "-p:IcicleExcludeRoslyn=true",
                         "-p:UseArtifactsOutput=true",
-                        $"-p:ArtifactsPath={artifactsDir}",
+                        $"-p:ArtifactsPath={EscapeMsBuild(artifactsDir)}",
                         "-o", publishOut,
                     };
                     var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
@@ -1294,6 +1301,13 @@ public static partial class Publish
                 var sources = CollectCSharpSources(codeDir);
                 var gameExpr = DiscoverGameEntryExpression(sources, entryFull);
                 var startScene = await stage.Opened.GetStartScenePathAsync().ConfigureAwait(false);
+
+                if (!stage.ShouldBake)
+                {
+                    throw new IcicleError(
+                        IcicleErrorCodes.InvalidInput,
+                        "Web publishing requires baked assets (omit --no-bake).");
+                }
 
                 if (Directory.Exists(stage.OutputDir))
                     Directory.Delete(stage.OutputDir, recursive: true);
@@ -1371,12 +1385,6 @@ public static partial class Publish
                         ct).ConfigureAwait(false);
 
                     // Bake before calling dotnet publish so broken asset refs fail fast.
-                    if (!stage.ShouldBake)
-                    {
-                        throw new IcicleError(
-                            IcicleErrorCodes.InvalidInput,
-                            "Web publishing requires baked assets (omit --no-bake).");
-                    }
                     var bakedAssets = await stage.BakeIntoAsync(stage.OutputDir, ct).ConfigureAwait(false);
 
                     var artifactsDir = PublishCacheDir(stage.ProjectDir, options.Threads ? "web-mt" : "web", profile);
@@ -1386,7 +1394,7 @@ public static partial class Publish
                         csprojPath,
                         "-c", "Release",
                         "-p:UseArtifactsOutput=true",
-                        $"-p:ArtifactsPath={artifactsDir}",
+                        $"-p:ArtifactsPath={EscapeMsBuild(artifactsDir)}",
                         "-o", publishOut,
                     };
                     var proc = await runner("dotnet", pubArgs, tempDir, ct).ConfigureAwait(false);
@@ -1469,20 +1477,31 @@ public static partial class Publish
         foreach (var file in sourceFiles)
         {
             var rel = Path.GetRelativePath(codeDir, file).Replace('\\', '/');
-            sb.AppendLine($"    <Compile Include=\"{EscapeXml(file)}\" Link=\"game/{EscapeXml(rel)}\" />");
+            sb.AppendLine($"    <Compile Include=\"{EscapeMsBuildXml(file)}\" Link=\"game/{EscapeMsBuildXml(rel)}\" />");
         }
         sb.AppendLine("  </ItemGroup>");
     }
 
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", RegexOptions.CultureInvariant)]
+    private static partial Regex SafeTokenRegex();
+
     private static void ValidateBundleName(string name)
     {
-        if (string.IsNullOrWhiteSpace(name) ||
-            name is "." or ".." ||
-            name.Contains('/', StringComparison.Ordinal) ||
-            name.Contains('\\', StringComparison.Ordinal) ||
-            name.Contains("..", StringComparison.Ordinal))
+        if (string.IsNullOrEmpty(name) ||
+            name.Contains("..", StringComparison.Ordinal) ||
+            !SafeTokenRegex().IsMatch(name))
         {
             throw Launch.UsageError($"Invalid bundle name \"{name}\".");
+        }
+    }
+
+    private static void ValidateRuntimeIdentifier(string rid)
+    {
+        if (string.IsNullOrEmpty(rid) ||
+            rid.Contains("..", StringComparison.Ordinal) ||
+            !SafeTokenRegex().IsMatch(rid))
+        {
+            throw Launch.UsageError($"Invalid runtime identifier \"{rid}\".");
         }
     }
 
@@ -1491,6 +1510,7 @@ public static partial class Publish
         foreach (var entry in new DirectoryInfo(sourceRoot).EnumerateFileSystemInfos())
         {
             ct.ThrowIfCancellationRequested();
+            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
             if (CopyExcluded.Contains(entry.Name)) continue;
             if (PublishStage.ContainsPath(entry.FullName, destRoot)) continue;
             var target = Path.Combine(destRoot, entry.Name);
@@ -1507,6 +1527,7 @@ public static partial class Publish
         foreach (var entry in new DirectoryInfo(sourceDir).EnumerateFileSystemInfos())
         {
             ct.ThrowIfCancellationRequested();
+            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
             var target = Path.Combine(destDir, entry.Name);
             if (entry is DirectoryInfo)
                 CopyDirectoryRecursive(entry.FullName, target, ct);
@@ -1575,7 +1596,24 @@ public static partial class Publish
         return new PublishProcessResult(proc.ExitCode, await stdoutTask.ConfigureAwait(false), await stderrTask.ConfigureAwait(false));
     }
 
+    /// <summary>Percent-escapes MSBuild property, item, metadata, and list metacharacters.</summary>
+    public static string EscapeMsBuild(string value) =>
+        value.Replace("%", "%25", StringComparison.Ordinal)
+            .Replace("$", "%24", StringComparison.Ordinal)
+            .Replace("@", "%40", StringComparison.Ordinal)
+            .Replace(";", "%3B", StringComparison.Ordinal)
+            .Replace("(", "%28", StringComparison.Ordinal)
+            .Replace(")", "%29", StringComparison.Ordinal);
+
     private static string EscapeXml(string value) => SecurityElement.Escape(value) ?? value;
+
+    private static string EscapeMsBuildXml(string value) => EscapeXml(EscapeMsBuild(value));
+
+    private static string ToSafeStringLiteral(string value) =>
+        JsonUtil.ToCompactJson(JsonValue.Create(value))
+            .Replace("\u0085", "\\u0085", StringComparison.Ordinal)
+            .Replace("\u2028", "\\u2028", StringComparison.Ordinal)
+            .Replace("\u2029", "\\u2029", StringComparison.Ordinal);
 
     private static string PublishCacheDir(string projectDir, string targetSlug, PublishProfile profile)
     {

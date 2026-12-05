@@ -407,7 +407,9 @@ public static partial class AnimationCodec
 
         var compId = m.Groups[1].Value;
         var fieldName = m.Groups[2].Value;
-        var start = m.Groups[3].Success ? int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture) : 0;
+        var start = 0;
+        if (m.Groups[3].Success && !int.TryParse(m.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture, out start))
+            throw Fail("has an index out of range");
 
         var c = registry.GetEntry(ComponentDefinition.Kind, compId)?.Value
             ?? throw Fail($"names no registered Component \"{compId}\"");
@@ -423,8 +425,8 @@ public static partial class AnimationCodec
         var isRotation = f.AnimateMode == "rotation";
         if (isRotation && width != 4)
             throw Fail($"drives a rotation, which takes 4 numbers per keyframe, not {width}");
-        if (width < 1 || start + width > length)
-            throw Fail($"drives items {start} to {start + width - 1}, but its field has {length}");
+        if (start < 0 || width < 1 || (long)start + width > length)
+            throw Fail($"drives items {start} to {(long)start + width - 1}, but its field has {length}");
         if (isInteger && interpolation != AnimationInterpolation.Step)
             throw Fail("drives integers, which only step interpolation can");
 
@@ -434,16 +436,16 @@ public static partial class AnimationCodec
     public static AnimationClip DecodeBinary(ReadOnlySpan<byte> bytes, IRegistry registry, string path = "<anim>")
     {
         if (bytes.Length < 4) throw new FormatException($"\"{path}\" is truncated.");
-        var hdrLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(bytes[..4]);
-        var floatOffset = 4 + ((hdrLen + 3) / 4) * 4;
-        if (hdrLen < 0 || floatOffset > bytes.Length)
+        var hdrLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes[..4]);
+        var floatOffset = 4L + ((hdrLen + 3L) / 4L) * 4L;
+        if (hdrLen > int.MaxValue || floatOffset > bytes.Length)
             throw new FormatException($"\"{path}\" header extends past end of file.");
 
-        var header = JsonNode.Parse(Encoding.UTF8.GetString(bytes.Slice(4, hdrLen))) as JsonObject
+        var header = JsonNode.Parse(Encoding.UTF8.GetString(bytes.Slice(4, (int)hdrLen))) as JsonObject
             ?? throw new FormatException($"\"{path}\" header is not a JSON object.");
         var duration = JsonSchemaValidator.TryGetDouble(header["duration"], out var d) ? (float)d : 0f;
         var chArr = header["channels"] as JsonArray ?? new JsonArray();
-        var floats = MemoryMarshal.Cast<byte, float>(bytes[floatOffset..]);
+        var floats = MemoryMarshal.Cast<byte, float>(bytes[(int)floatOffset..]);
 
         var channels = new List<AnimationChannel>(chArr.Count);
         var at = 0;
@@ -455,7 +457,7 @@ public static partial class AnimationCodec
             var interp = AnimationInterpolationExtensions.Parse(co["interpolation"]?.GetValue<string>());
             var keys = co["keys"]!.GetValue<int>();
             var valCount = co["values"]!.GetValue<int>();
-            if (keys <= 0 || valCount <= 0 || at + keys + valCount > floats.Length)
+            if (keys <= 0 || valCount <= 0 || (long)at + keys + valCount > floats.Length)
                 throw new FormatException($"The clip ends before Channel \"{cPath}\" does.");
 
             var times = floats.Slice(at, keys).ToArray();
@@ -471,9 +473,10 @@ public static partial class AnimationCodec
             }
 
             var factor = interp == AnimationInterpolation.CubicSpline ? 3 : 1;
-            if (valCount % (keys * factor) != 0)
-                throw new FormatException($"\"{path}\" Channel {ci} (\"{cPath}\") value count {valCount} is not divisible by {keys * factor}.");
-            var width = valCount / (keys * factor);
+            var groupSize = (long)keys * factor;
+            if (valCount % groupSize != 0)
+                throw new FormatException($"\"{path}\" Channel {ci} (\"{cPath}\") value count {valCount} is not divisible by {groupSize}.");
+            var width = (int)(valCount / groupSize);
             var resolved = ResolvePropertyPath(registry, cPath, width, interp);
             channels.Add(new AnimationChannel(
                 tgt, cPath, interp, times, values,

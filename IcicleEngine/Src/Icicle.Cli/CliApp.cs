@@ -266,6 +266,8 @@ public static class CliApp
             try
             {
                 await WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
+                if (appHost.Project is null && !string.IsNullOrEmpty(httpServer.AuthToken))
+                    await io.Stderr.WriteLineAsync($"ICICLE_RPC_TOKEN={httpServer.AuthToken}").ConfigureAwait(false);
                 await WaitForCancellationOrCloseAsync(httpServer.Closed, ct).ConfigureAwait(false);
             }
             finally

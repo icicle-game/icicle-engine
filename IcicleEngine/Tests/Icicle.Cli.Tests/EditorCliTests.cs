@@ -205,8 +205,9 @@ public sealed class EditorCliTests : IDisposable
             var endpointFile = Path.Combine(projectDir, ".icicle", "endpoint.json");
             Assert.True(File.Exists(endpointFile), $"Expected endpoint file at {endpointFile}.");
 
-            var editorClient = new ProtocolClient(HttpRpcClient.ConnectHttp(editorUrl));
-            var mainClient = new ProtocolClient(HttpRpcClient.ConnectHttp(mainUrl));
+            var rpcOpts = new HttpRpcClientOptions(Project: projectDir);
+            var editorClient = new ProtocolClient(HttpRpcClient.ConnectHttp(editorUrl, rpcOpts));
+            var mainClient = new ProtocolClient(HttpRpcClient.ConnectHttp(mainUrl, rpcOpts));
 
             var mainInfo = (await mainClient.CallAsync("app.info", new JsonObject()))!.AsObject();
             Assert.NotNull(mainInfo);

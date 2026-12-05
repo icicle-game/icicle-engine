@@ -88,7 +88,7 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
         {
             ["./mip0.wesl"] = Mip0Shader,
             ["./reduce.wesl"] = ReduceShader,
-        });
+        }) { Trusted = true };
 
     public HzbBuilder(GpuSession session)
     {

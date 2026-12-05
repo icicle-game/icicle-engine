@@ -93,28 +93,29 @@ public sealed class PipelineCache
         public IReadOnlyList<ShaderDiagnostic> Diagnostics { get; } = diagnostics;
     }
 
-    private readonly struct ShaderHash(ulong h0, ulong h1, ulong h2, ulong h3) : IEquatable<ShaderHash>
+    private readonly struct ShaderHash(ulong h0, ulong h1, ulong h2, ulong h3, bool trusted = false) : IEquatable<ShaderHash>
     {
         private readonly ulong _h0 = h0;
         private readonly ulong _h1 = h1;
         private readonly ulong _h2 = h2;
         private readonly ulong _h3 = h3;
+        private readonly bool _trusted = trusted;
 
-        public static ShaderHash Compute(ReadOnlySpan<char> text)
+        public static ShaderHash Compute(ReadOnlySpan<char> text, bool trusted = false)
         {
             var maxBytes = Encoding.UTF8.GetMaxByteCount(text.Length);
             if (maxBytes <= 1024)
             {
                 Span<byte> stack = stackalloc byte[maxBytes];
                 var written = Encoding.UTF8.GetBytes(text, stack);
-                return ComputeUtf8(stack[..written]);
+                return ComputeUtf8(stack[..written], trusted);
             }
 
             var rented = ArrayPool<byte>.Shared.Rent(maxBytes);
             try
             {
                 var written = Encoding.UTF8.GetBytes(text, rented);
-                return ComputeUtf8(rented.AsSpan(0, written));
+                return ComputeUtf8(rented.AsSpan(0, written), trusted);
             }
             finally
             {
@@ -122,7 +123,7 @@ public sealed class PipelineCache
             }
         }
 
-        public static ShaderHash ComputeUtf8(ReadOnlySpan<byte> utf8)
+        public static ShaderHash ComputeUtf8(ReadOnlySpan<byte> utf8, bool trusted = false)
         {
             Span<byte> digest = stackalloc byte[32];
             SHA256.HashData(utf8, digest);
@@ -130,15 +131,16 @@ public sealed class PipelineCache
                 BinaryPrimitives.ReadUInt64LittleEndian(digest[0..8]),
                 BinaryPrimitives.ReadUInt64LittleEndian(digest[8..16]),
                 BinaryPrimitives.ReadUInt64LittleEndian(digest[16..24]),
-                BinaryPrimitives.ReadUInt64LittleEndian(digest[24..32]));
+                BinaryPrimitives.ReadUInt64LittleEndian(digest[24..32]),
+                trusted);
         }
 
         public bool Equals(ShaderHash other) =>
-            _h0 == other._h0 && _h1 == other._h1 && _h2 == other._h2 && _h3 == other._h3;
+            _h0 == other._h0 && _h1 == other._h1 && _h2 == other._h2 && _h3 == other._h3 && _trusted == other._trusted;
 
         public override bool Equals(object? obj) => obj is ShaderHash other && Equals(other);
 
-        public override int GetHashCode() => HashCode.Combine(_h0, _h1, _h2, _h3);
+        public override int GetHashCode() => HashCode.Combine(_h0, _h1, _h2, _h3, _trusted);
     }
 
     private readonly record struct PipelineIdentity(
@@ -270,9 +272,9 @@ public sealed class PipelineCache
         try
         {
             source = shaderFactory();
-            sourceHash = ShaderHash.Compute(source.Code);
+            sourceHash = ShaderHash.Compute(source.Code, source.Trusted);
             if (fallback is not null)
-                fallbackHash = ShaderHash.Compute(fallback.Code);
+                fallbackHash = ShaderHash.Compute(fallback.Code, fallback.Trusted);
             identity = new PipelineIdentity(sourceHash, fallbackHash, fallback is not null, bucket.Fingerprint(descriptor));
         }
         catch (Exception ex)
@@ -375,12 +377,12 @@ public sealed class PipelineCache
                 // Native devices push their own validation error scope inside CreateShaderModule to feed GetCompilationInfoAsync.
                 if (GpuUnwrap.Unwrap<IGpuDevice>(_device) is INativeGpuDevice)
                 {
-                    cached = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
+                    cached = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code, Trusted = shader.Trusted });
                 }
                 else
                 {
                     _device.PushErrorScope(GpuErrorFilter.Validation);
-                    cached = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code });
+                    cached = _device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = shader.Code, Trusted = shader.Trusted });
                     _ = SuppressScopeAsync(_device.PopErrorScopeAsync());
                 }
                 _modules.Add(hash, cached);

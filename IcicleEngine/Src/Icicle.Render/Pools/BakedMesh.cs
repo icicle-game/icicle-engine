@@ -294,11 +294,25 @@ public static class BakedMeshCodec
         return Assemble(buffer.WrittenSpan, streams);
     }
 
+    private static void ReadHeaderBounds(ReadOnlySpan<byte> bytes, out int headerLen, out int streamStart)
+    {
+        if (bytes.Length < 4)
+            throw new InvalidDataException("Baked mesh payload is truncated.");
+        var rawLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+        if (rawLen > (uint)(bytes.Length - 4))
+            throw new InvalidDataException("Baked mesh header extends past end of payload.");
+        var start = (4L + rawLen + 3L) & ~3L;
+        if (start > bytes.Length)
+            throw new InvalidDataException("Baked mesh payload ends inside header padding.");
+        headerLen = (int)rawLen;
+        streamStart = (int)start;
+    }
+
     public static BakedMesh Decode(ReadOnlySpan<byte> bytes)
     {
-        var headerLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes));
+        ReadHeaderBounds(bytes, out var headerLen, out var streamStart);
         var jr = new Utf8JsonReader(bytes.Slice(4, headerLen));
-        var sr = new StreamReader(bytes, Pad4(4 + headerLen));
+        var sr = new StreamReader(bytes, streamStart);
 
         ExpectToken(ref jr, JsonTokenType.StartObject);
 
@@ -483,9 +497,9 @@ public static class BakedMeshCodec
 
     public static BakedMeshPage DecodePage(ReadOnlySpan<byte> bytes)
     {
-        var headerLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes));
+        ReadHeaderBounds(bytes, out var headerLen, out var streamStart);
         var jr = new Utf8JsonReader(bytes.Slice(4, headerLen));
-        var sr = new StreamReader(bytes, Pad4(4 + headerLen));
+        var sr = new StreamReader(bytes, streamStart);
 
         ExpectToken(ref jr, JsonTokenType.StartObject);
 
@@ -534,39 +548,45 @@ public static class BakedMeshCodec
         private readonly ReadOnlySpan<byte> _bytes = bytes;
         private int _offset = offset;
 
+        private ReadOnlySpan<byte> SliceBytes(int length, int elementSize)
+        {
+            if (length < 0)
+                throw new InvalidDataException($"Negative baked mesh stream length {length}.");
+            var byteLen = (long)length * elementSize;
+            var remaining = (long)_bytes.Length - _offset;
+            if (byteLen > remaining)
+                throw new InvalidDataException($"Baked mesh stream of {byteLen} bytes exceeds remaining {remaining} bytes.");
+            var slice = _bytes.Slice(_offset, (int)byteLen);
+            var padded = (byteLen + 3L) & ~3L;
+            _offset = padded <= remaining ? _offset + (int)padded : _bytes.Length;
+            return slice;
+        }
+
         public float[] ReadF32(int length)
         {
-            var byteLen = checked(length * 4);
+            var slice = SliceBytes(length, 4);
             var arr = new float[length];
-            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-            _offset += Pad4(byteLen);
+            slice.CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
             return arr;
         }
 
         public uint[] ReadU32(int length)
         {
-            var byteLen = checked(length * 4);
+            var slice = SliceBytes(length, 4);
             var arr = new uint[length];
-            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-            _offset += Pad4(byteLen);
+            slice.CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
             return arr;
         }
 
         public ushort[] ReadU16(int length)
         {
-            var byteLen = checked(length * 2);
+            var slice = SliceBytes(length, 2);
             var arr = new ushort[length];
-            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-            _offset += Pad4(byteLen);
+            slice.CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
             return arr;
         }
 
-        public byte[] ReadU8(int length)
-        {
-            var arr = _bytes.Slice(_offset, length).ToArray();
-            _offset += Pad4(length);
-            return arr;
-        }
+        public byte[] ReadU8(int length) => SliceBytes(length, 1).ToArray();
 
         public void Skip(StreamKind kind, int length)
         {
@@ -577,7 +597,7 @@ public static class BakedMeshCodec
                 StreamKind.Uint8 => 1,
                 _ => throw new InvalidDataException("Unknown baked mesh stream type."),
             };
-            _offset += Pad4(checked(length * elemBytes));
+            _ = SliceBytes(length, elemBytes);
         }
     }
 

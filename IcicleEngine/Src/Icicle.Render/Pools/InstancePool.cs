@@ -73,7 +73,7 @@ struct Instance {
   lightmap_st: vec4f,
 }
 """,
-        });
+        }) { Trusted = true };
 
     private readonly List<ulong?> _entities = [];
     private readonly Dictionary<ulong, InstanceSlots> _slots = [];

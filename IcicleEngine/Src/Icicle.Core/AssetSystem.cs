@@ -393,10 +393,16 @@ public sealed record AssetManifest(
             throw new FormatException("The Asset Manifest is not \"icicle.assetManifest@1\".");
         }
 
-        var assets = ReadStringMap(assetsObj);
-        var ids = ReadStringMap(idsObj);
-        var game = JsonSchemaValidator.TryGetString(root["game"], out var g) ? g : null;
-        var chunks = root["chunks"] is JsonObject chunksObj ? ReadStringMap(chunksObj) : null;
+        var assets = ReadPathMap(assetsObj, validateValues: true);
+        var ids = ReadPathMap(idsObj, validateValues: false);
+        string? game = null;
+        if (JsonSchemaValidator.TryGetString(root["game"], out var g))
+        {
+            if (!IsSafeManifestPath(g, allowSubAsset: false))
+                throw new FormatException($"Invalid game path \"{g}\" in Asset Manifest.");
+            game = g;
+        }
+        var chunks = root["chunks"] is JsonObject chunksObj ? ReadPathMap(chunksObj, validateValues: true) : null;
         return new AssetManifest(format, assets, ids, game, chunks);
     }
 
@@ -421,15 +427,25 @@ public sealed record AssetManifest(
 
     public string ToJsonString() => JsonUtil.ToCompactJson(ToJson());
 
-    private static Dictionary<string, string> ReadStringMap(JsonObject obj)
+    private static Dictionary<string, string> ReadPathMap(JsonObject obj, bool validateValues)
     {
         var map = new Dictionary<string, string>(obj.Count, StringComparer.Ordinal);
         foreach (var (k, v) in obj)
         {
-            if (JsonSchemaValidator.TryGetString(v, out var s)) map[k] = s;
+            if (!JsonSchemaValidator.TryGetString(v, out var s))
+                continue;
+            if (!IsSafeManifestPath(k, allowSubAsset: true))
+                throw new FormatException($"Invalid asset path \"{k}\" in Asset Manifest.");
+            if (validateValues && !IsSafeManifestPath(s, allowSubAsset: false))
+                throw new FormatException($"Invalid baked file path \"{s}\" in Asset Manifest.");
+            map[k] = s;
         }
         return map;
     }
+
+    private static bool IsSafeManifestPath(string path, bool allowSubAsset) =>
+        AssetPath.TryNormalize(path, out var canonical) &&
+        (allowSubAsset || !canonical.Contains('#', StringComparison.Ordinal));
 }
 
 /// <summary>Read-only baked <see cref="IAssetSource"/> reading content-hashed <c>&lt;hash&gt;.bin</c> files listed in <see cref="AssetManifest"/>.</summary>

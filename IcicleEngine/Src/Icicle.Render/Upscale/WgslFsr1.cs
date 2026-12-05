@@ -78,7 +78,7 @@ fn rcas(
 }
 """;
 
-    public static readonly ShaderSource Shader = ShaderSource.RawShader("icicle.upscale.rcas", RcasWgsl);
+    public static readonly ShaderSource Shader = ShaderSource.RawShader("icicle.upscale.rcas", RcasWgsl, trusted: true);
 
     private readonly GpuSession _session;
 
@@ -301,7 +301,7 @@ fn easu(@builtin(global_invocation_id) gid: vec3u) {
 }
 """;
 
-    public static readonly ShaderSource Shader = ShaderSource.RawShader("icicle.upscale.easu", EasuWgsl);
+    public static readonly ShaderSource Shader = ShaderSource.RawShader("icicle.upscale.easu", EasuWgsl, trusted: true);
 
     private readonly GpuSession _session;
     private readonly WgslRcas _rcas;
@@ -355,7 +355,7 @@ fn easu(@builtin(global_invocation_id) gid: vec3u) {
                 Layout = null,
                 Compute = new GpuProgrammableStage
                 {
-                    Module = device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = Shader.Code }),
+                    Module = device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = Shader.Code, Trusted = true }),
                     EntryPoint = "easu",
                 },
             });

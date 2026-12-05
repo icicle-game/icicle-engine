@@ -1,16 +1,10 @@
 #include "upscaler_common.h"
 
 #include "dynlib.h"
-#include "sha256.h"
 #include "vulkan_compute_upscaler.h"
 
 #include <cstdlib>
-#include <filesystem>
 #include <sstream>
-
-#if !defined(_WIN32)
-#include <sys/stat.h>
-#endif
 
 namespace icicle::desktop {
 namespace {
@@ -37,64 +31,6 @@ struct FfxApi {
   PFN_ffxQuery query = nullptr;
   PFN_ffxDispatch dispatch = nullptr;
 };
-
-bool verifyTrustedSharedLibrary(
-    const std::string& rawPath,
-    const std::string& expectedSha256,
-    std::string& canonicalOut,
-    std::string& computedShaOut,
-    std::string& reasonOut) {
-  if (rawPath.empty()) {
-    reasonOut = "Empty FSR3 library path";
-    return false;
-  }
-  if (expectedSha256.size() != 64) {
-    reasonOut =
-        "Refused untrusted external FSR3 library (" + rawPath +
-        "): explicit 64-hex SHA-256 pin (ICICLE_FSR3_SHA256) is required";
-    return false;
-  }
-
-  std::error_code ec;
-  std::filesystem::path p(rawPath);
-  if (!p.is_absolute()) {
-    reasonOut = "Refused untrusted external FSR3 library (" + rawPath +
-                "): absolute canonical path required";
-    return false;
-  }
-  std::filesystem::path canonical = std::filesystem::canonical(p, ec);
-  if (ec || !std::filesystem::is_regular_file(canonical, ec)) {
-    reasonOut = "External FSR3 library not found or not a regular file: " + rawPath;
-    return false;
-  }
-
-#if !defined(_WIN32)
-  struct stat st {};
-  if (stat(canonical.c_str(), &st) != 0) {
-    reasonOut = "Unable to stat external FSR3 library: " + canonical.string();
-    return false;
-  }
-  if ((st.st_mode & 0022) != 0) {
-    reasonOut = "Refused untrusted external FSR3 library (" + canonical.string() +
-                "): file must not be group/world-writable";
-    return false;
-  }
-#endif
-
-  std::string actualHex;
-  if (!sha256FileHex(canonical.string(), actualHex, reasonOut)) {
-    return false;
-  }
-  if (!constantTimeHexEquals(actualHex, expectedSha256)) {
-    reasonOut = "Refused untrusted external FSR3 library (" + canonical.string() +
-                "): SHA-256 mismatch (got " + actualHex + ")";
-    return false;
-  }
-
-  canonicalOut = canonical.string();
-  computedShaOut = actualHex;
-  return true;
-}
 
 bool tryLoadVerifiedFfx(bool requireFsr4, FfxApi& api, std::string& reasonOut) {
 #if defined(_WIN32)
@@ -128,6 +64,7 @@ bool tryLoadVerifiedFfx(bool requireFsr4, FfxApi& api, std::string& reasonOut) {
   std::string canonical;
   std::string sha;
   if (!verifyTrustedSharedLibrary(
+          "FSR3", "ICICLE_FSR3_SHA256",
           envLib, envSha ? std::string(envSha) : std::string(), canonical, sha, reasonOut)) {
     return false;
   }
@@ -260,6 +197,11 @@ class FsrBackend final : public INativeUpscalerBackend {
     e.preservesAlpha = false;
     e.requiresCameraParams = true;
     e.hardwareDetails = summarizeFsrHardware(vk, fsr4_, e.hardwareMatch);
+    if (!e.hardwareMatch) {
+      e.available = false;
+      e.reason = e.hardwareDetails;
+      return e;
+    }
 
     FfxApi api{};
     std::string reason;

@@ -69,7 +69,11 @@ VulkanProbeReport probeVulkanDevices() {
 
   DynLibHandle lib = nullptr;
   for (const char* path : candidates) {
+#if defined(_WIN32)
+    lib = openDynLibSystem(path);
+#else
     lib = openDynLib(path);
+#endif
     if (lib) {
       report.loaderPath = path;
       break;

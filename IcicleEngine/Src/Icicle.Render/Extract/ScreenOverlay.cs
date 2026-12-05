@@ -220,7 +220,7 @@ public sealed class ScreenOverlay : IDisposable
     {
         if (_pipelines.TryGetValue(format, out var known)) return known;
         var device = _session.Device;
-        _shaderModule ??= device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "screen messages", Code = ShaderCode });
+        _shaderModule ??= device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "screen messages", Code = ShaderCode, Trusted = true });
         var over = new GpuBlendComponent(GpuBlendOperation.Add, GpuBlendFactor.One, GpuBlendFactor.OneMinusSrcAlpha);
         var made = device.CreateRenderPipeline(new GpuRenderPipelineDescriptor
         {

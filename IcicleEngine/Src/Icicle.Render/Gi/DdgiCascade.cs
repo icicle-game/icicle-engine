@@ -928,11 +928,11 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
 
     private static readonly ShaderLibrary CommonLibrary = new(
         "icicle_ddgi_common",
-        new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = DdgiBinding.DdgiCommonWesl });
+        new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = DdgiBinding.DdgiCommonWesl }) { Trusted = true };
 
     private static readonly ShaderLibrary SdfLibrary = new(
         "icicle_ddgi_sdf",
-        new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl });
+        new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl }) { Trusted = true };
 
     private static readonly ConcurrentDictionary<string, ShaderLibrary> PassesLibraries = new(StringComparer.Ordinal);
 
@@ -945,7 +945,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
                 ["./update.wesl"] = BuildUpdateShader(fmt),
                 ["./relocate.wesl"] = RelocateShader,
                 ["./fallback.wesl"] = FallbackShader,
-            }));
+            }) { Trusted = true });
 
     public DdgiCascade(GpuSession session, IFrameInputs frame, GiPreset preset = GiPreset.Test, ReadOnlySpan<float> cascadeRadii = default)
     {

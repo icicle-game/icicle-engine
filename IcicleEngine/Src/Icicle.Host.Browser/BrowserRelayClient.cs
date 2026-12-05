@@ -13,17 +13,20 @@ public sealed record RelayRpcRequest(long Id, string? AppId, string Message, boo
 public sealed class BrowserRelayClient : IDisposable
 {
     private readonly IBrowserBridge _bridge;
+    private readonly bool _readOnly;
     private int _relayId;
     private bool _connected;
     private bool _disposed;
 
-    public BrowserRelayClient(IBrowserBridge bridge)
+    public BrowserRelayClient(IBrowserBridge bridge, bool readOnly = false)
     {
         ArgumentNullException.ThrowIfNull(bridge);
         _bridge = bridge;
+        _readOnly = readOnly;
     }
 
     public bool IsConnected => _connected && !_disposed;
+    public bool IsReadOnly => _readOnly;
 
     public event Action? Connected;
     public event Action? Disconnected;
@@ -132,7 +135,8 @@ public sealed class BrowserRelayClient : IDisposable
         var message = data.TryGetProperty("message", out var msgProp) && msgProp.ValueKind == JsonValueKind.String
             ? msgProp.GetString() ?? string.Empty
             : string.Empty;
-        var readOnly = data.TryGetProperty("readOnly", out var roProp) && roProp.ValueKind == JsonValueKind.True;
+        var frameReadOnly = data.TryGetProperty("readOnly", out var roProp) && roProp.ValueKind == JsonValueKind.True;
+        var readOnly = _readOnly || frameReadOnly;
 
         var handler = RpcRequested;
         if (handler is null)
