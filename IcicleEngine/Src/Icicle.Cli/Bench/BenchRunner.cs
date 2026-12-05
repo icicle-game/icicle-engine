@@ -792,12 +792,12 @@ public static class StressTemplateCatalog
 {
     public static IReadOnlyList<(string Slug, string Directory, string Focus)> All { get; } =
     [
-        ("stress-ecs-geometry", "Examples/StressEcsGeometry", "Virtual Geometry Cluster DAG, HZB, Visibility Buffer, 16 Draw Buckets, 256 dynamic lights"),
-        ("stress-particles", "Examples/StressParticles", "Million-scale GPU VFX particles, sub-emitters, 64 Force Fields, Global SDF collision"),
-        ("stress-physics", "Examples/StressPhysics", "Jolt 3D rigid body tower collapse, sensors, CCD volley, high-frequency Physics Queries"),
-        ("stress-sprites", "Examples/StressSprites", "500k 2D Sprite Pool, 4-layer dynamic Sort Key & Sorting.order buckets, parallel spatial boids"),
-        ("stress-gi-lighting", "Examples/StressGiLighting", "Global SDF, DDGI Probe Cascade, moving Mesh SDF occluders, 256 dynamic lights, TSR"),
-        ("stress-ui-animation", "Examples/StressUiAnimation", "Skinned 60-joint Skeleton crowd + GPU Deformer + TSR + GPU UI & CJK Text Engine"),
+        ("stress-ecs-geometry", "Templates/StressEcsGeometry", "Virtual Geometry Cluster DAG, HZB, Visibility Buffer, 16 Draw Buckets, 256 dynamic lights"),
+        ("stress-particles", "Templates/StressParticles", "Million-scale GPU VFX particles, sub-emitters, 64 Force Fields, Global SDF collision"),
+        ("stress-physics", "Templates/StressPhysics", "Jolt 3D rigid body tower collapse, sensors, CCD volley, high-frequency Physics Queries"),
+        ("stress-sprites", "Templates/StressSprites", "500k 2D Sprite Pool, 4-layer dynamic Sort Key & Sorting.order buckets, parallel spatial boids"),
+        ("stress-gi-lighting", "Templates/StressGiLighting", "Global SDF, DDGI Probe Cascade, moving Mesh SDF occluders, 256 dynamic lights, TSR"),
+        ("stress-ui-animation", "Templates/StressUiAnimation", "Skinned 60-joint Skeleton crowd + GPU Deformer + TSR + GPU UI & CJK Text Engine"),
     ];
 }
 

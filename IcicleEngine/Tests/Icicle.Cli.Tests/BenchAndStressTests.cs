@@ -240,12 +240,12 @@ public sealed class BenchAndStressTests : IDisposable
     }
 
     [Theory]
-    [InlineData("stress-ecs-geometry", "Examples/StressEcsGeometry")]
-    [InlineData("stress-particles", "Examples/StressParticles")]
-    [InlineData("stress-physics", "Examples/StressPhysics")]
-    [InlineData("stress-sprites", "Examples/StressSprites")]
-    [InlineData("stress-gi-lighting", "Examples/StressGiLighting")]
-    [InlineData("stress-ui-animation", "Examples/StressUiAnimation")]
+    [InlineData("stress-ecs-geometry", "Templates/StressEcsGeometry")]
+    [InlineData("stress-particles", "Templates/StressParticles")]
+    [InlineData("stress-physics", "Templates/StressPhysics")]
+    [InlineData("stress-sprites", "Templates/StressSprites")]
+    [InlineData("stress-gi-lighting", "Templates/StressGiLighting")]
+    [InlineData("stress-ui-animation", "Templates/StressUiAnimation")]
     public async Task StressTemplateCanBeScaffoldedAndPassesSmokeChecksRun(string slug, string relDir)
     {
         Assert.Contains(slug, Launch.ProjectTemplates);

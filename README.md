@@ -54,7 +54,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- editor my-game --serve --htt
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- desktop my-game
 
 # Run a headless deterministic script with GPU screenshots
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- run IcicleEngine/Examples/Showcase --script IcicleEngine/Examples/Showcase/checks.run
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- run IcicleEngine/Templates/Showcase --script IcicleEngine/Templates/Showcase/checks.run
 
 # Run zero-dependency stress micro-benchmarks or extreme Project Templates (smoke|heavy|extreme)
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --suite all --tier extreme --markdown bench-micro.md

@@ -811,7 +811,6 @@ public static class CliApp
         return
         [
             Path.Combine(root, "Templates"),
-            Path.Combine(root, "Examples"),
         ];
     }
 

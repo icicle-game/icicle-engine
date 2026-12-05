@@ -393,7 +393,7 @@ public sealed class AdvancedRenderUnitTests
         string? vfxDir = null;
         while (dir is not null)
         {
-            var candidate = Path.Combine(dir.FullName, "Examples", "Particles", "Assets", "Vfx");
+            var candidate = Path.Combine(dir.FullName, "Templates", "Particles", "Assets", "Vfx");
             if (Directory.Exists(candidate))
             {
                 vfxDir = candidate;
