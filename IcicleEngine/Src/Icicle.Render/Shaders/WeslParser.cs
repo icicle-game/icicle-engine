@@ -310,10 +310,25 @@ internal sealed class ParsedModule(
 
 internal sealed class WeslParser
 {
+    internal const int MaxRecursionDepth = 128;
+
     private readonly string _modulePath;
     private readonly string _source;
     private readonly WeslToken[] _tokens;
     private int _pos;
+    private int _depth;
+
+    private void EnterDepth(int tokenIndex)
+    {
+        if (++_depth > MaxRecursionDepth)
+            throw Error(tokenIndex, $"Maximum nesting depth ({MaxRecursionDepth}) exceeded.");
+    }
+
+    private void CheckDepth(int depth, int tokenIndex)
+    {
+        if (depth > MaxRecursionDepth)
+            throw Error(tokenIndex, $"Maximum nesting depth ({MaxRecursionDepth}) exceeded.");
+    }
 
     private WeslParser(string modulePath, string source, WeslToken[] tokens)
     {
@@ -489,7 +504,7 @@ internal sealed class WeslParser
         while (_pos < _tokens.Length && depth > 0)
         {
             var tok = _tokens[_pos++];
-            if (tok.Kind == TokenKind.LParen) depth++;
+            if (tok.Kind == TokenKind.LParen) CheckDepth(++depth, _pos - 1);
             else if (tok.Kind == TokenKind.RParen)
             {
                 depth--;
@@ -517,46 +532,54 @@ internal sealed class WeslParser
 
     private void ParseImportTree(List<string> prefix, List<ImportEntry> entries)
     {
-        var segIdx = ExpectIdent("import path segment");
-        var seg = _tokens[segIdx].Text!;
-        prefix.Add(seg);
+        EnterDepth(_pos);
         try
         {
-            if (_pos < _tokens.Length && _tokens[_pos].Kind == TokenKind.ColonColon)
+            var segIdx = ExpectIdent("import path segment");
+            var seg = _tokens[segIdx].Text!;
+            prefix.Add(seg);
+            try
             {
-                _pos++;
-                if (_pos < _tokens.Length && _tokens[_pos].Kind == TokenKind.LBrace)
+                if (_pos < _tokens.Length && _tokens[_pos].Kind == TokenKind.ColonColon)
                 {
                     _pos++;
-                    while (_pos < _tokens.Length && _tokens[_pos].Kind != TokenKind.RBrace)
+                    if (_pos < _tokens.Length && _tokens[_pos].Kind == TokenKind.LBrace)
+                    {
+                        _pos++;
+                        while (_pos < _tokens.Length && _tokens[_pos].Kind != TokenKind.RBrace)
+                        {
+                            ParseImportTree(prefix, entries);
+                            if (_pos < _tokens.Length && _tokens[_pos].Kind == TokenKind.Comma)
+                                _pos++;
+                            else
+                                break;
+                        }
+                        Expect(TokenKind.RBrace, "'}'");
+                    }
+                    else
                     {
                         ParseImportTree(prefix, entries);
-                        if (_pos < _tokens.Length && _tokens[_pos].Kind == TokenKind.Comma)
-                            _pos++;
-                        else
-                            break;
                     }
-                    Expect(TokenKind.RBrace, "'}'");
+                }
+                else if (_pos < _tokens.Length && _tokens[_pos].IsIdent("as"))
+                {
+                    _pos++;
+                    var aliasIdx = ExpectIdent("import alias");
+                    entries.Add(new ImportEntry([.. prefix], _tokens[aliasIdx].Text!));
                 }
                 else
                 {
-                    ParseImportTree(prefix, entries);
+                    entries.Add(new ImportEntry([.. prefix], seg));
                 }
             }
-            else if (_pos < _tokens.Length && _tokens[_pos].IsIdent("as"))
+            finally
             {
-                _pos++;
-                var aliasIdx = ExpectIdent("import alias");
-                entries.Add(new ImportEntry([.. prefix], _tokens[aliasIdx].Text!));
-            }
-            else
-            {
-                entries.Add(new ImportEntry([.. prefix], seg));
+                prefix.RemoveAt(prefix.Count - 1);
             }
         }
         finally
         {
-            prefix.RemoveAt(prefix.Count - 1);
+            _depth--;
         }
     }
 
@@ -584,15 +607,15 @@ internal sealed class WeslParser
             while (_pos < _tokens.Length)
             {
                 var k = _tokens[_pos].Kind;
-                if (k == TokenKind.LParen) paren++;
+                if (k == TokenKind.LParen) CheckDepth(++paren, _pos);
                 else if (k == TokenKind.RParen)
                 {
                     if (paren == 0 && bracket == 0 && angle == 0) break;
                     paren--;
                 }
-                else if (k == TokenKind.LBracket) bracket++;
+                else if (k == TokenKind.LBracket) CheckDepth(++bracket, _pos);
                 else if (k == TokenKind.RBracket) bracket--;
-                else if (k == TokenKind.LAngle && paren == 0 && bracket == 0) angle++;
+                else if (k == TokenKind.LAngle && paren == 0 && bracket == 0) CheckDepth(++angle, _pos);
                 else if (k == TokenKind.RAngle && paren == 0 && bracket == 0 && angle > 0) angle--;
                 else if (k == TokenKind.Comma && paren == 0 && bracket == 0 && angle == 0) break;
                 _pos++;
@@ -651,11 +674,11 @@ internal sealed class WeslParser
             while (_pos < _tokens.Length)
             {
                 var k = _tokens[_pos].Kind;
-                if (k == TokenKind.LParen) paren++;
+                if (k == TokenKind.LParen) CheckDepth(++paren, _pos);
                 else if (k == TokenKind.RParen) paren--;
-                else if (k == TokenKind.LBracket) bracket++;
+                else if (k == TokenKind.LBracket) CheckDepth(++bracket, _pos);
                 else if (k == TokenKind.RBracket) bracket--;
-                else if (k == TokenKind.LAngle && paren == 0 && bracket == 0) angle++;
+                else if (k == TokenKind.LAngle && paren == 0 && bracket == 0) CheckDepth(++angle, _pos);
                 else if (k == TokenKind.RAngle && paren == 0 && bracket == 0 && angle > 0) angle--;
                 else if (paren == 0 && bracket == 0 && angle == 0)
                 {
@@ -708,12 +731,20 @@ internal sealed class WeslParser
 
     private BlockNode ParseBlock()
     {
-        var open = Expect(TokenKind.LBrace, "'{'");
-        var stmts = new List<StmtNode>();
-        while (_pos < _tokens.Length && _tokens[_pos].Kind != TokenKind.RBrace)
-            stmts.Add(ParseStatement());
-        var close = Expect(TokenKind.RBrace, "'}'");
-        return new BlockNode(open, close, stmts);
+        EnterDepth(_pos);
+        try
+        {
+            var open = Expect(TokenKind.LBrace, "'{'");
+            var stmts = new List<StmtNode>();
+            while (_pos < _tokens.Length && _tokens[_pos].Kind != TokenKind.RBrace)
+                stmts.Add(ParseStatement());
+            var close = Expect(TokenKind.RBrace, "'}'");
+            return new BlockNode(open, close, stmts);
+        }
+        finally
+        {
+            _depth--;
+        }
     }
 
     private StmtNode ParseStatement()
@@ -937,6 +968,7 @@ internal sealed class WeslParser
     {
         var condKind = CondKind.None;
         BoolExpr? condExpr = null;
+        var ifAttrCount = 0;
         List<TokenRange>? stripRanges = null;
         List<TokenRange>? exprRanges = null;
         isEntryPoint = false;
@@ -961,6 +993,7 @@ internal sealed class WeslParser
                 {
                     if (condKind is CondKind.Elif or CondKind.Else)
                         throw Error(attrStart, "Cannot combine @if with @elif/@else on the same item.");
+                    CheckDepth(++ifAttrCount, attrStart);
                     condKind = CondKind.If;
                     condExpr = condExpr is null ? expr : new BoolExpr.And(condExpr, expr);
                 }
@@ -993,7 +1026,7 @@ internal sealed class WeslParser
                     var depth = 1;
                     while (_pos < _tokens.Length && depth > 0)
                     {
-                        if (_tokens[_pos].Kind == TokenKind.LParen) depth++;
+                        if (_tokens[_pos].Kind == TokenKind.LParen) CheckDepth(++depth, _pos);
                         else if (_tokens[_pos].Kind == TokenKind.RParen) depth--;
                         _pos++;
                     }
@@ -1044,8 +1077,10 @@ internal sealed class WeslParser
     private BoolExpr ParseOrExpr()
     {
         var left = ParseAndExpr();
+        var ops = 0;
         while (_pos < _tokens.Length && _tokens[_pos].Kind == TokenKind.PipePipe)
         {
+            CheckDepth(++ops, _pos);
             _pos++;
             left = new BoolExpr.Or(left, ParseAndExpr());
         }
@@ -1055,8 +1090,10 @@ internal sealed class WeslParser
     private BoolExpr ParseAndExpr()
     {
         var left = ParseUnaryExpr();
+        var ops = 0;
         while (_pos < _tokens.Length && _tokens[_pos].Kind == TokenKind.AmpAmp)
         {
+            CheckDepth(++ops, _pos);
             _pos++;
             left = new BoolExpr.And(left, ParseUnaryExpr());
         }
@@ -1067,8 +1104,16 @@ internal sealed class WeslParser
     {
         if (_pos < _tokens.Length && _tokens[_pos].Kind == TokenKind.Bang)
         {
-            _pos++;
-            return new BoolExpr.Not(ParseUnaryExpr());
+            EnterDepth(_pos);
+            try
+            {
+                _pos++;
+                return new BoolExpr.Not(ParseUnaryExpr());
+            }
+            finally
+            {
+                _depth--;
+            }
         }
         return ParsePrimaryExpr();
     }
@@ -1080,10 +1125,18 @@ internal sealed class WeslParser
 
         if (_tokens[_pos].Kind == TokenKind.LParen)
         {
-            _pos++;
-            var inner = ParseOrExpr();
-            Expect(TokenKind.RParen, "')'");
-            return inner;
+            EnterDepth(_pos);
+            try
+            {
+                _pos++;
+                var inner = ParseOrExpr();
+                Expect(TokenKind.RParen, "')'");
+                return inner;
+            }
+            finally
+            {
+                _depth--;
+            }
         }
 
         if (_tokens[_pos].Kind == TokenKind.Ident)
@@ -1107,7 +1160,7 @@ internal sealed class WeslParser
         var depth = 1;
         while (_pos < _tokens.Length && depth > 0)
         {
-            if (_tokens[_pos].Kind == TokenKind.LAngle) depth++;
+            if (_tokens[_pos].Kind == TokenKind.LAngle) CheckDepth(++depth, _pos);
             else if (_tokens[_pos].Kind == TokenKind.RAngle) depth--;
             _pos++;
         }
@@ -1124,11 +1177,11 @@ internal sealed class WeslParser
         {
             switch (_tokens[_pos].Kind)
             {
-                case TokenKind.LParen: paren++; break;
+                case TokenKind.LParen: CheckDepth(++paren, _pos); break;
                 case TokenKind.RParen: paren--; break;
-                case TokenKind.LBracket: bracket++; break;
+                case TokenKind.LBracket: CheckDepth(++bracket, _pos); break;
                 case TokenKind.RBracket: bracket--; break;
-                case TokenKind.LBrace: brace++; break;
+                case TokenKind.LBrace: CheckDepth(++brace, _pos); break;
                 case TokenKind.RBrace:
                     if (paren == 0 && bracket == 0 && brace == 0) return;
                     brace--;
@@ -1148,9 +1201,9 @@ internal sealed class WeslParser
         {
             switch (_tokens[_pos].Kind)
             {
-                case TokenKind.LParen: paren++; break;
+                case TokenKind.LParen: CheckDepth(++paren, _pos); break;
                 case TokenKind.RParen: paren--; break;
-                case TokenKind.LBracket: bracket++; break;
+                case TokenKind.LBracket: CheckDepth(++bracket, _pos); break;
                 case TokenKind.RBracket: bracket--; break;
                 case TokenKind.LBrace when paren == 0 && bracket == 0:
                     return;

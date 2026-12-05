@@ -14,6 +14,7 @@ namespace Icicle.IO;
 public sealed partial class AssetIdScanner
 {
     public const int HeadBytes = AssetId.HeadBytes;
+    public const int MaxHeadBytes = 1024 * 1024;
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
     private static readonly EnumerationOptions EnumOptions = new()
@@ -149,22 +150,24 @@ public sealed partial class AssetIdScanner
         if (read == buffer.Length && EndsInCommentOrPartialFirstLineRegex().IsMatch(text))
         {
             var length = RandomAccess.GetLength(handle);
-            var capacity = checked((int)Math.Min(Math.Max(length + 1, read + 1), int.MaxValue));
+            var capacity = (int)Math.Min(Math.Max(length, read), MaxHeadBytes);
             var full = ArrayPool<byte>.Shared.Rent(capacity);
             try
             {
                 buffer[..read].CopyTo(full);
                 var offset = read;
-                while (true)
+                while (offset < MaxHeadBytes)
                 {
                     if (offset == full.Length)
                     {
-                        var next = ArrayPool<byte>.Shared.Rent(checked(full.Length * 2));
+                        var nextSize = Math.Min(checked(full.Length * 2), MaxHeadBytes);
+                        var next = ArrayPool<byte>.Shared.Rent(nextSize);
                         full.AsSpan(0, offset).CopyTo(next);
                         ArrayPool<byte>.Shared.Return(full);
                         full = next;
                     }
-                    var n = RandomAccess.Read(handle, full.AsSpan(offset), offset);
+                    var toRead = Math.Min(full.Length - offset, MaxHeadBytes - offset);
+                    var n = RandomAccess.Read(handle, full.AsSpan(offset, toRead), offset);
                     if (n == 0) break;
                     offset += n;
                 }

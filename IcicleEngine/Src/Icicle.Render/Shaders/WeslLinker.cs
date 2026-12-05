@@ -339,6 +339,16 @@ public static partial class WeslLinker
         private readonly List<string> _moduleDiscoveryOrder = [];
         private readonly HashSet<string> _discoveredModules = new(StringComparer.Ordinal);
         private readonly HashSet<string> _allIdentifiers = new(StringComparer.Ordinal);
+        private int _depth;
+
+        private void EnterDepth(string modulePath)
+        {
+            if (++_depth > WeslParser.MaxRecursionDepth)
+            {
+                throw new InvalidOperationException(
+                    $"WESL link error in '{modulePath}': maximum nesting depth ({WeslParser.MaxRecursionDepth}) exceeded.");
+            }
+        }
         private readonly HashSet<string> _reservedEnumerants = new(StringComparer.Ordinal);
         private readonly Dictionary<DeclKey, HashSet<string>> _shadowedByLocals = [];
 
@@ -696,94 +706,121 @@ public static partial class WeslLinker
 
         private void AnalyzeBlock(DeclAnalysis analysis, BlockNode block, ScopeStack scopes, bool pushScope)
         {
+            var modulePath = analysis.Module.Parsed.ModulePath;
+            EnterDepth(modulePath);
             if (pushScope)
                 scopes.Push();
-
-            var modulePath = analysis.Module.Parsed.ModulePath;
-            bool? prevTaken = null;
-
-            foreach (var stmt in block.Statements)
+            try
             {
-                if (!EvaluateGuard(stmt.Guard, ref prevTaken, modulePath))
-                {
-                    AddSkipTokens(analysis, stmt.StartToken, stmt.EndToken, trimTrailingHorizontalSpace: false);
-                    continue;
-                }
+                bool? prevTaken = null;
 
-                AddStripAttrEdits(analysis, stmt.Guard);
-
-                switch (stmt)
+                foreach (var stmt in block.Statements)
                 {
-                    case BlockStmtNode b:
-                        AnalyzeBlock(analysis, b.Block, scopes, pushScope: true);
-                        break;
-                    case VarDeclStmtNode v:
-                        // Initializer and type annotation resolve in the enclosing scope before the variable binds.
-                        ScanExprRange(analysis, v.ExprStartToken, v.ExprEndToken, scopes);
-                        if (v.DeclaredName is not null)
-                        {
-                            _allIdentifiers.Add(v.DeclaredName);
-                            scopes.Declare(v.DeclaredName);
-                        }
-                        break;
-                    case IfStmtNode ifs:
-                        foreach (var br in ifs.Branches)
-                        {
-                            if (br.CondStart >= 0)
-                                ScanExprRange(analysis, br.CondStart, br.CondEnd, scopes);
-                            AnalyzeBlock(analysis, br.Body, scopes, pushScope: true);
-                        }
-                        break;
-                    case ForStmtNode fs:
-                        scopes.Push();
-                        if (fs.InitExprStart < fs.InitExprEnd)
-                            ScanExprRange(analysis, fs.InitExprStart, fs.InitExprEnd, scopes);
-                        if (fs.InitVarName is not null)
-                        {
-                            _allIdentifiers.Add(fs.InitVarName);
-                            scopes.Declare(fs.InitVarName);
-                        }
-                        if (fs.CondStart < fs.CondEnd)
-                            ScanExprRange(analysis, fs.CondStart, fs.CondEnd, scopes);
-                        if (fs.UpdateStart < fs.UpdateEnd)
-                            ScanExprRange(analysis, fs.UpdateStart, fs.UpdateEnd, scopes);
-                        AnalyzeBlock(analysis, fs.Body, scopes, pushScope: false);
-                        scopes.Pop();
-                        break;
-                    case WhileStmtNode ws:
-                        ScanExprRange(analysis, ws.CondStart, ws.CondEnd, scopes);
-                        AnalyzeBlock(analysis, ws.Body, scopes, pushScope: true);
-                        break;
-                    case LoopStmtNode ls:
-                        AnalyzeBlock(analysis, ls.Body, scopes, pushScope: true);
-                        break;
-                    case SwitchStmtNode sw:
-                        ScanExprRange(analysis, sw.ExprStart, sw.ExprEnd, scopes);
-                        bool? clauseTaken = null;
-                        foreach (var clause in sw.Clauses)
-                        {
-                            if (!EvaluateGuard(clause.Guard, ref clauseTaken, modulePath))
+                    if (!EvaluateGuard(stmt.Guard, ref prevTaken, modulePath))
+                    {
+                        AddSkipTokens(analysis, stmt.StartToken, stmt.EndToken, trimTrailingHorizontalSpace: false);
+                        continue;
+                    }
+
+                    AddStripAttrEdits(analysis, stmt.Guard);
+
+                    switch (stmt)
+                    {
+                        case BlockStmtNode b:
+                            AnalyzeBlock(analysis, b.Block, scopes, pushScope: true);
+                            break;
+                        case VarDeclStmtNode v:
+                            // Initializer and type annotation resolve in the enclosing scope before the variable binds.
+                            ScanExprRange(analysis, v.ExprStartToken, v.ExprEndToken, scopes);
+                            if (v.DeclaredName is not null)
                             {
-                                AddSkipTokens(analysis, clause.StartToken, clause.EndToken, trimTrailingHorizontalSpace: false);
-                                continue;
+                                _allIdentifiers.Add(v.DeclaredName);
+                                scopes.Declare(v.DeclaredName);
                             }
-                            AddStripAttrEdits(analysis, clause.Guard);
-                            if (clause.SelectorStart < clause.SelectorEnd)
-                                ScanExprRange(analysis, clause.SelectorStart, clause.SelectorEnd, scopes);
-                            AnalyzeBlock(analysis, clause.Body, scopes, pushScope: true);
-                        }
-                        break;
-                    case SimpleStmtNode ss:
-                        ScanExprRange(analysis, ss.ExprStart, ss.ExprEnd, scopes);
-                        break;
+                            break;
+                        case IfStmtNode ifs:
+                            foreach (var br in ifs.Branches)
+                            {
+                                if (br.CondStart >= 0)
+                                    ScanExprRange(analysis, br.CondStart, br.CondEnd, scopes);
+                                AnalyzeBlock(analysis, br.Body, scopes, pushScope: true);
+                            }
+                            break;
+                        case ForStmtNode fs:
+                            scopes.Push();
+                            try
+                            {
+                                if (fs.InitExprStart < fs.InitExprEnd)
+                                    ScanExprRange(analysis, fs.InitExprStart, fs.InitExprEnd, scopes);
+                                if (fs.InitVarName is not null)
+                                {
+                                    _allIdentifiers.Add(fs.InitVarName);
+                                    scopes.Declare(fs.InitVarName);
+                                }
+                                if (fs.CondStart < fs.CondEnd)
+                                    ScanExprRange(analysis, fs.CondStart, fs.CondEnd, scopes);
+                                if (fs.UpdateStart < fs.UpdateEnd)
+                                    ScanExprRange(analysis, fs.UpdateStart, fs.UpdateEnd, scopes);
+                                AnalyzeBlock(analysis, fs.Body, scopes, pushScope: false);
+                            }
+                            finally
+                            {
+                                scopes.Pop();
+                            }
+                            break;
+                        case WhileStmtNode ws:
+                            ScanExprRange(analysis, ws.CondStart, ws.CondEnd, scopes);
+                            AnalyzeBlock(analysis, ws.Body, scopes, pushScope: true);
+                            break;
+                        case LoopStmtNode ls:
+                            AnalyzeBlock(analysis, ls.Body, scopes, pushScope: true);
+                            break;
+                        case SwitchStmtNode sw:
+                            ScanExprRange(analysis, sw.ExprStart, sw.ExprEnd, scopes);
+                            bool? clauseTaken = null;
+                            foreach (var clause in sw.Clauses)
+                            {
+                                if (!EvaluateGuard(clause.Guard, ref clauseTaken, modulePath))
+                                {
+                                    AddSkipTokens(analysis, clause.StartToken, clause.EndToken, trimTrailingHorizontalSpace: false);
+                                    continue;
+                                }
+                                AddStripAttrEdits(analysis, clause.Guard);
+                                if (clause.SelectorStart < clause.SelectorEnd)
+                                    ScanExprRange(analysis, clause.SelectorStart, clause.SelectorEnd, scopes);
+                                AnalyzeBlock(analysis, clause.Body, scopes, pushScope: true);
+                            }
+                            break;
+                        case SimpleStmtNode ss:
+                            ScanExprRange(analysis, ss.ExprStart, ss.ExprEnd, scopes);
+                            break;
+                    }
                 }
             }
-
-            if (pushScope)
-                scopes.Pop();
+            finally
+            {
+                if (pushScope)
+                    scopes.Pop();
+                _depth--;
+            }
         }
 
         private void ScanExprRange(DeclAnalysis analysis, int start, int end, ScopeStack scopes)
+        {
+            var mod = analysis.Module;
+            var parsed = mod.Parsed;
+            EnterDepth(parsed.ModulePath);
+            try
+            {
+                ScanExprRangeCore(analysis, start, end, scopes);
+            }
+            finally
+            {
+                _depth--;
+            }
+        }
+
+        private void ScanExprRangeCore(DeclAnalysis analysis, int start, int end, ScopeStack scopes)
         {
             var mod = analysis.Module;
             var parsed = mod.Parsed;
@@ -946,7 +983,11 @@ public static partial class WeslLinker
                 var k = tokens[i].Kind;
                 if (k == TokenKind.LAngle)
                 {
-                    depth++;
+                    if (++depth > WeslParser.MaxRecursionDepth)
+                    {
+                        throw new InvalidOperationException(
+                            $"WESL link error in '{analysis.Module.Parsed.ModulePath}': maximum template depth ({WeslParser.MaxRecursionDepth}) exceeded.");
+                    }
                 }
                 else if (k == TokenKind.RAngle)
                 {
@@ -986,7 +1027,11 @@ public static partial class WeslLinker
             var depth = 1;
             while (i < end && depth > 0)
             {
-                if (tokens[i].Kind == TokenKind.LAngle) depth++;
+                if (tokens[i].Kind == TokenKind.LAngle)
+                {
+                    if (++depth > WeslParser.MaxRecursionDepth)
+                        throw new InvalidOperationException($"WESL link error: maximum template depth ({WeslParser.MaxRecursionDepth}) exceeded.");
+                }
                 else if (tokens[i].Kind == TokenKind.RAngle) depth--;
                 else if (tokens[i].Kind == TokenKind.Ident) reservedEnumerants.Add(tokens[i].Text!);
                 i++;
