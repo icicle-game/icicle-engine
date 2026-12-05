@@ -1089,3 +1089,9 @@ _Avoid_: Reflection probe, Irradiance map
 **TSR**:
 引擎内置的跨平台时域超分辨率后端（Temporal Super Resolution），结合抖动重建、运动矢量重投影与防闪烁历史累积将较低内部分辨率画面重建至显示分辨率；在开启超分且选择 `auto` 时，若无外部厂商硬件 SDK 可用，则作为一般情况下的默认后端。
 _Avoid_: TAA（仅抗锯齿不做超分）, FSR（另一套独立后端）
+
+### 发行
+
+**Engine Release**:
+一次面向外部用户的引擎版本分发，包含源码版本标签、预编译发行包及随包分发的原生库、字体与许可清单；用于区分 **Release**（显式放弃 Asset 数据）。
+_Avoid_: Release（已被 Asset 释放占用）, Publish（那是项目打包命令）
