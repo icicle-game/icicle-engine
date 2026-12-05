@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 
 namespace Icicle.UI;
@@ -291,17 +292,17 @@ public static class Layout
         }
     }
 
-    private sealed class FlexItem
+    private struct FlexItem
     {
-        public required LayoutNode Child { get; init; }
-        public required int Index { get; init; }
-        public required Edges Margin { get; init; }
-        public required double Basis { get; init; }
-        public required double? MinMain { get; init; }
-        public required double? MaxMain { get; init; }
-        public required double Grow { get; init; }
-        public required double Shrink { get; init; }
-        public required AlignItems Align { get; init; }
+        public LayoutNode Child;
+        public int Index;
+        public Edges Margin;
+        public double Basis;
+        public double? MinMain;
+        public double? MaxMain;
+        public double Grow;
+        public double Shrink;
+        public AlignItems Align;
         public double MainSize;
         public bool Frozen;
         public bool Stretch;
@@ -653,285 +654,346 @@ public static class Layout
             (scrollAxis == ScrollAxis.Both || scrollAxis == (isRow ? ScrollAxis.X : ScrollAxis.Y));
 
         var results = new ComputedLayout[rawChildren.Count];
-        var flexItems = new List<FlexItem>(rawChildren.Count);
-        var absIndices = new List<int>();
+        FlexItem[]? flexItems = null;
+        var flexCount = 0;
+        List<int>? absIndices = null;
+        (int Start, int Count)[]? rentedLines = null;
+        double[]? rentedLineCross = null;
 
-        for (var i = 0; i < rawChildren.Count; i++)
+        try
         {
-            var child = rawChildren[i];
-            if (!child.Visible)
+            for (var i = 0; i < rawChildren.Count; i++)
             {
-                results[i] = new ComputedLayout
+                var child = rawChildren[i];
+                if (!child.Visible)
                 {
-                    Node = child,
-                    X = contentX,
-                    Y = contentY,
-                    Width = 0.0,
-                    Height = 0.0,
-                    ContentX = contentX,
-                    ContentY = contentY,
-                    ContentWidth = 0.0,
-                    ContentHeight = 0.0,
-                    ScrollWidth = 0.0,
-                    ScrollHeight = 0.0,
-                    ClipRect = clipRect,
-                    Children = [],
-                };
-                continue;
-            }
-
-            var cs = child.Style ?? LayoutStyle.Empty;
-            if (cs.Position == PositionMode.Absolute)
-            {
-                absIndices.Add(i);
-                continue;
-            }
-
-            var margin = cs.Margin ?? Edges.Zero;
-            double? columnWidth = isRow
-                ? null
-                : WidthOf(child, cs.Width, containerCross) ?? Math.Max(0.0, containerCross - margin.Right - margin.Left);
-
-            double? MainOf(DimensionValue? v) =>
-                isRow ? WidthOf(child, v, containerMain) : HeightOf(child, v, containerMain, columnWidth);
-
-            var minMain = MainOf(isRow ? cs.MinWidth : cs.MinHeight);
-            var maxMain = MainOf(isRow ? cs.MaxWidth : cs.MaxHeight);
-            var basisVal = cs.FlexBasis is { Kind: not DimensionKind.Auto } fb
-                ? MainOf(fb)
-                : MainOf(isRow ? cs.Width : cs.Height);
-
-            double basis;
-            if (basisVal.HasValue)
-            {
-                basis = basisVal.Value;
-            }
-            else if ((cs.FlexGrow ?? 0.0) > 0.0 && cs.FlexBasis is null)
-            {
-                basis = 0.0;
-            }
-            else
-            {
-                var (iw, ih) = MeasureIntrinsic(child, contentWidth, contentHeight);
-                basis = isRow ? iw : ih;
-            }
-
-            var align = cs.AlignSelf switch
-            {
-                AlignSelf.Start => AlignItems.Start,
-                AlignSelf.Center => AlignItems.Center,
-                AlignSelf.End => AlignItems.End,
-                AlignSelf.Stretch => AlignItems.Stretch,
-                _ => alignItems,
-            };
-
-            flexItems.Add(new FlexItem
-            {
-                Child = child,
-                Index = i,
-                Margin = margin,
-                Basis = basis,
-                MinMain = minMain,
-                MaxMain = maxMain,
-                Grow = cs.FlexGrow ?? 0.0,
-                // Scroll containers never compress children along the scrollable axis.
-                Shrink = isScrollAxis ? 0.0 : cs.FlexShrink ?? 1.0,
-                MainSize = ClampSize(basis, minMain, maxMain),
-                Align = align,
-            });
-        }
-
-        double MainMargins(FlexItem item) =>
-            isRow ? item.Margin.Left + item.Margin.Right : item.Margin.Top + item.Margin.Bottom;
-        double CrossMargins(FlexItem item) =>
-            isRow ? item.Margin.Top + item.Margin.Bottom : item.Margin.Left + item.Margin.Right;
-
-        var wraps = style.FlexWrap == FlexWrap.Wrap;
-        var lines = new List<List<FlexItem>>();
-        var lineMain = 0.0;
-        foreach (var item in flexItems)
-        {
-            var outer = item.MainSize + MainMargins(item);
-            if (lines.Count > 0 && (!wraps || lineMain + mainGap + outer <= containerMain + Epsilon))
-            {
-                lines[^1].Add(item);
-                lineMain += mainGap + outer;
-            }
-            else
-            {
-                lines.Add([item]);
-                lineMain = outer;
-            }
-        }
-
-        var lineCross = new double[lines.Count];
-        for (var li = 0; li < lines.Count; li++)
-        {
-            var line = lines[li];
-            ResolveLine(line, containerMain, mainGap, isRow);
-            var cross = 0.0;
-            foreach (var item in line)
-            {
-                SizeCross(item, containerCross, isRow, wraps);
-                cross = Math.Max(cross, item.CrossSize + CrossMargins(item));
-            }
-            lineCross[li] = wraps ? cross : containerCross;
-        }
-
-        var crossCursor = 0.0;
-        var crossStep = isRow ? gap.Row : gap.Column;
-        if (wraps && lines.Count > 0)
-        {
-            var used = crossStep * (lines.Count - 1);
-            for (var i = 0; i < lineCross.Length; i++)
-            {
-                used += lineCross[i];
-            }
-            var free = Math.Max(0.0, containerCross - used);
-            switch (style.AlignContent ?? AlignContent.Stretch)
-            {
-                case AlignContent.Center:
-                    crossCursor = free * 0.5;
-                    break;
-                case AlignContent.End:
-                    crossCursor = free;
-                    break;
-                case AlignContent.SpaceBetween:
-                    if (lines.Count > 1)
+                    results[i] = new ComputedLayout
                     {
-                        crossStep += free / (lines.Count - 1);
-                    }
-                    break;
-                case AlignContent.Stretch:
-                    var extra = free / lines.Count;
-                    for (var i = 0; i < lineCross.Length; i++)
-                    {
-                        lineCross[i] += extra;
-                    }
-                    break;
-                case AlignContent.Start:
-                    break;
-            }
-        }
+                        Node = child,
+                        X = contentX,
+                        Y = contentY,
+                        Width = 0.0,
+                        Height = 0.0,
+                        ContentX = contentX,
+                        ContentY = contentY,
+                        ContentWidth = 0.0,
+                        ContentHeight = 0.0,
+                        ScrollWidth = 0.0,
+                        ScrollHeight = 0.0,
+                        ClipRect = clipRect,
+                        Children = [],
+                    };
+                    continue;
+                }
 
-        for (var li = 0; li < lines.Count; li++)
-        {
-            var line = lines[li];
-            var lineSize = lineCross[li];
-            var totalUsedMain = mainGap * (line.Count - 1);
-            foreach (var item in line)
-            {
-                totalUsedMain += item.MainSize + MainMargins(item);
-            }
-            var leftover = Math.Max(0.0, containerMain - totalUsedMain);
-            var cursor = 0.0;
-            var stepGap = mainGap;
-            var count = line.Count;
-            switch (justifyContent)
-            {
-                case JustifyContent.Center:
-                    cursor = leftover * 0.5;
-                    break;
-                case JustifyContent.End:
-                    cursor = leftover;
-                    break;
-                case JustifyContent.SpaceBetween:
-                    if (count > 1)
-                    {
-                        stepGap = mainGap + leftover / (count - 1);
-                    }
-                    break;
-                case JustifyContent.SpaceAround:
-                    stepGap = mainGap + leftover / count;
-                    cursor = leftover / (count * 2);
-                    break;
-                case JustifyContent.SpaceEvenly:
-                    stepGap = mainGap + leftover / (count + 1);
-                    cursor = leftover / (count + 1);
-                    break;
-                case JustifyContent.Start:
-                    break;
-            }
-
-            foreach (var item in line)
-            {
-                var m = item.Margin;
-                var mMainStart = isRow ? m.Left : m.Top;
-                var mMainEnd = isRow ? m.Right : m.Bottom;
-                var mCrossStart = isRow ? m.Top : m.Left;
-                var mCrossEnd = isRow ? m.Bottom : m.Right;
-                var crossSize = item.Stretch
-                    ? ClampSize(Math.Max(0.0, lineSize - mCrossStart - mCrossEnd), item.MinCross, item.MaxCross)
-                    : item.CrossSize;
-
-                var crossOffset = item.Align switch
+                var cs = child.Style ?? LayoutStyle.Empty;
+                if (cs.Position == PositionMode.Absolute)
                 {
-                    AlignItems.Center => (lineSize - crossSize - mCrossStart - mCrossEnd) * 0.5 + mCrossStart,
-                    AlignItems.End => lineSize - crossSize - mCrossEnd,
-                    _ => mCrossStart,
+                    (absIndices ??= []).Add(i);
+                    continue;
+                }
+
+                var margin = cs.Margin ?? Edges.Zero;
+                double? columnWidth = isRow
+                    ? null
+                    : WidthOf(child, cs.Width, containerCross) ?? Math.Max(0.0, containerCross - margin.Right - margin.Left);
+
+                double? MainOf(DimensionValue? v) =>
+                    isRow ? WidthOf(child, v, containerMain) : HeightOf(child, v, containerMain, columnWidth);
+
+                var minMain = MainOf(isRow ? cs.MinWidth : cs.MinHeight);
+                var maxMain = MainOf(isRow ? cs.MaxWidth : cs.MaxHeight);
+                var basisVal = cs.FlexBasis is { Kind: not DimensionKind.Auto } fb
+                    ? MainOf(fb)
+                    : MainOf(isRow ? cs.Width : cs.Height);
+
+                double basis;
+                if (basisVal.HasValue)
+                {
+                    basis = basisVal.Value;
+                }
+                else if ((cs.FlexGrow ?? 0.0) > 0.0 && cs.FlexBasis is null)
+                {
+                    basis = 0.0;
+                }
+                else
+                {
+                    var (iw, ih) = MeasureIntrinsic(child, contentWidth, contentHeight);
+                    basis = isRow ? iw : ih;
+                }
+
+                var align = cs.AlignSelf switch
+                {
+                    AlignSelf.Start => AlignItems.Start,
+                    AlignSelf.Center => AlignItems.Center,
+                    AlignSelf.End => AlignItems.End,
+                    AlignSelf.Stretch => AlignItems.Stretch,
+                    _ => alignItems,
                 };
-                crossOffset += crossCursor;
 
-                var mainPos = cursor + mMainStart;
-                var cx = contentX + (isRow ? mainPos : crossOffset);
-                var cy = contentY + (isRow ? crossOffset : mainPos);
-                var cw = isRow ? item.MainSize : crossSize;
-                var ch = isRow ? crossSize : item.MainSize;
-
-                results[item.Index] = LayoutNodeCached(item.Child, cx, cy, cw, ch, clipRect);
-                cursor += mMainStart + item.MainSize + mMainEnd + stepGap;
+                flexItems ??= ArrayPool<FlexItem>.Shared.Rent(rawChildren.Count);
+                flexItems[flexCount++] = new FlexItem
+                {
+                    Child = child,
+                    Index = i,
+                    Margin = margin,
+                    Basis = basis,
+                    MinMain = minMain,
+                    MaxMain = maxMain,
+                    Grow = cs.FlexGrow ?? 0.0,
+                    // Scroll containers never compress children along the scrollable axis.
+                    Shrink = isScrollAxis ? 0.0 : cs.FlexShrink ?? 1.0,
+                    MainSize = ClampSize(basis, minMain, maxMain),
+                    Align = align,
+                };
             }
 
-            crossCursor += lineSize + crossStep;
+            if (flexCount > 0)
+            {
+                double MainMargins(in FlexItem item) =>
+                    isRow ? item.Margin.Left + item.Margin.Right : item.Margin.Top + item.Margin.Bottom;
+                double CrossMargins(in FlexItem item) =>
+                    isRow ? item.Margin.Top + item.Margin.Bottom : item.Margin.Left + item.Margin.Right;
+
+                var flexSpan = flexItems!.AsSpan(0, flexCount);
+                var wraps = style.FlexWrap == FlexWrap.Wrap;
+                var maxLines = wraps ? flexCount : 1;
+                if (maxLines > 8)
+                {
+                    rentedLines = ArrayPool<(int Start, int Count)>.Shared.Rent(maxLines);
+                    rentedLineCross = ArrayPool<double>.Shared.Rent(maxLines);
+                }
+                Span<(int Start, int Count)> lines = rentedLines is not null
+                    ? rentedLines.AsSpan(0, maxLines)
+                    : stackalloc (int Start, int Count)[maxLines];
+                Span<double> lineCross = rentedLineCross is not null
+                    ? rentedLineCross.AsSpan(0, maxLines)
+                    : stackalloc double[maxLines];
+
+                int lineCount;
+                if (!wraps)
+                {
+                    lines[0] = (0, flexCount);
+                    lineCount = 1;
+                }
+                else
+                {
+                    lineCount = 0;
+                    var lineMain = 0.0;
+                    for (var i = 0; i < flexCount; i++)
+                    {
+                        var outer = flexSpan[i].MainSize + MainMargins(in flexSpan[i]);
+                        if (lineCount > 0 && lineMain + mainGap + outer <= containerMain + Epsilon)
+                        {
+                            ref var cur = ref lines[lineCount - 1];
+                            cur = (cur.Start, cur.Count + 1);
+                            lineMain += mainGap + outer;
+                        }
+                        else
+                        {
+                            lines[lineCount++] = (i, 1);
+                            lineMain = outer;
+                        }
+                    }
+                }
+
+                for (var li = 0; li < lineCount; li++)
+                {
+                    var (start, count) = lines[li];
+                    var line = flexSpan.Slice(start, count);
+                    ResolveLine(line, containerMain, mainGap, isRow);
+                    var cross = 0.0;
+                    for (var i = 0; i < line.Length; i++)
+                    {
+                        ref var item = ref line[i];
+                        SizeCross(ref item, containerCross, isRow, wraps);
+                        cross = Math.Max(cross, item.CrossSize + CrossMargins(in item));
+                    }
+                    lineCross[li] = wraps ? cross : containerCross;
+                }
+
+                var crossCursor = 0.0;
+                var crossStep = isRow ? gap.Row : gap.Column;
+                if (wraps && lineCount > 0)
+                {
+                    var used = crossStep * (lineCount - 1);
+                    for (var i = 0; i < lineCount; i++)
+                    {
+                        used += lineCross[i];
+                    }
+                    var free = Math.Max(0.0, containerCross - used);
+                    switch (style.AlignContent ?? AlignContent.Stretch)
+                    {
+                        case AlignContent.Center:
+                            crossCursor = free * 0.5;
+                            break;
+                        case AlignContent.End:
+                            crossCursor = free;
+                            break;
+                        case AlignContent.SpaceBetween:
+                            if (lineCount > 1)
+                            {
+                                crossStep += free / (lineCount - 1);
+                            }
+                            break;
+                        case AlignContent.Stretch:
+                            var extra = free / lineCount;
+                            for (var i = 0; i < lineCount; i++)
+                            {
+                                lineCross[i] += extra;
+                            }
+                            break;
+                        case AlignContent.Start:
+                            break;
+                    }
+                }
+
+                for (var li = 0; li < lineCount; li++)
+                {
+                    var (start, count) = lines[li];
+                    var line = flexSpan.Slice(start, count);
+                    var lineSize = lineCross[li];
+                    var totalUsedMain = mainGap * (count - 1);
+                    for (var i = 0; i < count; i++)
+                    {
+                        ref readonly var item = ref line[i];
+                        totalUsedMain += item.MainSize + MainMargins(in item);
+                    }
+                    var leftover = Math.Max(0.0, containerMain - totalUsedMain);
+                    var cursor = 0.0;
+                    var stepGap = mainGap;
+                    switch (justifyContent)
+                    {
+                        case JustifyContent.Center:
+                            cursor = leftover * 0.5;
+                            break;
+                        case JustifyContent.End:
+                            cursor = leftover;
+                            break;
+                        case JustifyContent.SpaceBetween:
+                            if (count > 1)
+                            {
+                                stepGap = mainGap + leftover / (count - 1);
+                            }
+                            break;
+                        case JustifyContent.SpaceAround:
+                            stepGap = mainGap + leftover / count;
+                            cursor = leftover / (count * 2);
+                            break;
+                        case JustifyContent.SpaceEvenly:
+                            stepGap = mainGap + leftover / (count + 1);
+                            cursor = leftover / (count + 1);
+                            break;
+                        case JustifyContent.Start:
+                            break;
+                    }
+
+                    for (var i = 0; i < count; i++)
+                    {
+                        ref readonly var item = ref line[i];
+                        var m = item.Margin;
+                        var mMainStart = isRow ? m.Left : m.Top;
+                        var mMainEnd = isRow ? m.Right : m.Bottom;
+                        var mCrossStart = isRow ? m.Top : m.Left;
+                        var mCrossEnd = isRow ? m.Bottom : m.Right;
+                        var crossSize = item.Stretch
+                            ? ClampSize(Math.Max(0.0, lineSize - mCrossStart - mCrossEnd), item.MinCross, item.MaxCross)
+                            : item.CrossSize;
+
+                        var crossOffset = item.Align switch
+                        {
+                            AlignItems.Center => (lineSize - crossSize - mCrossStart - mCrossEnd) * 0.5 + mCrossStart,
+                            AlignItems.End => lineSize - crossSize - mCrossEnd,
+                            _ => mCrossStart,
+                        };
+                        crossOffset += crossCursor;
+
+                        var mainPos = cursor + mMainStart;
+                        var cx = contentX + (isRow ? mainPos : crossOffset);
+                        var cy = contentY + (isRow ? crossOffset : mainPos);
+                        var cw = isRow ? item.MainSize : crossSize;
+                        var ch = isRow ? crossSize : item.MainSize;
+
+                        results[item.Index] = LayoutNodeCached(item.Child, cx, cy, cw, ch, clipRect);
+                        cursor += mMainStart + item.MainSize + mMainEnd + stepGap;
+                    }
+
+                    crossCursor += lineSize + crossStep;
+                }
+            }
+        }
+        finally
+        {
+            if (rentedLines is not null)
+            {
+                ArrayPool<(int Start, int Count)>.Shared.Return(rentedLines, clearArray: false);
+            }
+            if (rentedLineCross is not null)
+            {
+                ArrayPool<double>.Shared.Return(rentedLineCross, clearArray: false);
+            }
+            if (flexItems is not null)
+            {
+                // Release only used Child references without clearing the entire pooled buffer.
+                for (var i = 0; i < flexCount; i++)
+                {
+                    flexItems[i].Child = null!;
+                }
+                ArrayPool<FlexItem>.Shared.Return(flexItems, clearArray: false);
+            }
         }
 
         // Absolute children are positioned relative to the parent's border box.
-        foreach (var i in absIndices)
+        if (absIndices is not null)
         {
-            var child = rawChildren[i];
-            var cs = child.Style ?? LayoutStyle.Empty;
-            var m = cs.Margin ?? Edges.Zero;
-            var left = ResolveDimension(cs.Left, width);
-            var right = ResolveDimension(cs.Right, width);
-            var top = ResolveDimension(cs.Top, height);
-            var bottom = ResolveDimension(cs.Bottom, height);
-            var minW = WidthOf(child, cs.MinWidth, width);
-            var maxW = WidthOf(child, cs.MaxWidth, width);
-            var explicitW = WidthOf(child, cs.Width, width);
-            var knownW = explicitW ?? (left.HasValue && right.HasValue ? width - left.Value - right.Value - m.Left - m.Right : null);
-            var minH = HeightOf(child, cs.MinHeight, height, knownW);
-            var maxH = HeightOf(child, cs.MaxHeight, height, knownW);
-            var explicitH = HeightOf(child, cs.Height, height, knownW);
+            for (var ai = 0; ai < absIndices.Count; ai++)
+            {
+                var i = absIndices[ai];
+                var child = rawChildren[i];
+                var cs = child.Style ?? LayoutStyle.Empty;
+                var m = cs.Margin ?? Edges.Zero;
+                var left = ResolveDimension(cs.Left, width);
+                var right = ResolveDimension(cs.Right, width);
+                var top = ResolveDimension(cs.Top, height);
+                var bottom = ResolveDimension(cs.Bottom, height);
+                var minW = WidthOf(child, cs.MinWidth, width);
+                var maxW = WidthOf(child, cs.MaxWidth, width);
+                var explicitW = WidthOf(child, cs.Width, width);
+                var knownW = explicitW ?? (left.HasValue && right.HasValue ? width - left.Value - right.Value - m.Left - m.Right : null);
+                var minH = HeightOf(child, cs.MinHeight, height, knownW);
+                var maxH = HeightOf(child, cs.MaxHeight, height, knownW);
+                var explicitH = HeightOf(child, cs.Height, height, knownW);
 
-            var (iw, ih) = !explicitW.HasValue || !explicitH.HasValue
-                ? MeasureIntrinsic(child, width, height)
-                : (0.0, 0.0);
+                var (iw, ih) = !explicitW.HasValue || !explicitH.HasValue
+                    ? MeasureIntrinsic(child, width, height)
+                    : (0.0, 0.0);
 
-            var cw = explicitW.HasValue
-                ? ClampSize(explicitW.Value, minW, maxW)
-                : left.HasValue && right.HasValue
-                    ? ClampSize(width - left.Value - right.Value - m.Left - m.Right, minW, maxW)
-                    : ClampSize(iw, minW, maxW);
+                var cw = explicitW.HasValue
+                    ? ClampSize(explicitW.Value, minW, maxW)
+                    : left.HasValue && right.HasValue
+                        ? ClampSize(width - left.Value - right.Value - m.Left - m.Right, minW, maxW)
+                        : ClampSize(iw, minW, maxW);
 
-            var ch = explicitH.HasValue
-                ? ClampSize(explicitH.Value, minH, maxH)
-                : top.HasValue && bottom.HasValue
-                    ? ClampSize(height - top.Value - bottom.Value - m.Top - m.Bottom, minH, maxH)
-                    : ClampSize(ih, minH, maxH);
+                var ch = explicitH.HasValue
+                    ? ClampSize(explicitH.Value, minH, maxH)
+                    : top.HasValue && bottom.HasValue
+                        ? ClampSize(height - top.Value - bottom.Value - m.Top - m.Bottom, minH, maxH)
+                        : ClampSize(ih, minH, maxH);
 
-            var cx = left.HasValue
-                ? x + left.Value + m.Left
-                : right.HasValue
-                    ? x + width - right.Value - cw - m.Right
-                    : contentX + m.Left;
+                var cx = left.HasValue
+                    ? x + left.Value + m.Left
+                    : right.HasValue
+                        ? x + width - right.Value - cw - m.Right
+                        : contentX + m.Left;
 
-            var cy = top.HasValue
-                ? y + top.Value + m.Top
-                : bottom.HasValue
-                    ? y + height - bottom.Value - ch - m.Bottom
-                    : contentY + m.Top;
+                var cy = top.HasValue
+                    ? y + top.Value + m.Top
+                    : bottom.HasValue
+                        ? y + height - bottom.Value - ch - m.Bottom
+                        : contentY + m.Top;
 
-            results[i] = LayoutNodeCached(child, cx, cy, cw, ch, clipRect);
+                results[i] = LayoutNodeCached(child, cx, cy, cw, ch, clipRect);
+            }
         }
 
         var farRight = x + width - pad.Right;
@@ -967,20 +1029,22 @@ public static class Layout
         };
     }
 
-    private static void ResolveLine(List<FlexItem> line, double containerMain, double mainGap, bool isRow)
+    private static void ResolveLine(Span<FlexItem> line, double containerMain, double mainGap, bool isRow)
     {
-        var totalGaps = mainGap * (line.Count - 1);
+        var totalGaps = mainGap * (line.Length - 1);
         var totalMargins = 0.0;
         var initialMainSum = 0.0;
-        foreach (var item in line)
+        for (var i = 0; i < line.Length; i++)
         {
+            ref readonly var item = ref line[i];
             totalMargins += isRow ? item.Margin.Left + item.Margin.Right : item.Margin.Top + item.Margin.Bottom;
             initialMainSum += item.Basis;
         }
         var growing = initialMainSum + totalMargins + totalGaps < containerMain;
 
-        foreach (var item in line)
+        for (var i = 0; i < line.Length; i++)
         {
+            ref var item = ref line[i];
             var factor = growing ? item.Grow : item.Shrink;
             if (factor <= 0.0)
             {
@@ -993,13 +1057,14 @@ public static class Layout
             }
         }
 
-        for (var iter = 0; iter < line.Count + 1; iter++)
+        for (var iter = 0; iter < line.Length + 1; iter++)
         {
             var used = totalMargins + totalGaps;
             var weightSum = 0.0;
             var unfrozenCount = 0;
-            foreach (var item in line)
+            for (var i = 0; i < line.Length; i++)
             {
+                ref readonly var item = ref line[i];
                 if (item.Frozen)
                 {
                     used += item.MainSize;
@@ -1019,8 +1084,9 @@ public static class Layout
             var freeSpace = containerMain - used;
             if (weightSum <= 0.0 || Math.Abs(freeSpace) < Epsilon)
             {
-                foreach (var item in line)
+                for (var i = 0; i < line.Length; i++)
                 {
+                    ref var item = ref line[i];
                     if (!item.Frozen)
                     {
                         item.MainSize = ClampSize(item.Basis, item.MinMain, item.MaxMain);
@@ -1031,8 +1097,9 @@ public static class Layout
             }
 
             var anyClamped = false;
-            foreach (var item in line)
+            for (var i = 0; i < line.Length; i++)
             {
+                ref var item = ref line[i];
                 if (item.Frozen)
                 {
                     continue;
@@ -1054,11 +1121,13 @@ public static class Layout
         }
     }
 
-    private static void SizeCross(FlexItem item, double containerCross, bool isRow, bool wraps)
+    private static void SizeCross(ref FlexItem item, double containerCross, bool isRow, bool wraps)
     {
-        var cs = item.Child.Style ?? LayoutStyle.Empty;
+        var child = item.Child;
+        var mainSize = item.MainSize;
+        var cs = child.Style ?? LayoutStyle.Empty;
         double? CrossOf(DimensionValue? v) =>
-            isRow ? HeightOf(item.Child, v, containerCross, item.MainSize) : WidthOf(item.Child, v, containerCross);
+            isRow ? HeightOf(child, v, containerCross, mainSize) : WidthOf(child, v, containerCross);
 
         item.MinCross = CrossOf(isRow ? cs.MinHeight : cs.MinWidth);
         item.MaxCross = CrossOf(isRow ? cs.MaxHeight : cs.MaxWidth);
@@ -1073,9 +1142,9 @@ public static class Layout
             var crossMargins = isRow ? item.Margin.Top + item.Margin.Bottom : item.Margin.Left + item.Margin.Right;
             var room = Math.Max(0.0, containerCross - crossMargins);
             var (iw, ih) = MeasureIntrinsic(
-                item.Child,
-                isRow ? item.MainSize : room,
-                isRow ? room : item.MainSize);
+                child,
+                isRow ? mainSize : room,
+                isRow ? room : mainSize);
             item.CrossSize = ClampSize(isRow ? ih : iw, item.MinCross, item.MaxCross);
         }
     }

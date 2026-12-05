@@ -641,4 +641,85 @@ public sealed class UiTreeTests
         tree.Build();
         Assert.Same(staleClone, tree.Root);
     }
+
+    [Fact]
+    public void UiStyleToLayoutStyleCachesWithoutBreakingEqualityOrWithCopies()
+    {
+        var styleA = new UiStyle { Width = 120, Height = 32, FlexGrow = 1.0 };
+        var styleB = new UiStyle { Width = 120, Height = 32, FlexGrow = 1.0 };
+
+        var layout1 = styleA.ToLayoutStyle();
+        var layout2 = styleA.ToLayoutStyle();
+        Assert.Same(layout1, layout2);
+        Assert.Equal(styleB, styleA);
+        Assert.Equal(styleB.GetHashCode(), styleA.GetHashCode());
+
+        var noShrink1 = styleA.ToLayoutStyle(forceNoShrink: true);
+        var noShrink2 = styleA.ToLayoutStyle(forceNoShrink: true);
+        Assert.Same(noShrink1, noShrink2);
+        Assert.Null(layout1.FlexShrink);
+        Assert.Equal(0.0, noShrink1.FlexShrink);
+
+        var explicitShrink = styleA with { FlexShrink = 2.0 };
+        Assert.Same(explicitShrink.ToLayoutStyle(), explicitShrink.ToLayoutStyle(forceNoShrink: true));
+        Assert.Equal(2.0, explicitShrink.ToLayoutStyle(forceNoShrink: true).FlexShrink);
+
+        var mutated = styleA with { Width = 240 };
+        Assert.NotSame(layout1, mutated.ToLayoutStyle());
+        Assert.Equal(DimensionValue.Px(240), mutated.ToLayoutStyle().Width);
+    }
+
+    [Fact]
+    public void PaintInheritsColorWithLowAllocationsAndUpdatesPaintListIdentity()
+    {
+        using var engine = TextEngine.Create(new NativeTextBackend());
+        using var atlas = new GlyphAtlas(engine);
+        var grad = UiGradient.Linear(90, [new UiColorStop(0.0, new UiColor(0.2, 0.3, 0.4, 1.0)), new UiColorStop(1.0, new UiColor(0.5, 0.6, 0.7, 1.0))], UiGradientSpace.Oklab);
+        var tileStyle = new UiStyle { Width = 10, Height = 10, Background = grad };
+        var children = new List<UiNode>(202)
+        {
+            new()
+            {
+                Key = "stroke",
+                Style = new UiStyle { Width = 20, Height = 20 },
+                VectorPaths = [new UiVectorStroke([(0, 0), (10, 10)])],
+            },
+            new()
+            {
+                Key = "input",
+                Style = new UiStyle { Width = 60, Height = 20 },
+                TextInput = new UiTextInput { Value = "abc" },
+            },
+        };
+        for (var i = 0; i < 200; i++)
+        {
+            children.Add(new UiNode { Key = $"tile-{i}", Style = tileStyle });
+        }
+
+        var root = new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 400, Height = 400, Color = new UiColor(0.1, 0.8, 0.3, 1.0), FlexWrap = FlexWrap.Wrap },
+            Children = children,
+        };
+        var tree = new UiTree(root, 400, 400);
+        var list = new UiInstanceList();
+
+        var firstList = tree.Layout(engine);
+        var secondList = tree.Layout(engine);
+        var thirdList = tree.Layout(engine);
+        Assert.NotSame(firstList, secondList);
+        Assert.NotSame(secondList, thirdList);
+        Assert.NotSame(firstList, thirdList);
+
+        // Warm up Paint and instance list backing buffers.
+        tree.Paint(list, new UiPaintTarget(400, 400, 1.0, atlas, Clear: new UiColor(0, 0, 0, 1)));
+        Assert.True(list.Clips.Length > 0, "Expected single-line TextInput to register its own clip.");
+
+        // Repaint with a changed clear color so PaintInto runs without triggering layout.
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        tree.Paint(list, new UiPaintTarget(400, 400, 1.0, atlas, Clear: new UiColor(0.05, 0.05, 0.05, 1)));
+        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(alloc < 8192, $"Expected low per-paint allocations without style clones/closures/gradient copies, got {alloc} bytes.");
+    }
 }

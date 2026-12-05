@@ -321,6 +321,48 @@ public sealed class PaintAndTextTests
     }
 
     [Fact]
+    public void UiTextCachesSingleLayoutSlotWithoutBreakingEqualityOrWithCopies()
+    {
+        using var engine = TextEngine.Create(new NativeTextBackend());
+        using var otherEngine = TextEngine.Create(new NativeTextBackend());
+        var style = new TextStyle("ui", 12, 16);
+        var textA = new UiText("Cached label text", style, Wrap: TextWrap.Word);
+        var textB = new UiText("Cached label text", style, Wrap: TextWrap.Word);
+
+        var first = UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "en-US");
+        Assert.Equal(textB, textA);
+        Assert.Equal(textB.GetHashCode(), textA.GetHashCode());
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var hit = UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "en-US");
+        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Same(first, hit);
+        Assert.Equal(0, alloc);
+
+        // With-copy must never serve the source instance's cached layout.
+        var copy = textA with { Text = "Different text" };
+        var copyLayout = UiText.LayoutUiText(engine, copy, maxWidth: 80, locale: "en-US");
+        Assert.NotSame(first, copyLayout);
+        Assert.NotEqual(first.Width, copyLayout.Width);
+
+        // Changing maxWidth, locale, engine, or font revision invalidates the slot.
+        Assert.NotSame(first, UiText.LayoutUiText(engine, textA, maxWidth: 40, locale: "en-US"));
+        var zh = UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "zh-CN");
+        Assert.NotSame(first, zh);
+        Assert.NotSame(zh, UiText.LayoutUiText(otherEngine, textA, maxWidth: 80, locale: "zh-CN"));
+
+        var zero = UiText.LayoutUiText(engine, textA, maxWidth: 0.0, locale: "en-US");
+        var zeroBefore = GC.GetAllocatedBytesForCurrentThread();
+        var negZero = UiText.LayoutUiText(engine, textA, maxWidth: -0.0, locale: "en-US");
+        Assert.Same(zero, negZero);
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - zeroBefore);
+
+        var beforeReg = UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "en-US");
+        engine.RegisterFace(BundledFonts.ReadBytes("Inter.ttf"), "ui", Hinting.Light);
+        Assert.NotSame(beforeReg, UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "en-US"));
+    }
+
+    [Fact]
     public void GlyphAtlasPacksSubpixelBinsEvictsLruPageSkipsWhenAllUsedThisFrameAndSyncsGpu()
     {
         var warnings = 0;

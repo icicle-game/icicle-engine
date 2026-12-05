@@ -638,6 +638,165 @@ public sealed class UiRendererGpuTests
         }
     }
 
+    [Fact]
+    public async Task ReusesUploadBackingArraysAcrossChangedAndResizedFrames()
+    {
+        const int width = 128;
+        const int height = 64;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var validationErrors = new List<string>();
+        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
+
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine);
+
+        var tileStyle = new UiStyle
+        {
+            Position = PositionMode.Absolute,
+            Left = DimensionValue.Px(0),
+            Top = DimensionValue.Px(0),
+            Width = DimensionValue.Px(2),
+            Height = DimensionValue.Px(2),
+            Background = new UiColor(0.2, 0.3, 0.4, 1.0),
+        };
+        var grad = UiGradient.Linear(
+            90,
+            [new UiColorStop(0.0, new UiColor(0.2, 0.2, 0.8, 1.0)), new UiColorStop(1.0, new UiColor(0.8, 0.2, 0.2, 1.0))],
+            UiGradientSpace.Srgb);
+
+        UiNode BuildRoot(int tileCount, UiColor swatchColor)
+        {
+            var kids = new UiNode[tileCount + 2];
+            kids[0] = new UiNode
+            {
+                Key = "clipped-grad",
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute,
+                    Left = 0,
+                    Top = 0,
+                    Width = 8,
+                    Height = 8,
+                    Overflow = OverflowMode.Clip,
+                    Background = grad,
+                },
+            };
+            for (var i = 0; i < tileCount; i++)
+            {
+                kids[i + 1] = new UiNode { Key = $"t-{i}", Style = tileStyle };
+            }
+            kids[^1] = new UiNode
+            {
+                Key = "swatch",
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute,
+                    Left = 80,
+                    Top = 20,
+                    Width = 24,
+                    Height = 24,
+                    Background = swatchColor,
+                },
+            };
+            return new UiNode
+            {
+                Key = "root",
+                Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100) },
+                Children = kids,
+            };
+        }
+
+        // 1000 instances * 128 B = 128 KB (> 85 KB LOH threshold).
+        var greenRoot = BuildRoot(1000, new UiColor(0.1, 0.95, 0.2, 1.0));
+        var redRoot = BuildRoot(1000, new UiColor(0.95, 0.1, 0.15, 1.0));
+        var blueSmallRoot = BuildRoot(8, new UiColor(0.1, 0.2, 0.95, 1.0));
+        var greenMidRoot = BuildRoot(400, new UiColor(0.1, 0.95, 0.2, 1.0));
+        var emptyRoot = new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100) },
+        };
+
+        var current = greenRoot;
+        var tree = new UiTree(_ => current, width, height);
+        var surface = new UiSurface(tree);
+
+        using var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [renderer.Feature] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.upload.reuse.target",
+            Size = new GpuExtent3D(width, height, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+        });
+
+        try
+        {
+            var view = MakeHudView(target);
+            var clearA = MakeHudView(target) with { ClearColor = [0.05f, 0.05f, 0.05f, 1f] };
+            var clearB = MakeHudView(target) with { ClearColor = [0.15f, 0.05f, 0.05f, 1f] };
+            var rvA = clearA.ToRenderView();
+            var rvB = clearB.ToRenderView();
+            graph.Render([view.ToRenderView()]);
+            await session.Pipelines.ReadyAsync();
+            graph.Render([rvA]);
+            graph.Render([rvB]);
+
+            // 8 frames alternating clear rect (128 KB changed instance stream each => >1 MB if copied with ToArray()).
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var f = 0; f < 8; f++)
+            {
+                graph.Render([(f & 1) == 0 ? rvA : rvB]);
+            }
+            var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(alloc < 400_000, $"Expected reused upload backing arrays without per-frame LOH ToArray copies, got {alloc} bytes.");
+
+            // Same-size content update (green -> red -> green) uploads updated instance data.
+            current = redRoot;
+            tree.Invalidate();
+            graph.Render([view.ToRenderView()]);
+            var pxRed = PixelAt(await session.ReadTextureAsync(target), width, 92, 32);
+            Assert.True(pxRed.R > 220 && pxRed.G < 50, $"Expected red swatch after same-size update, got {pxRed}");
+
+            current = greenRoot;
+            tree.Invalidate();
+            graph.Render([view.ToRenderView()]);
+            var pxGreen = PixelAt(await session.ReadTextureAsync(target), width, 92, 32);
+            Assert.True(pxGreen.G > 220 && pxGreen.R < 50, $"Expected green swatch after alternating uploads, got {pxGreen}");
+
+            // Shrink below backing array capacity and confirm new color renders cleanly.
+            current = blueSmallRoot;
+            tree.Invalidate();
+            graph.Render([view.ToRenderView()]);
+            var pxBlue = PixelAt(await session.ReadTextureAsync(target), width, 92, 32);
+            Assert.True(pxBlue.B > 220 && pxBlue.R < 50, $"Expected blue swatch after shrinking instance stream, got {pxBlue}");
+
+            // Grow again within existing backing capacity.
+            current = greenMidRoot;
+            tree.Invalidate();
+            graph.Render([view.ToRenderView()]);
+            var pxMid = PixelAt(await session.ReadTextureAsync(target), width, 92, 32);
+            Assert.True(pxMid.G > 220 && pxMid.R < 50, $"Expected green swatch after re-growing within capacity, got {pxMid}");
+
+            // Empty instance stream (length 0) succeeds with zero GPU validation errors.
+            current = emptyRoot;
+            tree.Invalidate();
+            graph.Render([view.ToRenderView()]);
+            Assert.Empty(validationErrors);
+        }
+        finally
+        {
+            target.Destroy();
+        }
+    }
+
     private sealed class TestUiGpuHost(IGpu gpu, HostInputQueue? input = null, Func<double>? clock = null) : IRenderHost
     {
         public string Name => "test-ui-gpu";

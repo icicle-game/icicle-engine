@@ -603,9 +603,12 @@ fn tap(uv: vec2f) -> vec4f {
         public IGpuBuffer Stops { get; set; } = stops;
         public bool Drawn { get; set; }
         public int Generation { get; set; }
-        public float[] Uploaded { get; set; } = [];
-        public float[] UploadedClips { get; set; } = [];
-        public float[] UploadedStops { get; set; } = [];
+        public float[] Uploaded = [];
+        public int UploadedLength;
+        public float[] UploadedClips = [];
+        public int UploadedClipsLength;
+        public float[] UploadedStops = [];
+        public int UploadedStopsLength;
         public CachedViewGroup? Group { get; set; }
     }
 
@@ -960,24 +963,48 @@ fn tap(uv: vec2f) -> vec4f {
         {
             case BufferSlot.Instances:
                 buffers.Instances = grown;
-                buffers.Uploaded = [];
+                buffers.UploadedLength = 0;
                 break;
             case BufferSlot.Clips:
                 buffers.Clips = grown;
-                buffers.UploadedClips = [];
+                buffers.UploadedClipsLength = 0;
                 break;
             default:
                 buffers.Stops = grown;
-                buffers.UploadedStops = [];
+                buffers.UploadedStopsLength = 0;
                 break;
         }
     }
 
-    private static bool SameFloats(ReadOnlySpan<float> a, ReadOnlySpan<float> b) =>
-        a.Length == b.Length && MemoryMarshal.AsBytes(a).SequenceEqual(MemoryMarshal.AsBytes(b));
-
-    private static bool IsStale(ReadOnlySpan<float> data, float[] uploaded, bool changed) =>
-        (changed || uploaded.Length != data.Length) && !SameFloats(data, uploaded);
+    private static bool SyncUploadBuffer(
+        ReadOnlySpan<float> data,
+        ref float[] uploaded,
+        ref int uploadedLength,
+        bool changed)
+    {
+        if (uploadedLength == data.Length)
+        {
+            if (!changed || MemoryMarshal.AsBytes(data).SequenceEqual(MemoryMarshal.AsBytes(uploaded.AsSpan(0, uploadedLength))))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            if (uploaded.Length < data.Length)
+            {
+                var cap = uploaded.Length == 0 ? 64 : uploaded.Length;
+                while (cap < data.Length)
+                {
+                    cap = cap <= int.MaxValue / 2 ? cap * 2 : data.Length;
+                }
+                uploaded = new float[cap];
+            }
+            uploadedLength = data.Length;
+        }
+        data.CopyTo(uploaded);
+        return true;
+    }
 
     private void Setup(IGraphBuilder graph, ViewContext context)
     {
@@ -1044,16 +1071,16 @@ fn tap(uv: vec2f) -> vec4f {
         Fit(buffers, BufferSlot.Clips, (ulong)clips.Length * sizeof(float));
         Fit(buffers, BufferSlot.Stops, (ulong)stops.Length * sizeof(float));
 
-        var uploadInstances = IsStale(instances, buffers.Uploaded, changed);
-        var uploadClips = IsStale(clips, buffers.UploadedClips, changed);
-        var uploadStops = IsStale(stops, buffers.UploadedStops, changed);
-        if (uploadInstances) buffers.Uploaded = instances.ToArray();
-        if (uploadClips) buffers.UploadedClips = clips.ToArray();
-        if (uploadStops) buffers.UploadedStops = stops.ToArray();
+        var uploadInstances = SyncUploadBuffer(instances, ref buffers.Uploaded, ref buffers.UploadedLength, changed);
+        var uploadClips = SyncUploadBuffer(clips, ref buffers.UploadedClips, ref buffers.UploadedClipsLength, changed);
+        var uploadStops = SyncUploadBuffer(stops, ref buffers.UploadedStops, ref buffers.UploadedStopsLength, changed);
 
         var instancesToUpload = buffers.Uploaded;
+        var instancesLen = buffers.UploadedLength;
         var clipsToUpload = buffers.UploadedClips;
+        var clipsLen = buffers.UploadedClipsLength;
         var stopsToUpload = buffers.UploadedStops;
+        var stopsLen = buffers.UploadedStopsLength;
 
         var uniformBuf = graph.ImportBuffer("uiUniform", buffers.Uniforms);
         var instanceBuf = graph.ImportBuffer("uiInstances", buffers.Instances);
@@ -1092,17 +1119,17 @@ fn tap(uv: vec2f) -> vec4f {
             (_, r) =>
             {
                 _device.Queue.WriteBuffer(r.Buffer(uniformBuf), 0, MemoryMarshal.AsBytes(uniformData.AsSpan()));
-                if (uploadInstances && instancesToUpload.Length > 0)
+                if (uploadInstances && instancesLen > 0)
                 {
-                    _device.Queue.WriteBuffer(r.Buffer(instanceBuf), 0, MemoryMarshal.AsBytes(instancesToUpload.AsSpan()));
+                    _device.Queue.WriteBuffer(r.Buffer(instanceBuf), 0, MemoryMarshal.AsBytes(instancesToUpload.AsSpan(0, instancesLen)));
                 }
-                if (uploadClips && clipsToUpload.Length > 0)
+                if (uploadClips && clipsLen > 0)
                 {
-                    _device.Queue.WriteBuffer(r.Buffer(clipBuf), 0, MemoryMarshal.AsBytes(clipsToUpload.AsSpan()));
+                    _device.Queue.WriteBuffer(r.Buffer(clipBuf), 0, MemoryMarshal.AsBytes(clipsToUpload.AsSpan(0, clipsLen)));
                 }
-                if (uploadStops && stopsToUpload.Length > 0)
+                if (uploadStops && stopsLen > 0)
                 {
-                    _device.Queue.WriteBuffer(r.Buffer(stopBuf), 0, MemoryMarshal.AsBytes(stopsToUpload.AsSpan()));
+                    _device.Queue.WriteBuffer(r.Buffer(stopBuf), 0, MemoryMarshal.AsBytes(stopsToUpload.AsSpan(0, stopsLen)));
                 }
             });
 

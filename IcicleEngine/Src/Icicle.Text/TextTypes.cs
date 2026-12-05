@@ -152,12 +152,18 @@ public sealed record TextSpan(
     TextDecoration Decoration = TextDecoration.None);
 
 /// <summary>Wrapping, truncation, and alignment options for text layout.</summary>
-public sealed record TextLayoutOptions(
+public readonly record struct TextLayoutOptions(
     double? MaxWidth = null,
     TextWrap? Wrap = null,
     int? MaxLines = null,
     TextOverflow Overflow = TextOverflow.Ellipsis,
-    TextAlign Align = TextAlign.Start);
+    TextAlign Align = TextAlign.Start)
+{
+    public TextLayoutOptions()
+        : this(null, null, null, TextOverflow.Ellipsis, TextAlign.Start)
+    {
+    }
+}
 
 /// <summary>Axis-aligned rectangle in logical pixels.</summary>
 public readonly record struct TextRect(double X, double Y, double Width, double Height);

@@ -3,9 +3,36 @@ using Icicle.Text;
 
 namespace Icicle.UI;
 
+// Excludes private lazy-cache fields from synthesized C# record equality and hash codes.
+internal struct IgnoredCacheField<T> : IEquatable<IgnoredCacheField<T>>
+{
+    public T? Value;
+    public bool Equals(IgnoredCacheField<T> other) => true;
+    public override bool Equals(object? obj) => obj is IgnoredCacheField<T>;
+    public override int GetHashCode() => 0;
+}
+
 /// <summary>Text attached to a UI node: plain string or rich spans, style, and wrapping/truncation options.</summary>
 public sealed record UiText
 {
+    private sealed class CachedLayout(
+        UiText owner,
+        TextEngine engine,
+        int revision,
+        double? maxWidth,
+        string? lang,
+        TextLayout layout)
+    {
+        public readonly UiText Owner = owner;
+        public readonly TextEngine Engine = engine;
+        public readonly int Revision = revision;
+        public readonly double? MaxWidth = maxWidth;
+        public readonly string? Lang = lang;
+        public readonly TextLayout Layout = layout;
+    }
+
+    private IgnoredCacheField<CachedLayout> _cachedLayout;
+
     public string? Text { get; init; }
     public IReadOnlyList<TextSpan>? Spans { get; init; }
     public TextStyle Style { get; init; }
@@ -87,12 +114,32 @@ public sealed record UiText
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(text);
         var lang = text.Style.Lang ?? locale;
-        var style = lang is null ? text.Style : text.Style with { Lang = lang };
+        var revision = engine.Revision;
+        var cached = Volatile.Read(ref text._cachedLayout.Value);
+        if (cached is not null
+            && ReferenceEquals(cached.Owner, text)
+            && ReferenceEquals(cached.Engine, engine)
+            && cached.Revision == revision
+            && SameMaxWidth(cached.MaxWidth, maxWidth)
+            && string.Equals(cached.Lang, lang, StringComparison.Ordinal))
+        {
+            return cached.Layout;
+        }
+        var style = text.Style.Lang is null && locale is not null
+            ? text.Style with { Lang = locale }
+            : text.Style;
         var options = new TextLayoutOptions(maxWidth, text.Wrap, text.MaxLines, text.Overflow, text.Align);
-        return text.Spans is not null
+        var layout = text.Spans is not null
             ? engine.Layout(text.Spans, style, options)
             : engine.Layout(text.Text ?? string.Empty, style, options);
+        Volatile.Write(ref text._cachedLayout.Value, new CachedLayout(text, engine, revision, maxWidth, lang, layout));
+        return layout;
     }
+
+    private static bool SameMaxWidth(double? a, double? b) =>
+        a is { } av
+            ? b is { } bv && (av == bv || (double.IsNaN(av) && double.IsNaN(bv)))
+            : !b.HasValue;
 
     /// <summary>Creates a cached <see cref="LayoutMeasure"/> delegate for a text leaf node.</summary>
     public static LayoutMeasure UiTextMeasure(TextEngine engine, UiText text, string? locale = null)

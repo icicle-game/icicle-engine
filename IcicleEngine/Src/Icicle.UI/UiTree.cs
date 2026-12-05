@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
@@ -134,7 +135,35 @@ public sealed record UiStyle
 
     public string? Cursor { get; init; }
 
-    public LayoutStyle ToLayoutStyle(bool forceNoShrink = false) => new()
+    private IgnoredCacheField<UiStyle> _layoutOwner;
+    private IgnoredCacheField<LayoutStyle> _layoutStyle;
+    private IgnoredCacheField<UiStyle> _noShrinkOwner;
+    private IgnoredCacheField<LayoutStyle> _noShrinkStyle;
+
+    public LayoutStyle ToLayoutStyle(bool forceNoShrink = false)
+    {
+        if (forceNoShrink && !FlexShrink.HasValue)
+        {
+            if (ReferenceEquals(Volatile.Read(ref _noShrinkOwner.Value), this))
+            {
+                return _noShrinkStyle.Value!;
+            }
+            var built = BuildLayoutStyle(0.0);
+            _noShrinkStyle.Value = built;
+            Volatile.Write(ref _noShrinkOwner.Value, this);
+            return built;
+        }
+        if (ReferenceEquals(Volatile.Read(ref _layoutOwner.Value), this))
+        {
+            return _layoutStyle.Value!;
+        }
+        var style = BuildLayoutStyle(FlexShrink);
+        _layoutStyle.Value = style;
+        Volatile.Write(ref _layoutOwner.Value, this);
+        return style;
+    }
+
+    private LayoutStyle BuildLayoutStyle(double? flexShrink) => new()
     {
         FlexDirection = FlexDirection,
         Width = Width,
@@ -144,7 +173,7 @@ public sealed record UiStyle
         MinHeight = MinHeight,
         MaxHeight = MaxHeight,
         FlexGrow = FlexGrow,
-        FlexShrink = FlexShrink ?? (forceNoShrink ? 0.0 : null),
+        FlexShrink = flexShrink,
         FlexBasis = FlexBasis,
         JustifyContent = JustifyContent,
         AlignItems = AlignItems,
@@ -892,9 +921,12 @@ public sealed class UiTree
     private Dictionary<string, MemoEntryBase> _memoNext = new(StringComparer.Ordinal);
     private bool _checkBoundariesActive;
     private bool _checkingBoundary;
-    private List<LaidOutUiNode> _paintList = [];
-    private Dictionary<string, LaidOutUiNode> _byId = new(StringComparer.Ordinal);
-    private List<(string Id, double ViewWidth, double ViewHeight, double PadH)> _virtualSizes = [];
+    private readonly HashSet<string> _presentScratch = new(StringComparer.Ordinal);
+    private readonly List<Mounted> _portalsScratch = [];
+    private readonly List<LaidOutUiNode> _paintList = [];
+    private IReadOnlyList<LaidOutUiNode> _paintListView = Array.Empty<LaidOutUiNode>();
+    private readonly Dictionary<string, LaidOutUiNode> _byId = new(StringComparer.Ordinal);
+    private readonly List<(string Id, double ViewWidth, double ViewHeight, double PadH)> _virtualSizes = [];
     private MountsKey _mountsFor;
     private bool _hasMountsFor;
     private LayoutKey _layoutKey;
@@ -942,7 +974,7 @@ public sealed class UiTree
     }
 
     public double Scale => SystemScale * _ownScale;
-    public IReadOnlyList<LaidOutUiNode> PaintList => _paintList;
+    public IReadOnlyList<LaidOutUiNode> PaintList => _paintListView;
     public int ModalFloor => _modalFloor;
     public TextEngine? TextEngine => _engine;
 
@@ -1313,11 +1345,14 @@ public sealed class UiTree
             (present, dismissals, _) = LayoutPass(engine);
         }
         State.Sweep(present);
-        for (var i = 0; i < dismissals.Count; i++)
+        if (dismissals is not null)
         {
-            dismissals[i]();
+            for (var i = 0; i < dismissals.Count; i++)
+            {
+                dismissals[i]();
+            }
         }
-        return _paintList;
+        return _paintListView;
     }
 
     public (double X, double Y) ScrollPosition(string id)
@@ -1744,12 +1779,16 @@ public sealed class UiTree
         return result;
     }
 
-    private (HashSet<string> Present, List<Action> Dismissals, bool Resized) LayoutPass(TextEngine? engine)
+    private (HashSet<string> Present, List<Action>? Dismissals, bool Resized) LayoutPass(TextEngine? engine)
     {
-        _virtualSizes = [];
+        _virtualSizes.Clear();
         _virtualIndex.Clear();
-        var present = new HashSet<string>(StringComparer.Ordinal);
-        var portals = new List<Mounted>();
+        var present = _presentScratch;
+        present.Clear();
+        var portals = _portalsScratch;
+        portals.Clear();
+        try
+        {
         var measuredBy = new MountsKey(engine, engine?.Revision, Locale);
         if (!_hasMountsFor || !_mountsFor.Equals(measuredBy))
         {
@@ -1788,9 +1827,6 @@ public sealed class UiTree
             var dynamicBefore = dynamic;
             present.Add(id);
             var childrenHidden = hidden || node.Visible == false;
-            var children = new List<Mounted>();
-            var layoutChildren = new List<LayoutNode>();
-            var seen = new HashSet<string>(StringComparer.Ordinal);
             if (node.Virtual is not null)
             {
                 dynamic++;
@@ -1798,13 +1834,23 @@ public sealed class UiTree
             var content = node.Virtual is not null
                 ? VirtualRows(node, node.Virtual, id)
                 : node.Children;
-            if (content is not null)
+            IReadOnlyList<Mounted> children;
+            IReadOnlyList<LayoutNode> layoutChildren;
+            if (content is null || content.Count == 0)
             {
+                children = Array.Empty<Mounted>();
+                layoutChildren = Array.Empty<LayoutNode>();
+            }
+            else
+            {
+                var childList = new List<Mounted>(content.Count);
+                var layoutList = new List<LayoutNode>(content.Count);
+                var seen = content.Count > 1 ? new HashSet<string>(content.Count, StringComparer.Ordinal) : null;
                 for (var i = 0; i < content.Count; i++)
                 {
                     var child = content[i];
                     var childKey = child.Key ?? i.ToString(CultureInfo.InvariantCulture);
-                    if (!seen.Add(childKey))
+                    if (seen is not null && !seen.Add(childKey))
                     {
                         throw new InvalidOperationException($"Duplicate UI key \"{childKey}\" under \"{id}\"");
                     }
@@ -1819,10 +1865,12 @@ public sealed class UiTree
                     else
                     {
                         var mountedChild = Mount(child, childId, childKey, childrenHidden);
-                        children.Add(mountedChild);
-                        layoutChildren.Add(mountedChild.LayoutNode);
+                        childList.Add(mountedChild);
+                        layoutList.Add(mountedChild.LayoutNode);
                     }
                 }
+                children = childList.Count == 0 ? Array.Empty<Mounted>() : childList;
+                layoutChildren = layoutList.Count == 0 ? Array.Empty<LayoutNode>() : layoutList;
             }
             var text = TextOf(node);
             var iconSize = node.Icon?.Size;
@@ -1927,8 +1975,11 @@ public sealed class UiTree
             return _portalOpened.GetValueOrDefault(a.Id).CompareTo(_portalOpened.GetValueOrDefault(b.Id));
         });
 
-        var flat = new List<LaidOutUiNode>();
-        var byId = new Dictionary<string, LaidOutUiNode>(StringComparer.Ordinal);
+        // Cleared after Mount finishes so VirtualRows still reads the previous pass's _byId.
+        var flat = _paintList;
+        flat.Clear();
+        var byId = _byId;
+        byId.Clear();
         var modalFloor = 0;
         var animating = false;
 
@@ -2015,7 +2066,7 @@ public sealed class UiTree
 
         Collect(baseMounted, Icicle.UI.Layout.ComputeLayout(baseMounted.LayoutNode, Width, Height), null, UiLayer.Base, 1.0);
 
-        var dismissals = new List<Action>();
+        List<Action>? dismissals = null;
         var vw = Width;
         var vh = Height;
 
@@ -2061,7 +2112,7 @@ public sealed class UiTree
                 {
                     if (_dismissed.Add(portal.Id) && spec.OnDismiss is { } onDismiss)
                     {
-                        dismissals.Add(() => onDismiss(UiDismissReason.Anchor));
+                        (dismissals ??= []).Add(() => onDismiss(UiDismissReason.Anchor));
                     }
                     continue;
                 }
@@ -2108,8 +2159,8 @@ public sealed class UiTree
             Collect(portal, box, null, spec.Layer, 1.0);
         }
 
-        _paintList = flat;
-        _byId = byId;
+        // Fresh wrapper identity preserves ReferenceEquals change detection (e.g. UiSurface.Update) without reallocating _paintList.
+        _paintListView = new ReadOnlyCollection<LaidOutUiNode>(flat);
         _modalFloor = modalFloor;
         _layoutKey = new LayoutKey(
             _root,
@@ -2137,6 +2188,11 @@ public sealed class UiTree
             }
         }
         return (present, dismissals, resized);
+        }
+        finally
+        {
+            portals.Clear();
+        }
     }
 
     private List<ScrollbarDraw> CollectScrollbars(UiInputState? input)
@@ -2480,8 +2536,9 @@ public sealed class UiTree
             colors[item] = color;
             if (opacity > 0.0)
             {
-                var styled = own.Color == color ? own : own with { Color = color };
-                PaintNode(list, atlas, surface, images, input, s, moved, styled, opacity, ClipOf(item.Parent).Index, () => ClipOf(item).Index, outlines);
+                var parentClip = ClipOf(item.Parent).Index;
+                var textClip = node.TextInput is not null ? ClipOf(item).Index : parentClip;
+                PaintNode(list, atlas, surface, images, input, s, moved, own, color, opacity, parentClip, textClip, outlines);
             }
             if (barsOf.ContainsKey(item))
             {
@@ -2520,9 +2577,10 @@ public sealed class UiTree
         double s,
         LaidOutUiNode item,
         UiStyle style,
+        UiColor effectiveColor,
         double opacity,
         int clip,
-        Func<int> ownClip,
+        int textClip,
         List<Action> outlines)
     {
         var node = item.Node;
@@ -2609,7 +2667,7 @@ public sealed class UiTree
             outlines.Add(() => list.Rect(ring.Rect, ring.Radii, UiColor.Transparent, clip, new UiBorder(Sides.All(w), ringColor)));
         }
 
-        var strokeColor = WithOpacity(style.Color ?? UiColor.White, opacity);
+        var strokeColor = WithOpacity(effectiveColor, opacity);
         if (node.VectorPaths is { Count: > 0 } strokes)
         {
             for (var k = 0; k < strokes.Count; k++)
@@ -2671,7 +2729,7 @@ public sealed class UiTree
 
         if (node.Text is not null || node.TextInput is not null)
         {
-            PaintText(list, atlas, surface, input, s, item, style, node.TextInput is not null ? ownClip() : clip, opacity, focused);
+            PaintText(list, atlas, surface, input, s, item, effectiveColor, textClip, opacity, focused);
         }
     }
 
@@ -2682,7 +2740,7 @@ public sealed class UiTree
         UiInputState? input,
         double s,
         LaidOutUiNode item,
-        UiStyle style,
+        UiColor baseColor,
         int clip,
         double opacity,
         bool focused)
@@ -2723,7 +2781,6 @@ public sealed class UiTree
         }
         if (shown.Length > 0)
         {
-            var baseColor = style.Color ?? UiColor.White;
             var color = WithOpacity(
                 placeholder ? baseColor with { A = baseColor.A * 0.48 } : baseColor,
                 opacity);
@@ -2733,7 +2790,7 @@ public sealed class UiTree
         {
             var caretAt = field.CaretRect(input.Caret + (input.ImeComposing ? input.ImeCursor : 0));
             var caret = UiPaint.SnapRect(left + caretAt.X, top + caretAt.Y, 1.5, caretAt.Height, s);
-            list.Rect(caret, Radii.Zero, WithOpacity(style.Color ?? UiColor.White, opacity), clip);
+            list.Rect(caret, Radii.Zero, WithOpacity(baseColor, opacity), clip);
         }
     }
 
@@ -3265,6 +3322,10 @@ public sealed class UiTree
 
     private static UiFill FillOpacity(UiFill fill, double opacity)
     {
+        if (opacity >= 1.0)
+        {
+            return fill;
+        }
         if (!fill.IsGradient)
         {
             return WithOpacity(fill.Color, opacity);
