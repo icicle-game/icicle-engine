@@ -1,0 +1,125 @@
+id = "mz7r8w40j0"
+format = "icicle.vfx@1"
+boundsHalfExtent = [14.0, 12.0, 14.0]
+
+[[emitters]]
+name = "sparks"
+capacity = 2048
+simulationSpace = "world"
+duration = 4.0
+looping = true
+startDelay = 0.0
+prewarm = true
+
+[emitters.spawn]
+rate = 900.0
+
+[[emitters.spawn.bursts]]
+time = 0.0
+count = 1024
+cycles = 1
+interval = 1.0
+
+[emitters.shape]
+kind = "cone"
+radius = 0.8
+angle = 0.65
+thickness = 1.0
+
+[emitters.init]
+lifetime = [1.8, 2.8]
+speed = [4.5, 8.2]
+velocityBias = [0.0, 1.8, 0.0]
+size = [0.06, 0.13]
+rotation = [0.0, 6.283185]
+angularVelocity = [-2.5, 2.5]
+color = [1.0, 0.82, 0.35, 1.0]
+colorB = [0.35, 0.88, 1.0, 1.0]
+
+[emitters.update]
+gravity = [0.0, -7.8, 0.0]
+drag = 0.22
+alignToVelocity = true
+sizeOverLife = [[0.0, 1.0], [0.75, 0.7], [1.0, 0.1]]
+colorOverLife = [[0.0, 2.4, 1.8, 0.9, 1.0], [0.55, 1.6, 0.9, 0.4, 1.0], [1.0, 0.35, 0.12, 0.05, 0.0]]
+
+[emitters.update.turbulence]
+strength = 1.4
+frequency = 0.75
+scrollSpeed = 0.6
+
+[emitters.update.collision]
+mode = "globalSdf"
+bounce = 0.68
+friction = 0.16
+killOnHit = false
+thickness = 0.08
+
+[emitters.render]
+mode = "stretchedBillboard"
+blend = "additive"
+texture = "icicle.texture:ej5kskpwnd"
+softParticleFade = 0.2
+lit = false
+sortMode = "none"
+velocityStretch = 0.08
+minStretchLength = 0.06
+
+[[emitters]]
+name = "embers"
+capacity = 2048
+simulationSpace = "world"
+duration = 4.0
+looping = true
+startDelay = 0.0
+prewarm = true
+
+[emitters.spawn]
+rate = 400.0
+subEmitter = { source = 0, trigger = "onCollision", count = 2, inheritVelocity = 0.25, inheritColor = true }
+
+[[emitters.spawn.bursts]]
+time = 0.0
+count = 512
+cycles = 1
+interval = 1.0
+
+[emitters.shape]
+kind = "sphere"
+radius = 1.2
+
+[emitters.init]
+lifetime = [1.2, 2.2]
+speed = [1.5, 3.6]
+velocityBias = [0.0, 0.8, 0.0]
+size = [0.18, 0.36]
+rotation = [0.0, 6.283185]
+angularVelocity = [-1.2, 1.2]
+color = [0.42, 0.78, 1.0, 0.45]
+colorB = [1.0, 0.48, 0.24, 0.45]
+
+[emitters.update]
+gravity = [0.0, -1.8, 0.0]
+drag = 0.65
+sizeOverLife = [[0.0, 0.5], [0.5, 1.15], [1.0, 0.2]]
+colorOverLife = [[0.0, 1.1, 0.9, 1.0, 0.0], [0.25, 1.0, 0.85, 0.95, 0.4], [1.0, 0.5, 0.3, 0.6, 0.0]]
+
+[emitters.update.turbulence]
+strength = 1.2
+frequency = 0.6
+scrollSpeed = 0.45
+
+[emitters.update.collision]
+mode = "globalSdf"
+bounce = 0.45
+friction = 0.25
+killOnHit = false
+thickness = 0.1
+
+[emitters.render]
+mode = "billboard"
+blend = "additive"
+texture = "icicle.texture:m8p59m26bp"
+softParticleFade = 0.35
+lit = false
+sortMode = "none"

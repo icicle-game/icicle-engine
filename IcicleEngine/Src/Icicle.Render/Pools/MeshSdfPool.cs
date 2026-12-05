@@ -71,8 +71,7 @@ struct MeshSdfSample {
   uv: vec2f,
 }
 
-fn sample_mesh_sdf(sdf_id: u32, local_p: vec3f) -> MeshSdfSample {
-  let h = mesh_sdf_header(sdf_id);
+fn sample_mesh_sdf_with_header(h: MeshSdfHeader, local_p: vec3f) -> MeshSdfSample {
   let extent = max(h.aabb_max - h.aabb_min, vec3f(1e-4));
   if (h.max_dist <= 0.0 || h.dims.x == 0u || h.dims.y == 0u || h.dims.z == 0u) {
     let center = 0.5 * (h.aabb_min + h.aabb_max);
@@ -147,6 +146,10 @@ fn sample_mesh_sdf(sdf_id: u32, local_p: vec3f) -> MeshSdfSample {
   let near_idx = voxel_base + (u32(near_i.z) * dy + u32(near_i.y)) * dx + u32(near_i.x);
   let uv = unpack_sdf_uv(mesh_sdf[near_idx]);
   return MeshSdfSample(dist, grad, uv);
+}
+
+fn sample_mesh_sdf(sdf_id: u32, local_p: vec3f) -> MeshSdfSample {
+  return sample_mesh_sdf_with_header(mesh_sdf_header(sdf_id), local_p);
 }
 """,
         }) { Trusted = true };

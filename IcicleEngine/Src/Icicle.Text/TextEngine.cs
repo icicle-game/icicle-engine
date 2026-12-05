@@ -11,8 +11,8 @@ namespace Icicle.Text;
 /// </summary>
 public sealed partial class TextEngine : ITextShaper, IDisposable
 {
-    private const int ShapeCacheCapacity = 4096;
-    private const int LayoutCacheCapacity = 2048;
+    private const int ShapeCacheCapacity = 8192;
+    private const int LayoutCacheCapacity = 8192;
     private const int MissingLimit = 64;
     private const uint CjkProbe = 0x4E2D; // 中
 
@@ -129,17 +129,8 @@ public sealed partial class TextEngine : ITextShaper, IDisposable
         }
     }
 
-    /// <summary>Monotonically increases whenever loaded faces change (fallback added or trapped face isolated).</summary>
-    public int Revision
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _revision;
-            }
-        }
-    }
+    /// <summary>Monotonically increases whenever loaded faces change (face added to existing family, fallback added, or trapped face isolated).</summary>
+    public int Revision => Volatile.Read(ref _revision);
 
     /// <summary>Sets the system font fallback callback and queues any already-missing code points.</summary>
     public void UseFallback(FontFallback? fallback)
@@ -257,9 +248,14 @@ public sealed partial class TextEngine : ITextShaper, IDisposable
         {
             faceId = LoadFaceLocked(bytes, hinting, family, family, FaceSource.Project, path: null, index: 0, out notify);
             if (_families.TryGetValue(family, out var existing))
+            {
                 existing.Faces.Add(faceId);
+            }
             else
+            {
                 _families[family] = new Family([faceId], [], fallback: false);
+            }
+            notify = FacesChangedLocked();
         }
         Dispatch(notify);
         return faceId;
@@ -285,7 +281,7 @@ public sealed partial class TextEngine : ITextShaper, IDisposable
     public int GlyphFor(int instance, uint codePoint) =>
         Guarded((instance, codePoint), static (self, s) => self.IsBlockedLocked(s.instance) ? 0 : self.GlyphOfLocked(s.instance, s.codePoint));
 
-    /// <summary>Shapes, wraps, and truncates <paramref name="content"/>; caches the 2048 most recently used layouts.</summary>
+    /// <summary>Shapes, wraps, and truncates <paramref name="content"/>; caches the 8192 most recently used layouts.</summary>
     public TextLayout Layout(string content, TextStyle style, TextLayoutOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -293,7 +289,7 @@ public sealed partial class TextEngine : ITextShaper, IDisposable
         return Guarded((content, style, options ?? DefaultLayoutOptions), static (self, s) => self.LayoutTextLocked(s.content, s.style, s.Item3));
     }
 
-    /// <summary>Shapes, wraps, and truncates rich <paramref name="content"/> spans; caches the 2048 most recently used layouts.</summary>
+    /// <summary>Shapes, wraps, and truncates rich <paramref name="content"/> spans; caches the 8192 most recently used layouts.</summary>
     public TextLayout Layout(IReadOnlyList<TextSpan> content, TextStyle style, TextLayoutOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(content);
@@ -434,7 +430,7 @@ public sealed partial class TextEngine : ITextShaper, IDisposable
     {
         _shapeCache.Clear();
         _layoutCache.Clear();
-        _revision++;
+        Volatile.Write(ref _revision, _revision + 1);
         return _listeners.Count == 0 ? null : [.. _listeners];
     }
 

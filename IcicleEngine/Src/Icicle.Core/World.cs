@@ -315,6 +315,7 @@ public sealed class Archetype
         ChildOfSlot = _slots.TryGetValue(CoreComponents.ChildOf, out var cs) ? cs : -1;
         TransformSlot = _slots.TryGetValue(CoreComponents.Transform, out var ts) ? ts : -1;
         GlobalTransformSlot = _slots.TryGetValue(CoreComponents.GlobalTransform, out var gs) ? gs : -1;
+        SceneIdSlot = _slots.TryGetValue(CoreComponents.SceneId, out var ss) ? ss : -1;
     }
 
     public int Id { get; }
@@ -328,6 +329,7 @@ public sealed class Archetype
     internal int ChildOfSlot { get; }
     internal int TransformSlot { get; }
     internal int GlobalTransformSlot { get; }
+    internal int SceneIdSlot { get; }
 
     public bool Has(ComponentDefinition component) => _slots.ContainsKey(component);
 
@@ -389,6 +391,13 @@ public sealed unsafe class World : IHierarchy, IDisposable
     private readonly HashSet<int> _archetypeScratchSet = [];
     private readonly Stack<ComponentDefinition> _archetypeScratchStack = new();
     private readonly List<int> _archetypeScratchIds = [];
+    private Archetype? _emptyArchetype;
+    private ComponentDefinition? _lastSingleComp;
+    private Archetype? _lastSingleArch;
+    private ComponentDefinition? _lastPairA;
+    private ComponentDefinition? _lastPairB;
+    private Archetype? _lastPairArch;
+    private List<Entity>? _despawnScratch;
     private readonly Dictionary<int, Stack<Chunk>> _chunkFreelist = [];
 
     private EntityLocation[] _locations = new EntityLocation[64];
@@ -509,6 +518,9 @@ public sealed unsafe class World : IHierarchy, IDisposable
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void BumpStampByDense(int dense) => Interlocked.Increment(ref _stamps[dense]);
+
     private int DenseOf(ComponentDefinition c) =>
         _componentDense.TryGetValue(c, out var id)
             ? id
@@ -559,8 +571,40 @@ public sealed unsafe class World : IHierarchy, IDisposable
         return (a, c, r);
     }
 
+    private Archetype GetOrCreateSingleArchetype(ComponentDefinition c)
+    {
+        if (_lastSingleArch is not null && ReferenceEquals(c, _lastSingleComp)) return _lastSingleArch;
+        _archetypeScratchStack.Push(c);
+        var arch = GetOrCreateArchetypeFromScratch();
+        _lastSingleComp = c;
+        _lastSingleArch = arch;
+        return arch;
+    }
+
     private Archetype GetOrCreateArchetype(ReadOnlySpan<ComponentInit> rawComponents)
     {
+        if (rawComponents.Length == 0)
+            return _emptyArchetype ??= GetOrCreateArchetypeFromScratch();
+        if (rawComponents.Length == 1)
+            return GetOrCreateSingleArchetype(rawComponents[0].Component);
+        if (rawComponents.Length == 2)
+        {
+            var c0 = rawComponents[0].Component;
+            var c1 = rawComponents[1].Component;
+            if (_lastPairArch is not null &&
+                ((ReferenceEquals(c0, _lastPairA) && ReferenceEquals(c1, _lastPairB)) ||
+                 (ReferenceEquals(c0, _lastPairB) && ReferenceEquals(c1, _lastPairA))))
+            {
+                return _lastPairArch;
+            }
+            _archetypeScratchStack.Push(c0);
+            _archetypeScratchStack.Push(c1);
+            var arch = GetOrCreateArchetypeFromScratch();
+            _lastPairA = c0;
+            _lastPairB = c1;
+            _lastPairArch = arch;
+            return arch;
+        }
         for (var i = 0; i < rawComponents.Length; i++)
             _archetypeScratchStack.Push(rawComponents[i].Component);
         return GetOrCreateArchetypeFromScratch();
@@ -623,7 +667,11 @@ public sealed unsafe class World : IHierarchy, IDisposable
     private ArchetypeTransition GetRemoveTransition(Archetype from, ComponentDefinition removing)
     {
         if (from.RemoveTransitions.TryGetValue(removing, out var cached)) return cached;
-        var to = GetOrCreateArchetype(from.ComponentArray.Where(c => !ReferenceEquals(c, removing)));
+        foreach (var c in from.ComponentArray)
+        {
+            if (!ReferenceEquals(c, removing)) _archetypeScratchStack.Push(c);
+        }
+        var to = GetOrCreateArchetypeFromScratch();
         var transition = BuildTransition(from, to);
         from.RemoveTransitions[removing] = transition;
         return transition;
@@ -815,7 +863,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             }
         }
         chunk.Ticks[slot] = Tick;
-        BumpStamp(c);
+        BumpStampByDense(archetype.DenseIds[slot]);
         Revision++;
     }
 
@@ -906,7 +954,8 @@ public sealed unsafe class World : IHierarchy, IDisposable
         var archetype = _archetypes[loc.ArchetypeIndex];
         var chunk = archetype.ChunkList[loc.ChunkIndex];
         var row = loc.Row;
-        if (archetype.TryGetSlot(CoreComponents.SceneId, out var sidSlot))
+        var sidSlot = archetype.SceneIdSlot;
+        if (sidSlot >= 0)
         {
             var oldSid = chunk.GetObjectsBySlot(sidSlot)?[row] as string;
             UpdateSceneId(entity, oldSid, null);
@@ -948,10 +997,12 @@ public sealed unsafe class World : IHierarchy, IDisposable
         }
     }
 
-    public Entity Spawn(params ComponentInit[] components)
+    public Entity Spawn(params ComponentInit[] components) => Spawn(components.AsSpan());
+
+    internal Entity Spawn(ReadOnlySpan<ComponentInit> components)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var archetype = GetOrCreateArchetype(components.AsSpan());
+        var archetype = GetOrCreateArchetype(components);
         var entity = AllocateEntityHandle();
         var (chunk, chunkIdx, row) = AllocateRow(archetype, entity);
         ref var loc = ref _locations[entity.Index];
@@ -962,15 +1013,21 @@ public sealed unsafe class World : IHierarchy, IDisposable
 
         try
         {
-            for (var s = 0; s < archetype.Components.Count; s++)
+            var denseIds = archetype.DenseIds;
+            var ticks = chunk.Ticks;
+            for (var s = 0; s < denseIds.Length; s++)
             {
                 chunk.ClearSlotRow(s, row);
-                chunk.Ticks[s] = Tick;
-                BumpStamp(archetype.Components[s]);
+                ticks[s] = Tick;
+                BumpStampByDense(denseIds[s]);
             }
-            foreach (var init in components)
+            for (var i = 0; i < components.Length; i++)
             {
-                WriteComponentValue(archetype, chunk, row, init.Component, init.Value);
+                ref readonly var init = ref components[i];
+                if (init.Component.IsObject || init.Value is not null)
+                {
+                    WriteComponentValue(archetype, chunk, row, init.Component, init.Value);
+                }
             }
         }
         catch
@@ -1007,8 +1064,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(component);
-        _archetypeScratchStack.Push(component);
-        var archetype = GetOrCreateArchetypeFromScratch();
+        var archetype = GetOrCreateSingleArchetype(component);
         var entity = AllocateEntityHandle();
         var (chunk, chunkIdx, row) = AllocateRow(archetype, entity);
         ref var loc = ref _locations[entity.Index];
@@ -1019,11 +1075,13 @@ public sealed unsafe class World : IHierarchy, IDisposable
 
         try
         {
-            for (var s = 0; s < archetype.Components.Count; s++)
+            var denseIds = archetype.DenseIds;
+            var ticks = chunk.Ticks;
+            for (var s = 0; s < denseIds.Length; s++)
             {
                 chunk.ClearSlotRow(s, row);
-                chunk.Ticks[s] = Tick;
-                BumpStamp(archetype.Components[s]);
+                ticks[s] = Tick;
+                BumpStampByDense(denseIds[s]);
             }
             if (!component.IsTag)
             {
@@ -1079,7 +1137,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             component.WriteRow(col.Words, dstRow * col.StrideWords, in value);
         }
         dstChunk.Ticks[slot] = Tick;
-        BumpStamp(component);
+        BumpStampByDense(to.DenseIds[slot]);
         Revision++;
         if (transition is not null)
         {
@@ -1103,7 +1161,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             srcWords.Slice(0, col.StrideWords).CopyTo(col.Words.Slice(dstRow * col.StrideWords, col.StrideWords));
         }
         dstChunk.Ticks[slot] = Tick;
-        BumpStamp(component);
+        BumpStampByDense(to.DenseIds[slot]);
         Revision++;
         if (transition is not null)
         {
@@ -1136,7 +1194,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
         {
             dstChunk.ClearSlotRow(gainedSlot, dstRow);
             dstChunk.Ticks[gainedSlot] = Tick;
-            BumpStamp(to.Components[gainedSlot]);
+            BumpStampByDense(to.DenseIds[gainedSlot]);
         }
         Unplace(from, oldChunkIdx, row);
         ref var loc = ref _locations[entity.Index];
@@ -1198,7 +1256,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             {
                 dstChunk.ClearSlotRow(gainedSlot, dstRow);
                 dstChunk.Ticks[gainedSlot] = Tick;
-                BumpStamp(to.Components[gainedSlot]);
+                BumpStampByDense(to.DenseIds[gainedSlot]);
             }
             Unplace(from, oldChunkIdx, row);
             ref var loc = ref _locations[entity.Index];
@@ -1239,8 +1297,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
         var isChildOf = ReferenceEquals(component, CoreComponents.ChildOf);
         if (ReferenceEquals(component, CoreComponents.SceneId))
         {
-            var sidSlot = from.GetSlot(component);
-            UpdateSceneId(entity, chunk.GetObjectsBySlot(sidSlot)?[row] as string, null);
+            UpdateSceneId(entity, chunk.GetObjectsBySlot(from.SceneIdSlot)?[row] as string, null);
         }
 
         var transition = GetRemoveTransition(from, component);
@@ -1275,24 +1332,43 @@ public sealed unsafe class World : IHierarchy, IDisposable
     public void Despawn(Entity entity)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        LocateOrThrow(entity);
-        var doomed = new List<Entity> { entity };
-        for (var i = 0; i < doomed.Count; i++)
+        var (rootArch, _, _) = LocateOrThrow(entity);
+        if (_locations[entity.Index].FirstChild == 0)
         {
-            var cur = doomed[i];
-            for (var link = _locations[cur.Index].FirstChild; link != 0; link = _locations[link - 1].NextSibling)
+            Detach(entity.Index);
+            EmitLifecycle(false, entity, rootArch.Tracked);
+            Observe?.Invoke(StructuralChangeKind.Despawn, entity, rootArch.Components);
+            Vacate(entity);
+            return;
+        }
+        var doomed = _despawnScratch ?? new List<Entity>();
+        _despawnScratch = null;
+        try
+        {
+            doomed.Add(entity);
+            for (var i = 0; i < doomed.Count; i++)
             {
-                var childIdx = link - 1;
-                doomed.Add(Entity.FromParts(childIdx, _locations[childIdx].Generation));
+                var cur = doomed[i];
+                for (var link = _locations[cur.Index].FirstChild; link != 0; link = _locations[link - 1].NextSibling)
+                {
+                    var childIdx = link - 1;
+                    doomed.Add(Entity.FromParts(childIdx, _locations[childIdx].Generation));
+                }
+            }
+            Detach(entity.Index);
+            for (var i = 0; i < doomed.Count; i++)
+            {
+                var d = doomed[i];
+                if (!TryLocate(d, out var arch, out _, out _)) continue;
+                EmitLifecycle(false, d, arch.Tracked);
+                Observe?.Invoke(StructuralChangeKind.Despawn, d, arch.Components);
+                Vacate(d);
             }
         }
-        Detach(entity.Index);
-        foreach (var d in doomed)
+        finally
         {
-            if (!TryLocate(d, out var arch, out _, out _)) continue;
-            EmitLifecycle(false, d, arch.Tracked);
-            Observe?.Invoke(StructuralChangeKind.Despawn, d, arch.Components);
-            Vacate(d);
+            doomed.Clear();
+            _despawnScratch = doomed;
         }
     }
 

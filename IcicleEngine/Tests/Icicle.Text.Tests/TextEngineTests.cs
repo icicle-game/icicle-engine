@@ -464,6 +464,20 @@ public sealed class TextEngineTests
     }
 
     [Fact]
+    public void RegisterFaceNewFamilyBumpsRevisionAndClearsFallbackCache()
+    {
+        using var engine = TextEngine.Create(new CountingNativeBackend());
+        var style = new TextStyle("ui", 16, 20);
+        var before = engine.Layout("hello", style);
+        var revBefore = engine.Revision;
+
+        engine.RegisterFace(BundledFonts.ReadBytes("Inter.ttf"), "late-registered", Hinting.Light);
+
+        Assert.True(engine.Revision > revBefore);
+        Assert.NotSame(before, engine.Layout("hello", style));
+    }
+
+    [Fact]
     public void ShapeUsesSingleBatchAnalyzeCallWhenBackendCannotRebuild()
     {
         var counting = new CountingNativeBackend();
@@ -552,6 +566,34 @@ public sealed class TextEngineTests
         Assert.Equal(payloadSha, engine.Report().Faces[^1].Sha256);
         // Retaining 8 copies of a 4 MiB font allocates >= 32 MiB; dropping bytes allocates < 1 MiB.
         Assert.True(allocated < 1024 * 1024, $"Expected no managed font byte copy retention, allocated {allocated} bytes.");
+    }
+
+    [Fact]
+    public void LayoutCacheRetainsOver2048EntriesAndOptionsAllocateZeroOnHit()
+    {
+        var defaults = new TextLayoutOptions();
+        Assert.Equal(TextOverflow.Ellipsis, defaults.Overflow);
+        Assert.Equal(TextAlign.Start, defaults.Align);
+        Assert.Null(defaults.MaxWidth);
+
+        using var engine = TextEngine.Create(new NativeTextBackend());
+        var first = engine.Layout("item-0", Body);
+        for (var i = 1; i < 2500; i++)
+            _ = engine.Layout($"item-{i}", Body);
+
+        Assert.Same(first, engine.Layout("item-0", Body));
+
+        var withWidth = engine.Layout("item-0", Body, new TextLayoutOptions(MaxWidth: 80));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var hit = engine.Layout("item-0", Body, new TextLayoutOptions(MaxWidth: 80));
+        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Same(withWidth, hit);
+        Assert.Equal(0, alloc);
+
+        var revBefore = engine.Revision;
+        engine.RegisterFace(BundledFonts.ReadBytes("Inter.ttf"), "ui", Hinting.Light);
+        Assert.True(engine.Revision > revBefore);
+        Assert.NotSame(first, engine.Layout("item-0", Body));
     }
 
     private static (byte[] Bytes, uint Rare) BuildNotoPlusOne()

@@ -215,7 +215,7 @@ public sealed class PackageGraphTests
     {
         var root = FindRepoRoot();
         var problems = new List<string>();
-        foreach (var top in new[] { "Src", "Tests", "Templates", "Examples" })
+        foreach (var top in new[] { "Src", "Tests", "Templates" })
         {
             foreach (var file in EnumerateCSharpFiles(Path.Combine(root, top)))
             {
@@ -252,7 +252,7 @@ public sealed class PackageGraphTests
     {
         var root = FindRepoRoot();
         var problems = new List<string>();
-        foreach (var top in new[] { "Src", "Tests", "Templates", "Examples", "Native" })
+        foreach (var top in new[] { "Src", "Tests", "Templates", "Native" })
         {
             var baseDir = Path.Combine(root, top);
             foreach (var file in EnumerateCSharpFiles(baseDir))
@@ -328,6 +328,8 @@ public sealed class PackageGraphTests
         }
         if (File.Exists(Path.Combine(outerRoot!, "IcicleEngine.slnx")))
             problems.Add("Legacy IcicleEngine.slnx remains at repository root");
+        if (Directory.Exists(Path.Combine(engineRoot, "Examples")))
+            problems.Add("Legacy IcicleEngine/Examples/ remains; all sample projects belong under IcicleEngine/Templates/");
 
         Assert.Empty(problems);
     }

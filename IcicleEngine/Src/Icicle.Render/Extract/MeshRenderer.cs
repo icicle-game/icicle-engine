@@ -212,7 +212,7 @@ public static class MeshRendererPlugin
 
             var hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden);
             var tracker = Trackers.GetOrCreateValue(target);
-            var loadedAny = ctx.MessagesReader("loaded").Read().Any();
+            var loadedAny = ctx.MessagesReader("loaded").DrainCount() > 0;
             var reload = loadedAny || !tracker.Initialized || tracker.LastHiddenVersion != hidden?.Version;
             tracker.Initialized = true;
             tracker.LastHiddenVersion = hidden?.Version;
@@ -222,9 +222,8 @@ public static class MeshRendererPlugin
             previouslyWarned.Clear();
             foreach (var k in full.Keys) previouslyWarned.Add(k);
 
-            foreach (var msg in ctx.MessagesReader("removed").Read())
+            foreach (var e in ctx.MessagesReader("removed").ReadEntities())
             {
-                var e = (Entity)msg["entity"]!;
                 target.Instances.Free(e.Raw);
                 target.Deformer?.Free(e);
                 full.Remove(e);
@@ -258,8 +257,8 @@ public static class MeshRendererPlugin
             }
             for (var c = 0; c < LifecycleChannels.Length; c++)
             {
-                foreach (var msg in ctx.MessagesReader(LifecycleChannels[c]).Read())
-                    PlaceOne((Entity)msg["entity"]!);
+                foreach (var e in ctx.MessagesReader(LifecycleChannels[c]).ReadEntities())
+                    PlaceOne(e);
             }
 
             var done = tracker.Done;
@@ -330,16 +329,19 @@ public static class MeshRendererPlugin
             });
             done.Clear();
 
-            var newlyRefused = full.Keys.Where(e => !previouslyWarned.Contains(e)).ToArray();
-            if (newlyRefused.Length > 0)
+            if (full.Count > 0)
             {
-                var reason = full[newlyRefused[0]];
-                var who = newlyRefused.Length == 1 ? "1 MeshRenderer is" : $"{newlyRefused.Length} MeshRenderers are";
-                ctx.Logger.Warn($"{who} not drawn: {reason}", new JsonObject
+                var newlyRefused = full.Keys.Where(e => !previouslyWarned.Contains(e)).ToArray();
+                if (newlyRefused.Length > 0)
                 {
-                    ["entities"] = RenderJson.Ulongs(newlyRefused.Take(16).Select(e => e.Raw)),
-                    ["reason"] = reason,
-                });
+                    var reason = full[newlyRefused[0]];
+                    var who = newlyRefused.Length == 1 ? "1 MeshRenderer is" : $"{newlyRefused.Length} MeshRenderers are";
+                    ctx.Logger.Warn($"{who} not drawn: {reason}", new JsonObject
+                    {
+                        ["entities"] = RenderJson.Ulongs(newlyRefused.Take(16).Select(e => e.Raw)),
+                        ["reason"] = reason,
+                    });
+                }
             }
 
             var views = world.GetObjectResource<RenderViews>(RenderViews.Resource);

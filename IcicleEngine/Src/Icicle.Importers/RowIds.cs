@@ -26,6 +26,27 @@ internal static class RowIds
 
         uint[] ids = new uint[count];
         uint[] first = new uint[count];
+        int unique = Compute(rows, width, ids, first);
+        if (unique != first.Length)
+            Array.Resize(ref first, unique);
+        return (ids, first);
+    }
+
+    /// <summary>
+    /// Numbers distinct rows of <paramref name="width"/> integers in order of first appearance into
+    /// caller-provided <paramref name="ids"/> and <paramref name="first"/> buffers.
+    /// Returns the number of distinct rows written to <paramref name="first"/>.
+    /// </summary>
+    public static int Compute(ReadOnlySpan<int> rows, int width, Span<uint> ids, Span<uint> first)
+    {
+        int count = rows.Length / width;
+        if (count == 0)
+            return 0;
+        if (ids.Length < count)
+            throw new ArgumentException($"ids length ({ids.Length}) is shorter than {count}.", nameof(ids));
+        if (first.Length < count)
+            throw new ArgumentException($"first length ({first.Length}) is shorter than {count}.", nameof(first));
+
         long size = 16;
         long needed = (long)count * 2L;
         while (size < needed)
@@ -55,12 +76,12 @@ internal static class RowIds
                     if (stored == 0)
                     {
                         ids[row] = next;
-                        first[next++] = (uint)row;
+                        first[(int)next++] = (uint)row;
                         slots[slot] = next;
                         break;
                     }
                     uint id = stored - 1u;
-                    int other = (int)first[id] * width;
+                    int other = (int)first[(int)id] * width;
                     int k = 0;
                     while (k < width && rows[other + k] == rows[at + k])
                         k++;
@@ -70,14 +91,11 @@ internal static class RowIds
                         break;
                     }
                     if (++collisions > maxCollisions)
-                        return ComputeBySorting(rows.ToArray(), width);
+                        return ComputeBySorting(rows.ToArray(), width, ids, first);
                 }
             }
 
-            if (next == (uint)first.Length)
-                return (ids, first);
-            Array.Resize(ref first, (int)next);
-            return (ids, first);
+            return (int)next;
         }
         finally
         {
@@ -85,7 +103,7 @@ internal static class RowIds
         }
     }
 
-    private static (uint[] Ids, uint[] First) ComputeBySorting(int[] rows, int width)
+    private static int ComputeBySorting(int[] rows, int width, Span<uint> ids, Span<uint> first)
     {
         int count = rows.Length / width;
         uint[] sorted = new uint[count];
@@ -111,26 +129,26 @@ internal static class RowIds
             return way != 0 ? way : a.CompareTo(b);
         });
 
-        uint[] ids = new uint[count];
         for (int i = 0; i < count; i++)
         {
             bool same = i > 0 && CompareRows(sorted[i - 1], sorted[i]) == 0;
-            ids[sorted[i]] = same ? ids[sorted[i - 1]] : sorted[i];
+            ids[(int)sorted[i]] = same ? ids[(int)sorted[i - 1]] : sorted[i];
         }
 
-        var first = new List<uint>();
+        int unique = 0;
         for (uint row = 0; row < (uint)count; row++)
         {
-            if (ids[row] == row)
+            int ri = (int)row;
+            if (ids[ri] == row)
             {
-                ids[row] = (uint)first.Count;
-                first.Add(row);
+                ids[ri] = (uint)unique;
+                first[unique++] = row;
             }
             else
             {
-                ids[row] = ids[ids[row]];
+                ids[ri] = ids[(int)ids[ri]];
             }
         }
-        return (ids, [.. first]);
+        return unique;
     }
 }

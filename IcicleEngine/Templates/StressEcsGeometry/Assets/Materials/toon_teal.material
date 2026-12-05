@@ -1,0 +1,9 @@
+id = "ph7r28m1z0"
+shadingModel = "icicle.toon@2"
+
+[params]
+baseColorFactor = [0.18, 0.76, 0.78, 1.0]
+shadeColorFactor = [0.05, 0.22, 0.30]
+shadingToonyFactor = 0.85
+parametricRimColorFactor = [0.45, 0.95, 1.0]
+parametricRimFresnelPowerFactor = 3.5

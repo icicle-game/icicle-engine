@@ -27,10 +27,12 @@ public static class VisibilityComponents
         ResourceDefinition.DefineObject<RenderHiddenState>("icicle.RenderHidden", state: false);
 
     public static bool Drawn(string inheritedState, RenderHiddenState? hidden, Entity entity) =>
-        inheritedState == "visible" && (hidden is null || hidden.Entities.Contains(entity) == hidden.Only);
+        inheritedState == "visible" &&
+        (hidden is null || (hidden.Entities.Count == 0 ? !hidden.Only : hidden.Entities.Contains(entity) == hidden.Only));
 
     public static bool Drawn(uint inheritedWord, RenderHiddenState? hidden, Entity entity) =>
-        inheritedWord == 0u && (hidden is null || hidden.Entities.Contains(entity) == hidden.Only);
+        inheritedWord == 0u &&
+        (hidden is null || (hidden.Entities.Count == 0 ? !hidden.Only : hidden.Entities.Contains(entity) == hidden.Only));
 }
 
 public static class VisibilityPlugin
@@ -53,9 +55,7 @@ public static class VisibilityPlugin
         },
         run: static ctx =>
         {
-            var removals = 0;
-            foreach (var _ in ctx.MessagesReader("unset").Read()) removals++;
-            foreach (var _ in ctx.MessagesReader("orphaned").Read()) removals++;
+            var removals = ctx.MessagesReader("unset").DrainCount() + ctx.MessagesReader("orphaned").DrainCount();
             if (removals == 0 &&
                 !ctx.Query("toggled").Any() &&
                 !ctx.Query("reparented").Any() &&

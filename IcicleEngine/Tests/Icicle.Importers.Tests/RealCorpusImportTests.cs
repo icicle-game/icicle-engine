@@ -19,9 +19,9 @@ public sealed class RealCorpusImportTests
     public static TheoryData<string> ExampleGlbFiles()
     {
         string root = TestHelpers.FindRepoRoot();
-        string examplesDir = Path.Combine(root, "Examples");
+        string templatesDir = Path.Combine(root, "Templates");
         var data = new TheoryData<string>();
-        foreach (string file in Directory.EnumerateFiles(examplesDir, "*.glb", SearchOption.AllDirectories)
+        foreach (string file in Directory.EnumerateFiles(templatesDir, "*.glb", SearchOption.AllDirectories)
             .OrderBy(static p => p, StringComparer.Ordinal))
         {
             data.Add(Path.GetRelativePath(root, file).Replace('\\', '/'));
@@ -33,18 +33,16 @@ public sealed class RealCorpusImportTests
     {
         string root = TestHelpers.FindRepoRoot();
         var data = new TheoryData<string>();
-        foreach (string rel in new[] { "Templates/Template3D/Assets/Models/cube.glb", "Tests/Icicle.Importers.Tests/Fixtures/mikktspace-reference.glb" })
-        {
-            if (File.Exists(Path.Combine(root, rel)))
-                data.Add(rel);
-        }
+        string refGlb = "Tests/Icicle.Importers.Tests/Fixtures/mikktspace-reference.glb";
+        if (File.Exists(Path.Combine(root, refGlb)))
+            data.Add(refGlb);
         return data;
     }
 
     public static TheoryData<string> ExamplePngFiles()
     {
         string root = TestHelpers.FindRepoRoot();
-        string examplesDir = Path.Combine(root, "Examples");
+        string examplesDir = Path.Combine(root, "Templates");
         var data = new TheoryData<string>();
         foreach (string file in Directory.EnumerateFiles(examplesDir, "*.png", SearchOption.AllDirectories)
             .OrderBy(static p => p, StringComparer.Ordinal))
@@ -149,9 +147,9 @@ public sealed class RealCorpusImportTests
     public Task ImportsTemplateAndReferenceGlbFiles(string relativePath) => AssertGlbImportsCleanlyAsync(relativePath);
 
     [Fact]
-    public void ExampleGlbCorpusCoversExpectedElevenModels()
+    public void TemplateGlbCorpusCoversExpectedEighteenModels()
     {
-        Assert.Equal(11, ExampleGlbFiles().Count);
+        Assert.Equal(18, ExampleGlbFiles().Count);
     }
 
     [Theory]

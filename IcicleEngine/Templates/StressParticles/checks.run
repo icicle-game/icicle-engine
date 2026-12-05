@@ -1,0 +1,59 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 0
+call = "world.mutate_components"
+
+[steps.params]
+entity = "stress"
+components = { "stress.Config" = { tier = 0 } }
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 5
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.forwardPlus" }]
+
+[[steps]]
+frame = 10
+call = "particles.stats"
+
+[steps.params]
+readback = true
+
+[steps.expect]
+systems = 1
+emitters = 2
+forceFields = 2
+details = [
+  { playing = true, emitters = [
+    { name = "sparks", alive = { "$gte" = 1 }, collisionMode = "globalSdf" },
+    { name = "embers", alive = { "$gte" = 1 }, collisionMode = "globalSdf" },
+  ] },
+]
+
+[[steps]]
+frame = 10
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.particles.emitters", "icicle.particles.capacity"]
+
+[steps.expect.counters]
+"icicle.particles.emitters" = 2
+"icicle.particles.capacity" = 4096
+
+[[steps]]
+frame = 10
+call = "screen.read"
+
+[steps.expect]
+messages = [
+  { key = "stress.tier" },
+  { key = "stress.keys" },
+]

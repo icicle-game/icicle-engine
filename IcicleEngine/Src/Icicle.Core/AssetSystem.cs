@@ -1098,6 +1098,7 @@ public sealed partial class AssetStore : IDisposable
         private string _ref = $"{kind}:{path}";
         private int _state = (int)AssetState.Loading;
         private int _generation = 1;
+        private object? _data;
 
         public uint Handle { get; } = handle;
         public string Kind { get; } = kind;
@@ -1122,7 +1123,11 @@ public sealed partial class AssetStore : IDisposable
             set => Volatile.Write(ref _generation, value);
         }
         public int AppliedGeneration { get; set; }
-        public object? Data { get; set; }
+        public object? Data
+        {
+            get => Volatile.Read(ref _data);
+            set => Volatile.Write(ref _data, value);
+        }
         public byte[]? Encoded { get; set; }
         public string? Error { get; set; }
         public List<string> Warnings { get; set; } = [];
@@ -1750,27 +1755,15 @@ public sealed partial class AssetStore : IDisposable
         }
     }
 
-    public T? GetData<T>(uint handle) where T : class
-    {
-        if (handle == 0u) return null;
-        lock (_gate)
-        {
-            return _byHandle.TryGetValue(handle, out var slot) && slot.State == AssetState.Ready
-                ? slot.Data as T
-                : null;
-        }
-    }
+    public T? GetData<T>(uint handle) where T : class =>
+        TryGetSlotLockFree(handle) is { } slot && slot.State == AssetState.Ready
+            ? slot.Data as T
+            : null;
 
-    public object? GetData(uint handle)
-    {
-        if (handle == 0u) return null;
-        lock (_gate)
-        {
-            return _byHandle.TryGetValue(handle, out var slot) && slot.State == AssetState.Ready
-                ? slot.Data
-                : null;
-        }
-    }
+    public object? GetData(uint handle) =>
+        TryGetSlotLockFree(handle) is { } slot && slot.State == AssetState.Ready
+            ? slot.Data
+            : null;
 
     /// <summary>Returns the current generation of <paramref name="handle"/> in O(1) without locking or allocating.</summary>
     public bool TryGetGeneration(AssetHandle handle, out int generation)

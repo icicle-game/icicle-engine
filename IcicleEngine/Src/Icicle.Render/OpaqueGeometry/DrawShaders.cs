@@ -187,7 +187,7 @@ fn eval_dynamic_light(idx: u32, world_pos: vec3f) -> LightSample {
   let gl = scene_lights.lights[idx];
   let kind = u32(gl.dir_kind.w + 0.5);
   if (kind == light_directional) {
-    return LightSample(normalize(gl.dir_kind.xyz), gl.color_inner.rgb, 1.0, light_directional);
+    return LightSample(gl.dir_kind.xyz, gl.color_inner.rgb, 1.0, light_directional);
   }
   let to_light = gl.pos_range.xyz - world_pos;
   let dist_sq = dot(to_light, to_light);
@@ -202,7 +202,7 @@ fn eval_dynamic_light(idx: u32, world_pos: vec3f) -> LightSample {
   let win = max(0.0, 1.0 - ratio2 * ratio2);
   var atten = (win * win) / (dist_sq + 0.01);
   if (kind == light_spot) {
-    let cos_theta = dot(-dir, normalize(gl.dir_kind.xyz));
+    let cos_theta = dot(-dir, gl.dir_kind.xyz);
     let cos_outer = gl.spot_outer.x;
     let cos_inner = max(gl.color_inner.w, cos_outer + 1e-4);
     let cone = saturate((cos_theta - cos_outer) / (cos_inner - cos_outer));
@@ -213,6 +213,16 @@ fn eval_dynamic_light(idx: u32, world_pos: vec3f) -> LightSample {
 
 fn dynamic_light_count() -> u32 {
   return scene_lights.count;
+}
+
+fn light_intersects_aabb(idx: u32, bmin: vec3f, bmax: vec3f) -> bool {
+  let gl = scene_lights.lights[idx];
+  let kind = u32(gl.dir_kind.w + 0.5);
+  if (kind == light_directional) { return true; }
+  let p = gl.pos_range.xyz;
+  let range = max(gl.pos_range.w, 1e-4);
+  let d = p - clamp(p, bmin, bmax);
+  return dot(d, d) <= range * range;
 }
 """;
 

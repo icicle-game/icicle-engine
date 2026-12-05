@@ -1,0 +1,58 @@
+id = "r2a4756fy5"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.Projection" = 1
+"icicle.Sorting" = 1
+"icicle.Sprite" = 1
+"icicle.Transform" = 1
+"stress.Assets" = 1
+"stress.Config" = 1
+
+[resourceVersions]
+"icicle.SortingLayers" = 1
+
+[resources]
+"icicle.SortingLayers" = [
+  { name = "backdrop", axis = [0, 0, 1] },
+  { name = "deep", axis = [0, -1, 0] },
+  { name = "mid", axis = [0, -1, 0] },
+  { name = "surface", axis = [0, -1, 0] },
+]
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.01, 0.04, 0.09, 1.0]
+path = "icicle.2d"
+
+[entities.components."icicle.Projection"]
+kind = "orthographic"
+near = -1000.0
+scaling = "fixedHeight"
+height = 24.0
+
+[[entities]]
+id = "water"
+
+[entities.components."icicle.Sprite"]
+texture = "icicle.texture:vdg9v896xs"
+size = [64.0, 26.0]
+
+[entities.components."icicle.Sorting"]
+layer = 0
+order = 0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, -2.0]
+
+[[entities]]
+id = "stress"
+
+[entities.components."stress.Config"]
+tier = 1
+
+[entities.components."stress.Assets"]
+creatures = "icicle.texture:an06jcd5f5"

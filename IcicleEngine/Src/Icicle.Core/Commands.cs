@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+
 namespace Icicle.Core;
 
 /// <summary>
@@ -22,12 +24,13 @@ public sealed class Commands
         Entity Target,
         ComponentDefinition? Component,
         object? Value,
-        ComponentInit[]? Inits,
         int WordOffset = 0,
         int WordCount = 0);
 
     private readonly List<Record> _records = [];
     private readonly List<Entity> _reals = [];
+    private ComponentInit[] _initSlab = [];
+    private int _initLen;
     private uint[] _wordSlab = [];
     private int _wordLen;
     private uint _nextTemp;
@@ -38,16 +41,27 @@ public sealed class Commands
     public Entity Spawn(params ComponentInit[] inits)
     {
         var temp = Entity.Temporary(_nextTemp++);
-        var copy = inits.Length == 0 ? [] : (ComponentInit[])inits.Clone();
-        _records.Add(new Record(OpKind.Spawn, temp, null, null, copy));
+        var count = inits.Length;
+        var offset = _initLen;
+        if (count > 0)
+        {
+            var needed = offset + count;
+            if (needed > _initSlab.Length)
+            {
+                Array.Resize(ref _initSlab, Math.Max(Math.Max(64, _initSlab.Length * 2), needed));
+            }
+            inits.AsSpan().CopyTo(_initSlab.AsSpan(offset, count));
+            _initLen = needed;
+        }
+        _records.Add(new Record(OpKind.Spawn, temp, null, null, offset, count));
         return temp;
     }
 
     public void Insert(Entity entity, ComponentInit init) =>
-        _records.Add(new Record(OpKind.Insert, entity, init.Component, init.Value, null));
+        _records.Add(new Record(OpKind.Insert, entity, init.Component, init.Value));
 
     public void Insert(Entity entity, ComponentDefinition component, object? value = null) =>
-        _records.Add(new Record(OpKind.Insert, entity, component, value, null));
+        _records.Add(new Record(OpKind.Insert, entity, component, value));
 
     /// <summary>Records a zero-boxing deferred typed component write (inserts if absent on replay).</summary>
     public void Set<T>(Entity entity, ComponentDefinition<T> component, in T value) where T : unmanaged
@@ -67,20 +81,20 @@ public sealed class Commands
             component.WriteRow(dst, 0, in value);
             _wordLen = needed;
         }
-        _records.Add(new Record(OpKind.SetWords, entity, component, null, null, offset, stride));
+        _records.Add(new Record(OpKind.SetWords, entity, component, null, offset, stride));
     }
 
     public void Remove(Entity entity, ComponentDefinition component) =>
-        _records.Add(new Record(OpKind.Remove, entity, component, null, null));
+        _records.Add(new Record(OpKind.Remove, entity, component, null));
 
     public void Despawn(Entity entity) =>
-        _records.Add(new Record(OpKind.Despawn, entity, null, null, null));
+        _records.Add(new Record(OpKind.Despawn, entity, null, null));
 
     /// <summary>Starts a fresh temporary-entity numbering scope (used between Slices).</summary>
     public void Mark()
     {
         _nextTemp = 0;
-        _records.Add(new Record(OpKind.Mark, default, null, null, null));
+        _records.Add(new Record(OpKind.Mark, default, null, null));
     }
 
     /// <summary>Replays all recorded commands against <paramref name="world"/> and clears the buffer.</summary>
@@ -120,10 +134,9 @@ public sealed class Commands
 
         object? ResolveValue(ComponentDefinition c, object? value)
         {
-            if (c.IsObject || c.IsTag) return value;
+            if (value is null || c.IsObject || c.IsTag || !c.Schema.HasEntityLeaves) return value;
             if (value is ITypedComponentInit typedInit)
             {
-                if (!c.Schema.HasEntityLeaves) return value;
                 var buf = new uint[c.Schema.StrideWords];
                 typedInit.WriteTo(buf, 0);
                 ResolveEntityWords(c.Schema, buf);
@@ -147,8 +160,10 @@ public sealed class Commands
 
         try
         {
-            foreach (var rec in _records)
+            var records = CollectionsMarshal.AsSpan(_records);
+            for (var ri = 0; ri < records.Length; ri++)
             {
+                ref readonly var rec = ref records[ri];
                 switch (rec.Kind)
                 {
                     case OpKind.Mark:
@@ -156,15 +171,19 @@ public sealed class Commands
                         break;
                     case OpKind.Spawn:
                     {
-                        var inits = rec.Inits!;
-                        var resolved = inits.Length == 0 ? inits : new ComponentInit[inits.Length];
-                        for (var i = 0; i < inits.Length; i++)
+                        var span = rec.WordCount > 0
+                            ? _initSlab.AsSpan(rec.WordOffset, rec.WordCount)
+                            : Span<ComponentInit>.Empty;
+                        for (var i = 0; i < span.Length; i++)
                         {
-                            resolved[i] = new ComponentInit(
-                                inits[i].Component,
-                                ResolveValue(inits[i].Component, inits[i].Value));
+                            ref var init = ref span[i];
+                            var resolvedVal = ResolveValue(init.Component, init.Value);
+                            if (!ReferenceEquals(resolvedVal, init.Value))
+                            {
+                                init = new ComponentInit(init.Component, resolvedVal);
+                            }
                         }
-                        reals.Add(world.Spawn(resolved));
+                        reals.Add(world.Spawn((ReadOnlySpan<ComponentInit>)span));
                         break;
                     }
                     case OpKind.Insert:
@@ -210,6 +229,11 @@ public sealed class Commands
     {
         _records.Clear();
         _reals.Clear();
+        if (_initLen > 0)
+        {
+            Array.Clear(_initSlab, 0, _initLen);
+            _initLen = 0;
+        }
         _wordLen = 0;
         _nextTemp = 0;
     }

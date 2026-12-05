@@ -1,0 +1,5 @@
+id = "cwybh3m96j"
+shadingModel = "icicle.unlit@2"
+
+[params]
+baseColorFactor = [0.22, 0.96, 1.0, 1.0]

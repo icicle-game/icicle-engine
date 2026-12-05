@@ -477,4 +477,79 @@ public sealed class LayoutTests
         MeasureAt(leaf, 20);
         Assert.Equal(6, calls);
     }
+
+    [Fact]
+    public void MultiLineWrappedFlexResolvesExactGeometryAndPoolsWorkBuffers()
+    {
+        var styleA = new LayoutStyle { FlexBasis = 40, FlexGrow = 1, MaxWidth = 44, MinHeight = 8 };
+        var styleB = new LayoutStyle { FlexBasis = 40, FlexGrow = 1, Height = 12 };
+        var children = new List<LayoutNode>(26);
+        for (var r = 0; r < 12; r++)
+        {
+            if (r == 6)
+            {
+                children.Add(new LayoutNode { Id = "hidden", Visible = false, Style = styleB });
+            }
+            children.Add(new LayoutNode { Id = $"a-{r}", Style = styleA });
+            children.Add(new LayoutNode { Id = $"b-{r}", Style = styleB });
+        }
+        children.Add(new LayoutNode
+        {
+            Id = "abs",
+            Style = new LayoutStyle { Position = PositionMode.Absolute, Right = 5, Bottom = 7, Width = 15, Height = 9 },
+        });
+
+        var root = new LayoutNode
+        {
+            Style = new LayoutStyle
+            {
+                Width = 100,
+                Height = 300,
+                FlexDirection = FlexDirection.Row,
+                FlexWrap = FlexWrap.Wrap,
+                AlignContent = AlignContent.Start,
+                AlignItems = AlignItems.Stretch,
+                Gap = new Gap(Row: 4, Column: 6),
+            },
+            Children = children,
+        };
+
+        var laid = Layout.ComputeLayout(root, 100, 300);
+        var idx = 0;
+        for (var r = 0; r < 12; r++)
+        {
+            if (r == 6)
+            {
+                var hidden = laid.Children[idx++];
+                Assert.Equal((0.0, 0.0, 0.0, 0.0), (hidden.X, hidden.Y, hidden.Width, hidden.Height));
+            }
+            var y = r * 16.0;
+            var a = laid.Children[idx++];
+            var b = laid.Children[idx++];
+            Assert.Equal((0.0, y, 44.0, 12.0), (a.X, a.Y, a.Width, a.Height));
+            Assert.Equal((50.0, y, 50.0, 12.0), (b.X, b.Y, b.Width, b.Height));
+        }
+        var abs = laid.Children[idx];
+        Assert.Equal((80.0, 284.0, 15.0, 9.0), (abs.X, abs.Y, abs.Width, abs.Height));
+
+        // Repeated wrapping layout with 200 cached leaves should not allocate per-item FlexItem or per-line List objects.
+        var leafStyle = new LayoutStyle { Width = 40, Height = 10 };
+        var many = new LayoutNode[200];
+        for (var i = 0; i < many.Length; i++)
+        {
+            many[i] = new LayoutNode { Style = leafStyle };
+        }
+        var wrapRoot = new LayoutNode
+        {
+            Style = new LayoutStyle { FlexWrap = FlexWrap.Wrap, AlignContent = AlignContent.Start },
+            Children = many,
+        };
+        _ = Layout.ComputeLayout(wrapRoot, 100, 1000);
+        _ = Layout.ComputeLayout(wrapRoot, 100, 1001);
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        _ = Layout.ComputeLayout(wrapRoot, 100, 1002);
+        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.True(alloc < 6000, $"Expected pooled FlexItem/line slices with minimal allocation, got {alloc} bytes.");
+    }
 }

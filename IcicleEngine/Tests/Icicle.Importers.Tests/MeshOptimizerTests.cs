@@ -369,4 +369,107 @@ public sealed class MeshOptimizerTests
         Assert.True(loose.Length < sIdx.Length * 0.65);
         Assert.True(float.IsFinite(looseErr) && looseErr > 0f);
     }
+
+    [Fact]
+    public void SimplifyWithAttributes_AlternatingLockBorderParallelAndDegenerate_AreBitExact()
+    {
+        (float[] pos, uint[] idx) = BuildGrid(12, 12, bumpAmp: 0.35f);
+        int vCount = pos.Length / 3;
+        var locks = new byte[vCount];
+        for (int y = 0; y <= 12; y++)
+            locks[y * 13 + 6] = 1;
+
+        var (openBase, openErr) = MeshOptimizer.SimplifyWithAttributes(
+            idx, pos, vCount, [], idx.Length / 2, 1e30f,
+            errorAbsolute: true, lockBorder: false, regularize: true);
+        var (lockedBase, lockedErr) = MeshOptimizer.SimplifyWithAttributes(
+            idx, pos, vCount, locks, idx.Length / 2, 1e30f,
+            errorAbsolute: true, lockBorder: true, regularize: true);
+
+        Assert.True(openBase.Length < idx.Length);
+        Assert.True(lockedBase.Length < idx.Length);
+
+        // Zero-scale early return must leave thread-local scratch clean for subsequent calls.
+        float[] collapsedPos = new float[9];
+        var (collapsed, collapsedErr) = MeshOptimizer.SimplifyWithAttributes(
+            [0, 1, 2, 0, 2, 1], collapsedPos, 3, [], 3, 1e30f,
+            errorAbsolute: true, lockBorder: true, regularize: true);
+        Assert.Equal(6, collapsed.Length);
+        Assert.Equal(0f, collapsedErr);
+
+        Parallel.For(0, 16, i =>
+        {
+            if ((i & 1) == 0)
+            {
+                var (o, oe) = MeshOptimizer.SimplifyWithAttributes(
+                    idx, pos, vCount, [], idx.Length / 2, 1e30f,
+                    errorAbsolute: true, lockBorder: false, regularize: true);
+                Assert.Equal(openBase, o);
+                Assert.Equal(BitConverter.SingleToInt32Bits(openErr), BitConverter.SingleToInt32Bits(oe));
+            }
+            else
+            {
+                var (l, le) = MeshOptimizer.SimplifyWithAttributes(
+                    idx, pos, vCount, locks, idx.Length / 2, 1e30f,
+                    errorAbsolute: true, lockBorder: true, regularize: true);
+                Assert.Equal(lockedBase, l);
+                Assert.Equal(BitConverter.SingleToInt32Bits(lockedErr), BitConverter.SingleToInt32Bits(le));
+            }
+        });
+    }
+
+    [Fact]
+    public void ComputeMeshletBounds_AtAndAboveStackThreshold_EnclosesVerticesWithValidCone()
+    {
+        foreach (int count in new[] { 256, 300 })
+        {
+            var positions = new float[count * 3];
+            var verts = new uint[count];
+            for (int i = 0; i < count; i++)
+            {
+                verts[i] = (uint)i;
+                float a = i * (MathF.PI * 2f / count);
+                positions[i * 3] = MathF.Cos(a) * 2f;
+                positions[i * 3 + 1] = MathF.Sin(a) * 2f;
+                positions[i * 3 + 2] = 0f;
+            }
+            var tris = new byte[count * 3];
+            for (int t = 0; t < count; t++)
+            {
+                tris[t * 3] = 0;
+                tris[t * 3 + 1] = (byte)(1 + (t % 250));
+                tris[t * 3 + 2] = (byte)(2 + (t % 250));
+            }
+
+            MeshletBounds b = MeshOptimizer.ComputeMeshletBounds(verts, tris, count, positions);
+            Assert.True(float.IsFinite(b.Radius) && b.Radius >= 2f - 1e-4f);
+            Assert.InRange(b.ConeCutoff, 0f, 1f);
+            for (int i = 0; i < count; i++)
+            {
+                double dx = (double)positions[i * 3] - b.Center.X;
+                double dy = (double)positions[i * 3 + 1] - b.Center.Y;
+                double dz = (double)positions[i * 3 + 2] - b.Center.Z;
+                Assert.True(Math.Sqrt(dx * dx + dy * dy + dz * dz) <= b.Radius);
+            }
+        }
+    }
+
+    [Fact]
+    public void BuildMeshletsFlex_DegenerateTrianglesAfterPooledNonDegenerateRun_StayDeterministic()
+    {
+        (float[] warmPos, uint[] warmIdx) = BuildSphere(12, 24);
+        _ = MeshOptimizer.BuildMeshletsFlex(warmIdx, warmPos, warmPos.Length / 3, 64, 32, 64, 0.25f, 2.0f);
+
+        var (gridPos, gridIdx) = BuildGrid(8, 8, bumpAmp: 0.2f);
+        var mixedIdx = new uint[gridIdx.Length + 6];
+        Array.Copy(gridIdx, mixedIdx, gridIdx.Length);
+        mixedIdx[^6] = 0; mixedIdx[^5] = 0; mixedIdx[^4] = 1;
+        mixedIdx[^3] = 2; mixedIdx[^2] = 2; mixedIdx[^1] = 2;
+
+        var first = MeshOptimizer.BuildMeshletsFlex(mixedIdx, gridPos, gridPos.Length / 3, 64, 16, 64, 0.25f, 2.0f);
+        var second = MeshOptimizer.BuildMeshletsFlex(mixedIdx, gridPos, gridPos.Length / 3, 64, 16, 64, 0.25f, 2.0f);
+        Assert.Equal(first.Meshlets, second.Meshlets);
+        Assert.Equal(first.Vertices, second.Vertices);
+        Assert.Equal(first.Triangles, second.Triangles);
+    }
 }

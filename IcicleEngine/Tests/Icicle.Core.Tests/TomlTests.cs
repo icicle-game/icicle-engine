@@ -23,7 +23,7 @@ public sealed class TomlTests
         var root = FindRepoRoot();
         string[] extensions = [".scene", ".material", ".vfx", ".anim", ".import", ".run", ".uid"];
         var files = new List<string>();
-        foreach (var folder in new[] { "Examples", "Templates" })
+        foreach (var folder in new[] { "Templates" })
         {
             var dir = Path.Combine(root, folder);
             if (!Directory.Exists(dir)) continue;

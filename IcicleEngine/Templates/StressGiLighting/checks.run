@@ -1,0 +1,65 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 0
+call = "world.mutate_components"
+
+[steps.params]
+entity = "stress"
+components = { "stress.Config" = { tier = 0 } }
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 10
+call = "gi.stats"
+
+[steps.expect]
+enabled = true
+preset = "test"
+cascadeCount = 1
+totalProbes = 256
+raysPerProbe = 32
+frameIndex = { "$gte" = 4 }
+
+[[steps]]
+frame = 10
+call = "world.get_resources"
+
+[steps.params]
+resources = ["stress.GiState"]
+
+[steps.expect.resources."stress.GiState"]
+tier = 0
+occluders = 16
+dynamicLights = 8
+tsrEnabled = 0
+
+[[steps]]
+frame = 10
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.render.instances"]
+
+[steps.expect.counters]
+"icicle.render.instances" = { "$gte" = 25 }
+
+[[steps]]
+frame = 10
+call = "screen.read"
+
+[steps.expect]
+messages = [
+  { key = "stress.tier" },
+  { key = "stress.keys", text = "Up/Down: tier | T: toggle TSR" },
+]
+
+[[steps]]
+frame = 10
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.forwardPlus" }]

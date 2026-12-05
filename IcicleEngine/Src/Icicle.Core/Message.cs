@@ -63,13 +63,162 @@ public static class LifecycleMessage
     public static MessageDefinition Removed(ComponentDefinition component) => PairOf(component).Removed;
 }
 
+/// <summary>Zero-allocation contiguous segment enumerable for strongly-typed POD <see cref="MessageStore"/> reads.</summary>
+public unsafe ref struct TypedMessageEnumerable<T> where T : unmanaged
+{
+    private readonly ReadOnlySpan<nint> _segments;
+    private readonly ComponentSchema? _schema;
+    private readonly int _perSegment;
+    private readonly int _strideWords;
+    private readonly bool _isDirect;
+    private int _nextSegIdx;
+    private int _initialSlot;
+    private long _remaining;
+    private ReadOnlySpan<T> _typedSpan;
+    private ReadOnlySpan<uint> _wordSpan;
+    private int _slotIndex;
+    private int _segEnd;
+    private T _current;
+
+    internal TypedMessageEnumerable(
+        ReadOnlySpan<nint> segments,
+        ComponentSchema schema,
+        int perSegment,
+        int strideWords,
+        long startOffset,
+        long count,
+        bool isDirect)
+    {
+        _segments = segments;
+        _schema = schema;
+        _perSegment = perSegment;
+        _strideWords = strideWords;
+        _isDirect = isDirect;
+        _nextSegIdx = count > 0 ? (int)(startOffset / perSegment) : 0;
+        _initialSlot = count > 0 ? (int)(startOffset % perSegment) : 0;
+        _remaining = count;
+        _typedSpan = default;
+        _wordSpan = default;
+        _slotIndex = 0;
+        _segEnd = 0;
+        _current = default;
+    }
+
+    public readonly T Current => _current;
+
+    public readonly TypedMessageEnumerable<T> GetEnumerator() => this;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool MoveNext()
+    {
+        if (_slotIndex < _segEnd)
+        {
+            _current = _isDirect
+                ? _typedSpan[_slotIndex++]
+                : _schema!.ReadBlittable<T>(_wordSpan, _slotIndex++ * _strideWords);
+            return true;
+        }
+        return MoveNextSegment();
+    }
+
+    private bool MoveNextSegment()
+    {
+        if (_remaining <= 0) return false;
+        var segPtr = (void*)_segments[_nextSegIdx++];
+        var startSlot = _initialSlot;
+        _initialSlot = 0;
+        var avail = _perSegment - startSlot;
+        var take = _remaining < avail ? (int)_remaining : avail;
+        _remaining -= take;
+        var words = new ReadOnlySpan<uint>(segPtr, _perSegment * _strideWords);
+        if (_isDirect)
+            _typedSpan = MemoryMarshal.Cast<uint, T>(words);
+        else
+            _wordSpan = words;
+        _slotIndex = startSlot;
+        _segEnd = startSlot + take;
+        _current = _isDirect
+            ? _typedSpan[_slotIndex++]
+            : _schema!.ReadBlittable<T>(_wordSpan, _slotIndex++ * _strideWords);
+        return true;
+    }
+}
+
+/// <summary>Zero-allocation contiguous segment enumerable for <see cref="Entity"/> lifecycle messages.</summary>
+public unsafe ref struct EntityMessageEnumerable
+{
+    private readonly ReadOnlySpan<nint> _segments;
+    private readonly int _perSegment;
+    private readonly int _strideWords;
+    private int _nextSegIdx;
+    private int _initialSlot;
+    private long _remaining;
+    private ReadOnlySpan<uint> _wordSpan;
+    private int _slotIndex;
+    private int _segEnd;
+    private Entity _current;
+
+    internal EntityMessageEnumerable(
+        ReadOnlySpan<nint> segments,
+        int perSegment,
+        int strideWords,
+        long startOffset,
+        long count)
+    {
+        _segments = segments;
+        _perSegment = perSegment;
+        _strideWords = strideWords;
+        _nextSegIdx = count > 0 ? (int)(startOffset / perSegment) : 0;
+        _initialSlot = count > 0 ? (int)(startOffset % perSegment) : 0;
+        _remaining = count;
+        _wordSpan = default;
+        _slotIndex = 0;
+        _segEnd = 0;
+        _current = default;
+    }
+
+    public readonly Entity Current => _current;
+
+    public readonly EntityMessageEnumerable GetEnumerator() => this;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool MoveNext()
+    {
+        if (_slotIndex < _segEnd)
+        {
+            var w = _slotIndex++ * _strideWords;
+            _current = new Entity(_wordSpan[w] | ((ulong)_wordSpan[w + 1] << 32));
+            return true;
+        }
+        return MoveNextSegment();
+    }
+
+    private bool MoveNextSegment()
+    {
+        if (_remaining <= 0) return false;
+        var segPtr = (void*)_segments[_nextSegIdx++];
+        var startSlot = _initialSlot;
+        _initialSlot = 0;
+        var avail = _perSegment - startSlot;
+        var take = _remaining < avail ? (int)_remaining : avail;
+        _remaining -= take;
+        _wordSpan = new ReadOnlySpan<uint>(segPtr, _perSegment * _strideWords);
+        _slotIndex = startSlot;
+        _segEnd = startSlot + take;
+        var w = _slotIndex++ * _strideWords;
+        _current = new Entity(_wordSpan[w] | ((ulong)_wordSpan[w + 1] << 32));
+        return true;
+    }
+}
+
 /// <summary>
 /// Two-step-lifetime segmented POD Message store backed by 16-byte aligned unmanaged memory.
-/// Retains values from the current and previous Step; <see cref="EndStep"/> frees expired segments.
+/// Retains values from the current and previous Step; <see cref="EndStep"/> retires expired segments.
 /// </summary>
 public sealed unsafe class MessageStore : IDisposable
 {
     private const int SegmentBytes = 1 << 14; // 16 KiB
+    private const int MaxPooledSegmentsPerLog = 32; // 512 KiB cap per active log
 
     private sealed class Log(MessageDefinition definition)
     {
@@ -81,6 +230,8 @@ public sealed unsafe class MessageStore : IDisposable
             Math.Max(1, SegmentBytes / (Math.Max(1, definition.Schema.StrideWords) * 4)) *
             Math.Max(1, definition.Schema.StrideWords) * 4);
         public List<nint> Segments { get; } = [];
+        public int Head { get; set; }
+        public Stack<nint> Pool { get; } = new();
         public long Base { get; set; }
         public long First { get; set; }
         public long Mark { get; set; }
@@ -103,20 +254,21 @@ public sealed unsafe class MessageStore : IDisposable
             ? log
             : throw new KeyNotFoundException($"Message \"{m.Id}\" is not registered.");
 
-    private static Span<uint> EnsureSlot(Log log, out int wordOffset)
+    private static Span<uint> EnsureSlot(Log log, out int wordOffset, bool clearSlot = true)
     {
         var idx = log.End - log.Base;
-        var segIdx = (int)(idx / log.PerSegment);
+        var segIdx = log.Head + (int)(idx / log.PerSegment);
         while (segIdx >= log.Segments.Count)
         {
-            var ptr = NativeMemory.AlignedAlloc(log.ByteLength, 16);
-            NativeMemory.Clear(ptr, log.ByteLength);
-            log.Segments.Add((nint)ptr);
+            var seg = log.Pool.Count > 0
+                ? log.Pool.Pop()
+                : (nint)NativeMemory.AlignedAlloc(log.ByteLength, 16);
+            log.Segments.Add(seg);
         }
         var slotInSeg = (int)(idx % log.PerSegment);
         wordOffset = slotInSeg * log.StrideWords;
         var span = new Span<uint>((void*)log.Segments[segIdx], log.PerSegment * log.StrideWords);
-        span.Slice(wordOffset, log.StrideWords).Clear();
+        if (clearSlot) span.Slice(wordOffset, log.StrideWords).Clear();
         return span;
     }
 
@@ -133,7 +285,7 @@ public sealed unsafe class MessageStore : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var log = LogOf(m);
-        var span = EnsureSlot(log, out var at);
+        var span = EnsureSlot(log, out var at, clearSlot: false);
         m.Schema.WriteBlittable(span, at, in value);
         log.End++;
     }
@@ -142,7 +294,7 @@ public sealed unsafe class MessageStore : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var log = LogOf(m);
-        var span = EnsureSlot(log, out var at);
+        var span = EnsureSlot(log, out var at, clearSlot: log.StrideWords != 2);
         span[at] = (uint)(entity.Raw & 0xFFFF_FFFFUL);
         span[at + 1] = (uint)(entity.Raw >> 32);
         log.End++;
@@ -166,16 +318,61 @@ public sealed unsafe class MessageStore : IDisposable
         }
     }
 
+    public TypedMessageEnumerable<T> Read<T>(MessageDefinition<T> m, long from, long to) where T : unmanaged =>
+        ReadTyped<T>(m, from, to);
+
+    internal TypedMessageEnumerable<T> ReadTyped<T>(MessageDefinition m, long from, long to) where T : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var log = LogOf(m);
+        if (Unsafe.SizeOf<T>() != m.Schema.Size)
+        {
+            throw new InvalidOperationException(
+                $"Size of {typeof(T).Name} ({Unsafe.SizeOf<T>()}B) does not match message \"{m.Id}\" schema size ({m.Schema.Size}B).");
+        }
+        var clampedFrom = Math.Max(from, log.First);
+        var clampedTo = Math.Min(to, log.End);
+        var count = Math.Max(0L, clampedTo - clampedFrom);
+        var isDirect = m.Schema.FullMask is null && Unsafe.SizeOf<T>() == log.StrideWords * 4;
+        var segs = count > 0 ? CollectionsMarshal.AsSpan(log.Segments)[log.Head..] : ReadOnlySpan<nint>.Empty;
+        return new TypedMessageEnumerable<T>(segs, m.Schema, log.PerSegment, log.StrideWords, clampedFrom - log.Base, count, isDirect);
+    }
+
+    internal EntityMessageEnumerable ReadEntities(MessageDefinition m, long from, long to)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var log = LogOf(m);
+        if (m.Schema.Fields.Count == 0 || !m.Schema.Fields[0].Field.IsEntity || m.Schema.Fields[0].Field.Mask is not null)
+        {
+            throw new InvalidOperationException(
+                $"Message \"{m.Id}\" cannot be read as Entities via ReadEntities().");
+        }
+        var clampedFrom = Math.Max(from, log.First);
+        var clampedTo = Math.Min(to, log.End);
+        var count = Math.Max(0L, clampedTo - clampedFrom);
+        var segs = count > 0 ? CollectionsMarshal.AsSpan(log.Segments)[log.Head..] : ReadOnlySpan<nint>.Empty;
+        return new EntityMessageEnumerable(segs, log.PerSegment, log.StrideWords, clampedFrom - log.Base, count);
+    }
+
+    internal long Count(MessageDefinition m, long from, long to)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var log = LogOf(m);
+        var clampedFrom = Math.Max(from, log.First);
+        var clampedTo = Math.Min(to, log.End);
+        return Math.Max(0L, clampedTo - clampedFrom);
+    }
+
     private static Dictionary<string, object?> ReadOne(Log log, long seq)
     {
         var i = seq - log.Base;
-        var seg = (int)(i / log.PerSegment);
+        var seg = log.Head + (int)(i / log.PerSegment);
         var at = (int)(i % log.PerSegment) * log.StrideWords;
         var span = new ReadOnlySpan<uint>((void*)log.Segments[seg], log.PerSegment * log.StrideWords);
         return log.Definition.Schema.ReadRecord(span, at);
     }
 
-    /// <summary>Advances the two-step retention window, freeing fully expired unmanaged segments.</summary>
+    /// <summary>Advances the two-step retention window, pooling or freeing fully expired unmanaged segments.</summary>
     public void EndStep()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -183,11 +380,26 @@ public sealed unsafe class MessageStore : IDisposable
         {
             log.First = log.Mark;
             log.Mark = log.End;
-            while (log.Segments.Count > 0 && log.Base + log.PerSegment <= log.First)
+            while (log.Head < log.Segments.Count && log.Base + log.PerSegment <= log.First)
             {
-                NativeMemory.AlignedFree((void*)log.Segments[0]);
-                log.Segments.RemoveAt(0);
+                var seg = log.Segments[log.Head];
+                log.Segments[log.Head] = 0;
+                log.Head++;
                 log.Base += log.PerSegment;
+                if (log.Pool.Count < MaxPooledSegmentsPerLog)
+                    log.Pool.Push(seg);
+                else
+                    NativeMemory.AlignedFree((void*)seg);
+            }
+            if (log.Head == log.Segments.Count)
+            {
+                log.Segments.Clear();
+                log.Head = 0;
+            }
+            else if (log.Head >= 32 && log.Head * 2 >= log.Segments.Count)
+            {
+                log.Segments.RemoveRange(0, log.Head);
+                log.Head = 0;
             }
         }
     }
@@ -198,11 +410,16 @@ public sealed unsafe class MessageStore : IDisposable
         _disposed = true;
         foreach (var log in _logs.Values)
         {
-            foreach (var seg in log.Segments)
+            for (var i = log.Head; i < log.Segments.Count; i++)
             {
-                NativeMemory.AlignedFree((void*)seg);
+                if (log.Segments[i] != 0) NativeMemory.AlignedFree((void*)log.Segments[i]);
             }
             log.Segments.Clear();
+            log.Head = 0;
+            while (log.Pool.Count > 0)
+            {
+                NativeMemory.AlignedFree((void*)log.Pool.Pop());
+            }
         }
     }
 }
@@ -248,6 +465,35 @@ public sealed class MessageReader
         WasIterated = true;
         _cursor = _to;
         return _store.Read(_message, _from, _to);
+    }
+
+    public TypedMessageEnumerable<T> Read<T>() where T : unmanaged
+    {
+        if (_message.GetType() != typeof(MessageDefinition) && _message is not MessageDefinition<T>)
+        {
+            throw new InvalidOperationException(
+                $"Message \"{_message.Id}\" is typed and cannot be read as {typeof(T).Name}.");
+        }
+        var result = _store.ReadTyped<T>(_message, _from, _to);
+        WasIterated = true;
+        _cursor = _to;
+        return result;
+    }
+
+    public EntityMessageEnumerable ReadEntities()
+    {
+        var result = _store.ReadEntities(_message, _from, _to);
+        WasIterated = true;
+        _cursor = _to;
+        return result;
+    }
+
+    public long DrainCount()
+    {
+        var count = _store.Count(_message, _from, _to);
+        WasIterated = true;
+        _cursor = _to;
+        return count;
     }
 }
 

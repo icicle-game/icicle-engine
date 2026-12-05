@@ -23,6 +23,15 @@ public interface IPhysicsQueries
     QueryHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);
     QueryHit? ShapeCast(in QueryShape shape, in QueryPose pose, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null);
     Entity[] OverlapShape(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter = null);
+    /// <summary>Clears <paramref name="destination"/>, writes overlapping entities in ascending <see cref="Entity.Raw"/> order, and returns the hit count.</summary>
+    int OverlapShape(in QueryShape shape, in QueryPose pose, List<Entity> destination, PhysicsQueryFilter? filter = null)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        destination.Clear();
+        var hits = OverlapShape(in shape, in pose, filter);
+        destination.AddRange(hits);
+        return hits.Length;
+    }
     Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null);
 
     QueryHit2D? Raycast2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null);

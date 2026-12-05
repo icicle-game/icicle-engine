@@ -219,6 +219,7 @@ public static class SharedGpuDevice
                 return await adapter.RequestDeviceAsync(new GpuDeviceDescriptor
                 {
                     RequiredFeatures = [.. adapter.Features],
+                    RequiredLimits = GpuSession.BuildRequiredLimits(adapter),
                 }).ConfigureAwait(false);
             }
             finally

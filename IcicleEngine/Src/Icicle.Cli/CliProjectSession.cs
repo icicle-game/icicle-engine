@@ -53,7 +53,7 @@ public sealed class CliProjectSession : IProjectSession
     public bool SupportsPublish => true;
     public bool SupportsRevealPath => _allowReveal;
 
-    /// <summary>Returns the default shipped template roots (<c>Templates/</c>, <c>Examples/</c>) when inside a repo checkout.</summary>
+    /// <summary>Returns the default shipped template roots (<c>Templates/</c>) when inside a repo checkout.</summary>
     public static IReadOnlyList<string> DefaultTemplateRoots(string? repoRootOverride = null)
     {
         var root = repoRootOverride ?? Publish.FindRepoRoot();
@@ -61,7 +61,6 @@ public sealed class CliProjectSession : IProjectSession
         return
         [
             Path.Combine(root, "Templates"),
-            Path.Combine(root, "Examples"),
         ];
     }
 

@@ -1,0 +1,128 @@
+id = "p57pwrsrav"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.Collider" = 1
+"icicle.MeshRenderer" = 1
+"icicle.Projection" = 1
+"icicle.RigidBody" = 1
+"icicle.Transform" = 1
+"stress.Assets" = 1
+"stress.Config" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.46, 0.58, 0.68, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.78
+near = 0.2
+far = 400.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 22.0, 38.0]
+rotation = [-0.2588, 0.0, 0.0, 0.9659]
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:wmwm7q74h5#mesh/Cube"
+material = "icicle.material:yz5yzkx4x0"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [60.0, 0.5, 60.0]
+friction = 0.65
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.5, 0.0]
+scale = [240.0, 2.0, 240.0]
+
+[[entities]]
+id = "sensor-north"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 6.0
+halfHeight = 4.0
+flags = 1
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 4.0, -14.0]
+
+[[entities]]
+id = "sensor-south"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 6.0
+halfHeight = 4.0
+flags = 1
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 4.0, 14.0]
+
+[[entities]]
+id = "sensor-east"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 6.0
+halfHeight = 4.0
+flags = 1
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [14.0, 4.0, 0.0]
+
+[[entities]]
+id = "sensor-west"
+
+[entities.components."icicle.Collider"]
+shape = "cylinder"
+radius = 6.0
+halfHeight = 4.0
+flags = 1
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-14.0, 4.0, 0.0]
+
+[[entities]]
+id = "stress"
+
+[entities.components."stress.Config"]
+tier = 1
+
+[entities.components."stress.Assets"]
+cube = "icicle.mesh:wmwm7q74h5#mesh/Cube"
+plank = "icicle.mesh:wmwm7q74h5#mesh/Plank"
+ball = "icicle.mesh:wmwm7q74h5#mesh/Ball"
+ballMaterial = "icicle.material:ha3wqdvxda"
+materials = [
+  "icicle.material:qxnm32dnjt",
+  "icicle.material:sjnfec047q",
+  "icicle.material:exrxsznre4",
+  "icicle.material:nqfp5h9m6n",
+  "icicle.material:by53hs8bx7",
+  "icicle.material:wsq5jpjg3d",
+]

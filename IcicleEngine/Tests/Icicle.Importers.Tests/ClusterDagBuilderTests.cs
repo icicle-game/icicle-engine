@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Icicle.Render.Pools;
 
 namespace Icicle.Importers.Tests;
@@ -346,5 +348,51 @@ public sealed class ClusterDagBuilderTests
         Assert.Equal(a.ClusterLod, b.ClusterLod);
         Assert.Equal(a.ClusterVertices, b.ClusterVertices);
         Assert.Equal(a.ClusterTriangles, b.ClusterTriangles);
+    }
+
+    [Fact]
+    public void Build_StreamingSphereAndMultiSectionGrid_MatchGoldenBitExactDigest()
+    {
+        static string Digest(ClusterDagResult dag)
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            hash.AppendData(MemoryMarshal.AsBytes(dag.Clusters.AsSpan()));
+            hash.AppendData(MemoryMarshal.AsBytes(dag.ClusterBounds.AsSpan()));
+            hash.AppendData(MemoryMarshal.AsBytes(dag.ClusterLod.AsSpan()));
+            hash.AppendData(MemoryMarshal.AsBytes(dag.ClusterVertices.AsSpan()));
+            hash.AppendData(dag.ClusterTriangles);
+            if (dag.Pages is not null)
+            {
+                foreach (var p in dag.Pages)
+                {
+                    hash.AppendData(MemoryMarshal.AsBytes(p.Deps.AsSpan()));
+                    hash.AppendData(MemoryMarshal.AsBytes(p.SourceVertices.AsSpan()));
+                    hash.AppendData(MemoryMarshal.AsBytes(p.ClusterVertices.AsSpan()));
+                    hash.AppendData(p.ClusterTriangles);
+                    hash.AppendData(MemoryMarshal.AsBytes(p.ClusterOffsets.AsSpan()));
+                }
+            }
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+
+        var (sPos, sIdx) = BuildUvSphere(24, 32);
+        var sphereDag = ClusterDagBuilder.Build(
+            new MeshSource(sPos, [new MeshSourceSection("mat/0", sIdx)]),
+            new ClusterDagOptions(Streaming: true, PageClusterTarget: 8, RootPageClusterLimit: 8));
+
+        var (gPos, gIdx) = BuildUvGrid(24, 24);
+        var left = new List<uint>();
+        var right = new List<uint>();
+        for (int i = 0; i < gIdx.Length; i += 3)
+        {
+            float cx = (gPos[gIdx[i] * 3] + gPos[gIdx[i + 1] * 3] + gPos[gIdx[i + 2] * 3]) / 3f;
+            if (cx < 0f) left.AddRange([gIdx[i], gIdx[i + 1], gIdx[i + 2]]);
+            else right.AddRange([gIdx[i], gIdx[i + 1], gIdx[i + 2]]);
+        }
+        var gridDag = ClusterDagBuilder.Build(
+            new MeshSource(gPos, [new MeshSourceSection("l", [.. left]), new MeshSourceSection("r", [.. right])]));
+
+        Assert.Equal("548D9640B4452A8F46A691047651B358D3F2A8150D96AF5B9CB8D1E2581122D9", Digest(sphereDag));
+        Assert.Equal("6839943F43D4B031D86663C8491C06EC1C9993446CD076D031BB4D17D51F4083", Digest(gridDag));
     }
 }

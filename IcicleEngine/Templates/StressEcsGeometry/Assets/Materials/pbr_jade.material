@@ -1,0 +1,7 @@
+id = "dg53camrr2"
+shadingModel = "icicle.pbr@2"
+
+[params]
+baseColorFactor = [0.12, 0.68, 0.46, 1.0]
+metallicFactor = 0.15
+roughnessFactor = 0.25

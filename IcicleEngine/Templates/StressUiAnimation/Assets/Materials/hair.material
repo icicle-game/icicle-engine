@@ -1,0 +1,10 @@
+id = "n3wnv4hz2c"
+shadingModel = "icicle.toon@2"
+
+[params]
+baseColorFactor = [0.16, 0.13, 0.12, 1.0]
+shadeColorFactor = [0.06, 0.05, 0.05]
+shadingToonyFactor = 0.85
+outlineWidthMode = "worldCoordinates"
+outlineWidthFactor = 0.01
+outlineColorFactor = [0.03, 0.03, 0.04]

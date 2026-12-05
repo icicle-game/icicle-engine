@@ -845,7 +845,7 @@ public static class HeadlessRunner
         return RunScriptCodec.Read(text);
     }
 
-    private static async Task<(App App, LoadedGameRevision? Revision, string Root)> StartHeadlessAppAsync(
+    public static async Task<(App App, LoadedGameRevision? Revision, string Root)> StartHeadlessAppAsync(
         RunOptions options,
         CancellationToken ct)
     {

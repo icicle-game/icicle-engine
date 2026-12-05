@@ -1,0 +1,103 @@
+id = "gwcbhwj120"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.MeshRenderer" = 1
+"icicle.Projection" = 1
+"icicle.Transform" = 1
+"stress.Assets" = 1
+"stress.Config" = 1
+
+[resourceVersions]
+"icicle.GlobalIllumination" = 1
+
+[resources."icicle.GlobalIllumination"]
+enabled = true
+preset = "test"
+giIntensity = 1.2
+hysteresis = 0.9
+cascadeRadii = [18.0, 0.0, 0.0, 0.0]
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.03, 0.05, 0.09, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.85
+near = 0.1
+far = 200.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 7.2, 16.5]
+rotation = [-0.19, 0.0, 0.0, 0.981784]
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:v1rejk8k8a#mesh/Box"
+material = "icicle.material:gy9x8wj8nh"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.2, 0.0]
+scale = [36.0, 0.4, 36.0]
+
+[[entities]]
+id = "pillar-nw"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:v1rejk8k8a#mesh/Box"
+material = "icicle.material:rtgv5tnzke"
+
+[entities.components."icicle.Transform"]
+translation = [-4.5, 1.6, -4.0]
+scale = [1.8, 3.2, 1.8]
+
+[[entities]]
+id = "pillar-ne"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:v1rejk8k8a#mesh/Box"
+material = "icicle.material:rtgv5tnzke"
+
+[entities.components."icicle.Transform"]
+translation = [4.5, 1.6, -4.0]
+scale = [1.8, 3.2, 1.8]
+
+[[entities]]
+id = "pillar-sw"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:v1rejk8k8a#mesh/Box"
+material = "icicle.material:rtgv5tnzke"
+
+[entities.components."icicle.Transform"]
+translation = [-4.5, 1.2, 4.0]
+scale = [1.6, 2.4, 1.6]
+
+[[entities]]
+id = "pillar-se"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:v1rejk8k8a#mesh/Box"
+material = "icicle.material:rtgv5tnzke"
+
+[entities.components."icicle.Transform"]
+translation = [4.5, 1.2, 4.0]
+scale = [1.6, 2.4, 1.6]
+
+[[entities]]
+id = "stress"
+
+[entities.components."stress.Config"]
+tier = 1
+
+[entities.components."stress.Assets"]
+smoke = "icicle.vfx:mz7r8w40j0"
+medium = "icicle.vfx:et2chnh09b"
+unit = "icicle.vfx:p8dx1h1bbj"

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -83,34 +84,67 @@ public sealed record AnimationChannel(
     bool IsRotation,
     bool IsInteger);
 
+internal readonly record struct ResolvedChannel(AnimationChannel Channel, SchemaField Field);
+
 /// <summary>Decoded <c>icicle.animationClip</c> asset sorted by <c>(Target asc, Path asc)</c>.</summary>
 public sealed record AnimationClip(
     float Duration,
     IReadOnlyList<AnimationChannel> Channels,
     IReadOnlyDictionary<uint, string>? TargetPaths = null)
 {
-    private static readonly ConditionalWeakTable<AnimationClip, Dictionary<(uint Target, string Component), AnimationChannel[]>> ChannelIndexCache = new();
+    private static readonly Dictionary<uint, ResolvedChannel[]> EmptyResolvedChannels = [];
+    private ConcurrentDictionary<ComponentDefinition, Dictionary<uint, ResolvedChannel[]>>? _resolvedChannels;
 
-    internal AnimationChannel[] GetChannelsFor(uint target, string component)
+    // Exclude lazy cache from `with` copies and record equality.
+    private AnimationClip(AnimationClip original)
     {
-        var index = ChannelIndexCache.GetValue(this, static clip =>
+        Duration = original.Duration;
+        Channels = original.Channels;
+        TargetPaths = original.TargetPaths;
+    }
+
+    public bool Equals(AnimationClip? other) =>
+        other is not null &&
+        EqualityComparer<float>.Default.Equals(Duration, other.Duration) &&
+        EqualityComparer<IReadOnlyList<AnimationChannel>>.Default.Equals(Channels, other.Channels) &&
+        EqualityComparer<IReadOnlyDictionary<uint, string>?>.Default.Equals(TargetPaths, other.TargetPaths);
+
+    public override int GetHashCode() => HashCode.Combine(Duration, Channels, TargetPaths);
+
+    internal Dictionary<uint, ResolvedChannel[]> GetResolvedChannels(ComponentDefinition component)
+    {
+        var cache = Volatile.Read(ref _resolvedChannels);
+        if (cache is null)
         {
-            var grouped = new Dictionary<(uint, string), List<AnimationChannel>>();
-            foreach (var ch in clip.Channels)
+            var created = new ConcurrentDictionary<ComponentDefinition, Dictionary<uint, ResolvedChannel[]>>(ReferenceEqualityComparer.Instance);
+            cache = Interlocked.CompareExchange(ref _resolvedChannels, created, null) ?? created;
+        }
+        if (cache.TryGetValue(component, out var existing)) return existing;
+        var built = BuildResolvedChannels(component);
+        return cache.GetOrAdd(component, built);
+    }
+
+    private Dictionary<uint, ResolvedChannel[]> BuildResolvedChannels(ComponentDefinition component)
+    {
+        var compId = component.Id;
+        var schema = component.Schema;
+        Dictionary<uint, List<ResolvedChannel>>? grouped = null;
+        for (var i = 0; i < Channels.Count; i++)
+        {
+            var ch = Channels[i];
+            if (!string.Equals(ch.Component, compId, StringComparison.Ordinal)) continue;
+            grouped ??= new Dictionary<uint, List<ResolvedChannel>>();
+            if (!grouped.TryGetValue(ch.Target, out var list))
             {
-                var key = (ch.Target, ch.Component);
-                if (!grouped.TryGetValue(key, out var list))
-                {
-                    list = [];
-                    grouped[key] = list;
-                }
-                list.Add(ch);
+                list = [];
+                grouped[ch.Target] = list;
             }
-            var result = new Dictionary<(uint, string), AnimationChannel[]>(grouped.Count);
-            foreach (var (k, list) in grouped) result[k] = [.. list];
-            return result;
-        });
-        return index.TryGetValue((target, component), out var arr) ? arr : [];
+            list.Add(new ResolvedChannel(ch, schema.GetField(ch.Field)));
+        }
+        if (grouped is null) return EmptyResolvedChannels;
+        var result = new Dictionary<uint, ResolvedChannel[]>(grouped.Count);
+        foreach (var (target, list) in grouped) result[target] = [.. list];
+        return result;
     }
 }
 
@@ -1216,8 +1250,6 @@ public static class AnimationPlugin
         {
             var players = ctx.Query("players");
             var parents = ctx.Query("parents");
-            var world = ctx.InternalWorld;
-            var pLoc = new RowLocation();
 
             ctx.Query("targets").ForEachChunk((chunk, from, to) =>
             {
@@ -1225,12 +1257,22 @@ public static class AnimationPlugin
                 var tWords = tCol.Words;
                 var tStride = tCol.StrideWords;
                 var entities = chunk.Entities;
+                var pLoc = new RowLocation();
+                var lastValidPlayer = Entity.None;
 
                 for (var row = from; row < to; row++)
                 {
                     var pAt = row * tStride + TargetPlayerOff;
                     var curPlayer = new Entity((tWords[pAt] ^ TargetPlayerMask0) | ((ulong)(tWords[pAt + 1] ^ TargetPlayerMask1) << 32));
-                    if (!curPlayer.IsNone && world.Alive(curPlayer) && players.Has(curPlayer)) continue;
+                    if (!curPlayer.IsNone)
+                    {
+                        if (curPlayer == lastValidPlayer) continue;
+                        if (players.Has(curPlayer))
+                        {
+                            lastValidPlayer = curPlayer;
+                            continue;
+                        }
+                    }
 
                     var scan = entities[row];
                     while (true)
@@ -1239,13 +1281,14 @@ public static class AnimationPlugin
                         {
                             tWords[pAt] = (uint)(scan.Raw & 0xFFFF_FFFFUL) ^ TargetPlayerMask0;
                             tWords[pAt + 1] = (uint)(scan.Raw >> 32) ^ TargetPlayerMask1;
+                            lastValidPlayer = scan;
                             break;
                         }
                         if (!parents.Locate(scan, ref pLoc) || pLoc.Chunk is null) break;
                         var pCol = pLoc.Chunk.GetColumn(pLoc.Chunk.Archetype.ChildOfSlot);
                         var cAt = pLoc.Row * pCol.StrideWords + ChildOfParentOff;
                         var next = new Entity(pCol.Words[cAt] | ((ulong)pCol.Words[cAt + 1] << 32));
-                        if (next.IsNone || !world.Alive(next)) break;
+                        if (next.IsNone) break;
                         scan = next;
                     }
                 }
@@ -1368,11 +1411,8 @@ public static class AnimationPlugin
 
     private static SystemDefinition CreateApplySystem(ComponentDefinition component)
     {
-        var compId = component.Id;
-        var compSchema = component.Schema;
-
         return SystemDefinition.Define(
-            $"icicle.animation.apply.{compId}",
+            $"icicle.animation.apply.{component.Id}",
             on: CoreSchedules.PostUpdate,
             @in: [AnimationSetId],
             after: [AdvanceSystemId],
@@ -1387,7 +1427,6 @@ public static class AnimationPlugin
             {
                 var players = ctx.Query("players");
                 var assets = ctx.Resource<AssetStore>("assets");
-                var world = ctx.InternalWorld;
 
                 ctx.Query("targets").ForEachChunk((chunk, from, to) =>
                 {
@@ -1405,7 +1444,9 @@ public static class AnimationPlugin
                     Span<float> sampleMed = stackalloc float[AnimationComponents.MaxMorphWeights];
                     Span<float> slotTimes = stackalloc float[AnimationComponents.PlayerSlots];
                     Span<float> slotWeights = stackalloc float[AnimationComponents.PlayerSlots];
-                    AnimationClip? clip0 = null, clip1 = null, clip2 = null, clip3 = null;
+                    var lastPlayer = Entity.None;
+                    var activeCount = 0;
+                    Dictionary<uint, ResolvedChannel[]>? map0 = null, map1 = null, map2 = null, map3 = null;
 
                     for (var row = from; row < to; row++)
                     {
@@ -1414,33 +1455,40 @@ public static class AnimationPlugin
                         var playerEntity = new Entity(
                             (tWords[pAt] ^ TargetPlayerMask0) |
                             ((ulong)(tWords[pAt + 1] ^ TargetPlayerMask1) << 32));
-                        if (playerEntity.IsNone || !world.Alive(playerEntity)) continue;
-                        if (!players.Locate(playerEntity, ref pLoc) || pLoc.Chunk is null) continue;
-                        if (!pLoc.Chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var pCol)) continue;
+                        if (playerEntity.IsNone) continue;
 
-                        var pBase = pLoc.Row * pCol.StrideWords;
-                        var pWords = pCol.Words;
-                        var pFloats = pCol.Floats;
-
-                        var activeCount = 0;
-                        clip0 = clip1 = clip2 = clip3 = null;
-                        for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
+                        if (playerEntity != lastPlayer)
                         {
-                            var chHandle = pWords[pBase + PlayerClipOff + s];
-                            var w = pFloats[pBase + PlayerWeightOff + s];
-                            if (chHandle == 0u || w <= 0f) continue;
-                            var clip = assets.GetData<AnimationClip>(chHandle);
-                            if (clip is null) continue;
-                            slotTimes[activeCount] = pFloats[pBase + PlayerTimeOff + s];
-                            slotWeights[activeCount] = w;
-                            switch (activeCount)
+                            lastPlayer = playerEntity;
+                            activeCount = 0;
+                            map0 = map1 = map2 = map3 = null;
+                            if (players.Locate(playerEntity, ref pLoc) &&
+                                pLoc.Chunk is not null &&
+                                pLoc.Chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var pCol))
                             {
-                                case 0: clip0 = clip; break;
-                                case 1: clip1 = clip; break;
-                                case 2: clip2 = clip; break;
-                                case 3: clip3 = clip; break;
+                                var pBase = pLoc.Row * pCol.StrideWords;
+                                var pWords = pCol.Words;
+                                var pFloats = pCol.Floats;
+                                for (var s = 0; s < AnimationComponents.PlayerSlots; s++)
+                                {
+                                    var chHandle = pWords[pBase + PlayerClipOff + s];
+                                    var w = pFloats[pBase + PlayerWeightOff + s];
+                                    if (chHandle == 0u || w <= 0f) continue;
+                                    var clip = assets.GetData<AnimationClip>(chHandle);
+                                    if (clip is null) continue;
+                                    var map = clip.GetResolvedChannels(component);
+                                    slotTimes[activeCount] = pFloats[pBase + PlayerTimeOff + s];
+                                    slotWeights[activeCount] = w;
+                                    switch (activeCount)
+                                    {
+                                        case 0: map0 = map; break;
+                                        case 1: map1 = map; break;
+                                        case 2: map2 = map; break;
+                                        case 3: map3 = map; break;
+                                    }
+                                    activeCount++;
+                                }
                             }
-                            activeCount++;
                         }
                         if (activeCount == 0) continue;
 
@@ -1450,13 +1498,13 @@ public static class AnimationPlugin
                         // Fast path: single active clip writes directly into the target column without blending scratch.
                         if (activeCount == 1)
                         {
-                            var channels = clip0!.GetChannelsFor(targetId, compId);
-                            if (channels.Length == 0) continue;
+                            if (!map0!.TryGetValue(targetId, out var channels)) continue;
                             var time = slotTimes[0];
                             for (var ci = 0; ci < channels.Length; ci++)
                             {
-                                var ch = channels[ci];
-                                var sf = compSchema.GetField(ch.Field);
+                                ref readonly var rc = ref channels[ci];
+                                var ch = rc.Channel;
+                                var sf = rc.Field;
                                 var stride = ch.Stride;
                                 if (stride <= 4)
                                 {
@@ -1495,15 +1543,16 @@ public static class AnimationPlugin
 
                         for (var a = 0; a < activeCount; a++)
                         {
-                            var clip = a switch { 0 => clip0!, 1 => clip1!, 2 => clip2!, _ => clip3! };
-                            var channels = clip.GetChannelsFor(targetId, compId);
-                            if (channels.Length == 0) continue;
+                            var map = a switch { 0 => map0!, 1 => map1!, 2 => map2!, _ => map3! };
+                            if (!map.TryGetValue(targetId, out var channels)) continue;
                             var time = slotTimes[a];
                             var w = slotWeights[a];
 
                             for (var ci = 0; ci < channels.Length; ci++)
                             {
-                                var ch = channels[ci];
+                                ref readonly var rc = ref channels[ci];
+                                var ch = rc.Channel;
+                                var sf = rc.Field;
                                 var stride = ch.Stride;
                                 float[]? rented = null;
                                 Span<float> sample = stride <= 4
@@ -1514,7 +1563,6 @@ public static class AnimationPlugin
                                 try
                                 {
                                     AnimationCodec.SampleChannel(ch, time, sample);
-                                    var sf = compSchema.GetField(ch.Field);
 
                                     var foundIdx = -1;
                                     for (var ei = 0; ei < entries.Count; ei++)

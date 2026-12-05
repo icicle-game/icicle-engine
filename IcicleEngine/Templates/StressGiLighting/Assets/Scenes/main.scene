@@ -1,0 +1,196 @@
+id = "tkjk986pvh"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.ChildOf" = 1
+"icicle.DirectionalLight" = 1
+"icicle.MeshRenderer" = 1
+"icicle.Projection" = 1
+"icicle.Transform" = 1
+"stress.Config" = 1
+"stress.GiAssets" = 1
+"stress.SunOrbit" = 1
+
+[resourceVersions]
+"icicle.GlobalIllumination" = 1
+
+[resources."icicle.GlobalIllumination"]
+enabled = true
+preset = "medium"
+giIntensity = 1.0
+hysteresis = 0.96
+normalBias = 0.2
+viewBias = 0.1
+bounceIntensity = 1.0
+relocationEnabled = true
+cascadeRadii = [0.0, 0.0, 0.0, 0.0]
+debugProbeRadius = 0.15
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.04, 0.05, 0.08, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.85
+near = 0.1
+far = 180.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 5.2, 13.5]
+rotation = [-0.16, 0.0, 0.0, 0.987117]
+
+[[entities]]
+id = "sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.94, 0.86]
+intensity = 3.2
+castShadows = 1
+shadowDistance = 56.0
+
+[entities.components."icicle.Transform"]
+rotation = [-0.45, 0.22, 0.0, 0.865448]
+
+[entities.components."stress.SunOrbit"]
+
+[[entities]]
+id = "arena"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.ChildOf"]
+parent = "arena"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:vheypgke8y#mesh/Box"
+material = "icicle.material:gbyxy0b9sx"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.2, 0.0]
+scale = [36.0, 0.4, 36.0]
+
+[[entities]]
+id = "back-wall"
+
+[entities.components."icicle.ChildOf"]
+parent = "arena"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:vheypgke8y#mesh/Box"
+material = "icicle.material:gbyxy0b9sx"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 6.0, -14.0]
+scale = [32.0, 12.0, 0.4]
+
+[[entities]]
+id = "left-red-wall"
+
+[entities.components."icicle.ChildOf"]
+parent = "arena"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:vheypgke8y#mesh/Box"
+material = "icicle.material:g9vw6cnnb0"
+
+[entities.components."icicle.Transform"]
+translation = [-16.0, 6.0, 0.0]
+scale = [0.4, 12.0, 28.0]
+
+[[entities]]
+id = "right-green-wall"
+
+[entities.components."icicle.ChildOf"]
+parent = "arena"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:vheypgke8y#mesh/Box"
+material = "icicle.material:z2rvdcybdc"
+
+[entities.components."icicle.Transform"]
+translation = [16.0, 6.0, 0.0]
+scale = [0.4, 12.0, 28.0]
+
+[[entities]]
+id = "emissive-strip-left"
+
+[entities.components."icicle.ChildOf"]
+parent = "arena"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:vheypgke8y#mesh/Box"
+material = "icicle.material:br2dbbk56v"
+
+[entities.components."icicle.Transform"]
+translation = [-15.4, 8.2, -1.0]
+scale = [0.3, 0.35, 16.0]
+
+[[entities]]
+id = "emissive-strip-right"
+
+[entities.components."icicle.ChildOf"]
+parent = "arena"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:vheypgke8y#mesh/Box"
+material = "icicle.material:k19626ab08"
+
+[entities.components."icicle.Transform"]
+translation = [15.4, 8.2, -1.0]
+scale = [0.3, 0.35, 16.0]
+
+[[entities]]
+id = "hero-mascot"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:jqy5awdbw2#mesh/Mascot"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, 0.0]
+scale = [1.6, 1.6, 1.6]
+
+[[entities]]
+id = "hero-toon-orb"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:vheypgke8y#mesh/Sphere"
+material = "icicle.material:gcd6wzygqr"
+
+[entities.components."icicle.Transform"]
+translation = [-2.6, 1.1, 1.2]
+scale = [1.6, 1.6, 1.6]
+
+[[entities]]
+id = "hero-chrome-orb"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:vheypgke8y#mesh/Sphere"
+material = "icicle.material:k8388s7ym2"
+
+[entities.components."icicle.Transform"]
+translation = [2.6, 1.1, 1.2]
+scale = [1.6, 1.6, 1.6]
+
+[[entities]]
+id = "stress"
+
+[entities.components."stress.Config"]
+tier = 1
+
+[entities.components."stress.GiAssets"]
+box = "icicle.mesh:vheypgke8y#mesh/Box"
+sphere = "icicle.mesh:vheypgke8y#mesh/Sphere"
+mascot = "icicle.mesh:jqy5awdbw2#mesh/Mascot"
+occluderMaterial = "icicle.material:ze5gksktgm"
+chromeMaterial = "icicle.material:k8388s7ym2"
+emissiveWarm = "icicle.material:br2dbbk56v"
+emissiveCool = "icicle.material:k19626ab08"
+toonMaterial = "icicle.material:gcd6wzygqr"
