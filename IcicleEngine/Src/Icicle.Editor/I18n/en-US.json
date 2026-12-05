@@ -66,7 +66,7 @@
     "templatePhysicsPile": "Physics Pile",
     "templateHintPhysicsPile": "Block towers to knock down with balls",
     "templateStressEcsGeometry": "Stress: ECS & Geometry",
-    "templateHintStressEcsGeometry": "Up to 131K clusters, 16 materials and 256 lights",
+    "templateHintStressEcsGeometry": "Up to 49K instances, 16 materials and 256 lights",
     "templateStressParticles": "Stress: GPU Particles",
     "templateHintStressParticles": "Up to 1.57M GPU particles and 64 force fields",
     "templateStressPhysics": "Stress: Jolt Physics",

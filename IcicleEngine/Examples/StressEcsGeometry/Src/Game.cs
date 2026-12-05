@@ -44,7 +44,8 @@ public static class Game
     private const int MaterialCount = 16;
 
     private static readonly string[] TierNames = ["smoke", "default", "heavy", "extreme"];
-    private static readonly int[] InstanceCounts = [256, 4_096, 32_768, 131_072];
+    // shortcut: capped at 49,152 so ClusterCull's work buffer stays within the default 128 MiB WebGPU storage binding limit; raise once ClusterCull enforces compact/paged cluster allocation.
+    private static readonly int[] InstanceCounts = [256, 4_096, 24_576, 49_152];
     private static readonly int[] LightCounts = [16, 64, 128, LightingComponents.MaxDynamicLights];
     private static readonly ViewMode[] ViewModes = [ViewMode.Lit, ViewMode.Clusters, ViewMode.Lod, ViewMode.Triangles, ViewMode.Instances];
 
@@ -506,7 +507,7 @@ public static class Game
         });
 
     /// <summary>
-    /// Extreme ECS + Visibility Buffer geometry stress template: scales from 256 to 131,072
+    /// Extreme ECS + Visibility Buffer geometry stress template: scales from 256 to 49,152
     /// hierarchical spinning sculpture instances, 16 to 256 dynamic lights, and 16 distinct
     /// PBR/Unlit/Toon materials across two-pass HZB culling and Cluster DAG LOD.
     /// </summary>
