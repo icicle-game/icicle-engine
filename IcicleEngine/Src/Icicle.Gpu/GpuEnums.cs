@@ -437,6 +437,20 @@ public enum GpuDeviceLostReason
     Destroyed,
 }
 
+public enum GpuSurfaceAcquireStatus : uint
+{
+    Unknown = 0,
+    SuccessOptimal = 1,
+    SuccessSuboptimal = 2,
+    Timeout = 3,
+    Outdated = 4,
+    Lost = 5,
+    Error = 6,
+    OutOfMemory = 7,
+    DeviceLost = 8,
+    Occluded = 0x00030001,
+}
+
 public static class GpuEnumExtensions
 {
     public static string ToWebGpuString(this GpuTextureFormat format) => format switch

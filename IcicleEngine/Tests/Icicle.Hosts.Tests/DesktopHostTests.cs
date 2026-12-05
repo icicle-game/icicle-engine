@@ -747,7 +747,7 @@ public sealed class DesktopHostTests
             if (failFirstAcquire && !_failedOnce)
             {
                 _failedOnce = true;
-                throw new GpuException("outdated surface");
+                throw new GpuSurfaceException(GpuSurfaceAcquireStatus.Outdated, message: "outdated surface");
             }
             return new FakeVulkanTexture(GpuTextureFormat.Bgra8Unorm, GpuTextureUsage.RenderAttachment, 1);
         }

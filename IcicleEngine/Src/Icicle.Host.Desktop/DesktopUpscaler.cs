@@ -92,13 +92,19 @@ public sealed class DesktopUpscaler : INativeUpscaler
         RequiresCameraParams: false);
 
     private readonly IDesktopNativeAddon _addon;
+    private readonly DesktopWindowThread? _thread;
     private readonly string _preference;
     private readonly NativeUpscalerProbeEntry? _selected;
     private readonly NativeUpscalerCapabilities _renderCapabilities;
 
-    private DesktopUpscaler(IDesktopNativeAddon addon, string preference, NativeUpscalerProbeEntry? selected)
+    private DesktopUpscaler(
+        IDesktopNativeAddon addon,
+        string preference,
+        NativeUpscalerProbeEntry? selected,
+        DesktopWindowThread? thread)
     {
         _addon = addon;
+        _thread = thread;
         _preference = preference;
         _selected = selected;
         Kind = selected?.Kind ?? UpscaleKind.None;
@@ -263,10 +269,18 @@ public sealed class DesktopUpscaler : INativeUpscaler
             hwSummary);
     }
 
-    public static DesktopUpscaler Create(string preference = "auto", IDesktopNativeAddon? addon = null)
+    public static DesktopUpscaler Create(string preference = "auto", IDesktopNativeAddon? addon = null) =>
+        Create(preference, addon, thread: null);
+
+    internal static DesktopUpscaler Create(string preference, IDesktopNativeAddon? addon, DesktopWindowThread? thread)
     {
-        var native = addon ?? DesktopNativeAddon.Load();
-        var report = native.ProbeUpscalers();
+        (IDesktopNativeAddon Native, UpscalerProbeReport Report) probe()
+        {
+            var n = addon ?? DesktopNativeAddon.Load();
+            return (n, n.ProbeUpscalers());
+        }
+
+        var (native, report) = thread is not null ? thread.Invoke(probe) : probe();
         var byKind = new Dictionary<UpscaleKind, NativeUpscalerProbeEntry>();
         foreach (var b in report.Backends)
             byKind[b.Kind] = b;
@@ -288,7 +302,7 @@ public sealed class DesktopUpscaler : INativeUpscaler
             byKind.TryGetValue(reqKind, out selected);
         }
 
-        return new DesktopUpscaler(native, preference, selected);
+        return new DesktopUpscaler(native, preference, selected, thread);
     }
 
     public bool IsSupported(GpuAdapterInfo? adapterInfo = null)
@@ -318,7 +332,7 @@ public sealed class DesktopUpscaler : INativeUpscaler
         var nativeDev = TryUnwrap<INativeGpuDevice>(device);
         var vulkan = nativeDev?.GetVulkanHandles();
 
-        var contextId = _addon.CreateUpscalerContext(new UpscalerContextCreateRequest(
+        var req = new UpscalerContextCreateRequest(
             Kind.ToWireName(),
             config.RenderSize.Width,
             config.RenderSize.Height,
@@ -327,9 +341,12 @@ public sealed class DesktopUpscaler : INativeUpscaler
             QualityWireName(config.Quality),
             config.Hdr,
             config.DepthInverted,
-            vulkan));
+            vulkan);
+        var contextId = _thread is not null
+            ? _thread.Invoke(() => _addon.CreateUpscalerContext(req))
+            : _addon.CreateUpscalerContext(req);
 
-        return new DesktopUpscalerContext(_addon, device, contextId, vulkan);
+        return new DesktopUpscalerContext(_addon, device, contextId, vulkan, _thread);
     }
 
     INativeUpscalerContext INativeUpscaler.CreateContext(IGpuDevice device, RenderUpscalerConfig config)
@@ -386,6 +403,7 @@ public sealed class DesktopUpscalerContext : INativeUpscalerContext
     private sealed record CachedView(IGpuTextureView View, ulong Image, ulong ViewHandle);
 
     private readonly IDesktopNativeAddon _addon;
+    private readonly DesktopWindowThread? _thread;
     private readonly IGpuDevice _device;
     private readonly ulong _contextId;
     private readonly NativeVulkanHandles? _vulkan;
@@ -399,9 +417,11 @@ public sealed class DesktopUpscalerContext : INativeUpscalerContext
         IDesktopNativeAddon addon,
         IGpuDevice device,
         ulong contextId,
-        NativeVulkanHandles? vulkan)
+        NativeVulkanHandles? vulkan,
+        DesktopWindowThread? thread = null)
     {
         _addon = addon;
+        _thread = thread;
         _device = device;
         _contextId = contextId;
         _vulkan = vulkan;
@@ -462,10 +482,7 @@ public sealed class DesktopUpscalerContext : INativeUpscalerContext
             inputs.Sharpness);
 
         if (_vulkan is null)
-        {
-            var res = _addon.EvaluateUpscaler(_contextId, baseReq);
-            return res.Ok && res.Executed;
-        }
+            return EvaluateOnThread(baseReq);
 
         if (inputs.Color.Format != GpuTextureFormat.Rgba16Float ||
             inputs.Output.Format != GpuTextureFormat.Rgba16Float)
@@ -532,7 +549,7 @@ public sealed class DesktopUpscalerContext : INativeUpscalerContext
         ];
         _frameIndex++;
 
-        var evalRes = _addon.EvaluateUpscaler(_contextId, baseReq with
+        return EvaluateOnThread(baseReq with
         {
             Vulkan = new UpscalerEvaluateVulkanHandles(
                 color.Image,
@@ -546,14 +563,39 @@ public sealed class DesktopUpscalerContext : INativeUpscalerContext
                 reactive?.Image ?? 0UL,
                 reactive?.ViewHandle ?? 0UL),
         });
-        return evalRes.Ok && evalRes.Executed;
     }
 
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _destroyed, 1) != 0) return;
-        _addon.DestroyUpscalerContext(_contextId);
+        try
+        {
+            if (_thread is not null)
+                _thread.Invoke(() => _addon.DestroyUpscalerContext(_contextId));
+            else
+                _addon.DestroyUpscalerContext(_contextId);
+        }
+        catch (ObjectDisposedException)
+        {
+            // Window thread already stopped (e.g. late device.Lost continuation).
+        }
         Array.Clear(_inFlightRing);
+    }
+
+    private bool EvaluateOnThread(UpscalerEvaluateRequest req)
+    {
+        if (_thread is null || _thread.IsCurrentThread)
+        {
+            if (IsDisposed) return false;
+            var res = _addon.EvaluateUpscaler(_contextId, req);
+            return res.Ok && res.Executed;
+        }
+        return _thread.Invoke(() =>
+        {
+            if (IsDisposed) return false;
+            var res = _addon.EvaluateUpscaler(_contextId, req);
+            return res.Ok && res.Executed;
+        });
     }
 
     private CachedView? ResolveView(IGpuTexture? texture)

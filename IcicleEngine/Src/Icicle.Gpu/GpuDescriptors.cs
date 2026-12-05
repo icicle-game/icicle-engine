@@ -96,6 +96,29 @@ public sealed class GpuPipelineException : GpuException
     }
 }
 
+public sealed class GpuSurfaceException : GpuException
+{
+    public GpuSurfaceAcquireStatus Status { get; }
+    public uint RawStatus { get; }
+    public bool IsTransient => Status is
+        GpuSurfaceAcquireStatus.Timeout or
+        GpuSurfaceAcquireStatus.Outdated or
+        GpuSurfaceAcquireStatus.Lost or
+        GpuSurfaceAcquireStatus.Occluded;
+
+    public GpuSurfaceException(GpuSurfaceAcquireStatus status, uint? rawStatus = null, string? message = null)
+        : base(FormatMessage(status, rawStatus ?? (uint)status, message))
+    {
+        Status = status;
+        RawStatus = rawStatus ?? (uint)status;
+    }
+
+    private static string FormatMessage(GpuSurfaceAcquireStatus status, uint rawStatus, string? message) =>
+        string.IsNullOrEmpty(message)
+            ? $"getCurrentTexture: failed to acquire surface texture (status={status} (0x{rawStatus:X}))"
+            : $"{message} (status={status} (0x{rawStatus:X}))";
+}
+
 public sealed record GpuRequestAdapterOptions
 {
     public bool ForceFallbackAdapter { get; init; }

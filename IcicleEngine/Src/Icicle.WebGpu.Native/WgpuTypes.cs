@@ -102,6 +102,11 @@ internal static class WgpuSurfaceGetCurrentTextureStatus
 {
     public const uint SuccessOptimal = 1;
     public const uint SuccessSuboptimal = 2;
+    public const uint Timeout = 3;
+    public const uint Outdated = 4;
+    public const uint Lost = 5;
+    public const uint Error = 6;
+    public const uint Occluded = 0x00030001;
 }
 
 [StructLayout(LayoutKind.Sequential)]
