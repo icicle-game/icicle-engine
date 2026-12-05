@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.JavaScript;
 using System.Runtime.Versioning;
 using System.Text.Json;
@@ -99,7 +100,7 @@ public static partial class BrowserInterop
     public static partial byte[] GpuBufferReadMappedRange(int bufferHandle, double offset, double size);
 
     [JSImport("gpuBufferWriteMappedRange", ModuleName)]
-    public static partial void GpuBufferWriteMappedRange(int bufferHandle, double offset, byte[] data);
+    public static partial void GpuBufferWriteMappedRange(int bufferHandle, double offset, [JSMarshalAs<JSType.MemoryView>] Span<byte> data);
 
     [JSImport("gpuBufferUnmap", ModuleName)]
     public static partial void GpuBufferUnmap(int bufferHandle);
@@ -204,7 +205,7 @@ public static partial class BrowserInterop
     public static partial void GpuPassSetPipeline(int passHandle, int pipelineHandle);
 
     [JSImport("gpuPassSetBindGroup", ModuleName)]
-    public static partial void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, int[] dynamicOffsets);
+    public static partial void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, [JSMarshalAs<JSType.MemoryView>] Span<byte> dynamicOffsets);
 
     [JSImport("gpuPassSetVertexBuffer", ModuleName)]
     public static partial void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size);
@@ -260,14 +261,17 @@ public static partial class BrowserInterop
     [JSImport("gpuPassEnd", ModuleName)]
     public static partial void GpuPassEnd(int passHandle);
 
+    [JSImport("gpuReplayCommands", ModuleName)]
+    public static partial void GpuReplayCommands([JSMarshalAs<JSType.MemoryView>] Span<byte> commands);
+
     [JSImport("gpuQueueSubmit", ModuleName)]
     public static partial void GpuQueueSubmit(int queueHandle, int[] commandBufferHandles);
 
     [JSImport("gpuQueueWriteBuffer", ModuleName)]
-    public static partial void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, byte[] data);
+    public static partial void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, [JSMarshalAs<JSType.MemoryView>] Span<byte> data);
 
     [JSImport("gpuQueueWriteTexture", ModuleName)]
-    public static partial void GpuQueueWriteTexture(int queueHandle, string descriptorJson, byte[] data);
+    public static partial void GpuQueueWriteTexture(int queueHandle, string descriptorJson, [JSMarshalAs<JSType.MemoryView>] Span<byte> data);
 
     [JSImport("gpuQueueOnSubmittedWorkDone", ModuleName)]
     public static partial Task GpuQueueOnSubmittedWorkDoneAsync(int queueHandle);
@@ -278,6 +282,11 @@ public static partial class BrowserInterop
 
     [JSImport("canvasGetMetrics", ModuleName)]
     public static partial string CanvasGetMetrics(string windowId);
+
+    [JSImport("canvasSetResizeCallback", ModuleName)]
+    public static partial void CanvasSetResizeCallback(
+        string windowId,
+        [JSMarshalAs<JSType.Function<JSType.String>>] Action<string>? callback);
 
     [JSImport("canvasSetSize", ModuleName)]
     public static partial void CanvasSetSize(string windowId, int width, int height);
@@ -303,6 +312,9 @@ public static partial class BrowserInterop
 
     [JSImport("inputDrainJson", ModuleName)]
     public static partial string InputDrainJson();
+
+    [JSImport("inputDrainBin", ModuleName)]
+    public static partial int InputDrainBin([JSMarshalAs<JSType.MemoryView>] Span<byte> destination);
 
     [JSImport("inputSetImeState", ModuleName)]
     public static partial void InputSetImeState(string windowId, bool active, float x, float y, float width, float height);
@@ -333,22 +345,53 @@ public static partial class BrowserInterop
     public static partial int AudioGetSampleRate(int audioId);
 
     [JSImport("audioLoadClip", ModuleName)]
-    public static partial void AudioLoadClip(int audioId, int clipId, byte[] bytes);
+    public static partial void AudioLoadClip(int audioId, int clipId, [JSMarshalAs<JSType.MemoryView>] Span<byte> bytes);
 
     [JSImport("audioUnloadClip", ModuleName)]
     public static partial void AudioUnloadClip(int audioId, int clipId);
 
     [JSImport("audioPlayVoice", ModuleName)]
-    public static partial void AudioPlayVoice(int audioId, int voiceId, string paramsJson);
+    public static partial void AudioPlayVoice(
+        int audioId,
+        int voiceId,
+        int clipId,
+        float gain,
+        float pitch,
+        bool loop,
+        float offset,
+        bool spatial,
+        float posX,
+        float posY,
+        float posZ,
+        float refDistance,
+        float maxDistance,
+        float rolloff);
 
     [JSImport("audioUpdateVoice", ModuleName)]
-    public static partial void AudioUpdateVoice(int audioId, int voiceId, string updateJson);
+    public static partial void AudioUpdateVoice(
+        int audioId,
+        int voiceId,
+        float gain,
+        float pitch,
+        bool loop,
+        bool spatial,
+        float posX,
+        float posY,
+        float posZ,
+        float refDistance,
+        float maxDistance,
+        float rolloff);
 
     [JSImport("audioStopVoice", ModuleName)]
     public static partial void AudioStopVoice(int audioId, int voiceId);
 
     [JSImport("audioSetListener", ModuleName)]
-    public static partial void AudioSetListener(int audioId, string poseJson);
+    public static partial void AudioSetListener(
+        int audioId,
+        float px, float py, float pz,
+        float fx, float fy, float fz,
+        float ux, float uy, float uz,
+        float gain);
 
     [JSImport("audioResume", ModuleName)]
     public static partial void AudioResume(int audioId);
@@ -387,13 +430,13 @@ public static partial class BrowserInterop
     public static partial string TextVersion();
 
     [JSImport("textLoadFace", ModuleName)]
-    public static partial int TextLoadFace(byte[] bytes, int index, int hinting);
+    public static partial int TextLoadFace([JSMarshalAs<JSType.MemoryView>] Span<byte> bytes, int index, int hinting);
 
     [JSImport("textGetInstance", ModuleName)]
     public static partial int TextGetInstance(int face, float wght, float opsz);
 
     [JSImport("textShape", ModuleName)]
-    public static partial int[] TextShape(int inst, string text, string features, int script, string lang);
+    public static partial int[] TextShape(int inst, [JSMarshalAs<JSType.MemoryView>] Span<byte> utf16Bytes, string features, int script, string lang);
 
     [JSImport("textGlyphFor", ModuleName)]
     public static partial int TextGlyphFor(int inst, int codePoint);
@@ -408,7 +451,7 @@ public static partial class BrowserInterop
     public static partial byte[] TextRasterize(int inst, int glyphId, int size26_6, int bin);
 
     [JSImport("textProbeFace", ModuleName)]
-    public static partial int TextProbeFace(byte[] bytes, int index, int hinting, int testCodePoint);
+    public static partial int TextProbeFace([JSMarshalAs<JSType.MemoryView>] Span<byte> bytes, int index, int hinting, int testCodePoint);
 
     [JSImport("textRebuild", ModuleName)]
     public static partial void TextRebuild(bool replay);
@@ -426,18 +469,12 @@ public static partial class BrowserInterop
     [JSImport("relayClose", ModuleName)]
     public static partial void RelayClose(int relayId);
 
-    internal static BrowserEnvironmentInfo ParseEnvInfo(string json)
-    {
-        using var doc = JsonDocument.Parse(json);
-        var r = doc.RootElement;
-        return new BrowserEnvironmentInfo(
-            CrossOriginIsolated: r.TryGetProperty("crossOriginIsolated", out var coi) && coi.ValueKind == JsonValueKind.True,
-            HardwareConcurrency: r.TryGetProperty("hardwareConcurrency", out var hc) && hc.TryGetInt32(out var hcv) ? hcv : 1,
-            HasWorker: r.TryGetProperty("hasWorker", out var hw) && hw.ValueKind == JsonValueKind.True,
-            HasGpu: r.TryGetProperty("hasGpu", out var hg) && hg.ValueKind == JsonValueKind.True,
-            TimeOrigin: r.TryGetProperty("timeOrigin", out var to) && to.TryGetDouble(out var tov) ? tov : 0,
-            DevicePixelRatio: r.TryGetProperty("devicePixelRatio", out var dpr) && dpr.TryGetDouble(out var dprv) ? dprv : 1);
-    }
+    // Synchronous JSImport MemoryView calls only read from the caller's span and never mutate it.
+    private static Span<byte> AsReadOnlyView(ReadOnlySpan<byte> data) =>
+        MemoryMarshal.CreateSpan(ref MemoryMarshal.GetReference(data), data.Length);
+
+    internal static BrowserEnvironmentInfo ParseEnvInfo(string json) =>
+        BrowserHost.ParseEnvironmentInfo(json);
 
     internal static BrowserCanvasMetrics ParseCanvasMetrics(string json)
     {
@@ -498,8 +535,8 @@ public static partial class BrowserInterop
             BrowserInterop.GpuBufferMapAsync(bufferHandle, mode, offset, size);
         public byte[] GpuBufferReadMappedRange(int bufferHandle, double offset, double size) =>
             BrowserInterop.GpuBufferReadMappedRange(bufferHandle, offset, size);
-        public void GpuBufferWriteMappedRange(int bufferHandle, double offset, byte[] data) =>
-            BrowserInterop.GpuBufferWriteMappedRange(bufferHandle, offset, data);
+        public void GpuBufferWriteMappedRange(int bufferHandle, double offset, ReadOnlySpan<byte> data) =>
+            BrowserInterop.GpuBufferWriteMappedRange(bufferHandle, offset, AsReadOnlyView(data));
         public void GpuBufferUnmap(int bufferHandle) => BrowserInterop.GpuBufferUnmap(bufferHandle);
         public void GpuBufferDestroy(int bufferHandle) => BrowserInterop.GpuBufferDestroy(bufferHandle);
 
@@ -566,8 +603,8 @@ public static partial class BrowserInterop
 
         public void GpuPassSetPipeline(int passHandle, int pipelineHandle) =>
             BrowserInterop.GpuPassSetPipeline(passHandle, pipelineHandle);
-        public void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, int[] dynamicOffsets) =>
-            BrowserInterop.GpuPassSetBindGroup(passHandle, index, bindGroupHandle, dynamicOffsets);
+        public void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, ReadOnlySpan<uint> dynamicOffsets) =>
+            BrowserInterop.GpuPassSetBindGroup(passHandle, index, bindGroupHandle, AsReadOnlyView(MemoryMarshal.AsBytes(dynamicOffsets)));
         public void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size) =>
             BrowserInterop.GpuPassSetVertexBuffer(passHandle, slot, bufferHandle, offset, size);
         public void GpuPassSetIndexBuffer(int passHandle, int bufferHandle, string format, double offset, double size) =>
@@ -603,12 +640,15 @@ public static partial class BrowserInterop
             BrowserInterop.GpuCpDispatchIndirect(passHandle, bufferHandle, offset);
         public void GpuPassEnd(int passHandle) => BrowserInterop.GpuPassEnd(passHandle);
 
+        public void GpuReplayCommands(ReadOnlySpan<byte> commands) =>
+            BrowserInterop.GpuReplayCommands(AsReadOnlyView(commands));
+
         public void GpuQueueSubmit(int queueHandle, int[] commandBufferHandles) =>
             BrowserInterop.GpuQueueSubmit(queueHandle, commandBufferHandles);
-        public void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, byte[] data) =>
-            BrowserInterop.GpuQueueWriteBuffer(queueHandle, bufferHandle, bufferOffset, data);
-        public void GpuQueueWriteTexture(int queueHandle, string descriptorJson, byte[] data) =>
-            BrowserInterop.GpuQueueWriteTexture(queueHandle, descriptorJson, data);
+        public void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, ReadOnlySpan<byte> data) =>
+            BrowserInterop.GpuQueueWriteBuffer(queueHandle, bufferHandle, bufferOffset, AsReadOnlyView(data));
+        public void GpuQueueWriteTexture(int queueHandle, string descriptorJson, ReadOnlySpan<byte> data) =>
+            BrowserInterop.GpuQueueWriteTexture(queueHandle, descriptorJson, AsReadOnlyView(data));
         public Task GpuQueueOnSubmittedWorkDoneAsync(int queueHandle) =>
             BrowserInterop.GpuQueueOnSubmittedWorkDoneAsync(queueHandle);
 
@@ -616,6 +656,8 @@ public static partial class BrowserInterop
             ParseCanvasMetrics(BrowserInterop.CanvasAttach(windowId, selectorOrId, syncDpr));
         public BrowserCanvasMetrics CanvasGetMetrics(string windowId) =>
             ParseCanvasMetrics(BrowserInterop.CanvasGetMetrics(windowId));
+        public void CanvasSetResizeCallback(string windowId, Action<BrowserCanvasMetrics>? onResize) =>
+            BrowserInterop.CanvasSetResizeCallback(windowId, onResize is null ? null : json => onResize(ParseCanvasMetrics(json)));
         public void CanvasSetSize(string windowId, int width, int height) =>
             BrowserInterop.CanvasSetSize(windowId, width, height);
         public void CanvasDetach(string windowId) => BrowserInterop.CanvasDetach(windowId);
@@ -629,6 +671,7 @@ public static partial class BrowserInterop
             BrowserInterop.InputAttach(windowId, selectorOrId);
         public void InputDetach(string windowId) => BrowserInterop.InputDetach(windowId);
         public string InputDrainJson() => BrowserInterop.InputDrainJson();
+        public int InputDrainBin(Span<byte> destination) => BrowserInterop.InputDrainBin(destination);
         public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) =>
             BrowserInterop.InputSetImeState(windowId, active, x, y, width, height);
         public void InputSetCursor(string windowId, string cursor) => BrowserInterop.InputSetCursor(windowId, cursor);
@@ -641,16 +684,29 @@ public static partial class BrowserInterop
         public int AudioCreate() => BrowserInterop.AudioCreate();
         public string AudioGetState(int audioId) => BrowserInterop.AudioGetState(audioId);
         public int AudioGetSampleRate(int audioId) => BrowserInterop.AudioGetSampleRate(audioId);
-        public void AudioLoadClip(int audioId, int clipId, byte[] bytes) =>
-            BrowserInterop.AudioLoadClip(audioId, clipId, bytes);
+        public void AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes) =>
+            BrowserInterop.AudioLoadClip(audioId, clipId, AsReadOnlyView(bytes));
         public void AudioUnloadClip(int audioId, int clipId) => BrowserInterop.AudioUnloadClip(audioId, clipId);
-        public void AudioPlayVoice(int audioId, int voiceId, string paramsJson) =>
-            BrowserInterop.AudioPlayVoice(audioId, voiceId, paramsJson);
-        public void AudioUpdateVoice(int audioId, int voiceId, string updateJson) =>
-            BrowserInterop.AudioUpdateVoice(audioId, voiceId, updateJson);
+        public void AudioPlayVoice(
+            int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial,
+            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
+            BrowserInterop.AudioPlayVoice(
+                audioId, voiceId, clipId, gain, pitch, loop, offset, spatial,
+                posX, posY, posZ, refDistance, maxDistance, rolloff);
+        public void AudioUpdateVoice(
+            int audioId, int voiceId, float gain, float pitch, bool loop, bool spatial,
+            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
+            BrowserInterop.AudioUpdateVoice(
+                audioId, voiceId, gain, pitch, loop, spatial,
+                posX, posY, posZ, refDistance, maxDistance, rolloff);
         public void AudioStopVoice(int audioId, int voiceId) => BrowserInterop.AudioStopVoice(audioId, voiceId);
-        public void AudioSetListener(int audioId, string poseJson) =>
-            BrowserInterop.AudioSetListener(audioId, poseJson);
+        public void AudioSetListener(
+            int audioId,
+            float px, float py, float pz,
+            float fx, float fy, float fz,
+            float ux, float uy, float uz,
+            float gain) =>
+            BrowserInterop.AudioSetListener(audioId, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
         public void AudioResume(int audioId) => BrowserInterop.AudioResume(audioId);
         public void AudioDispose(int audioId) => BrowserInterop.AudioDispose(audioId);
 
@@ -685,19 +741,19 @@ public static partial class BrowserInterop
         public async Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes) =>
             ParseTextInit(await BrowserInterop.TextInitBytesAsync(wasmBytes).ConfigureAwait(false));
         public string TextVersion() => BrowserInterop.TextVersion();
-        public int TextLoadFace(byte[] bytes, int index, int hinting) =>
-            BrowserInterop.TextLoadFace(bytes, index, hinting);
+        public int TextLoadFace(ReadOnlySpan<byte> bytes, int index, int hinting) =>
+            BrowserInterop.TextLoadFace(AsReadOnlyView(bytes), index, hinting);
         public int TextGetInstance(int face, float wght, float opsz) =>
             BrowserInterop.TextGetInstance(face, wght, opsz);
-        public int[] TextShape(int inst, string text, string features, int script, string lang) =>
-            BrowserInterop.TextShape(inst, text, features, script, lang);
+        public int[] TextShape(int inst, ReadOnlySpan<char> text, string features, int script, string lang) =>
+            BrowserInterop.TextShape(inst, AsReadOnlyView(MemoryMarshal.AsBytes(text)), features, script, lang);
         public int TextGlyphFor(int inst, int codePoint) => BrowserInterop.TextGlyphFor(inst, codePoint);
         public int TextScriptFor(int codePoint) => BrowserInterop.TextScriptFor(codePoint);
         public int[] TextMetrics(int inst) => BrowserInterop.TextMetrics(inst);
         public byte[] TextRasterize(int inst, int glyphId, int size26_6, int bin) =>
             BrowserInterop.TextRasterize(inst, glyphId, size26_6, bin);
-        public int TextProbeFace(byte[] bytes, int index, int hinting, int testCodePoint) =>
-            BrowserInterop.TextProbeFace(bytes, index, hinting, testCodePoint);
+        public int TextProbeFace(ReadOnlySpan<byte> bytes, int index, int hinting, int testCodePoint) =>
+            BrowserInterop.TextProbeFace(AsReadOnlyView(bytes), index, hinting, testCodePoint);
         public void TextRebuild(bool replay) => BrowserInterop.TextRebuild(replay);
 
         public int RelayConnect(string url, Action<string> onMessage, Action<string> onState) =>

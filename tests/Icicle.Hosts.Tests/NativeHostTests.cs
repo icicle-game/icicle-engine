@@ -537,6 +537,53 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task CodeWatcher_UsesFileSystemWatcherDebounceAndFileStampStruct()
+    {
+        var dir = Path.Combine(_tempRoot, $"cw-{Guid.NewGuid():N}");
+        var sub = Path.Combine(dir, "sub");
+        Directory.CreateDirectory(sub);
+        var fileA = Path.Combine(dir, "A.cs");
+        var fileB = Path.Combine(sub, "B.cs");
+        await File.WriteAllTextAsync(fileA, "class A {}");
+        await File.WriteAllTextAsync(fileB, "class B {}");
+
+        var tracker = new CodeRevisionTracker();
+        var rev = tracker.NextRevision();
+        var stampA = FileStamp.Of(fileA);
+        Assert.True(stampA.Exists);
+        Assert.Equal(stampA, FileStamp.Parse(CodeRevisionTracker.StampOf(fileA)));
+        Assert.False(FileStamp.Parse("none").Exists);
+
+        var loaded = new LoadedCode(rev);
+        var notified = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Huge idleMs verifies FileSystemWatcher wakes up debounced detection without waiting on idle polling.
+        using var watcher = new CodeWatcher(
+            tracker,
+            () => [loaded],
+            () => notified.TrySetResult(),
+            idleMs: 60_000,
+            settleMs: 50);
+
+        tracker.Record(rev, new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [fileA] = CodeRevisionTracker.StampOf(fileA),
+            [fileB] = CodeRevisionTracker.StampOf(fileB),
+        });
+
+        await File.WriteAllTextAsync(fileB, "class B { public int X; }");
+        await notified.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(loaded.Changes >= 1);
+
+        // Synchronous PollOnce still detects -> settles deterministically.
+        var before = loaded.Changes;
+        await File.WriteAllTextAsync(fileA, "class A { public int Y; }");
+        File.SetLastWriteTimeUtc(fileA, DateTime.UtcNow.AddSeconds(5));
+        watcher.PollOnce();
+        watcher.PollOnce();
+        Assert.True(loaded.Changes > before);
+    }
+
+    [Fact]
     public async Task OpenAndCloseProject_KeepsCurrentStateOnInvalidPath()
     {
         const string gameSrc = """

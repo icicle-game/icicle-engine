@@ -62,12 +62,12 @@ public sealed class DesktopHostTests
             HardwareDetails: string.Empty);
 
     [Fact]
-    public void NativeAddon_ExportsAll36Symbols_VersionVulkanAndUpscalers()
+    public void NativeAddon_ExportsAll39Symbols_VersionVulkanAndUpscalers()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(36, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(39, DesktopNativeBindings.ExportedSymbols.Count);
 
         var missing = new List<string>();
         foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
@@ -92,6 +92,102 @@ public sealed class DesktopHostTests
         Assert.Equal(
             [UpscaleKind.Dlss, UpscaleKind.Xess, UpscaleKind.Fsr4, UpscaleKind.Fsr3, UpscaleKind.DirectSr, UpscaleKind.MetalFx],
             upscalers.Backends.Select(b => b.Kind).ToArray());
+    }
+
+    [Fact]
+    public unsafe void BlittableDesktopAbi_StructSizesLivePollAndDecodeRoundTrip()
+    {
+        Assert.Equal(20, sizeof(IcicleWindowMetrics));
+        Assert.Equal(152, sizeof(IcicleUpscalerEval));
+        Assert.Equal(80, sizeof(IcicleDesktopEvent));
+
+        // Live binary ABI calls against rebuilt libicicle_desktop.so.
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+
+        // EvaluateUpscaler uses icicle_desktop_evaluate_upscaler_bin cleanly on an unknown context handle.
+        var badEval = addon.EvaluateUpscaler(0UL, new UpscalerEvaluateRequest(
+            640, 360, 1280, 720, 0f, 0f, 1f, 1f, 16f, 1f, 1f, true, 0.1f, 100f, 1f, 0f));
+        Assert.False(badEval.Ok);
+
+        // Create a headless null window, verify metrics + idle poll reuse + live pointer-cancel event overflow retry.
+        using var win = DesktopWindow.Create(addon, new DesktopWindowOptions
+        {
+            Title = "Bin ABI Test",
+            Width = 320,
+            Height = 200,
+            Headless = true,
+        });
+        var metrics = addon.GetWindowMetrics("main");
+        Assert.Equal(320, metrics.Width);
+        Assert.Equal(200, metrics.Height);
+
+        _ = addon.PollEvents();
+        var idle1 = addon.PollEvents();
+        var idle2 = addon.PollEvents();
+        Assert.Same(idle1, idle2);
+        Assert.Empty(idle1.Events);
+
+        // GLFW null start_move queues a native pointer cancel event; test 0-capacity stash & retry directly!
+        Assert.True(addon.StartWindowDrag("main", "move"));
+        int textLen = 0, totalEv = 0;
+        var rcOverflow = DesktopNativeBindings.icicle_desktop_poll_events_bin(null, 0, null, 0, &textLen, &totalEv);
+        Assert.Equal(-1, rcOverflow);
+        Assert.True(totalEv >= 1);
+        Assert.True(textLen >= 4);
+        var drained = addon.PollEvents();
+        var cancel = Assert.Single(drained.Events.OfType<PointerInputEvent>());
+        Assert.Same("main", cancel.Window);
+        Assert.Equal(PointerPhase.Cancel, cancel.Phase);
+
+        // DecodeBinaryEvents handles all 9 kinds including UTF-8 text, IME cursor, multi-file drop groups, resize, close.
+        var pool = new MemoryStream();
+        (int Off, int Len) AddStr(string s)
+        {
+            var off = (int)pool.Position;
+            var b = System.Text.Encoding.UTF8.GetBytes(s);
+            pool.Write(b);
+            return (off, b.Length);
+        }
+        var wMain = AddStr("main");
+        var codeA = AddStr("KeyA");
+        var keyA = AddStr("a");
+        var txt = AddStr("你好");
+        var imeTxt = AddStr("ni");
+        var p1 = AddStr("/tmp/1.glb");
+        var p2 = AddStr("/tmp/2.glb");
+
+        IcicleDesktopEvent[] recs =
+        [
+            new() { Kind = (byte)IcicleDesktopEventKind.Pointer, Phase = 1, Flags = 1, PointerId = 2, Button = 0, Buttons = 1, Modifiers = 3, WindowOffset = wMain.Off, WindowLength = wMain.Len, X = 10, Y = 20, Dx = 1.5, Dy = -2.5 },
+            new() { Kind = (byte)IcicleDesktopEventKind.Wheel, Modifiers = 2, WindowOffset = wMain.Off, WindowLength = wMain.Len, X = 5, Y = 6, Dx = 0, Dy = 1.25 },
+            new() { Kind = (byte)IcicleDesktopEventKind.Key, Phase = 0, Flags = 1, Modifiers = 1, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = codeA.Off, Str1Length = codeA.Len, Str2Offset = keyA.Off, Str2Length = keyA.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.Text, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = txt.Off, Str1Length = txt.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.Ime, Phase = 1, Flags = 2, PointerId = 2, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = imeTxt.Off, Str1Length = imeTxt.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.Focus, Flags = 0, WindowOffset = wMain.Off, WindowLength = wMain.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.Resize, PointerId = 800, Button = 600, Buttons = 1600, Modifiers = 1200, X = 2.0, WindowOffset = wMain.Off, WindowLength = wMain.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.DropPath, PointerId = 0, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = p1.Off, Str1Length = p1.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.DropPath, PointerId = 0, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = p2.Off, Str1Length = p2.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.Close, WindowOffset = wMain.Off, WindowLength = wMain.Len },
+        ];
+        var decoded = DesktopNativeAddon.DecodeBinaryEvents(recs, pool.ToArray());
+        Assert.Equal(6, decoded.Events.Count);
+        var ptr = Assert.IsType<PointerInputEvent>(decoded.Events[0]);
+        Assert.Same("main", ptr.Window);
+        Assert.Equal((1.5, -2.5), (ptr.Dx, ptr.Dy));
+        Assert.Equal(1.25, Assert.IsType<WheelInputEvent>(decoded.Events[1]).Dy);
+        var key = Assert.IsType<KeyInputEvent>(decoded.Events[2]);
+        Assert.Equal(("KeyA", "a", true), (key.Code, key.Key, key.Repeat));
+        Assert.Equal("你好", Assert.IsType<TextInputEvent>(decoded.Events[3]).Text);
+        var ime = Assert.IsType<ImeInputEvent>(decoded.Events[4]);
+        Assert.Equal((ImePhase.Update, "ni", (int?)2), (ime.Phase, ime.Text, ime.Cursor));
+        Assert.False(Assert.IsType<FocusInputEvent>(decoded.Events[5]).Focused);
+        var res = Assert.Single(decoded.Resized);
+        Assert.Equal((800, 600, 1600, 1200, 2.0), (res.Width, res.Height, res.PixelWidth, res.PixelHeight, res.ScaleFactor));
+        var drop = Assert.Single(decoded.DroppedFiles);
+        Assert.Equal(["/tmp/1.glb", "/tmp/2.glb"], drop.Paths);
+        Assert.Equal(["main"], decoded.CloseRequested);
     }
 
     [Fact]
@@ -455,20 +551,81 @@ public sealed class DesktopHostTests
         Assert.Equal(1, fakeAddon.DestroyedUpscalerContexts);
     }
 
-    [Fact]
-    public async Task SystemFontFallback_VerifiesSfntCoverage()
+    private static byte[] MakeMinimalSfnt(ushort startCp, ushort endCp)
     {
+        var buf = new byte[72];
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(0, 4), 0x00010000u);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(4, 2), 1);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(6, 2), 16);
+        "cmap"u8.CopyTo(buf.AsSpan(12, 4));
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(20, 4), 28);
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(24, 4), 44);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(30, 2), 1);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(32, 2), 3);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(34, 2), 1);
+        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(36, 4), 12);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(40, 2), 4);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(42, 2), 32);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(46, 2), 4);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(48, 2), 4);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(50, 2), 1);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(54, 2), endCp);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(56, 2), 0xFFFF);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(60, 2), startCp);
+        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(62, 2), 0xFFFF);
+        BinaryPrimitives.WriteInt16BigEndian(buf.AsSpan(64, 2), unchecked((short)(1 - startCp)));
+        BinaryPrimitives.WriteInt16BigEndian(buf.AsSpan(66, 2), 1);
+        return buf;
+    }
+
+    [Fact]
+    public async Task SystemFontFallback_VerifiesSfntCoverageAndCachesFilesAndFcMatch()
+    {
+        var invalidFcCalls = 0;
+        var invalidReads = 0;
         var rejectInvalid = SystemFontFallback.Create(new SystemFontFallbackOptions(
             Platform: OSPlatform.Linux,
-            FcMatchAsync: _ => Task.FromResult("/fake/font.ttf\n0\nFakeSans\n"),
-            ReadFileAsync: _ => Task.FromResult(new byte[32])));
+            FcMatchAsync: _ => { Interlocked.Increment(ref invalidFcCalls); return Task.FromResult("/fake/font.ttf\n0\nFakeSans\n"); },
+            ReadFileAsync: _ => { Interlocked.Increment(ref invalidReads); return Task.FromResult(new byte[32]); }));
         Assert.Null(await rejectInvalid(0x4E2D));
+        Assert.Null(await rejectInvalid(0x4E2D));
+        Assert.Equal(1, invalidFcCalls);
+        Assert.Equal(1, invalidReads);
 
-        var missingWin = SystemFontFallback.Create(new SystemFontFallbackOptions(
+        // Linux reuses already-loaded font bytes for distinct codepoints it already covers without re-running fc-match.
+        var cjkFont = MakeMinimalSfnt(0x4E00, 0x4E50);
+        var linuxFcCalls = 0;
+        var linuxReads = 0;
+        var linuxFallback = SystemFontFallback.Create(new SystemFontFallbackOptions(
+            Platform: OSPlatform.Linux,
+            FcMatchAsync: _ => { Interlocked.Increment(ref linuxFcCalls); return Task.FromResult("/fonts/cjk.ttf\n0\nTestCJK\n"); },
+            ReadFileAsync: _ => { Interlocked.Increment(ref linuxReads); return Task.FromResult(cjkFont); }));
+        var first = await linuxFallback(0x4E2D);
+        var second = await linuxFallback(0x4E2E);
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.Equal("TestCJK", second!.Name);
+        Assert.Equal(1, linuxFcCalls);
+        Assert.Equal(1, linuxReads);
+
+        // Windows caches candidate font files (including misses) so .ttc files are read at most once.
+        var winReads = 0;
+        var winFallback = SystemFontFallback.Create(new SystemFontFallbackOptions(
             Platform: OSPlatform.Windows,
             Env: new Dictionary<string, string?> { ["WINDIR"] = @"C:\Windows" },
-            ReadFileAsync: _ => Task.FromException<byte[]>(new FileNotFoundException())));
-        Assert.Null(await missingWin(0x4E2D));
+            ReadFileAsync: path =>
+            {
+                Interlocked.Increment(ref winReads);
+                return path.EndsWith("msyh.ttc", StringComparison.OrdinalIgnoreCase)
+                    ? Task.FromResult(cjkFont)
+                    : Task.FromException<byte[]>(new FileNotFoundException());
+            }));
+        Assert.NotNull(await winFallback(0x4E10));
+        Assert.NotNull(await winFallback(0x4E11));
+        Assert.Null(await winFallback(0x03B1));
+        var readsAfterMiss = winReads;
+        Assert.Null(await winFallback(0x03B2));
+        Assert.Equal(readsAfterMiss, winReads);
     }
 
     [Fact]

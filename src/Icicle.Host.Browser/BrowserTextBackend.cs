@@ -57,8 +57,14 @@ public sealed class BrowserTextBackend : ITextRasterBackend
     public int LoadFace(ReadOnlySpan<byte> bytes, uint index, Hinting hinting)
     {
         if (bytes.IsEmpty) return -1;
-        var copy = bytes.ToArray();
-        return RunGuarded(() => _bridge.TextLoadFace(copy, unchecked((int)index), hinting == Hinting.Light ? 1 : 0));
+        try
+        {
+            return _bridge.TextLoadFace(bytes, unchecked((int)index), hinting == Hinting.Light ? 1 : 0);
+        }
+        catch (Exception ex) when (ex.Message.Contains(TrapPrefix, StringComparison.Ordinal))
+        {
+            throw WrapTrap(ex);
+        }
     }
 
     public int GetInstance(int face, float wght, float opsz) =>
@@ -67,8 +73,15 @@ public sealed class BrowserTextBackend : ITextRasterBackend
     public ShapedGlyph[] Shape(int inst, ReadOnlySpan<char> utf16, string features, uint script, string lang)
     {
         if (utf16.IsEmpty) return [];
-        var text = new string(utf16);
-        var raw = RunGuarded(() => _bridge.TextShape(inst, text, features ?? string.Empty, unchecked((int)script), lang ?? "en"));
+        int[] raw;
+        try
+        {
+            raw = _bridge.TextShape(inst, utf16, features ?? string.Empty, unchecked((int)script), lang ?? "en");
+        }
+        catch (Exception ex) when (ex.Message.Contains(TrapPrefix, StringComparison.Ordinal))
+        {
+            throw WrapTrap(ex);
+        }
         var count = raw.Length / 5;
         if (count == 0) return [];
         var glyphs = new ShapedGlyph[count];
@@ -118,7 +131,7 @@ public sealed class BrowserTextBackend : ITextRasterBackend
     {
         if (bytes.IsEmpty) return ProbeVerdict.Broken;
         var cp = testCodePoint.HasValue ? unchecked((int)testCodePoint.Value) : -1;
-        return _bridge.TextProbeFace(bytes.ToArray(), unchecked((int)index), hinting == Hinting.Light ? 1 : 0, cp) switch
+        return _bridge.TextProbeFace(bytes, unchecked((int)index), hinting == Hinting.Light ? 1 : 0, cp) switch
         {
             0 => ProbeVerdict.Ok,
             1 => ProbeVerdict.Uncovered,
@@ -140,8 +153,13 @@ public sealed class BrowserTextBackend : ITextRasterBackend
         }
         catch (Exception ex) when (ex.Message.Contains(TrapPrefix, StringComparison.Ordinal))
         {
-            var idx = ex.Message.IndexOf(TrapPrefix, StringComparison.Ordinal);
-            throw new TextBackendTrapException(ex.Message[(idx + TrapPrefix.Length)..], ex);
+            throw WrapTrap(ex);
         }
+    }
+
+    private static TextBackendTrapException WrapTrap(Exception ex)
+    {
+        var idx = ex.Message.IndexOf(TrapPrefix, StringComparison.Ordinal);
+        return new TextBackendTrapException(ex.Message[(idx + TrapPrefix.Length)..], ex);
     }
 }

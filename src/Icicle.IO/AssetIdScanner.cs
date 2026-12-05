@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.IO.Enumeration;
 using System.Text;
 using System.Text.RegularExpressions;
 using Icicle.Core;
@@ -14,6 +16,12 @@ public sealed partial class AssetIdScanner
     public const int HeadBytes = AssetId.HeadBytes;
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
+    private static readonly EnumerationOptions EnumOptions = new()
+    {
+        AttributesToSkip = 0,
+        IgnoreInaccessible = true,
+        RecurseSubdirectories = false,
+    };
 
     private readonly string _root;
     private readonly IReadOnlyList<string> _dirs;
@@ -38,12 +46,19 @@ public sealed partial class AssetIdScanner
         ArgumentNullException.ThrowIfNull(authoredEndings);
         var found = new Dictionary<string, CachedHead>(StringComparer.Ordinal);
         var ordered = new List<(string Path, CachedHead Head)>();
-        var buffer = new byte[HeadBytes];
-
-        foreach (var dir in _dirs)
+        var buffer = ArrayPool<byte>.Shared.Rent(HeadBytes);
+        try
         {
-            var prefix = string.IsNullOrEmpty(dir) ? string.Empty : $"{dir.TrimEnd('/', '\\')}/";
-            Walk(prefix, authoredEndings, found, ordered, buffer);
+            var headBuf = buffer.AsSpan(0, HeadBytes);
+            foreach (var dir in _dirs)
+            {
+                var prefix = string.IsNullOrEmpty(dir) ? string.Empty : $"{dir.TrimEnd('/', '\\')}/";
+                Walk(prefix, authoredEndings, found, ordered, headBuf);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
 
         _heads = found;
@@ -55,45 +70,65 @@ public sealed partial class AssetIdScanner
         IReadOnlyList<string> authoredEndings,
         Dictionary<string, CachedHead> found,
         List<(string Path, CachedHead Head)> ordered,
-        byte[] buffer)
+        Span<byte> headBuffer)
     {
-        FileSystemInfo[] entries;
+        var fullDir = string.IsNullOrEmpty(dir) ? _root : Path.Combine(_root, dir);
+        List<ScannedEntry> entries;
         try
         {
-            var fullDir = string.IsNullOrEmpty(dir) ? _root : Path.Combine(_root, dir);
-            entries = new DirectoryInfo(fullDir).GetFileSystemInfos();
+            var enumerable = new FileSystemEnumerable<ScannedEntry>(
+                fullDir,
+                (ref FileSystemEntry entry) =>
+                {
+                    var name = entry.FileName.ToString();
+                    if (entry.IsDirectory)
+                    {
+                        return RootFs.IsPassedOverDirectory(name)
+                            ? default
+                            : new ScannedEntry(name, $"{dir}{name}", IsDirectory: true, default);
+                    }
+                    var rel = $"{dir}{name}";
+                    if (!AssetId.MayHoldAssetId(rel, authoredEndings))
+                        return default;
+                    var stamp = new FileStamp(entry.LastWriteTimeUtc.Ticks, entry.CreationTimeUtc.Ticks, entry.Length);
+                    return new ScannedEntry(name, rel, IsDirectory: false, stamp);
+                },
+                EnumOptions)
+            {
+                ShouldIncludePredicate = static (ref FileSystemEntry entry) =>
+                    (entry.Attributes & FileAttributes.ReparsePoint) == 0,
+            };
+
+            entries = [];
+            foreach (var item in enumerable)
+            {
+                if (item.Name is not null)
+                    entries.Add(item);
+            }
         }
         catch
         {
             return;
         }
 
-        Array.Sort(entries, static (a, b) => string.CompareOrdinal(a.Name, b.Name));
+        entries.Sort(static (a, b) => string.CompareOrdinal(a.Name, b.Name));
 
-        foreach (var entry in entries)
+        for (var i = 0; i < entries.Count; i++)
         {
-            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
-
-            var rel = $"{dir}{entry.Name}";
-            if (entry is DirectoryInfo)
+            var entry = entries[i];
+            if (entry.IsDirectory)
             {
-                if (!RootFs.IsPassedOverDirectory(entry.Name))
-                    Walk($"{rel}/", authoredEndings, found, ordered, buffer);
+                Walk($"{entry.RelativePath}/", authoredEndings, found, ordered, headBuffer);
                 continue;
             }
 
-            if (entry is not FileInfo file || !AssetId.MayHoldAssetId(rel, authoredEndings))
-                continue;
-
             try
             {
-                var stamp = new FileStamp(file.LastWriteTimeUtc.Ticks, file.CreationTimeUtc.Ticks, file.Length);
-                var cached = _heads.TryGetValue(rel, out var known) && known.Stamp == stamp
+                var cached = _heads.TryGetValue(entry.RelativePath, out var known) && known.Stamp == entry.Stamp
                     ? known
-                    : new CachedHead(stamp, ReadHead(file.FullName, buffer));
-                if (found.TryAdd(rel, cached))
-                    ordered.Add((rel, cached));
+                    : new CachedHead(entry.Stamp, ReadHead(Path.Combine(fullDir, entry.Name), headBuffer));
+                if (found.TryAdd(entry.RelativePath, cached))
+                    ordered.Add((entry.RelativePath, cached));
             }
             catch
             {
@@ -102,24 +137,60 @@ public sealed partial class AssetIdScanner
         }
     }
 
-    private static string ReadHead(string fullPath, byte[] buffer)
+    private static string ReadHead(string fullPath, Span<byte> buffer)
     {
-        using var stream = new FileStream(
+        using var handle = File.OpenHandle(
             fullPath,
             FileMode.Open,
             FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
-        var read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
-        var text = Utf8NoBom.GetString(buffer, 0, read);
+        var read = ReadAtLeast(handle, buffer, fileOffset: 0);
+        var text = Utf8NoBom.GetString(buffer[..read]);
         if (read == buffer.Length && EndsInCommentOrPartialFirstLineRegex().IsMatch(text))
         {
-            using var ms = new MemoryStream(checked((int)Math.Min(Math.Max(stream.Length, read), int.MaxValue)));
-            ms.Write(buffer, 0, read);
-            stream.CopyTo(ms);
-            return Utf8NoBom.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+            var length = RandomAccess.GetLength(handle);
+            var capacity = checked((int)Math.Min(Math.Max(length + 1, read + 1), int.MaxValue));
+            var full = ArrayPool<byte>.Shared.Rent(capacity);
+            try
+            {
+                buffer[..read].CopyTo(full);
+                var offset = read;
+                while (true)
+                {
+                    if (offset == full.Length)
+                    {
+                        var next = ArrayPool<byte>.Shared.Rent(checked(full.Length * 2));
+                        full.AsSpan(0, offset).CopyTo(next);
+                        ArrayPool<byte>.Shared.Return(full);
+                        full = next;
+                    }
+                    var n = RandomAccess.Read(handle, full.AsSpan(offset), offset);
+                    if (n == 0) break;
+                    offset += n;
+                }
+                return Utf8NoBom.GetString(full.AsSpan(0, offset));
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(full);
+            }
         }
         return text;
     }
+
+    private static int ReadAtLeast(Microsoft.Win32.SafeHandles.SafeFileHandle handle, Span<byte> destination, long fileOffset)
+    {
+        var total = 0;
+        while (total < destination.Length)
+        {
+            var n = RandomAccess.Read(handle, destination[total..], fileOffset + total);
+            if (n == 0) break;
+            total += n;
+        }
+        return total;
+    }
+
+    private readonly record struct ScannedEntry(string Name, string RelativePath, bool IsDirectory, FileStamp Stamp);
 
     private readonly record struct FileStamp(long LastWriteTicks, long CreationTicks, long Size);
 

@@ -309,10 +309,7 @@ public static class DesktopDriver
                     break;
 
                 if (running.Window.PollGpu())
-                {
                     await Task.Yield();
-                    await Task.Yield();
-                }
 
                 var presentedBefore = running.Window.Presentation.PresentedFrames;
                 running.Frame(Stopwatch.GetElapsedTime(startTicks).TotalMilliseconds);

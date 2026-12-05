@@ -26,6 +26,153 @@ using namespace icicle::desktop;
 thread_local std::string g_jsonBuf;
 thread_local std::string g_errBuf;
 thread_local std::string g_reasonBuf;
+thread_local PollEventsResult g_stashedPoll;
+thread_local bool g_hasStashedPoll = false;
+
+enum IcicleDesktopEventKind : uint8_t {
+  ICICLE_EV_NONE = 0,
+  ICICLE_EV_POINTER = 1,
+  ICICLE_EV_WHEEL = 2,
+  ICICLE_EV_KEY = 3,
+  ICICLE_EV_TEXT = 4,
+  ICICLE_EV_IME = 5,
+  ICICLE_EV_FOCUS = 6,
+  ICICLE_EV_RESIZE = 7,
+  ICICLE_EV_DROP_PATH = 8,
+  ICICLE_EV_CLOSE = 9,
+};
+
+struct IcicleWindowMetrics {
+  int32_t width;
+  int32_t height;
+  int32_t pixelWidth;
+  int32_t pixelHeight;
+  float scaleFactor;
+};
+static_assert(sizeof(IcicleWindowMetrics) == 20);
+
+struct IcicleUpscalerEval {
+  uint64_t contextId;
+  uint32_t renderWidth;
+  uint32_t renderHeight;
+  uint32_t displayWidth;
+  uint32_t displayHeight;
+  float jitterX;
+  float jitterY;
+  float motionScaleX;
+  float motionScaleY;
+  float deltaTimeMs;
+  float preExposure;
+  float exposureScale;
+  int32_t resetHistory;
+  float cameraNear;
+  float cameraFar;
+  float cameraFovY;
+  float sharpness;
+  uint64_t colorImage;
+  uint64_t colorView;
+  uint64_t depthImage;
+  uint64_t depthView;
+  uint64_t motionImage;
+  uint64_t motionView;
+  uint64_t reactiveImage;
+  uint64_t reactiveView;
+  uint64_t outputImage;
+  uint64_t outputView;
+};
+static_assert(sizeof(IcicleUpscalerEval) == 152);
+
+struct IcicleDesktopEvent {
+  uint8_t kind;
+  uint8_t phase;
+  uint8_t flags;
+  uint8_t reserved;
+  int32_t pointerId;
+  int32_t button;
+  int32_t buttons;
+  int32_t modifiers;
+  int32_t windowOffset;
+  int32_t windowLength;
+  int32_t str1Offset;
+  int32_t str1Length;
+  int32_t str2Offset;
+  int32_t str2Length;
+  int32_t pad;
+  double x;
+  double y;
+  double dx;
+  double dy;
+};
+static_assert(sizeof(IcicleDesktopEvent) == 80);
+
+uint8_t encodeInputKind(const std::string& kind) {
+  if (kind == "pointer") return ICICLE_EV_POINTER;
+  if (kind == "wheel") return ICICLE_EV_WHEEL;
+  if (kind == "key") return ICICLE_EV_KEY;
+  if (kind == "text") return ICICLE_EV_TEXT;
+  if (kind == "ime") return ICICLE_EV_IME;
+  if (kind == "focus") return ICICLE_EV_FOCUS;
+  return ICICLE_EV_NONE;
+}
+
+uint8_t encodePointerPhase(const std::string& phase) {
+  if (phase == "down") return 1;
+  if (phase == "up") return 2;
+  if (phase == "cancel") return 3;
+  return 0;
+}
+
+uint8_t encodeImePhase(const std::string& phase) {
+  if (phase == "start") return 0;
+  if (phase == "update") return 1;
+  if (phase == "commit") return 2;
+  return 3;
+}
+
+void appendUtf8(const std::string& s, uint8_t* outBuf, int32_t& cursor, int32_t& off, int32_t& len) {
+  const auto n = static_cast<int32_t>(s.size());
+  off = cursor;
+  len = n;
+  if (n > 0) {
+    std::memcpy(outBuf + cursor, s.data(), static_cast<size_t>(n));
+    cursor += n;
+  }
+}
+
+int32_t evaluateUpscalerCommon(const IcicleUpscalerEval& d) {
+  UpscalerEvaluateParams params{};
+  params.renderWidth = d.renderWidth;
+  params.renderHeight = d.renderHeight;
+  params.displayWidth = d.displayWidth;
+  params.displayHeight = d.displayHeight;
+  params.jitterX = d.jitterX;
+  params.jitterY = d.jitterY;
+  params.motionScaleX = d.motionScaleX;
+  params.motionScaleY = d.motionScaleY;
+  params.deltaTimeMs = d.deltaTimeMs;
+  params.preExposure = d.preExposure;
+  params.exposureScale = d.exposureScale;
+  params.resetHistory = d.resetHistory != 0;
+  params.cameraNear = d.cameraNear;
+  params.cameraFar = d.cameraFar;
+  params.cameraFovY = d.cameraFovY;
+  params.sharpness = d.sharpness;
+  params.vulkan.colorImage = d.colorImage;
+  params.vulkan.colorView = d.colorView;
+  params.vulkan.depthImage = d.depthImage;
+  params.vulkan.depthView = d.depthView;
+  params.vulkan.motionImage = d.motionImage;
+  params.vulkan.motionView = d.motionView;
+  params.vulkan.reactiveImage = d.reactiveImage;
+  params.vulkan.reactiveView = d.reactiveView;
+  params.vulkan.outputImage = d.outputImage;
+  params.vulkan.outputView = d.outputView;
+
+  auto res = evaluateNativeUpscalerContext(d.contextId, params);
+  g_reasonBuf = res.reason;
+  if (!res.ok) return -1;
+  return res.executed ? 1 : 0;
+}
 
 const char* retJson(std::string s) {
   g_jsonBuf = std::move(s);
@@ -274,6 +421,26 @@ ICICLE_API int32_t icicle_desktop_destroy_window(const char* windowId) {
   return destroyDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
 }
 
+ICICLE_API int32_t icicle_desktop_get_window_metrics_bin(
+    const char* windowId, IcicleWindowMetrics* outMetrics) {
+  if (!outMetrics) {
+    setErr("Null outMetrics pointer.");
+    return 0;
+  }
+  WindowMetrics m{};
+  std::string err;
+  if (!getDesktopWindowMetrics(safeStr(windowId, "main"), m, err)) {
+    setErr(err);
+    return 0;
+  }
+  outMetrics->width = m.width;
+  outMetrics->height = m.height;
+  outMetrics->pixelWidth = m.pixelWidth;
+  outMetrics->pixelHeight = m.pixelHeight;
+  outMetrics->scaleFactor = m.scaleFactor;
+  return 1;
+}
+
 ICICLE_API const char* icicle_desktop_get_window_metrics(const char* windowId) {
   WindowMetrics m{};
   std::string err;
@@ -342,8 +509,176 @@ ICICLE_API int32_t icicle_desktop_set_clipboard_text(const char* windowId, const
   return setDesktopClipboardText(safeStr(windowId, "main"), safeStr(text)) ? 1 : 0;
 }
 
+ICICLE_API int32_t icicle_desktop_poll_events_bin(
+    IcicleDesktopEvent* outBuf,
+    int32_t capacity,
+    uint8_t* outTextBuf,
+    int32_t textCapacity,
+    int32_t* outTextLen,
+    int32_t* outTotalEvents) {
+  PollEventsResult res{};
+  if (g_hasStashedPoll) {
+    res = std::move(g_stashedPoll);
+    g_stashedPoll = PollEventsResult{};
+    g_hasStashedPoll = false;
+  } else {
+    res = pollDesktopEvents();
+  }
+
+  if (res.events.empty() && res.resized.empty() && res.droppedFiles.empty() && res.closeRequested.empty()) {
+    if (outTextLen) *outTextLen = 0;
+    if (outTotalEvents) *outTotalEvents = 0;
+    return 0;
+  }
+
+  size_t totalEvents = 0;
+  size_t totalText = 0;
+  for (const auto& e : res.events) {
+    const uint8_t kind = encodeInputKind(e.kind);
+    if (kind == ICICLE_EV_NONE) continue;
+    ++totalEvents;
+    totalText += e.window.size();
+    if (kind == ICICLE_EV_KEY) {
+      totalText += e.code.size() + e.key.size();
+    } else if (kind == ICICLE_EV_TEXT || kind == ICICLE_EV_IME) {
+      totalText += e.text.size();
+    }
+  }
+  for (const auto& r : res.resized) {
+    ++totalEvents;
+    totalText += r.window.size();
+  }
+  for (const auto& d : res.droppedFiles) {
+    if (d.paths.empty()) {
+      ++totalEvents;
+      totalText += d.window.size();
+    } else {
+      for (const auto& p : d.paths) {
+        ++totalEvents;
+        totalText += d.window.size() + p.size();
+      }
+    }
+  }
+  for (const auto& w : res.closeRequested) {
+    ++totalEvents;
+    totalText += w.size();
+  }
+
+  const auto needEvents = static_cast<int32_t>(totalEvents);
+  const auto needText = static_cast<int32_t>(totalText);
+  if (outTotalEvents) *outTotalEvents = needEvents;
+  if (outTextLen) *outTextLen = needText;
+  if (needEvents == 0) return 0;
+
+  if (!outBuf || capacity < needEvents || (needText > 0 && (!outTextBuf || textCapacity < needText))) {
+    g_stashedPoll = std::move(res);
+    g_hasStashedPoll = true;
+    return -1;
+  }
+
+  int32_t evPos = 0;
+  int32_t txtPos = 0;
+
+  for (const auto& e : res.events) {
+    const uint8_t kind = encodeInputKind(e.kind);
+    if (kind == ICICLE_EV_NONE) continue;
+    IcicleDesktopEvent rec{};
+    rec.kind = kind;
+    appendUtf8(e.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
+    switch (kind) {
+      case ICICLE_EV_POINTER:
+        rec.phase = encodePointerPhase(e.phase);
+        rec.flags = e.hasDelta ? 1 : 0;
+        rec.pointerId = e.pointerId;
+        rec.button = e.button;
+        rec.buttons = e.buttons;
+        rec.modifiers = e.modifiers;
+        rec.x = e.x;
+        rec.y = e.y;
+        rec.dx = e.dx;
+        rec.dy = e.dy;
+        break;
+      case ICICLE_EV_WHEEL:
+        rec.modifiers = e.modifiers;
+        rec.x = e.x;
+        rec.y = e.y;
+        rec.dx = e.dx;
+        rec.dy = e.dy;
+        break;
+      case ICICLE_EV_KEY:
+        rec.phase = (e.phase == "up") ? 1 : 0;
+        rec.flags = e.repeat ? 1 : 0;
+        rec.modifiers = e.modifiers;
+        appendUtf8(e.code, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
+        appendUtf8(e.key, outTextBuf, txtPos, rec.str2Offset, rec.str2Length);
+        break;
+      case ICICLE_EV_TEXT:
+        appendUtf8(e.text, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
+        break;
+      case ICICLE_EV_IME:
+        rec.phase = encodeImePhase(e.phase);
+        rec.flags = e.hasCursor ? 2 : 0;
+        rec.pointerId = e.cursor;
+        appendUtf8(e.text, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
+        break;
+      case ICICLE_EV_FOCUS:
+        rec.flags = e.focused ? 1 : 0;
+        break;
+      default:
+        break;
+    }
+    outBuf[evPos++] = rec;
+  }
+
+  for (const auto& r : res.resized) {
+    IcicleDesktopEvent rec{};
+    rec.kind = ICICLE_EV_RESIZE;
+    appendUtf8(r.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
+    rec.pointerId = r.width;
+    rec.button = r.height;
+    rec.buttons = r.pixelWidth;
+    rec.modifiers = r.pixelHeight;
+    rec.x = r.scaleFactor;
+    outBuf[evPos++] = rec;
+  }
+
+  for (size_t g = 0; g < res.droppedFiles.size(); ++g) {
+    const auto& d = res.droppedFiles[g];
+    if (d.paths.empty()) {
+      IcicleDesktopEvent rec{};
+      rec.kind = ICICLE_EV_DROP_PATH;
+      rec.flags = 1; // empty path group sentinel
+      rec.pointerId = static_cast<int32_t>(g);
+      appendUtf8(d.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
+      outBuf[evPos++] = rec;
+    } else {
+      for (const auto& p : d.paths) {
+        IcicleDesktopEvent rec{};
+        rec.kind = ICICLE_EV_DROP_PATH;
+        rec.pointerId = static_cast<int32_t>(g);
+        appendUtf8(d.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
+        appendUtf8(p, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
+        outBuf[evPos++] = rec;
+      }
+    }
+  }
+
+  for (const auto& w : res.closeRequested) {
+    IcicleDesktopEvent rec{};
+    rec.kind = ICICLE_EV_CLOSE;
+    appendUtf8(w, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
+    outBuf[evPos++] = rec;
+  }
+
+  if (outTextLen) *outTextLen = txtPos;
+  return evPos;
+}
+
 ICICLE_API const char* icicle_desktop_poll_events() {
   PollEventsResult res = pollDesktopEvents();
+  if (res.events.empty() && res.resized.empty() && res.droppedFiles.empty() && res.closeRequested.empty()) {
+    return "{\"events\":[],\"resized\":[],\"droppedFiles\":[],\"closeRequested\":[]}";
+  }
   std::ostringstream os;
   os << "{\"events\":[";
   for (size_t i = 0; i < res.events.size(); ++i) {
@@ -482,6 +817,14 @@ ICICLE_API uint64_t icicle_desktop_create_upscaler_context(
   return id;
 }
 
+ICICLE_API int32_t icicle_desktop_evaluate_upscaler_bin(const IcicleUpscalerEval* desc) {
+  if (!desc) {
+    g_reasonBuf = "Null upscaler evaluation descriptor.";
+    return -1;
+  }
+  return evaluateUpscalerCommon(*desc);
+}
+
 ICICLE_API int32_t icicle_desktop_evaluate_upscaler(
     uint64_t contextId,
     uint32_t renderWidth,
@@ -510,38 +853,13 @@ ICICLE_API int32_t icicle_desktop_evaluate_upscaler(
     uint64_t reactiveView,
     uint64_t outputImage,
     uint64_t outputView) {
-  UpscalerEvaluateParams params{};
-  params.renderWidth = renderWidth;
-  params.renderHeight = renderHeight;
-  params.displayWidth = displayWidth;
-  params.displayHeight = displayHeight;
-  params.jitterX = jitterX;
-  params.jitterY = jitterY;
-  params.motionScaleX = motionScaleX;
-  params.motionScaleY = motionScaleY;
-  params.deltaTimeMs = deltaTimeMs;
-  params.preExposure = preExposure;
-  params.exposureScale = exposureScale;
-  params.resetHistory = resetHistory != 0;
-  params.cameraNear = cameraNear;
-  params.cameraFar = cameraFar;
-  params.cameraFovY = cameraFovY;
-  params.sharpness = sharpness;
-  params.vulkan.colorImage = colorImage;
-  params.vulkan.colorView = colorView;
-  params.vulkan.depthImage = depthImage;
-  params.vulkan.depthView = depthView;
-  params.vulkan.motionImage = motionImage;
-  params.vulkan.motionView = motionView;
-  params.vulkan.reactiveImage = reactiveImage;
-  params.vulkan.reactiveView = reactiveView;
-  params.vulkan.outputImage = outputImage;
-  params.vulkan.outputView = outputView;
-
-  auto res = evaluateNativeUpscalerContext(contextId, params);
-  g_reasonBuf = res.reason;
-  if (!res.ok) return -1;
-  return res.executed ? 1 : 0;
+  IcicleUpscalerEval d{
+      contextId, renderWidth, renderHeight, displayWidth, displayHeight,
+      jitterX, jitterY, motionScaleX, motionScaleY, deltaTimeMs,
+      preExposure, exposureScale, resetHistory, cameraNear, cameraFar,
+      cameraFovY, sharpness, colorImage, colorView, depthImage, depthView,
+      motionImage, motionView, reactiveImage, reactiveView, outputImage, outputView};
+  return evaluateUpscalerCommon(d);
 }
 
 ICICLE_API int32_t icicle_desktop_destroy_upscaler_context(uint64_t contextId) {

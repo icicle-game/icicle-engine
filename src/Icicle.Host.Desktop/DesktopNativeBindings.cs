@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using Icicle.Core;
 using Icicle.Gpu;
@@ -250,7 +251,87 @@ public interface IDesktopNativeAddon
         float gain);
 }
 
-/// <summary><c>[LibraryImport]</c> bindings for all 36 <c>icicle_desktop_*</c> C ABI exports.</summary>
+public enum IcicleDesktopEventKind : byte
+{
+    None = 0,
+    Pointer = 1,
+    Wheel = 2,
+    Key = 3,
+    Text = 4,
+    Ime = 5,
+    Focus = 6,
+    Resize = 7,
+    DropPath = 8,
+    Close = 9,
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct IcicleWindowMetrics
+{
+    public int Width;
+    public int Height;
+    public int PixelWidth;
+    public int PixelHeight;
+    public float ScaleFactor;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct IcicleUpscalerEval
+{
+    public ulong ContextId;
+    public uint RenderWidth;
+    public uint RenderHeight;
+    public uint DisplayWidth;
+    public uint DisplayHeight;
+    public float JitterX;
+    public float JitterY;
+    public float MotionScaleX;
+    public float MotionScaleY;
+    public float DeltaTimeMs;
+    public float PreExposure;
+    public float ExposureScale;
+    public int ResetHistory;
+    public float CameraNear;
+    public float CameraFar;
+    public float CameraFovY;
+    public float Sharpness;
+    public ulong ColorImage;
+    public ulong ColorView;
+    public ulong DepthImage;
+    public ulong DepthView;
+    public ulong MotionImage;
+    public ulong MotionView;
+    public ulong ReactiveImage;
+    public ulong ReactiveView;
+    public ulong OutputImage;
+    public ulong OutputView;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct IcicleDesktopEvent
+{
+    public byte Kind;
+    public byte Phase;
+    public byte Flags;
+    public byte Reserved;
+    public int PointerId;
+    public int Button;
+    public int Buttons;
+    public int Modifiers;
+    public int WindowOffset;
+    public int WindowLength;
+    public int Str1Offset;
+    public int Str1Length;
+    public int Str2Offset;
+    public int Str2Length;
+    public int Pad;
+    public double X;
+    public double Y;
+    public double Dx;
+    public double Dy;
+}
+
+/// <summary><c>[LibraryImport]</c> bindings for all 39 <c>icicle_desktop_*</c> C ABI exports.</summary>
 public static unsafe partial class DesktopNativeBindings
 {
     public const string LibraryName = "icicle_desktop";
@@ -259,7 +340,7 @@ public static unsafe partial class DesktopNativeBindings
     private static readonly Lock LoadGate = new();
     private static nint _loadedHandle;
 
-    /// <summary>All 36 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
+    /// <summary>All 39 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
     public static IReadOnlyList<string> ExportedSymbols { get; } =
     [
         // General / Probe (6)
@@ -269,10 +350,11 @@ public static unsafe partial class DesktopNativeBindings
         "icicle_desktop_get_version",
         "icicle_desktop_probe_vulkan",
         "icicle_desktop_probe_upscalers",
-        // Window / Input (16 + 1 gamepad)
+        // Window / Input (18 + 1 gamepad)
         "icicle_desktop_create_window",
         "icicle_desktop_destroy_window",
         "icicle_desktop_get_window_metrics",
+        "icicle_desktop_get_window_metrics_bin",
         "icicle_desktop_set_window_size",
         "icicle_desktop_minimize_window",
         "icicle_desktop_toggle_maximize_window",
@@ -283,13 +365,15 @@ public static unsafe partial class DesktopNativeBindings
         "icicle_desktop_get_clipboard_text",
         "icicle_desktop_set_clipboard_text",
         "icicle_desktop_poll_events",
+        "icicle_desktop_poll_events_bin",
         "icicle_desktop_set_ime_state",
         "icicle_desktop_set_cursor",
         "icicle_desktop_set_pointer_lock",
         "icicle_desktop_poll_gamepads",
-        // Upscaler (3)
+        // Upscaler (4)
         "icicle_desktop_create_upscaler_context",
         "icicle_desktop_evaluate_upscaler",
+        "icicle_desktop_evaluate_upscaler_bin",
         "icicle_desktop_destroy_upscaler_context",
         // Audio / miniaudio (10)
         "icicle_desktop_audio_create",
@@ -397,6 +481,9 @@ public static unsafe partial class DesktopNativeBindings
     public static partial nint icicle_desktop_get_window_metrics(string windowId);
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int icicle_desktop_get_window_metrics_bin(string windowId, IcicleWindowMetrics* outMetrics);
+
+    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int icicle_desktop_set_window_size(string windowId, int width, int height);
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
@@ -425,6 +512,15 @@ public static unsafe partial class DesktopNativeBindings
 
     [LibraryImport(LibraryName)]
     public static partial nint icicle_desktop_poll_events();
+
+    [LibraryImport(LibraryName)]
+    public static partial int icicle_desktop_poll_events_bin(
+        IcicleDesktopEvent* outBuf,
+        int capacity,
+        byte* outTextBuf,
+        int textCapacity,
+        int* outTextLen,
+        int* outTotalEvents);
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int icicle_desktop_set_ime_state(
@@ -459,6 +555,9 @@ public static unsafe partial class DesktopNativeBindings
         uint vkQueueFamilyIndex,
         ulong vkGetInstanceProcAddr,
         ulong vkGetDeviceProcAddr);
+
+    [LibraryImport(LibraryName)]
+    public static partial int icicle_desktop_evaluate_upscaler_bin(IcicleUpscalerEval* desc);
 
     [LibraryImport(LibraryName)]
     public static partial int icicle_desktop_evaluate_upscaler(
@@ -561,11 +660,17 @@ public static unsafe partial class DesktopNativeBindings
 /// <summary>Reflection-free managed wrapper over <see cref="DesktopNativeBindings"/>.</summary>
 public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
 {
+    private static readonly PollEventsResult EmptyPoll = new([], [], [], []);
+
     private static readonly Lazy<DesktopNativeAddon> Shared = new(() =>
     {
         DesktopNativeBindings.EnsureLoaded();
         return new DesktopNativeAddon();
     });
+
+    private readonly Lock _pollGate = new();
+    private IcicleDesktopEvent[] _eventBuf = new IcicleDesktopEvent[256];
+    private byte[] _textBuf = new byte[4096];
 
     public static DesktopNativeAddon Load() => Shared.Value;
 
@@ -728,18 +833,10 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
 
     public WindowMetricsInfo GetWindowMetrics(string windowId)
     {
-        var ptr = DesktopNativeBindings.icicle_desktop_get_window_metrics(windowId);
-        if (ptr == 0)
+        IcicleWindowMetrics m = default;
+        if (DesktopNativeBindings.icicle_desktop_get_window_metrics_bin(windowId, &m) == 0)
             throw new InvalidOperationException(LastError());
-        var raw = DesktopNativeBindings.ReadTlsString(ptr);
-        using var doc = JsonDocument.Parse(raw);
-        var r = doc.RootElement;
-        return new WindowMetricsInfo(
-            Int(r, "width"),
-            Int(r, "height"),
-            Int(r, "pixelWidth"),
-            Int(r, "pixelHeight"),
-            Double(r, "scaleFactor", 1.0));
+        return new WindowMetricsInfo(m.Width, m.Height, m.PixelWidth, m.PixelHeight, m.ScaleFactor);
     }
 
     public bool SetWindowSize(string windowId, int width, int height) =>
@@ -783,65 +880,140 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
 
     public PollEventsResult PollEvents()
     {
-        var raw = DesktopNativeBindings.ReadTlsString(DesktopNativeBindings.icicle_desktop_poll_events());
-        using var doc = JsonDocument.Parse(raw);
-        var r = doc.RootElement;
-
-        var events = new List<HostInputEvent>();
-        if (r.TryGetProperty("events", out var evArr) && evArr.ValueKind == JsonValueKind.Array)
+        lock (_pollGate)
         {
-            foreach (var e in evArr.EnumerateArray())
+            while (true)
             {
-                var parsed = ParseInputEvent(e);
-                if (parsed is not null) events.Add(parsed);
-            }
-        }
-
-        var resized = new List<WindowResizedEvent>();
-        if (r.TryGetProperty("resized", out var resArr) && resArr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in resArr.EnumerateArray())
-            {
-                resized.Add(new WindowResizedEvent(
-                    Str(item, "window"),
-                    Int(item, "width"),
-                    Int(item, "height"),
-                    Int(item, "pixelWidth"),
-                    Int(item, "pixelHeight"),
-                    Double(item, "scaleFactor", 1.0)));
-            }
-        }
-
-        var dropped = new List<WindowDroppedFilesEvent>();
-        if (r.TryGetProperty("droppedFiles", out var dropArr) && dropArr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in dropArr.EnumerateArray())
-            {
-                var paths = new List<string>();
-                if (item.TryGetProperty("paths", out var pArr) && pArr.ValueKind == JsonValueKind.Array)
+                int textLen = 0;
+                int totalEvents = 0;
+                int count;
+                fixed (IcicleDesktopEvent* pEv = _eventBuf)
+                fixed (byte* pTxt = _textBuf)
                 {
-                    foreach (var p in pArr.EnumerateArray())
-                    {
-                        if (p.ValueKind == JsonValueKind.String && p.GetString() is { } s)
-                            paths.Add(s);
-                    }
+                    count = DesktopNativeBindings.icicle_desktop_poll_events_bin(
+                        pEv, _eventBuf.Length, pTxt, _textBuf.Length, &textLen, &totalEvents);
                 }
-                dropped.Add(new WindowDroppedFilesEvent(Str(item, "window"), paths));
+
+                if (count == 0) return EmptyPoll;
+                if (count > 0)
+                    return DecodeBinaryEvents(_eventBuf.AsSpan(0, count), _textBuf.AsSpan(0, textLen));
+
+                if (totalEvents > _eventBuf.Length)
+                    _eventBuf = new IcicleDesktopEvent[Math.Max(totalEvents, _eventBuf.Length * 2)];
+                if (textLen > _textBuf.Length)
+                    _textBuf = new byte[Math.Max(textLen, _textBuf.Length * 2)];
             }
         }
-
-        var closeReq = new List<string>();
-        if (r.TryGetProperty("closeRequested", out var cArr) && cArr.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in cArr.EnumerateArray())
-            {
-                if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
-                    closeReq.Add(s);
-            }
-        }
-
-        return new PollEventsResult(events, resized, dropped, closeReq);
     }
+
+    /// <summary>Decodes blittable native poll records and their shared UTF-8 string pool into managed events.</summary>
+    public static PollEventsResult DecodeBinaryEvents(
+        ReadOnlySpan<IcicleDesktopEvent> records,
+        ReadOnlySpan<byte> utf8Text)
+    {
+        if (records.IsEmpty) return EmptyPoll;
+
+        List<HostInputEvent>? events = null;
+        List<WindowResizedEvent>? resized = null;
+        List<WindowDroppedFilesEvent>? dropped = null;
+        List<string>? closeReq = null;
+        int currentDropGroup = -1;
+        List<string>? currentDropPaths = null;
+
+        for (var i = 0; i < records.Length; i++)
+        {
+            ref readonly var r = ref records[i];
+            var window = ReadPooledWindow(utf8Text, r.WindowOffset, r.WindowLength);
+            switch ((IcicleDesktopEventKind)r.Kind)
+            {
+                case IcicleDesktopEventKind.Pointer:
+                {
+                    var phase = r.Phase switch
+                    {
+                        1 => PointerPhase.Down,
+                        2 => PointerPhase.Up,
+                        3 => PointerPhase.Cancel,
+                        _ => PointerPhase.Move,
+                    };
+                    var hasDelta = (r.Flags & 1) != 0;
+                    (events ??= []).Add(new PointerInputEvent(
+                        window, phase, r.PointerId, r.X, r.Y, r.Button, r.Buttons,
+                        (InputModifier)r.Modifiers,
+                        hasDelta ? r.Dx : null,
+                        hasDelta ? r.Dy : null));
+                    break;
+                }
+                case IcicleDesktopEventKind.Wheel:
+                    (events ??= []).Add(new WheelInputEvent(
+                        window, r.X, r.Y, r.Dx, r.Dy, (InputModifier)r.Modifiers));
+                    break;
+                case IcicleDesktopEventKind.Key:
+                    (events ??= []).Add(new KeyInputEvent(
+                        window,
+                        r.Phase == 1 ? KeyPhase.Up : KeyPhase.Down,
+                        ReadPooledString(utf8Text, r.Str1Offset, r.Str1Length),
+                        ReadPooledString(utf8Text, r.Str2Offset, r.Str2Length),
+                        (r.Flags & 1) != 0,
+                        (InputModifier)r.Modifiers));
+                    break;
+                case IcicleDesktopEventKind.Text:
+                    (events ??= []).Add(new TextInputEvent(
+                        window,
+                        ReadPooledString(utf8Text, r.Str1Offset, r.Str1Length)));
+                    break;
+                case IcicleDesktopEventKind.Ime:
+                {
+                    var phase = r.Phase switch
+                    {
+                        0 => ImePhase.Start,
+                        1 => ImePhase.Update,
+                        2 => ImePhase.Commit,
+                        _ => ImePhase.Cancel,
+                    };
+                    int? cursor = (r.Flags & 2) != 0 ? r.PointerId : null;
+                    (events ??= []).Add(new ImeInputEvent(
+                        window, phase, ReadPooledString(utf8Text, r.Str1Offset, r.Str1Length), cursor));
+                    break;
+                }
+                case IcicleDesktopEventKind.Focus:
+                    (events ??= []).Add(new FocusInputEvent(window, (r.Flags & 1) != 0));
+                    break;
+                case IcicleDesktopEventKind.Resize:
+                    (resized ??= []).Add(new WindowResizedEvent(
+                        window, r.PointerId, r.Button, r.Buttons, r.Modifiers, r.X));
+                    break;
+                case IcicleDesktopEventKind.DropPath:
+                    if (r.PointerId != currentDropGroup || currentDropPaths is null)
+                    {
+                        currentDropGroup = r.PointerId;
+                        currentDropPaths = [];
+                        (dropped ??= []).Add(new WindowDroppedFilesEvent(window, currentDropPaths));
+                    }
+                    if ((r.Flags & 1) == 0)
+                        currentDropPaths.Add(ReadPooledString(utf8Text, r.Str1Offset, r.Str1Length));
+                    break;
+                case IcicleDesktopEventKind.Close:
+                    (closeReq ??= []).Add(window);
+                    break;
+            }
+        }
+
+        return new PollEventsResult(
+            (IReadOnlyList<HostInputEvent>?)events ?? [],
+            (IReadOnlyList<WindowResizedEvent>?)resized ?? [],
+            (IReadOnlyList<WindowDroppedFilesEvent>?)dropped ?? [],
+            (IReadOnlyList<string>?)closeReq ?? []);
+    }
+
+    private static string ReadPooledWindow(ReadOnlySpan<byte> text, int offset, int length)
+    {
+        if (length <= 0) return "main";
+        var slice = text.Slice(offset, length);
+        return slice.SequenceEqual("main"u8) ? "main" : Encoding.UTF8.GetString(slice);
+    }
+
+    private static string ReadPooledString(ReadOnlySpan<byte> text, int offset, int length) =>
+        length <= 0 ? string.Empty : Encoding.UTF8.GetString(text.Slice(offset, length));
 
     public bool SetImeState(string windowId, HostImeState? state)
     {
@@ -912,34 +1084,37 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
     {
         ArgumentNullException.ThrowIfNull(req);
         var vk = req.Vulkan;
-        var rc = DesktopNativeBindings.icicle_desktop_evaluate_upscaler(
-            contextId,
-            req.RenderWidth,
-            req.RenderHeight,
-            req.DisplayWidth,
-            req.DisplayHeight,
-            req.JitterX,
-            req.JitterY,
-            req.MotionScaleX,
-            req.MotionScaleY,
-            req.DeltaTimeMs,
-            req.PreExposure,
-            req.ExposureScale,
-            req.ResetHistory ? 1 : 0,
-            req.CameraNear,
-            req.CameraFar,
-            req.CameraFovY,
-            req.Sharpness,
-            vk?.ColorImage ?? 0UL,
-            vk?.ColorView ?? 0UL,
-            vk?.DepthImage ?? 0UL,
-            vk?.DepthView ?? 0UL,
-            vk?.MotionImage ?? 0UL,
-            vk?.MotionView ?? 0UL,
-            vk?.ReactiveImage ?? 0UL,
-            vk?.ReactiveView ?? 0UL,
-            vk?.OutputImage ?? 0UL,
-            vk?.OutputView ?? 0UL);
+        var eval = new IcicleUpscalerEval
+        {
+            ContextId = contextId,
+            RenderWidth = req.RenderWidth,
+            RenderHeight = req.RenderHeight,
+            DisplayWidth = req.DisplayWidth,
+            DisplayHeight = req.DisplayHeight,
+            JitterX = req.JitterX,
+            JitterY = req.JitterY,
+            MotionScaleX = req.MotionScaleX,
+            MotionScaleY = req.MotionScaleY,
+            DeltaTimeMs = req.DeltaTimeMs,
+            PreExposure = req.PreExposure,
+            ExposureScale = req.ExposureScale,
+            ResetHistory = req.ResetHistory ? 1 : 0,
+            CameraNear = req.CameraNear,
+            CameraFar = req.CameraFar,
+            CameraFovY = req.CameraFovY,
+            Sharpness = req.Sharpness,
+            ColorImage = vk?.ColorImage ?? 0UL,
+            ColorView = vk?.ColorView ?? 0UL,
+            DepthImage = vk?.DepthImage ?? 0UL,
+            DepthView = vk?.DepthView ?? 0UL,
+            MotionImage = vk?.MotionImage ?? 0UL,
+            MotionView = vk?.MotionView ?? 0UL,
+            ReactiveImage = vk?.ReactiveImage ?? 0UL,
+            ReactiveView = vk?.ReactiveView ?? 0UL,
+            OutputImage = vk?.OutputImage ?? 0UL,
+            OutputView = vk?.OutputView ?? 0UL,
+        };
+        var rc = DesktopNativeBindings.icicle_desktop_evaluate_upscaler_bin(&eval);
         var reason = LastReason();
         return rc < 0
             ? new UpscalerEvaluateResult(false, false, reason)
@@ -1023,58 +1198,6 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
             _ => (UpscaleKind)(-1),
         };
         return (int)kind >= 0;
-    }
-
-    private static HostInputEvent? ParseInputEvent(JsonElement e)
-    {
-        var kind = Str(e, "kind");
-        var window = Str(e, "window", "main");
-        switch (kind)
-        {
-            case "pointer":
-                var pPhase = Str(e, "phase") switch
-                {
-                    "down" => PointerPhase.Down,
-                    "up" => PointerPhase.Up,
-                    "cancel" => PointerPhase.Cancel,
-                    _ => PointerPhase.Move,
-                };
-                double? dx = e.TryGetProperty("dx", out var dxEl) && dxEl.ValueKind == JsonValueKind.Number ? dxEl.GetDouble() : null;
-                double? dy = e.TryGetProperty("dy", out var dyEl) && dyEl.ValueKind == JsonValueKind.Number ? dyEl.GetDouble() : null;
-                return new PointerInputEvent(
-                    window, pPhase, Int(e, "pointerId"),
-                    Double(e, "x"), Double(e, "y"),
-                    Int(e, "button"), Int(e, "buttons"),
-                    (InputModifier)Int(e, "modifiers"),
-                    dx, dy);
-            case "wheel":
-                return new WheelInputEvent(
-                    window,
-                    Double(e, "x"), Double(e, "y"),
-                    Double(e, "dx"), Double(e, "dy"),
-                    (InputModifier)Int(e, "modifiers"));
-            case "key":
-                var kPhase = Str(e, "phase") == "up" ? KeyPhase.Up : KeyPhase.Down;
-                return new KeyInputEvent(
-                    window, kPhase, Str(e, "code"), Str(e, "key"),
-                    Bool(e, "repeat"), (InputModifier)Int(e, "modifiers"));
-            case "text":
-                return new TextInputEvent(window, Str(e, "text"));
-            case "ime":
-                var iPhase = Str(e, "phase") switch
-                {
-                    "start" => ImePhase.Start,
-                    "update" => ImePhase.Update,
-                    "commit" => ImePhase.Commit,
-                    _ => ImePhase.Cancel,
-                };
-                int? cursor = e.TryGetProperty("cursor", out var curEl) && curEl.ValueKind == JsonValueKind.Number ? curEl.GetInt32() : null;
-                return new ImeInputEvent(window, iPhase, Str(e, "text"), cursor);
-            case "focus":
-                return new FocusInputEvent(window, Bool(e, "focused"));
-            default:
-                return null;
-        }
     }
 
     private static string Str(JsonElement e, string name, string fallback = "") =>

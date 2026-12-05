@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.Versioning;
+using System.Text.Json;
 using Icicle.Core;
 using Icicle.Gpu;
 
@@ -39,7 +41,7 @@ public sealed class BrowserHost : IHost, IDisposable
         _bridge = bridge;
         _env = bridge.GetEnvironmentInfo();
         _managedThreads = managedThreads ?? s_managedThreadsSupported;
-        _canBlockOnThread = canBlockOnThread ?? !OperatingSystem.IsBrowser();
+        _canBlockOnThread = canBlockOnThread ?? ResolveCanBlockOnThread(OperatingSystem.IsBrowser(), _env.IsWorker);
         Files = files;
         AssignIds = assignIds;
 
@@ -82,25 +84,29 @@ public sealed class BrowserHost : IHost, IDisposable
     public BrowserEnvironmentInfo Environment => _env;
 
     public string Name => "browser";
+    public bool IsWorker => _env.IsWorker;
     public bool SharedMemory => _env.CrossOriginIsolated;
     public bool Threads => _env.HasWorker && _managedThreads;
     public bool CanBlock => _env.CrossOriginIsolated && _canBlockOnThread;
 
-    private static bool DetectManagedThreads()
+    public static bool ResolveCanBlockOnThread(bool isBrowser, bool isWorker) => !isBrowser || isWorker;
+
+    public static BrowserEnvironmentInfo ParseEnvironmentInfo(string json)
     {
-        if (!OperatingSystem.IsBrowser())
-            return true;
-        try
-        {
-            var probe = new Thread(static () => { });
-            probe.Start();
-            return true;
-        }
-        catch (PlatformNotSupportedException)
-        {
-            return false;
-        }
+        using var doc = JsonDocument.Parse(json);
+        var r = doc.RootElement;
+        return new BrowserEnvironmentInfo(
+            CrossOriginIsolated: r.TryGetProperty("crossOriginIsolated", out var coi) && coi.ValueKind == JsonValueKind.True,
+            HardwareConcurrency: r.TryGetProperty("hardwareConcurrency", out var hc) && hc.TryGetInt32(out var hcv) ? hcv : 1,
+            HasWorker: r.TryGetProperty("hasWorker", out var hw) && hw.ValueKind == JsonValueKind.True,
+            HasGpu: r.TryGetProperty("hasGpu", out var hg) && hg.ValueKind == JsonValueKind.True,
+            TimeOrigin: r.TryGetProperty("timeOrigin", out var to) && to.TryGetDouble(out var tov) ? tov : 0,
+            DevicePixelRatio: r.TryGetProperty("devicePixelRatio", out var dpr) && dpr.TryGetDouble(out var dprv) ? dprv : 1,
+            IsWorker: r.TryGetProperty("isWorker", out var iw) && iw.ValueKind == JsonValueKind.True);
     }
+
+    private static bool DetectManagedThreads() =>
+        !OperatingSystem.IsBrowser() || RuntimeFeature.IsMultithreadingSupported;
     public int CoreBudget => Math.Clamp(_env.HardwareConcurrency, 1, MaxCoreBudget);
     public double? TimeOrigin => _env.TimeOrigin;
     public IHostFiles? Files { get; }

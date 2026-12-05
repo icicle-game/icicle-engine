@@ -257,6 +257,10 @@ public sealed class IoTests : IDisposable
         await Write("node_modules/p/c.scene", "id = \"cccc1aaaaa\"\n");
         await Write("bin/Debug/d.scene", "id = \"dddd1aaaaa\"\n");
         await Write("obj/Debug/e.scene", "id = \"eeee1aaaaa\"\n");
+        var outside = CreateTempDir("icicle-io-scan-outside-");
+        await AtomicFile.WriteWholeAsync(Path.Combine(outside, "ext.scene"), Encoding.UTF8.GetBytes("id = \"xxxx1aaaaa\"\n"));
+        File.CreateSymbolicLink(Path.Combine(dir, "link.scene"), Path.Combine(outside, "ext.scene"));
+        Directory.CreateSymbolicLink(Path.Combine(dir, "link-dir"), outside);
 
         var scanner = new AssetIdScanner(dir);
         Assert.Contains(("a.level", "gate1aaaaa"), scanner.Scan([".scene", ".level"]));
@@ -635,6 +639,24 @@ public sealed class IoTests : IDisposable
         Assert.Equal(200, utf8Res.StatusCode);
         Assert.Equal(utf8Payload, seen[^1].Body);
         Assert.DoesNotContain('\uFFFD', seen[^1].Body);
+
+        // Request bodies exceeding maxBodyBytes are rejected with 413 without calling the handler.
+        Assert.Equal(16 * 1024 * 1024, LocalInspectionHttp.DefaultMaxRequestBodyBytes);
+        var seenCount = seen.Count;
+        var exact = await LocalInspectionHttp.HandleAsync(
+            Req("POST", "/__icicle/rpc", body: new MemoryStream(new byte[16])),
+            handler,
+            maxBodyBytes: 16);
+        Assert.Equal(200, exact.StatusCode);
+        Assert.Equal(seenCount + 1, seen.Count);
+
+        var tooBig = await LocalInspectionHttp.HandleAsync(
+            Req("POST", "/__icicle/rpc", body: new OneByteAtATimeStream(new byte[17])),
+            handler,
+            maxBodyBytes: 16);
+        Assert.Equal(413, tooBig.StatusCode);
+        Assert.Equal("application/json", tooBig.ContentType);
+        Assert.Equal(seenCount + 1, seen.Count);
     }
 
     [Fact]

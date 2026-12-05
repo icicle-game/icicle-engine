@@ -87,8 +87,13 @@ internal abstract class BrowserGpuObject(IBrowserBridge bridge, int handle, stri
         set
         {
             _label = value ?? string.Empty;
-            if (_handle != 0) Bridge.GpuSetLabel(_handle, _label);
+            if (_handle != 0) OnLabelChanged(_handle, _label);
         }
+    }
+
+    protected virtual void OnLabelChanged(int handle, string label)
+    {
+        if (handle > 0) Bridge.GpuSetLabel(handle, label);
     }
 
     protected int RequireHandle()
@@ -101,7 +106,7 @@ internal abstract class BrowserGpuObject(IBrowserBridge bridge, int handle, stri
     public virtual void Dispose()
     {
         var h = Interlocked.Exchange(ref _handle, 0);
-        if (h != 0) Bridge.GpuRelease(h);
+        if (h > 0) Bridge.GpuRelease(h);
     }
 }
 
@@ -149,6 +154,7 @@ public sealed class BrowserGpuDevice : IGpuDevice
     private readonly IBrowserBridge _bridge;
     private readonly BrowserGpuQueue _queue;
     private readonly Task<GpuDeviceLostInfo> _lost;
+    private BrowserCommandStream? _reusableStream;
     private int _handle;
     private string _label;
 
@@ -321,18 +327,27 @@ public sealed class BrowserGpuDevice : IGpuDevice
         }
     }
 
+    internal BrowserCommandStream RentCommandStream() =>
+        Interlocked.Exchange(ref _reusableStream, null) ?? new BrowserCommandStream();
+
+    internal void ReturnCommandStream(BrowserCommandStream stream)
+    {
+        stream.Reset();
+        Interlocked.Exchange(ref _reusableStream, stream);
+    }
+
     public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null)
     {
         var label = descriptor?.Label ?? string.Empty;
         var h = _bridge.GpuDeviceCreateCommandEncoder(RequireHandle(), label);
-        return new BrowserGpuCommandEncoder(_bridge, h, label);
+        return new BrowserGpuCommandEncoder(_bridge, this, RentCommandStream(), h, label);
     }
 
     public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
         var h = _bridge.GpuDeviceCreateRenderBundleEncoder(RequireHandle(), BrowserGpuJson.WriteRenderBundleEncoderDescriptor(descriptor));
-        return new BrowserGpuRenderBundleEncoder(_bridge, h, descriptor.Label);
+        return new BrowserGpuRenderBundleEncoder(_bridge, this, RentCommandStream(), h, descriptor.Label);
     }
 
     public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor)
@@ -427,7 +442,7 @@ internal sealed class BrowserGpuQueue(
     {
         ObjectDisposedException.ThrowIf(_handle == 0, this);
         var bufHandle = GpuUnwrap.Unwrap<BrowserGpuBuffer>(buffer).Handle;
-        bridge.GpuQueueWriteBuffer(_handle, bufHandle, bufferOffset, data.ToArray());
+        bridge.GpuQueueWriteBuffer(_handle, bufHandle, bufferOffset, data);
     }
 
     public void WriteTexture(
@@ -439,7 +454,7 @@ internal sealed class BrowserGpuQueue(
         ObjectDisposedException.ThrowIf(_handle == 0, this);
         var texHandle = GpuUnwrap.Unwrap<BrowserGpuTexture>(destination.Texture).Handle;
         var json = BrowserGpuJson.WriteQueueWriteTexture(texHandle, destination, dataLayout, size);
-        bridge.GpuQueueWriteTexture(_handle, json, data.ToArray());
+        bridge.GpuQueueWriteTexture(_handle, json, data);
     }
 
     public async Task OnSubmittedWorkDoneAsync()
@@ -649,29 +664,49 @@ internal sealed class BrowserGpuQuerySet(IBrowserBridge bridge, int handle, GpuQ
     }
 }
 
-internal sealed class BrowserGpuCommandEncoder(IBrowserBridge bridge, int handle, string label)
+internal sealed class BrowserGpuCommandEncoder(
+    IBrowserBridge bridge,
+    BrowserGpuDevice device,
+    BrowserCommandStream stream,
+    int handle,
+    string label)
     : BrowserGpuObject(bridge, handle, label), IGpuCommandEncoder
 {
+    private BrowserCommandStream? _stream = stream;
+
+    private BrowserCommandStream RequireStream()
+    {
+        var s = _stream;
+        ObjectDisposedException.ThrowIf(s is null, this);
+        return s;
+    }
+
     public IGpuRenderPassEncoder BeginRenderPass(GpuRenderPassDescriptor descriptor)
     {
         ArgumentNullException.ThrowIfNull(descriptor);
+        var h = RequireHandle();
+        var s = RequireStream();
         var json = BrowserGpuJson.WriteRenderPassDescriptor(
             descriptor,
             static v => GpuUnwrap.Unwrap<BrowserGpuTextureView>(v).Handle,
             static q => GpuUnwrap.Unwrap<BrowserGpuQuerySet>(q).Handle);
-        return new BrowserGpuRenderPassEncoder(Bridge, Bridge.GpuEncoderBeginRenderPass(RequireHandle(), json), descriptor.Label);
+        var slot = s.WriteBeginRenderPass(h, json);
+        return new BrowserGpuRenderPassEncoder(Bridge, s, slot, descriptor.Label);
     }
 
     public IGpuComputePassEncoder BeginComputePass(GpuComputePassDescriptor? descriptor = null)
     {
+        var h = RequireHandle();
+        var s = RequireStream();
         var json = BrowserGpuJson.WriteComputePassDescriptor(
             descriptor,
             static q => GpuUnwrap.Unwrap<BrowserGpuQuerySet>(q).Handle);
-        return new BrowserGpuComputePassEncoder(Bridge, Bridge.GpuEncoderBeginComputePass(RequireHandle(), json), descriptor?.Label ?? string.Empty);
+        var slot = s.WriteBeginComputePass(h, json);
+        return new BrowserGpuComputePassEncoder(Bridge, s, slot, descriptor?.Label ?? string.Empty);
     }
 
     public void CopyBufferToBuffer(IGpuBuffer source, ulong sourceOffset, IGpuBuffer destination, ulong destinationOffset, ulong size) =>
-        Bridge.GpuEncoderCopyBufferToBuffer(
+        RequireStream().WriteCopyBufferToBuffer(
             RequireHandle(),
             GpuUnwrap.Unwrap<BrowserGpuBuffer>(source).Handle,
             sourceOffset,
@@ -680,7 +715,7 @@ internal sealed class BrowserGpuCommandEncoder(IBrowserBridge bridge, int handle
             size);
 
     public void CopyBufferToTexture(in GpuTexelCopyBufferInfo source, in GpuTexelCopyTextureInfo destination, GpuExtent3D copySize) =>
-        Bridge.GpuEncoderCopyBufferToTexture(
+        RequireStream().WriteCopyBufferToTexture(
             RequireHandle(),
             BrowserGpuJson.WriteCopyBufferToTexture(
                 GpuUnwrap.Unwrap<BrowserGpuBuffer>(source.Buffer).Handle, source,
@@ -688,7 +723,7 @@ internal sealed class BrowserGpuCommandEncoder(IBrowserBridge bridge, int handle
                 copySize));
 
     public void CopyTextureToBuffer(in GpuTexelCopyTextureInfo source, in GpuTexelCopyBufferInfo destination, GpuExtent3D copySize) =>
-        Bridge.GpuEncoderCopyTextureToBuffer(
+        RequireStream().WriteCopyTextureToBuffer(
             RequireHandle(),
             BrowserGpuJson.WriteCopyTextureToBuffer(
                 GpuUnwrap.Unwrap<BrowserGpuTexture>(source.Texture).Handle, source,
@@ -696,7 +731,7 @@ internal sealed class BrowserGpuCommandEncoder(IBrowserBridge bridge, int handle
                 copySize));
 
     public void CopyTextureToTexture(in GpuTexelCopyTextureInfo source, in GpuTexelCopyTextureInfo destination, GpuExtent3D copySize) =>
-        Bridge.GpuEncoderCopyTextureToTexture(
+        RequireStream().WriteCopyTextureToTexture(
             RequireHandle(),
             BrowserGpuJson.WriteCopyTextureToTexture(
                 GpuUnwrap.Unwrap<BrowserGpuTexture>(source.Texture).Handle, source,
@@ -704,145 +739,205 @@ internal sealed class BrowserGpuCommandEncoder(IBrowserBridge bridge, int handle
                 copySize));
 
     public void ClearBuffer(IGpuBuffer buffer, ulong offset = 0, ulong? size = null) =>
-        Bridge.GpuEncoderClearBuffer(
+        RequireStream().WriteClearBuffer(
             RequireHandle(),
             GpuUnwrap.Unwrap<BrowserGpuBuffer>(buffer).Handle,
             offset,
             size.HasValue ? (double)size.Value : -1.0);
 
     public void ResolveQuerySet(IGpuQuerySet querySet, uint firstQuery, uint queryCount, IGpuBuffer destination, ulong destinationOffset) =>
-        Bridge.GpuEncoderResolveQuerySet(
+        RequireStream().WriteResolveQuerySet(
             RequireHandle(),
             GpuUnwrap.Unwrap<BrowserGpuQuerySet>(querySet).Handle,
-            unchecked((int)firstQuery),
-            unchecked((int)queryCount),
+            firstQuery,
+            queryCount,
             GpuUnwrap.Unwrap<BrowserGpuBuffer>(destination).Handle,
             destinationOffset);
 
-    public void PushDebugGroup(string groupLabel) => Bridge.GpuEncoderPushDebugGroup(RequireHandle(), groupLabel);
-    public void PopDebugGroup() => Bridge.GpuEncoderPopDebugGroup(RequireHandle());
-    public void InsertDebugMarker(string markerLabel) => Bridge.GpuEncoderInsertDebugMarker(RequireHandle(), markerLabel);
+    public void PushDebugGroup(string groupLabel) => RequireStream().WritePushDebugGroup(RequireHandle(), groupLabel);
+    public void PopDebugGroup() => RequireStream().WritePopDebugGroup(RequireHandle());
+    public void InsertDebugMarker(string markerLabel) => RequireStream().WriteInsertDebugMarker(RequireHandle(), markerLabel);
 
     public IGpuCommandBuffer Finish(GpuCommandBufferDescriptor? descriptor = null)
     {
+        var h = RequireHandle();
+        var s = Interlocked.Exchange(ref _stream, null);
+        if (s is not null)
+        {
+            try
+            {
+                if (!s.IsEmpty)
+                    Bridge.GpuReplayCommands(s.WrittenSpan);
+            }
+            finally
+            {
+                device.ReturnCommandStream(s);
+            }
+        }
         var label = descriptor?.Label ?? string.Empty;
-        return new BrowserGpuCommandBuffer(Bridge, Bridge.GpuEncoderFinish(RequireHandle(), label), label);
+        return new BrowserGpuCommandBuffer(Bridge, Bridge.GpuEncoderFinish(h, label), label);
+    }
+
+    public override void Dispose()
+    {
+        var s = Interlocked.Exchange(ref _stream, null);
+        if (s is not null) device.ReturnCommandStream(s);
+        base.Dispose();
     }
 }
 
-internal sealed class BrowserGpuRenderPassEncoder(IBrowserBridge bridge, int handle, string label)
+internal sealed class BrowserGpuRenderPassEncoder(IBrowserBridge bridge, BrowserCommandStream stream, int handle, string label)
     : BrowserGpuObject(bridge, handle, label), IGpuRenderPassEncoder
 {
+    protected override void OnLabelChanged(int handle, string label) => stream.WriteSetLabel(handle, label);
+
     public void SetPipeline(IGpuRenderPipeline pipeline) =>
-        Bridge.GpuPassSetPipeline(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuRenderPipeline>(pipeline).Handle);
+        stream.WriteSetPipeline(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuRenderPipeline>(pipeline).Handle);
 
     public void SetBindGroup(uint index, IGpuBindGroup bindGroup, ReadOnlySpan<uint> dynamicOffsets = default) =>
-        Bridge.GpuPassSetBindGroup(RequireHandle(), unchecked((int)index), GpuUnwrap.Unwrap<BrowserGpuBindGroup>(bindGroup).Handle, BrowserWebGpu.ToIntArray(dynamicOffsets));
+        stream.WriteSetBindGroup(RequireHandle(), index, GpuUnwrap.Unwrap<BrowserGpuBindGroup>(bindGroup).Handle, dynamicOffsets);
 
     public void SetVertexBuffer(uint slot, IGpuBuffer buffer, ulong offset = 0, ulong? size = null) =>
-        Bridge.GpuPassSetVertexBuffer(RequireHandle(), unchecked((int)slot), GpuUnwrap.Unwrap<BrowserGpuBuffer>(buffer).Handle, offset, size.HasValue ? (double)size.Value : -1.0);
+        stream.WriteSetVertexBuffer(RequireHandle(), slot, GpuUnwrap.Unwrap<BrowserGpuBuffer>(buffer).Handle, offset, size.HasValue ? (double)size.Value : -1.0);
 
     public void SetIndexBuffer(IGpuBuffer buffer, GpuIndexFormat indexFormat, ulong offset = 0, ulong? size = null) =>
-        Bridge.GpuPassSetIndexBuffer(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuBuffer>(buffer).Handle, indexFormat.ToWebGpuString(), offset, size.HasValue ? (double)size.Value : -1.0);
+        stream.WriteSetIndexBuffer(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuBuffer>(buffer).Handle, indexFormat, offset, size.HasValue ? (double)size.Value : -1.0);
 
     public void SetViewport(float x, float y, float width, float height, float minDepth, float maxDepth) =>
-        Bridge.GpuRpSetViewport(RequireHandle(), x, y, width, height, minDepth, maxDepth);
+        stream.WriteSetViewport(RequireHandle(), x, y, width, height, minDepth, maxDepth);
 
     public void SetScissorRect(uint x, uint y, uint width, uint height) =>
-        Bridge.GpuRpSetScissorRect(RequireHandle(), unchecked((int)x), unchecked((int)y), unchecked((int)width), unchecked((int)height));
+        stream.WriteSetScissorRect(RequireHandle(), x, y, width, height);
 
     public void SetBlendConstant(GpuColor color) =>
-        Bridge.GpuRpSetBlendConstant(RequireHandle(), color.R, color.G, color.B, color.A);
+        stream.WriteSetBlendConstant(RequireHandle(), color.R, color.G, color.B, color.A);
 
     public void SetStencilReference(uint reference) =>
-        Bridge.GpuRpSetStencilReference(RequireHandle(), unchecked((int)reference));
+        stream.WriteSetStencilReference(RequireHandle(), reference);
 
     public void Draw(uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0) =>
-        Bridge.GpuPassDraw(RequireHandle(), unchecked((int)vertexCount), unchecked((int)instanceCount), unchecked((int)firstVertex), unchecked((int)firstInstance));
+        stream.WriteDraw(RequireHandle(), vertexCount, instanceCount, firstVertex, firstInstance);
 
     public void DrawIndexed(uint indexCount, uint instanceCount = 1, uint firstIndex = 0, int baseVertex = 0, uint firstInstance = 0) =>
-        Bridge.GpuPassDrawIndexed(RequireHandle(), unchecked((int)indexCount), unchecked((int)instanceCount), unchecked((int)firstIndex), baseVertex, unchecked((int)firstInstance));
+        stream.WriteDrawIndexed(RequireHandle(), indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
 
     public void DrawIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset) =>
-        Bridge.GpuRpDrawIndirect(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuBuffer>(indirectBuffer).Handle, indirectOffset);
+        stream.WriteDrawIndirect(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuBuffer>(indirectBuffer).Handle, indirectOffset);
 
     public void DrawIndexedIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset) =>
-        Bridge.GpuRpDrawIndexedIndirect(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuBuffer>(indirectBuffer).Handle, indirectOffset);
+        stream.WriteDrawIndexedIndirect(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuBuffer>(indirectBuffer).Handle, indirectOffset);
 
     public void MultiDrawIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset, uint maxDrawCount, IGpuBuffer? drawCountBuffer = null, ulong drawCountBufferOffset = 0) =>
-        Bridge.GpuRpMultiDrawIndirect(
+        stream.WriteMultiDrawIndirect(
             RequireHandle(),
             GpuUnwrap.Unwrap<BrowserGpuBuffer>(indirectBuffer).Handle,
             indirectOffset,
-            unchecked((int)maxDrawCount),
+            maxDrawCount,
             drawCountBuffer is null ? 0 : GpuUnwrap.Unwrap<BrowserGpuBuffer>(drawCountBuffer).Handle,
             drawCountBufferOffset);
 
     public void MultiDrawIndexedIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset, uint maxDrawCount, IGpuBuffer? drawCountBuffer = null, ulong drawCountBufferOffset = 0) =>
-        Bridge.GpuRpMultiDrawIndexedIndirect(
+        stream.WriteMultiDrawIndexedIndirect(
             RequireHandle(),
             GpuUnwrap.Unwrap<BrowserGpuBuffer>(indirectBuffer).Handle,
             indirectOffset,
-            unchecked((int)maxDrawCount),
+            maxDrawCount,
             drawCountBuffer is null ? 0 : GpuUnwrap.Unwrap<BrowserGpuBuffer>(drawCountBuffer).Handle,
             drawCountBufferOffset);
 
     public void ExecuteBundles(ReadOnlySpan<IGpuRenderBundle> bundles)
     {
-        var ids = new int[bundles.Length];
+        Span<int> ids = bundles.Length <= 64 ? stackalloc int[bundles.Length] : new int[bundles.Length];
         for (var i = 0; i < bundles.Length; i++)
             ids[i] = GpuUnwrap.Unwrap<BrowserGpuRenderBundle>(bundles[i]).Handle;
-        Bridge.GpuRpExecuteBundles(RequireHandle(), ids);
+        stream.WriteExecuteBundles(RequireHandle(), ids);
     }
 
-    public void BeginOcclusionQuery(uint queryIndex) => Bridge.GpuRpBeginOcclusionQuery(RequireHandle(), unchecked((int)queryIndex));
-    public void EndOcclusionQuery() => Bridge.GpuRpEndOcclusionQuery(RequireHandle());
-    public void End() => Bridge.GpuPassEnd(RequireHandle());
+    public void BeginOcclusionQuery(uint queryIndex) => stream.WriteBeginOcclusionQuery(RequireHandle(), queryIndex);
+    public void EndOcclusionQuery() => stream.WriteEndOcclusionQuery(RequireHandle());
+    public void End() => stream.WriteEndPass(RequireHandle());
 }
 
-internal sealed class BrowserGpuComputePassEncoder(IBrowserBridge bridge, int handle, string label)
+internal sealed class BrowserGpuComputePassEncoder(IBrowserBridge bridge, BrowserCommandStream stream, int handle, string label)
     : BrowserGpuObject(bridge, handle, label), IGpuComputePassEncoder
 {
+    protected override void OnLabelChanged(int handle, string label) => stream.WriteSetLabel(handle, label);
+
     public void SetPipeline(IGpuComputePipeline pipeline) =>
-        Bridge.GpuPassSetPipeline(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuComputePipeline>(pipeline).Handle);
+        stream.WriteSetPipeline(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuComputePipeline>(pipeline).Handle);
 
     public void SetBindGroup(uint index, IGpuBindGroup bindGroup, ReadOnlySpan<uint> dynamicOffsets = default) =>
-        Bridge.GpuPassSetBindGroup(RequireHandle(), unchecked((int)index), GpuUnwrap.Unwrap<BrowserGpuBindGroup>(bindGroup).Handle, BrowserWebGpu.ToIntArray(dynamicOffsets));
+        stream.WriteSetBindGroup(RequireHandle(), index, GpuUnwrap.Unwrap<BrowserGpuBindGroup>(bindGroup).Handle, dynamicOffsets);
 
     public void DispatchWorkgroups(uint workgroupCountX, uint workgroupCountY = 1, uint workgroupCountZ = 1) =>
-        Bridge.GpuCpDispatch(RequireHandle(), unchecked((int)workgroupCountX), unchecked((int)workgroupCountY), unchecked((int)workgroupCountZ));
+        stream.WriteDispatchWorkgroups(RequireHandle(), workgroupCountX, workgroupCountY, workgroupCountZ);
 
     public void DispatchWorkgroupsIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset) =>
-        Bridge.GpuCpDispatchIndirect(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuBuffer>(indirectBuffer).Handle, indirectOffset);
+        stream.WriteDispatchWorkgroupsIndirect(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuBuffer>(indirectBuffer).Handle, indirectOffset);
 
-    public void End() => Bridge.GpuPassEnd(RequireHandle());
+    public void End() => stream.WriteEndPass(RequireHandle());
 }
 
-internal sealed class BrowserGpuRenderBundleEncoder(IBrowserBridge bridge, int handle, string label)
+internal sealed class BrowserGpuRenderBundleEncoder(
+    IBrowserBridge bridge,
+    BrowserGpuDevice device,
+    BrowserCommandStream stream,
+    int handle,
+    string label)
     : BrowserGpuObject(bridge, handle, label), IGpuRenderBundleEncoder
 {
+    private BrowserCommandStream? _stream = stream;
+
+    private BrowserCommandStream RequireStream()
+    {
+        var s = _stream;
+        ObjectDisposedException.ThrowIf(s is null, this);
+        return s;
+    }
+
     public void SetPipeline(IGpuRenderPipeline pipeline) =>
-        Bridge.GpuPassSetPipeline(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuRenderPipeline>(pipeline).Handle);
+        RequireStream().WriteSetPipeline(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuRenderPipeline>(pipeline).Handle);
 
     public void SetBindGroup(uint index, IGpuBindGroup bindGroup, ReadOnlySpan<uint> dynamicOffsets = default) =>
-        Bridge.GpuPassSetBindGroup(RequireHandle(), unchecked((int)index), GpuUnwrap.Unwrap<BrowserGpuBindGroup>(bindGroup).Handle, BrowserWebGpu.ToIntArray(dynamicOffsets));
+        RequireStream().WriteSetBindGroup(RequireHandle(), index, GpuUnwrap.Unwrap<BrowserGpuBindGroup>(bindGroup).Handle, dynamicOffsets);
 
     public void SetVertexBuffer(uint slot, IGpuBuffer buffer, ulong offset = 0, ulong? size = null) =>
-        Bridge.GpuPassSetVertexBuffer(RequireHandle(), unchecked((int)slot), GpuUnwrap.Unwrap<BrowserGpuBuffer>(buffer).Handle, offset, size.HasValue ? (double)size.Value : -1.0);
+        RequireStream().WriteSetVertexBuffer(RequireHandle(), slot, GpuUnwrap.Unwrap<BrowserGpuBuffer>(buffer).Handle, offset, size.HasValue ? (double)size.Value : -1.0);
 
     public void SetIndexBuffer(IGpuBuffer buffer, GpuIndexFormat indexFormat, ulong offset = 0, ulong? size = null) =>
-        Bridge.GpuPassSetIndexBuffer(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuBuffer>(buffer).Handle, indexFormat.ToWebGpuString(), offset, size.HasValue ? (double)size.Value : -1.0);
+        RequireStream().WriteSetIndexBuffer(RequireHandle(), GpuUnwrap.Unwrap<BrowserGpuBuffer>(buffer).Handle, indexFormat, offset, size.HasValue ? (double)size.Value : -1.0);
 
     public void Draw(uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0) =>
-        Bridge.GpuPassDraw(RequireHandle(), unchecked((int)vertexCount), unchecked((int)instanceCount), unchecked((int)firstVertex), unchecked((int)firstInstance));
+        RequireStream().WriteDraw(RequireHandle(), vertexCount, instanceCount, firstVertex, firstInstance);
 
     public void DrawIndexed(uint indexCount, uint instanceCount = 1, uint firstIndex = 0, int baseVertex = 0, uint firstInstance = 0) =>
-        Bridge.GpuPassDrawIndexed(RequireHandle(), unchecked((int)indexCount), unchecked((int)instanceCount), unchecked((int)firstIndex), baseVertex, unchecked((int)firstInstance));
+        RequireStream().WriteDrawIndexed(RequireHandle(), indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
 
     public IGpuRenderBundle Finish(GpuRenderBundleDescriptor? descriptor = null)
     {
+        var h = RequireHandle();
+        var s = Interlocked.Exchange(ref _stream, null);
+        if (s is not null)
+        {
+            try
+            {
+                if (!s.IsEmpty)
+                    Bridge.GpuReplayCommands(s.WrittenSpan);
+            }
+            finally
+            {
+                device.ReturnCommandStream(s);
+            }
+        }
         var label = descriptor?.Label ?? string.Empty;
-        return new BrowserGpuRenderBundle(Bridge, Bridge.GpuRbeFinish(RequireHandle(), label), label);
+        return new BrowserGpuRenderBundle(Bridge, Bridge.GpuRbeFinish(h, label), label);
+    }
+
+    public override void Dispose()
+    {
+        var s = Interlocked.Exchange(ref _stream, null);
+        if (s is not null) device.ReturnCommandStream(s);
+        base.Dispose();
     }
 }
 
@@ -916,14 +1011,21 @@ public sealed class BrowserPresentationTarget : IPresentationTarget, IDisposable
         Format = format;
         if (metrics.ContextHandle != 0)
             _context = new BrowserGpuCanvasContext(bridge, metrics.ContextHandle, ownsHandle: false);
+        _bridge.CanvasSetResizeCallback(windowId, UpdateCachedMetrics);
     }
 
     public string WindowId { get; }
     public IGpuCanvasContext? CanvasContext => _context;
-    public uint Width => RefreshMetrics().Width;
+    public uint Width => _metrics.Width;
     public uint Height => _metrics.Height;
     public float ScaleFactor => _metrics.ScaleFactor;
     public GpuTextureFormat Format { get; }
+
+    private void UpdateCachedMetrics(BrowserCanvasMetrics metrics)
+    {
+        if (!_disposed)
+            _metrics = metrics;
+    }
 
     public static float ComputeScaleFactor(uint canvasWidth, double shownWidth, double devicePixelRatio = 1.0)
     {
@@ -974,7 +1076,17 @@ public sealed class BrowserPresentationTarget : IPresentationTarget, IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_context is null)
             throw new GpuException($"Window \"{WindowId}\" has no WebGPU canvas context.");
-        return _context.GetCurrentTexture();
+        var tex = _context.GetCurrentTexture();
+        if (tex.Width != _metrics.Width || tex.Height != _metrics.Height)
+        {
+            _metrics = _metrics with
+            {
+                Width = tex.Width,
+                Height = tex.Height,
+                ScaleFactor = ComputeScaleFactor(tex.Width, _metrics.ShownWidth, _metrics.DevicePixelRatio),
+            };
+        }
+        return tex;
     }
 
     public void Present() => _context?.Present();
@@ -983,6 +1095,7 @@ public sealed class BrowserPresentationTarget : IPresentationTarget, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _bridge.CanvasSetResizeCallback(WindowId, null);
         _context?.Dispose();
         _context = null;
         _bridge.CanvasDetach(WindowId);

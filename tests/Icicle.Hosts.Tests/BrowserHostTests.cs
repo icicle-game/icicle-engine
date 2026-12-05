@@ -122,14 +122,15 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public void JsBridgeModuleIsEmbeddedInAssembly()
+    public void JsBridgeModuleIsCopiedToOutputWithoutDuplicateEmbedding()
     {
         var asm = typeof(BrowserHost).Assembly;
-        using var stream = asm.GetManifestResourceStream("Icicle.Host.Browser.icicle-browser.js");
-        Assert.NotNull(stream);
-        using var reader = new StreamReader(stream!, Encoding.UTF8);
-        var text = reader.ReadToEnd();
+        Assert.Null(asm.GetManifestResourceStream("Icicle.Host.Browser.icicle-browser.js"));
+        var jsPath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "icicle-browser.js");
+        Assert.True(File.Exists(jsPath), $"Expected canonical icicle-browser.js at {jsPath}");
+        var text = File.ReadAllText(jsPath, Encoding.UTF8);
         Assert.Contains("gpuRequestAdapter", text, StringComparison.Ordinal);
+        Assert.Contains("gpuReplayCommands", text, StringComparison.Ordinal);
         Assert.Contains("textProbeFace", text, StringComparison.Ordinal);
         Assert.Contains("icicle.save:", text, StringComparison.Ordinal);
         Assert.Contains("panningModel = \"HRTF\"", text, StringComparison.Ordinal);
@@ -336,6 +337,16 @@ public sealed class BrowserHostTests
         enc.ResolveQuerySet(qs, 0, 2, mapped, 0);
         using var cmd = enc.Finish();
 
+        // ReadBufferAsync copy, render bundle, and full multi-pass frame encoder each flush in a single binary replay call.
+        Assert.Equal(3, bridge.ReplayedCommandBatches.Count);
+        var frameOps = BrowserCommandStream.Decode(bridge.ReplayedCommandBatches[^1]);
+        Assert.Contains(frameOps, c => c.Opcode == BrowserGpuOpcode.BeginRenderPass);
+        Assert.Contains(frameOps, c => c.Opcode == BrowserGpuOpcode.Draw && c.U0 == 3);
+        Assert.Contains(frameOps, c => c.Opcode == BrowserGpuOpcode.DrawIndexed && c.U0 == 3);
+        Assert.Contains(frameOps, c => c.Opcode == BrowserGpuOpcode.BeginComputePass);
+        Assert.Contains(frameOps, c => c.Opcode == BrowserGpuOpcode.DispatchWorkgroups && c.U0 == 4 && c.U1 == 2);
+        Assert.Contains(frameOps, c => c.Opcode == BrowserGpuOpcode.ResolveQuerySet);
+
         bridge.PendingGpuErrors.Add("""{"type":"out-of-memory","message":"oom"}""");
         session.Device.Queue.Submit([cmd]);
         Assert.Single(receivedErrors);
@@ -456,15 +467,16 @@ public sealed class BrowserHostTests
 
         audio.LoadClip(1, new byte[] { 1, 2, 3 }, AudioFormat.Wav);
         audio.PlayVoice(10, new AudioVoiceParams(1, 0.75f, 1.2f, true, 0.5f, true, (1, 2, 3), 2f, 50f, 1.5f));
-        using (var doc = JsonDocument.Parse(bridge.LastAudioPlayJson))
-        {
-            Assert.Equal(1, doc.RootElement.GetProperty("clipId").GetInt32());
-            Assert.True(doc.RootElement.GetProperty("spatial").GetBoolean());
-            Assert.Equal(2.0, doc.RootElement.GetProperty("position")[1].GetDouble(), 4);
-        }
+        Assert.Equal(1, bridge.LastAudioPlay.ClipId);
+        Assert.True(bridge.LastAudioPlay.Spatial);
+        Assert.Equal(2f, bridge.LastAudioPlay.PosY, 4);
+        Assert.Equal(0.75f, bridge.LastAudioPlay.Gain, 4);
+        Assert.Equal(50f, bridge.LastAudioPlay.MaxDistance, 4);
 
         audio.UpdateVoice(10, new AudioVoiceUpdate(0.5f, 1f, false, true, (4, 5, 6)));
+        Assert.True(float.IsNaN(bridge.LastAudioUpdateRefDistance));
         audio.SetListener(new AudioListenerPose((0, 1, 2), (0, 0, -1), (0, 1, 0), 0.9f));
+        Assert.Equal(0.9f, bridge.LastAudioListenerGain, 4);
         audio.Resume();
         audio.StopVoice(10);
         audio.UnloadClip(1);
@@ -760,6 +772,223 @@ public sealed class BrowserHostTests
         Assert.NotEmpty(glyphs);
     }
 
+    [Fact]
+    public void BrowserCommandStreamRoundTripsAllBatchableOpcodes()
+    {
+        var stream = new BrowserCommandStream(initialCapacity: 16);
+        var rp = stream.WriteBeginRenderPass(10, "{\"label\":\"rp\"}");
+        Assert.Equal(-1, rp);
+        stream.WriteSetPipeline(rp, 20);
+        stream.WriteSetBindGroup(rp, 1, 21, [64u, 128u]);
+        stream.WriteSetVertexBuffer(rp, 0, 22, 16, 256);
+        stream.WriteSetVertexBuffer(rp, 1, 23, 0, -1);
+        stream.WriteSetIndexBuffer(rp, 24, GpuIndexFormat.Uint32, 8, -1);
+        stream.WriteSetViewport(rp, 1f, 2f, 800f, 600f, 0f, 1f);
+        stream.WriteSetScissorRect(rp, 4, 8, 400, 300);
+        stream.WriteSetBlendConstant(rp, 0.25, 0.5, 0.75, 1.0);
+        stream.WriteSetStencilReference(rp, 7);
+        stream.WriteDraw(rp, 36, 2, 3, 1);
+        stream.WriteDrawIndexed(rp, 12, 4, 2, -5, 3);
+        stream.WriteDrawIndirect(rp, 25, 32);
+        stream.WriteDrawIndexedIndirect(rp, 26, 64);
+        stream.WriteMultiDrawIndirect(rp, 27, 16, 8, 28, 4);
+        stream.WriteMultiDrawIndexedIndirect(rp, 29, 32, 16, 0, 0);
+        stream.WriteExecuteBundles(rp, [30, 31]);
+        stream.WriteBeginOcclusionQuery(rp, 2);
+        stream.WriteEndOcclusionQuery(rp);
+        stream.WriteSetLabel(rp, "renamed");
+        stream.WriteEndPass(rp);
+
+        var cp = stream.WriteBeginComputePass(10, "{\"label\":\"cp\"}");
+        Assert.Equal(-2, cp);
+        stream.WriteSetPipeline(cp, 40);
+        stream.WriteSetBindGroup(cp, 0, 41, []);
+        stream.WriteDispatchWorkgroups(cp, 8, 4, 2);
+        stream.WriteDispatchWorkgroupsIndirect(cp, 42, 128);
+        stream.WriteEndPass(cp);
+
+        stream.WriteCopyBufferToBuffer(10, 50, 12, 51, 24, 96);
+        stream.WriteCopyBufferToTexture(10, "{\"a\":1}");
+        stream.WriteCopyTextureToBuffer(10, "{\"b\":2}");
+        stream.WriteCopyTextureToTexture(10, "{\"c\":3}");
+        stream.WriteClearBuffer(10, 52, 4, 64);
+        stream.WriteResolveQuerySet(10, 53, 0, 4, 54, 16);
+        stream.WritePushDebugGroup(10, "frame");
+        stream.WriteInsertDebugMarker(10, "mark");
+        stream.WritePopDebugGroup(10);
+
+        var decoded = BrowserCommandStream.Decode(stream.WrittenSpan);
+        Assert.Equal(36, decoded.Count);
+        Assert.Equal(BrowserGpuOpcode.BeginRenderPass, decoded[0].Opcode);
+        Assert.Equal(-1, decoded[0].Target);
+        Assert.Equal(10, decoded[0].HandleA);
+        Assert.Equal("{\"label\":\"rp\"}", decoded[0].Text);
+
+        Assert.Equal(BrowserGpuOpcode.SetBindGroup, decoded[2].Opcode);
+        Assert.Equal([64u, 128u], decoded[2].UIntArgs!);
+
+        Assert.Equal(BrowserGpuOpcode.SetIndexBuffer, decoded[5].Opcode);
+        Assert.Equal(1u, decoded[5].U0); // uint32
+        Assert.Equal(8.0, decoded[5].D0);
+        Assert.Equal(-1.0, decoded[5].D1);
+
+        Assert.Equal(BrowserGpuOpcode.SetViewport, decoded[6].Opcode);
+        Assert.Equal(800f, decoded[6].F2);
+
+        Assert.Equal(BrowserGpuOpcode.DrawIndexed, decoded[11].Opcode);
+        Assert.Equal(12u, decoded[11].U0);
+        Assert.Equal(-5, decoded[11].HandleA);
+
+        Assert.Equal(BrowserGpuOpcode.ExecuteBundles, decoded[16].Opcode);
+        Assert.Equal([30, 31], decoded[16].IntArgs!);
+
+        Assert.Equal(BrowserGpuOpcode.SetLabel, decoded[19].Opcode);
+        Assert.Equal("renamed", decoded[19].Text);
+
+        Assert.Equal(BrowserGpuOpcode.DispatchWorkgroups, decoded[24].Opcode);
+        Assert.Equal((8u, 4u, 2u), (decoded[24].U0, decoded[24].U1, decoded[24].U2));
+
+        Assert.Equal(BrowserGpuOpcode.CopyBufferToBuffer, decoded[27].Opcode);
+        Assert.Equal((50, 12.0, 51, 24.0, 96.0), (decoded[27].HandleA, decoded[27].D0, decoded[27].HandleB, decoded[27].D1, decoded[27].D2));
+
+        Assert.Equal(BrowserGpuOpcode.PopDebugGroup, decoded[35].Opcode);
+
+        stream.Reset();
+        Assert.True(stream.IsEmpty);
+        Assert.Equal(-1, stream.WriteBeginRenderPass(10, "{}"));
+    }
+
+    [Fact]
+    public void BrowserPresentationTargetCachesMetricsWithoutPollingBridgeOnWidthRead()
+    {
+        var bridge = new FakeBrowserBridge
+        {
+            CanvasMetrics = new BrowserCanvasMetrics(7, 1280, 720, 640, 2f, 2.0),
+        };
+        using var host = new BrowserHost(bridge);
+        var target = host.AttachWindow("main", "#c");
+        var before = bridge.CanvasGetMetricsCalls;
+
+        Assert.Equal(1280u, target.Width);
+        Assert.Equal(720u, target.Height);
+        Assert.Equal(2f, target.ScaleFactor);
+        Assert.Equal(1280u, target.Width);
+        Assert.Equal(before, bridge.CanvasGetMetricsCalls);
+
+        // ResizeObserver push callback updates cached metrics without synchronous polling.
+        bridge.TriggerCanvasResize("main", 1920, 1080, 960, 2f, 2.0);
+        Assert.Equal(1920u, target.Width);
+        Assert.Equal(1080u, target.Height);
+        Assert.Equal(2f, target.ScaleFactor);
+        Assert.Equal(before, bridge.CanvasGetMetricsCalls);
+
+        // Explicit RefreshMetrics reads the bridge once.
+        bridge.CanvasMetrics = new BrowserCanvasMetrics(7, 800, 600, 800, 1f, 1.0);
+        target.RefreshMetrics();
+        Assert.Equal(before + 1, bridge.CanvasGetMetricsCalls);
+        Assert.Equal(800u, target.Width);
+        Assert.Equal(600u, target.Height);
+        Assert.Equal(1f, target.ScaleFactor);
+    }
+
+    [Fact]
+    public void BrowserHostDetectsWorkerBlockingCapabilityAndParsesEnvIsWorker()
+    {
+        var workerEnv = BrowserHost.ParseEnvironmentInfo("""{"crossOriginIsolated":true,"hardwareConcurrency":8,"hasWorker":true,"hasGpu":true,"timeOrigin":10,"devicePixelRatio":1,"isWorker":true}""");
+        var mainEnv = BrowserHost.ParseEnvironmentInfo("""{"crossOriginIsolated":true,"hardwareConcurrency":8,"hasWorker":true,"hasGpu":true,"timeOrigin":10,"devicePixelRatio":1,"isWorker":false}""");
+
+        Assert.True(workerEnv.IsWorker);
+        Assert.False(mainEnv.IsWorker);
+        Assert.False(BrowserHost.ResolveCanBlockOnThread(isBrowser: true, isWorker: false));
+        Assert.True(BrowserHost.ResolveCanBlockOnThread(isBrowser: true, isWorker: true));
+        Assert.True(BrowserHost.ResolveCanBlockOnThread(isBrowser: false, isWorker: false));
+
+        var bridge = new FakeBrowserBridge { Environment = workerEnv };
+        using var host = new BrowserHost(bridge);
+        Assert.True(host.IsWorker);
+        Assert.True(host.CanBlock);
+    }
+
+    [Fact]
+    public void BrowserInputBinaryDrainDecodesEventsHandlesGrowthAndShortCircuitsIdle()
+    {
+        // Build a tiny binary payload covering pointer (with delta), key, text, and focus.
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
+        static void WriteStr(BinaryWriter w, string s)
+        {
+            var utf8 = Encoding.UTF8.GetBytes(s);
+            w.Write(utf8.Length);
+            w.Write(utf8);
+        }
+
+        // pointer: move with delta on "main"
+        bw.Write((byte)1);
+        WriteStr(bw, "main");
+        bw.Write((byte)0); // move
+        bw.Write((byte)1); // hasDelta
+        bw.Write(2);       // pointerId
+        bw.Write(10.0);
+        bw.Write(20.0);
+        bw.Write(-1);
+        bw.Write(1);
+        bw.Write(3);       // Shift | Control
+        bw.Write(4.5);
+        bw.Write(-2.5);
+
+        // key: down KeyA 'a' repeat=true
+        bw.Write((byte)3);
+        WriteStr(bw, "main");
+        bw.Write((byte)0);
+        WriteStr(bw, "KeyA");
+        WriteStr(bw, "a");
+        bw.Write((byte)1);
+        bw.Write(1);
+
+        // text: "你好"
+        bw.Write((byte)4);
+        WriteStr(bw, "main");
+        WriteStr(bw, "你好");
+
+        // focus: false
+        bw.Write((byte)7);
+        WriteStr(bw, "main");
+        bw.Write((byte)0);
+        bw.Flush();
+
+        var payload = ms.ToArray();
+        var bridge = new FakeBrowserBridge { UseBinaryInput = true };
+        using var input = new BrowserInput(bridge);
+
+        // Idle frame returns empty immediately without touching JSON.
+        Assert.Empty(input.Drain());
+        Assert.Equal(0, bridge.InputDrainJsonCalls);
+
+        bridge.InputEventsBin = payload;
+        var events = input.Drain();
+        Assert.Equal(4, events.Count);
+        Assert.Equal(0, bridge.InputDrainJsonCalls);
+        var ptr = Assert.IsType<PointerInputEvent>(events[0]);
+        Assert.Same("main", ptr.Window);
+        Assert.Equal((4.5, -2.5), (ptr.Dx, ptr.Dy));
+        var key = Assert.IsType<KeyInputEvent>(events[1]);
+        Assert.Equal(("KeyA", "a", true), (key.Code, key.Key, key.Repeat));
+        Assert.Equal("你好", Assert.IsType<TextInputEvent>(events[2]).Text);
+        Assert.False(Assert.IsType<FocusInputEvent>(events[3]).Focused);
+
+        // Oversized payload triggers scratch buffer growth (-needed -> retry).
+        using var big = new MemoryStream();
+        using var bbw = new BinaryWriter(big, Encoding.UTF8, leaveOpen: true);
+        bbw.Write((byte)4);
+        WriteStr(bbw, "main");
+        var longText = new string('z', 5000);
+        WriteStr(bbw, longText);
+        bbw.Flush();
+        bridge.InputEventsBin = big.ToArray();
+        var grown = input.Drain();
+        Assert.Equal(longText, Assert.IsType<TextInputEvent>(Assert.Single(grown)).Text);
+    }
+
     private sealed class TogglePacing : IFramePacing
     {
         public bool IsReady { get; set; }
@@ -775,6 +1004,9 @@ public sealed class BrowserHostTests
 
         public BrowserEnvironmentInfo Environment { get; set; } = new(false, 4, true, true, 0, 1);
         public BrowserCanvasMetrics CanvasMetrics { get; set; } = new(5, 800, 600, 400, 2f, 2);
+        public int CanvasGetMetricsCalls { get; private set; }
+        private readonly Dictionary<string, Action<BrowserCanvasMetrics>> _resizeCallbacks = new(StringComparer.Ordinal);
+        public List<byte[]> ReplayedCommandBatches { get; } = [];
         public double NowMs { get; set; }
         public bool ThrowOnStorage { get; set; }
         public Dictionary<string, string> Store { get; } = new(StringComparer.Ordinal);
@@ -791,6 +1023,9 @@ public sealed class BrowserHostTests
         public TaskCompletionSource<string> DeviceLostTcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public string InputEventsJson { get; set; } = "[]";
+        public bool UseBinaryInput { get; set; }
+        public byte[] InputEventsBin { get; set; } = [];
+        public int InputDrainJsonCalls { get; private set; }
         public string? RecentPaste { get; set; }
         public string ClipboardText { get; set; } = string.Empty;
         public bool LastImeActive { get; private set; }
@@ -799,7 +1034,9 @@ public sealed class BrowserHostTests
 
         public string AudioState { get; set; } = "headless";
         public int AudioSampleRate { get; set; } = 48000;
-        public string LastAudioPlayJson { get; private set; } = string.Empty;
+        public (int ClipId, float Gain, bool Spatial, float PosY, float MaxDistance) LastAudioPlay { get; private set; }
+        public float LastAudioUpdateRefDistance { get; private set; }
+        public float LastAudioListenerGain { get; private set; }
 
         public Dictionary<string, BrowserFetchResult> HttpResponses { get; } = new(StringComparer.Ordinal);
         public bool LastFetchNoStore { get; private set; }
@@ -813,6 +1050,12 @@ public sealed class BrowserHostTests
         public void PumpOneFrame(double nowMs)
         {
             if (_frames.TryDequeue(out var cb)) cb(nowMs);
+        }
+
+        public void TriggerCanvasResize(string windowId, uint width, uint height, double shownWidth, float scaleFactor, double dpr)
+        {
+            CanvasMetrics = CanvasMetrics with { Width = width, Height = height, ShownWidth = shownWidth, ScaleFactor = scaleFactor, DevicePixelRatio = dpr };
+            if (_resizeCallbacks.TryGetValue(windowId, out var cb)) cb(CanvasMetrics);
         }
 
         public void TriggerRelayState(string state) => _relayOnState?.Invoke(state);
@@ -876,7 +1119,7 @@ public sealed class BrowserHostTests
                 ? Task.FromException(new InvalidOperationException("ICICLE_GPU_ABORT:device lost"))
                 : Task.CompletedTask;
         public byte[] GpuBufferReadMappedRange(int bufferHandle, double offset, double size) => (byte[])MappedReadData.Clone();
-        public void GpuBufferWriteMappedRange(int bufferHandle, double offset, byte[] data) => LastWrittenMappedRange = (byte[])data.Clone();
+        public void GpuBufferWriteMappedRange(int bufferHandle, double offset, ReadOnlySpan<byte> data) => LastWrittenMappedRange = data.ToArray();
         public void GpuBufferUnmap(int bufferHandle) { }
         public void GpuBufferDestroy(int bufferHandle) { }
 
@@ -934,7 +1177,7 @@ public sealed class BrowserHostTests
         public int GpuEncoderFinish(int encoderHandle, string label) => _nextHandle++;
 
         public void GpuPassSetPipeline(int passHandle, int pipelineHandle) { }
-        public void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, int[] dynamicOffsets) { }
+        public void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, ReadOnlySpan<uint> dynamicOffsets) { }
         public void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size) { }
         public void GpuPassSetIndexBuffer(int passHandle, int bufferHandle, string format, double offset, double size) { }
         public void GpuRpSetViewport(int passHandle, float x, float y, float width, float height, float minDepth, float maxDepth) { }
@@ -954,13 +1197,23 @@ public sealed class BrowserHostTests
         public void GpuCpDispatchIndirect(int passHandle, int bufferHandle, double offset) { }
         public void GpuPassEnd(int passHandle) { }
 
+        public void GpuReplayCommands(ReadOnlySpan<byte> commands) => ReplayedCommandBatches.Add(commands.ToArray());
         public void GpuQueueSubmit(int queueHandle, int[] commandBufferHandles) { }
-        public void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, byte[] data) { }
-        public void GpuQueueWriteTexture(int queueHandle, string descriptorJson, byte[] data) { }
+        public void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, ReadOnlySpan<byte> data) { }
+        public void GpuQueueWriteTexture(int queueHandle, string descriptorJson, ReadOnlySpan<byte> data) { }
         public Task GpuQueueOnSubmittedWorkDoneAsync(int queueHandle) => Task.CompletedTask;
 
         public BrowserCanvasMetrics CanvasAttach(string windowId, string selectorOrId, bool syncDpr) => CanvasMetrics;
-        public BrowserCanvasMetrics CanvasGetMetrics(string windowId) => CanvasMetrics;
+        public BrowserCanvasMetrics CanvasGetMetrics(string windowId)
+        {
+            CanvasGetMetricsCalls++;
+            return CanvasMetrics;
+        }
+        public void CanvasSetResizeCallback(string windowId, Action<BrowserCanvasMetrics>? onResize)
+        {
+            if (onResize is null) _resizeCallbacks.Remove(windowId);
+            else _resizeCallbacks[windowId] = onResize;
+        }
         public void CanvasSetSize(string windowId, int width, int height) =>
             CanvasMetrics = CanvasMetrics with { Width = (uint)width, Height = (uint)height };
         public void CanvasDetach(string windowId) { }
@@ -973,9 +1226,20 @@ public sealed class BrowserHostTests
         public void InputDetach(string windowId) { }
         public string InputDrainJson()
         {
+            InputDrainJsonCalls++;
             var json = InputEventsJson;
             InputEventsJson = "[]";
             return json;
+        }
+        public int InputDrainBin(Span<byte> destination)
+        {
+            if (!UseBinaryInput) return int.MinValue;
+            if (InputEventsBin.Length == 0) return 0;
+            if (InputEventsBin.Length > destination.Length) return -InputEventsBin.Length;
+            InputEventsBin.CopyTo(destination);
+            var len = InputEventsBin.Length;
+            InputEventsBin = [];
+            return len;
         }
         public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) => LastImeActive = active;
         public void InputSetCursor(string windowId, string cursor) => LastCursor = cursor;
@@ -997,12 +1261,23 @@ public sealed class BrowserHostTests
         public int AudioCreate() => _nextHandle++;
         public string AudioGetState(int audioId) => AudioState;
         public int AudioGetSampleRate(int audioId) => AudioSampleRate;
-        public void AudioLoadClip(int audioId, int clipId, byte[] bytes) { }
+        public void AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes) { }
         public void AudioUnloadClip(int audioId, int clipId) { }
-        public void AudioPlayVoice(int audioId, int voiceId, string paramsJson) => LastAudioPlayJson = paramsJson;
-        public void AudioUpdateVoice(int audioId, int voiceId, string updateJson) { }
+        public void AudioPlayVoice(
+            int audioId, int voiceId, int clipId, float gain, float pitch, bool loop, float offset, bool spatial,
+            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
+            LastAudioPlay = (clipId, gain, spatial, posY, maxDistance);
+        public void AudioUpdateVoice(
+            int audioId, int voiceId, float gain, float pitch, bool loop, bool spatial,
+            float posX, float posY, float posZ, float refDistance, float maxDistance, float rolloff) =>
+            LastAudioUpdateRefDistance = refDistance;
         public void AudioStopVoice(int audioId, int voiceId) { }
-        public void AudioSetListener(int audioId, string poseJson) { }
+        public void AudioSetListener(
+            int audioId,
+            float px, float py, float pz,
+            float fx, float fy, float fz,
+            float ux, float uy, float uz,
+            float gain) => LastAudioListenerGain = gain;
         public void AudioResume(int audioId) { }
         public void AudioDispose(int audioId) { }
 
@@ -1039,9 +1314,9 @@ public sealed class BrowserHostTests
         public Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes) =>
             Task.FromResult(new BrowserTextInitResult("freetype 2.15.0; harfbuzz 15.1.0", "deadbeef"));
         public string TextVersion() => "freetype 2.15.0; harfbuzz 15.1.0";
-        public int TextLoadFace(byte[] bytes, int index, int hinting) => _nextFace++;
+        public int TextLoadFace(ReadOnlySpan<byte> bytes, int index, int hinting) => _nextFace++;
         public int TextGetInstance(int face, float wght, float opsz) => face;
-        public int[] TextShape(int inst, string text, string features, int script, string lang)
+        public int[] TextShape(int inst, ReadOnlySpan<char> text, string features, int script, string lang)
         {
             if (TrapOnceOnShape)
             {
@@ -1067,7 +1342,7 @@ public sealed class BrowserHostTests
             buf[19] = 40;
             return buf;
         }
-        public int TextProbeFace(byte[] bytes, int index, int hinting, int testCodePoint) => ProbeVerdictCode;
+        public int TextProbeFace(ReadOnlySpan<byte> bytes, int index, int hinting, int testCodePoint) => ProbeVerdictCode;
         public void TextRebuild(bool replay) => TextRebuildCalls.Add(replay);
 
         public int RelayConnect(string url, Action<string> onMessage, Action<string> onState)

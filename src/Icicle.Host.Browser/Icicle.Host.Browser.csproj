@@ -4,7 +4,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Content Include="wwwroot/icicle-browser.js" CopyToOutputDirectory="PreserveNewest" />
-    <EmbeddedResource Include="wwwroot/icicle-browser.js" LogicalName="Icicle.Host.Browser.icicle-browser.js" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />

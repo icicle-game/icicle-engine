@@ -6,7 +6,8 @@ public readonly record struct BrowserEnvironmentInfo(
     bool HasWorker,
     bool HasGpu,
     double TimeOrigin,
-    double DevicePixelRatio);
+    double DevicePixelRatio,
+    bool IsWorker = false);
 
 public readonly record struct BrowserCanvasMetrics(
     int ContextHandle,
@@ -53,7 +54,7 @@ public interface IBrowserBridge
     int GpuDeviceCreateBuffer(int deviceHandle, double size, double usage, bool mappedAtCreation, string label);
     Task GpuBufferMapAsync(int bufferHandle, double mode, double offset, double size);
     byte[] GpuBufferReadMappedRange(int bufferHandle, double offset, double size);
-    void GpuBufferWriteMappedRange(int bufferHandle, double offset, byte[] data);
+    void GpuBufferWriteMappedRange(int bufferHandle, double offset, ReadOnlySpan<byte> data);
     void GpuBufferUnmap(int bufferHandle);
     void GpuBufferDestroy(int bufferHandle);
 
@@ -92,7 +93,7 @@ public interface IBrowserBridge
     int GpuEncoderFinish(int encoderHandle, string label);
 
     void GpuPassSetPipeline(int passHandle, int pipelineHandle);
-    void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, int[] dynamicOffsets);
+    void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, ReadOnlySpan<uint> dynamicOffsets);
     void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size);
     void GpuPassSetIndexBuffer(int passHandle, int bufferHandle, string format, double offset, double size);
     void GpuRpSetViewport(int passHandle, float x, float y, float width, float height, float minDepth, float maxDepth);
@@ -112,13 +113,16 @@ public interface IBrowserBridge
     void GpuCpDispatchIndirect(int passHandle, int bufferHandle, double offset);
     void GpuPassEnd(int passHandle);
 
+    void GpuReplayCommands(ReadOnlySpan<byte> commands);
+
     void GpuQueueSubmit(int queueHandle, int[] commandBufferHandles);
-    void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, byte[] data);
-    void GpuQueueWriteTexture(int queueHandle, string descriptorJson, byte[] data);
+    void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, ReadOnlySpan<byte> data);
+    void GpuQueueWriteTexture(int queueHandle, string descriptorJson, ReadOnlySpan<byte> data);
     Task GpuQueueOnSubmittedWorkDoneAsync(int queueHandle);
 
     BrowserCanvasMetrics CanvasAttach(string windowId, string selectorOrId, bool syncDpr);
     BrowserCanvasMetrics CanvasGetMetrics(string windowId);
+    void CanvasSetResizeCallback(string windowId, Action<BrowserCanvasMetrics>? onResize) { }
     void CanvasSetSize(string windowId, int width, int height);
     void CanvasDetach(string windowId);
     void GpuCanvasConfigure(int contextHandle, string descriptorJson);
@@ -128,6 +132,7 @@ public interface IBrowserBridge
     void InputAttach(string windowId, string selectorOrId);
     void InputDetach(string windowId);
     string InputDrainJson();
+    int InputDrainBin(Span<byte> destination) => int.MinValue;
     void InputSetImeState(string windowId, bool active, float x, float y, float width, float height);
     void InputSetCursor(string windowId, string cursor);
     void InputSetPointerLock(string windowId, bool locked);
@@ -138,12 +143,43 @@ public interface IBrowserBridge
     int AudioCreate();
     string AudioGetState(int audioId);
     int AudioGetSampleRate(int audioId);
-    void AudioLoadClip(int audioId, int clipId, byte[] bytes);
+    void AudioLoadClip(int audioId, int clipId, ReadOnlySpan<byte> bytes);
     void AudioUnloadClip(int audioId, int clipId);
-    void AudioPlayVoice(int audioId, int voiceId, string paramsJson);
-    void AudioUpdateVoice(int audioId, int voiceId, string updateJson);
+    void AudioPlayVoice(
+        int audioId,
+        int voiceId,
+        int clipId,
+        float gain,
+        float pitch,
+        bool loop,
+        float offset,
+        bool spatial,
+        float posX,
+        float posY,
+        float posZ,
+        float refDistance,
+        float maxDistance,
+        float rolloff);
+    void AudioUpdateVoice(
+        int audioId,
+        int voiceId,
+        float gain,
+        float pitch,
+        bool loop,
+        bool spatial,
+        float posX,
+        float posY,
+        float posZ,
+        float refDistance,
+        float maxDistance,
+        float rolloff);
     void AudioStopVoice(int audioId, int voiceId);
-    void AudioSetListener(int audioId, string poseJson);
+    void AudioSetListener(
+        int audioId,
+        float px, float py, float pz,
+        float fx, float fy, float fz,
+        float ux, float uy, float uz,
+        float gain);
     void AudioResume(int audioId);
     void AudioDispose(int audioId);
 
@@ -157,14 +193,14 @@ public interface IBrowserBridge
     Task<BrowserTextInitResult> TextInitAsync(string wasmUrl);
     Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes);
     string TextVersion();
-    int TextLoadFace(byte[] bytes, int index, int hinting);
+    int TextLoadFace(ReadOnlySpan<byte> bytes, int index, int hinting);
     int TextGetInstance(int face, float wght, float opsz);
-    int[] TextShape(int inst, string text, string features, int script, string lang);
+    int[] TextShape(int inst, ReadOnlySpan<char> text, string features, int script, string lang);
     int TextGlyphFor(int inst, int codePoint);
     int TextScriptFor(int codePoint);
     int[] TextMetrics(int inst);
     byte[] TextRasterize(int inst, int glyphId, int size26_6, int bin);
-    int TextProbeFace(byte[] bytes, int index, int hinting, int testCodePoint);
+    int TextProbeFace(ReadOnlySpan<byte> bytes, int index, int hinting, int testCodePoint);
     void TextRebuild(bool replay);
 
     int RelayConnect(string url, Action<string> onMessage, Action<string> onState);

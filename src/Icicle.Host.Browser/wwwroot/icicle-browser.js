@@ -66,12 +66,67 @@ const LIMIT_KEYS = [
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
-function unsharedBytes(bytes) {
-  if (!(bytes instanceof Uint8Array)) return new Uint8Array(bytes);
-  return bytes.buffer instanceof ArrayBuffer ? bytes : bytes.slice();
+function asByteView(bytes) {
+  if (!bytes) return new Uint8Array(0);
+  if (typeof bytes._unsafe_create_view === "function") return bytes._unsafe_create_view();
+  return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
 }
 
-function resolveCanvas(selectorOrId) {
+function unsharedBytes(bytes) {
+  const view = asByteView(bytes);
+  return view.buffer instanceof ArrayBuffer ? view : view.slice();
+}
+
+function decodeUtf8Slice(view, offset, length) {
+  if (length <= 0) return "";
+  const sub = view.subarray(offset, offset + length);
+  return textDecoder.decode(sub.buffer instanceof ArrayBuffer ? sub : sub.slice());
+}
+
+const offscreenCanvases = new Map();
+
+export function registerOffscreenCanvas(id, canvas) {
+  if (!id || !canvas) return;
+  offscreenCanvases.set(String(id), canvas);
+}
+
+export function unregisterOffscreenCanvas(id) {
+  if (!id) return;
+  offscreenCanvases.delete(String(id));
+}
+
+export function attachWorkerCanvasHost(defaultWindowId = "main") {
+  if (typeof globalThis.addEventListener !== "function") return () => {};
+  const onMessage = (ev) => {
+    const data = ev?.data;
+    if (!data || data.type !== "icicle:offscreen-canvas") return;
+    const id = String(data.windowId || defaultWindowId);
+    if (data.canvas) {
+      offscreenCanvases.set(id, data.canvas);
+      const entry = attachedCanvases.get(id);
+      if (entry && entry.canvas === data.canvas) {
+        updateCanvasMetricsFromHint(entry, data.shownWidth, data.shownHeight, data.dpr, true);
+      }
+    } else if (data.resize) {
+      const entry = attachedCanvases.get(id);
+      if (entry) {
+        if (data.width > 0) entry.canvas.width = data.width | 0;
+        if (data.height > 0) entry.canvas.height = data.height | 0;
+        updateCanvasMetricsFromHint(entry, data.shownWidth, data.shownHeight, data.dpr, true);
+      }
+    }
+  };
+  globalThis.addEventListener("message", onMessage);
+  return () => globalThis.removeEventListener("message", onMessage);
+}
+
+function isOffscreenCanvas(canvas) {
+  return typeof OffscreenCanvas === "function" && canvas instanceof OffscreenCanvas;
+}
+
+function resolveCanvas(selectorOrId, windowId) {
+  if (windowId && offscreenCanvases.has(windowId)) return offscreenCanvases.get(windowId);
+  if (selectorOrId && offscreenCanvases.has(selectorOrId)) return offscreenCanvases.get(selectorOrId);
   if (typeof document === "undefined") return null;
   if (!selectorOrId) return document.querySelector("canvas");
   return document.getElementById(selectorOrId) ?? document.querySelector(selectorOrId);
@@ -84,6 +139,10 @@ function resolveCanvas(selectorOrId) {
 export function envInfo() {
   const nav = typeof navigator !== "undefined" ? navigator : undefined;
   const perf = typeof performance !== "undefined" ? performance : undefined;
+  const isWorker =
+    typeof globalThis.WorkerGlobalScope === "function" &&
+    typeof self !== "undefined" &&
+    self instanceof globalThis.WorkerGlobalScope;
   return JSON.stringify({
     crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
     hardwareConcurrency: Number(nav?.hardwareConcurrency || 1),
@@ -91,6 +150,7 @@ export function envInfo() {
     hasGpu: Boolean(nav?.gpu),
     timeOrigin: Number(perf?.timeOrigin ?? 0),
     devicePixelRatio: Number(globalThis.devicePixelRatio || 1),
+    isWorker,
   });
 }
 
@@ -156,20 +216,25 @@ export async function encodePngBegin(width, height, rgbaBytes) {
 // WebGPU Handle Table Bridge
 // ---------------------------------------------------------------------------
 
-let nextGpuId = 1;
-const gpuHandles = new Map();
+// Index 0 is reserved as the null/invalid handle.
+const gpuHandles = [undefined];
+const gpuFreeIds = [];
 const gpuDeviceMeta = new Map();
 
 function allocGpu(obj) {
   if (!obj) return 0;
-  const id = nextGpuId++;
-  gpuHandles.set(id, obj);
+  const id = gpuFreeIds.length > 0 ? gpuFreeIds.pop() : gpuHandles.length;
+  gpuHandles[id] = obj;
   return id;
 }
 
+function tryGetGpu(id) {
+  return id > 0 && id < gpuHandles.length ? gpuHandles[id] : undefined;
+}
+
 function getGpu(id) {
-  const obj = gpuHandles.get(id);
-  if (!obj) throw new Error(`Invalid WebGPU handle ${id}.`);
+  const obj = id > 0 && id < gpuHandles.length ? gpuHandles[id] : undefined;
+  if (obj === undefined) throw new Error(`Invalid WebGPU handle ${id}.`);
   return obj;
 }
 
@@ -376,24 +441,24 @@ export async function gpuDevicePopErrorScope(deviceHandle) {
 }
 
 export function gpuDeviceDestroy(deviceHandle) {
-  const device = gpuHandles.get(deviceHandle);
+  const device = tryGetGpu(deviceHandle);
   if (device) device.destroy();
 }
 
 export function gpuSetLabel(handle, label) {
-  const obj = gpuHandles.get(handle);
+  const obj = tryGetGpu(handle);
   if (obj && "label" in obj) obj.label = label ?? "";
 }
 
 export function gpuRelease(handle) {
-  if (!handle) return;
+  if (!(handle > 0 && handle < gpuHandles.length) || gpuHandles[handle] === undefined) return;
   const meta = gpuDeviceMeta.get(handle);
   if (meta) {
-    const dev = gpuHandles.get(handle);
-    dev?.removeEventListener?.("uncapturederror", meta.onError);
+    gpuHandles[handle]?.removeEventListener?.("uncapturederror", meta.onError);
     gpuDeviceMeta.delete(handle);
   }
-  gpuHandles.delete(handle);
+  gpuHandles[handle] = undefined;
+  gpuFreeIds.push(handle);
 }
 
 export function gpuDeviceCreateBuffer(deviceHandle, size, usage, mappedAtCreation, label) {
@@ -427,8 +492,9 @@ export function gpuBufferReadMappedRange(bufferHandle, offset, size) {
 
 export function gpuBufferWriteMappedRange(bufferHandle, offset, data) {
   const buf = getGpu(bufferHandle);
-  const ab = buf.getMappedRange(offset, data.byteLength);
-  new Uint8Array(ab).set(data);
+  const view = asByteView(data);
+  const ab = buf.getMappedRange(offset, view.byteLength);
+  new Uint8Array(ab).set(view);
 }
 
 export function gpuBufferUnmap(bufferHandle) {
@@ -436,7 +502,7 @@ export function gpuBufferUnmap(bufferHandle) {
 }
 
 export function gpuBufferDestroy(bufferHandle) {
-  const buf = gpuHandles.get(bufferHandle);
+  const buf = tryGetGpu(bufferHandle);
   if (buf) buf.destroy();
 }
 
@@ -468,7 +534,7 @@ export function gpuTextureCreateView(textureHandle, descJson) {
 }
 
 export function gpuTextureDestroy(textureHandle) {
-  const tex = gpuHandles.get(textureHandle);
+  const tex = tryGetGpu(textureHandle);
   if (tex) tex.destroy();
 }
 
@@ -567,7 +633,7 @@ export function gpuDeviceCreateQuerySet(deviceHandle, type, count, label) {
 }
 
 export function gpuQuerySetDestroy(querySetHandle) {
-  const qs = gpuHandles.get(querySetHandle);
+  const qs = tryGetGpu(querySetHandle);
   if (qs) qs.destroy();
 }
 
@@ -583,7 +649,7 @@ export function gpuDeviceCreateCommandEncoder(deviceHandle, label) {
   return allocGpu(getGpu(deviceHandle).createCommandEncoder(label ? { label } : undefined));
 }
 
-export function gpuEncoderBeginRenderPass(encHandle, descJson) {
+function beginRenderPassRaw(encHandle, descJson) {
   const raw = JSON.parse(descJson);
   const colorAttachments = raw.colorAttachments.map((a) => {
     if (!a || !a.view) return null;
@@ -614,16 +680,24 @@ export function gpuEncoderBeginRenderPass(encHandle, descJson) {
   if (raw.occlusionQuerySet) desc.occlusionQuerySet = getGpu(raw.occlusionQuerySet);
   const ts = resolveTimestampWrites(raw.timestampWrites);
   if (ts) desc.timestampWrites = ts;
-  return allocGpu(getGpu(encHandle).beginRenderPass(desc));
+  return getGpu(encHandle).beginRenderPass(desc);
 }
 
-export function gpuEncoderBeginComputePass(encHandle, descJson) {
+export function gpuEncoderBeginRenderPass(encHandle, descJson) {
+  return allocGpu(beginRenderPassRaw(encHandle, descJson));
+}
+
+function beginComputePassRaw(encHandle, descJson) {
   const raw = descJson ? JSON.parse(descJson) : {};
   const desc = {};
   if (raw.label) desc.label = raw.label;
   const ts = resolveTimestampWrites(raw.timestampWrites);
   if (ts) desc.timestampWrites = ts;
-  return allocGpu(getGpu(encHandle).beginComputePass(desc));
+  return getGpu(encHandle).beginComputePass(desc);
+}
+
+export function gpuEncoderBeginComputePass(encHandle, descJson) {
+  return allocGpu(beginComputePassRaw(encHandle, descJson));
 }
 
 export function gpuEncoderCopyBufferToBuffer(encHandle, src, srcOff, dst, dstOff, size) {
@@ -688,10 +762,39 @@ export function gpuPassSetPipeline(passHandle, pipelineHandle) {
   getGpu(passHandle).setPipeline(getGpu(pipelineHandle));
 }
 
+let replayDynOffsets = new Uint32Array(16);
+
+function ensureReplayDynOffsets(count) {
+  if (replayDynOffsets.length >= count) return replayDynOffsets;
+  let next = replayDynOffsets.length;
+  while (next < count) next *= 2;
+  replayDynOffsets = new Uint32Array(next);
+  return replayDynOffsets;
+}
+
 export function gpuPassSetBindGroup(passHandle, index, bgHandle, dynamicOffsets) {
   const pass = getGpu(passHandle);
   const bg = getGpu(bgHandle);
-  if (dynamicOffsets && dynamicOffsets.length > 0) {
+  if (!dynamicOffsets) {
+    pass.setBindGroup(index, bg);
+    return;
+  }
+  if (typeof dynamicOffsets._unsafe_create_view === "function" || dynamicOffsets instanceof Uint8Array) {
+    const view = asByteView(dynamicOffsets);
+    const count = view.byteLength >>> 2;
+    if (count === 0) {
+      pass.setBindGroup(index, bg);
+    } else if ((view.byteOffset & 3) === 0 && view.buffer instanceof ArrayBuffer) {
+      pass.setBindGroup(index, bg, new Uint32Array(view.buffer, view.byteOffset, count));
+    } else {
+      const dst = ensureReplayDynOffsets(count);
+      const dv = new DataView(view.buffer, view.byteOffset, view.byteLength);
+      for (let i = 0; i < count; i++) dst[i] = dv.getUint32(i * 4, true);
+      pass.setBindGroup(index, bg, dst.subarray(0, count));
+    }
+    return;
+  }
+  if (dynamicOffsets.length > 0) {
     pass.setBindGroup(index, bg, new Uint32Array(dynamicOffsets));
   } else {
     pass.setBindGroup(index, bg);
@@ -810,6 +913,309 @@ export function gpuPassEnd(passHandle) {
   getGpu(passHandle).end();
 }
 
+function replayMultiDraw(pass, isIndexed, bufHandle, offset, maxCount, countBufHandle, countOffset) {
+  const buf = getGpu(bufHandle);
+  const method = isIndexed ? "multiDrawIndexedIndirect" : "multiDrawIndirect";
+  if (typeof pass[method] === "function") {
+    if (countBufHandle) {
+      pass[method](buf, offset, maxCount >>> 0, getGpu(countBufHandle), countOffset);
+    } else {
+      pass[method](buf, offset, maxCount >>> 0);
+    }
+    return;
+  }
+  if (countBufHandle) {
+    throw new Error(`${method} with a drawCountBuffer is not supported by this browser WebGPU implementation.`);
+  }
+  const stride = isIndexed ? 20 : 16;
+  const fallback = isIndexed ? "drawIndexedIndirect" : "drawIndirect";
+  for (let i = 0; i < (maxCount >>> 0); i++) {
+    pass[fallback](buf, offset + i * stride);
+  }
+}
+
+export function gpuReplayCommands(commands) {
+  const view = asByteView(commands);
+  const len = view.byteLength;
+  if (len === 0) return;
+  const dv = new DataView(view.buffer, view.byteOffset, len);
+  const localPasses = [];
+  const resolveTarget = (h) => {
+    if (h < 0) {
+      const p = localPasses[-h - 1];
+      if (p === undefined) throw new Error(`Invalid local WebGPU pass slot ${h}.`);
+      return p;
+    }
+    return getGpu(h);
+  };
+  let pos = 0;
+  while (pos < len) {
+    const op = view[pos++];
+    switch (op) {
+      case 1: { // BeginRenderPass
+        const slot = dv.getInt32(pos, true); pos += 4;
+        const enc = dv.getInt32(pos, true); pos += 4;
+        const slen = dv.getInt32(pos, true); pos += 4;
+        const json = decodeUtf8Slice(view, pos, slen); pos += slen;
+        localPasses[-slot - 1] = beginRenderPassRaw(enc, json);
+        break;
+      }
+      case 2: { // BeginComputePass
+        const slot = dv.getInt32(pos, true); pos += 4;
+        const enc = dv.getInt32(pos, true); pos += 4;
+        const slen = dv.getInt32(pos, true); pos += 4;
+        const json = decodeUtf8Slice(view, pos, slen); pos += slen;
+        localPasses[-slot - 1] = beginComputePassRaw(enc, json);
+        break;
+      }
+      case 3: { // SetPipeline
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const pipe = getGpu(dv.getInt32(pos, true)); pos += 4;
+        pass.setPipeline(pipe);
+        break;
+      }
+      case 4: { // SetBindGroup
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const index = dv.getUint32(pos, true); pos += 4;
+        const bg = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const count = dv.getUint32(pos, true); pos += 4;
+        if (count === 0) {
+          pass.setBindGroup(index, bg);
+        } else {
+          const dst = ensureReplayDynOffsets(count);
+          for (let i = 0; i < count; i++) {
+            dst[i] = dv.getUint32(pos, true);
+            pos += 4;
+          }
+          pass.setBindGroup(index, bg, dst.subarray(0, count));
+        }
+        break;
+      }
+      case 5: { // SetVertexBuffer
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const slot = dv.getUint32(pos, true); pos += 4;
+        const buf = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const offset = dv.getFloat64(pos, true); pos += 8;
+        const size = dv.getFloat64(pos, true); pos += 8;
+        if (size < 0) pass.setVertexBuffer(slot, buf, offset);
+        else pass.setVertexBuffer(slot, buf, offset, size);
+        break;
+      }
+      case 6: { // SetIndexBuffer
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const buf = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const fmt = view[pos++] === 1 ? "uint32" : "uint16";
+        const offset = dv.getFloat64(pos, true); pos += 8;
+        const size = dv.getFloat64(pos, true); pos += 8;
+        if (size < 0) pass.setIndexBuffer(buf, fmt, offset);
+        else pass.setIndexBuffer(buf, fmt, offset, size);
+        break;
+      }
+      case 7: { // SetViewport
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const x = dv.getFloat32(pos, true); pos += 4;
+        const y = dv.getFloat32(pos, true); pos += 4;
+        const w = dv.getFloat32(pos, true); pos += 4;
+        const h = dv.getFloat32(pos, true); pos += 4;
+        const minD = dv.getFloat32(pos, true); pos += 4;
+        const maxD = dv.getFloat32(pos, true); pos += 4;
+        pass.setViewport(x, y, w, h, minD, maxD);
+        break;
+      }
+      case 8: { // SetScissorRect
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const x = dv.getUint32(pos, true); pos += 4;
+        const y = dv.getUint32(pos, true); pos += 4;
+        const w = dv.getUint32(pos, true); pos += 4;
+        const h = dv.getUint32(pos, true); pos += 4;
+        pass.setScissorRect(x, y, w, h);
+        break;
+      }
+      case 9: { // SetBlendConstant
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const r = dv.getFloat64(pos, true); pos += 8;
+        const g = dv.getFloat64(pos, true); pos += 8;
+        const b = dv.getFloat64(pos, true); pos += 8;
+        const a = dv.getFloat64(pos, true); pos += 8;
+        pass.setBlendConstant({ r, g, b, a });
+        break;
+      }
+      case 10: { // SetStencilReference
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const ref = dv.getUint32(pos, true); pos += 4;
+        pass.setStencilReference(ref);
+        break;
+      }
+      case 11: { // Draw
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const vc = dv.getUint32(pos, true); pos += 4;
+        const ic = dv.getUint32(pos, true); pos += 4;
+        const fv = dv.getUint32(pos, true); pos += 4;
+        const fi = dv.getUint32(pos, true); pos += 4;
+        pass.draw(vc, ic, fv, fi);
+        break;
+      }
+      case 12: { // DrawIndexed
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const ic = dv.getUint32(pos, true); pos += 4;
+        const instc = dv.getUint32(pos, true); pos += 4;
+        const fi = dv.getUint32(pos, true); pos += 4;
+        const bv = dv.getInt32(pos, true); pos += 4;
+        const finst = dv.getUint32(pos, true); pos += 4;
+        pass.drawIndexed(ic, instc, fi, bv, finst);
+        break;
+      }
+      case 13: { // DrawIndirect
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const buf = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const offset = dv.getFloat64(pos, true); pos += 8;
+        pass.drawIndirect(buf, offset);
+        break;
+      }
+      case 14: { // DrawIndexedIndirect
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const buf = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const offset = dv.getFloat64(pos, true); pos += 8;
+        pass.drawIndexedIndirect(buf, offset);
+        break;
+      }
+      case 15: // MultiDrawIndirect
+      case 16: { // MultiDrawIndexedIndirect
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const bufHandle = dv.getInt32(pos, true); pos += 4;
+        const offset = dv.getFloat64(pos, true); pos += 8;
+        const maxCount = dv.getUint32(pos, true); pos += 4;
+        const countBufHandle = dv.getInt32(pos, true); pos += 4;
+        const countOffset = dv.getFloat64(pos, true); pos += 8;
+        replayMultiDraw(pass, op === 16, bufHandle, offset, maxCount, countBufHandle, countOffset);
+        break;
+      }
+      case 17: { // ExecuteBundles
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const count = dv.getUint32(pos, true); pos += 4;
+        const bundles = new Array(count);
+        for (let i = 0; i < count; i++) {
+          bundles[i] = getGpu(dv.getInt32(pos, true));
+          pos += 4;
+        }
+        pass.executeBundles(bundles);
+        break;
+      }
+      case 18: { // BeginOcclusionQuery
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const q = dv.getUint32(pos, true); pos += 4;
+        pass.beginOcclusionQuery(q);
+        break;
+      }
+      case 19: { // EndOcclusionQuery
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        pass.endOcclusionQuery();
+        break;
+      }
+      case 20: { // DispatchWorkgroups
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const x = dv.getUint32(pos, true); pos += 4;
+        const y = dv.getUint32(pos, true); pos += 4;
+        const z = dv.getUint32(pos, true); pos += 4;
+        pass.dispatchWorkgroups(x, y, z);
+        break;
+      }
+      case 21: { // DispatchWorkgroupsIndirect
+        const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
+        const buf = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const offset = dv.getFloat64(pos, true); pos += 8;
+        pass.dispatchWorkgroupsIndirect(buf, offset);
+        break;
+      }
+      case 22: { // EndPass
+        const handle = dv.getInt32(pos, true); pos += 4;
+        resolveTarget(handle).end();
+        if (handle < 0) localPasses[-handle - 1] = undefined;
+        break;
+      }
+      case 23: { // CopyBufferToBuffer
+        const enc = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const src = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const srcOff = dv.getFloat64(pos, true); pos += 8;
+        const dst = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const dstOff = dv.getFloat64(pos, true); pos += 8;
+        const size = dv.getFloat64(pos, true); pos += 8;
+        enc.copyBufferToBuffer(src, srcOff, dst, dstOff, size);
+        break;
+      }
+      case 24: { // CopyBufferToTexture
+        const enc = dv.getInt32(pos, true); pos += 4;
+        const slen = dv.getInt32(pos, true); pos += 4;
+        const json = decodeUtf8Slice(view, pos, slen); pos += slen;
+        gpuEncoderCopyBufferToTexture(enc, json);
+        break;
+      }
+      case 25: { // CopyTextureToBuffer
+        const enc = dv.getInt32(pos, true); pos += 4;
+        const slen = dv.getInt32(pos, true); pos += 4;
+        const json = decodeUtf8Slice(view, pos, slen); pos += slen;
+        gpuEncoderCopyTextureToBuffer(enc, json);
+        break;
+      }
+      case 26: { // CopyTextureToTexture
+        const enc = dv.getInt32(pos, true); pos += 4;
+        const slen = dv.getInt32(pos, true); pos += 4;
+        const json = decodeUtf8Slice(view, pos, slen); pos += slen;
+        gpuEncoderCopyTextureToTexture(enc, json);
+        break;
+      }
+      case 27: { // ClearBuffer
+        const enc = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const buf = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const offset = dv.getFloat64(pos, true); pos += 8;
+        const size = dv.getFloat64(pos, true); pos += 8;
+        if (size < 0) enc.clearBuffer(buf, offset);
+        else enc.clearBuffer(buf, offset, size);
+        break;
+      }
+      case 28: { // ResolveQuerySet
+        const enc = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const qs = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const first = dv.getUint32(pos, true); pos += 4;
+        const count = dv.getUint32(pos, true); pos += 4;
+        const dst = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const dstOff = dv.getFloat64(pos, true); pos += 8;
+        enc.resolveQuerySet(qs, first, count, dst, dstOff);
+        break;
+      }
+      case 29: { // PushDebugGroup
+        const enc = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const slen = dv.getInt32(pos, true); pos += 4;
+        const label = decodeUtf8Slice(view, pos, slen); pos += slen;
+        enc.pushDebugGroup(label);
+        break;
+      }
+      case 30: { // PopDebugGroup
+        const enc = getGpu(dv.getInt32(pos, true)); pos += 4;
+        enc.popDebugGroup();
+        break;
+      }
+      case 31: { // InsertDebugMarker
+        const enc = getGpu(dv.getInt32(pos, true)); pos += 4;
+        const slen = dv.getInt32(pos, true); pos += 4;
+        const label = decodeUtf8Slice(view, pos, slen); pos += slen;
+        enc.insertDebugMarker(label);
+        break;
+      }
+      case 32: { // SetLabel
+        const handle = dv.getInt32(pos, true); pos += 4;
+        const slen = dv.getInt32(pos, true); pos += 4;
+        const label = decodeUtf8Slice(view, pos, slen); pos += slen;
+        const obj = handle < 0 ? localPasses[-handle - 1] : tryGetGpu(handle);
+        if (obj && "label" in obj) obj.label = label;
+        break;
+      }
+      default:
+        throw new Error(`Unknown browser GPU command opcode ${op} at offset ${pos - 1}.`);
+    }
+  }
+}
+
 export function gpuQueueSubmit(queueHandle, cmdBufferHandles) {
   getGpu(queueHandle).submit(Array.from(cmdBufferHandles, (h) => getGpu(h)));
 }
@@ -845,33 +1251,55 @@ export async function gpuQueueOnSubmittedWorkDone(queueHandle) {
 
 const attachedCanvases = new Map();
 
-function computeCanvasMetrics(entry) {
+function buildCanvasMetrics(entry, shownWidth, shownHeight, dpr) {
   const { canvas, syncDpr } = entry;
-  const dpr = Number(globalThis.devicePixelRatio || 1);
-  const rect = canvas.getBoundingClientRect?.() ?? { width: 0, height: 0 };
-  const shownWidth = Number(rect.width || entry.shownWidth || 0);
-  const shownHeight = Number(rect.height || 0);
-  if (syncDpr && shownWidth > 0 && shownHeight > 0) {
-    const targetW = Math.max(1, Math.round(shownWidth * dpr));
-    const targetH = Math.max(1, Math.round(shownHeight * dpr));
+  const effDpr = Number(dpr || globalThis.devicePixelRatio || 1);
+  const sw = Number(shownWidth || entry.shownWidth || 0);
+  const sh = Number(shownHeight || entry.shownHeight || 0);
+  if (syncDpr && sw > 0 && sh > 0) {
+    const targetW = Math.max(1, Math.round(sw * effDpr));
+    const targetH = Math.max(1, Math.round(sh * effDpr));
     if (canvas.width !== targetW) canvas.width = targetW;
     if (canvas.height !== targetH) canvas.height = targetH;
   }
-  entry.shownWidth = shownWidth;
-  const scaleFactor = shownWidth > 0 ? canvas.width / shownWidth : dpr;
-  return {
+  entry.shownWidth = sw;
+  entry.shownHeight = sh;
+  const scaleFactor = sw > 0 ? canvas.width / sw : effDpr;
+  const metrics = {
     contextHandle: entry.contextHandle,
     width: canvas.width >>> 0,
     height: canvas.height >>> 0,
-    shownWidth,
+    shownWidth: sw,
     scaleFactor: Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1,
-    devicePixelRatio: dpr,
+    devicePixelRatio: effDpr,
   };
+  entry.metrics = metrics;
+  entry.metricsJson = JSON.stringify(metrics);
+  return entry.metricsJson;
+}
+
+function updateCanvasMetricsFromHint(entry, shownWidth, shownHeight, dpr, notify) {
+  const prev = entry.metrics;
+  const json = buildCanvasMetrics(entry, shownWidth, shownHeight, dpr);
+  const cur = entry.metrics;
+  if (notify && entry.onResize &&
+      (!prev || prev.width !== cur.width || prev.height !== cur.height ||
+       prev.scaleFactor !== cur.scaleFactor || prev.devicePixelRatio !== cur.devicePixelRatio)) {
+    entry.onResize(json);
+  }
+  return json;
+}
+
+function measureCanvasMetrics(entry, notify = false) {
+  const rect = entry.canvas.getBoundingClientRect?.();
+  const sw = rect ? Number(rect.width || entry.shownWidth || 0) : entry.shownWidth;
+  const sh = rect ? Number(rect.height || entry.shownHeight || 0) : entry.shownHeight;
+  return updateCanvasMetricsFromHint(entry, sw, sh, globalThis.devicePixelRatio, notify);
 }
 
 export function canvasAttach(windowId, selectorOrId, syncDpr) {
   canvasDetach(windowId);
-  const canvas = resolveCanvas(selectorOrId);
+  const canvas = resolveCanvas(selectorOrId, windowId);
   if (!canvas) throw new Error(`Canvas "${selectorOrId}" was not found for window "${windowId}".`);
   const ctx = canvas.getContext?.("webgpu") ?? null;
   const contextHandle = ctx ? allocGpu(ctx) : 0;
@@ -881,17 +1309,40 @@ export function canvasAttach(windowId, selectorOrId, syncDpr) {
     contextHandle,
     syncDpr: Boolean(syncDpr),
     shownWidth: 0,
+    shownHeight: 0,
+    metrics: null,
+    metricsJson: "",
+    onResize: null,
     observer: null,
+    onWinResize: null,
+    view: null,
   };
-  if (typeof globalThis.ResizeObserver === "function") {
-    const observer = new globalThis.ResizeObserver(() => {
-      computeCanvasMetrics(entry);
+  const offscreen = isOffscreenCanvas(canvas);
+  if (!offscreen && typeof globalThis.ResizeObserver === "function") {
+    const observer = new globalThis.ResizeObserver((entries) => {
+      const box = entries?.[0]?.contentRect;
+      if (box) {
+        updateCanvasMetricsFromHint(entry, box.width, box.height, globalThis.devicePixelRatio, true);
+      } else {
+        measureCanvasMetrics(entry, true);
+      }
     });
     observer.observe(canvas);
     entry.observer = observer;
   }
+  const view = canvas.ownerDocument?.defaultView;
+  if (view?.addEventListener) {
+    entry.onWinResize = () => measureCanvasMetrics(entry, true);
+    entry.view = view;
+    view.addEventListener("resize", entry.onWinResize, { passive: true });
+  }
   attachedCanvases.set(windowId, entry);
-  return JSON.stringify(computeCanvasMetrics(entry));
+  return measureCanvasMetrics(entry, false);
+}
+
+export function canvasSetResizeCallback(windowId, callback) {
+  const entry = attachedCanvases.get(windowId);
+  if (entry) entry.onResize = typeof callback === "function" ? callback : null;
 }
 
 export function canvasGetMetrics(windowId) {
@@ -906,7 +1357,17 @@ export function canvasGetMetrics(windowId) {
       devicePixelRatio: Number(globalThis.devicePixelRatio || 1),
     });
   }
-  return JSON.stringify(computeCanvasMetrics(entry));
+  const dpr = Number(globalThis.devicePixelRatio || 1);
+  if (!entry.metrics ||
+      entry.metrics.width !== (entry.canvas.width >>> 0) ||
+      entry.metrics.height !== (entry.canvas.height >>> 0) ||
+      entry.metrics.devicePixelRatio !== dpr) {
+    if (!entry.observer && !isOffscreenCanvas(entry.canvas)) {
+      return measureCanvasMetrics(entry, false);
+    }
+    return buildCanvasMetrics(entry, entry.shownWidth, entry.shownHeight, dpr);
+  }
+  return entry.metricsJson;
 }
 
 export function canvasSetSize(windowId, width, height) {
@@ -914,13 +1375,18 @@ export function canvasSetSize(windowId, width, height) {
   if (!entry) return;
   entry.canvas.width = Math.max(0, width | 0);
   entry.canvas.height = Math.max(0, height | 0);
+  buildCanvasMetrics(entry, entry.shownWidth, entry.shownHeight, globalThis.devicePixelRatio);
 }
 
 export function canvasDetach(windowId) {
   const entry = attachedCanvases.get(windowId);
   if (!entry) return;
   attachedCanvases.delete(windowId);
+  entry.onResize = null;
   entry.observer?.disconnect();
+  if (entry.view && entry.onWinResize) {
+    entry.view.removeEventListener?.("resize", entry.onWinResize);
+  }
   if (entry.ctx) {
     try { entry.ctx.unconfigure(); } catch {}
   }
@@ -947,7 +1413,7 @@ export function gpuCanvasConfigure(ctxHandle, descJson) {
 }
 
 export function gpuCanvasUnconfigure(ctxHandle) {
-  const ctx = gpuHandles.get(ctxHandle);
+  const ctx = tryGetGpu(ctxHandle);
   if (ctx) ctx.unconfigure();
 }
 
@@ -1103,7 +1569,7 @@ let recentPaste = null;
 
 export function inputAttach(windowId, selectorOrId) {
   inputDetach(windowId);
-  const canvas = resolveCanvas(selectorOrId);
+  const canvas = resolveCanvas(selectorOrId, windowId);
   if (!canvas) throw new Error(`Canvas "${selectorOrId}" was not found for input window "${windowId}".`);
 
   if (typeof canvas.getAttribute === "function" && canvas.getAttribute("tabindex") === null) {
@@ -1184,28 +1650,45 @@ export function inputAttach(windowId, selectorOrId) {
     if (held.track(ev)) send(ev);
   };
 
+  let cachedRect = { left: 0, top: 0, width: 0, height: 0 };
+  let rectDirty = true;
+  const markRectDirty = () => { rectDirty = true; };
+  const canObserveRect = !isOffscreenCanvas(canvas) && typeof globalThis.ResizeObserver === "function";
+  if (canObserveRect) {
+    const ro = new globalThis.ResizeObserver(markRectDirty);
+    ro.observe(canvas);
+    cleanups.push(() => ro.disconnect());
+  }
   const shown = () => {
-    const rect = canvas.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
-    const sx = rect.width > 0 ? canvas.width / rect.width : 1;
-    const sy = rect.height > 0 ? canvas.height / rect.height : 1;
-    return { left: rect.left, top: rect.top, width: rect.width, sx, sy };
+    if (rectDirty || !canObserveRect) {
+      const r = canvas.getBoundingClientRect?.();
+      cachedRect = r
+        ? { left: Number(r.left || 0), top: Number(r.top || 0), width: Number(r.width || 0), height: Number(r.height || 0) }
+        : { left: 0, top: 0, width: 0, height: 0 };
+      rectDirty = false;
+    }
+    const sx = cachedRect.width > 0 ? canvas.width / cachedRect.width : 1;
+    const sy = cachedRect.height > 0 ? canvas.height / cachedRect.height : 1;
+    return { left: cachedRect.left, top: cachedRect.top, width: cachedRect.width, sx, sy };
   };
   const pointOf = (e) => {
     const { left, top, sx, sy } = shown();
     return [(Number(e.clientX ?? 0) - left) * sx, (Number(e.clientY ?? 0) - top) * sy];
   };
 
-  const listen = (target, type, handler) => {
+  const listen = (target, type, handler, options) => {
     if (!target?.addEventListener) return;
-    target.addEventListener(type, handler);
-    cleanups.push(() => target.removeEventListener?.(type, handler));
+    target.addEventListener(type, handler, options);
+    cleanups.push(() => target.removeEventListener?.(type, handler, options));
   };
 
   const pointerEvent = (phase, e) => {
     const locked = lockPoint !== null && canvas.ownerDocument?.pointerLockElement === canvas;
-    if (!locked) lastPointer = pointOf(e);
+    const { left, top, sx, sy } = shown();
+    if (!locked) {
+      lastPointer = [(Number(e.clientX ?? 0) - left) * sx, (Number(e.clientY ?? 0) - top) * sy];
+    }
     const [x, y] = locked && lockPoint ? lockPoint : lastPointer;
-    const { sx, sy } = shown();
     enqueue({
       kind: "pointer",
       window: windowId,
@@ -1389,11 +1872,13 @@ export function inputAttach(windowId, selectorOrId) {
 
   const touchEvent = (phase, e) => {
     const changed = e.changedTouches;
-    if (!changed) return;
+    if (!changed || changed.length === 0) return;
+    const { left, top, sx, sy } = shown();
     for (let i = 0; i < changed.length; i++) {
       const t = changed[i];
       if (!t) continue;
-      const [x, y] = pointOf(t);
+      const x = (Number(t.clientX ?? 0) - left) * sx;
+      const y = (Number(t.clientY ?? 0) - top) * sy;
       enqueue({ kind: "touch", window: windowId, phase, touchId: Number(t.identifier ?? i), x, y });
     }
   };
@@ -1404,6 +1889,8 @@ export function inputAttach(windowId, selectorOrId) {
 
   const view = canvas.ownerDocument?.defaultView;
   if (view) {
+    listen(view, "resize", markRectDirty, { passive: true });
+    listen(view, "scroll", markRectDirty, { capture: true, passive: true });
     listen(view, "focus", () => send({ kind: "focus", window: windowId, focused: true }));
     listen(view, "blur", () => {
       release();
@@ -1449,6 +1936,173 @@ export function inputDrainJson() {
   for (const handle of inputWindows.values()) handle.flush();
   if (readyInputEvents.length === 0) return "[]";
   return JSON.stringify(readyInputEvents.splice(0, readyInputEvents.length));
+}
+
+let inputBinBuf = new Uint8Array(4096);
+let inputBinDv = new DataView(inputBinBuf.buffer);
+let stashedInputBinLen = 0;
+
+function ensureInputBin(pos, add) {
+  const needed = pos + add;
+  if (needed <= inputBinBuf.byteLength) return;
+  let next = inputBinBuf.byteLength;
+  while (next < needed) next *= 2;
+  const grown = new Uint8Array(next);
+  grown.set(inputBinBuf.subarray(0, pos));
+  inputBinBuf = grown;
+  inputBinDv = new DataView(inputBinBuf.buffer);
+}
+
+function writeInputBinStr(pos, value) {
+  const str = String(value ?? "");
+  const maxBytes = str.length * 3;
+  ensureInputBin(pos, 4 + maxBytes);
+  const { written } = textEncoder.encodeInto(str, inputBinBuf.subarray(pos + 4));
+  inputBinDv.setInt32(pos, written, true);
+  return pos + 4 + written;
+}
+
+export function encodeInputEventsBin(events) {
+  let pos = 0;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (!ev) continue;
+    switch (ev.kind) {
+      case "pointer": {
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = 1;
+        pos = writeInputBinStr(pos, ev.window);
+        const hasDelta = typeof ev.dx === "number" && typeof ev.dy === "number";
+        ensureInputBin(pos, hasDelta ? 50 : 34);
+        inputBinBuf[pos++] = ev.phase === "down" ? 1 : ev.phase === "up" ? 2 : ev.phase === "cancel" ? 3 : 0;
+        inputBinBuf[pos++] = hasDelta ? 1 : 0;
+        inputBinDv.setInt32(pos, ev.pointerId ?? 1, true); pos += 4;
+        inputBinDv.setFloat64(pos, ev.x ?? 0, true); pos += 8;
+        inputBinDv.setFloat64(pos, ev.y ?? 0, true); pos += 8;
+        inputBinDv.setInt32(pos, ev.button ?? 0, true); pos += 4;
+        inputBinDv.setInt32(pos, ev.buttons ?? 0, true); pos += 4;
+        inputBinDv.setInt32(pos, ev.modifiers ?? 0, true); pos += 4;
+        if (hasDelta) {
+          inputBinDv.setFloat64(pos, ev.dx, true); pos += 8;
+          inputBinDv.setFloat64(pos, ev.dy, true); pos += 8;
+        }
+        break;
+      }
+      case "wheel": {
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = 2;
+        pos = writeInputBinStr(pos, ev.window);
+        ensureInputBin(pos, 36);
+        inputBinDv.setFloat64(pos, ev.x ?? 0, true); pos += 8;
+        inputBinDv.setFloat64(pos, ev.y ?? 0, true); pos += 8;
+        inputBinDv.setFloat64(pos, ev.dx ?? 0, true); pos += 8;
+        inputBinDv.setFloat64(pos, ev.dy ?? 0, true); pos += 8;
+        inputBinDv.setInt32(pos, ev.modifiers ?? 0, true); pos += 4;
+        break;
+      }
+      case "key": {
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = 3;
+        pos = writeInputBinStr(pos, ev.window);
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = ev.phase === "up" ? 1 : 0;
+        pos = writeInputBinStr(pos, ev.code);
+        pos = writeInputBinStr(pos, ev.key);
+        ensureInputBin(pos, 5);
+        inputBinBuf[pos++] = ev.repeat ? 1 : 0;
+        inputBinDv.setInt32(pos, ev.modifiers ?? 0, true); pos += 4;
+        break;
+      }
+      case "text": {
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = 4;
+        pos = writeInputBinStr(pos, ev.window);
+        pos = writeInputBinStr(pos, ev.text);
+        break;
+      }
+      case "ime": {
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = 5;
+        pos = writeInputBinStr(pos, ev.window);
+        const hasCursor = typeof ev.cursor === "number";
+        ensureInputBin(pos, hasCursor ? 6 : 2);
+        inputBinBuf[pos++] = ev.phase === "start" ? 0 : ev.phase === "update" ? 1 : ev.phase === "commit" ? 2 : 3;
+        inputBinBuf[pos++] = hasCursor ? 1 : 0;
+        if (hasCursor) {
+          inputBinDv.setInt32(pos, ev.cursor | 0, true); pos += 4;
+        }
+        pos = writeInputBinStr(pos, ev.text);
+        break;
+      }
+      case "drop": {
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = 6;
+        pos = writeInputBinStr(pos, ev.window);
+        const paths = Array.isArray(ev.paths) ? ev.paths : [];
+        ensureInputBin(pos, 20);
+        inputBinDv.setFloat64(pos, ev.x ?? 0, true); pos += 8;
+        inputBinDv.setFloat64(pos, ev.y ?? 0, true); pos += 8;
+        inputBinDv.setInt32(pos, paths.length, true); pos += 4;
+        for (let j = 0; j < paths.length; j++) pos = writeInputBinStr(pos, paths[j]);
+        break;
+      }
+      case "focus": {
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = 7;
+        pos = writeInputBinStr(pos, ev.window);
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = ev.focused ? 1 : 0;
+        break;
+      }
+      case "gamepad": {
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = 8;
+        pos = writeInputBinStr(pos, ev.window);
+        ensureInputBin(pos, 33);
+        inputBinDv.setInt32(pos, ev.gamepadId ?? 0, true); pos += 4;
+        inputBinBuf[pos++] = ev.connected ? 1 : 0;
+        inputBinDv.setInt32(pos, ev.buttons ?? 0, true); pos += 4;
+        const axes = ev.axes ?? [];
+        for (let j = 0; j < 6; j++) {
+          inputBinDv.setFloat32(pos, Number(axes[j] ?? 0), true);
+          pos += 4;
+        }
+        break;
+      }
+      case "touch": {
+        ensureInputBin(pos, 1);
+        inputBinBuf[pos++] = 9;
+        pos = writeInputBinStr(pos, ev.window);
+        ensureInputBin(pos, 21);
+        inputBinBuf[pos++] = ev.phase === "start" ? 0 : ev.phase === "move" ? 1 : ev.phase === "end" ? 2 : 3;
+        inputBinDv.setInt32(pos, ev.touchId ?? 0, true); pos += 4;
+        inputBinDv.setFloat64(pos, ev.x ?? 0, true); pos += 8;
+        inputBinDv.setFloat64(pos, ev.y ?? 0, true); pos += 8;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return pos;
+}
+
+export function inputDrainBin(destView) {
+  const dest = asByteView(destView);
+  let len = stashedInputBinLen;
+  if (len === 0) {
+    for (const handle of inputWindows.values()) handle.flush();
+    if (readyInputEvents.length === 0) return 0;
+    len = encodeInputEventsBin(readyInputEvents);
+    readyInputEvents.length = 0;
+  }
+  if (len > dest.byteLength) {
+    stashedInputBinLen = len;
+    return -len;
+  }
+  dest.set(inputBinBuf.subarray(0, len));
+  stashedInputBinLen = 0;
+  return len;
 }
 
 export function inputSetImeState(windowId, active, x, y, width, height) {
@@ -1693,20 +2347,45 @@ export function audioUnloadClip(id, clipId) {
   audioInstances.get(id)?.unloadClip(clipId);
 }
 
-export function audioPlayVoice(id, voiceId, paramsJson) {
-  audioInstances.get(id)?.playVoice(voiceId, JSON.parse(paramsJson));
+export function audioPlayVoice(
+  id, voiceId, clipId, gain, pitch, loop, offset, spatial,
+  posX, posY, posZ, refDistance, maxDistance, rolloff,
+) {
+  const params = { clipId, gain, pitch, loop: Boolean(loop), offset, spatial: Boolean(spatial) };
+  if (Number.isFinite(posX) && Number.isFinite(posY) && Number.isFinite(posZ)) {
+    params.position = [posX, posY, posZ];
+  }
+  if (Number.isFinite(refDistance)) params.refDistance = refDistance;
+  if (Number.isFinite(maxDistance)) params.maxDistance = maxDistance;
+  if (Number.isFinite(rolloff)) params.rolloff = rolloff;
+  audioInstances.get(id)?.playVoice(voiceId, params);
 }
 
-export function audioUpdateVoice(id, voiceId, updateJson) {
-  audioInstances.get(id)?.updateVoice(voiceId, JSON.parse(updateJson));
+export function audioUpdateVoice(
+  id, voiceId, gain, pitch, loop, spatial,
+  posX, posY, posZ, refDistance, maxDistance, rolloff,
+) {
+  const update = { gain, pitch, loop: Boolean(loop), spatial: Boolean(spatial) };
+  if (Number.isFinite(posX) && Number.isFinite(posY) && Number.isFinite(posZ)) {
+    update.position = [posX, posY, posZ];
+  }
+  if (Number.isFinite(refDistance)) update.refDistance = refDistance;
+  if (Number.isFinite(maxDistance)) update.maxDistance = maxDistance;
+  if (Number.isFinite(rolloff)) update.rolloff = rolloff;
+  audioInstances.get(id)?.updateVoice(voiceId, update);
 }
 
 export function audioStopVoice(id, voiceId) {
   audioInstances.get(id)?.stopVoice(voiceId);
 }
 
-export function audioSetListener(id, poseJson) {
-  audioInstances.get(id)?.setListener(JSON.parse(poseJson));
+export function audioSetListener(id, px, py, pz, fx, fy, fz, ux, uy, uz, gain) {
+  audioInstances.get(id)?.setListener({
+    position: [px, py, pz],
+    forward: [fx, fy, fz],
+    up: [ux, uy, uz],
+    gain,
+  });
 }
 
 export function audioResume(id) {
@@ -1834,11 +2513,41 @@ const WASI_STUB_NAMES = [
   "proc_exit",
 ];
 
+const TEXT_PROBE_MAX_MEMORY_BYTES = 64 * 1024 * 1024;
+
 let textModule = null;
 let textExports = null;
+let textProbeExports = null;
 let textSha256 = "";
 const textFaces = [];
 const textInstances = [];
+let textScratch = createEmptyTextScratch();
+
+function createEmptyTextScratch() {
+  return { utf16Ptr: 0, utf16Cap: 0, featPtr: 0, featCap: 0, langPtr: 0, langCap: 0, metricsPtr: 0 };
+}
+
+function ensureTextScratch(x, ptrKey, capKey, needed) {
+  const prevCap = textScratch[capKey];
+  if (prevCap >= needed && textScratch[ptrKey] !== 0) return textScratch[ptrKey];
+  if (textScratch[ptrKey] !== 0) {
+    try { x.itx_free(textScratch[ptrKey]); } catch {}
+    textScratch[ptrKey] = 0;
+    textScratch[capKey] = 0;
+  }
+  const cap = Math.max(needed, prevCap * 2, 64);
+  const ptr = x.itx_alloc(cap);
+  if (!ptr) return 0;
+  textScratch[ptrKey] = ptr;
+  textScratch[capKey] = cap;
+  return ptr;
+}
+
+function writeCStringInto(mem, ptr, cap, str) {
+  const dst = new Uint8Array(mem.buffer, ptr, cap);
+  const { written } = textEncoder.encodeInto(str, dst.subarray(0, cap - 1));
+  dst[written] = 0;
+}
 
 function createWasiStubs(module, getMemory) {
   const stubs = {};
@@ -1879,23 +2588,14 @@ function readCString(mem, ptr) {
   return textDecoder.decode(end >= 0 ? bytes.subarray(0, end) : bytes);
 }
 
-function allocCString(x, str) {
-  const encoded = textEncoder.encode(str);
-  const ptr = x.itx_alloc(encoded.length + 1);
-  if (!ptr) return 0;
-  const dst = new Uint8Array(x.memory.buffer, ptr, encoded.length + 1);
-  dst.set(encoded);
-  dst[encoded.length] = 0;
-  return ptr;
-}
-
 function openFaceRaw(x, bytes, index, hinting) {
-  const at = x.itx_alloc(bytes.byteLength);
-  if (!at) return { face: -1, at: 0 };
-  new Uint8Array(x.memory.buffer, at, bytes.byteLength).set(bytes);
-  const face = x.itx_face_load(at, bytes.byteLength, index >>> 0, hinting ? 1 : 0);
+  const view = asByteView(bytes);
+  const at = x.itx_alloc(view.byteLength);
+  if (!at) return { face: -1, at: 0, oom: true };
+  new Uint8Array(x.memory.buffer, at, view.byteLength).set(view);
+  const face = x.itx_face_load(at, view.byteLength, index >>> 0, hinting ? 1 : 0);
   if (face < 0) x.itx_free(at);
-  return { face, at };
+  return { face, at, oom: false };
 }
 
 function wrapWasmCall(fn) {
@@ -1924,6 +2624,8 @@ export async function textInitBytes(wasmBytes) {
   textSha256 = await computeSha256Hex(raw);
   textModule = await WebAssembly.compile(raw);
   textExports = instantiateTextModule(textModule);
+  textProbeExports = null;
+  textScratch = createEmptyTextScratch();
   textFaces.length = 0;
   textInstances.length = 0;
   const version = readCString(textExports.memory, textExports.itx_version());
@@ -1946,10 +2648,11 @@ export function textVersion() {
 
 export function textLoadFace(bytes, index, hinting) {
   const x = requireTextExports();
+  const view = asByteView(bytes);
   return wrapWasmCall(() => {
-    const { face, at } = openFaceRaw(x, bytes, index, hinting);
+    const { face, at } = openFaceRaw(x, view, index, hinting);
     if (face >= 0) {
-      textFaces.push({ at, length: bytes.byteLength, index: index >>> 0, hinting: hinting ? 1 : 0 });
+      textFaces.push({ at, length: view.byteLength, index: index >>> 0, hinting: hinting ? 1 : 0 });
     }
     return face;
   });
@@ -1966,29 +2669,38 @@ export function textGetInstance(face, wght, opsz) {
   });
 }
 
-export function textShape(inst, text, features, script, lang) {
+export function textShape(inst, textOrUtf16Bytes, features, script, lang) {
   const x = requireTextExports();
-  if (!text || text.length === 0) return new Int32Array(0);
+  const isString = typeof textOrUtf16Bytes === "string";
+  const utf16View = isString ? null : asByteView(textOrUtf16Bytes);
+  const charLen = isString ? textOrUtf16Bytes.length : (utf16View.byteLength >>> 1);
+  if (charLen === 0) return new Int32Array(0);
+  const featStr = features ?? "";
+  const langStr = lang ?? "en";
   return wrapWasmCall(() => {
-    const len = text.length;
-    const utf16Ptr = x.itx_alloc(len * 2);
-    const featPtr = allocCString(x, features ?? "");
-    const langPtr = allocCString(x, lang ?? "en");
-    try {
-      const view = new DataView(x.memory.buffer, utf16Ptr, len * 2);
-      for (let i = 0; i < len; i++) view.setUint16(i * 2, text.charCodeAt(i), true);
-      const count = x.itx_shape(inst | 0, utf16Ptr, len >>> 0, featPtr, script >>> 0, langPtr);
-      if (count <= 0) return new Int32Array(0);
-      const bufPtr = x.itx_shape_buffer();
-      if (!bufPtr) return new Int32Array(0);
-      return new Int32Array(x.memory.buffer, bufPtr, count * 5).slice();
-    } finally {
-      try {
-        if (langPtr) x.itx_free(langPtr);
-        if (featPtr) x.itx_free(featPtr);
-        if (utf16Ptr) x.itx_free(utf16Ptr);
-      } catch {}
+    const utf16BytesLen = charLen * 2;
+    const featNeed = featStr.length * 3 + 1;
+    const langNeed = langStr.length * 3 + 1;
+    // Grow all scratch buffers before opening typed-array views over x.memory.buffer.
+    const utf16Ptr = ensureTextScratch(x, "utf16Ptr", "utf16Cap", utf16BytesLen);
+    const featPtr = ensureTextScratch(x, "featPtr", "featCap", featNeed);
+    const langPtr = ensureTextScratch(x, "langPtr", "langCap", langNeed);
+    if (!utf16Ptr || !featPtr || !langPtr) return new Int32Array(0);
+
+    if (isString) {
+      const view = new DataView(x.memory.buffer, utf16Ptr, utf16BytesLen);
+      for (let i = 0; i < charLen; i++) view.setUint16(i * 2, textOrUtf16Bytes.charCodeAt(i), true);
+    } else {
+      new Uint8Array(x.memory.buffer, utf16Ptr, utf16BytesLen).set(utf16View.subarray(0, utf16BytesLen));
     }
+    writeCStringInto(x.memory, featPtr, textScratch.featCap, featStr);
+    writeCStringInto(x.memory, langPtr, textScratch.langCap, langStr);
+
+    const count = x.itx_shape(inst | 0, utf16Ptr, charLen >>> 0, featPtr, script >>> 0, langPtr);
+    if (count <= 0) return new Int32Array(0);
+    const bufPtr = x.itx_shape_buffer();
+    if (!bufPtr) return new Int32Array(0);
+    return new Int32Array(x.memory.buffer, bufPtr, count * 5).slice();
   });
 }
 
@@ -2005,13 +2717,12 @@ export function textScriptFor(codePoint) {
 export function textMetrics(inst) {
   const x = requireTextExports();
   return wrapWasmCall(() => {
-    const outPtr = x.itx_alloc(24);
-    try {
-      x.itx_metrics(inst | 0, outPtr);
-      return new Int32Array(x.memory.buffer, outPtr, 6).slice();
-    } finally {
-      try { if (outPtr) x.itx_free(outPtr); } catch {}
+    if (!textScratch.metricsPtr) {
+      textScratch.metricsPtr = x.itx_alloc(24);
+      if (!textScratch.metricsPtr) return new Int32Array(0);
     }
+    x.itx_metrics(inst | 0, textScratch.metricsPtr);
+    return new Int32Array(x.memory.buffer, textScratch.metricsPtr, 6).slice();
   });
 }
 
@@ -2030,26 +2741,47 @@ export function textRasterize(inst, glyphId, size26_6, bin) {
 
 export function textProbeFace(bytes, index, hinting, testCodePoint) {
   if (!textModule) return 2; // Broken
-  try {
-    const temp = instantiateTextModule(textModule);
-    const { face } = openFaceRaw(temp, bytes, index, hinting);
-    if (face < 0) return 2;
-    const inst = temp.itx_instance(face, 400, 14);
-    if (inst < 0) return 2;
-    const hasCp = testCodePoint >= 0;
-    const glyph = hasCp ? temp.itx_glyph_for(inst, testCodePoint >>> 0) : 0;
-    if (hasCp && glyph === 0) return 1; // Uncovered
-    const raster = temp.itx_raster(inst, glyph >>> 0, 16 * 64, 0);
-    return raster ? 0 : 2; // Ok : Broken
-  } catch {
-    return 2; // Broken
+  const view = asByteView(bytes);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (!textProbeExports) textProbeExports = instantiateTextModule(textModule);
+      const probe = textProbeExports;
+      const opened = openFaceRaw(probe, view, index, hinting);
+      if (opened.oom && attempt === 0) {
+        textProbeExports = null;
+        continue;
+      }
+      if (opened.face < 0) return 2;
+      try {
+        const inst = probe.itx_instance(opened.face, 400, 14);
+        if (inst < 0) return 2;
+        const hasCp = testCodePoint >= 0;
+        const glyph = hasCp ? probe.itx_glyph_for(inst, testCodePoint >>> 0) : 0;
+        if (hasCp && glyph === 0) return 1; // Uncovered
+        const raster = probe.itx_raster(inst, glyph >>> 0, 16 * 64, 0);
+        return raster ? 0 : 2; // Ok : Broken
+      } finally {
+        if (typeof probe.itx_face_unload === "function") {
+          try { probe.itx_face_unload(opened.face); } catch { textProbeExports = null; }
+        }
+        if (textProbeExports && probe.memory.buffer.byteLength > TEXT_PROBE_MAX_MEMORY_BYTES) {
+          textProbeExports = null;
+        }
+      }
+    } catch {
+      // Trap isolates corruption by discarding the cached probe instance.
+      textProbeExports = null;
+      return 2; // Broken
+    }
   }
+  return 2;
 }
 
 export function textRebuild(replay) {
   if (!textModule) throw new Error("icicle-text.wasm is not initialized.");
   const oldBuffer = textExports?.memory?.buffer ?? null;
   textExports = instantiateTextModule(textModule);
+  textScratch = createEmptyTextScratch();
   if (replay && oldBuffer) {
     for (const face of textFaces) {
       const slice = new Uint8Array(oldBuffer, face.at, face.length);

@@ -80,6 +80,8 @@ public sealed record LocalHttpResponse(
 /// </summary>
 public static partial class LocalInspectionHttp
 {
+    public const int DefaultMaxRequestBodyBytes = 16 * 1024 * 1024;
+
     private const string JsonContentType = "application/json";
     private const string AppsPath = "/__icicle/apps";
     private const string LocalhostSuffix = ".localhost";
@@ -129,10 +131,12 @@ public static partial class LocalInspectionHttp
         LocalHttpRequest request,
         ILocalInspectionHandler handler,
         bool allowPassthrough = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int maxBodyBytes = DefaultMaxRequestBodyBytes)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(handler);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes);
 
         var path = ExtractPath(request.Url);
         var rpcMatch = RpcRouteRegex().Match(path);
@@ -158,9 +162,12 @@ public static partial class LocalInspectionHttp
         if (!string.Equals(request.Method, "POST", StringComparison.Ordinal))
             return JsonReply(405, SerializeSimpleError("POST a JSON-RPC message."));
 
-        var body = await ReadUtf8BodyAsync(request.Body, cancellationToken).ConfigureAwait(false);
+        var (body, tooLarge) = await ReadUtf8BodyAsync(request.Body, maxBodyBytes, cancellationToken).ConfigureAwait(false);
+        if (tooLarge)
+            return JsonReply(413, SerializeSimpleError($"Request body exceeds maximum size of {maxBodyBytes} bytes."));
+
         var appId = rpcMatch.Groups[1].Success ? rpcMatch.Groups[1].Value : null;
-        var result = await handler.DispatchRpcAsync(appId, body, cancellationToken).ConfigureAwait(false);
+        var result = await handler.DispatchRpcAsync(appId, body!, cancellationToken).ConfigureAwait(false);
 
         if (result.IsError)
         {
@@ -183,21 +190,35 @@ public static partial class LocalInspectionHttp
         HttpListenerContext context,
         ILocalInspectionHandler handler,
         Func<Task>? next = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int maxBodyBytes = DefaultMaxRequestBodyBytes)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(handler);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes);
 
         var req = context.Request;
-        var localRequest = new LocalHttpRequest(
-            req.HttpMethod,
-            req.RawUrl ?? "/",
-            req.Headers["Host"],
-            req.Headers["Origin"],
-            req.InputStream);
+        LocalHttpResponse response;
+        if (string.Equals(req.HttpMethod, "POST", StringComparison.Ordinal) &&
+            req.ContentLength64 > maxBodyBytes &&
+            RpcRouteRegex().IsMatch(ExtractPath(req.RawUrl)))
+        {
+            response = IsLocalRequest(req.Headers["Host"], req.Headers["Origin"])
+                ? JsonReply(413, SerializeSimpleError($"Request body exceeds maximum size of {maxBodyBytes} bytes."))
+                : JsonReply(403, SerializeSimpleError("Only local clients may connect."));
+        }
+        else
+        {
+            var localRequest = new LocalHttpRequest(
+                req.HttpMethod,
+                req.RawUrl ?? "/",
+                req.Headers["Host"],
+                req.Headers["Origin"],
+                req.InputStream);
 
-        var response = await HandleAsync(localRequest, handler, allowPassthrough: next is not null, cancellationToken)
-            .ConfigureAwait(false);
+            response = await HandleAsync(localRequest, handler, allowPassthrough: next is not null, cancellationToken, maxBodyBytes)
+                .ConfigureAwait(false);
+        }
 
         if (!response.Handled)
         {
@@ -206,22 +227,36 @@ public static partial class LocalInspectionHttp
         }
 
         var res = context.Response;
-        res.StatusCode = response.StatusCode;
-        if (response.ContentType is not null)
-            res.ContentType = response.ContentType;
-
-        if (response.Body is not null)
+        try
         {
-            var bytes = Encoding.UTF8.GetBytes(response.Body);
-            res.ContentLength64 = bytes.Length;
-            await res.OutputStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            res.StatusCode = response.StatusCode;
+            if (response.ContentType is not null)
+                res.ContentType = response.ContentType;
+
+            if (response.Body is not null)
+            {
+                var bytes = Encoding.UTF8.GetBytes(response.Body);
+                res.ContentLength64 = bytes.Length;
+                await res.OutputStream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                res.ContentLength64 = 0;
+            }
         }
-        else
+        catch (HttpListenerException)
         {
-            res.ContentLength64 = 0;
+            // Client disconnected while writing the response.
+        }
+        catch (ObjectDisposedException)
+        {
+            // Listener was closed concurrently while writing the response.
+        }
+        finally
+        {
+            try { res.Close(); } catch { /* Best-effort close on aborted client connections. */ }
         }
 
-        res.Close();
         return true;
     }
 
@@ -239,11 +274,32 @@ public static partial class LocalInspectionHttp
         return Uri.TryCreate(LocalBaseUri, url, out var uri) ? uri.AbsolutePath : "/";
     }
 
-    private static async Task<string> ReadUtf8BodyAsync(Stream body, CancellationToken cancellationToken)
+    private static async Task<(string? Body, bool TooLarge)> ReadUtf8BodyAsync(
+        Stream body,
+        int maxBodyBytes,
+        CancellationToken cancellationToken)
     {
-        using var ms = new MemoryStream();
-        await body.CopyToAsync(ms, cancellationToken).ConfigureAwait(false);
-        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        var chunkSize = Math.Min(8192, maxBodyBytes + 1);
+        var chunk = ArrayPool<byte>.Shared.Rent(chunkSize);
+        try
+        {
+            using var ms = new MemoryStream();
+            long total = 0;
+            while (true)
+            {
+                var n = await body.ReadAsync(chunk.AsMemory(0, chunkSize), cancellationToken).ConfigureAwait(false);
+                if (n == 0) break;
+                total += n;
+                if (total > maxBodyBytes)
+                    return (null, true);
+                ms.Write(chunk, 0, n);
+            }
+            return (Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length), false);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
     }
 
     private static LocalHttpResponse JsonReply(int statusCode, string json) =>
