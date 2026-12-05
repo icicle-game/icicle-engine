@@ -960,6 +960,16 @@ public sealed class NativeHostTests : IDisposable
             Assert.True(openedPack.Toc.Ids.ContainsKey("assets/main.scene"));
         }
 
+        // Re-baking removes superseded base-*.icpak so deleted assets are not revived.
+        File.Delete(Path.Combine(proj, "assets", "data.bin"));
+        var rebake = await ProjectBaker.BakeAsync(proj, outDir, gamePlugin: game, buildTimestamp: bakeTs + 1);
+        Assert.Empty(rebake.Problems);
+        Assert.Equal(1, rebake.Assets);
+        Assert.False(File.Exists(packPath));
+        Assert.Single(Directory.GetFiles(bakedDir, "base-*.icpak"));
+        using (var afterRebake = ContentPackSet.OpenFromDirectories([bakedDir]))
+            Assert.False(afterRebake.MergedManifest.Assets.ContainsKey("assets/data.bin"));
+
         // Bundled project entry reads manifest cleanly without Roslyn.
         var bundled = await GameLoader.OpenBundledProjectAsync(proj, game);
         Assert.Same(game, bundled.Game);

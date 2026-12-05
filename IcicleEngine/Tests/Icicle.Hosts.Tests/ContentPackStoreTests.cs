@@ -246,7 +246,53 @@ public sealed class ContentPackStoreTests : IDisposable
         }));
         File.Delete(rogue);
 
-        // 8. Tampering a payload byte in patch-1.0.2.icpak fails closed on read (no silent downgrade!).
+        // 8. Oversized .sig file fails closed before allocating past budget.
+        var p102Sig = p102 + ContentPack.SignatureExtension;
+        var origSig = await File.ReadAllBytesAsync(p102Sig);
+        await File.WriteAllBytesAsync(p102Sig, new byte[OpenedContentPack.MaxSignatureFileBytes + 1]);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
+        {
+            BundleDir = bundleDir,
+            PatchDir = extPatchDir,
+            EngineVersion = "1.3.0",
+            PublicKeyPem = pubPem,
+            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
+        }));
+        await File.WriteAllBytesAsync(p102Sig, origSig);
+
+        // 9. BasePackHeaderSha256 requires PublicKeyPem and rejects deleting the pinned base pack (even if signed patches remain).
+        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
+        {
+            BundleDir = bundleDir,
+            EngineVersion = "1.3.0",
+            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
+        }));
+        var movedBase = Path.Combine(_tempRoot, "moved-base.icpak");
+        File.Move(basePackPath, movedBase);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
+        {
+            BundleDir = bundleDir,
+            PatchDir = extPatchDir,
+            EngineVersion = "1.3.0",
+            PublicKeyPem = pubPem,
+            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
+        }));
+        File.Move(movedBase, basePackPath);
+
+        // 10. Symlinked bundle directory fails closed in OpenPath and out-of-bounds ReadVerifiedSliceAsync fails closed.
+        if (!OperatingSystem.IsWindows())
+        {
+            var symBundle = Path.Combine(_tempRoot, "sym-bundle");
+            File.CreateSymbolicLink(symBundle, bundleDir);
+            Assert.Throws<InvalidDataException>(() => ContentPackSet.OpenPath(symBundle));
+        }
+        using (var direct = OpenedContentPack.Open(basePackPath))
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                direct.ReadVerifiedSliceAsync(new ContentPackSlice(direct.Header.TocOffset, 16), new string('0', 64)));
+        }
+
+        // 11. Tampering a payload byte in patch-1.0.2.icpak fails closed on read (no silent downgrade!).
         var raw = await File.ReadAllBytesAsync(p102);
         raw[ContentPack.HeaderSize] ^= 0xFF;
         await File.WriteAllBytesAsync(p102, raw);

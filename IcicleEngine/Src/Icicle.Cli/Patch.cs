@@ -66,7 +66,7 @@ public static class Patch
 {
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly StringComparison PathCmp =
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     /// <summary>Generates a new ECDSA NIST P-256 key pair, writing the private key atomically with <c>0600</c> Unix permissions.</summary>
     public static async Task<(string PrivateKeyPath, string PublicKeyPath)> GenerateKeyPairAsync(

@@ -68,9 +68,14 @@ public static class GameLoader
         var contentDir = Path.Combine(root, AssetManifest.ContentDirName);
         Task<string> ReadAsync(string relative)
         {
-            if (baked && string.Equals(relative, AssetManifest.ManifestRelativePath, StringComparison.Ordinal) &&
-                ContentPackStore.HasPacks(contentDir))
+            if (string.Equals(relative, AssetManifest.ManifestRelativePath, StringComparison.Ordinal))
             {
+                if (!baked)
+                    return Task.FromException<string>(new NotFoundError($"No packaged content at \"{contentDir}\"."));
+                var dirInfo = new DirectoryInfo(contentDir);
+                ContentPackStore.RejectDirectorySymlink(dirInfo, contentDir);
+                if (!dirInfo.Exists || !dirInfo.EnumerateFiles($"*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly).Any())
+                    return Task.FromException<string>(new NotFoundError($"No \"{ContentPack.FileExtension}\" content packs found in \"{contentDir}\"."));
                 using var packSet = ContentPackSet.OpenFromDirectories([contentDir]);
                 return Task.FromResult(packSet.MergedManifest.ToJsonString());
             }

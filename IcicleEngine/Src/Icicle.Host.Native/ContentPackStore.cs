@@ -10,6 +10,7 @@ namespace Icicle.Host.Native;
 /// <summary>An opened, header- and TOC-verified immutable <c>.icpak</c> content pack backed by <see cref="RandomAccess"/>.</summary>
 public sealed class OpenedContentPack : IDisposable
 {
+    public const long MaxSignatureFileBytes = 4096;
     private readonly SafeFileHandle _handle;
     private int _disposed;
 
@@ -55,6 +56,9 @@ public sealed class OpenedContentPack : IDisposable
             ReadExactSync(handle, 0, headerBuf);
             var header = ContentPack.ParseHeader(headerBuf, fileLength);
 
+            if (string.IsNullOrWhiteSpace(publicKeyPem) && !string.IsNullOrWhiteSpace(trustedHeaderSha256Hex))
+                throw new InvalidDataException("trustedHeaderSha256Hex requires publicKeyPem to be set.");
+
             if (!string.IsNullOrWhiteSpace(publicKeyPem))
             {
                 var isPinnedBase = !string.IsNullOrWhiteSpace(trustedHeaderSha256Hex) &&
@@ -67,7 +71,17 @@ public sealed class OpenedContentPack : IDisposable
                         throw new InvalidDataException($"Missing signature file \"{sigInfo.Name}\" for content pack \"{info.Name}\".");
                     if (sigInfo.LinkTarget is not null || (sigInfo.Attributes & FileAttributes.ReparsePoint) != 0)
                         throw new InvalidDataException($"Signature file \"{sigInfo.Name}\" must not be a symbolic link.");
-                    var sigText = File.ReadAllText(sigPath, Encoding.UTF8);
+                    if (sigInfo.Length == 0 || sigInfo.Length > MaxSignatureFileBytes)
+                        throw new InvalidDataException($"Signature file \"{sigInfo.Name}\" exceeds allowed size ({MaxSignatureFileBytes} bytes).");
+                    var sigBuf = new byte[(int)sigInfo.Length];
+                    using (var sigHandle = File.OpenHandle(sigPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        var actualLen = RandomAccess.GetLength(sigHandle);
+                        if (actualLen != sigBuf.Length)
+                            throw new InvalidDataException($"Signature file \"{sigInfo.Name}\" changed size during read.");
+                        ReadExactSync(sigHandle, 0, sigBuf);
+                    }
+                    var sigText = Encoding.UTF8.GetString(sigBuf);
                     if (!PatchSignature.Verify(header.RawBytes, sigText, publicKeyPem))
                         throw new InvalidDataException($"Content pack \"{info.Name}\" signature verification failed.");
                 }
@@ -96,6 +110,14 @@ public sealed class OpenedContentPack : IDisposable
         CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (slice.Offset < ContentPack.HeaderSize || slice.Length < 0)
+            throw new InvalidDataException($"Invalid content pack slice ({slice.Offset}, {slice.Length}).");
+        long sliceEnd;
+        try { sliceEnd = checked(slice.Offset + slice.Length); }
+        catch (OverflowException ex) { throw new InvalidDataException("Content pack slice offset/length overflow.", ex); }
+        if (sliceEnd > Header.TocOffset)
+            throw new InvalidDataException($"Content pack slice extends past payload end ({sliceEnd} > {Header.TocOffset}).");
+
         if (slice.Length == 0)
         {
             if (!ContentPack.VerifyPayloadHash([], expectedSha256Hex))
@@ -168,7 +190,7 @@ public sealed class ContentPackSet : IDisposable
     public IReadOnlyList<long> BuildTimestamps => _ascending.Select(static p => p.Toc.BuildTimestamp).ToArray();
     public AssetManifest MergedManifest { get; }
 
-    /// <summary>Opens all top-level <c>*.icpak</c> files across <paramref name="directories"/> (rejecting symlinks and duplicate versions).</summary>
+    /// <summary>Opens all top-level <c>*.icpak</c> files across <paramref name="directories"/> (rejecting symlinks and duplicate build timestamps).</summary>
     public static ContentPackSet OpenFromDirectories(
         IReadOnlyList<string> directories,
         string? publicKeyPem = null,
@@ -176,28 +198,48 @@ public sealed class ContentPackSet : IDisposable
         string? engineVersion = null)
     {
         ArgumentNullException.ThrowIfNull(directories);
+        var requirePinnedBase = !string.IsNullOrWhiteSpace(trustedBaseHeaderSha256);
+        if (requirePinnedBase && string.IsNullOrWhiteSpace(publicKeyPem))
+            throw new InvalidDataException("trustedBaseHeaderSha256 requires publicKeyPem to be set.");
+
         var opened = new List<OpenedContentPack>();
         try
         {
-            var seenDirs = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            var seenDirs = new HashSet<string>(
+                OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            var sawPinnedBase = false;
+            var dirIndex = 0;
             foreach (var rawDir in directories)
             {
                 if (string.IsNullOrWhiteSpace(rawDir))
-                    continue;
+                    throw new InvalidDataException("Content pack directory path must not be empty.");
                 var fullDir = Path.GetFullPath(rawDir);
                 if (!seenDirs.Add(fullDir))
                     continue;
                 var dirInfo = new DirectoryInfo(fullDir);
                 if (!dirInfo.Exists)
                     throw new DirectoryNotFoundException($"Content pack directory \"{rawDir}\" does not exist.");
-                if (dirInfo.LinkTarget is not null || (dirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidDataException($"Content pack directory \"{rawDir}\" must not be a symbolic link.");
+                ContentPackStore.RejectDirectorySymlink(dirInfo, rawDir);
 
+                // Only the primary base directory (index 0, content/) may satisfy BasePackHeaderSha256 without a .sig file.
+                var pinnedForDir = dirIndex == 0 ? trustedBaseHeaderSha256 : null;
                 var files = dirInfo.EnumerateFiles($"*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly)
                     .OrderBy(static f => f.Name, StringComparer.Ordinal);
                 foreach (var file in files)
-                    opened.Add(OpenedContentPack.Open(file.FullName, publicKeyPem, trustedBaseHeaderSha256, engineVersion));
+                {
+                    var pack = OpenedContentPack.Open(file.FullName, publicKeyPem, pinnedForDir, engineVersion);
+                    opened.Add(pack);
+                    if (dirIndex == 0 && requirePinnedBase &&
+                        ContentPack.VerifyPayloadHash(pack.Header.RawBytes, trustedBaseHeaderSha256!))
+                    {
+                        sawPinnedBase = true;
+                    }
+                }
+                dirIndex++;
             }
+
+            if (requirePinnedBase && !sawPinnedBase)
+                throw new InvalidDataException("Pinned base content pack matching BasePackHeaderSha256 was not found in the primary content directory.");
 
             return BuildValidated(opened);
         }
@@ -224,15 +266,23 @@ public sealed class ContentPackSet : IDisposable
             try { return BuildValidated([pack]); }
             catch { pack.Dispose(); throw; }
         }
-        if (Directory.Exists(full))
+        var rootInfo = new DirectoryInfo(full);
+        if (rootInfo.Exists)
         {
-            var nestedContent = Path.Combine(full, AssetManifest.ContentDirName);
-            if (ContentPackStore.HasPacks(full))
+            ContentPackStore.RejectDirectorySymlink(rootInfo, path);
+            if (rootInfo.EnumerateFiles($"*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly).Any())
                 return OpenFromDirectories([full], publicKeyPem, trustedBaseHeaderSha256, engineVersion);
-            if (ContentPackStore.HasPacks(nestedContent))
-                return OpenFromDirectories([nestedContent], publicKeyPem, trustedBaseHeaderSha256, engineVersion);
+            var nestedContent = new DirectoryInfo(Path.Combine(full, AssetManifest.ContentDirName));
+            if (nestedContent.Exists)
+            {
+                ContentPackStore.RejectDirectorySymlink(nestedContent, nestedContent.FullName);
+                if (nestedContent.EnumerateFiles($"*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly).Any())
+                    return OpenFromDirectories([nestedContent.FullName], publicKeyPem, trustedBaseHeaderSha256, engineVersion);
+            }
             throw new InvalidDataException($"No \"{ContentPack.FileExtension}\" content packs found in \"{path}\".");
         }
+        if (rootInfo.LinkTarget is not null || (rootInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"Content pack path \"{path}\" must not be a symbolic link.");
         throw new FileNotFoundException($"Content pack path \"{path}\" does not exist.", full);
     }
 
@@ -303,7 +353,7 @@ public sealed class ContentPackSet : IDisposable
     }
 }
 
-/// <summary>Options for opening a desktop split-mode bundle backed by versioned <c>.icpak</c> content packs.</summary>
+/// <summary>Options for opening a desktop split-mode bundle backed by <c>.icpak</c> content packs.</summary>
 public sealed record SplitBundleOptions
 {
     public required string BundleDir { get; init; }
@@ -353,7 +403,7 @@ public sealed class OpenedSplitBundle : IDisposable
     public IReadOnlyList<long> LoadedBuildTimestamps => _packSet.BuildTimestamps;
     public long HighestBuildTimestamp => _packSet.HighestBuildTimestamp;
 
-    /// <summary>Reads and parses a Scene document directly from the highest-version pack containing it (SHA-256 verified).</summary>
+    /// <summary>Reads and parses a Scene document directly from the newest pack containing it (SHA-256 verified).</summary>
     public Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default) =>
         ContentPackStore.ReadSceneFromSourcesAsync(Sources, string.IsNullOrEmpty(sceneAssetPath) ? StartSceneAssetPath : sceneAssetPath, cancellationToken);
 
@@ -442,7 +492,10 @@ public static class ContentPackStore
 
         var parent = Path.GetDirectoryName(full);
         if (!string.IsNullOrEmpty(parent))
+        {
+            RejectDirectorySymlink(new DirectoryInfo(parent), parent);
             Directory.CreateDirectory(parent);
+        }
 
         var temp = $"{full}.{Guid.NewGuid():D}.tmp";
         try
@@ -455,13 +508,13 @@ public static class ContentPackStore
                 fs.Flush(flushToDisk: true);
             }
 
-            string? signature = null;
             if (!string.IsNullOrWhiteSpace(privateKeyPem))
-                signature = PatchSignature.Sign(header.RawBytes, privateKeyPem);
+            {
+                var signature = PatchSignature.Sign(header.RawBytes, privateKeyPem);
+                await AtomicFile.WriteWholeAsync(sigPath, Utf8NoBom.GetBytes(signature), cancellationToken).ConfigureAwait(false);
+            }
 
             File.Move(temp, full, overwrite: true);
-            if (signature is not null)
-                await AtomicFile.WriteWholeAsync(sigPath, Utf8NoBom.GetBytes(signature), cancellationToken).ConfigureAwait(false);
             return (header, toc);
         }
         catch
@@ -516,7 +569,7 @@ public static class ContentPackStore
 
     /// <summary>
     /// Opens a desktop split-mode bundle, mounting all <c>*.icpak</c> archives in <c>content/</c> (and optional <see cref="SplitBundleOptions.PatchDir"/>)
-    /// sorted by version with highest-version-wins override, strictly verifying signatures, hashes, and pure-IL assemblies.
+    /// sorted by 64-bit build timestamp with newest-pack-wins override, strictly verifying signatures, hashes, and pure-IL assemblies.
     /// </summary>
     public static async Task<OpenedSplitBundle> OpenSplitBundleAsync(
         SplitBundleOptions options,
@@ -601,7 +654,13 @@ public static class ContentPackStore
             baked: true);
     }
 
-    private static void RejectSymlink(string fullPath, string label)
+    internal static void RejectDirectorySymlink(DirectoryInfo dirInfo, string displayPath)
+    {
+        if (dirInfo.LinkTarget is not null || (dirInfo.Exists && (dirInfo.Attributes & FileAttributes.ReparsePoint) != 0))
+            throw new InvalidDataException($"Content pack directory \"{displayPath}\" must not be a symbolic link.");
+    }
+
+    internal static void RejectSymlink(string fullPath, string label)
     {
         var info = new FileInfo(fullPath);
         if (info.LinkTarget is not null || (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0))

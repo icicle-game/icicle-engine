@@ -242,5 +242,9 @@ public sealed class ContentPackTests
         Assert.Throws<FormatException>(() => ContentPack.ParsePackIndex("""{"format":"icicle.packIndex@1","packs":["sub/a.icpak"]}"""));
         Assert.Throws<FormatException>(() => ContentPack.ParsePackIndex("""{"format":"icicle.packIndex@1","packs":["not-a-pack.bin"]}"""));
         Assert.Throws<FormatException>(() => ContentPack.ParsePackIndex("""{"format":"icicle.packIndex@1","packs":"bad"}"""));
+        Assert.False(ContentPack.IsSafePackFileName("base-1.icpak\n"));
+        var sha = new string('a', 64);
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse(
+            $"{{\"format\":\"icicle.contentPack@1\",\"buildTimestamp\":1,\"entries\":{{\"{sha}\":{{\"offset\":9223372036854775800,\"length\":100}}}},\"assets\":{{}},\"ids\":{{}}}}"));
     }
 }

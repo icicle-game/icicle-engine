@@ -331,14 +331,11 @@ public sealed record ContentPackToc(
             {
                 throw new FormatException($"Invalid slice entry \"{k}\" in content pack TOC.");
             }
-            if (payloadEndOffset is { } end)
-            {
-                long sliceEnd;
-                try { sliceEnd = checked(offset + length); }
-                catch (OverflowException ex) { throw new FormatException($"Slice overflow for entry \"{k}\".", ex); }
-                if (sliceEnd > end)
-                    throw new FormatException($"Slice for entry \"{k}\" extends past payload end ({sliceEnd} > {end}).");
-            }
+            long sliceEnd;
+            try { sliceEnd = checked(offset + length); }
+            catch (OverflowException ex) { throw new FormatException($"Slice overflow for entry \"{k}\".", ex); }
+            if (payloadEndOffset is { } end && sliceEnd > end)
+                throw new FormatException($"Slice for entry \"{k}\" extends past payload end ({sliceEnd} > {end}).");
             if (!map.TryAdd(lower, new ContentPackSlice(offset, length)))
                 throw new FormatException($"Duplicate entry key \"{lower}\" in content pack TOC.");
         }
@@ -446,7 +443,7 @@ public static partial class ContentPack
             ? ts
             : throw new FormatException($"Invalid 64-bit build timestamp \"{text}\" (expected positive Int64 integer).");
 
-    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.icpak$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.icpak\z", RegexOptions.CultureInvariant)]
     private static partial Regex SafePackFileNameRegex();
 
     public static bool IsSafePackFileName(string? name) =>
@@ -749,7 +746,7 @@ public static partial class ContentPack
     }
 }
 
-/// <summary>Single immutable versioned content pack layer (<see cref="ContentPackToc"/> + verified slice reader).</summary>
+/// <summary>Single immutable content pack layer (<see cref="ContentPackToc"/> + verified slice reader).</summary>
 public sealed class ContentPackLayer
 {
     private readonly HashSet<string>? _deleted;

@@ -426,7 +426,6 @@ public static class ProjectBaker
         long? buildTimestamp = null,
         IReadOnlyDictionary<string, byte[]>? assemblies = null,
         ContentGameEntry? gameEntry = null,
-        string? privateKeyPem = null,
         bool writePackIndex = false)
     {
         var timestamp = buildTimestamp ?? ContentPack.CurrentBuildTimestamp();
@@ -445,8 +444,14 @@ public static class ProjectBaker
 
         var outputRoot = Path.GetFullPath(outDir ?? Path.Combine(project.Root, "dist"));
         var contentDir = Path.Combine(outputRoot, AssetManifest.ContentDirName);
+        ContentPackStore.RejectDirectorySymlink(new DirectoryInfo(outputRoot), outputRoot);
+        ContentPackStore.RejectDirectorySymlink(new DirectoryInfo(contentDir), contentDir);
+
         var packFileName = $"base-{timestamp.ToString(System.Globalization.CultureInfo.InvariantCulture)}{ContentPack.FileExtension}";
         var packPath = Path.Combine(contentDir, packFileName);
+        var priorBasePacks = Directory.Exists(contentDir)
+            ? Directory.GetFiles(contentDir, $"base-*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly)
+            : [];
 
         var (header, _) = await ContentPackStore.WritePackAtomicAsync(
             packPath,
@@ -459,12 +464,27 @@ public static class ProjectBaker
                 Assemblies = assemblies is { Count: > 0 } ? assemblies : null,
                 GameEntry = gameEntry,
             },
-            privateKeyPem,
+            privateKeyPem: null,
             cancellationToken).ConfigureAwait(false);
+
+        // Remove superseded base-*.icpak archives after atomic write so re-baking cannot revive deleted assets.
+        var pathCmp = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        foreach (var oldPack in priorBasePacks)
+        {
+            if (string.Equals(Path.GetFullPath(oldPack), packPath, pathCmp))
+                continue;
+            File.Delete(oldPack);
+            var oldSig = oldPack + ContentPack.SignatureExtension;
+            if (File.Exists(oldSig))
+                File.Delete(oldSig);
+        }
 
         if (writePackIndex)
         {
             var indexPath = Path.Combine(contentDir, ContentPack.IndexFileName);
+            ContentPackStore.RejectSymlink(indexPath, "content pack index");
             var indexJson = ContentPack.FormatPackIndex([packFileName]);
             await AtomicFile.WriteWholeAsync(indexPath, Utf8NoBom.GetBytes(indexJson), cancellationToken).ConfigureAwait(false);
         }
