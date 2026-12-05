@@ -547,7 +547,9 @@ public static class HttpRpcClient
         var root = options?.Project ?? Directory.GetCurrentDirectory();
         var pin = options?.Pin ?? false;
         var http = options?.HttpClient ?? SharedClient;
-        var explicitToken = options?.AuthToken;
+        var explicitToken = !string.IsNullOrEmpty(options?.AuthToken)
+            ? options.AuthToken
+            : Environment.GetEnvironmentVariable("ICICLE_RPC_TOKEN");
 
         async Task<ResolvedEndpoint> ResolveAsync(CancellationToken ct)
         {

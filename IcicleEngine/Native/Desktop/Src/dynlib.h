@@ -36,13 +36,14 @@ inline DynLibHandle openDynLibSystem(const char* name) {
 inline DynLibHandle openDynLib(const char* path) {
   if (!path || path[0] == '\0') return nullptr;
 #ifdef _WIN32
-  const bool hasPath =
-      std::strchr(path, '\\') != nullptr || std::strchr(path, '/') != nullptr ||
-      (((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
-       path[1] == ':');
-  const DWORD flags = hasPath
+  const bool isDriveAbs =
+      ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+      path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+  const bool isUncAbs =
+      (path[0] == '\\' && path[1] == '\\') || (path[0] == '/' && path[1] == '/');
+  const DWORD flags = (isDriveAbs || isUncAbs)
       ? (LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32 |
-         LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+         LOAD_LIBRARY_SEARCH_APPLICATION_DIR)
       : (LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR);
   return LoadLibraryExA(path, nullptr, flags);
 #else

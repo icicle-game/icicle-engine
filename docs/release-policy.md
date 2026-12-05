@@ -125,7 +125,7 @@ ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
 | 外部工具启动 | `IcicleEngine/Src/Icicle.Host.Native/ProjectTools.cs` | `Process.Start`（`UseShellExecute = false`、`ArgumentList`） | 用户显式触发的外部工具/编辑器命令 |
 | 系统字体回退 | `IcicleEngine/Src/Icicle.Host.Desktop/SystemFontFallback.cs` | `Process.Start("fc-match")`（`UseShellExecute = false`、`ArgumentList`） | Linux 按码点查询本机已安装回退字体路径 |
 | 受控动态库加载 | `IcicleEngine/Native/NativeLibSearch.cs`、`Icicle.WebGpu.Native/NativeBindings.cs`、`Icicle.Physics.Jolt/NativeJoltBridge.cs` | `NativeLibrary.TryLoad` | 仅加载 4 个受控引擎原生库 |
-| 显卡超分/Vulkan 探测 | `IcicleEngine/Native/Desktop/Src/dynlib.h`（供 `vulkan_probe.cpp`、`upscaler_{directsr,dlss,fsr,xess}.cpp` 使用） | `dlopen` / `LoadLibraryA` | 仅探测本机 Vulkan 与厂商超分 SDK 运行时库 |
+| 显卡超分/Vulkan 探测 | `IcicleEngine/Native/Desktop/Src/dynlib.h`（供 `vulkan_probe.cpp`、`upscaler_{directsr,dlss,fsr,xess}.cpp` 使用） | `dlopen` / `LoadLibraryExA`（禁 CWD） | 仅探测本机 Vulkan（系统目录）与经 SHA-256 校验的厂商超分 SDK 运行时库 |
 | 开发期热重载 | `IcicleEngine/Src/Icicle.Host.Native/RoslynGameLoader.cs` | 可回收 `AssemblyLoadContext` | 仅开发期 C# 脚本热重载（`PublishAot=true` 下已排除） |
 
 - [ ] **宿主构建遥测状态核查**：确认发版机已持久化设置 `DOTNET_CLI_TELEMETRY_OPTOUT=1`（检查 `echo "${DOTNET_CLI_TELEMETRY_OPTOUT:-<unset>}"` 与 `~/.dotnet/TelemetryStorageService`）。
@@ -210,7 +210,7 @@ cargo audit --file <wgpu-native-src>/Cargo.lock --deny warnings
 
 #### 四类供应链资产基线
 
-1. **NuGet 包**（`IcicleEngine/Directory.Packages.props`）：核心运行库保持 **0 第三方运行时依赖**；当前仅允许开发期 `Microsoft.CodeAnalysis.CSharp`（`PublishAot=true` 排除）及 4 个测试包（`Microsoft.NET.Test.Sdk`、`Microsoft.Playwright`、`xunit`、`xunit.runner.visualstudio`）。每次升版须核验发布者签名/来源、许可证与变更日志。
+1. **NuGet 包**（`IcicleEngine/Directory.Packages.props`）：核心运行库保持 **0 第三方运行时依赖**；当前仅允许开发期 `Microsoft.CodeAnalysis.CSharp`（`PublishAot=true` 排除）及 3 个测试包（`Microsoft.NET.Test.Sdk`、`xunit`、`xunit.runner.visualstudio`）。每次升版须核验发布者签名/来源、许可证与变更日志。
 2. **6 个原生上游（必须以完整 40 位 commit SHA 锁定）**：
 
 | 上游 | 仓库 URL | 锁定文件 | 当前版本 / Commit SHA |
@@ -308,7 +308,7 @@ sha256sum IcicleEngine/Native/Wasm/*.wasm
 
 以下项目为当前仓库尚未自动化的部分；在自动化落地前，发版时须按 §3 手动执行并记录结果（不属本次纯文档规则改动范围）：
 
-1. `.github/workflows/ci.yml` 中部分外部 Action 仍使用浮动标签（`actions/checkout@v7`、`actions/setup-dotnet@v4`、`dtolnay/rust-toolchain@stable`、`actions/upload-artifact@v7`），后续应固定为完整 40 位 commit SHA。
+1. `.github/workflows/ci.yml` 中 4 个外部 Action 已固定为完整 40 位 commit SHA 且 `actions/checkout` 已启用 `persist-credentials: false`（后续新增 workflow/Action 须保持同等锁定）。
 2. 尚未启用 NuGet 锁文件（`RestorePackagesWithLockFile=true` + `packages.lock.json` + `--locked-mode`）。
 3. 尚无独立的 `.github/workflows/release.yml` 硬阻断发版流水线（自动运行 `cargo-audit` / `osv-scanner` / `gitleaks` / SBOM / `attest-build-provenance`）。
 4. 尚无单入口本地发布审计脚本（`IcicleEngine/Scripts/`）及 `Icicle.Architecture.Tests` 中的敏感能力白名单静态断言测试。

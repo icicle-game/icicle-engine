@@ -192,6 +192,8 @@ public static class SystemFontFallback
             catch (OperationCanceledException)
             {
                 try { proc.Kill(entireProcessTree: true); } catch { /* Best-effort kill on timeout. */ }
+                ObserveQuietly(stdoutTask);
+                ObserveQuietly(stderrTask);
                 return string.Empty;
             }
         }
@@ -200,6 +202,9 @@ public static class SystemFontFallback
             return string.Empty;
         }
     }
+
+    private static void ObserveQuietly(Task task) =>
+        _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
 
     private static OSPlatform CurrentPlatform()
     {

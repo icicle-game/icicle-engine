@@ -396,9 +396,12 @@ public static unsafe partial class DesktopNativeBindings
         "ICICLE_FSR4_DLL",
         "ICICLE_FSR4_SHA256",
         "ICICLE_XESS_DLL",
+        "ICICLE_XESS_SHA256",
         "ICICLE_DLSS_SO",
         "ICICLE_DLSS_DLL",
+        "ICICLE_DLSS_SHA256",
         "ICICLE_DIRECTSR_DLL",
+        "ICICLE_DIRECTSR_SHA256",
     ];
 
     static DesktopNativeBindings()

@@ -242,6 +242,8 @@ public static class TomlParser
                 if (Peek() != '.') break;
                 Advance();
                 SkipWs();
+                if (parts.Count >= TomlCodec.MaxDepth)
+                    throw Fail($"maximum nesting depth ({TomlCodec.MaxDepth}) exceeded");
                 parts.Add(ParseSimpleKey());
             }
             return parts;

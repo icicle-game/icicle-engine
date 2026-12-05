@@ -2581,16 +2581,22 @@ const fetchPayloads = new Map();
 
 function resolveSameOriginFetchUrl(url) {
   const raw = String(url);
+  const cleaned = raw.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\r\n]/g, "");
   const scope = typeof self !== "undefined" ? self : globalThis;
   const baseHref = scope.location?.href;
   const baseOrigin = scope.location?.origin;
   if (!baseHref || !baseOrigin || baseOrigin === "null") {
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw) || raw.startsWith("//") || raw.startsWith("\\\\")) {
+    if (
+      /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned) ||
+      cleaned.startsWith("//") ||
+      cleaned.startsWith("/\\") ||
+      cleaned.startsWith("\\")
+    ) {
       throw new Error(`Cross-origin or non-relative fetch URL rejected: "${raw}".`);
     }
-    return raw;
+    return cleaned;
   }
-  const parsed = new URL(raw, baseHref);
+  const parsed = new URL(cleaned, baseHref);
   if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin !== baseOrigin) {
     throw new Error(`Cross-origin fetch URL rejected: "${raw}".`);
   }

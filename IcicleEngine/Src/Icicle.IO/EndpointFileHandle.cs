@@ -310,12 +310,28 @@ public sealed partial class EndpointFileHandle : IAsyncDisposable
             !string.IsNullOrEmpty(parsed.UserInfo) ||
             !string.IsNullOrEmpty(parsed.Query) ||
             !string.IsNullOrEmpty(parsed.Fragment) ||
-            !LocalInspectionHttp.IsLocalHostname(parsed.Host))
+            !LocalInspectionHttp.IsLocalHostname(parsed.Host) ||
+            !IsInspectionRpcPath(parsed.AbsolutePath))
         {
             return false;
         }
         uri = parsed;
         return true;
+    }
+
+    private static bool IsInspectionRpcPath(string path)
+    {
+        const string prefix = "/__icicle/rpc";
+        var trimmed = path.TrimEnd('/');
+        if (string.Equals(trimmed, prefix, StringComparison.Ordinal))
+            return true;
+        if (trimmed.Length > prefix.Length + 1 &&
+            trimmed.StartsWith(prefix, StringComparison.Ordinal) &&
+            trimmed[prefix.Length] == '/')
+        {
+            return LocalInspectionHttp.IsValidAppId(trimmed[(prefix.Length + 1)..]);
+        }
+        return false;
     }
 
     private static string? ParseEndpointUrl(string text) => ParseEndpoint(text)?.Url;
