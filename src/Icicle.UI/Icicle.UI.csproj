@@ -6,5 +6,6 @@
     <ProjectReference Include="../Icicle.Gpu/Icicle.Gpu.csproj" />
     <ProjectReference Include="../Icicle.Render/Icicle.Render.csproj" />
     <ProjectReference Include="../Icicle.Text/Icicle.Text.csproj" />
+    <ProjectReference Include="../Icicle.Text.Fonts/Icicle.Text.Fonts.csproj" />
   </ItemGroup>
 </Project>

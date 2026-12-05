@@ -11,8 +11,9 @@ public sealed class PackageGraphTests
         ["Icicle.Audio"] = ["Icicle.Core"],
         ["Icicle.Gpu"] = [],
         ["Icicle.Text"] = ["Icicle.Core"],
+        ["Icicle.Text.Fonts"] = ["Icicle.Text"],
         ["Icicle.Render"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Text"],
-        ["Icicle.UI"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text"],
+        ["Icicle.UI"] = ["Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Text", "Icicle.Text.Fonts"],
         ["Icicle.Editor"] = ["Icicle.Core", "Icicle.UI"],
         ["Icicle.Physics"] = ["Icicle.Core"],
         ["Icicle.Physics.Bepu"] = ["Icicle.Core", "Icicle.Physics"],
@@ -35,7 +36,7 @@ public sealed class PackageGraphTests
         ],
         ["Icicle.WebRunner"] =
         [
-            "Icicle.Core", "Icicle.Gpu", "Icicle.Text", "Icicle.Render",
+            "Icicle.Core", "Icicle.Gpu", "Icicle.Text", "Icicle.Text.Fonts", "Icicle.Render",
             "Icicle.Importers", "Icicle.Audio", "Icicle.Physics", "Icicle.Physics.Bepu", "Icicle.UI", "Icicle.Host.Browser",
         ],
     };
@@ -143,6 +144,7 @@ public sealed class PackageGraphTests
     [InlineData("Icicle.Gpu")]
     [InlineData("Icicle.Audio")]
     [InlineData("Icicle.Text")]
+    [InlineData("Icicle.Text.Fonts")]
     [InlineData("Icicle.Render")]
     [InlineData("Icicle.UI")]
     [InlineData("Icicle.Editor")]

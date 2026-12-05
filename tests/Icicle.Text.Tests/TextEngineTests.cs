@@ -450,6 +450,110 @@ public sealed class TextEngineTests
         Assert.NotSame(engine.Layout(spansA, styleA), engine.Layout(spansC, styleA));
     }
 
+    [Fact]
+    public void DisposeUnloadsAllLoadedFacesOnce()
+    {
+        var backend = new TrappingStubBackend();
+        var engine = TextEngine.Create(backend);
+        var extra = engine.RegisterFace(BundledFonts.ReadBytes("Inter.ttf"), "custom", Hinting.Light);
+
+        engine.Dispose();
+        engine.Dispose();
+
+        Assert.Equal([0, 1, 2, 3, extra], backend.UnloadedFaces);
+    }
+
+    [Fact]
+    public void ShapeUsesSingleBatchAnalyzeCallWhenBackendCannotRebuild()
+    {
+        var counting = new CountingNativeBackend();
+        using var engine = TextEngine.Create(counting);
+        const string sample = "Hello world 0123456789 无法保存“main.scene” 中文排版，。「测试」 AV To!";
+        var style = Ui with { Lang = "zh-CN" };
+
+        counting.ResetCounts();
+        var actual = engine.Shape(sample, style);
+
+        Assert.Equal(1, counting.AnalyzeCalls);
+        Assert.Equal(0, counting.ScriptForCalls);
+        Assert.Equal(0, counting.GlyphForCalls);
+        Assert.True(actual.Count > 50);
+
+        // Sliced run lookup matches full-string cache key without re-invoking backend Shape.
+        counting.ResetCounts();
+        var sub = engine.Shape("中文排版", style);
+        var full = engine.Shape("abc中文排版def", style);
+        Assert.NotEmpty(sub);
+        Assert.NotEmpty(full);
+        var shapeCallsBefore = counting.ShapeCalls;
+        _ = engine.Shape("xyz中文排版uvw", style);
+        // Only "xyz" and "uvw" miss; "中文排版" hits via alternate ReadOnlySpan<char> lookup.
+        Assert.Equal(shapeCallsBefore + 2, counting.ShapeCalls);
+    }
+
+    [Fact]
+    public void CacheHitsAllocateZeroBytesAndIsolateCallerMutations()
+    {
+        using var engine = TextEngine.Create(new NativeTextBackend());
+        var inst = engine.Primary(Ui);
+        _ = engine.Metrics(inst);
+
+        var features = new List<string> { "-tnum" };
+        var style = Body with { Features = features };
+        var cachedText = engine.Layout("Cached line", style);
+        var spans = new[] { new TextSpan("Span 123", new TextStyleOverride(Weight: 600, Features: ["-tnum"]), TextDecoration.Underline) };
+        var cachedSpans = engine.Layout(spans, Body);
+
+        var mBefore = GC.GetAllocatedBytesForCurrentThread();
+        _ = engine.Metrics(inst);
+        var mAlloc = GC.GetAllocatedBytesForCurrentThread() - mBefore;
+        Assert.Equal(0, mAlloc);
+
+        var lBefore = GC.GetAllocatedBytesForCurrentThread();
+        var hitText = engine.Layout("Cached line", style);
+        var lAlloc = GC.GetAllocatedBytesForCurrentThread() - lBefore;
+        Assert.Same(cachedText, hitText);
+        Assert.Equal(0, lAlloc);
+
+        var sBefore = GC.GetAllocatedBytesForCurrentThread();
+        var hitSpans = engine.Layout(spans, Body);
+        var sAlloc = GC.GetAllocatedBytesForCurrentThread() - sBefore;
+        Assert.Same(cachedSpans, hitSpans);
+        Assert.Equal(0, sAlloc);
+
+        // Mutating caller's feature list after caching must not corrupt the stored key.
+        features[0] = "tnum";
+        Assert.NotSame(cachedText, engine.Layout("Cached line", style));
+        Assert.Same(cachedText, engine.Layout("Cached line", Body with { Features = ["-tnum"] }));
+
+        // -0.0 and +0.0 normalize to the same layout cache key.
+        Assert.Same(
+            engine.Layout("zero", Body, new TextLayoutOptions(MaxWidth: 0.0)),
+            engine.Layout("zero", Body, new TextLayoutOptions(MaxWidth: -0.0)));
+    }
+
+    [Fact]
+    public void NonRebuildingBackendDropsFontBytesWhilePreservingReportSha256()
+    {
+        var stub = new TrappingStubBackend { RebuildEnabled = false };
+        using var engine = TextEngine.Create(stub);
+        var inter = BundledFonts.ReadBytes("Inter.ttf");
+        var expectedSha = Convert.ToHexStringLower(SHA256.HashData(inter));
+        Assert.Equal(expectedSha, engine.Report().Faces[0].Sha256);
+
+        var payload = new byte[4 * 1024 * 1024];
+        new Random(7).NextBytes(payload);
+        var payloadSha = Convert.ToHexStringLower(SHA256.HashData(payload));
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 8; i++)
+            engine.RegisterFace(payload, $"big-{i}", Hinting.Light);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+
+        Assert.Equal(payloadSha, engine.Report().Faces[^1].Sha256);
+        // Retaining 8 copies of a 4 MiB font allocates >= 32 MiB; dropping bytes allocates < 1 MiB.
+        Assert.True(allocated < 1024 * 1024, $"Expected no managed font byte copy retention, allocated {allocated} bytes.");
+    }
+
     private static (byte[] Bytes, uint Rare) BuildNotoPlusOne()
     {
         var bytes = BundledFonts.ReadBytes("NotoSansSC-GB2312.ttf");
@@ -502,8 +606,12 @@ public sealed class TextEngineTests
 
         public int TrapFaceOnShape { get; set; } = -1;
         public int RebuildCount { get; private set; }
+        public bool RebuildEnabled { get; set; } = true;
+        public List<int> UnloadedFaces { get; } = [];
         public string Version => "freetype 0.0.0; harfbuzz 0.0.0";
-        public bool CanRebuild => true;
+        public bool CanRebuild => RebuildEnabled;
+
+        public void UnloadFace(int face) => UnloadedFaces.Add(face);
 
         public int LoadFace(ReadOnlySpan<byte> bytes, uint index, Hinting hinting)
         {
@@ -554,5 +662,47 @@ public sealed class TextEngineTests
             _faces.Clear();
             _instances.Clear();
         }
+    }
+
+    private sealed class CountingNativeBackend : ITextRasterBackend
+    {
+        private readonly NativeTextBackend _inner = new();
+
+        public int AnalyzeCalls { get; private set; }
+        public int ScriptForCalls { get; private set; }
+        public int GlyphForCalls { get; private set; }
+        public int ShapeCalls { get; private set; }
+
+        public void ResetCounts() => (AnalyzeCalls, ScriptForCalls, GlyphForCalls, ShapeCalls) = (0, 0, 0, 0);
+
+        public string Version => _inner.Version;
+        public string BackendSha256 => _inner.BackendSha256;
+        public int LoadFace(ReadOnlySpan<byte> bytes, uint index, Hinting hinting) => _inner.LoadFace(bytes, index, hinting);
+        public void UnloadFace(int face) => _inner.UnloadFace(face);
+        public int GetInstance(int face, float wght, float opsz) => _inner.GetInstance(face, wght, opsz);
+        public ShapedGlyph[] Shape(int inst, ReadOnlySpan<char> utf16, string features, uint script, string lang)
+        {
+            ShapeCalls++;
+            return _inner.Shape(inst, utf16, features, script, lang);
+        }
+        public int GlyphFor(int inst, uint codePoint)
+        {
+            GlyphForCalls++;
+            return _inner.GlyphFor(inst, codePoint);
+        }
+        public uint ScriptFor(uint codePoint)
+        {
+            ScriptForCalls++;
+            return _inner.ScriptFor(codePoint);
+        }
+        public void AnalyzeCodePoints(ReadOnlySpan<uint> codePoints, ReadOnlySpan<int> instances, Span<uint> scripts, Span<byte> coverage)
+        {
+            AnalyzeCalls++;
+            _inner.AnalyzeCodePoints(codePoints, instances, scripts, coverage);
+        }
+        public FontMetrics GetMetrics(int inst) => _inner.GetMetrics(inst);
+        public RasterizedGlyph Rasterize(int inst, uint glyphId, uint size26_6, uint bin) => _inner.Rasterize(inst, glyphId, size26_6, bin);
+        public ProbeVerdict ProbeFace(ReadOnlySpan<byte> bytes, uint index, Hinting hinting, uint? testCodePoint = null) =>
+            _inner.ProbeFace(bytes, index, hinting, testCodePoint);
     }
 }

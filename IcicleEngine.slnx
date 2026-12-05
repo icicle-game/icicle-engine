@@ -4,6 +4,7 @@
     <Project Path="src/Icicle.Audio/Icicle.Audio.csproj" />
     <Project Path="src/Icicle.Gpu/Icicle.Gpu.csproj" />
     <Project Path="src/Icicle.Text/Icicle.Text.csproj" />
+    <Project Path="src/Icicle.Text.Fonts/Icicle.Text.Fonts.csproj" />
     <Project Path="src/Icicle.Render/Icicle.Render.csproj" />
     <Project Path="src/Icicle.UI/Icicle.UI.csproj" />
     <Project Path="src/Icicle.Editor/Icicle.Editor.csproj" />

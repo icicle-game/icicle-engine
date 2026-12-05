@@ -5,6 +5,7 @@ using Icicle.Gpu;
 using Icicle.Render;
 using Icicle.Render.Extract;
 using Icicle.Text;
+using Icicle.Text.Fonts;
 
 namespace Icicle.UI;
 
@@ -1307,6 +1308,7 @@ public static class UiPlugin
             var host = ctx.Host;
             var renderHost = host as IRenderHost;
 
+            BuiltInFonts.Register();
             var engine = await TextEngine.LoadAsync().ConfigureAwait(false);
             if (renderHost?.FallbackFontAsync is { } fallback)
             {

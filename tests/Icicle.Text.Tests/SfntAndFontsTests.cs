@@ -1,10 +1,58 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using Icicle.Text.Fonts;
 
 namespace Icicle.Text.Tests;
 
 public sealed class SfntAndFontsTests
 {
+    [Fact]
+    public void IcicleTextAssemblyContainsNoEmbeddedFontsAndStaysSmall()
+    {
+        var textAsm = typeof(BundledFonts).Assembly;
+        Assert.Empty(textAsm.GetManifestResourceNames());
+        var dllPath = Path.Combine(AppContext.BaseDirectory, "Icicle.Text.dll");
+        var size = new FileInfo(dllPath).Length;
+        Assert.True(size < 512 * 1024, $"Expected Icicle.Text.dll < 512 KiB, got {size} bytes.");
+    }
+
+    [Fact]
+    public void BuiltInFontsEmbedsAllAssetsAndRegistersProvider()
+    {
+        var fontsAsm = typeof(BuiltInFonts).Assembly;
+        var resources = fontsAsm.GetManifestResourceNames();
+        Assert.Contains("Icicle.Text.Fonts.fonts.json", resources);
+        foreach (var file in BundledFonts.FontFileNames)
+        {
+            Assert.Contains("Icicle.Text.Fonts." + file, resources);
+            var embedded = BuiltInFonts.TryReadEmbedded(file);
+            Assert.NotNull(embedded);
+            Assert.NotEmpty(embedded);
+        }
+        Assert.Null(BuiltInFonts.TryReadEmbedded("DoesNotExist.ttf"));
+
+        BuiltInFonts.Register();
+        try
+        {
+            byte[] sentinel = [1, 2, 3, 4];
+            BundledFonts.RegisterProvider(name =>
+                string.Equals(name, "__virtual__.ttf", StringComparison.Ordinal)
+                    ? sentinel
+                    : BuiltInFonts.TryReadEmbedded(name));
+            Assert.Same(sentinel, BundledFonts.ReadBytes("__virtual__.ttf"));
+        }
+        finally
+        {
+            BuiltInFonts.Register();
+        }
+
+        using var engine = TextEngine.Create(new NativeTextBackend());
+        Assert.NotEqual(0, engine.Shape("A", new ShapeStyle("ui", 13))[0].Glyph);
+        Assert.NotEqual(0, engine.Shape("中", new ShapeStyle("ui", 13))[0].Glyph);
+        Assert.NotEqual(0, engine.Shape("0", new ShapeStyle("mono", 13))[0].Glyph);
+        Assert.NotEqual(0, engine.GlyphFor(engine.Primary(new ShapeStyle("icon", 16)), 0xF0000));
+    }
+
     [Fact]
     public void BundledManifestMatchesEmbeddedFontBytesSha256AndAxes()
     {

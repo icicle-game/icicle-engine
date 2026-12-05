@@ -8,6 +8,7 @@ using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Browser;
 using Icicle.Text;
+using Icicle.Text.Fonts;
 
 namespace Icicle.WebRunner;
 
@@ -114,6 +115,7 @@ public static partial class WebBoot
         {
             var textBackend = await BrowserTextBackend.LoadAsync(bridge, textWasmUrl).ConfigureAwait(false);
             TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(textBackend));
+            BuiltInFonts.Register();
             var textEngine = await TextEngine.LoadAsync().ConfigureAwait(false);
             var shaped = textEngine.Shape("Hello 世界", new ShapeStyle("ui", 16));
             var firstGlyph = shaped.Count > 0 ? textEngine.Rasterize(shaped[0].Instance, (uint)shaped[0].Glyph, 16u * 64u, 0u) : null;

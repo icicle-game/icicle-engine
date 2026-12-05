@@ -54,17 +54,25 @@ static int face_count;
 static Instance* instances;
 static int instance_count;
 
+static hb_buffer_t* shape_buf;
 static int32_t* shape_out;
 static uint32_t shape_cap;
 static uint8_t* raster_out;
 static uint32_t raster_cap;
 
+static Instance* get_instance(int inst) {
+  if (inst < 0 || inst >= instance_count || instances[inst].face < 0) return NULL;
+  return &instances[inst];
+}
+
 static void* grow(void* buffer, uint32_t* cap, uint32_t need) {
   if (need <= *cap) return buffer;
   uint32_t next = *cap ? *cap : 256;
   while (next < need) next *= 2;
+  void* grown = realloc(buffer, next);
+  if (!grown) return NULL;
   *cap = next;
-  return realloc(buffer, next);
+  return grown;
 }
 
 ITX_API void* EXPORT(itx_alloc)(uint32_t n) { return malloc(n); }
@@ -75,8 +83,9 @@ ITX_API const char* EXPORT(itx_version)(void) {
       FREETYPE_PATCH) "; harfbuzz " HB_VERSION_STRING;
 }
 
-// Takes ownership of `bytes` (from itx_alloc); they live as long as the module. -1 if unreadable.
+// Takes ownership of `bytes` (from itx_alloc) until `itx_face_unload`. -1 if unreadable.
 ITX_API int EXPORT(itx_face_load)(const uint8_t* bytes, uint32_t len, uint32_t index, uint32_t hinting) {
+  if (!bytes || len == 0) return -1;
   if (!library && FT_Init_FreeType(&library)) return -1;
   FT_Face probe;
   if (FT_New_Memory_Face(library, bytes, (FT_Long)len, (FT_Long)index, &probe)) return -1;
@@ -92,12 +101,41 @@ ITX_API int EXPORT(itx_face_load)(const uint8_t* bytes, uint32_t len, uint32_t i
     FT_Done_MM_Var(library, mm);
   }
   FT_Done_Face(probe);
-  faces = realloc(faces, sizeof(Face) * (face_count + 1));
+  int slot = -1;
+  for (int i = 0; i < face_count; i++) {
+    if (!faces[i].bytes) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0) {
+    Face* grown = realloc(faces, sizeof(Face) * (size_t)(face_count + 1));
+    if (!grown) return -1;
+    faces = grown;
+    slot = face_count++;
+  }
   hb_blob_t* blob =
       hb_blob_create((const char*)bytes, len, HB_MEMORY_MODE_READONLY, NULL, NULL);
-  faces[face_count] = (Face){bytes, len, index, hinting, hb_face_create(blob, index), wght, opsz};
+  faces[slot] = (Face){bytes, len, index, hinting, hb_face_create(blob, index), wght, opsz};
   hb_blob_destroy(blob);
-  return face_count++;
+  return slot;
+}
+
+// Frees `handle`, all variation instances derived from it, and its owned font bytes. 0 on success, -1 if invalid.
+ITX_API int32_t EXPORT(itx_face_unload)(int32_t handle) {
+  if (handle < 0 || handle >= face_count || !faces[handle].bytes) return -1;
+  for (int i = 0; i < instance_count; i++) {
+    if (instances[i].face == handle) {
+      if (instances[i].hb) hb_font_destroy(instances[i].hb);
+      if (instances[i].ft) FT_Done_Face(instances[i].ft);
+      instances[i] = (Instance){.face = -1};
+    }
+  }
+  Face* f = &faces[handle];
+  if (f->hb) hb_face_destroy(f->hb);
+  free((void*)f->bytes);
+  *f = (Face){0};
+  return 0;
 }
 
 static float clamp_to(Range r, float v) {
@@ -108,12 +146,17 @@ static float clamp_to(Range r, float v) {
 // The instance of `face` at wght and opsz, each clamped to the font's axis range; an axis the font
 // lacks is ignored. Instances are cached, so arguments that clamp alike return the same id.
 ITX_API int EXPORT(itx_instance)(int face, float wght, float opsz) {
-  if (face < 0 || face >= face_count) return -1;
+  if (face < 0 || face >= face_count || !faces[face].bytes) return -1;
   Face* f = &faces[face];
   wght = clamp_to(f->wght, wght);
   opsz = clamp_to(f->opsz, opsz);
+  int free_slot = -1;
   for (int i = 0; i < instance_count; i++) {
     Instance* it = &instances[i];
+    if (it->face < 0) {
+      if (free_slot < 0) free_slot = i;
+      continue;
+    }
     if (it->face == face && it->wght == wght && it->opsz == opsz) return i;
   }
   FT_Face ft;
@@ -139,47 +182,108 @@ ITX_API int EXPORT(itx_instance)(int face, float wght, float opsz) {
     FT_Done_MM_Var(library, mm);
   }
 
-  instances = realloc(instances, sizeof(Instance) * (instance_count + 1));
-  instances[instance_count] = (Instance){face, wght, opsz, ft, hb, 0};
-  return instance_count++;
+  int slot = free_slot;
+  if (slot < 0) {
+    Instance* grown = realloc(instances, sizeof(Instance) * (size_t)(instance_count + 1));
+    if (!grown) {
+      hb_font_destroy(hb);
+      FT_Done_Face(ft);
+      return -1;
+    }
+    instances = grown;
+    slot = instance_count++;
+  }
+  instances[slot] = (Instance){face, wght, opsz, ft, hb, 0};
+  return slot;
 }
 
-// The glyphs go to itx_shape_buffer(): per glyph {glyphId, cluster, xAdvance, xOffset, yOffset} as
-// int32 font units. `features` is comma separated ("tnum,-calt"); `script` is an ISO 15924 tag
-// (0 guesses it from the text); clusters are UTF-16 indices into `utf16`.
-ITX_API int EXPORT(itx_shape)(int inst, const uint16_t* utf16, uint32_t len, const char* features,
-                      uint32_t script, const char* lang) {
-  if (inst < 0 || inst >= instance_count) return -1;
-  hb_buffer_t* buffer = hb_buffer_create();
-  hb_buffer_add_utf16(buffer, utf16, (int)len, 0, (int)len);
-  if (script) hb_buffer_set_script(buffer, (hb_script_t)script);
-  hb_buffer_set_language(buffer, hb_language_from_string(lang, -1));
-  hb_buffer_guess_segment_properties(buffer);
+static int run_shape(int inst, const uint16_t* utf16, uint32_t len, const char* features,
+                     uint32_t script, const char* lang, hb_glyph_info_t** out_info,
+                     hb_glyph_position_t** out_pos) {
+  Instance* it = get_instance(inst);
+  if (!it) return -1;
+  if (!shape_buf) {
+    shape_buf = hb_buffer_create();
+    if (!shape_buf || !hb_buffer_allocation_successful(shape_buf)) {
+      if (shape_buf) hb_buffer_destroy(shape_buf);
+      shape_buf = NULL;
+      return -1;
+    }
+  } else {
+    hb_buffer_reset(shape_buf);
+  }
+  hb_buffer_add_utf16(shape_buf, utf16, (int)len, 0, (int)len);
+  if (script) hb_buffer_set_script(shape_buf, (hb_script_t)script);
+  hb_buffer_set_language(shape_buf, hb_language_from_string(lang ? lang : "en", -1));
+  hb_buffer_guess_segment_properties(shape_buf);
 
   hb_feature_t parsed[32];
   unsigned count = 0;
-  for (const char* at = features; *at && count < 32;) {
-    const char* end = strchr(at, ',');
-    int n = end ? (int)(end - at) : (int)strlen(at);
-    if (n > 0 && hb_feature_from_string(at, n, &parsed[count])) count++;
-    at += n + (end ? 1 : 0);
+  if (features) {
+    for (const char* at = features; *at && count < 32;) {
+      const char* end = strchr(at, ',');
+      int n = end ? (int)(end - at) : (int)strlen(at);
+      if (n > 0 && hb_feature_from_string(at, n, &parsed[count])) count++;
+      at += n + (end ? 1 : 0);
+    }
   }
-  hb_shape(instances[inst].hb, buffer, parsed, count);
+  hb_shape(it->hb, shape_buf, parsed, count);
 
-  unsigned glyphs;
-  hb_glyph_info_t* info = hb_buffer_get_glyph_infos(buffer, &glyphs);
-  hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(buffer, NULL);
-  shape_out = grow(shape_out, &shape_cap, glyphs * 5 * sizeof(int32_t));
+  unsigned glyphs = 0;
+  *out_info = hb_buffer_get_glyph_infos(shape_buf, &glyphs);
+  *out_pos = hb_buffer_get_glyph_positions(shape_buf, NULL);
+  return (int)glyphs;
+}
+
+static void write_glyphs(int32_t* dst, const hb_glyph_info_t* info,
+                         const hb_glyph_position_t* pos, unsigned glyphs) {
   for (unsigned g = 0; g < glyphs; g++) {
-    int32_t* out = &shape_out[g * 5];
+    int32_t* out = &dst[g * 5];
     out[0] = (int32_t)info[g].codepoint;
     out[1] = (int32_t)info[g].cluster;
     out[2] = pos[g].x_advance;
     out[3] = pos[g].x_offset;
     out[4] = pos[g].y_offset;
   }
-  hb_buffer_destroy(buffer);
-  return (int)glyphs;
+}
+
+// The glyphs go to itx_shape_buffer(): per glyph {glyphId, cluster, xAdvance, xOffset, yOffset} as
+// int32 font units. `features` is comma separated ("tnum,-calt"); `script` is an ISO 15924 tag
+// (0 guesses it from the text); clusters are UTF-16 indices into `utf16`.
+ITX_API int EXPORT(itx_shape)(int inst, const uint16_t* utf16, uint32_t len, const char* features,
+                              uint32_t script, const char* lang) {
+  hb_glyph_info_t* info;
+  hb_glyph_position_t* pos;
+  int glyphs = run_shape(inst, utf16, len, features, script, lang, &info, &pos);
+  if (glyphs <= 0) return glyphs;
+  int32_t* next_out = grow(shape_out, &shape_cap, (uint32_t)glyphs * 5 * sizeof(int32_t));
+  if (!next_out) return -1;
+  shape_out = next_out;
+  write_glyphs(shape_out, info, pos, (unsigned)glyphs);
+  return glyphs;
+}
+
+// Writes up to `out_cap` glyphs (5 int32s each) directly into `out`; if `glyphs > out_cap` (or `out`
+// is NULL), also stores the full result in `itx_shape_buffer()` to avoid reshaping. Returns count or -1.
+ITX_API int EXPORT(itx_shape_into)(int inst, const uint16_t* utf16, uint32_t len,
+                                   const char* features, uint32_t script, const char* lang,
+                                   int32_t* out, uint32_t out_cap) {
+  hb_glyph_info_t* info;
+  hb_glyph_position_t* pos;
+  int glyphs = run_shape(inst, utf16, len, features, script, lang, &info, &pos);
+  if (glyphs <= 0) return glyphs;
+  unsigned total = (unsigned)glyphs;
+  if (out && out_cap > 0) {
+    unsigned n = total < out_cap ? total : out_cap;
+    write_glyphs(out, info, pos, n);
+  }
+  if (!out || total > out_cap) {
+    int32_t* next_out = grow(shape_out, &shape_cap, total * 5 * sizeof(int32_t));
+    if (!next_out) return -1;
+    shape_out = next_out;
+    write_glyphs(shape_out, info, pos, total);
+  }
+  return glyphs;
 }
 
 ITX_API const int32_t* EXPORT(itx_shape_buffer)(void) { return shape_out; }
@@ -187,8 +291,9 @@ ITX_API const int32_t* EXPORT(itx_shape_buffer)(void) { return shape_out; }
 // The nominal glyph of the code point, 0 when the font has none.
 ITX_API int EXPORT(itx_glyph_for)(int inst, uint32_t code_point) {
   hb_codepoint_t glyph = 0;
-  if (inst < 0 || inst >= instance_count) return 0;
-  hb_font_get_nominal_glyph(instances[inst].hb, code_point, &glyph);
+  Instance* it = get_instance(inst);
+  if (!it) return 0;
+  hb_font_get_nominal_glyph(it->hb, code_point, &glyph);
   return (int)glyph;
 }
 
@@ -197,10 +302,37 @@ ITX_API uint32_t EXPORT(itx_script)(uint32_t code_point) {
   return (uint32_t)hb_unicode_script(hb_unicode_funcs_get_default(), code_point);
 }
 
+// Batch-computes ISO 15924 scripts (`scripts_out`, optional) and nominal glyph coverage flags
+// (`coverage_out`, row-major `[cp * inst_count + inst]`, 1 if covered else 0, optional). 0 on success, -1 on error.
+ITX_API int32_t EXPORT(itx_analyze_codepoints)(const uint32_t* codepoints, uint32_t cp_count,
+                                               const int32_t* insts, uint32_t inst_count,
+                                               uint32_t* scripts_out, uint8_t* coverage_out) {
+  if (cp_count > 0 && !codepoints) return -1;
+  if (inst_count > 0 && coverage_out && !insts) return -1;
+  hb_unicode_funcs_t* ufuncs = scripts_out ? hb_unicode_funcs_get_default() : NULL;
+  for (uint32_t c = 0; c < cp_count; c++) {
+    uint32_t cp = codepoints[c];
+    if (scripts_out) {
+      scripts_out[c] = (uint32_t)hb_unicode_script(ufuncs, cp);
+    }
+    if (coverage_out && inst_count > 0) {
+      uint8_t* row = coverage_out + (size_t)c * inst_count;
+      for (uint32_t i = 0; i < inst_count; i++) {
+        Instance* it = get_instance(insts[i]);
+        hb_codepoint_t glyph = 0;
+        if (it) hb_font_get_nominal_glyph(it->hb, cp, &glyph);
+        row[i] = glyph != 0 ? 1 : 0;
+      }
+    }
+  }
+  return 0;
+}
+
 // upem, ascender, descender (negative below the baseline), lineGap, xHeight, capHeight.
 ITX_API void EXPORT(itx_metrics)(int inst, int32_t* out) {
-  if (inst < 0 || inst >= instance_count) return;
-  hb_font_t* hb = instances[inst].hb;
+  Instance* it = get_instance(inst);
+  if (!it) return;
+  hb_font_t* hb = it->hb;
   static const hb_ot_metrics_tag_t tags[] = {
       HB_OT_METRICS_TAG_HORIZONTAL_ASCENDER, HB_OT_METRICS_TAG_HORIZONTAL_DESCENDER,
       HB_OT_METRICS_TAG_HORIZONTAL_LINE_GAP, HB_OT_METRICS_TAG_X_HEIGHT,
@@ -216,8 +348,8 @@ ITX_API void EXPORT(itx_metrics)(int inst, int32_t* out) {
 // {width, height, left, top} as int32, then width * height bytes of 8-bit coverage, rows from the
 // top. `bin` shifts the outline right by bin / 4 px before rendering. NULL on failure.
 ITX_API const uint8_t* EXPORT(itx_raster)(int inst, uint32_t glyph_id, uint32_t size26_6, uint32_t bin) {
-  if (inst < 0 || inst >= instance_count) return NULL;
-  Instance* it = &instances[inst];
+  Instance* it = get_instance(inst);
+  if (!it) return NULL;
   if (it->size26_6 != size26_6) {
     if (FT_Set_Char_Size(it->ft, 0, size26_6, 72, 72)) return NULL;
     it->size26_6 = size26_6;
@@ -230,7 +362,9 @@ ITX_API const uint8_t* EXPORT(itx_raster)(int inst, uint32_t glyph_id, uint32_t 
 
   FT_Bitmap* bitmap = &slot->bitmap;
   uint32_t w = bitmap->width, h = bitmap->rows;
-  raster_out = grow(raster_out, &raster_cap, 16 + w * h);
+  uint8_t* next_raster = grow(raster_out, &raster_cap, 16 + w * h);
+  if (!next_raster) return NULL;
+  raster_out = next_raster;
   int32_t header[4] = {(int32_t)w, (int32_t)h, slot->bitmap_left, slot->bitmap_top};
   memcpy(raster_out, header, 16);
   for (uint32_t y = 0; y < h; y++) {

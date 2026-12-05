@@ -11,6 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/Icicle.Core/Icicle.Core.csproj" />
     <ProjectReference Include="../../src/Icicle.Text/Icicle.Text.csproj" />
+    <ProjectReference Include="../../src/Icicle.Text.Fonts/Icicle.Text.Fonts.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

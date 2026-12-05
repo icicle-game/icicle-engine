@@ -3,8 +3,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../native/NativeLibSearch.cs" Link="NativeLibSearch.cs" />
-    <EmbeddedResource Include="Fonts/*.ttf" LogicalName="Icicle.Text.Fonts.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="Fonts/fonts.json" LogicalName="Icicle.Text.Fonts.fonts.json" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />

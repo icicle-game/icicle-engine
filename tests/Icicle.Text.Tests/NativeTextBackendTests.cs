@@ -83,4 +83,129 @@ public sealed class NativeTextBackendTests
         Assert.Equal(-1, Backend.LoadFace([], 0, Hinting.Light));
         Assert.Equal(-1, Backend.LoadFace(new byte[32], 0, Hinting.Light));
     }
+
+    [Fact]
+    public void ProbeFaceAndUnloadFaceReuseNativeSlotsWithoutLeaking()
+    {
+        var mono = BundledFonts.ReadBytes("JetBrainsMono.ttf");
+        var baseline = Backend.LoadFace(mono, 0, Hinting.Light);
+        Assert.True(baseline >= 0);
+        Backend.UnloadFace(baseline);
+
+        // Repeated probes (both Ok and Uncovered paths) must unload their temporary face and instance.
+        for (var i = 0; i < 160; i++)
+        {
+            Assert.Equal(ProbeVerdict.Ok, Backend.ProbeFace(mono, 0, Hinting.Light, 'A'));
+            Assert.Equal(ProbeVerdict.Uncovered, Backend.ProbeFace(mono, 0, Hinting.Light, 0x13000));
+        }
+
+        var maxFace = -1;
+        var maxInst = -1;
+        var firstInst = -1;
+        for (var i = 0; i < 160; i++)
+        {
+            var face = Backend.LoadFace(mono, 0, Hinting.Light);
+            Assert.True(face >= 0);
+            var inst = Backend.GetInstance(face, 400f, 14f);
+            Assert.True(inst >= 0);
+            Assert.NotEqual(0, Backend.GlyphFor(inst, 'A'));
+            if (firstInst < 0) firstInst = inst;
+            if (face > maxFace) maxFace = face;
+            if (inst > maxInst) maxInst = inst;
+            Backend.UnloadFace(face);
+        }
+
+        // Without slot reuse, 320 probes + 160 load/unload cycles would advance handles by >= 480.
+        Assert.True(maxFace < baseline + 100, $"Expected face slot reuse near {baseline}, saw max {maxFace}.");
+        Assert.True(maxInst < firstInst + 100, $"Expected instance slot reuse near {firstInst}, saw max {maxInst}.");
+
+        // Invalid / out-of-range unload and instance queries are safe no-ops.
+        Backend.UnloadFace(-1);
+        Backend.UnloadFace(int.MaxValue);
+        Assert.Equal(-1, Backend.GetInstance(int.MaxValue, 400f, 14f));
+        Assert.Equal(0, Backend.GlyphFor(int.MaxValue, 'A'));
+        Assert.Empty(Backend.Shape(int.MaxValue, "A", string.Empty, 0, "en"));
+    }
+
+    [Fact]
+    public void AnalyzeCodePointsMatchesSingleCodePointQueries()
+    {
+        var interFace = Backend.LoadFace(BundledFonts.ReadBytes("Inter.ttf"), 0, Hinting.Light);
+        var notoFace = Backend.LoadFace(BundledFonts.ReadBytes("NotoSansSC-GB2312.ttf"), 0, Hinting.Light);
+        try
+        {
+            int[] insts =
+            [
+                Backend.GetInstance(interFace, 400f, 14f),
+                Backend.GetInstance(notoFace, 400f, 14f),
+                int.MaxValue,
+            ];
+            uint[] cps = ['A', '5', ' ', 0x0301, 0x4E2D, 0x3002, 0xF0000, 0x13000];
+            var scripts = new uint[cps.Length];
+            var coverage = new byte[cps.Length * insts.Length];
+
+            Backend.AnalyzeCodePoints(cps, insts, scripts, coverage);
+
+            for (var c = 0; c < cps.Length; c++)
+            {
+                Assert.Equal(Backend.ScriptFor(cps[c]), scripts[c]);
+                for (var i = 0; i < insts.Length; i++)
+                {
+                    var expected = Backend.GlyphFor(insts[i], cps[c]) != 0 ? (byte)1 : (byte)0;
+                    Assert.Equal(expected, coverage[c * insts.Length + i]);
+                }
+            }
+
+            // Optional outputs and empty inputs work safely.
+            var scriptsOnly = new uint[cps.Length];
+            Backend.AnalyzeCodePoints(cps, [], scriptsOnly, []);
+            Assert.Equal(scripts, scriptsOnly);
+
+            var coverageOnly = new byte[cps.Length * insts.Length];
+            Backend.AnalyzeCodePoints(cps, insts, [], coverageOnly);
+            Assert.Equal(coverage, coverageOnly);
+
+            Backend.AnalyzeCodePoints([], insts, [], []);
+
+            Assert.Throws<ArgumentException>(() => Backend.AnalyzeCodePoints(cps, insts, new uint[cps.Length - 1], coverage));
+            Assert.Throws<ArgumentException>(() => Backend.AnalyzeCodePoints(cps, insts, scripts, new byte[coverage.Length - 1]));
+        }
+        finally
+        {
+            Backend.UnloadFace(interFace);
+            Backend.UnloadFace(notoFace);
+        }
+    }
+
+    [Fact]
+    public void ShapeIntoAndLongRunsMatchShape()
+    {
+        var interFace = Backend.LoadFace(BundledFonts.ReadBytes("Inter.ttf"), 0, Hinting.Light);
+        try
+        {
+            var inst = Backend.GetInstance(interFace, 400f, 14f);
+            const string sample = "Hamburgefonstiv AV To 0123456789";
+            var expected = Backend.Shape(sample.Length > 0 ? inst : -1, sample, "tnum", 0, "en");
+
+            var exact = new ShapedGlyph[expected.Length];
+            var written = Backend.ShapeInto(inst, sample, "tnum", 0, "en", exact);
+            Assert.Equal(expected.Length, written);
+            Assert.Equal(expected, exact);
+
+            var small = new ShapedGlyph[4];
+            var total = Backend.ShapeInto(inst, sample, "tnum", 0, "en", small);
+            Assert.Equal(expected.Length, total);
+            Assert.Equal(expected[..4], small);
+
+            // Long string (> 256 glyphs) exercises fallback past the stackalloc fast path.
+            var longText = string.Concat(Enumerable.Repeat("AV0123456789 ", 30));
+            var longShaped = Backend.Shape(inst, longText, string.Empty, 0, "en");
+            Assert.Equal(longText.Length, longShaped.Length);
+            Assert.Equal(longText.Length - 1, longShaped[^1].Cluster);
+        }
+        finally
+        {
+            Backend.UnloadFace(interFace);
+        }
+    }
 }

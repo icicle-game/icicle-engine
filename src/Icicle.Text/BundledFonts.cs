@@ -16,7 +16,7 @@ public sealed record BundledFontEntry(
 /// <summary>Access to the four bundled TrueType fonts and their <c>fonts.json</c> manifest.</summary>
 public static class BundledFonts
 {
-    private const string ResourcePrefix = "Icicle.Text.Fonts.";
+    private static Func<string, byte[]?>? _provider;
 
     public static IReadOnlyList<string> FontFileNames { get; } =
     [
@@ -26,25 +26,25 @@ public static class BundledFonts
         "icicle-icons.ttf",
     ];
 
-    /// <summary>Reads a bundled font asset from embedded assembly resources, falling back to disk paths.</summary>
+    /// <summary>Registers an embedded font asset provider (for example, <c>Icicle.Text.Fonts.BuiltInFonts.Register()</c>).</summary>
+    public static void RegisterProvider(Func<string, byte[]?>? provider) =>
+        Volatile.Write(ref _provider, provider);
+
+    /// <summary>Reads a bundled font asset from the registered font provider, falling back to disk paths.</summary>
     public static byte[] ReadBytes(string fileName)
     {
         ArgumentException.ThrowIfNullOrEmpty(fileName);
 
-        var assembly = typeof(BundledFonts).Assembly;
-        using var stream = assembly.GetManifestResourceStream(ResourcePrefix + fileName);
-        if (stream is not null)
-        {
-            var data = new byte[stream.Length];
-            stream.ReadExactly(data);
-            return data;
-        }
+        if (Volatile.Read(ref _provider)?.Invoke(fileName) is { } provided)
+            return provided;
 
         var diskPath = ResolveFallbackPath(fileName);
         if (diskPath is not null)
             return File.ReadAllBytes(diskPath);
 
-        throw new FileNotFoundException($"Bundled font asset '{fileName}' was not found.", fileName);
+        throw new FileNotFoundException(
+            $"Bundled font asset '{fileName}' was not found. Reference Icicle.Text.Fonts and call BuiltInFonts.Register(), or place the font under Fonts/.",
+            fileName);
     }
 
     /// <summary>Parses the bundled <c>fonts.json</c> manifest using <see cref="JsonDocument"/> (AOT/trim-safe).</summary>
@@ -99,7 +99,7 @@ public static class BundledFonts
         var dir = new DirectoryInfo(baseDir);
         for (var i = 0; i < 10 && dir is not null; i++, dir = dir.Parent)
         {
-            var candidate = Path.Combine(dir.FullName, "src", "Icicle.Text", "Fonts", fileName);
+            var candidate = Path.Combine(dir.FullName, "src", "Icicle.Text.Fonts", "Fonts", fileName);
             if (File.Exists(candidate))
                 return candidate;
         }

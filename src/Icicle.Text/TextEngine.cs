@@ -1,4 +1,4 @@
-using System.Globalization;
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -9,7 +9,7 @@ namespace Icicle.Text;
 /// <summary>
 /// High-level text shaping, caching, rasterization, and fallback manager over an <see cref="ITextRasterBackend"/>.
 /// </summary>
-public sealed partial class TextEngine : ITextShaper
+public sealed partial class TextEngine : ITextShaper, IDisposable
 {
     private const int ShapeCacheCapacity = 4096;
     private const int LayoutCacheCapacity = 2048;
@@ -28,6 +28,7 @@ public sealed partial class TextEngine : ITextShaper
         ("icicle-icons.ttf", "Icicle Icons", Hinting.None),
     ];
 
+    private static readonly TextLayoutOptions DefaultLayoutOptions = new();
     private static readonly Lock SingletonLock = new();
     private static Func<Task<ITextRasterBackend>>? _defaultBackendFactory;
     private static Task<TextEngine>? _singleton;
@@ -36,8 +37,8 @@ public sealed partial class TextEngine : ITextShaper
     private readonly Lock _lock = new();
     private readonly Dictionary<string, Family> _families = new(StringComparer.Ordinal);
     private readonly List<uint> _missing = [];
-    private readonly LruCache<string, ShapedGlyph[]> _shapeCache = new(ShapeCacheCapacity);
-    private readonly LruCache<string, TextLayout> _layoutCache = new(LayoutCacheCapacity);
+    private readonly LruCache<ShapeCacheKey, ShapedGlyph[]> _shapeCache = new(ShapeCacheCapacity, ShapeCacheKeyComparer.Instance);
+    private readonly LruCache<LayoutCacheKey, TextLayout> _layoutCache = new(LayoutCacheCapacity);
     private readonly Dictionary<int, FontMetrics> _metricsCache = [];
     private readonly HashSet<Action> _listeners = [];
     private readonly List<FaceRecord> _faceOrder = [];
@@ -46,14 +47,15 @@ public sealed partial class TextEngine : ITextShaper
     private readonly Dictionary<int, InstanceRecord> _instances = [];
     private readonly HashSet<uint> _asked = [];
     private readonly List<int> _systemFaces = [];
-    private readonly HashSet<string> _loaded = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _broken = new(StringComparer.Ordinal);
+    private readonly HashSet<FontFileKey> _loaded = [];
+    private readonly HashSet<FontFileKey> _broken = [];
     private readonly UnlockedShaper _unlockedShaper;
 
     private FontFallback? _fallback;
     private Task _queue = Task.CompletedTask;
     private int _revision;
     private int? _culprit;
+    private bool _disposed;
 
     private TextEngine(ITextRasterBackend backend)
     {
@@ -152,6 +154,29 @@ public sealed partial class TextEngine : ITextShaper
         }
     }
 
+    /// <summary>Unloads every font face owned by this engine instance.</summary>
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            foreach (var face in _faceOrder)
+                _backend.UnloadFace(face.Id);
+            _faceOrder.Clear();
+            _faces.Clear();
+            _instanceOrder.Clear();
+            _instances.Clear();
+            _families.Clear();
+            _systemFaces.Clear();
+            _metricsCache.Clear();
+            _shapeCache.Clear();
+            _layoutCache.Clear();
+            _listeners.Clear();
+        }
+    }
+
     /// <summary>Subscribes to face-chain changes and returns an action that removes the subscription.</summary>
     public Action OnFacesChanged(Action listener)
     {
@@ -205,7 +230,7 @@ public sealed partial class TextEngine : ITextShaper
         for (var i = 0; i < active.Count; i++)
         {
             var f = active[i];
-            f.Sha256 ??= Convert.ToHexStringLower(SHA256.HashData(f.Bytes));
+            f.Sha256 ??= ComputeSha256Hex(f.Bytes!);
             reports[i] = new FaceReport(f.Family, f.Name, f.Source, f.Path, f.Sha256, f.Axes);
         }
 
@@ -226,12 +251,11 @@ public sealed partial class TextEngine : ITextShaper
         if (_backend.ProbeFace(bytes, 0, hinting) != ProbeVerdict.Ok)
             throw new InvalidOperationException("The font could not be read.");
 
-        var copy = bytes.ToArray();
         Action[]? notify;
         int faceId;
         lock (_lock)
         {
-            faceId = LoadFaceLocked(copy, hinting, family, family, FaceSource.Project, path: null, index: 0, out notify);
+            faceId = LoadFaceLocked(bytes, hinting, family, family, FaceSource.Project, path: null, index: 0, out notify);
             if (_families.TryGetValue(family, out var existing))
                 existing.Faces.Add(faceId);
             else
@@ -245,38 +269,28 @@ public sealed partial class TextEngine : ITextShaper
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(style);
-        return Guarded(() => ShapeLocked(text, style));
+        return Guarded((text, style), static (self, s) => self.ShapeLocked(s.text, s.style));
     }
 
     public FontMetrics Metrics(int instance) =>
-        Guarded(() => MetricsLocked(instance));
+        Guarded(instance, static (self, inst) => self.MetricsLocked(inst));
 
     public int Primary(ShapeStyle style)
     {
         ArgumentNullException.ThrowIfNull(style);
-        return Guarded(() => PrimaryLocked(style));
+        return Guarded(style, static (self, s) => self.PrimaryLocked(s));
     }
 
     /// <summary>Nominal glyph id for <paramref name="codePoint"/> without shaping, or 0 when absent or blocked.</summary>
     public int GlyphFor(int instance, uint codePoint) =>
-        Guarded(() => IsBlockedLocked(instance) ? 0 : GlyphOfLocked(instance, codePoint));
+        Guarded((instance, codePoint), static (self, s) => self.IsBlockedLocked(s.instance) ? 0 : self.GlyphOfLocked(s.instance, s.codePoint));
 
     /// <summary>Shapes, wraps, and truncates <paramref name="content"/>; caches the 2048 most recently used layouts.</summary>
     public TextLayout Layout(string content, TextStyle style, TextLayoutOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(style);
-        return Guarded(() =>
-        {
-            var opts = options ?? new TextLayoutOptions();
-            var key = BuildLayoutKey(content, style, opts);
-            if (_layoutCache.TryGet(key, out var hit))
-                return hit;
-
-            var laid = TextLayoutEngine.LayoutText(_unlockedShaper, content, style, opts);
-            _layoutCache.Set(key, laid);
-            return laid;
-        });
+        return Guarded((content, style, options ?? DefaultLayoutOptions), static (self, s) => self.LayoutTextLocked(s.content, s.style, s.Item3));
     }
 
     /// <summary>Shapes, wraps, and truncates rich <paramref name="content"/> spans; caches the 2048 most recently used layouts.</summary>
@@ -284,28 +298,42 @@ public sealed partial class TextEngine : ITextShaper
     {
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(style);
-        return Guarded(() =>
-        {
-            var opts = options ?? new TextLayoutOptions();
-            var key = BuildLayoutKey(content, style, opts);
-            if (_layoutCache.TryGet(key, out var hit))
-                return hit;
-
-            var laid = TextLayoutEngine.LayoutText(_unlockedShaper, content, style, opts);
-            _layoutCache.Set(key, laid);
-            return laid;
-        });
+        return Guarded((content, style, options ?? DefaultLayoutOptions), static (self, s) => self.LayoutSpansLocked(s.content, s.style, s.Item3));
     }
 
     /// <summary>Rasterizes <paramref name="glyphId"/> at 26.6 fixed-point device pixels and horizontal bin <c>0..3</c>.</summary>
     public RasterizedGlyph Rasterize(int instance, uint glyphId, uint size26_6, uint bin) =>
-        Guarded(() =>
-        {
-            if (IsBlockedLocked(instance))
-                return new RasterizedGlyph(0, 0, 0, 0, []);
-            _culprit = _instances.TryGetValue(instance, out var rec) ? rec.Face : null;
-            return _backend.Rasterize(instance, glyphId, size26_6, bin);
-        });
+        Guarded((instance, glyphId, size26_6, bin), static (self, s) => self.RasterizeLocked(s.instance, s.glyphId, s.size26_6, s.bin));
+
+    private TextLayout LayoutTextLocked(string content, TextStyle style, TextLayoutOptions opts)
+    {
+        var key = new LayoutCacheKey(content, default, StyleKey.From(style), OptionsKey.From(opts));
+        if (_layoutCache.TryGet(in key, out var hit))
+            return hit;
+
+        var laid = TextLayoutEngine.LayoutText(_unlockedShaper, content, style, opts);
+        _layoutCache.Set(key.Snapshot(), laid);
+        return laid;
+    }
+
+    private TextLayout LayoutSpansLocked(IReadOnlyList<TextSpan> content, TextStyle style, TextLayoutOptions opts)
+    {
+        var key = new LayoutCacheKey(null, new SpansKey(content), StyleKey.From(style), OptionsKey.From(opts));
+        if (_layoutCache.TryGet(in key, out var hit))
+            return hit;
+
+        var laid = TextLayoutEngine.LayoutText(_unlockedShaper, content, style, opts);
+        _layoutCache.Set(key.Snapshot(), laid);
+        return laid;
+    }
+
+    private RasterizedGlyph RasterizeLocked(int instance, uint glyphId, uint size26_6, uint bin)
+    {
+        if (IsBlockedLocked(instance))
+            return new RasterizedGlyph(0, 0, 0, 0, []);
+        _culprit = _instances.TryGetValue(instance, out var rec) ? rec.Face : null;
+        return _backend.Rasterize(instance, glyphId, size26_6, bin);
+    }
 
     private static async Task<TextEngine> LoadWithFactoryAsync(Func<Task<ITextRasterBackend>> factory)
     {
@@ -313,7 +341,7 @@ public sealed partial class TextEngine : ITextShaper
         return Create(backend);
     }
 
-    private T Guarded<T>(Func<T> run)
+    private TResult Guarded<TState, TResult>(in TState state, Func<TextEngine, TState, TResult> run)
     {
         List<Action[]>? pending = null;
         try
@@ -325,7 +353,7 @@ public sealed partial class TextEngine : ITextShaper
                     _culprit = null;
                     try
                     {
-                        return run();
+                        return run(this, state);
                     }
                     catch (TextBackendTrapException)
                     {
@@ -352,7 +380,7 @@ public sealed partial class TextEngine : ITextShaper
     }
 
     private int LoadFaceLocked(
-        byte[] bytes,
+        ReadOnlySpan<byte> bytes,
         Hinting hinting,
         string family,
         string name,
@@ -377,10 +405,29 @@ public sealed partial class TextEngine : ITextShaper
             throw new InvalidOperationException("The font could not be read.");
 
         var axes = SfntInspector.SfntAxes(bytes, (int)index);
-        var record = new FaceRecord(faceId, family, name, source, path, bytes, index, hinting, axes);
+        // Only retain managed font bytes when the backend can rebuild and replay faces after a trap.
+        var retain = _backend.CanRebuild;
+        var record = new FaceRecord(
+            faceId,
+            family,
+            name,
+            source,
+            path,
+            retain ? bytes.ToArray() : null,
+            index,
+            hinting,
+            axes,
+            retain ? null : ComputeSha256Hex(bytes));
         _faceOrder.Add(record);
         _faces[faceId] = record;
         return faceId;
+    }
+
+    private static string ComputeSha256Hex(ReadOnlySpan<byte> bytes)
+    {
+        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+        SHA256.HashData(bytes, hash);
+        return Convert.ToHexStringLower(hash);
     }
 
     private Action[]? FacesChangedLocked()
@@ -400,7 +447,7 @@ public sealed partial class TextEngine : ITextShaper
         var faceRemap = new Dictionary<int, int>(_faceOrder.Count);
         foreach (var face in _faceOrder)
         {
-            var newId = _backend.LoadFace(face.Bytes, face.Index, face.Hinting);
+            var newId = _backend.LoadFace(face.Bytes!, face.Index, face.Hinting);
             faceRemap[face.Id] = newId;
             face.Id = newId;
             _faces[newId] = face;
@@ -438,7 +485,7 @@ public sealed partial class TextEngine : ITextShaper
         {
             blame.Blocked = true;
             if (blame.Path is not null)
-                _broken.Add($"{blame.Path}#{blame.Index}");
+                _broken.Add(new FontFileKey(blame.Path, blame.Index));
 
             List<string>? emptyFamilies = null;
             foreach (var (name, family) in _families)
@@ -521,240 +568,303 @@ public sealed partial class TextEngine : ITextShaper
         if (text.Length == 0)
             return [];
 
-        var chain = new int[family.Faces.Count];
-        for (var i = 0; i < family.Faces.Count; i++)
+        var chainLen = family.Faces.Count;
+        var chain = chainLen <= 16 ? stackalloc int[chainLen] : new int[chainLen];
+        for (var i = 0; i < chainLen; i++)
             chain[i] = InstanceOfLocked(family.Faces[i], style);
 
         var primary = chain[0];
         var lang = style.Lang ?? "en";
         var ownFeatures = style.Features ?? [];
-        bool Covers(int inst, uint cp) => GlyphOfLocked(inst, cp) != 0;
+        var isZh = lang.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
 
-        int? cjkInst = null;
-        if (lang.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+        var maxCps = text.Length + (isZh ? 1 : 0);
+        uint[]? rentedCps = maxCps > 128 ? ArrayPool<uint>.Shared.Rent(maxCps) : null;
+        int[]? rentedAt = maxCps > 128 ? ArrayPool<int>.Shared.Rent(text.Length) : null;
+        uint[]? rentedScripts = maxCps > 128 ? ArrayPool<uint>.Shared.Rent(maxCps) : null;
+        var maxCov = checked(maxCps * chainLen);
+        byte[]? rentedCov = maxCov > 512 ? ArrayPool<byte>.Shared.Rent(maxCov) : null;
+
+        try
         {
-            foreach (var inst in chain)
+            var codePoints = rentedCps is not null ? rentedCps.AsSpan(0, maxCps) : stackalloc uint[maxCps];
+            var offsets = rentedAt is not null ? rentedAt.AsSpan(0, text.Length) : stackalloc int[text.Length];
+
+            var cpCount = 0;
+            for (var at = 0; at < text.Length;)
             {
-                if (Covers(inst, CjkProbe))
+                var c = text[at];
+                uint cp;
+                int step;
+                if (char.IsHighSurrogate(c) && at + 1 < text.Length && char.IsLowSurrogate(text[at + 1]))
                 {
-                    cjkInst = inst;
-                    break;
+                    cp = (uint)char.ConvertToUtf32(c, text[at + 1]);
+                    step = 2;
                 }
+                else
+                {
+                    cp = c;
+                    step = 1;
+                }
+                codePoints[cpCount] = cp;
+                offsets[cpCount] = at;
+                cpCount++;
+                at += step;
             }
-        }
 
-        // Decode code points with UTF-16 index and script; weak scripts inherit from surrounding strong scripts.
-        var points = new List<CodePointInfo>(text.Length);
-        uint firstStrong = 0;
-        var hasStrong = false;
-        for (var at = 0; at < text.Length;)
-        {
-            var c = text[at];
-            uint cp;
-            int step;
-            if (char.IsHighSurrogate(c) && at + 1 < text.Length && char.IsLowSurrogate(text[at + 1]))
+            var queryCount = cpCount;
+            if (isZh)
+                codePoints[queryCount++] = CjkProbe;
+
+            var queryCps = codePoints[..queryCount];
+            var scripts = (rentedScripts is not null ? rentedScripts.AsSpan(0, queryCount) : stackalloc uint[queryCount]);
+            var covLen = queryCount * chainLen;
+            var coverage = (rentedCov is not null ? rentedCov.AsSpan(0, covLen) : stackalloc byte[covLen]);
+
+            if (!_backend.CanRebuild)
             {
-                cp = (uint)char.ConvertToUtf32(c, text[at + 1]);
-                step = 2;
+                _backend.AnalyzeCodePoints(queryCps, chain, scripts, coverage);
             }
             else
             {
-                cp = c;
-                step = 1;
-            }
-
-            var script = _backend.ScriptFor(cp);
-            var strong = !IsWeak(script);
-            if (strong && !hasStrong)
-            {
-                firstStrong = script;
-                hasStrong = true;
-            }
-            points.Add(new CodePointInfo(cp, at, script, script, strong));
-            at += step;
-        }
-
-        var currentScript = firstStrong;
-        for (var i = 0; i < points.Count; i++)
-        {
-            var p = points[i];
-            if (p.Strong)
-                currentScript = p.Script;
-            points[i] = p with { Script = currentScript };
-        }
-
-        var boundaries = TextLayoutEngine.BuildGraphemeBoundaries(text);
-        var output = new List<ShapedGlyph>(points.Count);
-        var candidates = new int[chain.Length + 1];
-
-        for (var start = 0; start < points.Count;)
-        {
-            var end = start;
-            var segScript = points[start].Script;
-            while (end < points.Count && points[end].Script == segScript)
-                end++;
-
-            var segLen = end - start;
-            var anyStrong = false;
-            for (var i = start; i < end; i++)
-            {
-                if (points[i].Strong)
+                for (var c = 0; c < queryCount; c++)
                 {
-                    anyStrong = true;
-                    break;
+                    var cp = queryCps[c];
+                    scripts[c] = _backend.ScriptFor(cp);
+                    var row = c * chainLen;
+                    for (var i = 0; i < chainLen; i++)
+                        coverage[row + i] = GlyphOfLocked(chain[i], cp) != 0 ? (byte)1 : (byte)0;
                 }
             }
 
-            var chosen = primary;
-            foreach (var inst in chain)
+            int? cjkIdx = null;
+            if (isZh)
             {
-                var found = false;
-                for (var i = start; i < end; i++)
+                var probeRow = cpCount * chainLen;
+                for (var i = 0; i < chainLen; i++)
                 {
-                    if ((!anyStrong || points[i].Strong) && Covers(inst, points[i].Cp))
+                    if (coverage[probeRow + i] != 0)
                     {
-                        found = true;
+                        cjkIdx = i;
                         break;
                     }
                 }
-                if (found)
-                {
-                    chosen = inst;
-                    break;
-                }
             }
 
-            candidates[0] = chosen;
-            chain.CopyTo(candidates, 1);
-
-            var faceOf = new int[segLen];
-            var need = new List<CodePointInfo>(4);
-            for (var c = 0; c < segLen;)
+            // Weak scripts inherit from surrounding strong scripts.
+            var points = new CodePointInfo[cpCount];
+            uint firstStrong = 0;
+            var hasStrong = false;
+            for (var i = 0; i < cpCount; i++)
             {
-                var next = c + 1;
-                while (next < segLen && !boundaries[points[start + next].At])
-                    next++;
+                var script = scripts[i];
+                var strong = !IsWeak(script);
+                if (strong && !hasStrong)
+                {
+                    firstStrong = script;
+                    hasStrong = true;
+                }
+                points[i] = new CodePointInfo(codePoints[i], offsets[i], script, script, strong);
+            }
 
-                need.Clear();
-                for (var i = c; i < next; i++)
-                {
-                    if (points[start + i].Own != ScriptInherited)
-                        need.Add(points[start + i]);
-                }
-                if (need.Count == 0)
-                {
-                    for (var i = c; i < next; i++)
-                        need.Add(points[start + i]);
-                }
+            var currentScript = firstStrong;
+            for (var i = 0; i < cpCount; i++)
+            {
+                var p = points[i];
+                if (p.Strong)
+                    currentScript = p.Script;
+                points[i] = p with { Script = currentScript };
+            }
 
-                var first = need[0];
-                int? assigned = null;
-                if (cjkInst is { } cjk && LineBreaker.IsZhPunctuation(first.Cp) && Covers(cjk, first.Cp))
+            var boundaries = TextLayoutEngine.BuildGraphemeBoundaries(text);
+            var output = new List<ShapedGlyph>(cpCount);
+            var candidates = chainLen + 1 <= 17 ? stackalloc int[chainLen + 1] : new int[chainLen + 1];
+            var faceOfAll = cpCount <= 128 ? stackalloc int[cpCount] : new int[cpCount];
+            var need = new List<int>(4);
+
+            for (var start = 0; start < cpCount;)
+            {
+                var end = start;
+                var segScript = points[start].Script;
+                while (end < cpCount && points[end].Script == segScript)
+                    end++;
+
+                var segLen = end - start;
+                var anyStrong = false;
+                for (var i = start; i < end; i++)
                 {
-                    assigned = cjk;
-                }
-                else
-                {
-                    foreach (var cand in candidates)
+                    if (points[i].Strong)
                     {
-                        var coversAll = true;
-                        for (var ni = 0; ni < need.Count; ni++)
+                        anyStrong = true;
+                        break;
+                    }
+                }
+
+                var chosenIdx = 0;
+                for (var ci = 0; ci < chainLen; ci++)
+                {
+                    var found = false;
+                    for (var i = start; i < end; i++)
+                    {
+                        if ((!anyStrong || points[i].Strong) && coverage[i * chainLen + ci] != 0)
                         {
-                            if (!Covers(cand, need[ni].Cp))
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found)
+                    {
+                        chosenIdx = ci;
+                        break;
+                    }
+                }
+
+                candidates[0] = chosenIdx;
+                for (var ci = 0; ci < chainLen; ci++)
+                    candidates[ci + 1] = ci;
+
+                var faceOf = faceOfAll[..segLen];
+                for (var c = 0; c < segLen;)
+                {
+                    var next = c + 1;
+                    while (next < segLen && !boundaries[points[start + next].At])
+                        next++;
+
+                    need.Clear();
+                    for (var i = c; i < next; i++)
+                    {
+                        if (points[start + i].Own != ScriptInherited)
+                            need.Add(start + i);
+                    }
+                    if (need.Count == 0)
+                    {
+                        for (var i = c; i < next; i++)
+                            need.Add(start + i);
+                    }
+
+                    var firstIdx = need[0];
+                    var firstCp = points[firstIdx].Cp;
+                    int? assignedIdx = null;
+                    if (cjkIdx is { } cjk && LineBreaker.IsZhPunctuation(firstCp) && coverage[firstIdx * chainLen + cjk] != 0)
+                    {
+                        assignedIdx = cjk;
+                    }
+                    else
+                    {
+                        for (var k = 0; k < candidates.Length; k++)
+                        {
+                            var candIdx = candidates[k];
+                            var coversAll = true;
+                            for (var ni = 0; ni < need.Count; ni++)
                             {
-                                coversAll = false;
+                                if (coverage[need[ni] * chainLen + candIdx] == 0)
+                                {
+                                    coversAll = false;
+                                    break;
+                                }
+                            }
+                            if (coversAll)
+                            {
+                                assignedIdx = candIdx;
                                 break;
                             }
                         }
-                        if (coversAll)
-                        {
-                            assigned = cand;
-                            break;
-                        }
                     }
-                }
 
-                if (assigned is null)
-                {
-                    foreach (var cand in candidates)
+                    if (assignedIdx is null)
                     {
-                        if (Covers(cand, first.Cp))
+                        for (var k = 0; k < candidates.Length; k++)
                         {
-                            assigned = cand;
-                            break;
+                            var candIdx = candidates[k];
+                            if (coverage[firstIdx * chainLen + candIdx] != 0)
+                            {
+                                assignedIdx = candIdx;
+                                break;
+                            }
                         }
                     }
-                }
 
-                var instFinal = assigned ?? primary;
-                for (var ni = 0; ni < need.Count; ni++)
-                {
-                    var cp = need[ni].Cp;
-                    var covered = false;
-                    foreach (var inst in chain)
+                    var instFinal = assignedIdx is { } ai ? chain[ai] : primary;
+                    for (var ni = 0; ni < need.Count; ni++)
                     {
-                        if (Covers(inst, cp))
+                        var pIdx = need[ni];
+                        var row = pIdx * chainLen;
+                        var covered = false;
+                        for (var ci = 0; ci < chainLen; ci++)
                         {
-                            covered = true;
-                            break;
+                            if (coverage[row + ci] != 0)
+                            {
+                                covered = true;
+                                break;
+                            }
                         }
-                    }
-                    if (covered)
-                        continue;
+                        if (covered)
+                            continue;
 
-                    var existingIdx = _missing.IndexOf(cp);
-                    if (existingIdx >= 0)
-                        _missing.RemoveAt(existingIdx);
-                    _missing.Add(cp);
-                    if (_missing.Count > MissingLimit)
-                        _missing.RemoveAt(0);
-                    if (family.Fallback)
-                        AskLocked(cp);
+                        var cp = points[pIdx].Cp;
+                        var existingIdx = _missing.IndexOf(cp);
+                        if (existingIdx >= 0)
+                            _missing.RemoveAt(existingIdx);
+                        _missing.Add(cp);
+                        if (_missing.Count > MissingLimit)
+                            _missing.RemoveAt(0);
+                        if (family.Fallback)
+                            AskLocked(cp);
+                    }
+
+                    for (var i = c; i < next; i++)
+                        faceOf[i] = instFinal;
+                    c = next;
                 }
 
-                for (var i = c; i < next; i++)
-                    faceOf[i] = instFinal;
-                c = next;
+                var runScript = IsWeak(segScript) ? 0u : segScript;
+                for (var r = 0; r < segLen;)
+                {
+                    var s = r;
+                    while (s < segLen && faceOf[s] == faceOf[r])
+                        s++;
+                    var from = points[start + r].At;
+                    var to = start + s < cpCount ? points[start + s].At : text.Length;
+                    var runLen = to - from;
+                    var features = FeatureList(family, text.AsSpan(from, runLen), ownFeatures);
+                    var shaped = ShapeRunLocked(faceOf[r], text, from, runLen, features, runScript, lang);
+                    if (from == 0)
+                    {
+                        output.AddRange(shaped);
+                    }
+                    else
+                    {
+                        for (var gi = 0; gi < shaped.Length; gi++)
+                            output.Add(shaped[gi] with { Cluster = shaped[gi].Cluster + from });
+                    }
+                    r = s;
+                }
+
+                start = end;
             }
 
-            var runScript = IsWeak(segScript) ? 0u : segScript;
-            for (var r = 0; r < segLen;)
-            {
-                var s = r;
-                while (s < segLen && faceOf[s] == faceOf[r])
-                    s++;
-                var from = points[start + r].At;
-                var to = start + s < points.Count ? points[start + s].At : text.Length;
-                var run = text.Substring(from, to - from);
-                var features = FeatureList(family, run, ownFeatures);
-                var shaped = ShapeRunLocked(faceOf[r], run, features, runScript, lang);
-                if (from == 0)
-                {
-                    output.AddRange(shaped);
-                }
-                else
-                {
-                    for (var gi = 0; gi < shaped.Length; gi++)
-                        output.Add(shaped[gi] with { Cluster = shaped[gi].Cluster + from });
-                }
-                r = s;
-            }
-
-            start = end;
+            return output;
         }
-
-        return output;
+        finally
+        {
+            if (rentedCps is not null) ArrayPool<uint>.Shared.Return(rentedCps);
+            if (rentedAt is not null) ArrayPool<int>.Shared.Return(rentedAt);
+            if (rentedScripts is not null) ArrayPool<uint>.Shared.Return(rentedScripts);
+            if (rentedCov is not null) ArrayPool<byte>.Shared.Return(rentedCov);
+        }
     }
 
-    private ShapedGlyph[] ShapeRunLocked(int inst, string run, string features, uint script, string lang)
+    private ShapedGlyph[] ShapeRunLocked(int inst, string fullText, int from, int length, string features, uint script, string lang)
     {
-        var key = $"{inst}\0{features}\0{script}\0{lang}\0{run}";
-        if (_shapeCache.TryGet(key, out var hit))
+        var runSpan = fullText.AsSpan(from, length);
+        var lookup = new ShapeLookupKey(inst, features, script, lang, runSpan);
+        if (_shapeCache.TryGetAlternate(lookup, out var hit))
             return hit;
 
         _culprit = _instances.TryGetValue(inst, out var rec) ? rec.Face : null;
-        var glyphs = _backend.Shape(inst, run.AsSpan(), features, script, lang);
-        _shapeCache.Set(key, glyphs);
+        var glyphs = _backend.Shape(inst, runSpan, features, script, lang);
+        var runText = from == 0 && length == fullText.Length ? fullText : runSpan.ToString();
+        _shapeCache.Set(new ShapeCacheKey(inst, features, script, lang, runText), glyphs);
         return glyphs;
     }
 
@@ -784,17 +894,19 @@ public sealed partial class TextEngine : ITextShaper
         }
     }
 
+    private bool IsCoveredBySystemFaceLocked(uint cp)
+    {
+        foreach (var f in _systemFaces)
+        {
+            if (_faces.TryGetValue(f, out var rec) && !rec.Blocked && CoveredByFaceLocked(f, cp))
+                return true;
+        }
+        return false;
+    }
+
     private async Task FallBackAsync(FontFallback from, uint cp)
     {
-        var alreadyCovered = Guarded(() =>
-        {
-            foreach (var f in _systemFaces)
-            {
-                if (_faces.TryGetValue(f, out var rec) && !rec.Blocked && CoveredByFaceLocked(f, cp))
-                    return true;
-            }
-            return false;
-        });
+        var alreadyCovered = Guarded(cp, static (self, codePoint) => self.IsCoveredBySystemFaceLocked(codePoint));
         if (alreadyCovered)
             return;
 
@@ -802,10 +914,10 @@ public sealed partial class TextEngine : ITextShaper
         if (file is null || file.Index < 0)
             return;
 
-        var key = $"{file.Path}#{file.Index}";
+        var key = new FontFileKey(file.Path, (uint)file.Index);
         lock (_lock)
         {
-            if (_loaded.Contains(key) || _broken.Contains(key))
+            if (_disposed || _loaded.Contains(key) || _broken.Contains(key))
                 return;
         }
 
@@ -827,13 +939,13 @@ public sealed partial class TextEngine : ITextShaper
         Action[]? notify = null;
         lock (_lock)
         {
-            if (_loaded.Contains(key) || _broken.Contains(key))
+            if (_disposed || _loaded.Contains(key) || _broken.Contains(key))
                 return;
 
             int face;
             try
             {
-                face = LoadFaceLocked((byte[])file.Bytes.Clone(), Hinting.Light, file.Name, name, FaceSource.System, file.Path, (uint)file.Index, out notify);
+                face = LoadFaceLocked(file.Bytes, Hinting.Light, file.Name, name, FaceSource.System, file.Path, (uint)file.Index, out notify);
             }
             catch (InvalidOperationException)
             {
@@ -881,16 +993,17 @@ public sealed partial class TextEngine : ITextShaper
             listener();
     }
 
-    private static string FeatureList(Family family, string text, IReadOnlyList<string> own)
+    private static string FeatureList(Family family, ReadOnlySpan<char> text, IReadOnlyList<string> own)
     {
         if (family.DigitFeatures.Length == 0 && own.Count == 0)
             return string.Empty;
 
-        var sb = new StringBuilder();
+        StringBuilder? sb = null;
         if (family.DigitFeatures.Length > 0)
         {
             foreach (var match in DigitRunRegex().EnumerateMatches(text))
             {
+                sb ??= new StringBuilder();
                 for (var i = 0; i < family.DigitFeatures.Length; i++)
                 {
                     if (sb.Length > 0)
@@ -905,6 +1018,15 @@ public sealed partial class TextEngine : ITextShaper
             }
         }
 
+        if (sb is null)
+        {
+            if (own.Count == 0)
+                return string.Empty;
+            if (own.Count == 1)
+                return own[0];
+            sb = new StringBuilder();
+        }
+
         for (var i = 0; i < own.Count; i++)
         {
             if (sb.Length > 0)
@@ -915,93 +1037,10 @@ public sealed partial class TextEngine : ITextShaper
         return sb.ToString();
     }
 
-    private static string BuildLayoutKey(string content, TextStyle style, TextLayoutOptions opts)
-    {
-        var sb = new StringBuilder(content.Length + 64);
-        sb.Append("S\0").Append(content);
-        AppendStyle(sb, style);
-        AppendOptions(sb, opts);
-        return sb.ToString();
-    }
-
-    private static string BuildLayoutKey(IReadOnlyList<TextSpan> spans, TextStyle style, TextLayoutOptions opts)
-    {
-        var sb = new StringBuilder(128);
-        sb.Append("P\0").Append(spans.Count);
-        for (var i = 0; i < spans.Count; i++)
-        {
-            var span = spans[i];
-            sb.Append('\0').Append(span.Text.Length).Append(':').Append(span.Text);
-            sb.Append('\0').Append((int)span.Decoration);
-            if (span.Style is { } ov)
-            {
-                sb.Append('\u0002');
-                AppendNullableString(sb, ov.Family);
-                AppendNullableDouble(sb, ov.Size);
-                AppendNullableDouble(sb, ov.LineHeight);
-                AppendNullableDouble(sb, ov.Weight);
-                AppendFeatures(sb, ov.Features);
-                AppendNullableString(sb, ov.Lang);
-            }
-            else
-            {
-                sb.Append('\u0001');
-            }
-        }
-        AppendStyle(sb, style);
-        AppendOptions(sb, opts);
-        return sb.ToString();
-    }
-
-    private static void AppendStyle(StringBuilder sb, TextStyle style)
-    {
-        sb.Append('\0').Append(style.Family);
-        sb.Append('\0').Append(style.Size.ToString("R", CultureInfo.InvariantCulture));
-        sb.Append('\0').Append(style.LineHeight.ToString("R", CultureInfo.InvariantCulture));
-        AppendNullableDouble(sb, style.Weight);
-        AppendFeatures(sb, style.Features);
-        AppendNullableString(sb, style.Lang);
-    }
-
-    private static void AppendOptions(StringBuilder sb, TextLayoutOptions opts)
-    {
-        AppendNullableDouble(sb, opts.MaxWidth);
-        sb.Append('\0').Append(opts.Wrap is { } w ? (int)w : -1);
-        sb.Append('\0').Append(opts.MaxLines is { } ml ? ml : -1);
-        sb.Append('\0').Append((int)opts.Overflow);
-        sb.Append('\0').Append((int)opts.Align);
-    }
-
-    private static void AppendNullableDouble(StringBuilder sb, double? value)
-    {
-        sb.Append('\0');
-        if (value is { } v)
-            sb.Append(v.ToString("R", CultureInfo.InvariantCulture));
-        else
-            sb.Append('\u0001');
-    }
-
-    private static void AppendNullableString(StringBuilder sb, string? value)
-    {
-        sb.Append('\0');
-        if (value is not null)
-            sb.Append(value.Length).Append(':').Append(value);
-        else
-            sb.Append('\u0001');
-    }
-
-    private static void AppendFeatures(StringBuilder sb, IReadOnlyList<string>? features)
-    {
-        sb.Append('\0');
-        if (features is null)
-        {
-            sb.Append('\u0001');
-            return;
-        }
-        sb.Append(features.Count);
-        for (var i = 0; i < features.Count; i++)
-            sb.Append('\u0003').Append(features[i]);
-    }
+    private static long DoubleBits(double value) =>
+        double.IsNaN(value) ? BitConverter.DoubleToInt64Bits(double.NaN)
+        : value == 0.0 ? 0L
+        : BitConverter.DoubleToInt64Bits(value);
 
     private static uint MakeTag(char a, char b, char c, char d) =>
         ((uint)a << 24) | ((uint)b << 16) | ((uint)c << 8) | d;
@@ -1017,6 +1056,256 @@ public sealed partial class TextEngine : ITextShaper
 
     private readonly record struct CodePointInfo(uint Cp, int At, uint Own, uint Script, bool Strong);
 
+    private readonly record struct FontFileKey(string Path, uint Index);
+
+    private readonly record struct ShapeCacheKey(int Instance, string Features, uint Script, string Lang, string Run);
+
+    private readonly ref struct ShapeLookupKey(int instance, string features, uint script, string lang, ReadOnlySpan<char> run)
+    {
+        public readonly int Instance = instance;
+        public readonly string Features = features;
+        public readonly uint Script = script;
+        public readonly string Lang = lang;
+        public readonly ReadOnlySpan<char> Run = run;
+    }
+
+    private sealed class ShapeCacheKeyComparer :
+        IEqualityComparer<ShapeCacheKey>,
+        IAlternateEqualityComparer<ShapeLookupKey, ShapeCacheKey>
+    {
+        public static readonly ShapeCacheKeyComparer Instance = new();
+
+        public bool Equals(ShapeCacheKey x, ShapeCacheKey y) =>
+            x.Instance == y.Instance &&
+            x.Script == y.Script &&
+            string.Equals(x.Features, y.Features, StringComparison.Ordinal) &&
+            string.Equals(x.Lang, y.Lang, StringComparison.Ordinal) &&
+            string.Equals(x.Run, y.Run, StringComparison.Ordinal);
+
+        public int GetHashCode(ShapeCacheKey obj) =>
+            HashCode.Combine(
+                obj.Instance,
+                obj.Script,
+                StringComparer.Ordinal.GetHashCode(obj.Features),
+                StringComparer.Ordinal.GetHashCode(obj.Lang),
+                string.GetHashCode(obj.Run.AsSpan(), StringComparison.Ordinal));
+
+        public bool Equals(ShapeLookupKey alternate, ShapeCacheKey other) =>
+            alternate.Instance == other.Instance &&
+            alternate.Script == other.Script &&
+            string.Equals(alternate.Features, other.Features, StringComparison.Ordinal) &&
+            string.Equals(alternate.Lang, other.Lang, StringComparison.Ordinal) &&
+            alternate.Run.SequenceEqual(other.Run.AsSpan());
+
+        public int GetHashCode(ShapeLookupKey alternate) =>
+            HashCode.Combine(
+                alternate.Instance,
+                alternate.Script,
+                StringComparer.Ordinal.GetHashCode(alternate.Features),
+                StringComparer.Ordinal.GetHashCode(alternate.Lang),
+                string.GetHashCode(alternate.Run, StringComparison.Ordinal));
+
+        public ShapeCacheKey Create(ShapeLookupKey alternate) =>
+            new(alternate.Instance, alternate.Features, alternate.Script, alternate.Lang, alternate.Run.ToString());
+    }
+
+    private readonly record struct NullableDoubleKey(bool HasValue, long Bits)
+    {
+        public static NullableDoubleKey From(double? value) =>
+            value is { } v ? new(true, DoubleBits(v)) : default;
+    }
+
+    private readonly struct FeaturesKey(IReadOnlyList<string>? items) : IEquatable<FeaturesKey>
+    {
+        private readonly IReadOnlyList<string>? _items = items;
+
+        public FeaturesKey Snapshot()
+        {
+            if (_items is null)
+                return default;
+            if (_items.Count == 0)
+                return new(Array.Empty<string>());
+            var copy = new string[_items.Count];
+            for (var i = 0; i < copy.Length; i++)
+                copy[i] = _items[i];
+            return new(copy);
+        }
+
+        public bool Equals(FeaturesKey other)
+        {
+            if (ReferenceEquals(_items, other._items))
+                return true;
+            if (_items is null || other._items is null)
+                return false;
+            var count = _items.Count;
+            if (count != other._items.Count)
+                return false;
+            for (var i = 0; i < count; i++)
+            {
+                if (!string.Equals(_items[i], other._items[i], StringComparison.Ordinal))
+                    return false;
+            }
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is FeaturesKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            if (_items is null)
+                return 0;
+            var hc = new HashCode();
+            hc.Add(_items.Count);
+            for (var i = 0; i < _items.Count; i++)
+                hc.Add(_items[i], StringComparer.Ordinal);
+            return hc.ToHashCode();
+        }
+    }
+
+    private readonly record struct StyleKey(
+        string Family,
+        long SizeBits,
+        long LineHeightBits,
+        NullableDoubleKey Weight,
+        FeaturesKey Features,
+        string? Lang)
+    {
+        public static StyleKey From(TextStyle style) => new(
+            style.Family,
+            DoubleBits(style.Size),
+            DoubleBits(style.LineHeight),
+            NullableDoubleKey.From(style.Weight),
+            new FeaturesKey(style.Features),
+            style.Lang);
+
+        public StyleKey Snapshot() => this with { Features = Features.Snapshot() };
+    }
+
+    private readonly record struct OptionsKey(
+        NullableDoubleKey MaxWidth,
+        int Wrap,
+        bool HasMaxLines,
+        int MaxLines,
+        TextOverflow Overflow,
+        TextAlign Align)
+    {
+        public static OptionsKey From(TextLayoutOptions opts) => new(
+            NullableDoubleKey.From(opts.MaxWidth),
+            opts.Wrap is { } w ? (int)w : -1,
+            opts.MaxLines.HasValue,
+            opts.MaxLines ?? 0,
+            opts.Overflow,
+            opts.Align);
+    }
+
+    private readonly struct SpansKey(IReadOnlyList<TextSpan>? spans) : IEquatable<SpansKey>
+    {
+        private readonly IReadOnlyList<TextSpan>? _spans = spans;
+
+        public SpansKey Snapshot()
+        {
+            if (_spans is null)
+                return default;
+            if (_spans.Count == 0)
+                return new(Array.Empty<TextSpan>());
+            var copy = new TextSpan[_spans.Count];
+            for (var i = 0; i < copy.Length; i++)
+            {
+                var s = _spans[i];
+                if (s.Style is { Features: { } feats } ov)
+                {
+                    string[] featCopy;
+                    if (feats.Count == 0)
+                    {
+                        featCopy = [];
+                    }
+                    else
+                    {
+                        featCopy = new string[feats.Count];
+                        for (var fi = 0; fi < featCopy.Length; fi++)
+                            featCopy[fi] = feats[fi];
+                    }
+                    s = s with { Style = ov with { Features = featCopy } };
+                }
+                copy[i] = s;
+            }
+            return new(copy);
+        }
+
+        public bool Equals(SpansKey other)
+        {
+            if (ReferenceEquals(_spans, other._spans))
+                return true;
+            if (_spans is null || other._spans is null)
+                return false;
+            var count = _spans.Count;
+            if (count != other._spans.Count)
+                return false;
+            for (var i = 0; i < count; i++)
+            {
+                if (!SpanEquals(_spans[i], other._spans[i]))
+                    return false;
+            }
+            return true;
+        }
+
+        public override bool Equals(object? obj) => obj is SpansKey other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            if (_spans is null)
+                return 0;
+            var hc = new HashCode();
+            hc.Add(_spans.Count);
+            for (var i = 0; i < _spans.Count; i++)
+            {
+                var s = _spans[i];
+                hc.Add(s.Text, StringComparer.Ordinal);
+                hc.Add((int)s.Decoration);
+                if (s.Style is { } ov)
+                {
+                    hc.Add(true);
+                    hc.Add(ov.Family, StringComparer.Ordinal);
+                    hc.Add(NullableDoubleKey.From(ov.Size));
+                    hc.Add(NullableDoubleKey.From(ov.LineHeight));
+                    hc.Add(NullableDoubleKey.From(ov.Weight));
+                    hc.Add(new FeaturesKey(ov.Features));
+                    hc.Add(ov.Lang, StringComparer.Ordinal);
+                }
+                else
+                {
+                    hc.Add(false);
+                }
+            }
+            return hc.ToHashCode();
+        }
+
+        private static bool SpanEquals(TextSpan a, TextSpan b)
+        {
+            if (ReferenceEquals(a, b))
+                return true;
+            if (a.Decoration != b.Decoration || !string.Equals(a.Text, b.Text, StringComparison.Ordinal))
+                return false;
+            if (ReferenceEquals(a.Style, b.Style))
+                return true;
+            if (a.Style is null || b.Style is null)
+                return false;
+            var sa = a.Style;
+            var sb = b.Style;
+            return string.Equals(sa.Family, sb.Family, StringComparison.Ordinal) &&
+                   NullableDoubleKey.From(sa.Size) == NullableDoubleKey.From(sb.Size) &&
+                   NullableDoubleKey.From(sa.LineHeight) == NullableDoubleKey.From(sb.LineHeight) &&
+                   NullableDoubleKey.From(sa.Weight) == NullableDoubleKey.From(sb.Weight) &&
+                   new FeaturesKey(sa.Features).Equals(new FeaturesKey(sb.Features)) &&
+                   string.Equals(sa.Lang, sb.Lang, StringComparison.Ordinal);
+        }
+    }
+
+    private readonly record struct LayoutCacheKey(string? Text, SpansKey Spans, StyleKey Style, OptionsKey Options)
+    {
+        public LayoutCacheKey Snapshot() => new(Text, Spans.Snapshot(), Style.Snapshot(), Options);
+    }
+
     private sealed class Family(List<int> faces, string[] digitFeatures, bool fallback)
     {
         public List<int> Faces { get; } = faces;
@@ -1030,22 +1319,23 @@ public sealed partial class TextEngine : ITextShaper
         string name,
         FaceSource source,
         string? path,
-        byte[] bytes,
+        byte[]? bytes,
         uint index,
         Hinting hinting,
-        IReadOnlyDictionary<string, FontAxisRange> axes)
+        IReadOnlyDictionary<string, FontAxisRange> axes,
+        string? sha256)
     {
         public int Id { get; set; } = id;
         public string Family { get; } = family;
         public string Name { get; } = name;
         public FaceSource Source { get; } = source;
         public string? Path { get; } = path;
-        public byte[] Bytes { get; } = bytes;
+        public byte[]? Bytes { get; } = bytes;
         public uint Index { get; } = index;
         public Hinting Hinting { get; } = hinting;
         public IReadOnlyDictionary<string, FontAxisRange> Axes { get; } = axes;
         public bool Blocked { get; set; }
-        public string? Sha256 { get; set; }
+        public string? Sha256 { get; set; } = sha256;
     }
 
     private sealed class InstanceRecord(int id, int face, float wght, float opsz)
@@ -1063,23 +1353,45 @@ public sealed partial class TextEngine : ITextShaper
         public int Primary(ShapeStyle style) => owner.PrimaryLocked(style);
     }
 
-    private sealed class LruCache<TKey, TValue>(int capacity)
+    private sealed class LruCache<TKey, TValue>(int capacity, IEqualityComparer<TKey>? comparer = null)
         where TKey : notnull
     {
-        private readonly Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>> _map = new(capacity);
+        private readonly Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>> _map = new(capacity, comparer);
         private readonly LinkedList<(TKey Key, TValue Value)> _list = new();
 
-        public bool TryGet(TKey key, out TValue value)
+        public bool TryGet(in TKey key, out TValue value)
         {
             if (_map.TryGetValue(key, out var node))
             {
-                _list.Remove(node);
-                _list.AddFirst(node);
+                Promote(node);
                 value = node.Value.Value;
                 return true;
             }
             value = default!;
             return false;
+        }
+
+        public bool TryGetAlternate<TAlternate>(TAlternate key, out TValue value)
+            where TAlternate : notnull, allows ref struct
+        {
+            var lookup = _map.GetAlternateLookup<TAlternate>();
+            if (lookup.TryGetValue(key, out var node))
+            {
+                Promote(node);
+                value = node.Value.Value;
+                return true;
+            }
+            value = default!;
+            return false;
+        }
+
+        private void Promote(LinkedListNode<(TKey Key, TValue Value)> node)
+        {
+            if (!ReferenceEquals(_list.First, node))
+            {
+                _list.Remove(node);
+                _list.AddFirst(node);
+            }
         }
 
         public void Set(TKey key, TValue value)
