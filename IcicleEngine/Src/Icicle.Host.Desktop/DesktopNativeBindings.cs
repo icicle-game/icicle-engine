@@ -331,7 +331,7 @@ public struct IcicleDesktopEvent
     public double Dy;
 }
 
-/// <summary><c>[LibraryImport]</c> bindings for all 39 <c>icicle_desktop_*</c> C ABI exports.</summary>
+/// <summary><c>[LibraryImport]</c> bindings for all 36 <c>icicle_desktop_*</c> C ABI exports.</summary>
 public static unsafe partial class DesktopNativeBindings
 {
     public const string LibraryName = "icicle_desktop";
@@ -340,7 +340,7 @@ public static unsafe partial class DesktopNativeBindings
     private static readonly Lock LoadGate = new();
     private static nint _loadedHandle;
 
-    /// <summary>All 39 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
+    /// <summary>All 36 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
     public static IReadOnlyList<string> ExportedSymbols { get; } =
     [
         // General / Probe (6)
@@ -350,10 +350,9 @@ public static unsafe partial class DesktopNativeBindings
         "icicle_desktop_get_version",
         "icicle_desktop_probe_vulkan",
         "icicle_desktop_probe_upscalers",
-        // Window / Input (18 + 1 gamepad)
+        // Window / Input (16 + 1 gamepad)
         "icicle_desktop_create_window",
         "icicle_desktop_destroy_window",
-        "icicle_desktop_get_window_metrics",
         "icicle_desktop_get_window_metrics_bin",
         "icicle_desktop_set_window_size",
         "icicle_desktop_minimize_window",
@@ -364,15 +363,13 @@ public static unsafe partial class DesktopNativeBindings
         "icicle_desktop_start_window_drag",
         "icicle_desktop_get_clipboard_text",
         "icicle_desktop_set_clipboard_text",
-        "icicle_desktop_poll_events",
         "icicle_desktop_poll_events_bin",
         "icicle_desktop_set_ime_state",
         "icicle_desktop_set_cursor",
         "icicle_desktop_set_pointer_lock",
         "icicle_desktop_poll_gamepads",
-        // Upscaler (4)
+        // Upscaler (3)
         "icicle_desktop_create_upscaler_context",
-        "icicle_desktop_evaluate_upscaler",
         "icicle_desktop_evaluate_upscaler_bin",
         "icicle_desktop_destroy_upscaler_context",
         // Audio / miniaudio (10)
@@ -478,9 +475,6 @@ public static unsafe partial class DesktopNativeBindings
     public static partial int icicle_desktop_destroy_window(string windowId);
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
-    public static partial nint icicle_desktop_get_window_metrics(string windowId);
-
-    [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int icicle_desktop_get_window_metrics_bin(string windowId, IcicleWindowMetrics* outMetrics);
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
@@ -509,9 +503,6 @@ public static unsafe partial class DesktopNativeBindings
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int icicle_desktop_set_clipboard_text(string windowId, string text);
-
-    [LibraryImport(LibraryName)]
-    public static partial nint icicle_desktop_poll_events();
 
     [LibraryImport(LibraryName)]
     public static partial int icicle_desktop_poll_events_bin(
@@ -558,36 +549,6 @@ public static unsafe partial class DesktopNativeBindings
 
     [LibraryImport(LibraryName)]
     public static partial int icicle_desktop_evaluate_upscaler_bin(IcicleUpscalerEval* desc);
-
-    [LibraryImport(LibraryName)]
-    public static partial int icicle_desktop_evaluate_upscaler(
-        ulong contextId,
-        uint renderWidth,
-        uint renderHeight,
-        uint displayWidth,
-        uint displayHeight,
-        float jitterX,
-        float jitterY,
-        float motionScaleX,
-        float motionScaleY,
-        float deltaTimeMs,
-        float preExposure,
-        float exposureScale,
-        int resetHistory,
-        float cameraNear,
-        float cameraFar,
-        float cameraFovY,
-        float sharpness,
-        ulong colorImage,
-        ulong colorView,
-        ulong depthImage,
-        ulong depthView,
-        ulong motionImage,
-        ulong motionView,
-        ulong reactiveImage,
-        ulong reactiveView,
-        ulong outputImage,
-        ulong outputView);
 
     [LibraryImport(LibraryName)]
     public static partial int icicle_desktop_destroy_upscaler_context(ulong contextId);

@@ -213,16 +213,20 @@ public sealed class PackageGraphTests
     public void CSharpSourcesUseLibraryImportAndZeroReflectionJson()
     {
         var root = FindRepoRoot();
-        var srcDir = Path.Combine(root, "Src");
         var problems = new List<string>();
-        foreach (var file in EnumerateCSharpFiles(srcDir))
+        foreach (var top in new[] { "Src", "Tests", "Templates", "Examples" })
         {
-            var text = File.ReadAllText(file);
-            var rel = Path.GetRelativePath(root, file);
-            if (text.Contains("[DllImport", StringComparison.Ordinal))
-                problems.Add($"{rel} uses forbidden [DllImport] instead of [LibraryImport]");
-            if (text.Contains("JsonSerializer.", StringComparison.Ordinal))
-                problems.Add($"{rel} uses reflection JsonSerializer instead of Utf8JsonWriter/JsonNode");
+            foreach (var file in EnumerateCSharpFiles(Path.Combine(root, top)))
+            {
+                var rel = Path.GetRelativePath(root, file);
+                if (rel.EndsWith("PackageGraphTests.cs", StringComparison.Ordinal))
+                    continue;
+                var text = File.ReadAllText(file);
+                if (text.Contains("[DllImport", StringComparison.Ordinal))
+                    problems.Add($"{rel} uses forbidden [DllImport] instead of [LibraryImport]");
+                if (text.Contains("JsonSerializer.", StringComparison.Ordinal))
+                    problems.Add($"{rel} uses reflection JsonSerializer instead of Utf8JsonWriter/JsonNode");
+            }
         }
         Assert.Empty(problems);
     }

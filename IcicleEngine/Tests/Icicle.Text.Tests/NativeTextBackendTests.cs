@@ -1,3 +1,8 @@
+using System.Runtime.InteropServices;
+
+// Raw C ABI guard tests call into libicicle_text (HB_NO_MT) directly outside NativeTextBackend's lock.
+[assembly: CollectionBehavior(DisableTestParallelization = true)]
+
 namespace Icicle.Text.Tests;
 
 public sealed class NativeTextBackendTests
@@ -207,5 +212,76 @@ public sealed class NativeTextBackendTests
         {
             Backend.UnloadFace(interFace);
         }
+    }
+
+    [Fact]
+    public unsafe void NativeTextCApiRejectsNullPointersAndOversizedLengths()
+    {
+        // Ensure libicicle_text is resolved and loaded via the backend first.
+        Assert.False(string.IsNullOrEmpty(Backend.Version));
+
+        var libPath = Environment.GetEnvironmentVariable("ICICLE_TEXT_LIB");
+        if (string.IsNullOrEmpty(libPath) || !File.Exists(libPath))
+            libPath = ResolveRepoTextLib();
+        Assert.True(NativeLibrary.TryLoad(libPath, out var lib), $"Failed to load {libPath}");
+
+        var interFace = Backend.LoadFace(BundledFonts.ReadBytes("Inter.ttf"), 0, Hinting.Light);
+        try
+        {
+            Assert.True(interFace >= 0);
+            var inst = Backend.GetInstance(interFace, 400f, 14f);
+            Assert.True(inst >= 0);
+
+            var itxMetrics = (delegate* unmanaged[Cdecl]<int, int*, void>)NativeLibrary.GetExport(lib, "itx_metrics");
+            var itxShape = (delegate* unmanaged[Cdecl]<int, char*, uint, byte*, uint, byte*, int>)NativeLibrary.GetExport(lib, "itx_shape");
+            var itxShapeInto = (delegate* unmanaged[Cdecl]<int, char*, uint, byte*, uint, byte*, int*, uint, int>)NativeLibrary.GetExport(lib, "itx_shape_into");
+
+            // itx_metrics(inst, null) must be a safe no-op.
+            itxMetrics(inst, null);
+            var metrics = stackalloc int[6];
+            itxMetrics(inst, metrics);
+            Assert.Equal(2048, metrics[0]);
+
+            var empty = stackalloc byte[1];
+            empty[0] = 0;
+            var lang = stackalloc byte[3];
+            lang[0] = (byte)'e';
+            lang[1] = (byte)'n';
+            lang[2] = 0;
+            var outGlyphs = stackalloc int[8 * 5];
+            var sample = 'A';
+
+            // Null UTF-16 pointer with non-zero length returns -1 cleanly.
+            Assert.Equal(-1, itxShape(inst, null, 4u, empty, 0u, lang));
+            Assert.Equal(-1, itxShapeInto(inst, null, 4u, empty, 0u, lang, outGlyphs, 8u));
+
+            // Lengths exceeding INT32_MAX return -1 without crashing or looping.
+            const uint OverInt32Max = (uint)int.MaxValue + 1u;
+            Assert.Equal(-1, itxShape(inst, &sample, OverInt32Max, empty, 0u, lang));
+            Assert.Equal(-1, itxShapeInto(inst, &sample, OverInt32Max, empty, 0u, lang, outGlyphs, 8u));
+            Assert.Equal(-1, itxShape(inst, &sample, uint.MaxValue, empty, 0u, lang));
+            Assert.Equal(-1, itxShapeInto(inst, &sample, uint.MaxValue, empty, 0u, lang, outGlyphs, 8u));
+        }
+        finally
+        {
+            Backend.UnloadFace(interFace);
+            NativeLibrary.Free(lib);
+        }
+    }
+
+    private static string ResolveRepoTextLib()
+    {
+        var fileName = OperatingSystem.IsWindows() ? "icicle_text.dll"
+            : OperatingSystem.IsMacOS() ? "libicicle_text.dylib"
+            : "libicicle_text.so";
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "Native", "Build", fileName);
+            if (File.Exists(candidate))
+                return candidate;
+            dir = dir.Parent;
+        }
+        return fileName;
     }
 }

@@ -209,18 +209,19 @@ internal sealed class DeviceCallbackState
     {
         errors = null;
         lostInfo = null;
-        if (Volatile.Read(ref _pendingFlags) == 0)
+        var mask = wantLost ? 3 : 1;
+        if ((Volatile.Read(ref _pendingFlags) & mask) == 0)
             return;
 
         lock (_sync)
         {
-            var flags = Interlocked.Exchange(ref _pendingFlags, 0);
+            var flags = Interlocked.And(ref _pendingFlags, ~mask);
             if ((flags & 1) != 0 && _errors is { Count: > 0 })
             {
                 errors = _errors;
                 _errors = null;
             }
-            if ((flags & 2) != 0 && wantLost && _lost)
+            if (wantLost && (flags & 2) != 0 && _lost)
             {
                 var reason = _lostReason == WgpuDeviceLostReason.Destroyed
                     ? GpuDeviceLostReason.Destroyed
@@ -620,68 +621,76 @@ public sealed unsafe class NativeGpuAdapter : IGpuAdapter
 
         var cbState = new DeviceCallbackState();
         var cbHandle = GCHandle.Alloc(cbState);
-        // Retain the adapter for the lifetime of the device so surface reconfiguration after GC is safe.
-        wgpuAdapterAddRef(adapter);
-
-        var reqBox = new WgpuCallbacks.RequestDeviceBox();
-        var reqHandle = GCHandle.Alloc(reqBox);
+        var adapterRetained = false;
+        nint devHandle = 0;
+        nint queue = 0;
+        WgpuSupportedFeatures devFeats = default;
+        var info = WgpuAdapterInfo.Create();
+        var hasFeats = false;
+        var hasInfo = false;
+        var transferred = false;
         try
         {
-            using var labelText = new Utf8Text(descriptor?.Label, stackalloc byte[128]);
-            fixed (byte* labelPtr = labelText.Bytes)
-            fixed (uint* featPtr = reqFeatures)
+            // Retain the adapter for the lifetime of the device so surface reconfiguration after GC is safe.
+            wgpuAdapterAddRef(adapter);
+            adapterRetained = true;
+
+            var reqBox = new WgpuCallbacks.RequestDeviceBox();
+            var reqHandle = GCHandle.Alloc(reqBox);
+            try
             {
-                var desc = new WgpuDeviceDescriptor
+                using var labelText = new Utf8Text(descriptor?.Label, stackalloc byte[128]);
+                fixed (byte* labelPtr = labelText.Bytes)
+                fixed (uint* featPtr = reqFeatures)
                 {
-                    Label = labelText.AsView(labelPtr),
-                    RequiredFeatureCount = (nuint)(reqFeatures?.Length ?? 0),
-                    RequiredFeatures = featPtr,
-                    RequiredLimits = anyLimit ? &limits : null,
-                    DefaultQueue = new WgpuQueueDescriptor { Label = WgpuStringView.Undefined },
-                    DeviceLostCallbackInfo = new WgpuDeviceLostCallbackInfo
+                    var desc = new WgpuDeviceDescriptor
+                    {
+                        Label = labelText.AsView(labelPtr),
+                        RequiredFeatureCount = (nuint)(reqFeatures?.Length ?? 0),
+                        RequiredFeatures = featPtr,
+                        RequiredLimits = anyLimit ? &limits : null,
+                        DefaultQueue = new WgpuQueueDescriptor { Label = WgpuStringView.Undefined },
+                        DeviceLostCallbackInfo = new WgpuDeviceLostCallbackInfo
+                        {
+                            Mode = WgpuCallbackMode.AllowSpontaneous,
+                            Callback = &WgpuCallbacks.OnDeviceLost,
+                            Userdata1 = (void*)GCHandle.ToIntPtr(cbHandle),
+                        },
+                        UncapturedErrorCallbackInfo = new WgpuUncapturedErrorCallbackInfo
+                        {
+                            Callback = &WgpuCallbacks.OnUncapturedError,
+                            Userdata1 = (void*)GCHandle.ToIntPtr(cbHandle),
+                        },
+                    };
+                    var cbInfo = new WgpuRequestDeviceCallbackInfo
                     {
                         Mode = WgpuCallbackMode.AllowSpontaneous,
-                        Callback = &WgpuCallbacks.OnDeviceLost,
-                        Userdata1 = (void*)GCHandle.ToIntPtr(cbHandle),
-                    },
-                    UncapturedErrorCallbackInfo = new WgpuUncapturedErrorCallbackInfo
-                    {
-                        Callback = &WgpuCallbacks.OnUncapturedError,
-                        Userdata1 = (void*)GCHandle.ToIntPtr(cbHandle),
-                    },
-                };
-                var cbInfo = new WgpuRequestDeviceCallbackInfo
-                {
-                    Mode = WgpuCallbackMode.AllowSpontaneous,
-                    Callback = &WgpuCallbacks.OnRequestDevice,
-                    Userdata1 = (void*)GCHandle.ToIntPtr(reqHandle),
-                };
-                wgpuAdapterRequestDevice(adapter, &desc, cbInfo);
+                        Callback = &WgpuCallbacks.OnRequestDevice,
+                        Userdata1 = (void*)GCHandle.ToIntPtr(reqHandle),
+                    };
+                    wgpuAdapterRequestDevice(adapter, &desc, cbInfo);
+                }
             }
-        }
-        finally
-        {
-            reqHandle.Free();
-        }
+            finally
+            {
+                reqHandle.Free();
+            }
 
-        if (reqBox.Status != WgpuStatus.Success || reqBox.Device == 0)
-        {
-            cbHandle.Free();
-            wgpuAdapterRelease(adapter);
-            throw new GpuException(string.IsNullOrEmpty(reqBox.Message) ? "requestDevice failed" : reqBox.Message);
-        }
+            devHandle = reqBox.Device;
+            if (reqBox.Status != WgpuStatus.Success || devHandle == 0)
+                throw new GpuException(string.IsNullOrEmpty(reqBox.Message) ? "requestDevice failed" : reqBox.Message);
 
-        var devHandle = reqBox.Device;
-        var queue = wgpuDeviceGetQueue(devHandle);
-        var tsPeriod = wgpuQueueGetTimestampPeriod(queue);
-        WgpuSupportedFeatures devFeats = default;
-        wgpuDeviceGetFeatures(devHandle, &devFeats);
-        var devLimits = WgpuLimits.CreateUndefined();
-        wgpuDeviceGetLimits(devHandle, &devLimits);
-        var info = WgpuAdapterInfo.Create();
-        wgpuAdapterGetInfo(adapter, &info);
-        try
-        {
+            queue = wgpuDeviceGetQueue(devHandle);
+            if (queue == 0)
+                throw new GpuException("requestDevice failed to acquire default queue");
+            var tsPeriod = wgpuQueueGetTimestampPeriod(queue);
+            wgpuDeviceGetFeatures(devHandle, &devFeats);
+            hasFeats = true;
+            var devLimits = WgpuLimits.CreateUndefined();
+            wgpuDeviceGetLimits(devHandle, &devLimits);
+            wgpuAdapterGetInfo(adapter, &info);
+            hasInfo = true;
+
             var device = new NativeGpuDevice(
                 devHandle,
                 adapter,
@@ -693,12 +702,20 @@ public sealed unsafe class NativeGpuAdapter : IGpuAdapter
                 devLimits.ToGpuLimits(),
                 WgpuCallbacks.ReadAdapterInfo(info),
                 descriptor?.Label ?? string.Empty);
+            transferred = true;
             return Task.FromResult<IGpuDevice>(device);
         }
         finally
         {
-            wgpuSupportedFeaturesFreeMembers(devFeats);
-            wgpuAdapterInfoFreeMembers(info);
+            if (hasFeats) wgpuSupportedFeaturesFreeMembers(devFeats);
+            if (hasInfo) wgpuAdapterInfoFreeMembers(info);
+            if (!transferred)
+            {
+                if (queue != 0) wgpuQueueRelease(queue);
+                if (devHandle != 0) wgpuDeviceRelease(devHandle);
+                if (cbHandle.IsAllocated) cbHandle.Free();
+                if (adapterRetained) wgpuAdapterRelease(adapter);
+            }
         }
     }
 
@@ -1128,6 +1145,9 @@ public sealed class NativeGpuDevice : INativeGpuDevice
 
     public unsafe IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor)
     {
+        var dev = Handle;
+        if (dev == 0)
+            return new NativeGpuBuffer(this, 0, descriptor.Size, descriptor.Usage, mappedAtCreation: false, descriptor.Label);
         using var label = new Utf8Text(descriptor.Label, stackalloc byte[128]);
         fixed (byte* lp = label.Bytes)
         {
@@ -1138,13 +1158,16 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 Size = descriptor.Size,
                 MappedAtCreation = descriptor.MappedAtCreation ? 1u : 0u,
             };
-            var h = wgpuDeviceCreateBuffer(Handle, &desc);
-            return new NativeGpuBuffer(this, h, descriptor.Size, descriptor.Usage, descriptor.MappedAtCreation, descriptor.Label);
+            var h = wgpuDeviceCreateBuffer(dev, &desc);
+            return new NativeGpuBuffer(this, h, descriptor.Size, descriptor.Usage, descriptor.MappedAtCreation && h != 0, descriptor.Label);
         }
     }
 
     public unsafe IGpuTexture CreateTexture(GpuTextureDescriptor descriptor)
     {
+        var dev = Handle;
+        if (dev == 0)
+            return new NativeGpuTexture(0, descriptor, owned: true, ephemeralViews: null);
         var vfCount = descriptor.ViewFormats?.Count ?? 0;
         Span<uint> viewFormats = vfCount <= 16 ? stackalloc uint[vfCount] : new uint[vfCount];
         for (var i = 0; i < vfCount; i++)
@@ -1166,13 +1189,16 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 ViewFormatCount = (nuint)vfCount,
                 ViewFormats = vfCount > 0 ? vfp : null,
             };
-            var h = wgpuDeviceCreateTexture(Handle, &desc);
+            var h = wgpuDeviceCreateTexture(dev, &desc);
             return new NativeGpuTexture(h, descriptor, owned: true, ephemeralViews: null);
         }
     }
 
     public unsafe IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null)
     {
+        var dev = Handle;
+        if (dev == 0)
+            return new NativeGpuSampler(0, descriptor?.Label ?? string.Empty);
         using var label = new Utf8Text(descriptor?.Label, stackalloc byte[128]);
         fixed (byte* lp = label.Bytes)
         {
@@ -1202,12 +1228,15 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                     Compare = descriptor.Compare is { } cmp ? ToCompareFunction(cmp) : 0u,
                     MaxAnisotropy = descriptor.MaxAnisotropy,
                 };
-            return new NativeGpuSampler(wgpuDeviceCreateSampler(Handle, &desc), descriptor?.Label ?? string.Empty);
+            return new NativeGpuSampler(wgpuDeviceCreateSampler(dev, &desc), descriptor?.Label ?? string.Empty);
         }
     }
 
     public unsafe IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor)
     {
+        var dev = Handle;
+        if (dev == 0)
+            return new NativeGpuBindGroupLayout(0, descriptor.Label);
         var count = descriptor.Entries.Count;
         Span<WgpuBindGroupLayoutEntry> entries = count <= 16
             ? stackalloc WgpuBindGroupLayoutEntry[count]
@@ -1263,16 +1292,24 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 EntryCount = (nuint)count,
                 Entries = count > 0 ? ep : null,
             };
-            return new NativeGpuBindGroupLayout(wgpuDeviceCreateBindGroupLayout(Handle, &desc), descriptor.Label);
+            return new NativeGpuBindGroupLayout(wgpuDeviceCreateBindGroupLayout(dev, &desc), descriptor.Label);
         }
     }
 
     public unsafe IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor)
     {
+        var dev = Handle;
+        if (dev == 0)
+            return new NativeGpuPipelineLayout(0, descriptor.Label);
         var count = descriptor.BindGroupLayouts.Count;
         Span<nint> bgls = count <= 16 ? stackalloc nint[count] : new nint[count];
         for (var i = 0; i < count; i++)
-            bgls[i] = GpuUnwrap.Unwrap<NativeGpuBindGroupLayout>(descriptor.BindGroupLayouts[i]).Handle;
+        {
+            var bglH = GpuUnwrap.Unwrap<NativeGpuBindGroupLayout>(descriptor.BindGroupLayouts[i]).Handle;
+            if (bglH == 0)
+                return new NativeGpuPipelineLayout(0, descriptor.Label);
+            bgls[i] = bglH;
+        }
 
         using var label = new Utf8Text(descriptor.Label, stackalloc byte[128]);
         fixed (byte* lp = label.Bytes)
@@ -1284,7 +1321,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 BindGroupLayoutCount = (nuint)count,
                 BindGroupLayouts = count > 0 ? bp : null,
             };
-            return new NativeGpuPipelineLayout(wgpuDeviceCreatePipelineLayout(Handle, &desc), descriptor.Label);
+            return new NativeGpuPipelineLayout(wgpuDeviceCreatePipelineLayout(dev, &desc), descriptor.Label);
         }
     }
 
@@ -1295,6 +1332,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
         Span<WgpuBindGroupEntry> entries = count <= 32
             ? stackalloc WgpuBindGroupEntry[count]
             : new WgpuBindGroupEntry[count];
+        var hasNullResource = false;
 
         for (var i = 0; i < count; i++)
         {
@@ -1307,14 +1345,17 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 dst.Buffer = GpuUnwrap.Unwrap<NativeGpuBuffer>(e.Buffer).Handle;
                 dst.Offset = e.Offset;
                 dst.Size = e.Size ?? WgpuConst.WholeSize;
+                if (dst.Buffer == 0) hasNullResource = true;
             }
             else if (e.Sampler is not null)
             {
                 dst.Sampler = GpuUnwrap.Unwrap<NativeGpuSampler>(e.Sampler).Handle;
+                if (dst.Sampler == 0) hasNullResource = true;
             }
             else if (e.TextureView is not null)
             {
                 dst.TextureView = GpuUnwrap.Unwrap<NativeGpuTextureView>(e.TextureView).Handle;
+                if (dst.TextureView == 0) hasNullResource = true;
             }
             else
             {
@@ -1324,8 +1365,9 @@ public sealed class NativeGpuDevice : INativeGpuDevice
         }
 
         var dev = Handle;
-        if (dev == 0) return new NativeGpuBindGroup(0, descriptor.Label);
         var layoutHandle = GpuUnwrap.Unwrap<NativeGpuBindGroupLayout>(descriptor.Layout).Handle;
+        if (dev == 0 || layoutHandle == 0 || hasNullResource)
+            return new NativeGpuBindGroup(0, descriptor.Label);
         using var label = new Utf8Text(descriptor.Label, stackalloc byte[128]);
         fixed (byte* lp = label.Bytes)
         fixed (WgpuBindGroupEntry* ep = entries)
@@ -1343,7 +1385,10 @@ public sealed class NativeGpuDevice : INativeGpuDevice
 
     public unsafe IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor)
     {
-        PushErrorScope(GpuErrorFilter.Validation);
+        var dev = Handle;
+        if (dev == 0)
+            return new NativeGpuShaderModule(0, descriptor.Label, descriptor.Code, Task.FromResult<GpuError?>(null));
+        wgpuDevicePushErrorScope(dev, ToErrorFilter(GpuErrorFilter.Validation));
         nint h;
         using (var label = new Utf8Text(descriptor.Label, stackalloc byte[128]))
         using (var code = new Utf8Text(descriptor.Code, stackalloc byte[256]))
@@ -1361,7 +1406,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 Label = label.AsView(lp),
             };
             // Skip Naga software bounds checks and loop bounding on local native shaders.
-            h = wgpuDeviceCreateShaderModuleTrusted(Handle, &desc, WgpuConst.ShaderRuntimeChecksNone);
+            h = wgpuDeviceCreateShaderModuleTrusted(dev, &desc, WgpuConst.ShaderRuntimeChecksNone);
         }
         var errorTask = PopErrorScopeAsync();
         return new NativeGpuShaderModule(h, descriptor.Label, descriptor.Code, errorTask);
@@ -1369,8 +1414,11 @@ public sealed class NativeGpuDevice : INativeGpuDevice
 
     public unsafe IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor)
     {
+        var dev = Handle;
         var layoutH = descriptor.Layout is null ? 0 : GpuUnwrap.Unwrap<NativeGpuPipelineLayout>(descriptor.Layout).Handle;
         var moduleH = GpuUnwrap.Unwrap<NativeGpuShaderModule>(descriptor.Compute.Module).Handle;
+        if (dev == 0 || moduleH == 0 || (descriptor.Layout is not null && layoutH == 0))
+            return new NativeGpuComputePipeline(0, descriptor.Label);
         var keyBuf = PackConstants(descriptor.Compute.Constants, out var consts, out var keySlices);
         try
         {
@@ -1394,7 +1442,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                         Constants = cp,
                     },
                 };
-                return new NativeGpuComputePipeline(wgpuDeviceCreateComputePipeline(Handle, &desc), descriptor.Label);
+                return new NativeGpuComputePipeline(wgpuDeviceCreateComputePipeline(dev, &desc), descriptor.Label);
             }
         }
         finally
@@ -1419,9 +1467,12 @@ public sealed class NativeGpuDevice : INativeGpuDevice
 
     public unsafe IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor)
     {
+        var dev = Handle;
         var layoutH = descriptor.Layout is null ? 0 : GpuUnwrap.Unwrap<NativeGpuPipelineLayout>(descriptor.Layout).Handle;
         var vertH = GpuUnwrap.Unwrap<NativeGpuShaderModule>(descriptor.Vertex.Module).Handle;
         var fragH = descriptor.Fragment is null ? 0 : GpuUnwrap.Unwrap<NativeGpuShaderModule>(descriptor.Fragment.Module).Handle;
+        if (dev == 0 || vertH == 0 || (descriptor.Fragment is not null && fragH == 0) || (descriptor.Layout is not null && layoutH == 0))
+            return new NativeGpuRenderPipeline(0, descriptor.Label);
 
         var vbufSrc = descriptor.Vertex.Buffers;
         var vbufCount = vbufSrc?.Count ?? 0;
@@ -1602,7 +1653,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                     Multisample = ms,
                     Fragment = fragPtr,
                 };
-                return new NativeGpuRenderPipeline(wgpuDeviceCreateRenderPipeline(Handle, &desc), descriptor.Label);
+                return new NativeGpuRenderPipeline(wgpuDeviceCreateRenderPipeline(dev, &desc), descriptor.Label);
             }
         }
         finally
@@ -1687,16 +1738,22 @@ public sealed class NativeGpuDevice : INativeGpuDevice
     public unsafe IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null)
     {
         var label = descriptor?.Label ?? string.Empty;
+        var dev = Handle;
+        if (dev == 0)
+            return new NativeGpuCommandEncoder(0, label);
         using var lbl = new Utf8Text(label, stackalloc byte[128]);
         fixed (byte* lp = lbl.Bytes)
         {
             var desc = new WgpuCommandEncoderDescriptor { Label = lbl.AsView(lp) };
-            return new NativeGpuCommandEncoder(wgpuDeviceCreateCommandEncoder(Handle, &desc), label);
+            return new NativeGpuCommandEncoder(wgpuDeviceCreateCommandEncoder(dev, &desc), label);
         }
     }
 
     public unsafe IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor)
     {
+        var dev = Handle;
+        if (dev == 0)
+            return new NativeGpuRenderBundleEncoder(0, descriptor.Label);
         var count = descriptor.ColorFormats.Count;
         Span<uint> formats = count <= 8 ? stackalloc uint[count] : new uint[count];
         for (var i = 0; i < count; i++)
@@ -1716,12 +1773,15 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 DepthReadOnly = descriptor.DepthReadOnly ? 1u : 0u,
                 StencilReadOnly = descriptor.StencilReadOnly ? 1u : 0u,
             };
-            return new NativeGpuRenderBundleEncoder(wgpuDeviceCreateRenderBundleEncoder(Handle, &desc), descriptor.Label);
+            return new NativeGpuRenderBundleEncoder(wgpuDeviceCreateRenderBundleEncoder(dev, &desc), descriptor.Label);
         }
     }
 
     public unsafe IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor)
     {
+        var dev = Handle;
+        if (dev == 0)
+            return new NativeGpuQuerySet(0, descriptor.Type, descriptor.Count, descriptor.Label);
         using var lbl = new Utf8Text(descriptor.Label, stackalloc byte[128]);
         fixed (byte* lp = lbl.Bytes)
         {
@@ -1731,7 +1791,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 Type = ToQueryType(descriptor.Type),
                 Count = descriptor.Count,
             };
-            return new NativeGpuQuerySet(wgpuDeviceCreateQuerySet(Handle, &desc), descriptor.Type, descriptor.Count, descriptor.Label);
+            return new NativeGpuQuerySet(wgpuDeviceCreateQuerySet(dev, &desc), descriptor.Type, descriptor.Count, descriptor.Label);
         }
     }
 
@@ -1856,10 +1916,16 @@ public sealed class NativeGpuQueue : IGpuQueue
         else
         {
             Span<nint> bufs = count <= 16 ? stackalloc nint[count] : new nint[count];
+            var valid = 0;
             for (var i = 0; i < count; i++)
-                bufs[i] = GpuUnwrap.Unwrap<NativeGpuCommandBuffer>(commandBuffers[i]).Handle;
+            {
+                var cbH = GpuUnwrap.Unwrap<NativeGpuCommandBuffer>(commandBuffers[i]).Handle;
+                if (cbH != 0)
+                    bufs[valid++] = cbH;
+            }
+            if (valid == 0) return;
             fixed (nint* p = bufs)
-                wgpuQueueSubmit(h, (nuint)count, p);
+                wgpuQueueSubmit(h, (nuint)valid, p);
         }
         _device.DrainEvents();
     }
@@ -1869,6 +1935,7 @@ public sealed class NativeGpuQueue : IGpuQueue
         var h = Volatile.Read(ref _handle);
         if (h == 0) return;
         var bufH = GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle;
+        if (bufH == 0) return;
         fixed (byte* p = data)
             wgpuQueueWriteBuffer(h, bufH, bufferOffset, p, (nuint)data.Length);
     }
@@ -1882,6 +1949,7 @@ public sealed class NativeGpuQueue : IGpuQueue
         var h = Volatile.Read(ref _handle);
         if (h == 0) return;
         var dst = MapCopyTexture(destination);
+        if (dst.Texture == 0) return;
         var layout = MapCopyLayout(dataLayout.Offset, dataLayout.BytesPerRow, dataLayout.RowsPerImage);
         var ext = new WgpuExtent3D(size.Width, size.Height, size.DepthOrArrayLayers);
         fixed (byte* p = data)
@@ -2112,6 +2180,8 @@ public sealed class NativeGpuBuffer : IGpuBuffer
                 return null;
             }
             handle = _handle;
+            if (handle == 0)
+                throw new GpuException("Buffer has been disposed.");
             isReadOnly = _mapMode == GpuMapMode.Read;
         }
 
@@ -2734,11 +2804,15 @@ public sealed unsafe class NativeGpuCommandEncoder : INativeGpuCommandEncoder
                 colors[i] = new WgpuRenderPassColorAttachment { DepthSlice = WgpuConst.DepthSliceUndefined };
                 continue;
             }
+            var viewH = GpuUnwrap.Unwrap<NativeGpuTextureView>(c.View).Handle;
+            var resolveH = c.ResolveTarget is null ? 0 : GpuUnwrap.Unwrap<NativeGpuTextureView>(c.ResolveTarget).Handle;
+            if (viewH == 0 || (c.ResolveTarget is not null && resolveH == 0))
+                return new NativeGpuRenderPassEncoder(0, descriptor.Label);
             colors[i] = new WgpuRenderPassColorAttachment
             {
-                View = GpuUnwrap.Unwrap<NativeGpuTextureView>(c.View).Handle,
+                View = viewH,
                 DepthSlice = c.DepthSlice ?? WgpuConst.DepthSliceUndefined,
-                ResolveTarget = c.ResolveTarget is null ? 0 : GpuUnwrap.Unwrap<NativeGpuTextureView>(c.ResolveTarget).Handle,
+                ResolveTarget = resolveH,
                 LoadOp = ToLoadOp(c.LoadOp),
                 StoreOp = ToStoreOp(c.StoreOp),
                 ClearValue = c.ClearValue is { } cv ? new WgpuColor(cv.R, cv.G, cv.B, cv.A) : default,
@@ -2749,9 +2823,12 @@ public sealed unsafe class NativeGpuCommandEncoder : INativeGpuCommandEncoder
         WgpuRenderPassDepthStencilAttachment* depthPtr = null;
         if (descriptor.DepthStencilAttachment is { } d)
         {
+            var depthViewH = GpuUnwrap.Unwrap<NativeGpuTextureView>(d.View).Handle;
+            if (depthViewH == 0)
+                return new NativeGpuRenderPassEncoder(0, descriptor.Label);
             depthAtt = new WgpuRenderPassDepthStencilAttachment
             {
-                View = GpuUnwrap.Unwrap<NativeGpuTextureView>(d.View).Handle,
+                View = depthViewH,
                 DepthLoadOp = d.DepthLoadOp is { } dl ? ToLoadOp(dl) : 0u,
                 DepthStoreOp = d.DepthStoreOp is { } ds ? ToStoreOp(ds) : 0u,
                 DepthClearValue = d.DepthClearValue ?? float.NaN,
@@ -2768,14 +2845,23 @@ public sealed unsafe class NativeGpuCommandEncoder : INativeGpuCommandEncoder
         WgpuPassTimestampWrites* tsPtr = null;
         if (descriptor.TimestampWrites is { } tw)
         {
+            var qsH = GpuUnwrap.Unwrap<NativeGpuQuerySet>(tw.QuerySet).Handle;
+            if (qsH == 0)
+                return new NativeGpuRenderPassEncoder(0, descriptor.Label);
             ts = new WgpuPassTimestampWrites
             {
-                QuerySet = GpuUnwrap.Unwrap<NativeGpuQuerySet>(tw.QuerySet).Handle,
+                QuerySet = qsH,
                 BeginningOfPassWriteIndex = tw.BeginningOfPassWriteIndex ?? WgpuConst.QuerySetIndexUndefined,
                 EndOfPassWriteIndex = tw.EndOfPassWriteIndex ?? WgpuConst.QuerySetIndexUndefined,
             };
             tsPtr = &ts;
         }
+
+        var occH = descriptor.OcclusionQuerySet is null
+            ? 0
+            : GpuUnwrap.Unwrap<NativeGpuQuerySet>(descriptor.OcclusionQuerySet).Handle;
+        if (descriptor.OcclusionQuerySet is not null && occH == 0)
+            return new NativeGpuRenderPassEncoder(0, descriptor.Label);
 
         using var lbl = new Utf8Text(descriptor.Label, stackalloc byte[128]);
         fixed (byte* lp = lbl.Bytes)
@@ -2787,9 +2873,7 @@ public sealed unsafe class NativeGpuCommandEncoder : INativeGpuCommandEncoder
                 ColorAttachmentCount = (nuint)colorCount,
                 ColorAttachments = colorCount > 0 ? cp : null,
                 DepthStencilAttachment = depthPtr,
-                OcclusionQuerySet = descriptor.OcclusionQuerySet is null
-                    ? 0
-                    : GpuUnwrap.Unwrap<NativeGpuQuerySet>(descriptor.OcclusionQuerySet).Handle,
+                OcclusionQuerySet = occH,
                 TimestampWrites = tsPtr,
             };
             return new NativeGpuRenderPassEncoder(wgpuCommandEncoderBeginRenderPass(enc, &desc), descriptor.Label);
@@ -2799,13 +2883,19 @@ public sealed unsafe class NativeGpuCommandEncoder : INativeGpuCommandEncoder
     public IGpuComputePassEncoder BeginComputePass(GpuComputePassDescriptor? descriptor = null)
     {
         var label = descriptor?.Label ?? string.Empty;
+        var enc = Handle;
+        if (enc == 0)
+            return new NativeGpuComputePassEncoder(0, label);
         WgpuPassTimestampWrites ts = default;
         WgpuPassTimestampWrites* tsPtr = null;
         if (descriptor?.TimestampWrites is { } tw)
         {
+            var qsH = GpuUnwrap.Unwrap<NativeGpuQuerySet>(tw.QuerySet).Handle;
+            if (qsH == 0)
+                return new NativeGpuComputePassEncoder(0, label);
             ts = new WgpuPassTimestampWrites
             {
-                QuerySet = GpuUnwrap.Unwrap<NativeGpuQuerySet>(tw.QuerySet).Handle,
+                QuerySet = qsH,
                 BeginningOfPassWriteIndex = tw.BeginningOfPassWriteIndex ?? WgpuConst.QuerySetIndexUndefined,
                 EndOfPassWriteIndex = tw.EndOfPassWriteIndex ?? WgpuConst.QuerySetIndexUndefined,
             };
@@ -2819,107 +2909,146 @@ public sealed unsafe class NativeGpuCommandEncoder : INativeGpuCommandEncoder
                 Label = lbl.AsView(lp),
                 TimestampWrites = tsPtr,
             };
-            return new NativeGpuComputePassEncoder(wgpuCommandEncoderBeginComputePass(Handle, &desc), label);
+            return new NativeGpuComputePassEncoder(wgpuCommandEncoderBeginComputePass(enc, &desc), label);
         }
     }
 
-    public void CopyBufferToBuffer(IGpuBuffer source, ulong sourceOffset, IGpuBuffer destination, ulong destinationOffset, ulong size) =>
-        wgpuCommandEncoderCopyBufferToBuffer(
-            Handle,
-            GpuUnwrap.Unwrap<NativeGpuBuffer>(source).Handle,
-            sourceOffset,
-            GpuUnwrap.Unwrap<NativeGpuBuffer>(destination).Handle,
-            destinationOffset,
-            size);
+    public void CopyBufferToBuffer(IGpuBuffer source, ulong sourceOffset, IGpuBuffer destination, ulong destinationOffset, ulong size)
+    {
+        var enc = Handle;
+        if (enc == 0) return;
+        var srcH = GpuUnwrap.Unwrap<NativeGpuBuffer>(source).Handle;
+        var dstH = GpuUnwrap.Unwrap<NativeGpuBuffer>(destination).Handle;
+        if (srcH == 0 || dstH == 0) return;
+        wgpuCommandEncoderCopyBufferToBuffer(enc, srcH, sourceOffset, dstH, destinationOffset, size);
+    }
 
     public void CopyBufferToTexture(in GpuTexelCopyBufferInfo source, in GpuTexelCopyTextureInfo destination, GpuExtent3D copySize)
     {
+        var enc = Handle;
+        if (enc == 0) return;
         var src = new WgpuTexelCopyBufferInfo
         {
             Layout = NativeGpuQueue.MapCopyLayout(source.Offset, source.BytesPerRow, source.RowsPerImage),
             Buffer = GpuUnwrap.Unwrap<NativeGpuBuffer>(source.Buffer).Handle,
         };
         var dst = NativeGpuQueue.MapCopyTexture(destination);
+        if (src.Buffer == 0 || dst.Texture == 0) return;
         var ext = new WgpuExtent3D(copySize.Width, copySize.Height, copySize.DepthOrArrayLayers);
-        wgpuCommandEncoderCopyBufferToTexture(Handle, &src, &dst, &ext);
+        wgpuCommandEncoderCopyBufferToTexture(enc, &src, &dst, &ext);
     }
 
     public void CopyTextureToBuffer(in GpuTexelCopyTextureInfo source, in GpuTexelCopyBufferInfo destination, GpuExtent3D copySize)
     {
+        var enc = Handle;
+        if (enc == 0) return;
         var src = NativeGpuQueue.MapCopyTexture(source);
         var dst = new WgpuTexelCopyBufferInfo
         {
             Layout = NativeGpuQueue.MapCopyLayout(destination.Offset, destination.BytesPerRow, destination.RowsPerImage),
             Buffer = GpuUnwrap.Unwrap<NativeGpuBuffer>(destination.Buffer).Handle,
         };
+        if (src.Texture == 0 || dst.Buffer == 0) return;
         var ext = new WgpuExtent3D(copySize.Width, copySize.Height, copySize.DepthOrArrayLayers);
-        wgpuCommandEncoderCopyTextureToBuffer(Handle, &src, &dst, &ext);
+        wgpuCommandEncoderCopyTextureToBuffer(enc, &src, &dst, &ext);
     }
 
     public void CopyTextureToTexture(in GpuTexelCopyTextureInfo source, in GpuTexelCopyTextureInfo destination, GpuExtent3D copySize)
     {
+        var enc = Handle;
+        if (enc == 0) return;
         var src = NativeGpuQueue.MapCopyTexture(source);
         var dst = NativeGpuQueue.MapCopyTexture(destination);
+        if (src.Texture == 0 || dst.Texture == 0) return;
         var ext = new WgpuExtent3D(copySize.Width, copySize.Height, copySize.DepthOrArrayLayers);
-        wgpuCommandEncoderCopyTextureToTexture(Handle, &src, &dst, &ext);
+        wgpuCommandEncoderCopyTextureToTexture(enc, &src, &dst, &ext);
     }
 
-    public void ClearBuffer(IGpuBuffer buffer, ulong offset = 0, ulong? size = null) =>
-        wgpuCommandEncoderClearBuffer(Handle, GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle, offset, size ?? WgpuConst.WholeSize);
+    public void ClearBuffer(IGpuBuffer buffer, ulong offset = 0, ulong? size = null)
+    {
+        var enc = Handle;
+        if (enc == 0) return;
+        var bufH = GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle;
+        if (bufH == 0) return;
+        wgpuCommandEncoderClearBuffer(enc, bufH, offset, size ?? WgpuConst.WholeSize);
+    }
 
-    public void ResolveQuerySet(IGpuQuerySet querySet, uint firstQuery, uint queryCount, IGpuBuffer destination, ulong destinationOffset) =>
-        wgpuCommandEncoderResolveQuerySet(
-            Handle,
-            GpuUnwrap.Unwrap<NativeGpuQuerySet>(querySet).Handle,
-            firstQuery,
-            queryCount,
-            GpuUnwrap.Unwrap<NativeGpuBuffer>(destination).Handle,
-            destinationOffset);
+    public void ResolveQuerySet(IGpuQuerySet querySet, uint firstQuery, uint queryCount, IGpuBuffer destination, ulong destinationOffset)
+    {
+        var enc = Handle;
+        if (enc == 0) return;
+        var qsH = GpuUnwrap.Unwrap<NativeGpuQuerySet>(querySet).Handle;
+        var dstH = GpuUnwrap.Unwrap<NativeGpuBuffer>(destination).Handle;
+        if (qsH == 0 || dstH == 0) return;
+        wgpuCommandEncoderResolveQuerySet(enc, qsH, firstQuery, queryCount, dstH, destinationOffset);
+    }
 
     public void TransitionTextures(ReadOnlySpan<IGpuTexture> reads, ReadOnlySpan<IGpuTexture> writes)
     {
+        var enc = Handle;
+        if (enc == 0) return;
         Span<nint> rBuf = reads.Length <= 16 ? stackalloc nint[reads.Length] : new nint[reads.Length];
+        var rCount = 0;
         for (var i = 0; i < reads.Length; i++)
-            rBuf[i] = GpuUnwrap.Unwrap<NativeGpuTexture>(reads[i]).Handle;
+        {
+            var th = GpuUnwrap.Unwrap<NativeGpuTexture>(reads[i]).Handle;
+            if (th != 0) rBuf[rCount++] = th;
+        }
         Span<nint> wBuf = writes.Length <= 16 ? stackalloc nint[writes.Length] : new nint[writes.Length];
+        var wCount = 0;
         for (var i = 0; i < writes.Length; i++)
-            wBuf[i] = GpuUnwrap.Unwrap<NativeGpuTexture>(writes[i]).Handle;
+        {
+            var th = GpuUnwrap.Unwrap<NativeGpuTexture>(writes[i]).Handle;
+            if (th != 0) wBuf[wCount++] = th;
+        }
+        if (rCount == 0 && wCount == 0) return;
         fixed (nint* rp = rBuf)
         fixed (nint* wp = wBuf)
         {
             wgpuCommandEncoderTransitionTextures(
-                Handle,
-                (nuint)reads.Length,
-                reads.Length > 0 ? rp : null,
-                (nuint)writes.Length,
-                writes.Length > 0 ? wp : null);
+                enc,
+                (nuint)rCount,
+                rCount > 0 ? rp : null,
+                (nuint)wCount,
+                wCount > 0 ? wp : null);
         }
     }
 
     public void PushDebugGroup(string groupLabel)
     {
+        var enc = Handle;
+        if (enc == 0) return;
         using var lbl = new Utf8Text(groupLabel, stackalloc byte[128]);
         fixed (byte* lp = lbl.Bytes)
-            wgpuCommandEncoderPushDebugGroup(Handle, lbl.AsView(lp));
+            wgpuCommandEncoderPushDebugGroup(enc, lbl.AsView(lp));
     }
 
-    public void PopDebugGroup() => wgpuCommandEncoderPopDebugGroup(Handle);
+    public void PopDebugGroup()
+    {
+        var enc = Handle;
+        if (enc != 0) wgpuCommandEncoderPopDebugGroup(enc);
+    }
 
     public void InsertDebugMarker(string markerLabel)
     {
+        var enc = Handle;
+        if (enc == 0) return;
         using var lbl = new Utf8Text(markerLabel, stackalloc byte[128]);
         fixed (byte* lp = lbl.Bytes)
-            wgpuCommandEncoderInsertDebugMarker(Handle, lbl.AsView(lp));
+            wgpuCommandEncoderInsertDebugMarker(enc, lbl.AsView(lp));
     }
 
     public IGpuCommandBuffer Finish(GpuCommandBufferDescriptor? descriptor = null)
     {
         var label = descriptor?.Label ?? string.Empty;
+        var enc = Handle;
+        if (enc == 0)
+            return new NativeGpuCommandBuffer(0, label);
         using var lbl = new Utf8Text(label, stackalloc byte[128]);
         fixed (byte* lp = lbl.Bytes)
         {
             var desc = new WgpuCommandBufferDescriptor { Label = lbl.AsView(lp) };
-            return new NativeGpuCommandBuffer(wgpuCommandEncoderFinish(Handle, &desc), label);
+            return new NativeGpuCommandBuffer(wgpuCommandEncoderFinish(enc, &desc), label);
         }
     }
 
@@ -2940,23 +3069,43 @@ public sealed unsafe class NativeGpuComputePassEncoder : IGpuComputePassEncoder
     internal NativeGpuComputePassEncoder(nint handle, string label) { _handle = handle; Label = label; }
     ~NativeGpuComputePassEncoder() => ReleaseHandle();
 
-    public void SetPipeline(IGpuComputePipeline pipeline) =>
-        wgpuComputePassEncoderSetPipeline(Handle, GpuUnwrap.Unwrap<NativeGpuComputePipeline>(pipeline).Handle);
+    public void SetPipeline(IGpuComputePipeline pipeline)
+    {
+        var pass = Handle;
+        if (pass == 0) return;
+        var pipeH = GpuUnwrap.Unwrap<NativeGpuComputePipeline>(pipeline).Handle;
+        if (pipeH != 0) wgpuComputePassEncoderSetPipeline(pass, pipeH);
+    }
 
     public void SetBindGroup(uint index, IGpuBindGroup bindGroup, ReadOnlySpan<uint> dynamicOffsets = default)
     {
+        var pass = Handle;
+        if (pass == 0) return;
         var bgH = GpuUnwrap.Unwrap<NativeGpuBindGroup>(bindGroup).Handle;
+        if (bgH == 0) return;
         fixed (uint* p = dynamicOffsets)
-            wgpuComputePassEncoderSetBindGroup(Handle, index, bgH, (nuint)dynamicOffsets.Length, dynamicOffsets.Length > 0 ? p : null);
+            wgpuComputePassEncoderSetBindGroup(pass, index, bgH, (nuint)dynamicOffsets.Length, dynamicOffsets.Length > 0 ? p : null);
     }
 
-    public void DispatchWorkgroups(uint workgroupCountX, uint workgroupCountY = 1, uint workgroupCountZ = 1) =>
-        wgpuComputePassEncoderDispatchWorkgroups(Handle, workgroupCountX, workgroupCountY, workgroupCountZ);
+    public void DispatchWorkgroups(uint workgroupCountX, uint workgroupCountY = 1, uint workgroupCountZ = 1)
+    {
+        var pass = Handle;
+        if (pass != 0) wgpuComputePassEncoderDispatchWorkgroups(pass, workgroupCountX, workgroupCountY, workgroupCountZ);
+    }
 
-    public void DispatchWorkgroupsIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset) =>
-        wgpuComputePassEncoderDispatchWorkgroupsIndirect(Handle, GpuUnwrap.Unwrap<NativeGpuBuffer>(indirectBuffer).Handle, indirectOffset);
+    public void DispatchWorkgroupsIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset)
+    {
+        var pass = Handle;
+        if (pass == 0) return;
+        var bufH = GpuUnwrap.Unwrap<NativeGpuBuffer>(indirectBuffer).Handle;
+        if (bufH != 0) wgpuComputePassEncoderDispatchWorkgroupsIndirect(pass, bufH, indirectOffset);
+    }
 
-    public void End() => wgpuComputePassEncoderEnd(Handle);
+    public void End()
+    {
+        var pass = Handle;
+        if (pass != 0) wgpuComputePassEncoderEnd(pass);
+    }
 
     public void Dispose() { ReleaseHandle(); GC.SuppressFinalize(this); }
     private void ReleaseHandle()
@@ -2975,79 +3124,161 @@ public sealed unsafe class NativeGpuRenderPassEncoder : IGpuRenderPassEncoder
     internal NativeGpuRenderPassEncoder(nint handle, string label) { _handle = handle; Label = label; }
     ~NativeGpuRenderPassEncoder() => ReleaseHandle();
 
-    public void SetPipeline(IGpuRenderPipeline pipeline) =>
-        wgpuRenderPassEncoderSetPipeline(Handle, GpuUnwrap.Unwrap<NativeGpuRenderPipeline>(pipeline).Handle);
+    public void SetPipeline(IGpuRenderPipeline pipeline)
+    {
+        var pass = Handle;
+        if (pass == 0) return;
+        var pipeH = GpuUnwrap.Unwrap<NativeGpuRenderPipeline>(pipeline).Handle;
+        if (pipeH != 0) wgpuRenderPassEncoderSetPipeline(pass, pipeH);
+    }
 
     public void SetBindGroup(uint index, IGpuBindGroup bindGroup, ReadOnlySpan<uint> dynamicOffsets = default)
     {
+        var pass = Handle;
+        if (pass == 0) return;
         var bgH = GpuUnwrap.Unwrap<NativeGpuBindGroup>(bindGroup).Handle;
+        if (bgH == 0) return;
         fixed (uint* p = dynamicOffsets)
-            wgpuRenderPassEncoderSetBindGroup(Handle, index, bgH, (nuint)dynamicOffsets.Length, dynamicOffsets.Length > 0 ? p : null);
+            wgpuRenderPassEncoderSetBindGroup(pass, index, bgH, (nuint)dynamicOffsets.Length, dynamicOffsets.Length > 0 ? p : null);
     }
 
-    public void SetVertexBuffer(uint slot, IGpuBuffer buffer, ulong offset = 0, ulong? size = null) =>
-        wgpuRenderPassEncoderSetVertexBuffer(Handle, slot, GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle, offset, size ?? WgpuConst.WholeSize);
+    public void SetVertexBuffer(uint slot, IGpuBuffer buffer, ulong offset = 0, ulong? size = null)
+    {
+        var pass = Handle;
+        if (pass == 0) return;
+        var bufH = GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle;
+        if (bufH != 0) wgpuRenderPassEncoderSetVertexBuffer(pass, slot, bufH, offset, size ?? WgpuConst.WholeSize);
+    }
 
-    public void SetIndexBuffer(IGpuBuffer buffer, GpuIndexFormat indexFormat, ulong offset = 0, ulong? size = null) =>
-        wgpuRenderPassEncoderSetIndexBuffer(Handle, GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle, ToIndexFormat(indexFormat), offset, size ?? WgpuConst.WholeSize);
+    public void SetIndexBuffer(IGpuBuffer buffer, GpuIndexFormat indexFormat, ulong offset = 0, ulong? size = null)
+    {
+        var pass = Handle;
+        if (pass == 0) return;
+        var bufH = GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle;
+        if (bufH != 0) wgpuRenderPassEncoderSetIndexBuffer(pass, bufH, ToIndexFormat(indexFormat), offset, size ?? WgpuConst.WholeSize);
+    }
 
-    public void SetViewport(float x, float y, float width, float height, float minDepth, float maxDepth) =>
-        wgpuRenderPassEncoderSetViewport(Handle, x, y, width, height, minDepth, maxDepth);
+    public void SetViewport(float x, float y, float width, float height, float minDepth, float maxDepth)
+    {
+        var pass = Handle;
+        if (pass != 0) wgpuRenderPassEncoderSetViewport(pass, x, y, width, height, minDepth, maxDepth);
+    }
 
-    public void SetScissorRect(uint x, uint y, uint width, uint height) =>
-        wgpuRenderPassEncoderSetScissorRect(Handle, x, y, width, height);
+    public void SetScissorRect(uint x, uint y, uint width, uint height)
+    {
+        var pass = Handle;
+        if (pass != 0) wgpuRenderPassEncoderSetScissorRect(pass, x, y, width, height);
+    }
 
     public void SetBlendConstant(GpuColor color)
     {
+        var pass = Handle;
+        if (pass == 0) return;
         var c = new WgpuColor(color.R, color.G, color.B, color.A);
-        wgpuRenderPassEncoderSetBlendConstant(Handle, &c);
+        wgpuRenderPassEncoderSetBlendConstant(pass, &c);
     }
 
-    public void SetStencilReference(uint reference) => wgpuRenderPassEncoderSetStencilReference(Handle, reference);
+    public void SetStencilReference(uint reference)
+    {
+        var pass = Handle;
+        if (pass != 0) wgpuRenderPassEncoderSetStencilReference(pass, reference);
+    }
 
-    public void Draw(uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0) =>
-        wgpuRenderPassEncoderDraw(Handle, vertexCount, instanceCount, firstVertex, firstInstance);
+    public void Draw(uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0)
+    {
+        var pass = Handle;
+        if (pass != 0) wgpuRenderPassEncoderDraw(pass, vertexCount, instanceCount, firstVertex, firstInstance);
+    }
 
-    public void DrawIndexed(uint indexCount, uint instanceCount = 1, uint firstIndex = 0, int baseVertex = 0, uint firstInstance = 0) =>
-        wgpuRenderPassEncoderDrawIndexed(Handle, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+    public void DrawIndexed(uint indexCount, uint instanceCount = 1, uint firstIndex = 0, int baseVertex = 0, uint firstInstance = 0)
+    {
+        var pass = Handle;
+        if (pass != 0) wgpuRenderPassEncoderDrawIndexed(pass, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+    }
 
-    public void DrawIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset) =>
-        wgpuRenderPassEncoderDrawIndirect(Handle, GpuUnwrap.Unwrap<NativeGpuBuffer>(indirectBuffer).Handle, indirectOffset);
+    public void DrawIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset)
+    {
+        var pass = Handle;
+        if (pass == 0) return;
+        var bufH = GpuUnwrap.Unwrap<NativeGpuBuffer>(indirectBuffer).Handle;
+        if (bufH != 0) wgpuRenderPassEncoderDrawIndirect(pass, bufH, indirectOffset);
+    }
 
-    public void DrawIndexedIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset) =>
-        wgpuRenderPassEncoderDrawIndexedIndirect(Handle, GpuUnwrap.Unwrap<NativeGpuBuffer>(indirectBuffer).Handle, indirectOffset);
+    public void DrawIndexedIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset)
+    {
+        var pass = Handle;
+        if (pass == 0) return;
+        var bufH = GpuUnwrap.Unwrap<NativeGpuBuffer>(indirectBuffer).Handle;
+        if (bufH != 0) wgpuRenderPassEncoderDrawIndexedIndirect(pass, bufH, indirectOffset);
+    }
 
     public void MultiDrawIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset, uint maxDrawCount, IGpuBuffer? drawCountBuffer = null, ulong drawCountBufferOffset = 0)
     {
+        var pass = Handle;
+        if (pass == 0) return;
         var buf = GpuUnwrap.Unwrap<NativeGpuBuffer>(indirectBuffer).Handle;
+        if (buf == 0) return;
         if (drawCountBuffer is not null)
-            wgpuRenderPassEncoderMultiDrawIndirectCount(Handle, buf, indirectOffset, GpuUnwrap.Unwrap<NativeGpuBuffer>(drawCountBuffer).Handle, drawCountBufferOffset, maxDrawCount);
+        {
+            var cnt = GpuUnwrap.Unwrap<NativeGpuBuffer>(drawCountBuffer).Handle;
+            if (cnt != 0) wgpuRenderPassEncoderMultiDrawIndirectCount(pass, buf, indirectOffset, cnt, drawCountBufferOffset, maxDrawCount);
+        }
         else
-            wgpuRenderPassEncoderMultiDrawIndirect(Handle, buf, indirectOffset, maxDrawCount);
+        {
+            wgpuRenderPassEncoderMultiDrawIndirect(pass, buf, indirectOffset, maxDrawCount);
+        }
     }
 
     public void MultiDrawIndexedIndirect(IGpuBuffer indirectBuffer, ulong indirectOffset, uint maxDrawCount, IGpuBuffer? drawCountBuffer = null, ulong drawCountBufferOffset = 0)
     {
+        var pass = Handle;
+        if (pass == 0) return;
         var buf = GpuUnwrap.Unwrap<NativeGpuBuffer>(indirectBuffer).Handle;
+        if (buf == 0) return;
         if (drawCountBuffer is not null)
-            wgpuRenderPassEncoderMultiDrawIndexedIndirectCount(Handle, buf, indirectOffset, GpuUnwrap.Unwrap<NativeGpuBuffer>(drawCountBuffer).Handle, drawCountBufferOffset, maxDrawCount);
+        {
+            var cnt = GpuUnwrap.Unwrap<NativeGpuBuffer>(drawCountBuffer).Handle;
+            if (cnt != 0) wgpuRenderPassEncoderMultiDrawIndexedIndirectCount(pass, buf, indirectOffset, cnt, drawCountBufferOffset, maxDrawCount);
+        }
         else
-            wgpuRenderPassEncoderMultiDrawIndexedIndirect(Handle, buf, indirectOffset, maxDrawCount);
+        {
+            wgpuRenderPassEncoderMultiDrawIndexedIndirect(pass, buf, indirectOffset, maxDrawCount);
+        }
     }
 
     public void ExecuteBundles(ReadOnlySpan<IGpuRenderBundle> bundles)
     {
-        if (bundles.IsEmpty) return;
+        var pass = Handle;
+        if (pass == 0 || bundles.IsEmpty) return;
         Span<nint> buf = bundles.Length <= 16 ? stackalloc nint[bundles.Length] : new nint[bundles.Length];
+        var valid = 0;
         for (var i = 0; i < bundles.Length; i++)
-            buf[i] = GpuUnwrap.Unwrap<NativeGpuRenderBundle>(bundles[i]).Handle;
+        {
+            var bh = GpuUnwrap.Unwrap<NativeGpuRenderBundle>(bundles[i]).Handle;
+            if (bh != 0) buf[valid++] = bh;
+        }
+        if (valid == 0) return;
         fixed (nint* p = buf)
-            wgpuRenderPassEncoderExecuteBundles(Handle, (nuint)bundles.Length, p);
+            wgpuRenderPassEncoderExecuteBundles(pass, (nuint)valid, p);
     }
 
-    public void BeginOcclusionQuery(uint queryIndex) => wgpuRenderPassEncoderBeginOcclusionQuery(Handle, queryIndex);
-    public void EndOcclusionQuery() => wgpuRenderPassEncoderEndOcclusionQuery(Handle);
-    public void End() => wgpuRenderPassEncoderEnd(Handle);
+    public void BeginOcclusionQuery(uint queryIndex)
+    {
+        var pass = Handle;
+        if (pass != 0) wgpuRenderPassEncoderBeginOcclusionQuery(pass, queryIndex);
+    }
+
+    public void EndOcclusionQuery()
+    {
+        var pass = Handle;
+        if (pass != 0) wgpuRenderPassEncoderEndOcclusionQuery(pass);
+    }
+
+    public void End()
+    {
+        var pass = Handle;
+        if (pass != 0) wgpuRenderPassEncoderEnd(pass);
+    }
 
     public void Dispose() { ReleaseHandle(); GC.SuppressFinalize(this); }
     private void ReleaseHandle()
@@ -3066,36 +3297,63 @@ public sealed unsafe class NativeGpuRenderBundleEncoder : IGpuRenderBundleEncode
     internal NativeGpuRenderBundleEncoder(nint handle, string label) { _handle = handle; Label = label; }
     ~NativeGpuRenderBundleEncoder() => ReleaseHandle();
 
-    public void SetPipeline(IGpuRenderPipeline pipeline) =>
-        wgpuRenderBundleEncoderSetPipeline(Handle, GpuUnwrap.Unwrap<NativeGpuRenderPipeline>(pipeline).Handle);
+    public void SetPipeline(IGpuRenderPipeline pipeline)
+    {
+        var rbe = Handle;
+        if (rbe == 0) return;
+        var pipeH = GpuUnwrap.Unwrap<NativeGpuRenderPipeline>(pipeline).Handle;
+        if (pipeH != 0) wgpuRenderBundleEncoderSetPipeline(rbe, pipeH);
+    }
 
     public void SetBindGroup(uint index, IGpuBindGroup bindGroup, ReadOnlySpan<uint> dynamicOffsets = default)
     {
+        var rbe = Handle;
+        if (rbe == 0) return;
         var bgH = GpuUnwrap.Unwrap<NativeGpuBindGroup>(bindGroup).Handle;
+        if (bgH == 0) return;
         fixed (uint* p = dynamicOffsets)
-            wgpuRenderBundleEncoderSetBindGroup(Handle, index, bgH, (nuint)dynamicOffsets.Length, dynamicOffsets.Length > 0 ? p : null);
+            wgpuRenderBundleEncoderSetBindGroup(rbe, index, bgH, (nuint)dynamicOffsets.Length, dynamicOffsets.Length > 0 ? p : null);
     }
 
-    public void SetVertexBuffer(uint slot, IGpuBuffer buffer, ulong offset = 0, ulong? size = null) =>
-        wgpuRenderBundleEncoderSetVertexBuffer(Handle, slot, GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle, offset, size ?? WgpuConst.WholeSize);
+    public void SetVertexBuffer(uint slot, IGpuBuffer buffer, ulong offset = 0, ulong? size = null)
+    {
+        var rbe = Handle;
+        if (rbe == 0) return;
+        var bufH = GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle;
+        if (bufH != 0) wgpuRenderBundleEncoderSetVertexBuffer(rbe, slot, bufH, offset, size ?? WgpuConst.WholeSize);
+    }
 
-    public void SetIndexBuffer(IGpuBuffer buffer, GpuIndexFormat indexFormat, ulong offset = 0, ulong? size = null) =>
-        wgpuRenderBundleEncoderSetIndexBuffer(Handle, GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle, ToIndexFormat(indexFormat), offset, size ?? WgpuConst.WholeSize);
+    public void SetIndexBuffer(IGpuBuffer buffer, GpuIndexFormat indexFormat, ulong offset = 0, ulong? size = null)
+    {
+        var rbe = Handle;
+        if (rbe == 0) return;
+        var bufH = GpuUnwrap.Unwrap<NativeGpuBuffer>(buffer).Handle;
+        if (bufH != 0) wgpuRenderBundleEncoderSetIndexBuffer(rbe, bufH, ToIndexFormat(indexFormat), offset, size ?? WgpuConst.WholeSize);
+    }
 
-    public void Draw(uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0) =>
-        wgpuRenderBundleEncoderDraw(Handle, vertexCount, instanceCount, firstVertex, firstInstance);
+    public void Draw(uint vertexCount, uint instanceCount = 1, uint firstVertex = 0, uint firstInstance = 0)
+    {
+        var rbe = Handle;
+        if (rbe != 0) wgpuRenderBundleEncoderDraw(rbe, vertexCount, instanceCount, firstVertex, firstInstance);
+    }
 
-    public void DrawIndexed(uint indexCount, uint instanceCount = 1, uint firstIndex = 0, int baseVertex = 0, uint firstInstance = 0) =>
-        wgpuRenderBundleEncoderDrawIndexed(Handle, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+    public void DrawIndexed(uint indexCount, uint instanceCount = 1, uint firstIndex = 0, int baseVertex = 0, uint firstInstance = 0)
+    {
+        var rbe = Handle;
+        if (rbe != 0) wgpuRenderBundleEncoderDrawIndexed(rbe, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+    }
 
     public IGpuRenderBundle Finish(GpuRenderBundleDescriptor? descriptor = null)
     {
         var label = descriptor?.Label ?? string.Empty;
+        var rbe = Handle;
+        if (rbe == 0)
+            return new NativeGpuRenderBundle(0, label);
         using var lbl = new Utf8Text(label, stackalloc byte[128]);
         fixed (byte* lp = lbl.Bytes)
         {
             var desc = new WgpuRenderBundleDescriptor { Label = lbl.AsView(lp) };
-            return new NativeGpuRenderBundle(wgpuRenderBundleEncoderFinish(Handle, &desc), label);
+            return new NativeGpuRenderBundle(wgpuRenderBundleEncoderFinish(rbe, &desc), label);
         }
     }
 

@@ -19,7 +19,13 @@ internal static unsafe partial class NativeBindings
         var existing = Volatile.Read(ref s_loadedHandle);
         if (existing != 0) return existing;
         var loaded = LoadWgpuNative();
-        Volatile.Write(ref s_loadedHandle, loaded);
+        var prior = Interlocked.CompareExchange(ref s_loadedHandle, loaded, 0);
+        if (prior != 0)
+        {
+            if (loaded != 0)
+                NativeLibrary.Free(loaded);
+            return prior;
+        }
         return loaded;
     }
 

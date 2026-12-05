@@ -7,13 +7,6 @@ mkdir -p "$OUT"
 
 TARGET="${1:-all}"
 
-copy_lib() {
-  local src="$1"
-  if [[ -f "$src" ]]; then
-    cp -f "$src" "$OUT/"
-  fi
-}
-
 build_cmake() {
   local name="$1"
   local src_dir="$ROOT/Native/$name"

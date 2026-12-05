@@ -62,12 +62,12 @@ public sealed class DesktopHostTests
             HardwareDetails: string.Empty);
 
     [Fact]
-    public void NativeAddon_ExportsAll39Symbols_VersionVulkanAndUpscalers()
+    public void NativeAddon_ExportsAll36Symbols_VersionVulkanAndUpscalers()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(39, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(36, DesktopNativeBindings.ExportedSymbols.Count);
 
         var missing = new List<string>();
         foreach (var symbol in DesktopNativeBindings.ExportedSymbols)

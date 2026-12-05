@@ -86,12 +86,17 @@ public sealed unsafe class NativeTextBackend : ITextRasterBackend
     {
         get
         {
-            var v = _cachedVersion;
+            var v = Volatile.Read(ref _cachedVersion);
             if (v is not null)
                 return v;
             lock (Sync)
             {
-                return _cachedVersion ??= Marshal.PtrToStringUTF8(NativeTextBindings.itx_version()) ?? string.Empty;
+                v = Volatile.Read(ref _cachedVersion);
+                if (v is not null)
+                    return v;
+                v = Marshal.PtrToStringUTF8(NativeTextBindings.itx_version()) ?? string.Empty;
+                Volatile.Write(ref _cachedVersion, v);
+                return v;
             }
         }
     }

@@ -24,6 +24,7 @@ public sealed class InProcessServing : IServing
     private readonly bool _readOnly;
     private readonly ConcurrentDictionary<string, ProtocolSend> _connected = new(StringComparer.Ordinal);
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Lock _closeGate = new();
     private Task? _closeTask;
 
     internal InProcessServing(NativeAppHost appHost, bool readOnly)
@@ -57,9 +58,13 @@ public sealed class InProcessServing : IServing
     {
         var existing = Volatile.Read(ref _closeTask);
         if (existing is not null) return existing;
-        var task = CloseCoreAsync();
-        var won = Interlocked.CompareExchange(ref _closeTask, task, null);
-        return won ?? task;
+        lock (_closeGate)
+        {
+            if (_closeTask is not null) return _closeTask;
+            var task = CloseCoreAsync();
+            Volatile.Write(ref _closeTask, task);
+            return task;
+        }
     }
 
     private async Task CloseCoreAsync()
@@ -88,7 +93,9 @@ public sealed class HttpServing : IServing
     private readonly HttpListener _listener;
     private readonly CancellationTokenSource _cts;
     private readonly Lock _endpointGate = new();
+    private readonly Lock _closeGate = new();
     private (string Root, EndpointFileHandle Handle)? _endpoint;
+    private List<Task>? _pendingEndpointCloses;
     private bool _endpointClosed;
     private Task? _closeTask;
 
@@ -117,7 +124,6 @@ public sealed class HttpServing : IServing
     {
         var root = _appHost.Project?.Root;
         var ids = _appHost.Apps().Select(static a => a.AppId).ToArray();
-        EndpointFileHandle? oldHandle = null;
         EndpointFileHandle? currentHandle = null;
 
         lock (_endpointGate)
@@ -126,14 +132,18 @@ public sealed class HttpServing : IServing
                 return;
             if (!string.Equals(_endpoint?.Root, root, StringComparison.Ordinal))
             {
-                oldHandle = _endpoint?.Handle;
+                var oldHandle = _endpoint?.Handle;
                 _endpoint = root is null ? null : (root, EndpointFileHandle.Create(root));
+                if (oldHandle is not null)
+                {
+                    _pendingEndpointCloses ??= [];
+                    _pendingEndpointCloses.RemoveAll(static t => t.IsCompletedSuccessfully);
+                    _pendingEndpointCloses.Add(oldHandle.CloseAsync());
+                }
             }
             currentHandle = _endpoint?.Handle;
         }
 
-        if (oldHandle is not null)
-            _ = oldHandle.CloseAsync();
         if (currentHandle is not null)
             _ = currentHandle.WriteAsync(Url, ids);
     }
@@ -142,9 +152,13 @@ public sealed class HttpServing : IServing
     {
         var existing = Volatile.Read(ref _closeTask);
         if (existing is not null) return existing;
-        var task = CloseCoreAsync();
-        var won = Interlocked.CompareExchange(ref _closeTask, task, null);
-        return won ?? task;
+        lock (_closeGate)
+        {
+            if (_closeTask is not null) return _closeTask;
+            var task = CloseCoreAsync();
+            Volatile.Write(ref _closeTask, task);
+            return task;
+        }
     }
 
     private async Task CloseCoreAsync()
@@ -162,15 +176,23 @@ public sealed class HttpServing : IServing
         catch { /* Shutdown cancellation. */ }
 
         EndpointFileHandle? handle;
+        Task[]? pendingCloses;
         lock (_endpointGate)
         {
             _endpointClosed = true;
             handle = _endpoint?.Handle;
             _endpoint = null;
+            pendingCloses = _pendingEndpointCloses is { Count: > 0 } ? [.. _pendingEndpointCloses] : null;
+            _pendingEndpointCloses?.Clear();
         }
         if (handle is not null)
         {
             try { await handle.CloseAsync().ConfigureAwait(false); }
+            catch { /* Ignore endpoint cleanup failures. */ }
+        }
+        if (pendingCloses is not null)
+        {
+            try { await Task.WhenAll(pendingCloses).ConfigureAwait(false); }
             catch { /* Ignore endpoint cleanup failures. */ }
         }
     }
@@ -431,6 +453,8 @@ public static class HttpRpcClient
 
         var pinGate = new Lock();
         Task<(string TargetUrl, string? AppId)>? pinTask = null;
+        CancellationTokenSource? pinCts = null;
+        var pinWaiters = 0;
         string? pinnedInstance = null;
 
         async Task<(string TargetUrl, string? AppId)> DiscoverPinAsync(CancellationToken ct)
@@ -490,26 +514,63 @@ public static class HttpRpcClient
 
         return async (message, ct) =>
         {
+            ct.ThrowIfCancellationRequested();
             Task<(string TargetUrl, string? AppId)> discover;
             lock (pinGate)
             {
-                pinTask ??= DiscoverPinAsync(ct);
+                if (pinTask is null)
+                {
+                    pinCts = new CancellationTokenSource();
+                    pinTask = DiscoverPinAsync(pinCts.Token);
+                    pinWaiters = 0;
+                }
                 discover = pinTask;
+                pinWaiters++;
             }
 
             (string targetUrl, string? appId) target;
             try
             {
-                target = await discover.ConfigureAwait(false);
+                target = await discover.WaitAsync(ct).ConfigureAwait(false);
             }
-            catch
+            finally
             {
+                CancellationTokenSource? toCancel = null;
+                CancellationTokenSource? toDispose = null;
                 lock (pinGate)
                 {
                     if (ReferenceEquals(pinTask, discover))
-                        pinTask = null;
+                    {
+                        pinWaiters--;
+                        if (discover.IsFaulted || discover.IsCanceled || (!discover.IsCompleted && pinWaiters == 0))
+                        {
+                            pinTask = null;
+                            toCancel = pinCts;
+                            pinCts = null;
+                            pinWaiters = 0;
+                        }
+                        else if (discover.IsCompletedSuccessfully && pinCts is not null)
+                        {
+                            toDispose = pinCts;
+                            pinCts = null;
+                        }
+                    }
                 }
-                throw;
+                if (toCancel is not null)
+                {
+                    try { toCancel.Cancel(); } catch { /* Already canceled. */ }
+                    _ = discover.ContinueWith(
+                        static (t, s) =>
+                        {
+                            _ = t.Exception;
+                            ((CancellationTokenSource)s!).Dispose();
+                        },
+                        toCancel,
+                        CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously,
+                        TaskScheduler.Default);
+                }
+                toDispose?.Dispose();
             }
 
             if (target.appId is null)

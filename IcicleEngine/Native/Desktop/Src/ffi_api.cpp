@@ -9,7 +9,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <iomanip>
+#include <limits>
+#include <locale>
 #include <sstream>
 #include <string>
 
@@ -139,39 +142,18 @@ void appendUtf8(const std::string& s, uint8_t* outBuf, int32_t& cursor, int32_t&
   }
 }
 
-int32_t evaluateUpscalerCommon(const IcicleUpscalerEval& d) {
-  UpscalerEvaluateParams params{};
-  params.renderWidth = d.renderWidth;
-  params.renderHeight = d.renderHeight;
-  params.displayWidth = d.displayWidth;
-  params.displayHeight = d.displayHeight;
-  params.jitterX = d.jitterX;
-  params.jitterY = d.jitterY;
-  params.motionScaleX = d.motionScaleX;
-  params.motionScaleY = d.motionScaleY;
-  params.deltaTimeMs = d.deltaTimeMs;
-  params.preExposure = d.preExposure;
-  params.exposureScale = d.exposureScale;
-  params.resetHistory = d.resetHistory != 0;
-  params.cameraNear = d.cameraNear;
-  params.cameraFar = d.cameraFar;
-  params.cameraFovY = d.cameraFovY;
-  params.sharpness = d.sharpness;
-  params.vulkan.colorImage = d.colorImage;
-  params.vulkan.colorView = d.colorView;
-  params.vulkan.depthImage = d.depthImage;
-  params.vulkan.depthView = d.depthView;
-  params.vulkan.motionImage = d.motionImage;
-  params.vulkan.motionView = d.motionView;
-  params.vulkan.reactiveImage = d.reactiveImage;
-  params.vulkan.reactiveView = d.reactiveView;
-  params.vulkan.outputImage = d.outputImage;
-  params.vulkan.outputView = d.outputView;
+void setErrNoexcept(const char* msg) noexcept {
+  try {
+    g_errBuf = msg ? msg : "Unexpected native exception.";
+  } catch (...) {
+  }
+}
 
-  auto res = evaluateNativeUpscalerContext(d.contextId, params);
-  g_reasonBuf = res.reason;
-  if (!res.ok) return -1;
-  return res.executed ? 1 : 0;
+void setReasonNoexcept(const char* msg) noexcept {
+  try {
+    g_reasonBuf = msg ? msg : "Unexpected native exception.";
+  } catch (...) {
+  }
 }
 
 const char* retJson(std::string s) {
@@ -214,6 +196,7 @@ std::string jsonEscape(const std::string& s) {
 std::string jsonDouble(double v) {
   if (!std::isfinite(v)) return "0";
   std::ostringstream os;
+  os.imbue(std::locale::classic());
   os << std::setprecision(15) << v;
   return os.str();
 }
@@ -246,136 +229,176 @@ std::string safeStr(const char* p, const char* fallback = "") {
 
 extern "C" {
 
-
 ICICLE_API void icicle_desktop_set_env(const char* name, const char* value) {
-  if (!name || name[0] == '\0') return;
+  try {
+    if (!name || name[0] == '\0') return;
 #if defined(_WIN32)
-  _putenv_s(name, value ? value : "");
+    _putenv_s(name, value ? value : "");
 #else
-  if (!value) {
-    unsetenv(name);
-  } else {
-    setenv(name, value, 1);
-  }
+    if (!value) {
+      unsetenv(name);
+    } else {
+      setenv(name, value, 1);
+    }
 #endif
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+  }
 }
 
 ICICLE_API const char* icicle_desktop_last_error() {
-  return g_errBuf.c_str();
+  try {
+    return g_errBuf.c_str();
+  } catch (...) {
+    return "";
+  }
 }
 
 ICICLE_API const char* icicle_desktop_last_reason() {
-  return g_reasonBuf.c_str();
+  try {
+    return g_reasonBuf.c_str();
+  } catch (...) {
+    return "";
+  }
 }
 
 ICICLE_API const char* icicle_desktop_get_version() {
-  std::string glfwVer;
-  std::string glfwPlat;
-  std::string glfwErr;
-  bool glfwOk = ensureGlfwReady(true, glfwVer, glfwPlat, glfwErr);
-  const char* ctype = std::setlocale(LC_CTYPE, nullptr);
+  try {
+    std::string glfwVer;
+    std::string glfwPlat;
+    std::string glfwErr;
+    bool glfwOk = ensureGlfwReady(true, glfwVer, glfwPlat, glfwErr);
+    const char* ctype = std::setlocale(LC_CTYPE, nullptr);
 
-  std::ostringstream os;
-  os << "{"
-     << "\"addonVersion\":\"0.3.0\","
-     << "\"ffiAbiVersion\":1,"
-     << "\"platform\":" << jsonEscape(platformName()) << ","
-     << "\"arch\":" << jsonEscape(archName()) << ","
-     << "\"glfwLoaded\":" << (glfwOk ? "true" : "false") << ","
-     << "\"glfwVersion\":" << jsonEscape(glfwOk ? glfwVer : "") << ","
-     << "\"glfwPlatform\":" << jsonEscape(glfwOk ? glfwPlat : "") << ","
-     << "\"textLocale\":" << jsonEscape(ctype ? ctype : "")
-     << "}";
-  return retJson(os.str());
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << "{"
+       << "\"addonVersion\":\"0.3.0\","
+       << "\"ffiAbiVersion\":1,"
+       << "\"platform\":" << jsonEscape(platformName()) << ","
+       << "\"arch\":" << jsonEscape(archName()) << ","
+       << "\"glfwLoaded\":" << (glfwOk ? "true" : "false") << ","
+       << "\"glfwVersion\":" << jsonEscape(glfwOk ? glfwVer : "") << ","
+       << "\"glfwPlatform\":" << jsonEscape(glfwOk ? glfwPlat : "") << ","
+       << "\"textLocale\":" << jsonEscape(ctype ? ctype : "")
+       << "}";
+    return retJson(os.str());
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return nullptr;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return nullptr;
+  }
 }
 
 ICICLE_API const char* icicle_desktop_probe_vulkan() {
-  VulkanProbeReport report = probeVulkanDevices();
-  std::ostringstream os;
-  os << "{"
-     << "\"available\":" << (report.available ? "true" : "false") << ","
-     << "\"loaderPath\":" << jsonEscape(report.loaderPath) << ","
-     << "\"error\":" << jsonEscape(report.error) << ","
-     << "\"devices\":[";
-  for (size_t i = 0; i < report.devices.size(); ++i) {
-    if (i > 0) os << ",";
-    const auto& d = report.devices[i];
+  try {
+    VulkanProbeReport report = probeVulkanDevices();
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
     os << "{"
-       << "\"index\":" << d.index << ","
-       << "\"vendorId\":" << d.vendorId << ","
-       << "\"deviceId\":" << d.deviceId << ","
-       << "\"deviceName\":" << jsonEscape(d.deviceName) << ","
-       << "\"deviceType\":" << jsonEscape(d.deviceType) << ","
-       << "\"apiVersion\":" << jsonEscape(d.apiVersion) << ","
-       << "\"apiVersionRaw\":" << d.apiVersionRaw << ","
-       << "\"driverName\":" << jsonEscape(d.driverName) << ","
-       << "\"driverInfo\":" << jsonEscape(d.driverInfo) << ","
-       << "\"extensionCount\":" << d.extensionCount << ","
-       << "\"cooperativeMatrix\":" << (d.cooperativeMatrix ? "true" : "false") << ","
-       << "\"cooperativeMatrixConfigs\":[";
-    for (size_t j = 0; j < d.cooperativeMatrixConfigs.size(); ++j) {
-      if (j > 0) os << ",";
-      const auto& c = d.cooperativeMatrixConfigs[j];
+       << "\"available\":" << (report.available ? "true" : "false") << ","
+       << "\"loaderPath\":" << jsonEscape(report.loaderPath) << ","
+       << "\"error\":" << jsonEscape(report.error) << ","
+       << "\"devices\":[";
+    for (size_t i = 0; i < report.devices.size(); ++i) {
+      if (i > 0) os << ",";
+      const auto& d = report.devices[i];
       os << "{"
-         << "\"m\":" << c.m << ","
-         << "\"n\":" << c.n << ","
-         << "\"k\":" << c.k << ","
-         << "\"aType\":" << jsonEscape(c.aType) << ","
-         << "\"bType\":" << jsonEscape(c.bType) << ","
-         << "\"cType\":" << jsonEscape(c.cType) << ","
-         << "\"resultType\":" << jsonEscape(c.resultType) << ","
-         << "\"scope\":" << jsonEscape(c.scope)
+         << "\"index\":" << d.index << ","
+         << "\"vendorId\":" << d.vendorId << ","
+         << "\"deviceId\":" << d.deviceId << ","
+         << "\"deviceName\":" << jsonEscape(d.deviceName) << ","
+         << "\"deviceType\":" << jsonEscape(d.deviceType) << ","
+         << "\"apiVersion\":" << jsonEscape(d.apiVersion) << ","
+         << "\"apiVersionRaw\":" << d.apiVersionRaw << ","
+         << "\"driverName\":" << jsonEscape(d.driverName) << ","
+         << "\"driverInfo\":" << jsonEscape(d.driverInfo) << ","
+         << "\"extensionCount\":" << d.extensionCount << ","
+         << "\"cooperativeMatrix\":" << (d.cooperativeMatrix ? "true" : "false") << ","
+         << "\"cooperativeMatrixConfigs\":[";
+      for (size_t j = 0; j < d.cooperativeMatrixConfigs.size(); ++j) {
+        if (j > 0) os << ",";
+        const auto& c = d.cooperativeMatrixConfigs[j];
+        os << "{"
+           << "\"m\":" << c.m << ","
+           << "\"n\":" << c.n << ","
+           << "\"k\":" << c.k << ","
+           << "\"aType\":" << jsonEscape(c.aType) << ","
+           << "\"bType\":" << jsonEscape(c.bType) << ","
+           << "\"cType\":" << jsonEscape(c.cType) << ","
+           << "\"resultType\":" << jsonEscape(c.resultType) << ","
+           << "\"scope\":" << jsonEscape(c.scope)
+           << "}";
+      }
+      os << "],"
+         << "\"dp4a\":" << (d.dp4a ? "true" : "false") << ","
+         << "\"externalMemoryFd\":" << (d.externalMemoryFd ? "true" : "false") << ","
+         << "\"externalMemoryDmaBuf\":" << (d.externalMemoryDmaBuf ? "true" : "false") << ","
+         << "\"externalSemaphoreFd\":" << (d.externalSemaphoreFd ? "true" : "false") << ","
+         << "\"nvxBinaryImport\":" << (d.nvxBinaryImport ? "true" : "false") << ","
+         << "\"mutableDescriptorType\":" << (d.mutableDescriptorType ? "true" : "false") << ","
+         << "\"shaderFloat16Int8\":" << (d.shaderFloat16Int8 ? "true" : "false")
          << "}";
     }
-    os << "],"
-       << "\"dp4a\":" << (d.dp4a ? "true" : "false") << ","
-       << "\"externalMemoryFd\":" << (d.externalMemoryFd ? "true" : "false") << ","
-       << "\"externalMemoryDmaBuf\":" << (d.externalMemoryDmaBuf ? "true" : "false") << ","
-       << "\"externalSemaphoreFd\":" << (d.externalSemaphoreFd ? "true" : "false") << ","
-       << "\"nvxBinaryImport\":" << (d.nvxBinaryImport ? "true" : "false") << ","
-       << "\"mutableDescriptorType\":" << (d.mutableDescriptorType ? "true" : "false") << ","
-       << "\"shaderFloat16Int8\":" << (d.shaderFloat16Int8 ? "true" : "false")
-       << "}";
+    os << "]}";
+    return retJson(os.str());
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return nullptr;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return nullptr;
   }
-  os << "]}";
-  return retJson(os.str());
 }
 
 ICICLE_API const char* icicle_desktop_probe_upscalers() {
-  UpscalerProbeReport report = probeAllUpscalers();
-  std::ostringstream os;
-  os << "{"
-     << "\"platform\":" << jsonEscape(report.platform) << ","
-     << "\"preferredNative\":"
-     << (report.preferredNative.empty() ? "null" : jsonEscape(report.preferredNative)) << ","
-     << "\"backends\":[";
-  for (size_t i = 0; i < report.backends.size(); ++i) {
-    if (i > 0) os << ",";
-    const auto& b = report.backends[i];
+  try {
+    UpscalerProbeReport report = probeAllUpscalers();
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
     os << "{"
-       << "\"kind\":" << jsonEscape(b.kind) << ","
-       << "\"displayName\":" << jsonEscape(b.displayName) << ","
-       << "\"available\":" << (b.available ? "true" : "false") << ","
-       << "\"reason\":" << jsonEscape(b.reason) << ","
-       << "\"libraryName\":" << jsonEscape(b.libraryName) << ","
-       << "\"libraryPath\":" << jsonEscape(b.libraryPath) << ","
-       << "\"hardwareMatch\":" << (b.hardwareMatch ? "true" : "false") << ","
-       << "\"jitterSign\":" << b.jitterSign << ","
-       << "\"mipBiasOffset\":" << jsonDouble(b.mipBiasOffset) << ","
-       << "\"mvScaleMode\":" << jsonEscape(b.mvScaleMode) << ","
-       << "\"temporal\":" << (b.temporal ? "true" : "false") << ","
-       << "\"supportsDynamicResolution\":" << (b.supportsDynamicResolution ? "true" : "false") << ","
-       << "\"supportsReactiveMask\":" << (b.supportsReactiveMask ? "true" : "false") << ","
-       << "\"supportsExposureTexture\":" << (b.supportsExposureTexture ? "true" : "false") << ","
-       << "\"supportsAutoExposure\":" << (b.supportsAutoExposure ? "true" : "false") << ","
-       << "\"supportsSharpness\":" << (b.supportsSharpness ? "true" : "false") << ","
-       << "\"preservesAlpha\":" << (b.preservesAlpha ? "true" : "false") << ","
-       << "\"requiresCameraParams\":" << (b.requiresCameraParams ? "true" : "false") << ","
-       << "\"hardwareDetails\":" << jsonEscape(b.hardwareDetails)
-       << "}";
+       << "\"platform\":" << jsonEscape(report.platform) << ","
+       << "\"preferredNative\":"
+       << (report.preferredNative.empty() ? "null" : jsonEscape(report.preferredNative)) << ","
+       << "\"backends\":[";
+    for (size_t i = 0; i < report.backends.size(); ++i) {
+      if (i > 0) os << ",";
+      const auto& b = report.backends[i];
+      os << "{"
+         << "\"kind\":" << jsonEscape(b.kind) << ","
+         << "\"displayName\":" << jsonEscape(b.displayName) << ","
+         << "\"available\":" << (b.available ? "true" : "false") << ","
+         << "\"reason\":" << jsonEscape(b.reason) << ","
+         << "\"libraryName\":" << jsonEscape(b.libraryName) << ","
+         << "\"libraryPath\":" << jsonEscape(b.libraryPath) << ","
+         << "\"hardwareMatch\":" << (b.hardwareMatch ? "true" : "false") << ","
+         << "\"jitterSign\":" << b.jitterSign << ","
+         << "\"mipBiasOffset\":" << jsonDouble(b.mipBiasOffset) << ","
+         << "\"mvScaleMode\":" << jsonEscape(b.mvScaleMode) << ","
+         << "\"temporal\":" << (b.temporal ? "true" : "false") << ","
+         << "\"supportsDynamicResolution\":" << (b.supportsDynamicResolution ? "true" : "false") << ","
+         << "\"supportsReactiveMask\":" << (b.supportsReactiveMask ? "true" : "false") << ","
+         << "\"supportsExposureTexture\":" << (b.supportsExposureTexture ? "true" : "false") << ","
+         << "\"supportsAutoExposure\":" << (b.supportsAutoExposure ? "true" : "false") << ","
+         << "\"supportsSharpness\":" << (b.supportsSharpness ? "true" : "false") << ","
+         << "\"preservesAlpha\":" << (b.preservesAlpha ? "true" : "false") << ","
+         << "\"requiresCameraParams\":" << (b.requiresCameraParams ? "true" : "false") << ","
+         << "\"hardwareDetails\":" << jsonEscape(b.hardwareDetails)
+         << "}";
+    }
+    os << "]}";
+    return retJson(os.str());
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return nullptr;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return nullptr;
   }
-  os << "]}";
-  return retJson(os.str());
 }
 
 ICICLE_API const char* icicle_desktop_create_window(
@@ -385,128 +408,208 @@ ICICLE_API const char* icicle_desktop_create_window(
     int32_t height,
     int32_t decorated,
     int32_t hidden) {
-  WindowCreateOptions opts{};
-  opts.id = safeStr(id, "main");
-  opts.title = safeStr(title, "Icicle Desktop");
-  if (width > 0) opts.width = width;
-  if (height > 0) opts.height = height;
-  opts.decorated = decorated != 0;
-  opts.hidden = hidden != 0;
+  try {
+    WindowCreateOptions opts{};
+    opts.id = safeStr(id, "main");
+    opts.title = safeStr(title, "Icicle Desktop");
+    if (width > 0) opts.width = width;
+    if (height > 0) opts.height = height;
+    opts.decorated = decorated != 0;
+    opts.hidden = hidden != 0;
 
-  WindowInfo created{};
-  std::string err;
-  if (!createDesktopWindow(opts, created, err)) {
-    setErr(err);
+    WindowInfo created{};
+    std::string err;
+    if (!createDesktopWindow(opts, created, err)) {
+      setErr(err);
+      return nullptr;
+    }
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << "{"
+       << "\"id\":" << jsonEscape(created.id) << ","
+       << "\"windowId\":" << created.windowId << ","
+       << "\"width\":" << created.width << ","
+       << "\"height\":" << created.height << ","
+       << "\"pixelWidth\":" << created.pixelWidth << ","
+       << "\"pixelHeight\":" << created.pixelHeight << ","
+       << "\"scaleFactor\":" << jsonDouble(created.scaleFactor) << ","
+       << "\"nativeHandle\":{"
+       << "\"kind\":" << jsonEscape(created.nativeHandle.kind) << ","
+       << "\"displayHandle\":" << jsonEscape(created.nativeHandle.displayHandle) << ","
+       << "\"windowHandle\":" << jsonEscape(created.nativeHandle.windowHandle) << ","
+       << "\"metalLayerHandle\":" << jsonEscape(created.nativeHandle.metalLayerHandle)
+       << "}}";
+    return retJson(os.str());
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return nullptr;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
     return nullptr;
   }
-  std::ostringstream os;
-  os << "{"
-     << "\"id\":" << jsonEscape(created.id) << ","
-     << "\"windowId\":" << created.windowId << ","
-     << "\"width\":" << created.width << ","
-     << "\"height\":" << created.height << ","
-     << "\"pixelWidth\":" << created.pixelWidth << ","
-     << "\"pixelHeight\":" << created.pixelHeight << ","
-     << "\"scaleFactor\":" << jsonDouble(created.scaleFactor) << ","
-     << "\"nativeHandle\":{"
-     << "\"kind\":" << jsonEscape(created.nativeHandle.kind) << ","
-     << "\"displayHandle\":" << jsonEscape(created.nativeHandle.displayHandle) << ","
-     << "\"windowHandle\":" << jsonEscape(created.nativeHandle.windowHandle) << ","
-     << "\"metalLayerHandle\":" << jsonEscape(created.nativeHandle.metalLayerHandle)
-     << "}}";
-  return retJson(os.str());
 }
 
 ICICLE_API int32_t icicle_desktop_destroy_window(const char* windowId) {
-  return destroyDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+  try {
+    return destroyDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_get_window_metrics_bin(
     const char* windowId, IcicleWindowMetrics* outMetrics) {
-  if (!outMetrics) {
-    setErr("Null outMetrics pointer.");
+  try {
+    if (!outMetrics) {
+      setErr("Null outMetrics pointer.");
+      return 0;
+    }
+    WindowMetrics m{};
+    std::string err;
+    if (!getDesktopWindowMetrics(safeStr(windowId, "main"), m, err)) {
+      setErr(err);
+      return 0;
+    }
+    outMetrics->width = m.width;
+    outMetrics->height = m.height;
+    outMetrics->pixelWidth = m.pixelWidth;
+    outMetrics->pixelHeight = m.pixelHeight;
+    outMetrics->scaleFactor = m.scaleFactor;
+    return 1;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
     return 0;
   }
-  WindowMetrics m{};
-  std::string err;
-  if (!getDesktopWindowMetrics(safeStr(windowId, "main"), m, err)) {
-    setErr(err);
-    return 0;
-  }
-  outMetrics->width = m.width;
-  outMetrics->height = m.height;
-  outMetrics->pixelWidth = m.pixelWidth;
-  outMetrics->pixelHeight = m.pixelHeight;
-  outMetrics->scaleFactor = m.scaleFactor;
-  return 1;
-}
-
-ICICLE_API const char* icicle_desktop_get_window_metrics(const char* windowId) {
-  WindowMetrics m{};
-  std::string err;
-  if (!getDesktopWindowMetrics(safeStr(windowId, "main"), m, err)) {
-    setErr(err);
-    return nullptr;
-  }
-  std::ostringstream os;
-  os << "{"
-     << "\"width\":" << m.width << ","
-     << "\"height\":" << m.height << ","
-     << "\"pixelWidth\":" << m.pixelWidth << ","
-     << "\"pixelHeight\":" << m.pixelHeight << ","
-     << "\"scaleFactor\":" << jsonDouble(m.scaleFactor)
-     << "}";
-  return retJson(os.str());
 }
 
 ICICLE_API int32_t icicle_desktop_set_window_size(
     const char* windowId, int32_t width, int32_t height) {
-  return setDesktopWindowSize(safeStr(windowId, "main"), width, height) ? 1 : 0;
+  try {
+    return setDesktopWindowSize(safeStr(windowId, "main"), width, height) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_minimize_window(const char* windowId) {
-  return minimizeDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+  try {
+    return minimizeDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_toggle_maximize_window(const char* windowId) {
-  return toggleMaximizeDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+  try {
+    return toggleMaximizeDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_restore_window(const char* windowId) {
-  return restoreDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+  try {
+    return restoreDesktopWindow(safeStr(windowId, "main")) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_set_window_fullscreen(const char* windowId, int32_t fullscreen) {
-  return setDesktopWindowFullscreen(safeStr(windowId, "main"), fullscreen != 0) ? 1 : 0;
+  try {
+    return setDesktopWindowFullscreen(safeStr(windowId, "main"), fullscreen != 0) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API const char* icicle_desktop_get_window_state(const char* windowId) {
-  std::string id = safeStr(windowId, "main");
-  WindowState st{};
-  if (!getDesktopWindowState(id, st)) {
-    setErr("Unknown window id: " + id);
+  try {
+    std::string id = safeStr(windowId, "main");
+    WindowState st{};
+    if (!getDesktopWindowState(id, st)) {
+      setErr("Unknown window id: " + id);
+      return nullptr;
+    }
+    std::ostringstream os;
+    os.imbue(std::locale::classic());
+    os << "{"
+       << "\"maximized\":" << (st.maximized ? "true" : "false") << ","
+       << "\"minimized\":" << (st.minimized ? "true" : "false") << ","
+       << "\"fullscreen\":" << (st.fullscreen ? "true" : "false") << ","
+       << "\"focused\":" << (st.focused ? "true" : "false")
+       << "}";
+    return retJson(os.str());
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return nullptr;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
     return nullptr;
   }
-  std::ostringstream os;
-  os << "{"
-     << "\"maximized\":" << (st.maximized ? "true" : "false") << ","
-     << "\"minimized\":" << (st.minimized ? "true" : "false") << ","
-     << "\"fullscreen\":" << (st.fullscreen ? "true" : "false") << ","
-     << "\"focused\":" << (st.focused ? "true" : "false")
-     << "}";
-  return retJson(os.str());
 }
 
 ICICLE_API int32_t icicle_desktop_start_window_drag(const char* windowId, const char* mode) {
-  return startDesktopWindowDrag(safeStr(windowId, "main"), safeStr(mode, "move")) ? 1 : 0;
+  try {
+    return startDesktopWindowDrag(safeStr(windowId, "main"), safeStr(mode, "move")) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API const char* icicle_desktop_get_clipboard_text(const char* windowId) {
-  return retJson(getDesktopClipboardText(safeStr(windowId, "main")));
+  try {
+    return retJson(getDesktopClipboardText(safeStr(windowId, "main")));
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return "";
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return "";
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_set_clipboard_text(const char* windowId, const char* text) {
-  return setDesktopClipboardText(safeStr(windowId, "main"), safeStr(text)) ? 1 : 0;
+  try {
+    return setDesktopClipboardText(safeStr(windowId, "main"), safeStr(text)) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_poll_events_bin(
@@ -516,242 +619,174 @@ ICICLE_API int32_t icicle_desktop_poll_events_bin(
     int32_t textCapacity,
     int32_t* outTextLen,
     int32_t* outTotalEvents) {
-  PollEventsResult res{};
-  if (g_hasStashedPoll) {
-    res = std::move(g_stashedPoll);
-    g_stashedPoll = PollEventsResult{};
-    g_hasStashedPoll = false;
-  } else {
-    res = pollDesktopEvents();
-  }
-
-  if (res.events.empty() && res.resized.empty() && res.droppedFiles.empty() && res.closeRequested.empty()) {
-    if (outTextLen) *outTextLen = 0;
-    if (outTotalEvents) *outTotalEvents = 0;
-    return 0;
-  }
-
-  size_t totalEvents = 0;
-  size_t totalText = 0;
-  for (const auto& e : res.events) {
-    const uint8_t kind = encodeInputKind(e.kind);
-    if (kind == ICICLE_EV_NONE) continue;
-    ++totalEvents;
-    totalText += e.window.size();
-    if (kind == ICICLE_EV_KEY) {
-      totalText += e.code.size() + e.key.size();
-    } else if (kind == ICICLE_EV_TEXT || kind == ICICLE_EV_IME) {
-      totalText += e.text.size();
-    }
-  }
-  for (const auto& r : res.resized) {
-    ++totalEvents;
-    totalText += r.window.size();
-  }
-  for (const auto& d : res.droppedFiles) {
-    if (d.paths.empty()) {
-      ++totalEvents;
-      totalText += d.window.size();
+  try {
+    PollEventsResult res{};
+    if (g_hasStashedPoll) {
+      res = std::move(g_stashedPoll);
+      g_stashedPoll = PollEventsResult{};
+      g_hasStashedPoll = false;
     } else {
-      for (const auto& p : d.paths) {
-        ++totalEvents;
-        totalText += d.window.size() + p.size();
+      res = pollDesktopEvents();
+    }
+
+    if (res.events.empty() && res.resized.empty() && res.droppedFiles.empty() && res.closeRequested.empty()) {
+      if (outTextLen) *outTextLen = 0;
+      if (outTotalEvents) *outTotalEvents = 0;
+      return 0;
+    }
+
+    size_t totalEvents = 0;
+    size_t totalText = 0;
+    for (const auto& e : res.events) {
+      const uint8_t kind = encodeInputKind(e.kind);
+      if (kind == ICICLE_EV_NONE) continue;
+      ++totalEvents;
+      totalText += e.window.size();
+      if (kind == ICICLE_EV_KEY) {
+        totalText += e.code.size() + e.key.size();
+      } else if (kind == ICICLE_EV_TEXT || kind == ICICLE_EV_IME) {
+        totalText += e.text.size();
       }
     }
-  }
-  for (const auto& w : res.closeRequested) {
-    ++totalEvents;
-    totalText += w.size();
-  }
-
-  if (totalEvents > static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
-      totalText > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-    return -2;
-  }
-  const auto needEvents = static_cast<int32_t>(totalEvents);
-  const auto needText = static_cast<int32_t>(totalText);
-  if (outTotalEvents) *outTotalEvents = needEvents;
-  if (outTextLen) *outTextLen = needText;
-  if (needEvents == 0) return 0;
-
-  if (!outBuf || capacity < needEvents || (needText > 0 && (!outTextBuf || textCapacity < needText))) {
-    g_stashedPoll = std::move(res);
-    g_hasStashedPoll = true;
-    return -1;
-  }
-
-  int32_t evPos = 0;
-  int32_t txtPos = 0;
-
-  for (const auto& e : res.events) {
-    const uint8_t kind = encodeInputKind(e.kind);
-    if (kind == ICICLE_EV_NONE) continue;
-    IcicleDesktopEvent rec{};
-    rec.kind = kind;
-    appendUtf8(e.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
-    switch (kind) {
-      case ICICLE_EV_POINTER:
-        rec.phase = encodePointerPhase(e.phase);
-        rec.flags = e.hasDelta ? 1 : 0;
-        rec.pointerId = e.pointerId;
-        rec.button = e.button;
-        rec.buttons = e.buttons;
-        rec.modifiers = e.modifiers;
-        rec.x = e.x;
-        rec.y = e.y;
-        rec.dx = e.dx;
-        rec.dy = e.dy;
-        break;
-      case ICICLE_EV_WHEEL:
-        rec.modifiers = e.modifiers;
-        rec.x = e.x;
-        rec.y = e.y;
-        rec.dx = e.dx;
-        rec.dy = e.dy;
-        break;
-      case ICICLE_EV_KEY:
-        rec.phase = (e.phase == "up") ? 1 : 0;
-        rec.flags = e.repeat ? 1 : 0;
-        rec.modifiers = e.modifiers;
-        appendUtf8(e.code, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
-        appendUtf8(e.key, outTextBuf, txtPos, rec.str2Offset, rec.str2Length);
-        break;
-      case ICICLE_EV_TEXT:
-        appendUtf8(e.text, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
-        break;
-      case ICICLE_EV_IME:
-        rec.phase = encodeImePhase(e.phase);
-        rec.flags = e.hasCursor ? 2 : 0;
-        rec.pointerId = e.cursor;
-        appendUtf8(e.text, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
-        break;
-      case ICICLE_EV_FOCUS:
-        rec.flags = e.focused ? 1 : 0;
-        break;
-      default:
-        break;
+    for (const auto& r : res.resized) {
+      ++totalEvents;
+      totalText += r.window.size();
     }
-    outBuf[evPos++] = rec;
-  }
+    for (const auto& d : res.droppedFiles) {
+      if (d.paths.empty()) {
+        ++totalEvents;
+        totalText += d.window.size();
+      } else {
+        for (const auto& p : d.paths) {
+          ++totalEvents;
+          totalText += d.window.size() + p.size();
+        }
+      }
+    }
+    for (const auto& w : res.closeRequested) {
+      ++totalEvents;
+      totalText += w.size();
+    }
 
-  for (const auto& r : res.resized) {
-    IcicleDesktopEvent rec{};
-    rec.kind = ICICLE_EV_RESIZE;
-    appendUtf8(r.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
-    rec.pointerId = r.width;
-    rec.button = r.height;
-    rec.buttons = r.pixelWidth;
-    rec.modifiers = r.pixelHeight;
-    rec.x = r.scaleFactor;
-    outBuf[evPos++] = rec;
-  }
+    if (totalEvents > static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
+        totalText > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+      return -2;
+    }
+    const auto needEvents = static_cast<int32_t>(totalEvents);
+    const auto needText = static_cast<int32_t>(totalText);
+    if (outTotalEvents) *outTotalEvents = needEvents;
+    if (outTextLen) *outTextLen = needText;
+    if (needEvents == 0) return 0;
 
-  for (size_t g = 0; g < res.droppedFiles.size(); ++g) {
-    const auto& d = res.droppedFiles[g];
-    if (d.paths.empty()) {
+    if (!outBuf || capacity < needEvents || (needText > 0 && (!outTextBuf || textCapacity < needText))) {
+      g_stashedPoll = std::move(res);
+      g_hasStashedPoll = true;
+      return -1;
+    }
+
+    int32_t evPos = 0;
+    int32_t txtPos = 0;
+
+    for (const auto& e : res.events) {
+      const uint8_t kind = encodeInputKind(e.kind);
+      if (kind == ICICLE_EV_NONE) continue;
       IcicleDesktopEvent rec{};
-      rec.kind = ICICLE_EV_DROP_PATH;
-      rec.flags = 1; // empty path group sentinel
-      rec.pointerId = static_cast<int32_t>(g);
-      appendUtf8(d.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
+      rec.kind = kind;
+      appendUtf8(e.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
+      switch (kind) {
+        case ICICLE_EV_POINTER:
+          rec.phase = encodePointerPhase(e.phase);
+          rec.flags = e.hasDelta ? 1 : 0;
+          rec.pointerId = e.pointerId;
+          rec.button = e.button;
+          rec.buttons = e.buttons;
+          rec.modifiers = e.modifiers;
+          rec.x = e.x;
+          rec.y = e.y;
+          rec.dx = e.dx;
+          rec.dy = e.dy;
+          break;
+        case ICICLE_EV_WHEEL:
+          rec.modifiers = e.modifiers;
+          rec.x = e.x;
+          rec.y = e.y;
+          rec.dx = e.dx;
+          rec.dy = e.dy;
+          break;
+        case ICICLE_EV_KEY:
+          rec.phase = (e.phase == "up") ? 1 : 0;
+          rec.flags = e.repeat ? 1 : 0;
+          rec.modifiers = e.modifiers;
+          appendUtf8(e.code, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
+          appendUtf8(e.key, outTextBuf, txtPos, rec.str2Offset, rec.str2Length);
+          break;
+        case ICICLE_EV_TEXT:
+          appendUtf8(e.text, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
+          break;
+        case ICICLE_EV_IME:
+          rec.phase = encodeImePhase(e.phase);
+          rec.flags = e.hasCursor ? 2 : 0;
+          rec.pointerId = e.cursor;
+          appendUtf8(e.text, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
+          break;
+        case ICICLE_EV_FOCUS:
+          rec.flags = e.focused ? 1 : 0;
+          break;
+        default:
+          break;
+      }
       outBuf[evPos++] = rec;
-    } else {
-      for (const auto& p : d.paths) {
+    }
+
+    for (const auto& r : res.resized) {
+      IcicleDesktopEvent rec{};
+      rec.kind = ICICLE_EV_RESIZE;
+      appendUtf8(r.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
+      rec.pointerId = r.width;
+      rec.button = r.height;
+      rec.buttons = r.pixelWidth;
+      rec.modifiers = r.pixelHeight;
+      rec.x = r.scaleFactor;
+      outBuf[evPos++] = rec;
+    }
+
+    for (size_t g = 0; g < res.droppedFiles.size(); ++g) {
+      const auto& d = res.droppedFiles[g];
+      if (d.paths.empty()) {
         IcicleDesktopEvent rec{};
         rec.kind = ICICLE_EV_DROP_PATH;
+        rec.flags = 1; // empty path group sentinel
         rec.pointerId = static_cast<int32_t>(g);
         appendUtf8(d.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
-        appendUtf8(p, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
         outBuf[evPos++] = rec;
+      } else {
+        for (const auto& p : d.paths) {
+          IcicleDesktopEvent rec{};
+          rec.kind = ICICLE_EV_DROP_PATH;
+          rec.pointerId = static_cast<int32_t>(g);
+          appendUtf8(d.window, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
+          appendUtf8(p, outTextBuf, txtPos, rec.str1Offset, rec.str1Length);
+          outBuf[evPos++] = rec;
+        }
       }
     }
-  }
 
-  for (const auto& w : res.closeRequested) {
-    IcicleDesktopEvent rec{};
-    rec.kind = ICICLE_EV_CLOSE;
-    appendUtf8(w, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
-    outBuf[evPos++] = rec;
-  }
-
-  if (outTextLen) *outTextLen = txtPos;
-  return evPos;
-}
-
-ICICLE_API const char* icicle_desktop_poll_events() {
-  PollEventsResult res = pollDesktopEvents();
-  if (res.events.empty() && res.resized.empty() && res.droppedFiles.empty() && res.closeRequested.empty()) {
-    return "{\"events\":[],\"resized\":[],\"droppedFiles\":[],\"closeRequested\":[]}";
-  }
-  std::ostringstream os;
-  os << "{\"events\":[";
-  for (size_t i = 0; i < res.events.size(); ++i) {
-    if (i > 0) os << ",";
-    const auto& e = res.events[i];
-    os << "{\"kind\":" << jsonEscape(e.kind) << ",\"window\":" << jsonEscape(e.window);
-    if (e.kind == "pointer") {
-      os << ",\"phase\":" << jsonEscape(e.phase)
-         << ",\"pointerId\":" << e.pointerId
-         << ",\"x\":" << jsonDouble(e.x)
-         << ",\"y\":" << jsonDouble(e.y)
-         << ",\"button\":" << e.button
-         << ",\"buttons\":" << e.buttons
-         << ",\"modifiers\":" << e.modifiers;
-      if (e.hasDelta) {
-        os << ",\"dx\":" << jsonDouble(e.dx) << ",\"dy\":" << jsonDouble(e.dy);
-      }
-    } else if (e.kind == "wheel") {
-      os << ",\"x\":" << jsonDouble(e.x)
-         << ",\"y\":" << jsonDouble(e.y)
-         << ",\"dx\":" << jsonDouble(e.dx)
-         << ",\"dy\":" << jsonDouble(e.dy)
-         << ",\"modifiers\":" << e.modifiers;
-    } else if (e.kind == "key") {
-      os << ",\"phase\":" << jsonEscape(e.phase)
-         << ",\"code\":" << jsonEscape(e.code)
-         << ",\"key\":" << jsonEscape(e.key)
-         << ",\"repeat\":" << (e.repeat ? "true" : "false")
-         << ",\"modifiers\":" << e.modifiers;
-    } else if (e.kind == "text") {
-      os << ",\"text\":" << jsonEscape(e.text);
-    } else if (e.kind == "ime") {
-      os << ",\"phase\":" << jsonEscape(e.phase) << ",\"text\":" << jsonEscape(e.text);
-      if (e.hasCursor) os << ",\"cursor\":" << e.cursor;
-    } else if (e.kind == "focus") {
-      os << ",\"focused\":" << (e.focused ? "true" : "false");
+    for (const auto& w : res.closeRequested) {
+      IcicleDesktopEvent rec{};
+      rec.kind = ICICLE_EV_CLOSE;
+      appendUtf8(w, outTextBuf, txtPos, rec.windowOffset, rec.windowLength);
+      outBuf[evPos++] = rec;
     }
-    os << "}";
+
+    if (outTextLen) *outTextLen = txtPos;
+    return evPos;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return -2;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return -2;
   }
-  os << "],\"resized\":[";
-  for (size_t i = 0; i < res.resized.size(); ++i) {
-    if (i > 0) os << ",";
-    const auto& r = res.resized[i];
-    os << "{\"window\":" << jsonEscape(r.window)
-       << ",\"width\":" << r.width
-       << ",\"height\":" << r.height
-       << ",\"pixelWidth\":" << r.pixelWidth
-       << ",\"pixelHeight\":" << r.pixelHeight
-       << ",\"scaleFactor\":" << jsonDouble(r.scaleFactor)
-       << "}";
-  }
-  os << "],\"droppedFiles\":[";
-  for (size_t i = 0; i < res.droppedFiles.size(); ++i) {
-    if (i > 0) os << ",";
-    const auto& d = res.droppedFiles[i];
-    os << "{\"window\":" << jsonEscape(d.window) << ",\"paths\":[";
-    for (size_t j = 0; j < d.paths.size(); ++j) {
-      if (j > 0) os << ",";
-      os << jsonEscape(d.paths[j]);
-    }
-    os << "]}";
-  }
-  os << "],\"closeRequested\":[";
-  for (size_t i = 0; i < res.closeRequested.size(); ++i) {
-    if (i > 0) os << ",";
-    os << jsonEscape(res.closeRequested[i]);
-  }
-  os << "]}";
-  return retJson(os.str());
 }
 
 ICICLE_API int32_t icicle_desktop_set_ime_state(
@@ -762,22 +797,46 @@ ICICLE_API int32_t icicle_desktop_set_ime_state(
     int32_t w,
     int32_t h,
     int32_t cursor) {
-  ImeStateInput state{};
-  state.active = active != 0;
-  state.x = x;
-  state.y = y;
-  state.w = w;
-  state.h = h;
-  state.cursor = cursor;
-  return setDesktopImeState(safeStr(windowId, "main"), state) ? 1 : 0;
+  try {
+    ImeStateInput state{};
+    state.active = active != 0;
+    state.x = x;
+    state.y = y;
+    state.w = w;
+    state.h = h;
+    state.cursor = cursor;
+    return setDesktopImeState(safeStr(windowId, "main"), state) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_set_cursor(const char* windowId, const char* cursor) {
-  return setDesktopCursor(safeStr(windowId, "main"), safeStr(cursor, "default")) ? 1 : 0;
+  try {
+    return setDesktopCursor(safeStr(windowId, "main"), safeStr(cursor, "default")) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_set_pointer_lock(const char* windowId, int32_t locked) {
-  return setDesktopPointerLock(safeStr(windowId, "main"), locked != 0) ? 1 : 0;
+  try {
+    return setDesktopPointerLock(safeStr(windowId, "main"), locked != 0) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API uint64_t icicle_desktop_create_upscaler_context(
@@ -796,103 +855,168 @@ ICICLE_API uint64_t icicle_desktop_create_upscaler_context(
     uint32_t vkQueueFamilyIndex,
     uint64_t vkGetInstanceProcAddr,
     uint64_t vkGetDeviceProcAddr) {
-  UpscalerCreateParams params{};
-  params.kind = safeStr(kind);
-  params.renderWidth = renderWidth;
-  params.renderHeight = renderHeight;
-  params.displayWidth = displayWidth;
-  params.displayHeight = displayHeight;
-  params.quality = safeStr(quality, "quality");
-  params.hdr = hdr != 0;
-  params.depthInverted = depthInverted != 0;
-  params.vulkan.instance = vkInstance;
-  params.vulkan.physicalDevice = vkPhysicalDevice;
-  params.vulkan.device = vkDevice;
-  params.vulkan.queue = vkQueue;
-  params.vulkan.queueFamilyIndex = vkQueueFamilyIndex;
-  params.vulkan.getInstanceProcAddr = vkGetInstanceProcAddr;
-  params.vulkan.getDeviceProcAddr = vkGetDeviceProcAddr;
+  try {
+    UpscalerCreateParams params{};
+    params.kind = safeStr(kind);
+    params.renderWidth = renderWidth;
+    params.renderHeight = renderHeight;
+    params.displayWidth = displayWidth;
+    params.displayHeight = displayHeight;
+    params.quality = safeStr(quality, "quality");
+    params.hdr = hdr != 0;
+    params.depthInverted = depthInverted != 0;
+    params.vulkan.instance = vkInstance;
+    params.vulkan.physicalDevice = vkPhysicalDevice;
+    params.vulkan.device = vkDevice;
+    params.vulkan.queue = vkQueue;
+    params.vulkan.queueFamilyIndex = vkQueueFamilyIndex;
+    params.vulkan.getInstanceProcAddr = vkGetInstanceProcAddr;
+    params.vulkan.getDeviceProcAddr = vkGetDeviceProcAddr;
 
-  std::string err;
-  uint64_t id = createNativeUpscalerContext(params, err);
-  if (id == 0) {
-    setErr(err);
+    std::string err;
+    uint64_t id = createNativeUpscalerContext(params, err);
+    if (id == 0) {
+      setErr(err);
+    }
+    return id;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
   }
-  return id;
 }
 
 ICICLE_API int32_t icicle_desktop_evaluate_upscaler_bin(const IcicleUpscalerEval* desc) {
-  if (!desc) {
-    g_reasonBuf = "Null upscaler evaluation descriptor.";
+  try {
+    if (!desc) {
+      g_reasonBuf = "Null upscaler evaluation descriptor.";
+      return -1;
+    }
+    const auto& d = *desc;
+    UpscalerEvaluateParams params{};
+    params.renderWidth = d.renderWidth;
+    params.renderHeight = d.renderHeight;
+    params.displayWidth = d.displayWidth;
+    params.displayHeight = d.displayHeight;
+    params.jitterX = d.jitterX;
+    params.jitterY = d.jitterY;
+    params.motionScaleX = d.motionScaleX;
+    params.motionScaleY = d.motionScaleY;
+    params.deltaTimeMs = d.deltaTimeMs;
+    params.preExposure = d.preExposure;
+    params.exposureScale = d.exposureScale;
+    params.resetHistory = d.resetHistory != 0;
+    params.cameraNear = d.cameraNear;
+    params.cameraFar = d.cameraFar;
+    params.cameraFovY = d.cameraFovY;
+    params.sharpness = d.sharpness;
+    params.vulkan.colorImage = d.colorImage;
+    params.vulkan.colorView = d.colorView;
+    params.vulkan.depthImage = d.depthImage;
+    params.vulkan.depthView = d.depthView;
+    params.vulkan.motionImage = d.motionImage;
+    params.vulkan.motionView = d.motionView;
+    params.vulkan.reactiveImage = d.reactiveImage;
+    params.vulkan.reactiveView = d.reactiveView;
+    params.vulkan.outputImage = d.outputImage;
+    params.vulkan.outputView = d.outputView;
+
+    auto res = evaluateNativeUpscalerContext(d.contextId, params);
+    g_reasonBuf = res.reason;
+    if (!res.ok) return -1;
+    return res.executed ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    setReasonNoexcept(ex.what());
+    return -1;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    setReasonNoexcept("Unexpected native exception.");
     return -1;
   }
-  return evaluateUpscalerCommon(*desc);
-}
-
-ICICLE_API int32_t icicle_desktop_evaluate_upscaler(
-    uint64_t contextId,
-    uint32_t renderWidth,
-    uint32_t renderHeight,
-    uint32_t displayWidth,
-    uint32_t displayHeight,
-    float jitterX,
-    float jitterY,
-    float motionScaleX,
-    float motionScaleY,
-    float deltaTimeMs,
-    float preExposure,
-    float exposureScale,
-    int32_t resetHistory,
-    float cameraNear,
-    float cameraFar,
-    float cameraFovY,
-    float sharpness,
-    uint64_t colorImage,
-    uint64_t colorView,
-    uint64_t depthImage,
-    uint64_t depthView,
-    uint64_t motionImage,
-    uint64_t motionView,
-    uint64_t reactiveImage,
-    uint64_t reactiveView,
-    uint64_t outputImage,
-    uint64_t outputView) {
-  IcicleUpscalerEval d{
-      contextId, renderWidth, renderHeight, displayWidth, displayHeight,
-      jitterX, jitterY, motionScaleX, motionScaleY, deltaTimeMs,
-      preExposure, exposureScale, resetHistory, cameraNear, cameraFar,
-      cameraFovY, sharpness, colorImage, colorView, depthImage, depthView,
-      motionImage, motionView, reactiveImage, reactiveView, outputImage, outputView};
-  return evaluateUpscalerCommon(d);
 }
 
 ICICLE_API int32_t icicle_desktop_destroy_upscaler_context(uint64_t contextId) {
-  return destroyNativeUpscalerContext(contextId) ? 1 : 0;
+  try {
+    return destroyNativeUpscalerContext(contextId) ? 1 : 0;
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API uint64_t icicle_desktop_audio_create(int32_t headlessNull) {
-  return createNativeAudioEngine(headlessNull);
+  try {
+    return createNativeAudioEngine(headlessNull);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API void icicle_desktop_audio_destroy(uint64_t handle) {
-  destroyNativeAudioEngine(handle);
+  try {
+    destroyNativeAudioEngine(handle);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_audio_get_state(uint64_t handle) {
-  return nativeAudioGetState(handle);
+  try {
+    return nativeAudioGetState(handle);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API uint32_t icicle_desktop_audio_get_sample_rate(uint64_t handle) {
-  return nativeAudioGetSampleRate(handle);
+  try {
+    return nativeAudioGetSampleRate(handle);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_audio_load_clip(
     uint64_t handle, uint32_t clipId, const uint8_t* data, uint32_t size) {
-  return nativeAudioLoadClip(handle, clipId, data, static_cast<size_t>(size));
+  try {
+    return nativeAudioLoadClip(handle, clipId, data, static_cast<size_t>(size));
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API void icicle_desktop_audio_unload_clip(uint64_t handle, uint32_t clipId) {
-  nativeAudioUnloadClip(handle, clipId);
+  try {
+    nativeAudioUnloadClip(handle, clipId);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+  }
 }
 
 ICICLE_API int32_t icicle_desktop_audio_play_voice(
@@ -910,10 +1034,18 @@ ICICLE_API int32_t icicle_desktop_audio_play_voice(
     float refDistance,
     float maxDistance,
     float rolloff) {
-  NativeAudioVoiceParams p{
-      clipId, gain, pitch, loop, offsetSeconds, spatial,
-      posX, posY, posZ, refDistance, maxDistance, rolloff};
-  return nativeAudioPlayVoice(handle, voiceId, p);
+  try {
+    NativeAudioVoiceParams p{
+        clipId, gain, pitch, loop, offsetSeconds, spatial,
+        posX, posY, posZ, refDistance, maxDistance, rolloff};
+    return nativeAudioPlayVoice(handle, voiceId, p);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 ICICLE_API void icicle_desktop_audio_update_voice(
@@ -929,14 +1061,26 @@ ICICLE_API void icicle_desktop_audio_update_voice(
     float refDistance,
     float maxDistance,
     float rolloff) {
-  NativeAudioVoiceParams p{
-      0, gain, pitch, loop, 0.0f, spatial,
-      posX, posY, posZ, refDistance, maxDistance, rolloff};
-  nativeAudioUpdateVoice(handle, voiceId, p);
+  try {
+    NativeAudioVoiceParams p{
+        0, gain, pitch, loop, 0.0f, spatial,
+        posX, posY, posZ, refDistance, maxDistance, rolloff};
+    nativeAudioUpdateVoice(handle, voiceId, p);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+  }
 }
 
 ICICLE_API void icicle_desktop_audio_stop_voice(uint64_t handle, uint32_t voiceId) {
-  nativeAudioStopVoice(handle, voiceId);
+  try {
+    nativeAudioStopVoice(handle, voiceId);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+  }
 }
 
 ICICLE_API void icicle_desktop_audio_set_listener(
@@ -945,12 +1089,26 @@ ICICLE_API void icicle_desktop_audio_set_listener(
     float fx, float fy, float fz,
     float ux, float uy, float uz,
     float gain) {
-  nativeAudioSetListener(handle, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
+  try {
+    nativeAudioSetListener(handle, px, py, pz, fx, fy, fz, ux, uy, uz, gain);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+  }
 }
 
 ICICLE_API uint32_t icicle_desktop_poll_gamepads(
     int32_t* outIds, uint32_t* outButtons, float* outAxes, uint32_t maxSlots) {
-  return pollDesktopGamepads(outIds, outButtons, outAxes, maxSlots);
+  try {
+    return pollDesktopGamepads(outIds, outButtons, outAxes, maxSlots);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+    return 0;
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+    return 0;
+  }
 }
 
 }  // extern "C"
