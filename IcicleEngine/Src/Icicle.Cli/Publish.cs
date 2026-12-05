@@ -707,6 +707,14 @@ public static partial class Publish
         if (feat.Ui) pluginLines.Append("                    UiPlugin.Plugin,\n");
         if (feat.Importers) pluginLines.Append("                    ImportersPlugin.Instance,\n");
 
+        var includeText = feat.Ui || feat.Fonts;
+        var textUsing = includeText ? "using Icicle.Text;\n" : string.Empty;
+        var bootParams = includeText
+            ? "string bridgeUrl, string textWasmUrl, string rootUrl"
+            : "string bridgeUrl, string rootUrl";
+        var textInit = includeText
+            ? "        var textBackend = await BrowserTextBackend.LoadAsync(bridge, textWasmUrl).ConfigureAwait(false);\n        TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(textBackend));\n"
+            : string.Empty;
         var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
         var assetsLit = JsonUtil.ToCompactJson(JsonValue.Create(assetsDir));
         var codeLit = JsonUtil.ToCompactJson(JsonValue.Create(codeDir));
@@ -719,8 +727,7 @@ public static partial class Publish
             using Icicle.Core.Protocol;
             using Icicle.Host.Browser;
             using Icicle.Render.Extract;
-            using Icicle.Text;
-
+            {{textUsing}}
             namespace Icicle.Published.Web;
 
             public static class Program
@@ -734,13 +741,10 @@ public static partial class Publish
                 private static BrowserAppHost? s_host;
 
                 [JSExport]
-                public static async Task BootAsync(string bridgeUrl, string textWasmUrl, string rootUrl)
+                public static async Task BootAsync({{bootParams}})
                 {
                     var bridge = await BrowserInterop.CreateBridgeAsync(bridgeUrl).ConfigureAwait(false);
-                    var textBackend = await BrowserTextBackend.LoadAsync(bridge, textWasmUrl).ConfigureAwait(false);
-                    TextEngine.RegisterDefaultBackendFactory(() => Task.FromResult<ITextRasterBackend>(textBackend));
-            {{fontReg}}
-                    var baked = await BrowserBakedAssets.LoadAsync(bridge, rootUrl).ConfigureAwait(false);
+            {{textInit}}{{fontReg}}        var baked = await BrowserBakedAssets.LoadAsync(bridge, rootUrl).ConfigureAwait(false);
                     var game = {{gameExpr}};
                     var host = new BrowserAppHost(bridge);
                     s_host = host;
@@ -832,31 +836,259 @@ public static partial class Publish
         """;
 
     /// <summary>Generates the default ES module bootstrap script for published Web bundles.</summary>
-    public static string GenerateWebMainJs() =>
-        """
-        import { dotnet } from './_framework/dotnet.js';
+    public static string GenerateWebMainJs(bool includeTextWasm = true, bool threads = false)
+    {
+        if (threads)
+        {
+            return """
+                const errorBox = document.querySelector('#error');
+                const showError = (message) => {
+                  if (!(errorBox instanceof HTMLElement)) return;
+                  errorBox.hidden = false;
+                  errorBox.textContent = message;
+                };
 
-        const errorBox = document.querySelector('#error');
-        const showError = (message) => {
-          if (!(errorBox instanceof HTMLElement)) return;
-          errorBox.hidden = false;
-          errorBox.textContent = message;
-        };
+                try {
+                  if (!globalThis.crossOriginIsolated) {
+                    throw new Error('Threaded Web builds require Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp headers.');
+                  }
+                  const canvas = document.querySelector('#icicle-canvas');
+                  if (!(canvas instanceof HTMLCanvasElement)) {
+                    throw new Error('Canvas "#icicle-canvas" was not found.');
+                  }
+                  if (typeof canvas.transferControlToOffscreen !== 'function') {
+                    throw new Error('OffscreenCanvas transferControlToOffscreen is not supported by this browser.');
+                  }
+                  if (canvas.getAttribute('tabindex') === null) {
+                    canvas.setAttribute('tabindex', '0');
+                  }
 
-        try {
-          const { getAssemblyExports, getConfig } = await dotnet.create();
-          const config = getConfig();
-          const exports = await getAssemblyExports(config.mainAssemblyName);
-          const rootUrl = new URL('./', import.meta.url).href;
-          const bridgeUrl = new URL('./icicle-browser.js', import.meta.url).href;
-          const textWasmUrl = new URL('./icicle-text.wasm', import.meta.url).href;
-          await exports.Icicle.Published.Web.WebBoot.BootAsync(bridgeUrl, textWasmUrl, rootUrl);
-        } catch (err) {
-          const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-          showError(message);
-          console.error('[icicle] web boot failed:', err);
+                  const initRect = canvas.getBoundingClientRect();
+                  const dpr = globalThis.devicePixelRatio || 1;
+                  const shownWidth = initRect.width || canvas.clientWidth || globalThis.innerWidth || 1;
+                  const shownHeight = initRect.height || canvas.clientHeight || globalThis.innerHeight || 1;
+                  const width = Math.max(1, Math.round(shownWidth * dpr));
+                  const height = Math.max(1, Math.round(shownHeight * dpr));
+                  canvas.width = width;
+                  canvas.height = height;
+                  const offscreen = canvas.transferControlToOffscreen();
+
+                  const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+                  worker.addEventListener('message', (ev) => {
+                    const data = ev.data;
+                    if (data && data.type === 'icicle:error') {
+                      showError(data.message || 'Worker boot failed.');
+                      console.error('[icicle] web worker failed:', data.message);
+                    }
+                  });
+                  worker.addEventListener('error', (ev) => {
+                    showError(ev.message || 'Worker failed to start.');
+                    console.error('[icicle] web worker error:', ev);
+                  });
+                  worker.addEventListener('messageerror', () => {
+                    showError('Failed to deserialize message from worker.');
+                  });
+
+                  // Workers do not inherit the document importmap, so resolve fingerprinted dotnet.js here.
+                  const dotnetUrl = typeof import.meta.resolve === 'function'
+                    ? import.meta.resolve('./_framework/dotnet.js')
+                    : new URL('./_framework/dotnet.js', import.meta.url).href;
+                  worker.postMessage(
+                    { type: 'icicle:offscreen-canvas', windowId: 'main', canvas: offscreen, width, height, shownWidth, shownHeight, dpr, dotnetUrl },
+                    [offscreen],
+                  );
+
+                  const sendResize = (sw, sh) => {
+                    const nextDpr = globalThis.devicePixelRatio || 1;
+                    const nextSw = sw || canvas.clientWidth || 0;
+                    const nextSh = sh || canvas.clientHeight || 0;
+                    if (nextSw <= 0 || nextSh <= 0) return;
+                    worker.postMessage({
+                      type: 'icicle:offscreen-canvas',
+                      windowId: 'main',
+                      resize: true,
+                      width: Math.max(1, Math.round(nextSw * nextDpr)),
+                      height: Math.max(1, Math.round(nextSh * nextDpr)),
+                      shownWidth: nextSw,
+                      shownHeight: nextSh,
+                      dpr: nextDpr,
+                    });
+                  };
+                  if (typeof ResizeObserver === 'function') {
+                    new ResizeObserver((entries) => {
+                      const box = entries[0]?.contentRect;
+                      if (box) sendResize(box.width, box.height);
+                    }).observe(canvas);
+                  }
+                  globalThis.addEventListener('resize', () => {
+                    const r = canvas.getBoundingClientRect();
+                    sendResize(r.width, r.height);
+                  }, { passive: true });
+
+                  const forwardPointer = (type) => (e) => {
+                    if (type === 'pointerdown') {
+                      canvas.focus({ preventScroll: true });
+                      try { canvas.setPointerCapture(e.pointerId); } catch {}
+                    }
+                    const r = canvas.getBoundingClientRect();
+                    worker.postMessage({
+                      type: 'icicle:input',
+                      windowId: 'main',
+                      event: {
+                        type,
+                        pointerId: e.pointerId,
+                        clientX: e.clientX - r.left,
+                        clientY: e.clientY - r.top,
+                        button: e.button,
+                        buttons: e.buttons,
+                        movementX: e.movementX,
+                        movementY: e.movementY,
+                        shiftKey: e.shiftKey,
+                        ctrlKey: e.ctrlKey,
+                        altKey: e.altKey,
+                        metaKey: e.metaKey,
+                      },
+                    });
+                  };
+                  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+                    canvas.addEventListener(type, forwardPointer(type));
+                  }
+                  canvas.addEventListener('wheel', (e) => {
+                    const r = canvas.getBoundingClientRect();
+                    worker.postMessage({
+                      type: 'icicle:input',
+                      windowId: 'main',
+                      event: {
+                        type: 'wheel',
+                        clientX: e.clientX - r.left,
+                        clientY: e.clientY - r.top,
+                        deltaX: e.deltaX,
+                        deltaY: e.deltaY,
+                        deltaMode: e.deltaMode,
+                        shiftKey: e.shiftKey,
+                        ctrlKey: e.ctrlKey,
+                        altKey: e.altKey,
+                        metaKey: e.metaKey,
+                      },
+                    });
+                  }, { passive: true });
+                  const forwardKey = (type) => (e) => {
+                    worker.postMessage({
+                      type: 'icicle:input',
+                      windowId: 'main',
+                      event: {
+                        type,
+                        code: e.code,
+                        key: e.key,
+                        repeat: e.repeat,
+                        isComposing: e.isComposing,
+                        keyCode: e.keyCode,
+                        shiftKey: e.shiftKey,
+                        ctrlKey: e.ctrlKey,
+                        altKey: e.altKey,
+                        metaKey: e.metaKey,
+                      },
+                    });
+                  };
+                  canvas.addEventListener('keydown', forwardKey('keydown'));
+                  canvas.addEventListener('keyup', forwardKey('keyup'));
+                  globalThis.addEventListener('blur', () => {
+                    worker.postMessage({ type: 'icicle:input', windowId: 'main', event: { type: 'blur' } });
+                  });
+                } catch (err) {
+                  const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+                  showError(message);
+                  console.error('[icicle] web boot failed:', err);
+                }
+                """;
         }
-        """;
+
+        var textLine = includeTextWasm
+            ? "  const textWasmUrl = new URL('./icicle-text.wasm', import.meta.url).href;\n"
+            : string.Empty;
+        var bootCall = includeTextWasm
+            ? "await exports.Icicle.Published.Web.WebBoot.BootAsync(bridgeUrl, textWasmUrl, rootUrl);"
+            : "await exports.Icicle.Published.Web.WebBoot.BootAsync(bridgeUrl, rootUrl);";
+        return $$"""
+            import { dotnet } from './_framework/dotnet.js';
+
+            const errorBox = document.querySelector('#error');
+            const showError = (message) => {
+              if (!(errorBox instanceof HTMLElement)) return;
+              errorBox.hidden = false;
+              errorBox.textContent = message;
+            };
+
+            try {
+              const { getAssemblyExports, getConfig } = await dotnet.create();
+              const config = getConfig();
+              const exports = await getAssemblyExports(config.mainAssemblyName);
+              const rootUrl = new URL('./', import.meta.url).href;
+              const bridgeUrl = new URL('./icicle-browser.js', import.meta.url).href;
+            {{textLine}}  {{bootCall}}
+            } catch (err) {
+              const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+              showError(message);
+              console.error('[icicle] web boot failed:', err);
+            }
+            """;
+    }
+
+    /// <summary>Generates the Dedicated Worker ES module entry point for threaded Web bundles.</summary>
+    public static string GenerateWebWorkerJs(bool includeTextWasm = true)
+    {
+        var textLine = includeTextWasm
+            ? "  const textWasmUrl = new URL('./icicle-text.wasm', import.meta.url).href;\n"
+            : string.Empty;
+        var bootCall = includeTextWasm
+            ? "await exports.Icicle.Published.Web.WebBoot.BootAsync(bridgeUrl, textWasmUrl, rootUrl);"
+            : "await exports.Icicle.Published.Web.WebBoot.BootAsync(bridgeUrl, rootUrl);";
+        return $$"""
+            import { attachWorkerCanvasHost, registerOffscreenCanvas } from './icicle-browser.js';
+
+            const reportError = (err) => {
+              const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+              self.postMessage({ type: 'icicle:error', message });
+              console.error('[icicle] web worker boot failed:', err);
+            };
+
+            self.addEventListener('unhandledrejection', (ev) => reportError(ev.reason));
+            attachWorkerCanvasHost('main');
+
+            const waitForCanvas = () => new Promise((resolve) => {
+              const onInit = (ev) => {
+                const data = ev?.data;
+                if (!data || data.type !== 'icicle:offscreen-canvas' || !data.canvas) return;
+                self.removeEventListener('message', onInit);
+                resolve(data);
+              };
+              self.addEventListener('message', onInit);
+            });
+
+            try {
+              const init = await waitForCanvas();
+              registerOffscreenCanvas(String(init.windowId || 'main'), init.canvas, init);
+              self.postMessage({ type: 'icicle:status', status: 'booting' });
+
+              // Marks this Dedicated Worker as the Mono runtime host instead of a spawned pthread worker.
+              globalThis.dotnetSidecar = true;
+              const dotnetUrl = init.dotnetUrl || new URL('./_framework/dotnet.js', import.meta.url).href;
+              const { dotnet } = await import(dotnetUrl);
+              // Dedicated Workers permit Atomics.wait and synchronous rAF/resize callbacks.
+              const { getAssemblyExports, getConfig } = await dotnet
+                .withConfig({ jsThreadBlockingMode: 'DangerousAllowBlockingWait' })
+                .create();
+              const config = getConfig();
+              const exports = await getAssemblyExports(config.mainAssemblyName);
+              const rootUrl = new URL('./', import.meta.url).href;
+              const bridgeUrl = new URL('./icicle-browser.js', import.meta.url).href;
+            {{textLine}}  {{bootCall}}
+              self.postMessage({ type: 'icicle:ready' });
+            } catch (err) {
+              reportError(err);
+            }
+            """;
+    }
 
     /// <summary>Publishes a Project as a standalone Desktop or static Web bundle, cleaning temporary directories in all paths.</summary>
     public static Task<PublishProjectResult> PublishProjectAsync(
@@ -1012,11 +1244,6 @@ public static partial class Publish
             Path.Combine("Src", "Icicle.Host.Browser", "wwwroot", "icicle-browser.js"))
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate icicle-browser.js in the repository.");
 
-        var textWasm = FindWebAsset(repoRoot,
-            Path.Combine("Native", "Wasm", "icicle-text.wasm"),
-            Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-text.wasm"))
-            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-text.wasm in the repository.");
-
         var runner = options.RunProcess ?? RunProcessAsync;
         var extraPlugins = options.ExtraPlugins ?? CliEnginePlugins.OfflineAssets;
 
@@ -1062,17 +1289,33 @@ public static partial class Publish
                             ct).ConfigureAwait(false);
                     }
 
-                    await File.WriteAllTextAsync(
-                        Path.Combine(wwwroot, "main.js"),
-                        GenerateWebMainJs(),
-                        Utf8NoBom,
-                        ct).ConfigureAwait(false);
-                    File.Copy(browserJs, Path.Combine(wwwroot, "icicle-browser.js"), overwrite: true);
-                    File.Copy(textWasm, Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
-
                     var profile = options.ResolveProfile();
                     var assetsDir = Path.Combine(stage.ProjectDir, stage.Opened.Manifest.AssetsDir);
                     var features = DetectFeatures(sources, assetsDir, includeImporters: !stage.ShouldBake, includeFonts: options.IncludeFonts);
+                    var includeText = features.Ui || features.Fonts;
+
+                    await File.WriteAllTextAsync(
+                        Path.Combine(wwwroot, "main.js"),
+                        GenerateWebMainJs(includeText, options.Threads),
+                        Utf8NoBom,
+                        ct).ConfigureAwait(false);
+                    if (options.Threads)
+                    {
+                        await File.WriteAllTextAsync(
+                            Path.Combine(wwwroot, "worker.js"),
+                            GenerateWebWorkerJs(includeText),
+                            Utf8NoBom,
+                            ct).ConfigureAwait(false);
+                    }
+                    File.Copy(browserJs, Path.Combine(wwwroot, "icicle-browser.js"), overwrite: true);
+                    if (includeText)
+                    {
+                        var textWasm = FindWebAsset(repoRoot,
+                            Path.Combine("Native", "Wasm", "icicle-text.wasm"),
+                            Path.Combine("Src", "Icicle.WebRunner", "wwwroot", "icicle-text.wasm"))
+                            ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate Native/Wasm/icicle-text.wasm in the repository.");
+                        File.Copy(textWasm, Path.Combine(wwwroot, "icicle-text.wasm"), overwrite: true);
+                    }
 
                     await File.WriteAllTextAsync(
                         csprojPath,
@@ -1115,6 +1358,16 @@ public static partial class Publish
                     var publishedWwwroot = Path.Combine(publishOut, "wwwroot");
                     if (Directory.Exists(publishedWwwroot))
                         CopyDirectoryRecursive(publishedWwwroot, stage.OutputDir, ct);
+                    if (!includeText)
+                    {
+                        foreach (var file in new[] { "icicle-text.wasm", "icicle-text.wasm.br", "icicle-text.wasm.gz" })
+                            File.Delete(Path.Combine(stage.OutputDir, file));
+                    }
+                    if (!options.Threads)
+                    {
+                        foreach (var file in new[] { "worker.js", "worker.js.br", "worker.js.gz" })
+                            File.Delete(Path.Combine(stage.OutputDir, file));
+                    }
 
                     File.Copy(
                         Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),

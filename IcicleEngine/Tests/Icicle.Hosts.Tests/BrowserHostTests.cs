@@ -1012,6 +1012,154 @@ public sealed class BrowserHostTests
         Assert.Equal(longText, Assert.IsType<TextInputEvent>(Assert.Single(grown)).Text);
     }
 
+    [Fact]
+    public async Task BrowserGpuTextureCachesDefaultViewIgnoresExternalDisposeAndReleasesOnParentDispose()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+        using var device = await adapter.RequestDeviceAsync();
+
+        var tex = device.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "cached-tex",
+            Size = new GpuExtent3D(16, 16, 1),
+            MipLevelCount = 3,
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.TextureBinding,
+            ViewFormats = [GpuTextureFormat.Rgba8UnormSrgb],
+        });
+        var texHandle = bridge.LastCreatedTextureHandle;
+
+        var defaultView = tex.CreateView();
+        var explicitDefaultView = tex.CreateView(new GpuTextureViewDescriptor());
+        Assert.Same(defaultView, explicitDefaultView);
+        var defaultViewCall = Assert.Single(bridge.CreatedTextureViewCalls);
+        Assert.Equal(texHandle, defaultViewCall.TextureHandle);
+
+        // External Dispose() on cached default view must be a safe no-op.
+        defaultView.Dispose();
+        explicitDefaultView.Dispose();
+        Assert.DoesNotContain(defaultViewCall.ViewHandle, bridge.ReleasedHandles);
+        Assert.Same(defaultView, tex.CreateView());
+        Assert.Single(bridge.CreatedTextureViewCalls);
+
+        // Non-default descriptors allocate independent views released on their own Dispose().
+        var fmtView = tex.CreateView(new GpuTextureViewDescriptor { Format = GpuTextureFormat.Rgba8UnormSrgb });
+        var mipView = tex.CreateView(new GpuTextureViewDescriptor { BaseMipLevel = 1, MipLevelCount = 1 });
+        var aspectView = tex.CreateView(new GpuTextureViewDescriptor { Aspect = GpuTextureAspect.DepthOnly });
+        var labeledView = tex.CreateView(new GpuTextureViewDescriptor { Label = "custom" });
+        Assert.Equal(5, bridge.CreatedTextureViewCalls.Count);
+        Assert.NotSame(defaultView, fmtView);
+        Assert.NotSame(defaultView, mipView);
+        Assert.NotSame(defaultView, aspectView);
+        Assert.NotSame(defaultView, labeledView);
+        Assert.NotSame(fmtView, mipView);
+
+        var nonDefaultHandles = bridge.CreatedTextureViewCalls.Skip(1).Select(static c => c.ViewHandle).ToArray();
+        fmtView.Dispose();
+        mipView.Dispose();
+        aspectView.Dispose();
+        labeledView.Dispose();
+        foreach (var h in nonDefaultHandles)
+            Assert.Contains(h, bridge.ReleasedHandles);
+        Assert.DoesNotContain(defaultViewCall.ViewHandle, bridge.ReleasedHandles);
+
+        // Disposing parent texture finally releases the cached default view (once).
+        tex.Dispose();
+        tex.Dispose();
+        Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == defaultViewCall.ViewHandle));
+        Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == texHandle));
+        Assert.Throws<ObjectDisposedException>(() => tex.CreateView());
+
+        // Destroying a texture also releases its cached default view.
+        using var destroyedTex = device.CreateTexture(new GpuTextureDescriptor
+        {
+            Size = new GpuExtent3D(4, 4, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.TextureBinding,
+        });
+        _ = destroyedTex.CreateView();
+        var destroyedDefaultHandle = bridge.CreatedTextureViewCalls[^1].ViewHandle;
+        destroyedTex.Destroy();
+        Assert.Contains(destroyedDefaultHandle, bridge.ReleasedHandles);
+    }
+
+    [Fact]
+    public async Task BrowserGpuPipelinesCacheBindGroupLayoutsIgnoreExternalDisposeAndReleaseOnParentDispose()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+        using var device = await adapter.RequestDeviceAsync();
+        using var shader = device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "s", Code = "@compute @workgroup_size(1) fn cs() {}" });
+
+        var cPipe = device.CreateComputePipeline(new GpuComputePipelineDescriptor
+        {
+            Label = "cp",
+            Compute = new GpuProgrammableStage { Module = shader, EntryPoint = "cs" },
+        });
+        var cPipeHandle = bridge.LastCreatedComputePipelineHandle;
+
+        var c0a = cPipe.GetBindGroupLayout(0);
+        var c0b = cPipe.GetBindGroupLayout(0);
+        var c5 = cPipe.GetBindGroupLayout(5);
+        Assert.Same(c0a, c0b);
+        Assert.NotSame(c0a, c5);
+        Assert.Equal(2, bridge.PipelineBindGroupLayoutCalls.Count);
+        var c0Handle = bridge.PipelineBindGroupLayoutCalls[0].BglHandle;
+        var c5Handle = bridge.PipelineBindGroupLayoutCalls[1].BglHandle;
+
+        c0a.Dispose();
+        c5.Dispose();
+        Assert.DoesNotContain(c0Handle, bridge.ReleasedHandles);
+        Assert.DoesNotContain(c5Handle, bridge.ReleasedHandles);
+        Assert.Same(c0a, cPipe.GetBindGroupLayout(0));
+        Assert.Same(c5, cPipe.GetBindGroupLayout(5));
+
+        var c64 = cPipe.GetBindGroupLayout(64);
+        var c64Handle = bridge.PipelineBindGroupLayoutCalls[^1].BglHandle;
+        c64.Dispose();
+        Assert.Contains(c64Handle, bridge.ReleasedHandles);
+
+        cPipe.Dispose();
+        cPipe.Dispose();
+        Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == c0Handle));
+        Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == c5Handle));
+        Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == cPipeHandle));
+
+        var rPipe = device.CreateRenderPipeline(new GpuRenderPipelineDescriptor
+        {
+            Label = "rp",
+            Vertex = new GpuVertexState { Module = shader, EntryPoint = "vs" },
+        });
+        var rPipeHandle = bridge.LastCreatedRenderPipelineHandle;
+        var beforeRenderCalls = bridge.PipelineBindGroupLayoutCalls.Count;
+
+        var r0a = rPipe.GetBindGroupLayout(0);
+        var r0b = rPipe.GetBindGroupLayout(0);
+        var r2 = rPipe.GetBindGroupLayout(2);
+        Assert.Same(r0a, r0b);
+        Assert.NotSame(r0a, r2);
+        Assert.Equal(beforeRenderCalls + 2, bridge.PipelineBindGroupLayoutCalls.Count);
+        var r0Handle = bridge.PipelineBindGroupLayoutCalls[beforeRenderCalls].BglHandle;
+        var r2Handle = bridge.PipelineBindGroupLayoutCalls[beforeRenderCalls + 1].BglHandle;
+
+        r0a.Dispose();
+        r2.Dispose();
+        Assert.DoesNotContain(r0Handle, bridge.ReleasedHandles);
+        Assert.DoesNotContain(r2Handle, bridge.ReleasedHandles);
+        Assert.Same(r0a, rPipe.GetBindGroupLayout(0));
+
+        rPipe.Dispose();
+        rPipe.Dispose();
+        Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == r0Handle));
+        Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == r2Handle));
+        Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == rPipeHandle));
+    }
+
     private sealed class TogglePacing : IFramePacing
     {
         public bool IsReady { get; set; }
@@ -1037,7 +1185,13 @@ public sealed class BrowserHostTests
         public byte[] LastWrittenMappedRange { get; private set; } = [];
         public byte[] MappedReadData { get; set; } = [];
         public string LastTextureJson { get; private set; } = string.Empty;
+        public int LastCreatedTextureHandle { get; private set; }
+        public int LastCreatedComputePipelineHandle { get; private set; }
+        public int LastCreatedRenderPipelineHandle { get; private set; }
         public string LastRenderPipelineJson { get; private set; } = string.Empty;
+        public List<int> ReleasedHandles { get; } = [];
+        public List<(int TextureHandle, string DescriptorJson, int ViewHandle)> CreatedTextureViewCalls { get; } = [];
+        public List<(int PipelineHandle, int Index, int BglHandle)> PipelineBindGroupLayoutCalls { get; } = [];
         public List<string> PendingGpuErrors { get; } = [];
         public bool ThrowPipelineError { get; set; }
         public bool ReturnNullAdapter { get; set; }
@@ -1134,7 +1288,7 @@ public sealed class BrowserHostTests
             Task.FromResult("""{"type":"validation","message":"bad call"}""");
         public void GpuDeviceDestroy(int deviceHandle) { }
         public void GpuSetLabel(int handle, string label) { }
-        public void GpuRelease(int handle) { }
+        public void GpuRelease(int handle) => ReleasedHandles.Add(handle);
 
         public int GpuDeviceCreateBuffer(int deviceHandle, double size, double usage, bool mappedAtCreation, string label) => _nextHandle++;
         public Task GpuBufferMapAsync(int bufferHandle, double mode, double offset, double size) =>
@@ -1149,9 +1303,14 @@ public sealed class BrowserHostTests
         public int GpuDeviceCreateTexture(int deviceHandle, string descriptorJson)
         {
             LastTextureJson = descriptorJson;
-            return _nextHandle++;
+            return LastCreatedTextureHandle = _nextHandle++;
         }
-        public int GpuTextureCreateView(int textureHandle, string descriptorJson) => _nextHandle++;
+        public int GpuTextureCreateView(int textureHandle, string descriptorJson)
+        {
+            var viewHandle = _nextHandle++;
+            CreatedTextureViewCalls.Add((textureHandle, descriptorJson, viewHandle));
+            return viewHandle;
+        }
         public void GpuTextureDestroy(int textureHandle) { }
         public int GpuDeviceCreateSampler(int deviceHandle, string descriptorJson) => _nextHandle++;
         public int GpuDeviceCreateBindGroupLayout(int deviceHandle, string descriptorJson) => _nextHandle++;
@@ -1163,23 +1322,28 @@ public sealed class BrowserHostTests
         public int GpuDeviceCreateComputePipeline(int deviceHandle, string descriptorJson)
         {
             if (ThrowPipelineError) throw new InvalidOperationException("ICICLE_PIPELINE_ERROR:validation:invalid wgsl");
-            return _nextHandle++;
+            return LastCreatedComputePipelineHandle = _nextHandle++;
         }
         public Task<int> GpuDeviceCreateComputePipelineAsync(int deviceHandle, string descriptorJson) =>
             ThrowPipelineError
                 ? Task.FromException<int>(new InvalidOperationException("ICICLE_PIPELINE_ERROR:validation:invalid wgsl"))
-                : Task.FromResult(_nextHandle++);
+                : Task.FromResult(LastCreatedComputePipelineHandle = _nextHandle++);
         public int GpuDeviceCreateRenderPipeline(int deviceHandle, string descriptorJson)
         {
             LastRenderPipelineJson = descriptorJson;
-            return _nextHandle++;
+            return LastCreatedRenderPipelineHandle = _nextHandle++;
         }
         public Task<int> GpuDeviceCreateRenderPipelineAsync(int deviceHandle, string descriptorJson)
         {
             LastRenderPipelineJson = descriptorJson;
-            return Task.FromResult(_nextHandle++);
+            return Task.FromResult(LastCreatedRenderPipelineHandle = _nextHandle++);
         }
-        public int GpuPipelineGetBindGroupLayout(int pipelineHandle, int index) => _nextHandle++;
+        public int GpuPipelineGetBindGroupLayout(int pipelineHandle, int index)
+        {
+            var bglHandle = _nextHandle++;
+            PipelineBindGroupLayoutCalls.Add((pipelineHandle, index, bglHandle));
+            return bglHandle;
+        }
         public int GpuDeviceCreateQuerySet(int deviceHandle, string type, int count, string label) => _nextHandle++;
         public void GpuQuerySetDestroy(int querySetHandle) { }
         public int GpuDeviceCreateRenderBundleEncoder(int deviceHandle, string descriptorJson) => _nextHandle++;

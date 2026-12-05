@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -404,7 +405,9 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "index.html")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "main.js")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "icicle-browser.js")));
-        Assert.True(File.Exists(Path.Combine(result.OutputDir, "icicle-text.wasm")));
+        Assert.False(File.Exists(Path.Combine(result.OutputDir, "icicle-text.wasm")));
+        Assert.False(File.Exists(Path.Combine(result.OutputDir, "icicle-text.wasm.br")));
+        Assert.False(File.Exists(Path.Combine(result.OutputDir, "icicle-text.wasm.gz")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "_framework", "dotnet.js")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "project.icicle")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "baked", "manifest.json")));
@@ -426,6 +429,209 @@ public sealed class PreviewAndPublishTests : IDisposable
             Bake = false,
         }));
         Assert.Equal(IcicleErrorCodes.InvalidInput, noBakeErr.Code);
+    }
+
+    [Fact]
+    public async Task PublishWebSkipsTextWasmWithoutUiOrFontsAndIncludesWhenRequested()
+    {
+        var leanProj = CreateMinimalCSharpProject("web-no-text");
+        var leanOut = Path.Combine(_tempRoot, "out-no-text");
+        string? leanProgram = null;
+        bool stagedTextWasmForLean = false;
+
+        var leanRes = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = leanProj,
+            Target = PublishTarget.Web,
+            OutDir = leanOut,
+            Name = "lean-web",
+            Bake = true,
+            Profile = PublishProfile.Fast,
+            RunProcess = async (_, args, workDir, ct) =>
+            {
+                leanProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
+                stagedTextWasmForLean = File.Exists(Path.Combine(workDir, "wwwroot", "icicle-text.wasm"));
+                var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot");
+                Directory.CreateDirectory(Path.Combine(pubWww, "_framework"));
+                await File.WriteAllTextAsync(Path.Combine(pubWww, "_framework", "dotnet.js"), "export const dotnet = {};", ct);
+                // Simulate stale cached precompressed text artifacts from a prior run.
+                await File.WriteAllBytesAsync(Path.Combine(pubWww, "icicle-text.wasm"), [0x00, 0x61, 0x73, 0x6d], ct);
+                await File.WriteAllBytesAsync(Path.Combine(pubWww, "icicle-text.wasm.br"), [1, 2], ct);
+                await File.WriteAllBytesAsync(Path.Combine(pubWww, "icicle-text.wasm.gz"), [3, 4], ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+
+        Assert.False(stagedTextWasmForLean);
+        Assert.False(File.Exists(Path.Combine(leanRes.OutputDir, "icicle-text.wasm")));
+        Assert.False(File.Exists(Path.Combine(leanRes.OutputDir, "icicle-text.wasm.br")));
+        Assert.False(File.Exists(Path.Combine(leanRes.OutputDir, "icicle-text.wasm.gz")));
+        Assert.DoesNotContain("BrowserTextBackend.LoadAsync", leanProgram!);
+        Assert.DoesNotContain("icicle-text.wasm", await File.ReadAllTextAsync(Path.Combine(leanRes.OutputDir, "main.js")));
+
+        // IncludeFonts = true keeps icicle-text.wasm and loads BrowserTextBackend.
+        var fontsOut = Path.Combine(_tempRoot, "out-with-fonts");
+        string? fontsProgram = null;
+        var fontsRes = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = leanProj,
+            Target = PublishTarget.Web,
+            OutDir = fontsOut,
+            Name = "fonts-web",
+            Bake = true,
+            Profile = PublishProfile.Fast,
+            IncludeFonts = true,
+            RunProcess = async (_, args, workDir, ct) =>
+            {
+                fontsProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
+                var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot");
+                Directory.CreateDirectory(Path.Combine(pubWww, "_framework"));
+                await File.WriteAllTextAsync(Path.Combine(pubWww, "_framework", "dotnet.js"), "export const dotnet = {};", ct);
+                await File.WriteAllBytesAsync(Path.Combine(pubWww, "icicle-text.wasm.br"), [1, 2], ct);
+                await File.WriteAllBytesAsync(Path.Combine(pubWww, "icicle-text.wasm.gz"), [3, 4], ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+
+        Assert.True(File.Exists(Path.Combine(fontsRes.OutputDir, "icicle-text.wasm")));
+        Assert.True(File.Exists(Path.Combine(fontsRes.OutputDir, "icicle-text.wasm.br")));
+        Assert.True(File.Exists(Path.Combine(fontsRes.OutputDir, "icicle-text.wasm.gz")));
+        Assert.Contains("BrowserTextBackend.LoadAsync", fontsProgram!);
+        Assert.Contains("BuiltInFonts.Register();", fontsProgram!);
+        Assert.Contains("icicle-text.wasm", await File.ReadAllTextAsync(Path.Combine(fontsRes.OutputDir, "main.js")));
+
+        // UI usage also enables icicle-text.wasm without explicit IncludeFonts.
+        var uiProj = CreateMinimalCSharpProject("web-with-ui");
+        await File.WriteAllTextAsync(Path.Combine(uiProj, "src", "SampleGame.cs"), """
+            using Icicle.Core;
+            using Icicle.UI;
+            public static class SampleGame
+            {
+                public static IPlugin CreatePlugin() => new PluginDefinition("game.ui");
+            }
+            """);
+        string? uiProgram = null;
+        var uiRes = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = uiProj,
+            Target = PublishTarget.Web,
+            OutDir = Path.Combine(_tempRoot, "out-with-ui"),
+            Name = "ui-web",
+            Bake = true,
+            Profile = PublishProfile.Fast,
+            RunProcess = async (_, args, workDir, ct) =>
+            {
+                uiProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
+                var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot", "_framework");
+                Directory.CreateDirectory(pubWww);
+                await File.WriteAllTextAsync(Path.Combine(pubWww, "dotnet.js"), "export const dotnet = {};", ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+
+        Assert.True(File.Exists(Path.Combine(uiRes.OutputDir, "icicle-text.wasm")));
+        Assert.Contains("BrowserTextBackend.LoadAsync", uiProgram!);
+        Assert.Contains("icicle-text.wasm", await File.ReadAllTextAsync(Path.Combine(uiRes.OutputDir, "main.js")));
+    }
+
+    [Fact]
+    public async Task PublishWebThreadsGeneratesWorkerAndOffscreenCanvasBootstrap()
+    {
+        var projDir = CreateMinimalCSharpProject("web-threads");
+        string? capturedCsproj = null;
+        IReadOnlyList<string>? capturedArgs = null;
+
+        var threadedRes = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = PublishTarget.Web,
+            OutDir = Path.Combine(_tempRoot, "out-threads"),
+            Name = "mt-demo",
+            Bake = true,
+            Profile = PublishProfile.Fast,
+            Threads = true,
+            RunProcess = async (_, args, _, ct) =>
+            {
+                capturedArgs = args;
+                capturedCsproj = await File.ReadAllTextAsync(args[1], ct);
+                var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot", "_framework");
+                Directory.CreateDirectory(pubWww);
+                await File.WriteAllTextAsync(Path.Combine(pubWww, "dotnet.js"), "export const dotnet = {};", ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+
+        Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", capturedCsproj!);
+        Assert.Contains($"-p:ArtifactsPath={Path.Combine(projDir, ".icicle", "publish-cache", "web-mt-fast")}", capturedArgs!);
+        Assert.False(File.Exists(Path.Combine(threadedRes.OutputDir, "icicle-text.wasm")));
+
+        var mainJsPath = Path.Combine(threadedRes.OutputDir, "main.js");
+        var workerJsPath = Path.Combine(threadedRes.OutputDir, "worker.js");
+        Assert.True(File.Exists(mainJsPath));
+        Assert.True(File.Exists(workerJsPath));
+
+        var mainJs = await File.ReadAllTextAsync(mainJsPath);
+        Assert.Contains("transferControlToOffscreen", mainJs);
+        Assert.Contains("./worker.js", mainJs);
+        Assert.Contains("type: 'module'", mainJs);
+        Assert.Contains("[offscreen]", mainJs);
+        Assert.Contains("ResizeObserver", mainJs);
+        foreach (var ev in new[] { "pointerdown", "pointermove", "pointerup", "pointercancel", "wheel", "keydown", "keyup" })
+            Assert.Contains(ev, mainJs);
+        Assert.Contains("icicle:error", mainJs);
+        Assert.DoesNotContain("import { dotnet }", mainJs);
+        Assert.Contains("import.meta.resolve('./_framework/dotnet.js')", mainJs);
+
+        var workerJs = await File.ReadAllTextAsync(workerJsPath);
+        Assert.Contains("./icicle-browser.js", workerJs);
+        Assert.Contains("attachWorkerCanvasHost", workerJs);
+        Assert.Contains("registerOffscreenCanvas", workerJs);
+        Assert.Contains("./_framework/dotnet.js", workerJs);
+        Assert.Contains("init.dotnetUrl", workerJs);
+        var sidecarIdx = workerJs.IndexOf("dotnetSidecar", StringComparison.Ordinal);
+        var importIdx = workerJs.IndexOf("await import(dotnetUrl)", StringComparison.Ordinal);
+        Assert.True(sidecarIdx >= 0 && importIdx > sidecarIdx, "globalThis.dotnetSidecar must be set before importing dotnet.js in a Dedicated Worker.");
+        Assert.Contains("DangerousAllowBlockingWait", workerJs);
+        Assert.Contains("icicle:ready", workerJs);
+        Assert.Contains("icicle:error", workerJs);
+        Assert.DoesNotContain("document.", workerJs);
+        Assert.DoesNotContain("window.", workerJs);
+        Assert.DoesNotContain("icicle-text.wasm", workerJs);
+
+        var workerWithText = Publish.GenerateWebWorkerJs(includeTextWasm: true);
+        Assert.Contains("icicle-text.wasm", workerWithText);
+        Assert.Contains("BootAsync(bridgeUrl, textWasmUrl, rootUrl)", workerWithText);
+
+        await AssertJsModuleSyntaxAsync("main-single.mjs", Publish.GenerateWebMainJs(includeTextWasm: false, threads: false));
+        await AssertJsModuleSyntaxAsync("main-single-text.mjs", Publish.GenerateWebMainJs(includeTextWasm: true, threads: false));
+        await AssertJsModuleSyntaxAsync("main-threads.mjs", mainJs);
+        await AssertJsModuleSyntaxAsync("worker-notext.mjs", workerJs);
+        await AssertJsModuleSyntaxAsync("worker-text.mjs", workerWithText);
+
+        // Single-threaded publish must not leave worker.js behind.
+        var singleRes = await Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = PublishTarget.Web,
+            OutDir = Path.Combine(_tempRoot, "out-single"),
+            Name = "st-demo",
+            Bake = true,
+            Profile = PublishProfile.Fast,
+            Threads = false,
+            RunProcess = async (_, args, _, ct) =>
+            {
+                var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot");
+                Directory.CreateDirectory(Path.Combine(pubWww, "_framework"));
+                await File.WriteAllTextAsync(Path.Combine(pubWww, "_framework", "dotnet.js"), "export const dotnet = {};", ct);
+                await File.WriteAllTextAsync(Path.Combine(pubWww, "worker.js"), "// stale", ct);
+                await File.WriteAllBytesAsync(Path.Combine(pubWww, "worker.js.br"), [1], ct);
+                await File.WriteAllBytesAsync(Path.Combine(pubWww, "worker.js.gz"), [2], ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+        Assert.False(File.Exists(Path.Combine(singleRes.OutputDir, "worker.js")));
+        Assert.False(File.Exists(Path.Combine(singleRes.OutputDir, "worker.js.br")));
+        Assert.False(File.Exists(Path.Combine(singleRes.OutputDir, "worker.js.gz")));
     }
 
     [Fact]
@@ -469,6 +675,39 @@ public sealed class PreviewAndPublishTests : IDisposable
             Target = PublishTarget.Web,
             OutDir = outDir,
         }));
+    }
+
+    private async Task AssertJsModuleSyntaxAsync(string fileName, string source)
+    {
+        var nodePath = FindEmscriptenNode();
+        if (nodePath is null) return;
+        var path = Path.Combine(_tempRoot, fileName);
+        await File.WriteAllTextAsync(path, source, Encoding.UTF8);
+        var psi = new ProcessStartInfo(nodePath) { UseShellExecute = false, RedirectStandardError = true };
+        psi.ArgumentList.Add("--check");
+        psi.ArgumentList.Add(path);
+        using var proc = Process.Start(psi)!;
+        var stderr = await proc.StandardError.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        Assert.True(proc.ExitCode == 0, $"node --check failed for {fileName}:\n{stderr}");
+    }
+
+    private static string? FindEmscriptenNode()
+    {
+        var dotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+        if (string.IsNullOrEmpty(dotnetRoot)) return null;
+        var packsDir = Path.Combine(dotnetRoot, "packs");
+        if (!Directory.Exists(packsDir)) return null;
+        var exe = OperatingSystem.IsWindows() ? "node.exe" : "node";
+        foreach (var pack in Directory.EnumerateDirectories(packsDir, "Microsoft.NET.Runtime.Emscripten.*.Node.*"))
+        {
+            foreach (var ver in Directory.EnumerateDirectories(pack))
+            {
+                var candidate = Path.Combine(ver, "tools", "bin", exe);
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        return null;
     }
 
     private string CreateMinimalCSharpProject(string folderName)

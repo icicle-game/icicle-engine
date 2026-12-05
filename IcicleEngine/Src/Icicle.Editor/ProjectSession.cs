@@ -65,7 +65,10 @@ public sealed record PublishProjectRequest(
     PublishTarget Target,
     string OutDir,
     string? Name = null,
-    bool? Bake = null);
+    bool? Bake = null,
+    string? Profile = null,
+    bool? Threads = null,
+    bool? IncludeFonts = null);
 
 /// <summary>Output written by <see cref="IProjectSession.PublishAsync"/>.</summary>
 public sealed record PublishProjectResult(
@@ -439,13 +442,16 @@ public sealed partial class ProjectController
                     ? os
                     : $"{openPath}/release";
                 bool? bake = obj is not null && JsonNodeHelpers.TryGetBool(obj["bake"], out var bk) ? bk : null;
+                string? profile = obj is not null && JsonNodeHelpers.TryGetString(obj["profile"], out var ps) ? ps : null;
+                bool? threads = obj is not null && JsonNodeHelpers.TryGetBool(obj["threads"], out var th) ? th : null;
+                bool? includeFonts = obj is not null && JsonNodeHelpers.TryGetBool(obj["includeFonts"], out var incF) ? incF : null;
 
                 _publishing = true;
                 ctx.Status(m => m.Format(I18nKeys.CommandsPublishing, ("name", name)));
                 _host.Rebuild();
                 try
                 {
-                    var result = await _host.Session.PublishAsync(new PublishProjectRequest(target, outDir, name, bake));
+                    var result = await _host.Session.PublishAsync(new PublishProjectRequest(target, outDir, name, bake, profile, threads, includeFonts));
                     _lastPublishedDir = result.OutputDir;
                     ctx.Status(m => m.Format(I18nKeys.CommandsPublished, ("name", name)));
                     ctx.Toast(new EditorToast(
@@ -496,6 +502,9 @@ public sealed partial class ProjectController
                     ["outDir"] = new JsonObject { ["type"] = "string" },
                     ["name"] = new JsonObject { ["type"] = "string" },
                     ["bake"] = new JsonObject { ["type"] = "boolean" },
+                    ["profile"] = new JsonObject { ["enum"] = JsonUtil.StringArray(["release", "fast"]) },
+                    ["threads"] = new JsonObject { ["type"] = "boolean" },
+                    ["includeFonts"] = new JsonObject { ["type"] = "boolean" },
                 },
                 ["additionalProperties"] = false,
             },

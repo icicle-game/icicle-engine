@@ -439,12 +439,38 @@ public sealed class SessionsAndAppearanceTests
         Assert.True(created.Ok);
         Assert.Equal("/home/dev/fresh", host.CurrentPath);
 
-        // Publish + reveal
+        // Publish + reveal (default optional args stay null for backward compatibility)
         var pub = await registry.RunAsync("project.publish", new JsonObject { ["target"] = "web", ["outDir"] = "/tmp/out", ["name"] = "fresh" });
         Assert.True(pub.Ok);
         Assert.Equal("web", pub.Result?["target"]?.GetValue<string>());
+        Assert.Null(session.Published[^1].Profile);
+        Assert.Null(session.Published[^1].Threads);
+        Assert.Null(session.Published[^1].IncludeFonts);
         Assert.True((await registry.RunAsync("project.reveal-published")).Ok);
         Assert.Equal(["/tmp/out"], session.Revealed);
+
+        // Publish forwards optional profile, threads, includeFonts and rejects unknown profile values
+        var pubOpts = await registry.RunAsync("project.publish", new JsonObject
+        {
+            ["target"] = "web",
+            ["outDir"] = "/tmp/out-mt",
+            ["name"] = "fresh",
+            ["profile"] = "fast",
+            ["threads"] = true,
+            ["includeFonts"] = true,
+        });
+        Assert.True(pubOpts.Ok);
+        Assert.Equal("fast", session.Published[^1].Profile);
+        Assert.True(session.Published[^1].Threads);
+        Assert.True(session.Published[^1].IncludeFonts);
+
+        var badProfile = await registry.RunAsync("project.publish", new JsonObject
+        {
+            ["target"] = "web",
+            ["outDir"] = "/tmp/out-bad",
+            ["profile"] = "turbo",
+        });
+        Assert.False(badProfile.Ok);
 
         // Remove recent & Start Screen build
         Assert.True((await registry.RunAsync("project.remove-recent", new JsonObject { ["path"] = "/home/dev/p0" })).Ok);

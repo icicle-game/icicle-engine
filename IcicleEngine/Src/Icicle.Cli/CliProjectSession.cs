@@ -223,6 +223,15 @@ public sealed class CliProjectSession : IProjectSession
         var cliTarget = request.Target == EditorPublishTarget.Web
             ? CliPublishTarget.Web
             : CliPublishTarget.Desktop;
+        PublishProfile? profile = request.Profile switch
+        {
+            null or "" => null,
+            "release" => PublishProfile.Release,
+            "fast" => PublishProfile.Fast,
+            var bad => throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Unknown publish profile \"{bad}\" (expected \"release\" or \"fast\")."),
+        };
         var res = await Publish.PublishProjectAsync(new PublishProjectOptions
         {
             ProjectDir = root,
@@ -230,6 +239,10 @@ public sealed class CliProjectSession : IProjectSession
             OutDir = Path.GetFullPath(Expand(request.OutDir)),
             Name = request.Name,
             Bake = request.Bake ?? true,
+            Aot = profile != PublishProfile.Fast,
+            Profile = profile,
+            Threads = request.Threads ?? false,
+            IncludeFonts = request.IncludeFonts ?? false,
             RepoRoot = _cliOptions?.RepoRoot,
             NativeBuildDir = _cliOptions?.NativeBuildDir,
             ExtraPlugins = _cliOptions?.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,

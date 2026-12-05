@@ -84,36 +84,69 @@ function decodeUtf8Slice(view, offset, length) {
 }
 
 const offscreenCanvases = new Map();
+const offscreenHints = new Map();
+let lastWorkerDpr = 0;
 
-export function registerOffscreenCanvas(id, canvas) {
+function applyOffscreenHint(id, hint) {
+  if (!hint) return;
+  const dpr = Number(hint.dpr || 0);
+  if (dpr > 0) lastWorkerDpr = dpr;
+  const prev = offscreenHints.get(id);
+  offscreenHints.set(id, {
+    shownWidth: Number(hint.shownWidth || prev?.shownWidth || 0),
+    shownHeight: Number(hint.shownHeight || prev?.shownHeight || 0),
+    dpr: dpr > 0 ? dpr : (prev?.dpr || 0),
+  });
+}
+
+export function registerOffscreenCanvas(id, canvas, hint) {
   if (!id || !canvas) return;
-  offscreenCanvases.set(String(id), canvas);
+  const key = String(id);
+  offscreenCanvases.set(key, canvas);
+  if (hint) {
+    if (hint.width > 0) canvas.width = hint.width | 0;
+    if (hint.height > 0) canvas.height = hint.height | 0;
+    applyOffscreenHint(key, hint);
+  }
 }
 
 export function unregisterOffscreenCanvas(id) {
   if (!id) return;
-  offscreenCanvases.delete(String(id));
+  const key = String(id);
+  offscreenCanvases.delete(key);
+  offscreenHints.delete(key);
 }
 
 export function attachWorkerCanvasHost(defaultWindowId = "main") {
   if (typeof globalThis.addEventListener !== "function") return () => {};
   const onMessage = (ev) => {
     const data = ev?.data;
-    if (!data || data.type !== "icicle:offscreen-canvas") return;
+    if (!data || typeof data !== "object") return;
     const id = String(data.windowId || defaultWindowId);
-    if (data.canvas) {
-      offscreenCanvases.set(id, data.canvas);
-      const entry = attachedCanvases.get(id);
-      if (entry && entry.canvas === data.canvas) {
-        updateCanvasMetricsFromHint(entry, data.shownWidth, data.shownHeight, data.dpr, true);
+    if (data.type === "icicle:offscreen-canvas") {
+      if (data.canvas) {
+        registerOffscreenCanvas(id, data.canvas, data);
+        const entry = attachedCanvases.get(id);
+        if (entry && entry.canvas === data.canvas) {
+          updateCanvasMetricsFromHint(entry, data.shownWidth, data.shownHeight, data.dpr, true);
+        }
+      } else if (data.resize) {
+        applyOffscreenHint(id, data);
+        const entry = attachedCanvases.get(id);
+        if (entry) {
+          if (data.width > 0) entry.canvas.width = data.width | 0;
+          if (data.height > 0) entry.canvas.height = data.height | 0;
+          updateCanvasMetricsFromHint(entry, data.shownWidth, data.shownHeight, data.dpr, true);
+        } else {
+          const pendingCanvas = offscreenCanvases.get(id);
+          if (pendingCanvas) {
+            if (data.width > 0) pendingCanvas.width = data.width | 0;
+            if (data.height > 0) pendingCanvas.height = data.height | 0;
+          }
+        }
       }
-    } else if (data.resize) {
-      const entry = attachedCanvases.get(id);
-      if (entry) {
-        if (data.width > 0) entry.canvas.width = data.width | 0;
-        if (data.height > 0) entry.canvas.height = data.height | 0;
-        updateCanvasMetricsFromHint(entry, data.shownWidth, data.shownHeight, data.dpr, true);
-      }
+    } else if (data.type === "icicle:input" && data.event) {
+      inputWindows.get(id)?.dispatchForwarded(data.event);
     }
   };
   globalThis.addEventListener("message", onMessage);
@@ -149,7 +182,7 @@ export function envInfo() {
     hasWorker: typeof globalThis.Worker === "function",
     hasGpu: Boolean(nav?.gpu),
     timeOrigin: Number(perf?.timeOrigin ?? 0),
-    devicePixelRatio: Number(globalThis.devicePixelRatio || 1),
+    devicePixelRatio: Number(globalThis.devicePixelRatio || lastWorkerDpr || 1),
     isWorker,
   });
 }
@@ -1253,7 +1286,9 @@ const attachedCanvases = new Map();
 
 function buildCanvasMetrics(entry, shownWidth, shownHeight, dpr) {
   const { canvas, syncDpr } = entry;
-  const effDpr = Number(dpr || globalThis.devicePixelRatio || 1);
+  const nextDpr = Number(dpr || 0);
+  if (nextDpr > 0) entry.dpr = nextDpr;
+  const effDpr = Number(entry.dpr || globalThis.devicePixelRatio || lastWorkerDpr || 1);
   const sw = Number(shownWidth || entry.shownWidth || 0);
   const sh = Number(shownHeight || entry.shownHeight || 0);
   if (syncDpr && sw > 0 && sh > 0) {
@@ -1303,13 +1338,15 @@ export function canvasAttach(windowId, selectorOrId, syncDpr) {
   if (!canvas) throw new Error(`Canvas "${selectorOrId}" was not found for window "${windowId}".`);
   const ctx = canvas.getContext?.("webgpu") ?? null;
   const contextHandle = ctx ? allocGpu(ctx) : 0;
+  const hint = offscreenHints.get(windowId) ?? offscreenHints.get(selectorOrId);
   const entry = {
     canvas,
     ctx,
     contextHandle,
     syncDpr: Boolean(syncDpr),
-    shownWidth: 0,
-    shownHeight: 0,
+    shownWidth: hint?.shownWidth ?? 0,
+    shownHeight: hint?.shownHeight ?? 0,
+    dpr: hint?.dpr ?? 0,
     metrics: null,
     metricsJson: "",
     onResize: null,
@@ -1354,10 +1391,10 @@ export function canvasGetMetrics(windowId) {
       height: 0,
       shownWidth: 0,
       scaleFactor: 1,
-      devicePixelRatio: Number(globalThis.devicePixelRatio || 1),
+      devicePixelRatio: Number(globalThis.devicePixelRatio || lastWorkerDpr || 1),
     });
   }
-  const dpr = Number(globalThis.devicePixelRatio || 1);
+  const dpr = Number(globalThis.devicePixelRatio || entry.dpr || lastWorkerDpr || 1);
   if (!entry.metrics ||
       entry.metrics.width !== (entry.canvas.width >>> 0) ||
       entry.metrics.height !== (entry.canvas.height >>> 0) ||
@@ -1375,7 +1412,7 @@ export function canvasSetSize(windowId, width, height) {
   if (!entry) return;
   entry.canvas.width = Math.max(0, width | 0);
   entry.canvas.height = Math.max(0, height | 0);
-  buildCanvasMetrics(entry, entry.shownWidth, entry.shownHeight, globalThis.devicePixelRatio);
+  buildCanvasMetrics(entry, entry.shownWidth, entry.shownHeight, globalThis.devicePixelRatio || entry.dpr);
 }
 
 export function canvasDetach(windowId) {
@@ -1662,9 +1699,18 @@ export function inputAttach(windowId, selectorOrId) {
   const shown = () => {
     if (rectDirty || !canObserveRect) {
       const r = canvas.getBoundingClientRect?.();
-      cachedRect = r
-        ? { left: Number(r.left || 0), top: Number(r.top || 0), width: Number(r.width || 0), height: Number(r.height || 0) }
-        : { left: 0, top: 0, width: 0, height: 0 };
+      if (r) {
+        cachedRect = { left: Number(r.left || 0), top: Number(r.top || 0), width: Number(r.width || 0), height: Number(r.height || 0) };
+      } else {
+        const attached = attachedCanvases.get(windowId);
+        const hint = offscreenHints.get(windowId) ?? offscreenHints.get(selectorOrId);
+        cachedRect = {
+          left: 0,
+          top: 0,
+          width: Number(attached?.shownWidth || hint?.shownWidth || 0),
+          height: Number(attached?.shownHeight || hint?.shownHeight || 0),
+        };
+      }
       rectDirty = false;
     }
     const sx = cachedRect.width > 0 ? canvas.width / cachedRect.width : 1;
@@ -1822,21 +1868,12 @@ export function inputAttach(windowId, selectorOrId) {
     if (!wasOn || !activeEl || activeEl === body || activeEl === canvas) el.focus();
   };
 
-  listen(canvas, "pointerdown", (e) => {
-    pointerEvent("down", e);
-    try { canvas.setPointerCapture?.(Number(e.pointerId ?? 1)); } catch {}
-  });
-  listen(canvas, "pointermove", (e) => {
+  const onPointerMove = (e) => {
     const button = Number(e.button ?? -1);
     if (button < 0) pointerEvent("move", e);
     else pointerEvent(Number(e.buttons ?? 0) & buttonBit(button) ? "down" : "up", e);
-  });
-  listen(canvas, "pointerup", (e) => pointerEvent("up", e));
-  listen(canvas, "pointercancel", (e) => pointerEvent("cancel", e));
-  listen(canvas, "mouseup", (e) => {
-    if (Number(e.button ?? 0) >= 3) e.preventDefault?.();
-  });
-  listen(canvas, "wheel", (e) => {
+  };
+  const onWheel = (e) => {
     const [x, y] = pointOf(e);
     enqueue({
       kind: "wheel",
@@ -1847,7 +1884,18 @@ export function inputAttach(windowId, selectorOrId) {
       dy: wheelNotches(Number(e.deltaY ?? 0), Number(e.deltaMode ?? 0)),
       modifiers: modifiersOf(e),
     });
+  };
+  listen(canvas, "pointerdown", (e) => {
+    pointerEvent("down", e);
+    try { canvas.setPointerCapture?.(Number(e.pointerId ?? 1)); } catch {}
   });
+  listen(canvas, "pointermove", onPointerMove);
+  listen(canvas, "pointerup", (e) => pointerEvent("up", e));
+  listen(canvas, "pointercancel", (e) => pointerEvent("cancel", e));
+  listen(canvas, "mouseup", (e) => {
+    if (Number(e.button ?? 0) >= 3) e.preventDefault?.();
+  });
+  listen(canvas, "wheel", onWheel);
   listen(canvas, "dragover", (e) => e.preventDefault?.());
   listen(canvas, "drop", (e) => {
     e.preventDefault?.();
@@ -1909,6 +1957,19 @@ export function inputAttach(windowId, selectorOrId) {
   inputWindows.set(windowId, {
     flush,
     applyImeState,
+    dispatchForwarded(e) {
+      switch (e.type) {
+        case "pointerdown": pointerEvent("down", e); break;
+        case "pointermove": onPointerMove(e); break;
+        case "pointerup": pointerEvent("up", e); break;
+        case "pointercancel": pointerEvent("cancel", e); break;
+        case "wheel": onWheel(e); break;
+        case "keydown": keyEvent("down", e); break;
+        case "keyup": keyEvent("up", e); break;
+        case "blur": release(); send({ kind: "focus", window: windowId, focused: false }); break;
+        case "focus": send({ kind: "focus", window: windowId, focused: true }); break;
+      }
+    },
     setCursor(cursor) {
       if (canvas.style) canvas.style.cursor = cursor;
     },

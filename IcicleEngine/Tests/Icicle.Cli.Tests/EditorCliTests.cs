@@ -85,6 +85,70 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
+    public async Task CliProjectSessionForwardsOptionalPublishOptionsAndRejectsUnknownProfile()
+    {
+        var projectDir = CreateMinimalProject("session-pub-proj");
+        await File.WriteAllTextAsync(Path.Combine(projectDir, "project.icicle"), """
+            format = "icicle.project@2"
+            game = "icicle.script:gm00000001"
+            startScene = "icicle.scene:sc00000001"
+            assets = "assets"
+            code = "src"
+            """);
+        await File.WriteAllTextAsync(Path.Combine(projectDir, "src", "Game.cs.uid"), "id = \"gm00000001\"\n");
+        await File.WriteAllTextAsync(Path.Combine(projectDir, "assets", "scenes", "main.scene"), """
+            id = "sc00000001"
+            format = "icicle.scene@1"
+            """);
+
+        string? capturedCsproj = null;
+        string? capturedProgram = null;
+        var cliOpts = new CliAppOptions
+        {
+            ProcessRunner = async (_, args, workDir, ct) =>
+            {
+                capturedCsproj = await File.ReadAllTextAsync(args[1], ct);
+                capturedProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
+                var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot", "_framework");
+                Directory.CreateDirectory(pubWww);
+                await File.WriteAllTextAsync(Path.Combine(pubWww, "dotnet.js"), "export const dotnet = {};", ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        };
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+        });
+        await host.OpenProjectAsync(projectDir);
+        var session = new CliProjectSession(host, [], [], home: _tempRoot, allowReveal: false, cliOptions: cliOpts);
+
+        var outDir = Path.Combine(_tempRoot, "pub-out");
+        var res = await session.PublishAsync(new PublishProjectRequest(
+            Editor.PublishTarget.Web,
+            outDir,
+            Name: "ed-web",
+            Bake: true,
+            Profile: "fast",
+            Threads: true,
+            IncludeFonts: true));
+
+        Assert.Contains("<RunAOTCompilation>false</RunAOTCompilation>", capturedCsproj!);
+        Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", capturedCsproj!);
+        Assert.Contains("BuiltInFonts.Register();", capturedProgram!);
+        Assert.True(File.Exists(Path.Combine(res.OutputDir, "worker.js")));
+        Assert.True(File.Exists(Path.Combine(res.OutputDir, "icicle-text.wasm")));
+
+        var bad = await Assert.ThrowsAsync<IcicleError>(() => session.PublishAsync(new PublishProjectRequest(
+            Editor.PublishTarget.Web,
+            outDir,
+            Name: "ed-web",
+            Profile: "turbo")));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, bad.Code);
+    }
+
+    [Fact]
     public async Task EditorServeExposesEditorAndMainRpcsWith200CommandsAndCleansEndpointOnClose()
     {
         var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");
