@@ -329,6 +329,22 @@ public sealed class GltfDocumentTests
         Assert.Throws<InvalidDataException>(() => GltfDocument.Parse(Encoding.UTF8.GetBytes(badBv)));
     }
 
+    [Theory]
+    [InlineData("[0, 1]", "scenes[0].nodes[1] is not a root node")]
+    [InlineData("[0, 0]", "scenes[0].nodes[1] repeats nodes[0]")]
+    public void RejectsSceneListingNonRootOrRepeatedNode(string sceneNodes, string message)
+    {
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [{ "children": [1] }, {}],
+          "scenes": [{ "nodes": {{sceneNodes}} }]
+        }
+        """;
+        var ex = Assert.Throws<InvalidDataException>(() => GltfDocument.Parse(Encoding.UTF8.GetBytes(json)));
+        Assert.Contains(message, ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task LoadsMultipleExternalUrisConcurrently()
     {

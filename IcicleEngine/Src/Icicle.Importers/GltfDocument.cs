@@ -478,7 +478,7 @@ public sealed class GltfDocument
         var nodes = ParseNodes(root, meshes.Count);
         var skins = ParseSkins(root, nodes.Count, accessors.Count);
         ValidateNodeSkins(nodes, skins.Count);
-        var scenes = ParseScenes(root, nodes.Count);
+        var scenes = ParseScenes(root, nodes);
         int? defaultScene = OptIndex(root, "scene", scenes.Count, "scene");
         var animations = ParseAnimations(root, accessors.Count, nodes.Count);
         var vrm = TryGetObj(root, "extensions", out JsonElement exts)
@@ -975,7 +975,7 @@ public sealed class GltfDocument
         }
     }
 
-    private static List<GltfScene> ParseScenes(JsonElement root, int nodeCount)
+    private static List<GltfScene> ParseScenes(JsonElement root, List<GltfNode> allNodes)
     {
         if (!TryGetArray(root, "scenes", out JsonElement arr))
             return [];
@@ -989,10 +989,16 @@ public sealed class GltfDocument
             if (TryGetArray(obj, "nodes", out JsonElement nArr))
             {
                 nodes = new int[nArr.GetArrayLength()];
+                var seen = new HashSet<int>();
                 int ni = 0;
                 foreach (JsonElement nEl in nArr.EnumerateArray())
                 {
-                    nodes[ni] = RequireIndex(nEl, nodeCount, $"scenes[{i}].nodes[{ni}]");
+                    int idx = RequireIndex(nEl, allNodes.Count, $"scenes[{i}].nodes[{ni}]");
+                    if (allNodes[idx].Parent is not null)
+                        throw new InvalidDataException($"scenes[{i}].nodes[{ni}] is not a root node: nodes[{idx}] has a parent.");
+                    if (!seen.Add(idx))
+                        throw new InvalidDataException($"scenes[{i}].nodes[{ni}] repeats nodes[{idx}].");
+                    nodes[ni] = idx;
                     ni++;
                 }
             }
