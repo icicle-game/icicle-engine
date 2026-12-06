@@ -24,6 +24,9 @@ public static partial class GltfImporter
     public const int Version = 16;
     public const int MaxMorphTargets = 128;
 
+    // Path ids grow with name length times depth; this bounds their memory and the Scene file they are written to.
+    private const long MaxSceneIdChars = 1L << 25;
+
     private const int ModeTriangles = 4;
     private const int ModeTriangleStrip = 5;
     private const int ModeTriangleFan = 6;
@@ -637,6 +640,7 @@ public static partial class GltfImporter
         var order = new List<int>();
         var ids = new Dictionary<int, string>();
         var taken = new HashSet<string>(StringComparer.Ordinal);
+        long totalIdChars = 0;
 
         // Explicit pre-order stack: hierarchy depth comes from the file and must not grow the call stack.
         var stack = new Stack<(int Node, string ParentPrefix)>();
@@ -653,6 +657,9 @@ public static partial class GltfImporter
             if (segment.Length == 0)
                 segment = $"node{nodeIdx}";
 
+            totalIdChars += parentPrefix.Length + segment.Length;
+            if (totalIdChars > MaxSceneIdChars)
+                throw new InvalidDataException($"Scene ids of the node hierarchy add up to more than {MaxSceneIdChars} characters; shorten node names or nesting.");
             string id = parentPrefix + segment;
             while (!taken.Add(id))
                 id = $"{id}.{nodeIdx}";

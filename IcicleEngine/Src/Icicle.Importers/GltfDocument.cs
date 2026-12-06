@@ -938,7 +938,7 @@ public sealed class GltfDocument
             }
         }
 
-        // Bounds the importer's path-based Scene ids, whose total length grows with depth squared.
+        // Bounds hierarchy depth, which the importer's path-based Scene ids grow with quadratically.
         int[] depth = new int[count]; // 0 = not computed yet; roots are level 1
         var path = new Stack<int>();
         for (int ni = 0; ni < count; ni++)

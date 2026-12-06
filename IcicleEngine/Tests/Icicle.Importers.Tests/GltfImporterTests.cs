@@ -98,6 +98,28 @@ public sealed class GltfImporterTests
     }
 
     [Fact]
+    public async Task RejectsNodeChainWhoseSceneIdsWouldExhaustMemory()
+    {
+        // 1024 nested nodes named with 256 chars each: their path ids would total about 134 million chars.
+        const int depth = 1024;
+        string name = new('a', 256);
+        var nodes = Enumerable.Range(0, depth).Select(i => i < depth - 1
+            ? $"{{ \"name\": \"{name}\", \"children\": [{i + 1}] }}"
+            : $"{{ \"name\": \"{name}\" }}");
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [{{string.Join(", ", nodes)}}],
+          "scenes": [{ "nodes": [0] }],
+          "scene": 0
+        }
+        """;
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => ImportGlbAsync(GltfDocumentTests.BuildGlb(json)));
+        Assert.Contains("Scene ids", error.Message);
+    }
+
+    [Fact]
     public void ImportsNodeChainAtMaxDepthOnSmallStack()
     {
         const int depth = 1024;
