@@ -229,7 +229,43 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
-    public async Task NativeStorage_PersistsBase64UrlKeysAtomically()
+    public async Task NativeStorage_KeysDifferingOnlyInEncodedCase_UseFileNamesDistinctIgnoringCase()
+    {
+        var dir = MakeDir("storage-case");
+        var storage = new NativeStorage(dir);
+        await storage.SetAsync("aaa", "1");
+        await storage.SetAsync("aaG", "2");
+
+        var names = Directory.GetFiles(dir).Select(Path.GetFileName).ToArray();
+        Assert.Equal(2, names.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal("1", await storage.GetAsync("aaa"));
+        Assert.Equal("2", await storage.GetAsync("aaG"));
+        Assert.Equal(["aaG", "aaa"], await storage.KeysAsync());
+    }
+
+    [Fact]
+    public async Task NativeStorage_LongKeys_RoundTripAndListByPrefix()
+    {
+        var dir = MakeDir("storage-long");
+        var storage = new NativeStorage(dir);
+        var longA = "slot/" + new string('k', 300);
+        var longB = "slot/" + new string('k', 299) + "K";
+        await storage.SetAsync(longA, "a:1");
+        await storage.SetAsync(longB, "b");
+        await storage.SetAsync("other", "x");
+
+        Assert.Equal("a:1", await storage.GetAsync(longA));
+        Assert.Equal("b", await storage.GetAsync(longB));
+        Assert.Equal([longB, longA], await storage.KeysAsync("slot/"));
+        Assert.All(Directory.GetFiles(dir), f => Assert.True(Path.GetFileName(f).Length <= 80));
+
+        await storage.RemoveAsync(longA);
+        Assert.Null(await storage.GetAsync(longA));
+        Assert.Equal([longB], await storage.KeysAsync("slot/"));
+    }
+
+    [Fact]
+    public async Task NativeStorage_PersistsKeysAtomically()
     {
         var dir = MakeDir("storage");
         var storage = new NativeStorage(dir);
