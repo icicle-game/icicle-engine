@@ -42,8 +42,6 @@ public sealed record McpAppInputs
         UiPlugin.Plugin,
     ];
 
-    internal static IHost WrapRenderHost(NativeHost inner) => NativeRenderHostAdapter.Wrap(inner);
-
     internal static IReadOnlyList<PluginRef>? DefaultPluginsFor(IPlugin? explicitPlugin, string? gamePath) =>
         explicitPlugin is null && !string.IsNullOrEmpty(gamePath) ? DefaultEnginePlugins : null;
 
@@ -63,7 +61,6 @@ public sealed record McpAppInputs
             GpuAdapter = GpuAdapter ?? GpuAdapterPreference.Software,
             Gpu = Gpu,
             ExtraPlugins = DefaultPluginsFor(GamePlugin, gamePath),
-            WrapHost = WrapRenderHost,
         };
 }
 
@@ -864,7 +861,6 @@ public sealed partial class McpServer
             GpuAdapter = app.GpuAdapter ?? GpuAdapterPreference.Software,
             Gpu = app.Gpu,
             ExtraPlugins = McpAppInputs.DefaultPluginsFor(app.GamePlugin, _options.Project),
-            WrapHost = McpAppInputs.WrapRenderHost,
         };
 
         var result = await HeadlessRunner.RunHeadlessAsync(runOptions, ct).ConfigureAwait(false);

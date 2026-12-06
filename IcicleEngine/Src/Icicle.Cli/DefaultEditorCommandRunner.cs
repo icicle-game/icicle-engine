@@ -92,12 +92,11 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
 
         var initialW = launch.Window?.Width ?? DefaultServeWidth;
         var initialH = launch.Window?.Height ?? DefaultServeHeight;
-        var baseWrap = _options.WrapHost ?? NativeRenderHostAdapter.Wrap;
         var appLaunch = launch.App with
         {
             GamePath = target.GamePath,
             ExtraPlugins = _options.RuntimePlugins ?? CliEnginePlugins.Default,
-            WrapHost = CreateSizingHostWrapper(baseWrap, initialW, initialH),
+            WrapHost = CreateSizingHostWrapper(_options.WrapHost, initialW, initialH),
             Gpu = _options.Gpu,
         };
 
@@ -235,7 +234,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
     /// non-zero pixel size before <c>RenderPlugin</c> initializes.
     /// </summary>
     internal static Func<NativeHost, IHost> CreateSizingHostWrapper(
-        Func<NativeHost, IHost> inner,
+        Func<NativeHost, IHost>? inner,
         int width,
         int height)
     {
@@ -249,7 +248,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 if (mainTarget.Width == 0u || mainTarget.Height == 0u)
                     mainTarget.Resize(w, h, scaleFactor: 1f);
             }
-            return inner(nativeHost);
+            return inner?.Invoke(nativeHost) ?? nativeHost;
         };
     }
 

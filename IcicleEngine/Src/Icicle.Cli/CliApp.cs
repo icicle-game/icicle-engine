@@ -41,7 +41,7 @@ public sealed record CliAppOptions
     public IReadOnlyList<PluginRef>? RuntimePlugins { get; init; }
     /// <summary>Override offline asset plugins injected into <c>bake</c>, <c>ids</c>, and <c>publish</c>.</summary>
     public IReadOnlyList<PluginRef>? OfflineAssetPlugins { get; init; }
-    /// <summary>Override host wrapper (defaults to <see cref="NativeRenderHostAdapter.Wrap"/>).</summary>
+    /// <summary>Optional override host wrapper; defaults to passing <see cref="NativeHost"/> directly.</summary>
     public Func<NativeHost, IHost>? WrapHost { get; init; }
 }
 
@@ -209,7 +209,7 @@ public static class CliApp
             var runOpts = parsed.Options with
             {
                 ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-                WrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap,
+                WrapHost = opts.WrapHost,
                 Gpu = opts.Gpu,
                 Log = logWriter ?? io.Stderr,
             };
@@ -244,7 +244,7 @@ public static class CliApp
         var launch = parsed.App with
         {
             ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-            WrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap,
+            WrapHost = opts.WrapHost,
             Gpu = opts.Gpu,
         };
 
@@ -433,7 +433,7 @@ public static class CliApp
         var a = bag.Positionals[0];
         var b = bag.Positionals[1];
         var extraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default;
-        var wrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap;
+        var wrapHost = opts.WrapHost;
 
         if (Directory.Exists(a) && Directory.Exists(b))
             return await DiffDirectoriesAsync(a, b, extraPlugins, wrapHost, io, ct).ConfigureAwait(false);
@@ -455,7 +455,7 @@ public static class CliApp
         string dirA,
         string dirB,
         IReadOnlyList<PluginRef> extraPlugins,
-        Func<NativeHost, IHost> wrapHost,
+        Func<NativeHost, IHost>? wrapHost,
         CliIo io,
         CancellationToken ct)
     {
@@ -777,7 +777,7 @@ public static class CliApp
         var launch = parsed.App with
         {
             ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-            WrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap,
+            WrapHost = opts.WrapHost,
             Gpu = opts.Gpu,
         };
 

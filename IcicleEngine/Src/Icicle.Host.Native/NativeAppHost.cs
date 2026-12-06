@@ -849,7 +849,6 @@ public sealed class NativeAppHost : IAsyncDisposable
                 Upscaler = lent?.Upscaler,
                 GpuDevice = GetSharedGpuDeviceAsync,
                 PresentationTargets = lent?.PresentationTargets ?? WindowTextures.PresentationTargets(request.AppId),
-                WindowTextures = WindowTextures,
             });
 
             var plugins = new List<PluginRef>

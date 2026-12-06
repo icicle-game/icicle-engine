@@ -22,17 +22,6 @@ public sealed record AssignIdsResult(
     IReadOnlyList<AssignedId> Assigned,
     IReadOnlyList<AssetIdProblem> Problems);
 
-/// <summary>Abstraction over a Project's asset files for <see cref="AssetAssigner"/>.</summary>
-public interface IAssignAccess
-{
-    AssetIndex Index { get; }
-    IReadOnlyList<string> Files { get; }
-    string? HolderOf(string path);
-    Task<byte[]> ReadRawAsync(string path);
-    Task WriteAsync(string path, string id, string holderText);
-    Action<byte[]>? FillRandom => null;
-}
-
 /// <summary>
 /// Assigns missing Asset Ids, splits duplicated copies while rewriting intra-copy references,
 /// restores lost ids from the seen cache, and reports merge conflicts, Git LFS pointers, and orphan sidecars.
@@ -66,22 +55,9 @@ public static partial class AssetAssigner
         ArgumentNullException.ThrowIfNull(store);
         store.RefreshIds();
         var files = await store.ListFilesAsync().ConfigureAwait(false);
-        var access = new StoreAssignAccess(store, files);
-        var result = await AssignIdsAsync(access, options).ConfigureAwait(false);
-        if (options?.DryRun != true)
-        {
-            store.RefreshIds();
-            await store.SaveSeenCacheAsync().ConfigureAwait(false);
-        }
-        return result;
-    }
-
-    public static async Task<AssignIdsResult> AssignIdsAsync(IAssignAccess access, AssignIdsOptions? options = null)
-    {
-        ArgumentNullException.ThrowIfNull(access);
         var opts = options ?? new AssignIdsOptions();
-        var index = access.Index;
-        var listed = new HashSet<string>(access.Files, StringComparer.Ordinal);
+        var index = store.Index;
+        var listed = new HashSet<string>(files, StringComparer.Ordinal);
         var only = opts.Paths is null ? null : new HashSet<string>(opts.Paths, StringComparer.Ordinal);
         bool Wanted(string path) => only is null || only.Contains(path);
 
@@ -89,17 +65,17 @@ public static partial class AssetAssigner
         var problems = new List<AssetIdProblem>();
         var given = new HashSet<string>(StringComparer.Ordinal);
         bool Used(string id) => given.Contains(id) || index.HoldersOf(id).Count > 0;
-        string Fresh() => AssetId.CreateRandom(x => Used(x) || index.Knows(x), access.FillRandom);
+        string Fresh() => AssetId.CreateRandom(x => Used(x) || index.Knows(x));
 
         async Task<string> ReadTextOrEmptyAsync(string path)
         {
-            try { return Encoding.UTF8.GetString(await access.ReadRawAsync(path).ConfigureAwait(false)); }
+            try { return Encoding.UTF8.GetString(await store.ReadFileAsync(path).ConfigureAwait(false)); }
             catch (NotFoundError) { return string.Empty; }
         }
 
         async Task<string?> OpenTextAsync(string path, string holderPath)
         {
-            var bytes = await access.ReadRawAsync(path).ConfigureAwait(false);
+            var bytes = await store.ReadFileAsync(path).ConfigureAwait(false);
             if (bytes.Length >= LfsPointerPrefix.Length &&
                 Encoding.UTF8.GetString(bytes, 0, LfsPointerPrefix.Length) == LfsPointerPrefix)
             {
@@ -121,7 +97,8 @@ public static partial class AssetAssigner
             if (opts.DryRun) return true;
             try
             {
-                await access.WriteAsync(path, id, text).ConfigureAwait(false);
+                var holder = store.IdHolderOf(path) ?? path;
+                await store.WriteFileAsync(holder, Encoding.UTF8.GetBytes(text)).ConfigureAwait(false);
                 return true;
             }
             catch (Exception ex)
@@ -135,7 +112,7 @@ public static partial class AssetAssigner
         var copies = new List<(string Path, string Holder, string Id, string Was, string CopyOf)>();
         foreach (var was in index.Duplicates())
         {
-            var holders = index.HoldersOf(was).Where(p => access.HolderOf(p) is not null).ToArray();
+            var holders = index.HoldersOf(was).Where(p => store.IdHolderOf(p) is not null).ToArray();
             if (!holders.Any(Wanted)) continue;
             var shortest = holders.OrderBy(static p => p.Length).ThenBy(static p => p, StringComparer.Ordinal).FirstOrDefault();
             var first = index.PathOf(was) ?? (opts.Fix ? shortest : null);
@@ -151,10 +128,10 @@ public static partial class AssetAssigner
             foreach (var path in holders)
             {
                 if (string.Equals(path, first, StringComparison.Ordinal) || !Wanted(path)) continue;
-                var raw = await access.ReadRawAsync(path).ConfigureAwait(false);
+                var raw = await store.ReadFileAsync(path).ConfigureAwait(false);
                 var id = AssetId.Derive(path, raw, Used);
                 given.Add(id);
-                copies.Add((path, access.HolderOf(path)!, id, was, first));
+                copies.Add((path, store.IdHolderOf(path)!, id, was, first));
             }
         }
 
@@ -200,16 +177,16 @@ public static partial class AssetAssigner
         }
 
         // Phase 2: assign ids to files lacking one.
-        foreach (var path in access.Files)
+        foreach (var path in files)
         {
-            var holderPath = access.HolderOf(path);
+            var holderPath = store.IdHolderOf(path);
             if (holderPath is null || !Wanted(path) || index.HeldBy(path) is not null) continue;
             string? text;
             byte[] content;
             try
             {
                 text = await OpenTextAsync(path, holderPath).ConfigureAwait(false);
-                content = await access.ReadRawAsync(path).ConfigureAwait(false);
+                content = await store.ReadFileAsync(path).ConfigureAwait(false);
             }
             catch (NotFoundError)
             {
@@ -238,7 +215,7 @@ public static partial class AssetAssigner
         // Phase 3: detect orphan sidecars (.import / .uid with no matching source file).
         if (only is null)
         {
-            foreach (var path in access.Files)
+            foreach (var path in files)
             {
                 var suffix = AssetId.SidecarSuffixOf(path);
                 if (suffix is null) continue;
@@ -250,6 +227,12 @@ public static partial class AssetAssigner
                         $"has no source file \"{source}\"; move it beside the file it belongs to or delete it"));
                 }
             }
+        }
+
+        if (!opts.DryRun)
+        {
+            store.RefreshIds();
+            await store.SaveSeenCacheAsync().ConfigureAwait(false);
         }
 
         return new AssignIdsResult(assigned, problems);
@@ -267,19 +250,6 @@ public static partial class AssetAssigner
         var limit = Math.Min(a.Length, b.Length);
         while (n < limit && a[n] == b[n]) n++;
         return n;
-    }
-
-    private sealed class StoreAssignAccess(AssetStore store, IReadOnlyList<string> files) : IAssignAccess
-    {
-        public AssetIndex Index => store.Index;
-        public IReadOnlyList<string> Files { get; } = files;
-        public string? HolderOf(string path) => store.IdHolderOf(path);
-        public Task<byte[]> ReadRawAsync(string path) => store.ReadFileAsync(path);
-        public Task WriteAsync(string path, string id, string holderText)
-        {
-            var holder = store.IdHolderOf(path) ?? path;
-            return store.WriteFileAsync(holder, Encoding.UTF8.GetBytes(holderText));
-        }
     }
 }
 

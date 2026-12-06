@@ -644,7 +644,6 @@ public static partial class Publish
                         Mode = AppMode.Play,
                         GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
                         ExtraPlugins = extras,
-                        WrapHost = NativeRenderHostAdapter.Wrap,
                     };
             """;
         return RenderDesktopProgram(appTitle, feat, openAndLaunch);
@@ -683,7 +682,6 @@ public static partial class Publish
                         Mode = AppMode.Play,
                         GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
                         ExtraPlugins = extras,
-                        WrapHost = NativeRenderHostAdapter.Wrap,
                     };
             """
             : $$"""
@@ -703,7 +701,6 @@ public static partial class Publish
                         Mode = AppMode.Play,
                         GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
                         ExtraPlugins = extras,
-                        WrapHost = NativeRenderHostAdapter.Wrap,
                     };
             """;
         return RenderDesktopProgram(appTitle, feat, openAndLaunch);

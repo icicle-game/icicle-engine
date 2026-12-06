@@ -54,6 +54,17 @@ public static class UpscaleMath
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
     };
 
+    public static string ToWireName(this UpscaleQuality quality) => quality switch
+    {
+        UpscaleQuality.NativeAA => "nativeAA",
+        UpscaleQuality.UltraQuality => "ultraQuality",
+        UpscaleQuality.Quality => "quality",
+        UpscaleQuality.Balanced => "balanced",
+        UpscaleQuality.Performance => "performance",
+        UpscaleQuality.UltraPerformance => "ultraPerformance",
+        _ => throw new ArgumentOutOfRangeException(nameof(quality), quality, null),
+    };
+
     public static double DefaultScaleDivisor(UpscaleQuality quality, UpscaleKind kind = UpscaleKind.Tsr) =>
         kind == UpscaleKind.Xess
             ? quality switch

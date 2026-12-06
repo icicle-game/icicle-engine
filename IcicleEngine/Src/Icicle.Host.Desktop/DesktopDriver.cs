@@ -4,6 +4,7 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Native;
+using Icicle.Render.Extract;
 
 namespace Icicle.Host.Desktop;
 
@@ -160,6 +161,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
                 return tex is null ? null : (tex.Width, tex.Height);
             });
 
+            var handoffGate = new Lock();
             DesktopAppHost? wrapper = null;
             Action<double>? earlyPending = null;
 
@@ -178,8 +180,11 @@ public sealed class DesktopAppHost : IAsyncDisposable
                 SystemFiles = options.SystemFiles ?? Icicle.Host.Native.SystemFiles.Create(),
                 RequestFrame = cb =>
                 {
-                    if (wrapper is not null) Volatile.Write(ref wrapper._pendingFrame, cb);
-                    else earlyPending = cb;
+                    lock (handoffGate)
+                    {
+                        if (wrapper is not null) Volatile.Write(ref wrapper._pendingFrame, cb);
+                        else earlyPending = cb;
+                    }
                 },
                 OnAppsChanged = () =>
                 {
@@ -251,8 +256,14 @@ public sealed class DesktopAppHost : IAsyncDisposable
 
             var initialApps = appHost.Apps().Select(static a => (a.AppId, a.Instance)).ToArray();
             thread.Invoke(() => input.Retain(initialApps));
-            wrapper = new DesktopAppHost(appHost, window, audio, input, thread) { _pendingFrame = earlyPending };
-            return wrapper;
+            var created = new DesktopAppHost(appHost, window, audio, input, thread);
+            lock (handoffGate)
+            {
+                Volatile.Write(ref created._pendingFrame, earlyPending);
+                wrapper = created;
+                earlyPending = null;
+            }
+            return created;
         }
         catch
         {
@@ -364,6 +375,24 @@ public static class DesktopDriver
                     hostOpts.OnAppsChanged?.Invoke();
                 },
             }, thread, cancellationToken).ConfigureAwait(false);
+
+            if ((options.UpscaleQuality.HasValue || options.UpscaleSharpness.HasValue) &&
+                !string.Equals(pref, "none", StringComparison.OrdinalIgnoreCase) &&
+                running.AppHost.TryGetApp("main") is { } mainApp &&
+                mainApp.Registry.GetEntries(InspectionMethodDefinition.Kind)
+                    .Any(static e => e.Enabled && string.Equals(e.Id, RenderViewsPlugin.SetUpscalingMethod.Id, StringComparison.Ordinal)) &&
+                mainApp.World.GetObjectResource<RenderViews>(RenderViews.Resource) is { } rv &&
+                rv.Windows.ContainsKey("main"))
+            {
+                var upscaleParams = new JsonObject { ["backend"] = pref };
+                if (options.UpscaleQuality is { } quality)
+                    upscaleParams["quality"] = quality.ToWireName();
+                if (options.UpscaleSharpness is { } sharpness)
+                    upscaleParams["sharpness"] = sharpness;
+                await new ProtocolClient(running.AppHost.Connect("main"))
+                    .CallAsync(RenderViewsPlugin.SetUpscalingMethod.Id, upscaleParams, cancellationToken)
+                    .ConfigureAwait(false);
+            }
 
             if (options.Http is not null)
             {

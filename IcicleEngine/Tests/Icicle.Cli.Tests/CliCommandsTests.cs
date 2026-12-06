@@ -4,6 +4,7 @@ using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
+using Icicle.Render;
 using Icicle.Render.Upscale;
 
 namespace Icicle.Cli.Tests;
@@ -484,16 +485,23 @@ public sealed class CliCommandsTests : IDisposable
         Assert.Equal(720, rec.RenderHeight);
 
         uint seenRune = 0;
+        Func<Task<IGpuDevice>> deviceFactory = () => throw new NotImplementedException();
         var host = new NativeHost(new NativeHostOptions
         {
             Upscaler = desktop,
+            GpuDevice = deviceFactory,
             FontFallback = cp => { seenRune = cp; return Task.FromResult<HostFontFile?>(null); },
         });
-        var renderHost = Assert.IsType<NativeRenderHostAdapter>(NativeRenderHostAdapter.Wrap(host));
+        var renderHost = Assert.IsAssignableFrom<IRenderHost>(host);
         Assert.Same(desktop, renderHost.Upscaler);
+        Assert.Same(deviceFactory, renderHost.SharedDeviceFactory);
+        Assert.Null(renderHost.WriteImageAsync);
         Assert.NotNull(renderHost.FallbackFontAsync);
         await renderHost.FallbackFontAsync!("界");
         Assert.Equal((uint)'界', seenRune);
+
+        var hostWithFiles = new NativeHost(new NativeHostOptions { Root = _tempRoot });
+        Assert.NotNull(((IRenderHost)hostWithFiles).WriteImageAsync);
     }
 
     [Fact]

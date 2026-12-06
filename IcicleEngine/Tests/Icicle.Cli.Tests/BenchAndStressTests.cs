@@ -145,6 +145,18 @@ public sealed class BenchAndStressTests : IDisposable
         var (badCmpCode, badCmpOut, _) = await ExecAsync(["bench", "--suite", "ecs.query-iterate", "--tier", "smoke", "--warmup", "0", "--iterations", "1", "--compare", badBaseline]);
         Assert.Equal(2, badCmpCode);
         Assert.False(JsonNode.Parse(badCmpOut)!["ok"]!.GetValue<bool>());
+
+        var (emptyAdapterCode, emptyAdapterOut, _) = await ExecAsync(["bench", "--suite", "ecs.query-iterate", "--adapter="]);
+        Assert.Equal(2, emptyAdapterCode);
+        Assert.Contains("--adapter must be one of software, hardware", emptyAdapterOut);
+
+        var (zeroThreadsCode, zeroThreadsOut, _) = await ExecAsync(["bench", "--suite", "ecs.query-iterate", "--threads", "0"]);
+        Assert.Equal(2, zeroThreadsCode);
+        Assert.Contains("--threads must be at least 1", zeroThreadsOut);
+
+        var (badCfgCode, badCfgOut, _) = await ExecAsync(["bench", "--suite", "ecs.query-iterate", "--config", "not-a-pair"]);
+        Assert.Equal(2, badCfgCode);
+        Assert.Contains("--config takes <plugin>=<JSON object>", badCfgOut);
     }
 
     [Fact]

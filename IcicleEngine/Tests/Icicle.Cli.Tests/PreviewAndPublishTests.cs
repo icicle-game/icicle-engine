@@ -199,7 +199,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("ContentPackStore.OpenPackBundleAsync(bundleDir, game, cts.Token)", deskProg);
         Assert.Contains("Files = bundle.HostFiles", deskProg);
         Assert.DoesNotContain("--patch-dir", deskProg);
-        Assert.Contains("NativeRenderHostAdapter.Wrap", deskProg);
+        Assert.DoesNotContain("NativeRenderHostAdapter", deskProg);
         Assert.DoesNotContain("Upscaler => null", deskProg);
 
         var unbakedDeskProg = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo", includeImporters: true);

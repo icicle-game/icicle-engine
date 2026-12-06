@@ -769,7 +769,6 @@ public sealed class NativeHostTests : IDisposable
             {
                 GamePlugin = new PluginDefinition("test.win"),
                 ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
-                WrapHost = NativeRenderHostAdapter.Wrap,
             },
         });
         await using (rwHost)

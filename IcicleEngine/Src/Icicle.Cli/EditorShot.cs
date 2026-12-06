@@ -154,7 +154,6 @@ public static class EditorShot
         var templates = CliProjectSession.StartTemplates(templateRoots, cliOpts?.OfferedTemplates);
         var locales = options.Locales is { Count: > 0 } l ? l : [EditorLocales.EnUs];
         var runs = ExpandRuns(options);
-        var baseWrap = cliOpts?.WrapHost ?? NativeRenderHostAdapter.Wrap;
         var results = new List<EditorShotResult>();
 
         foreach (var locale in locales)
@@ -194,7 +193,7 @@ public static class EditorShot
                             Root = scratchRoot,
                             Configure = renderConfig,
                             ExtraPlugins = cliOpts?.RuntimePlugins ?? CliEnginePlugins.Default,
-                            WrapHost = DefaultEditorCommandRunner.CreateSizingHostWrapper(baseWrap, run.Width, run.Height),
+                            WrapHost = DefaultEditorCommandRunner.CreateSizingHostWrapper(cliOpts?.WrapHost, run.Width, run.Height),
                         },
                         Paused = true,
                         WatchCode = false,
