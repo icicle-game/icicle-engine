@@ -43,6 +43,12 @@ public sealed class RenderViews
     private readonly Dictionary<string, RenderedView> _rendered = new(StringComparer.Ordinal);
     private long _lastRenderedStep = long.MinValue;
     private int _lastRenderedRevision = -1;
+    private int _framesSinceChange;
+    private int _convergeFrames;
+    private int _inputsChanged;
+    private int _revisionAtStepStart;
+    private uint _tickAfterFrame;
+    private long _assetChangesSeen;
 
     public Func<IReadOnlyDictionary<string, WindowSummary>>? WindowSummariesProvider { get; set; }
     public INativeUpscaler? NativeUpscaler { get; set; }
@@ -177,13 +183,32 @@ public sealed class RenderViews
         return step == _lastRenderedStep && world.Revision == _lastRenderedRevision;
     }
 
-    public void FrameRendered(World world)
+    /// <summary>Keeps frames coming until this many frames have advanced since the last input change; asked again every frame.</summary>
+    public void NeedsFramesToConverge(int frames) => _convergeFrames = Math.Max(_convergeFrames, frames);
+
+    /// <summary>Marks something outside the World, the views and the Asset Store (a compiled pipeline, a streamed upload) as changed. Thread-safe.</summary>
+    public void InputsChanged() => Volatile.Write(ref _inputsChanged, 1);
+
+    /// <summary>Records an advanced frame and returns whether a history-accumulating effect still needs another one to converge.</summary>
+    public bool FrameRendered(World world)
     {
+        // Revision moves on every Step because extraction re-inserts its own resources, so writes are judged by
+        // the Revision a Step started with and by component ticks written during it.
+        var assetChanges = world.GetObjectResource<AssetStore>(CoreResources.Assets)?.Changes.End ?? 0;
+        var changed = Interlocked.Exchange(ref _inputsChanged, 0) == 1 ||
+                      _revisionAtStepStart != _lastRenderedRevision ||
+                      assetChanges != _assetChangesSeen;
+        _assetChangesSeen = assetChanges;
         _lastRenderedStep = world.GetObjectResource<StepNumber>(CoreResources.StepNumber)?.Value ?? -1;
         _lastRenderedRevision = world.Revision;
         foreach (var v in _views)
         {
             var prev = _rendered.GetValueOrDefault(v.Id);
+            changed |= v.ResetHistory ||
+                       prev is null ||
+                       !prev.Transform.AsSpan().SequenceEqual(v.Transform) ||
+                       !prev.Projection.AsSpan().SequenceEqual(v.Projection);
+            if (v.Upscaling?.Temporal == true) NeedsFramesToConverge(v.Upscaling.JitterPhaseCount);
             var display = ((uint)v.Viewport.Width, (uint)v.Viewport.Height);
             var render = v.RenderSize ?? display;
             var frameIndex = prev?.FrameIndex ?? 0;
@@ -197,6 +222,29 @@ public sealed class RenderViews
                 v.Camera,
                 _overriddenIds.Contains(v.Id));
         }
+        if (!changed && _convergeFrames > 0) changed = ComponentsWrittenSince(world, _tickAfterFrame);
+        _tickAfterFrame = world.Tick;
+        _framesSinceChange = changed ? 0 : Math.Min(_framesSinceChange + 1, int.MaxValue - 1);
+        var more = _framesSinceChange < _convergeFrames;
+        _convergeFrames = 0;
+        return more;
+    }
+
+    public void StepStarted(World world) => _revisionAtStepStart = world.Revision;
+
+    private static bool ComponentsWrittenSince(World world, uint tick)
+    {
+        foreach (var arch in world.Archetypes)
+        {
+            foreach (var chunk in arch.Chunks)
+            {
+                foreach (var t in chunk.Ticks)
+                {
+                    if (unchecked((int)(t - tick)) > 0) return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void Resolve()
@@ -384,6 +432,16 @@ public static class RenderViewsPlugin
         run: static ctx =>
         {
             ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.Extract(ctx.World);
+        });
+
+    public static SystemDefinition StepStartSystem { get; } = SystemDefinition.Define(
+        "icicle.views.stepStart",
+        on: CoreSchedules.First,
+        pinned: true,
+        paramsMap: new() { ["world"] = SystemParam.World() },
+        run: static ctx =>
+        {
+            ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.StepStarted(ctx.World);
         });
 
     public static InspectionMethodDefinition ViewInfoMethod { get; } = InspectionMethodDefinition.DefineSync(
@@ -695,6 +753,7 @@ public static class RenderViewsPlugin
         register:
         [
             RenderViews.Resource,
+            StepStartSystem,
             ExtractSystem,
             ViewInfoMethod,
             SetViewOverrideMethod,

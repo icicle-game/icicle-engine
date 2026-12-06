@@ -923,6 +923,12 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
     private ProbeBuffers _res;
 
     public GiPreset Preset => _preset;
+
+    private float Hysteresis => Math.Clamp(_params.Hysteresis, 0f, 0.99f);
+
+    /// <summary>Frames after an input change until the probes keep less than 0.5% of what they held before it.</summary>
+    public int FramesToConverge => Hysteresis <= 0f ? 1 : (int)Math.Ceiling(Math.Log(0.005) / Math.Log(Hysteresis));
+
     public GpuTextureFormat DistanceFormat => _distanceFormat;
     public IGpuBuffer UniformBuffer => _uniformBuffer;
 
@@ -1186,7 +1192,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
             f32[pBase] = po.X; f32[pBase + 1] = po.Y; f32[pBase + 2] = po.Z; f32[pBase + 3] = prev is not null ? 0f : 1f;
         }
 
-        f32[40] = Math.Clamp(_params.Hysteresis, 0f, 0.99f);
+        f32[40] = Hysteresis;
         f32[41] = _params.NormalBias;
         f32[42] = _params.ViewBias;
         f32[43] = _params.GiIntensity;

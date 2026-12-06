@@ -591,7 +591,11 @@ public static class AssetResidencyPlugin
                     r.Pages,
                     r.Textures,
                     budgets,
-                    onStreamingWorkReady: () => ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request());
+                    onStreamingWorkReady: () =>
+                    {
+                        ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
+                        ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                    });
                 ctx.World.InsertObjectResource(AssetResidency.Resource, res);
             }).ConfigureAwait(false);
         });

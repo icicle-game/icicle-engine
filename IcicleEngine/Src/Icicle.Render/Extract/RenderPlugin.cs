@@ -354,15 +354,20 @@ public static partial class RenderPlugin
                 if (w.LastTarget is not null) w.Presented?.Present();
             }
 
-            if (advances) views.FrameRendered(world);
+            var converging = advances && views.FrameRendered(world);
             state.Frames++;
             state.Draws = state.Graph.DrawCount;
             state.Snapshot = null;
 
+            if (converging) world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
             if (state.Session.Pipelines.HasPending)
             {
                 _ = state.Session.Pipelines.ReadyAsync().ContinueWith(
-                    _ => world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request(),
+                    _ =>
+                    {
+                        views.InputsChanged();
+                        world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                    },
                     TaskScheduler.Default);
             }
         });

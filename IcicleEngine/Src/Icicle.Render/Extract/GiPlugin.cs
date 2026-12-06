@@ -92,6 +92,7 @@ public static class GiPlugin
                 BounceIntensity = GiResources.ReadFloat(cfg, "bounceIntensity", 1f),
                 RelocationEnabled = GiResources.ReadBool(cfg, "relocationEnabled", true),
             });
+            views?.NeedsFramesToConverge(pair.Ddgi.FramesToConverge);
         });
 
     public static InspectionMethodDefinition StatsMethod { get; } = InspectionMethodDefinition.DefineSync(
