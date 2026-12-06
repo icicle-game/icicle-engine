@@ -47,10 +47,6 @@ All coding tasks follow TDD.
 
 @docs/conventions.md
 
-## Engine Release Security Policy
-
-Before every **Engine Release** (`v*` tag / GitHub Release), you MUST execute and sign off the full vulnerability, backdoor, telemetry, source, and supply-chain security audit defined in `docs/release-policy.md` (zero unallowlisted outbound network/telemetry, zero hidden Unicode/backdoors, NuGet + native C/C++/Rust CVE check, pinned upstream SHA & `.wasm`/font verification, SBOM + `SHA256SUMS` + provenance/signature). Never bypass a hard block. Audit-driven fixes MUST address only confirmed security issues without making special changes that alter business logic or contracts (`docs/release-policy.md` §2.3).
-
 ## Agent skills
 
 ### Issue tracker
