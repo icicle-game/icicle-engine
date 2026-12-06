@@ -50,6 +50,26 @@ public sealed class PhysicsJointAndCharacterTests
     }
 
     [Fact]
+    public async Task Joint_WithoutBodyValue_FailsTheStepInsteadOfWaitingForever()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        var body = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 5f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("mass", 1f)),
+            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.25f)));
+
+        var noB = w.Spawn(PhysicsComponents.PhysicsJoint.Init(("kind", "point"), ("bodyA", body)));
+        var ex = Assert.ThrowsAny<Exception>(() => app.Step(1.0 / 60.0));
+        Assert.Contains("bodyB", ex.ToString());
+        w.Despawn(noB);
+
+        w.Spawn(PhysicsComponents.PhysicsJoint.Init(("kind", "point"), ("bodyB", body)));
+        ex = Assert.ThrowsAny<Exception>(() => app.Step(1.0 / 60.0));
+        Assert.Contains("bodyA", ex.ToString());
+    }
+
+    [Fact]
     public async Task PointJoint_ActsAsPendulumKeepingPivotDistanceConstant()
     {
         await using var app = await StartAppAsync();

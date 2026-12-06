@@ -177,7 +177,7 @@ public sealed unsafe class Chunk : IDisposable
         if (off >= 0)
         {
             var stride = _strides[slot];
-            NativeMemory.Clear(_base + off + (nuint)(row * stride * 4), (nuint)(stride * 4));
+            Archetype.Components[slot].Schema.ClearRecord(new Span<uint>(_base + off + (nuint)(row * stride * 4), stride));
         }
         else if (_objects?[slot] is { } arr)
         {
@@ -1499,7 +1499,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             throw new InvalidOperationException($"Use InsertObjectResource for Object Resource \"{resource.Id}\".");
         var dense = DenseOf(resource);
         var words = new Span<uint>(_resourceBuffer + _resourceByteOffsets[dense], _resourceStrides[dense]);
-        words.Clear();
+        resource.Schema.ClearRecord(words);
         resource.Schema.WriteRecord(words, 0, values);
         Revision++;
     }

@@ -859,6 +859,19 @@ public sealed class ComponentSchema
         return result;
     }
 
+    /// <summary>Resets a record to its empty value: all-zero words, except that unmasked Entity leaves hold <see cref="Entity.None"/>.</summary>
+    internal void ClearRecord(Span<uint> record)
+    {
+        record.Clear();
+        if (!HasEntityLeaves) return;
+        foreach (var leaf in HandleLeaves)
+        {
+            if (!leaf.IsEntity || leaf.Mask0 != 0u || leaf.Mask1 != 0u) continue;
+            record[leaf.WordOffset] = (uint)(Entity.None.Raw & 0xFFFF_FFFFUL);
+            record[leaf.WordOffset + 1] = (uint)(Entity.None.Raw >> 32);
+        }
+    }
+
     public void WriteRecord(Span<uint> words, int baseWord, IReadOnlyDictionary<string, object?>? values)
     {
         if (values is null) return;
@@ -875,10 +888,11 @@ public sealed class ComponentSchema
     public JsonObject ToJsonSchema(string id)
     {
         var props = new JsonObject();
+        var empty = new uint[Math.Max(1, StrideWords)];
+        ClearRecord(empty);
         foreach (var f in Fields)
         {
-            var zero = new uint[Math.Max(1, f.Field.WordCount)];
-            var defVal = f.Field.Read(zero, 0);
+            var defVal = f.Field.Read(empty, f.WordOffset);
             var fieldSchema = f.Field.JsonSchema;
             fieldSchema["default"] = FieldSchema.ValueToJson(f.Field, defVal);
             props[f.Name] = fieldSchema;

@@ -388,6 +388,38 @@ public sealed class EcsTests
     }
 
     [Fact]
+    public void MissingEntityRefFieldReadsAsNoneWhileWrittenValuesKeepTheirMeaning()
+    {
+        var link = ComponentDefinition.Define("game.Link", ComponentSchema.Create(("n", FieldSchema.I32), ("to", FieldSchema.EntityRef)));
+        var focus = ResourceDefinition.Define("game.Focus", ComponentSchema.Create(("to", FieldSchema.EntityRef)));
+        var ping = MessageDefinition.Define("game.Ping", ComponentSchema.Create(("to", FieldSchema.EntityRef)));
+        var reg = BuildRegistry(link, focus, ping);
+        using var world = new World(reg);
+        var first = world.Spawn(link.Init(("to", Entity.None)));
+        Assert.Equal(0u, first.Index);
+
+        var spawned = world.Spawn(link.Init());
+        Assert.Equal(Entity.None, world.Get(spawned, link)!["to"]);
+        var partial = world.Spawn(link.Init(("n", 3), ("to", null)));
+        Assert.Equal(Entity.None, world.Get(partial, link)!["to"]);
+        var inserted = world.Spawn();
+        world.Insert(inserted, link);
+        Assert.Equal(Entity.None, world.Get(inserted, link)!["to"]);
+
+        var explicitFirst = world.Spawn(link.Init(("to", first)));
+        Assert.Equal(first, world.Get(explicitFirst, link)!["to"]);
+        world.Insert(explicitFirst, link.Init(("n", 4)));
+        Assert.Equal(first, world.Get(explicitFirst, link)!["to"]);
+
+        world.InsertResource(focus);
+        Assert.Equal(Entity.None, world.GetResource(focus)["to"]);
+
+        world.Messages.Write(ping, new Dictionary<string, object?>());
+        var (from, end) = world.Messages.Live(ping);
+        Assert.Equal(Entity.None, Assert.Single(world.Messages.Read(ping, from, end))["to"]);
+    }
+
+    [Fact]
     public void QueryFiltersChangedTickWithWrapAroundAndSlicesDeterministically()
     {
         var pos = ComponentDefinition.Define("game.Pos", ComponentSchema.Create(("x", FieldSchema.F32)));

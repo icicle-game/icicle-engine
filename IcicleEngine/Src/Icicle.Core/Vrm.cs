@@ -807,6 +807,8 @@ public static class VrmPlugin
                     var lb = row * lookStride;
                     var mode = lookWords[lb + LookAtModeOff];
                     if (mode is not (LookAtModeEntity or LookAtModePoint)) continue;
+                    if (mode == LookAtModeEntity && ReadEntity(lookWords, lb + LookAtTargetOff).IsNone)
+                        throw new InvalidOperationException($"VRM LookAt on {entities[row]} is in \"entity\" mode but has no target Entity.");
 
                     var byId = scratch.TargetsById;
                     byId.Clear();

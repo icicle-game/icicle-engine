@@ -467,10 +467,10 @@ public static class PhysicsStep
         return false;
     }
 
-    private static JointDesc ReadJoint(RowCursor row)
+    private static JointDesc ReadJoint(Entity joint, RowCursor row)
     {
         var j = row.Read(PhysicsComponents.PhysicsJoint)!;
-        return new JointDesc(
+        var desc = new JointDesc(
             PhysicsJointKindExtensions.Parse((string)j["kind"]!),
             (Entity)j["bodyA"]!,
             (Entity)j["bodyB"]!,
@@ -485,6 +485,11 @@ public static class PhysicsStep
             (float)j["springFrequency"]!,
             (float)j["springDamping"]!,
             (PhysicsJointFlags)(uint)j["flags"]!);
+        if (desc.BodyB.IsNone)
+            throw new InvalidOperationException($"Physics Joint {joint} has no bodyB Entity.");
+        if (desc.BodyA.IsNone && !desc.FixedToWorld)
+            throw new InvalidOperationException($"Physics Joint {joint} has no bodyA Entity and is not fixed to the world.");
+        return desc;
     }
 
     private static CharacterDesc ReadCharacterDesc(bool planar, IReadOnlyDictionary<string, object?> c) =>
@@ -949,7 +954,7 @@ public static class PhysicsStep
                         s.PendingJoints.Remove(je);
                         continue;
                     }
-                    var jDesc = ReadJoint(jr);
+                    var jDesc = ReadJoint(je, jr);
                     if (pw.UpsertJoint(je, in jDesc)) s.PendingJoints.Remove(je);
                     else s.PendingJoints.Add(je);
                 }
