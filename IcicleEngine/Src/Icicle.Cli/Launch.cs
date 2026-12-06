@@ -258,9 +258,12 @@ public static partial class Launch
 
     public static IReadOnlyList<FlagSpec> PatchFlags { get; } =
     [
-        new("base", "Base bundle directory (containing content/*.icpak), directory of *.icpak files, or single .icpak path", "<path>"),
+        new("base", "Base bundle directory (containing content/*.icpak), directory of *.icpak files, or single .icpak path (optional when using --asset/--assembly/--delete)", "<path>"),
         new("out", "Output directory (writes patch-<timestamp>.icpak) or explicit *.icpak file path", "<path>"),
-        new("timestamp", "Positive 64-bit build timestamp strictly greater than base highest (Int64); current UTC Unix ms by default", "<int64>"),
+        new("asset", "Asset file path or directory prefix to include selectively (repeatable; rejects .cs source files)", "<path|dir/>", Multiple: true),
+        new("assembly", "Compiled customer assembly (*.dll) to include selectively at assembly granularity (repeatable)", "<Name.dll>", Multiple: true),
+        new("delete", "Explicit deleted tombstone (asset path or *.dll assembly name; repeatable)", "<path|Name.dll>", Multiple: true),
+        new("timestamp", "Positive 64-bit build timestamp (Int64; strictly greater than base highest when --base is set; current UTC Unix ms by default)", "<int64>"),
         new("name", "Bundle name override (defaults to base gameEntry assembly stem or Project folder name)", "<name>"),
         new("assets-only", "Diff and package Assets only without rebuilding customer assemblies", IsBoolean: true),
         new("include-fonts", "Always link built-in embedded fonts when building customer assemblies", IsBoolean: true),

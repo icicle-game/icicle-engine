@@ -64,8 +64,9 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target des
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target desktop --profile split
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target web
 
-# Build an incremental merged .icpak patch (64-bit UTC Unix ms build timestamp by default)
+# Build an incremental diff or selective .icpak patch (64-bit UTC Unix ms build timestamp by default; code is packaged per .dll assembly)
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- patch my-game --base my-game/release/my-game-linux-x64 --out patches
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- patch my-game --out patches --asset Assets/UI/ --assembly my-game.Game.dll
 
 # Preview a published Web bundle with COOP/COEP headers & Brotli/Gzip negotiation
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- preview my-game/release/my-game-web

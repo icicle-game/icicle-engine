@@ -276,7 +276,7 @@ public sealed class ContentPackStoreTests : IDisposable
                 listed = await ctx.Host.Files!.ListAsync("Assets", ct);
                 fromHostFiles = Encoding.UTF8.GetString(await ctx.Host.Files.ReadAsync("Assets/data.txt", ct));
                 fromAssets = Encoding.UTF8.GetString(await AssetStore.Of(ctx.World).ReadFileAsync("Assets/data.txt", ct));
-                await Assert.ThrowsAsync<NotFoundError>(() => ctx.Host.Files.ReadAsync("Assets/gone.txt", ct));
+                await Assert.ThrowsAsync<NotFoundError>(() => ctx.Host.Files!.ReadAsync("Assets/gone.txt", ct));
             });
 
         var (app, rev, _) = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions

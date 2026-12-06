@@ -244,12 +244,13 @@ public static class ProjectBaker
         return $"{b.File}: \"{b.Ref}\" {reason}.";
     }
 
-    /// <summary>Imports and collects all Project assets, chunks, and Asset Ids in memory without writing loose files.</summary>
+    /// <summary>Imports and collects Project assets, chunks, and Asset Ids in memory without writing loose files.</summary>
     public static async Task<CollectedContent> CollectContentAsync(
         string dir,
         IReadOnlyList<PluginRef>? extraPlugins = null,
         IPlugin? gamePlugin = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<string, bool>? includeAsset = null)
     {
         var project = await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
             ?? throw new IcicleError(
@@ -260,7 +261,7 @@ public static class ProjectBaker
         return await ProjectIds.WithProjectAppAsync(dir, gamePlugin, extraPlugins, async (app, own) =>
         {
             var broken = (await AssetAuthoring.FindBrokenRefsAsync(app.Assets).ConfigureAwait(false))
-                .Where(b => own(b.File))
+                .Where(b => own(b.File) && (includeAsset is null || includeAsset(b.File)))
                 .ToArray();
             if (broken.Length > 0)
             {
@@ -280,9 +281,14 @@ public static class ProjectBaker
             foreach (var f in allFiles)
             {
                 if (f.StartsWith(assetsPrefix, StringComparison.Ordinal))
+                {
+                    if (includeAsset is null || includeAsset(f))
+                        files.Add(f);
+                }
+                else if (includeAsset is null && f.StartsWith(codePrefix, StringComparison.Ordinal) && store.IdHolderOf(f) is not null)
+                {
                     files.Add(f);
-                else if (f.StartsWith(codePrefix, StringComparison.Ordinal) && store.IdHolderOf(f) is not null)
-                    files.Add(f);
+                }
             }
 
             files.Sort(StringComparer.Ordinal);

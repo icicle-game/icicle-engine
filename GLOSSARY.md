@@ -965,7 +965,7 @@ _Avoid_: Bundle, Pak, Catalog
 _Avoid_: Partial AOT, Mixed bundle
 
 **Patch Bundle**:
-由 `icicle patch` 离线产出的单个增量 **Content Pack** 文件（`patch-<timestamp>.icpak`），其 64 位 `buildTimestamp` 必须严格大于基线最高时间戳，仅收录新增/变更资产、客户程序集与 `deleted` 墓碑；放入 `content/` 后由 `ContentPackStore` 自动按时间戳高值覆盖加载（格式损坏或时间戳重复一律 fail-closed 报错，不自动降级）。
+由 `icicle patch` 离线产出的单个增量或选择性 **Content Pack** 文件（`patch-<timestamp>.icpak`）：既可基于 `--base` 做全工程或限定范围增量 diff（此时 64 位 `buildTimestamp` 必须严格大于基线最高时间戳），也可不带 `--base` 显式通过 `--asset <path|dir/>`、`--assembly <Name.dll>` 与 `--delete` 打包部分资产、完整编译程序集与 `deleted` 墓碑（代码严格以 `.dll` 程序集为单位，禁止按单个 `.cs` 文件打包）；放入 `content/` 后由 `ContentPackStore` 仅读包头汇总映射并按时间戳高值覆盖加载（CRC/格式损坏或时间戳重复一律 fail-closed 报错，不自动降级）。
 _Avoid_: Hotfix server, Auto-updater
 
 **Material Mapper**:
