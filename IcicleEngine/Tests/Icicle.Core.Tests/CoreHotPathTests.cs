@@ -107,6 +107,39 @@ public sealed class CoreHotPathTests
     }
 
     [Fact]
+    public void ChangeFeedRecordsStructuralChangesWithoutAllocating()
+    {
+        var pos = ComponentDefinition.Define("test.Pos", ComponentSchema.Create(("x", FieldSchema.F32), ("y", FieldSchema.F32)));
+        var reg = BuildRegistry(pos);
+        using var world = new World(reg);
+        var inits = new[] { pos.Init(), CoreComponents.SceneId.Init("hero") };
+
+        void Churn(int pairs)
+        {
+            for (var i = 0; i < pairs; i++) world.Despawn(world.Spawn(inits));
+        }
+
+        long ChurnAlloc()
+        {
+            Churn(Icicle.Core.Protocol.ChangeFeed.Capacity);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            Churn(10_000);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        var withoutFeed = ChurnAlloc();
+        var feed = Icicle.Core.Protocol.ChangeFeed.For(world);
+        Assert.Equal(withoutFeed, ChurnAlloc());
+
+        var cursor = feed.Cursor;
+        Churn(1);
+        var records = feed.Read(cursor).Structural;
+        Assert.Equal(["spawn", "despawn"], records.Select(r => r.Kind));
+        Assert.All(records, r => Assert.Equal("hero", r.SceneId));
+        Assert.All(records, r => Assert.Equal(["icicle.SceneId", "test.Pos"], r.Components.Order(StringComparer.Ordinal)));
+    }
+
+    [Fact]
     public void WorldArchetypeFastPathHandlesSinglePairOrderAndRequires()
     {
         var req = ComponentDefinition.Define("test.Req", ComponentSchema.Create(("v", FieldSchema.I32.Default(7))));
