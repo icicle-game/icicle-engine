@@ -586,4 +586,62 @@ public sealed class AdvancedRenderGpuTests
             await app.DisposeAsync();
         }
     }
+
+    [Fact]
+    public async Task ParticleEffectSwitchFromRibbonToBillboardOfSameCapacityRestartsEmitterCounters()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            static string Effect(string mode) => $$"""
+                format = "icicle.vfx@1"
+                [[emitters]]
+                name = "trail"
+                capacity = 128
+                looping = true
+                [emitters.spawn]
+                rate = 120.0
+                [emitters.init]
+                lifetime = [5.0, 5.0]
+                [emitters.render]
+                mode = "{{mode}}"
+                sortMode = "none"
+                """;
+            var ribbonH = app.Assets.Create("icicle.vfx:ribbon_fx", VfxAsset.ParseToml(Effect("ribbon")));
+            var billboardH = app.Assets.Create("icicle.vfx:billboard_fx", VfxAsset.ParseToml(Effect("billboard")));
+
+            var ps = app.World.Spawn();
+            app.World.Insert(ps, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })));
+            app.World.Insert(ps, ParticlePlugin.ParticleSystem.Init(("effect", ribbonH), ("seed", 7u)));
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+
+            var rt = app.World.GetObjectResource<ParticleRuntime>(ParticleRuntime.Resource)!;
+            await rt.ReadyAsync();
+            for (var i = 0; i < 6; i++)
+            {
+                app.Step(1.0 / 30.0);
+                await CallRpcAsync(app, "render.ready");
+            }
+            // The only emitter in the arena owns slot 0.
+            var handle = new ParticleEmitterHandle(0, 0, 128);
+            Assert.True((await rt.Simulator.ReadCountersAsync(handle)).Alive > 0u);
+
+            app.World.Insert(ps, ParticlePlugin.ParticleSystem.Init(("effect", billboardH), ("seed", 7u)));
+            app.Step(1.0 / 30.0);
+            await CallRpcAsync(app, "render.ready");
+
+            var c = await rt.Simulator.ReadCountersAsync(handle);
+            Assert.Equal(128u, c.Alive + c.DeadTop);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
 }

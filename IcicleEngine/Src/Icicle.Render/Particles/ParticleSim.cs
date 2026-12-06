@@ -1382,9 +1382,12 @@ public sealed class ParticleSimulator : IDisposable
     {
         if (!_activeEmitters.TryGetValue(handle.EmitterSlot, out var slot)) return;
         slot.TopoDepth = p.Emitter.TopoDepth;
-        slot.IsRibbon = p.Emitter.Render.Mode == "ribbon";
+        var isRibbon = p.Emitter.Render.Mode == "ribbon";
+        // Ribbon ring counters and alive/dead lists are not interchangeable, so a mode switch restarts the slot.
+        var modeChanged = isRibbon != slot.IsRibbon;
+        slot.IsRibbon = isRibbon;
         slot.HasDepthCollision = p.Emitter.Update.Collision.Mode == "depthBuffer";
-        if (p.Reset)
+        if (p.Reset || modeChanged)
         {
             slot.NeedsInit = true;
             slot.Unspawned = 0;
