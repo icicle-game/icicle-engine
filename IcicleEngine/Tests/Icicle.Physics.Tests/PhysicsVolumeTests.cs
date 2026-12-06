@@ -248,6 +248,53 @@ public sealed class PhysicsVolumeTests
     }
 
     [Fact]
+    public async Task WindVolume_BlowingDiagonallyIntoAWall_SlidesTheCharacterAlongIt()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        SpawnStaticBox(w, Vec3(0f, -0.5f, 0f), Vec3(20f, 0.5f, 20f));
+        SpawnStaticBox(w, Vec3(1.5f, 1.5f, 0f), Vec3(0.5f, 1.5f, 15f));
+        w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
+            PhysicsComponents.PhysicsVolume.Init(("force", Vec3(4f, 0f, 4f))));
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init());
+
+        var vel = StepHoldingStill(w, app, hero, 60);
+
+        Assert.True(vel[2] > 2f, $"Expected the wind along the wall to keep accelerating the character, got vz={vel[2]}.");
+    }
+
+    [Fact]
+    public async Task WindVolume_BlowingUpAWalkableRamp_PushesTheCharacterUpIt()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        var tilt = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 20f * MathF.PI / 180f);
+        w.Spawn(
+            CoreComponents.Transform.Init(
+                ("translation", Vec3(0f, 0f, 0f)),
+                ("rotation", new[] { tilt.X, tilt.Y, tilt.Z, tilt.W })),
+            PhysicsComponents.RigidBody.Init(("kind", "static")),
+            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(15f, 0.5f, 5f))));
+        w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
+            PhysicsComponents.PhysicsVolume.Init(("force", Vec3(8f, 0f, 0f))));
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(-8f, -1f, 0f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init());
+
+        var vel = StepHoldingStill(w, app, hero, 150);
+
+        Assert.True(vel[0] > 4f, $"Expected the wind to push the character up the ramp, got vx={vel[0]}.");
+    }
+
+    [Fact]
     public async Task BuoyantVolume_PressingACharacterIntoACeiling_DoesNotBankVelocity()
     {
         await using var app = await StartAppAsync();
