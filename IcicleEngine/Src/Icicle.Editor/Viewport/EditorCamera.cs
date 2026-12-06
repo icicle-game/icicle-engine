@@ -174,34 +174,90 @@ public static class CameraMath
     {
         ArgumentNullException.ThrowIfNull(view);
         ArgumentNullException.ThrowIfNull(projection);
+        if (view.Count < 16) throw new ArgumentException("View matrix must contain at least 16 elements.", nameof(view));
         var px = -(view[0] * view[12] + view[1] * view[13] + view[2] * view[14]);
         var py = -(view[4] * view[12] + view[5] * view[13] + view[6] * view[14]);
         var pz = -(view[8] * view[12] + view[9] * view[13] + view[10] * view[14]);
-        var perspective = projection[15] == 0.0;
-        double near, far, fovY;
-        if (perspective)
-        {
-            far = projection[14] / projection[10];
-            near = (projection[10] * far) / (1.0 + projection[10]);
-            fovY = 2.0 * Math.Atan(1.0 / projection[5]);
-        }
-        else
-        {
-            far = projection[14] / projection[10];
-            near = far - 1.0 / projection[10];
-            fovY = 2.0 * Math.Atan(1.0 / projection[5] / DefaultPivotDistance);
-        }
-        var (yaw, pitch) = Aim(new Vec3D(-view[2], -view[6], -view[10]));
+        var (kind, fovY, near, far) = ParseProjection(projection);
+        var forward = SafeForward(-view[2], -view[6], -view[10]);
+        var (yaw, pitch) = Aim(forward);
+        return new EditorCamera(
+            Position: new Vec3D(double.IsFinite(px) ? px : 0.0, double.IsFinite(py) ? py : 0.0, double.IsFinite(pz) ? pz : 0.0),
+            Yaw: yaw,
+            Pitch: pitch,
+            Distance: DefaultPivotDistance,
+            Projection: kind,
+            FovY: fovY,
+            Near: near,
+            Far: far,
+            Speed: DefaultSpeed);
+    }
+
+    /// <summary>Reconstructs an <see cref="EditorCamera"/> from a row-major 3×4 world-from-view <c>transform</c> and column-major reversed-depth <c>projection</c> matrix.</summary>
+    public static EditorCamera FromTransform(IReadOnlyList<double> transform, IReadOnlyList<double> projection)
+    {
+        ArgumentNullException.ThrowIfNull(transform);
+        ArgumentNullException.ThrowIfNull(projection);
+        if (transform.Count < 12) throw new ArgumentException("Transform matrix must contain at least 12 elements.", nameof(transform));
+        var px = double.IsFinite(transform[3]) ? transform[3] : 0.0;
+        var py = double.IsFinite(transform[7]) ? transform[7] : 0.0;
+        var pz = double.IsFinite(transform[11]) ? transform[11] : 0.0;
+        var (kind, fovY, near, far) = ParseProjection(projection);
+        var forward = SafeForward(-transform[2], -transform[6], -transform[10]);
+        var (yaw, pitch) = Aim(forward);
         return new EditorCamera(
             Position: new Vec3D(px, py, pz),
             Yaw: yaw,
             Pitch: pitch,
             Distance: DefaultPivotDistance,
-            Projection: perspective ? CameraProjection.Perspective : CameraProjection.Orthographic,
+            Projection: kind,
             FovY: fovY,
             Near: near,
             Far: far,
             Speed: DefaultSpeed);
+    }
+
+    private static Vec3D SafeForward(double fx, double fy, double fz)
+    {
+        var normalized = Vec3D.Normalize(new Vec3D(fx, fy, fz));
+        return normalized != Vec3D.Zero &&
+               double.IsFinite(normalized.X) &&
+               double.IsFinite(normalized.Y) &&
+               double.IsFinite(normalized.Z)
+            ? normalized
+            : new Vec3D(0.0, 0.0, -1.0);
+    }
+
+    private static (CameraProjection Kind, double FovY, double Near, double Far) ParseProjection(IReadOnlyList<double> projection)
+    {
+        if (projection.Count < 16) throw new ArgumentException("Projection matrix must contain at least 16 elements.", nameof(projection));
+        const double defaultFovY = Math.PI * 0.25;
+        const double defaultNear = 0.1;
+        const double defaultFar = 1000.0;
+        var perspective = projection[15] == 0.0;
+        var p5 = projection[5];
+        var p10 = projection[10];
+        var p14 = projection[14];
+        double near, far, fovY;
+        if (perspective)
+        {
+            far = p10 != 0.0 ? p14 / p10 : defaultFar;
+            near = (1.0 + p10) != 0.0 ? p14 / (1.0 + p10) : defaultNear;
+            fovY = p5 > 0.0 ? 2.0 * Math.Atan(1.0 / p5) : defaultFovY;
+        }
+        else
+        {
+            far = p10 != 0.0 ? p14 / p10 : defaultFar;
+            near = p10 != 0.0 ? far - 1.0 / p10 : defaultNear;
+            fovY = p5 > 0.0 ? 2.0 * Math.Atan(1.0 / p5 / DefaultPivotDistance) : defaultFovY;
+        }
+        if (!double.IsFinite(fovY) || fovY <= 0.0 || fovY >= Math.PI) fovY = defaultFovY;
+        if (!double.IsFinite(near) || !double.IsFinite(far) || far <= near || (perspective && near <= 0.0))
+        {
+            near = defaultNear;
+            far = defaultFar;
+        }
+        return (perspective ? CameraProjection.Perspective : CameraProjection.Orthographic, fovY, near, far);
     }
 
     public static EditorCamera FromPose(EditorCamera camera, Vec3D translation, IReadOnlyList<double> rotation)

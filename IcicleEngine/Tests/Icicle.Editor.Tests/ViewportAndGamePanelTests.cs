@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Numerics;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Assets;
@@ -18,6 +19,32 @@ namespace Icicle.Editor.Tests;
 
 public sealed class ViewportAndGamePanelTests
 {
+    private static double[] MakeWorldTransform(Vector3 translation, double yaw = 0.0, double pitch = 0.0, Vector3? scale = null)
+    {
+        var hy = yaw * 0.5;
+        var hp = pitch * 0.5;
+        var rot = new Vector4(
+            (float)(Math.Cos(hy) * Math.Sin(hp)),
+            (float)(Math.Sin(hy) * Math.Cos(hp)),
+            (float)(-Math.Sin(hy) * Math.Sin(hp)),
+            (float)(Math.Cos(hy) * Math.Cos(hp)));
+        var mat = TransformMath.GlobalMatrix(new TransformData(translation, rot, scale ?? Vector3.One));
+        return mat.Select(static v => (double)v).ToArray();
+    }
+
+    private static double[] MakeReversedDepthOrtho(double height, double aspect, double near, double far)
+    {
+        var halfH = height * 0.5;
+        var halfW = halfH * aspect;
+        return
+        [
+            1.0 / halfW, 0, 0, 0,
+            0, 1.0 / halfH, 0, 0,
+            0, 0, 1.0 / (far - near), 0,
+            0, 0, far / (far - near), 1,
+        ];
+    }
+
     private static double[] MakeViewMatrixAtZ(double z) =>
     [
         1, 0, 0, 0,
@@ -135,7 +162,7 @@ public sealed class ViewportAndGamePanelTests
     [Fact]
     public async Task ViewportPanelSupportsSplitCellsViewModesUpscalingDropPointAndMemoBoundaries()
     {
-        var viewMat = MakeViewMatrixAtZ(10.0);
+        var worldMat = MakeWorldTransform(new Vector3(0, 0, 10));
         var projMat = MakeReversedDepthPerspective(Math.PI / 3.0, 16.0 / 9.0, 0.1, 500.0);
         var refuseUpscaler = false;
 
@@ -149,7 +176,8 @@ public sealed class ViewportAndGamePanelTests
                     ["views"] = new JsonArray(new JsonObject
                     {
                         ["window"] = "main",
-                        ["view"] = new JsonArray(viewMat.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                        ["path"] = "icicle.forwardPlus",
+                        ["transform"] = new JsonArray(worldMat.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
                         ["projection"] = new JsonArray(projMat.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
                     }),
                 });
@@ -554,6 +582,280 @@ public sealed class ViewportAndGamePanelTests
         mounted = true;
         CorePanelTestHarness.BuildTwoFrames(tree);
         AssertTopLeftCollapsed(tree, 0);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 2000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (!condition())
+        {
+            if (Environment.TickCount64 >= deadline)
+                Assert.Fail($"Condition was not satisfied within {timeoutMs} ms.");
+            await Task.Delay(5);
+        }
+    }
+
+    [Fact]
+    public async Task ViewportCameraNavigationReadsTransformHandlesPointerLockedFlyDragWheelAndCompassBoundaries()
+    {
+        var fov = Math.PI / 3.0;
+        var expectedYaw = 0.35;
+        var expectedPitch = -0.2;
+        var transform3d = MakeWorldTransform(new Vector3(1f, 2f, 10f), expectedYaw, expectedPitch, new Vector3(2f, 2f, 2f));
+        var proj3d = MakeReversedDepthPerspective(fov, 16.0 / 9.0, 0.1, 500.0);
+        var transform2d = MakeWorldTransform(new Vector3(99f, 99f, 5f));
+        var proj2d = MakeReversedDepthOrtho(12.0, 16.0 / 9.0, -1000.0, 1000.0);
+        var transformUi = MakeWorldTransform(new Vector3(-50f, -50f, 1f));
+        var projUi = MakeReversedDepthOrtho(2.0, 16.0 / 9.0, -1.0, 1.0);
+        var only2d = false;
+        var viewInfoCalls = 0;
+        JsonObject? lastOverride = null;
+
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, parameters) =>
+            {
+                if (method == "render.view_info")
+                {
+                    viewInfoCalls++;
+                    var views = new JsonArray(
+                        new JsonObject
+                        {
+                            ["window"] = "main",
+                            ["path"] = "icicle.ui",
+                            ["transform"] = new JsonArray(transformUi.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                            ["projection"] = new JsonArray(projUi.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                        },
+                        new JsonObject
+                        {
+                            ["window"] = "main",
+                            ["path"] = "icicle.2d",
+                            ["transform"] = new JsonArray(transform2d.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                            ["projection"] = new JsonArray(proj2d.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                        });
+                    if (!only2d)
+                    {
+                        // Malformed 3D entry must be skipped rather than stopping the scan.
+                        views.Add((JsonNode?)new JsonObject
+                        {
+                            ["window"] = "main",
+                            ["path"] = "icicle.forwardPlus",
+                            ["transform"] = new JsonArray(1.0, 2.0),
+                            ["projection"] = new JsonArray(proj3d.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                        });
+                        views.Add((JsonNode?)new JsonObject
+                        {
+                            ["window"] = "main",
+                            ["path"] = "icicle.forwardPlus",
+                            ["transform"] = new JsonArray(transform3d.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                            ["projection"] = new JsonArray(proj3d.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                        });
+                    }
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["views"] = views });
+                }
+                if (method == "render.set_view_override" && parameters is JsonObject obj)
+                    lastOverride = (JsonObject)obj.DeepClone();
+                return Task.FromResult<JsonNode?>(new JsonObject());
+            },
+        };
+
+        var sel = new SelectionModel();
+        var feed = new CorePanelTestHarness.StubFeed();
+        var nowMs = 0.0;
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => nowMs));
+        var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => nowMs));
+        UiTree? tree = null;
+        UiSurface? surface = null;
+        var panel = new ViewportPanel(new ViewportPanelOptions(
+            Main: main,
+            Game: game,
+            Selection: sel,
+            Surface: () => surface,
+            Rebuild: () => tree?.Invalidate(),
+            RequestFrame: () => { },
+            Play: () => PlayState.Stopped,
+            Feed: feed));
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+        (tree, surface) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Viewport);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        // Prefers valid 3D view over icicle.2d and icicle.ui, normalizes (2,2,2) scale, recovers rotation, and mounts compass.
+        panel.Frame(0.016, 100.0);
+        await WaitUntilAsync(() => panel.State().Viewports[0].Camera is not null);
+        var initial = panel.State().Viewports[0].Camera!;
+        Assert.Equal("perspective", initial.Projection.Kind);
+        Assert.InRange(initial.Translation[0], 0.99, 1.01);
+        Assert.InRange(initial.Translation[1], 1.99, 2.01);
+        Assert.InRange(initial.Translation[2], 9.99, 10.01);
+        var expectedRot = CameraMath.RotationOf(new EditorCamera(
+            Vec3D.Zero, expectedYaw, expectedPitch, 10.0, CameraProjection.Perspective, fov, 0.1, 500.0, 4.0));
+        for (var i = 0; i < 4; i++)
+            Assert.InRange(initial.Rotation[i], expectedRot[i] - 1e-4, expectedRot[i] + 1e-4);
+        Assert.InRange(initial.Projection.FovY!.Value, fov - 1e-4, fov + 1e-4);
+        Assert.InRange(initial.Projection.Near, 0.099, 0.101);
+        Assert.InRange(initial.Projection.Far, 499.9, 500.1);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.NotNull(tree.FindKey("compass"));
+
+        // Pointer-locked right-drag Fly: X/Y stay frozen at lock point while Dx/Dy carry raw motion.
+        var pic = tree.FindKey("viewport-picture-0")!;
+        var cx = pic.X + pic.Width * 0.5;
+        var cy = pic.Y + pic.Height * 0.5;
+        var rotBefore = initial.Rotation;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 1, cx, cy, Button: 2, Buttons: 2));
+        var versionBeforeLook = panel.Version;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 1, cx, cy, Button: -1, Buttons: 2, Dx: 40.0, Dy: -20.0));
+        Assert.True(panel.Version > versionBeforeLook, "Fly look must bump Version so compass stays fresh.");
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        var afterLook = panel.State().Viewports[0].Camera!;
+        Assert.NotEqual(rotBefore.ToArray(), afterLook.Rotation.ToArray());
+
+        // Holding W while flying steps forward without staling boundaries; wheel adjusts Fly speed smoothly.
+        var posBeforeFly = afterLook.Translation;
+        var speedBefore = afterLook.Speed;
+        surface.Dispatch(new KeyInputEvent("main", KeyPhase.Down, "KeyW", "w"));
+        panel.Frame(0.5, 200.0);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        var afterFly = panel.State().Viewports[0].Camera!;
+        var moved = Math.Sqrt(
+            Math.Pow(afterFly.Translation[0] - posBeforeFly[0], 2) +
+            Math.Pow(afterFly.Translation[1] - posBeforeFly[1], 2) +
+            Math.Pow(afterFly.Translation[2] - posBeforeFly[2], 2));
+        Assert.InRange(moved, speedBefore * 0.5 - 1e-3, speedBefore * 0.5 + 1e-3);
+
+        surface.Dispatch(new WheelInputEvent("main", cx, cy, 0.0, 1.0));
+        Assert.InRange(panel.State().Viewports[0].Camera!.Speed, speedBefore * 1.15 - 1e-4, speedBefore * 1.15 + 1e-4);
+        surface.Dispatch(new WheelInputEvent("main", cx, cy, 0.0, -1.0));
+        Assert.InRange(panel.State().Viewports[0].Camera!.Speed, speedBefore - 1e-4, speedBefore + 1e-4);
+
+        surface.Dispatch(new KeyInputEvent("main", KeyPhase.Up, "KeyW", "w"));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 1, cx, cy, Button: 2, Buttons: 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        // Exponential notch wheel: +1 scales distance by 0.85x, -1 restores symmetrically, large +10 avoids MinDistance collapse, NaN ignored.
+        var distBefore = panel.State().Viewports[0].Camera!.Distance;
+        surface.Dispatch(new WheelInputEvent("main", cx, cy, 0.0, double.NaN));
+        Assert.Equal(distBefore, panel.State().Viewports[0].Camera!.Distance, 6);
+        surface.Dispatch(new WheelInputEvent("main", cx, cy, 0.0, 1.0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        var distAfterIn = panel.State().Viewports[0].Camera!.Distance;
+        Assert.InRange(distAfterIn, distBefore * 0.85 - 1e-4, distBefore * 0.85 + 1e-4);
+        surface.Dispatch(new WheelInputEvent("main", cx, cy, 0.0, -1.0));
+        Assert.InRange(panel.State().Viewports[0].Camera!.Distance, distBefore - 1e-3, distBefore + 1e-3);
+
+        surface.Dispatch(new WheelInputEvent("main", cx, cy, 0.0, 10.0));
+        Assert.True(panel.State().Viewports[0].Camera!.Distance > distBefore * 0.15, "Large wheel notch should scale exponentially instead of collapsing to MinDistance.");
+        surface.Dispatch(new WheelInputEvent("main", cx, cy, 0.0, -10.0));
+
+        // Alt+Left Orbit rotates camera and keeps memoized compass boundary fresh.
+        var orbitRotBefore = panel.State().Viewports[0].Camera!.Rotation;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 1, cx, cy, Button: 0, Buttons: 1, InputModifier.Alt));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 1, cx + 30.0, cy + 15.0, Button: -1, Buttons: 1, InputModifier.Alt));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 1, cx + 30.0, cy + 15.0, Button: 0, Buttons: 0, InputModifier.Alt));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.NotEqual(orbitRotBefore.ToArray(), panel.State().Viewports[0].Camera!.Rotation.ToArray());
+
+        // Middle-drag Pan and Alt+Right Dolly move camera without staling memoized boundaries.
+        var panPosBefore = panel.State().Viewports[0].Camera!.Translation;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 1, cx, cy, Button: 1, Buttons: 4));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 1, cx + 40.0, cy - 20.0, Button: -1, Buttons: 4));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 1, cx + 40.0, cy - 20.0, Button: 1, Buttons: 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.NotEqual(panPosBefore.ToArray(), panel.State().Viewports[0].Camera!.Translation.ToArray());
+
+        var dollyDistBefore = panel.State().Viewports[0].Camera!.Distance;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 1, cx, cy, Button: 2, Buttons: 2, InputModifier.Alt));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 1, cx + 50.0, cy, Button: -1, Buttons: 2, InputModifier.Alt));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 1, cx + 50.0, cy, Button: 2, Buttons: 0, InputModifier.Alt));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.True(panel.State().Viewports[0].Camera!.Distance < dollyDistBefore);
+
+        // Incremental world changes preserve the active viewport camera (no wipe or snap-back during Edit/Play).
+        var savedCam = panel.State().Viewports[0].Camera!;
+        panel.MarkWorldChanged();
+        Assert.Equal(savedCam.Translation.ToArray(), panel.State().Viewports[0].Camera!.Translation.ToArray());
+        Assert.Equal(savedCam.Rotation.ToArray(), panel.State().Viewports[0].Camera!.Rotation.ToArray());
+
+        // render.set_view_override carries valid payload AND invalidates AppSession's 250ms render.view_info cache immediately (same nowMs).
+        lastOverride = null;
+        var callsBeforeOverride = viewInfoCalls;
+        panel.Frame(0.016, 300.0);
+        await WaitUntilAsync(() => lastOverride is not null);
+        Assert.Equal("main", lastOverride!["window"]!.GetValue<string>());
+        var ov = lastOverride["override"]!.AsObject();
+        Assert.Equal(3, ov["transform"]!["translation"]!.AsArray().Count);
+        Assert.Equal(4, ov["transform"]!["rotation"]!.AsArray().Count);
+        Assert.Equal("perspective", ov["projection"]!["kind"]!.GetValue<string>());
+        await main.CallAsync("render.view_info");
+        Assert.Equal(callsBeforeOverride + 1, viewInfoCalls);
+
+        // Splitting to 2 cells and clearing cell cameras adopts preset on cell 1 without stale boundaries.
+        Assert.True((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 }, CommandSource.Protocol)).Ok);
+        nowMs = 1000.0;
+        panel.MarkStale();
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        panel.Frame(0.016, 1000.0);
+        await WaitUntilAsync(() => panel.State().Viewports[0].Camera is not null);
+        panel.Frame(0.016, 1016.0);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.NotNull(panel.State().Viewports[1].Camera);
+
+        // Without 3D views, selects icicle.2d over icicle.ui and preserves negative orthographic near (-1000..1000).
+        only2d = true;
+        nowMs = 2000.0;
+        panel.MarkStale();
+        panel.Frame(0.016, 2000.0);
+        await WaitUntilAsync(() => panel.State().Viewports[0].Camera is not null);
+        var ortho = panel.State().Viewports[0].Camera!;
+        Assert.Equal("orthographic", ortho.Projection.Kind);
+        Assert.InRange(ortho.Translation[0], 98.99, 99.01);
+        Assert.InRange(ortho.Projection.Height!.Value, 11.99, 12.01);
+        Assert.InRange(ortho.Projection.Near, -1000.01, -999.99);
+        Assert.InRange(ortho.Projection.Far, 999.99, 1000.01);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+    }
+
+    [Fact]
+    public void CameraMathFromTransformHandlesDegenerateInfiniteAndShortMatrices()
+    {
+        var identity = MakeWorldTransform(Vector3.Zero);
+
+        // Degenerate zero perspective & zero transform.
+        var camPersp = CameraMath.FromTransform(new double[12], new double[16]);
+        Assert.True(double.IsFinite(camPersp.Position.X) && double.IsFinite(camPersp.Yaw) && double.IsFinite(camPersp.Pitch));
+        Assert.InRange(camPersp.FovY, 1e-3, Math.PI - 1e-3);
+        Assert.True(camPersp.Near > 0.0 && camPersp.Far > camPersp.Near);
+
+        // Degenerate orthographic (p15 == 1, p10 == 0, p5 == 0).
+        var zeroOrtho = new double[16];
+        zeroOrtho[15] = 1.0;
+        var camOrtho = CameraMath.FromTransform(identity, zeroOrtho);
+        Assert.Equal(CameraProjection.Orthographic, camOrtho.Projection);
+        Assert.True(double.IsFinite(camOrtho.FovY) && camOrtho.Far > camOrtho.Near);
+
+        // Perspective p10 == -1 (zero denominator in 1 + p10) and ultra-tiny p5 (atan -> pi/2).
+        var badPersp = new double[16];
+        badPersp[5] = 1e-20;
+        badPersp[10] = -1.0;
+        badPersp[14] = 1.0;
+        var camBad = CameraMath.FromTransform(identity, badPersp);
+        Assert.InRange(camBad.FovY, 1e-3, Math.PI - 1e-3);
+        Assert.True(camBad.Near > 0.0 && camBad.Far > camBad.Near);
+
+        // Infinite reversed-Z projection (p10 == 0, p14 == near) preserves near.
+        var infPersp = new double[16];
+        infPersp[5] = 1.0;
+        infPersp[14] = 0.25;
+        var camInf = CameraMath.FromTransform(identity, infPersp);
+        Assert.InRange(camInf.Near, 0.249, 0.251);
+        Assert.True(camInf.Far > camInf.Near);
+
+        // Short matrix length validation.
+        Assert.Throws<ArgumentException>(() => CameraMath.FromTransform(new double[11], new double[16]));
+        Assert.Throws<ArgumentException>(() => CameraMath.FromTransform(identity, new double[15]));
+        Assert.Throws<ArgumentException>(() => CameraMath.FromView(new double[15], new double[16]));
     }
 
     private static (ViewportPanel Panel, EditorCommandRegistry Registry, UiTree Tree, UiSurface Surface) CreateViewportHarness(

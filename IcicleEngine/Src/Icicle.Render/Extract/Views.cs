@@ -205,14 +205,37 @@ public sealed class RenderViews
         _overriddenIds.Clear();
         var next = new List<CameraView>(_extracted.Count + _overrides.Count);
 
-        var appliedOverrides = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var raw in _extracted)
+        // For window-level overrides (ov.Camera is null), prefer 3D > icicle.2d > any view (e.g. icicle.ui).
+        Dictionary<string, (int Index, int Rank)>? defaultTargets = null;
+        if (_overrides.Count > 0)
         {
-            var v = raw;
+            defaultTargets = new Dictionary<string, (int Index, int Rank)>(StringComparer.Ordinal);
+            for (var i = 0; i < _extracted.Count; i++)
+            {
+                var raw = _extracted[i];
+                if (raw.Window is null || !_overrides.TryGetValue(raw.Window, out var ov) || ov.Camera is not null)
+                    continue;
+                var rank = raw.Path.Id switch
+                {
+                    "icicle.ui" => 0,
+                    "icicle.2d" => 1,
+                    _ => 2,
+                };
+                if (!defaultTargets.TryGetValue(raw.Window, out var best) || rank > best.Rank)
+                    defaultTargets[raw.Window] = (i, rank);
+            }
+        }
+
+        var appliedOverrides = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < _extracted.Count; i++)
+        {
+            var v = _extracted[i];
             if (v.Window is not null && _overrides.TryGetValue(v.Window, out var ov))
             {
-                var matches = ov.Camera is null || ov.Camera.Value == v.Camera;
-                if (matches && (ov.Camera is not null || appliedOverrides.Add(v.Window!)))
+                var matches = ov.Camera is not null
+                    ? ov.Camera.Value == v.Camera
+                    : defaultTargets is not null && defaultTargets.TryGetValue(v.Window, out var chosen) && chosen.Index == i;
+                if (matches)
                 {
                     v = ApplyOverride(v, ov);
                     _overriddenIds.Add(v.Id);

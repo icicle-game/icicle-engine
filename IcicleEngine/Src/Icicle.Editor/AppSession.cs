@@ -61,7 +61,7 @@ public sealed class AppSession
     public Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(method);
-        if (method == "render.set_upscaling")
+        if (method is "render.set_upscaling" or "render.set_view_override")
             _views.Clear();
 
         if (method != "render.view_info")

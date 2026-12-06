@@ -1046,7 +1046,8 @@ public static class EditorPlugin
                 _pump.RunBackground(app.IndexAsync, "world.index");
                 _selection.Prune(gone);
                 _inspector.MarkStale();
-                _viewport.MarkStale();
+                if (components is null) _viewport.MarkStale();
+                else _viewport.MarkWorldChanged();
             }
             else if (ReferenceEquals(app, _main))
             {
