@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Globalization;
-using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -309,8 +308,8 @@ public sealed class UserPreferenceStore
     /// Creates <see cref="ThemesDir"/> if needed, then invokes <paramref name="listener"/> 100 ms after
     /// the last external change to <c>settings.toml</c>, <c>keymap.toml</c>, <c>layouts.toml</c>, or
     /// any <c>themes/*.toml</c> file, suppressing echoes of the store's own preference writes.
-    /// Throws the watcher creation failure (such as exhausted OS inotify instances or an unreadable folder)
-    /// instead of leaving a folder unwatched.
+    /// Throws an <see cref="IOException"/> wrapping the watcher creation failure (such as exhausted OS inotify
+    /// instances or an unreadable folder) instead of leaving a folder unwatched.
     /// </summary>
     public IDisposable Watch(Action listener)
     {
@@ -420,8 +419,9 @@ public sealed class UserPreferenceStore
             watcher.Error += capture;
             watcher.EnableRaisingEvents = true;
             watcher.Error -= capture;
+            // Error reports any exception type (Win32Exception, InternalBufferOverflowException); callers catch one.
             if (failure is not null)
-                ExceptionDispatchInfo.Throw(failure);
+                throw new IOException($"Cannot watch folder \"{dir}\": {failure.Message}", failure);
         }
 
         private void Schedule(bool isTheme)

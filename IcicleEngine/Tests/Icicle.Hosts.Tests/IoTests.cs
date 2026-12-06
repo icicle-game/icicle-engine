@@ -482,7 +482,7 @@ public sealed class IoTests : IDisposable
     }
 
     [Fact]
-    public void UserPreferenceStoreWatchThrowsWhenAFolderCannotBeWatched()
+    public void UserPreferenceStoreWatchThrowsIOExceptionWhenAFolderCannotBeWatched()
     {
         if (!OperatingSystem.IsLinux() || string.Equals(Environment.UserName, "root", StringComparison.Ordinal))
             return;
@@ -494,8 +494,9 @@ public sealed class IoTests : IDisposable
         try
         {
             var store = new UserPreferenceStore(dir);
-            var ex = Assert.ThrowsAny<Exception>(() => store.Watch(() => { }));
-            Assert.True(ex is IOException or UnauthorizedAccessException, ex.ToString());
+            var ex = Assert.IsType<IOException>(Assert.ThrowsAny<Exception>(() => store.Watch(() => { })));
+            Assert.Contains(themes, ex.Message, StringComparison.Ordinal);
+            Assert.IsType<UnauthorizedAccessException>(ex.InnerException);
         }
         finally
         {
