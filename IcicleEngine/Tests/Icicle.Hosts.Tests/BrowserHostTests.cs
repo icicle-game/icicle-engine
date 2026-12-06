@@ -160,7 +160,7 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task BrowserStoragePersistsAndFallsBackToMemoryWhenLocalStorageThrows()
+    public async Task BrowserStoragePersistsAndSurfacesLocalStorageFailuresWithoutMemoryFallback()
     {
         var bridge = new FakeBrowserBridge();
         var storage = new BrowserStorage(bridge);
@@ -173,16 +173,18 @@ public sealed class BrowserHostTests
         await storage.RemoveAsync("k:1");
         Assert.Null(await storage.GetAsync("k:1"));
 
+        await storage.SetAsync("slot1", "A");
         bridge.ThrowOnStorage = true;
-        await storage.SetAsync("slot:a", "{\"v\":1}");
-        await storage.SetAsync("slot:b", "{\"v\":2}");
-        await storage.SetAsync("other", "x");
+        var write = await Assert.ThrowsAsync<IOException>(async () => await storage.SetAsync("slot1", "B"));
+        Assert.Contains("slot1", write.Message, StringComparison.Ordinal);
+        Assert.Contains("QuotaExceededError", write.InnerException?.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<IOException>(async () => await storage.GetAsync("slot1"));
+        await Assert.ThrowsAsync<IOException>(async () => await storage.RemoveAsync("slot1"));
+        await Assert.ThrowsAsync<IOException>(async () => await storage.KeysAsync("slot"));
 
-        Assert.Equal("{\"v\":1}", await storage.GetAsync("slot:a"));
-        Assert.Equal(["slot:a", "slot:b"], await storage.KeysAsync("slot:"));
-
-        await storage.RemoveAsync("slot:a");
-        Assert.Null(await storage.GetAsync("slot:a"));
+        bridge.ThrowOnStorage = false;
+        Assert.Equal("A", await storage.GetAsync("slot1"));
+        Assert.Equal(["slot1"], await storage.KeysAsync("slot"));
     }
 
     [Fact]

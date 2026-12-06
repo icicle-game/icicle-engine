@@ -2577,67 +2577,36 @@ export function audioDispose(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Storage Bridge (localStorage with "icicle.save:" prefix + Map fallback)
+// Storage Bridge (localStorage with "icicle.save:" prefix; failures throw to the caller)
 // ---------------------------------------------------------------------------
 
-const fallbackStorage = new Map();
-
-function tryLocalStorage() {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
+function localStorageOrThrow() {
+  const ls = globalThis.localStorage;
+  if (!ls) throw new Error("localStorage is unavailable");
+  return ls;
 }
 
 export function storageGet(key) {
-  const ls = tryLocalStorage();
-  if (ls) {
-    try {
-      const v = ls.getItem(`${STORAGE_PREFIX}${key}`);
-      if (v !== null) return v;
-      return fallbackStorage.get(key) ?? null;
-    } catch {}
-  }
-  return fallbackStorage.get(key) ?? null;
+  return localStorageOrThrow().getItem(`${STORAGE_PREFIX}${key}`);
 }
 
 export function storageSet(key, value) {
-  const ls = tryLocalStorage();
-  if (ls) {
-    try {
-      ls.setItem(`${STORAGE_PREFIX}${key}`, value);
-      fallbackStorage.delete(key);
-      return;
-    } catch {}
-  }
-  fallbackStorage.set(key, value);
+  localStorageOrThrow().setItem(`${STORAGE_PREFIX}${key}`, value);
 }
 
 export function storageRemove(key) {
-  const ls = tryLocalStorage();
-  if (ls) {
-    try { ls.removeItem(`${STORAGE_PREFIX}${key}`); } catch {}
-  }
-  fallbackStorage.delete(key);
+  localStorageOrThrow().removeItem(`${STORAGE_PREFIX}${key}`);
 }
 
 export function storageKeys(prefix) {
-  const out = new Set();
-  const ls = tryLocalStorage();
-  if (ls) {
-    try {
-      const fullPrefix = `${STORAGE_PREFIX}${prefix}`;
-      for (let i = 0; i < ls.length; i++) {
-        const k = ls.key(i);
-        if (k && k.startsWith(fullPrefix)) out.add(k.slice(STORAGE_PREFIX.length));
-      }
-    } catch {}
+  const ls = localStorageOrThrow();
+  const fullPrefix = `${STORAGE_PREFIX}${prefix}`;
+  const out = [];
+  for (let i = 0; i < ls.length; i++) {
+    const k = ls.key(i);
+    if (k && k.startsWith(fullPrefix)) out.push(k.slice(STORAGE_PREFIX.length));
   }
-  for (const k of fallbackStorage.keys()) {
-    if (k.startsWith(prefix)) out.add(k);
-  }
-  return JSON.stringify([...out].sort());
+  return JSON.stringify(out.sort());
 }
 
 // ---------------------------------------------------------------------------

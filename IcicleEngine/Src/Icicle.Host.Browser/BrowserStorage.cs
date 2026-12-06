@@ -4,15 +4,14 @@ using Icicle.Core;
 namespace Icicle.Host.Browser;
 
 /// <summary>
-/// <see cref="IHostStorage"/> backed by browser <c>localStorage</c> (<c>icicle.save:</c> prefix),
-/// transparently falling back to an in-memory map if storage access throws.
+/// <see cref="IHostStorage"/> backed by browser <c>localStorage</c> (<c>icicle.save:</c> prefix).
+/// Any storage failure (blocked, unavailable, quota exceeded) surfaces as an <see cref="IOException"/>.
 /// </summary>
 public sealed class BrowserStorage : IHostStorage
 {
     public const string KeyPrefix = "icicle.save:";
 
     private readonly IBrowserBridge _bridge;
-    private readonly Dictionary<string, string> _fallback = new(StringComparer.Ordinal);
 
     public BrowserStorage(IBrowserBridge bridge)
     {
@@ -26,15 +25,12 @@ public sealed class BrowserStorage : IHostStorage
     {
         try
         {
-            var value = _bridge.StorageGet(key);
-            if (value is not null)
-                return ValueTask.FromResult<string?>(value);
+            return ValueTask.FromResult(_bridge.StorageGet(key));
         }
-        catch
+        catch (Exception ex)
         {
-            // Fall through to in-memory map when localStorage is blocked.
+            throw new IOException($"Browser storage read failed for key '{key}': {ex.Message}", ex);
         }
-        return ValueTask.FromResult(_fallback.TryGetValue(key, out var mem) ? mem : null);
     }
 
     public ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
@@ -42,11 +38,10 @@ public sealed class BrowserStorage : IHostStorage
         try
         {
             _bridge.StorageSet(key, value);
-            _fallback.Remove(key);
         }
-        catch
+        catch (Exception ex)
         {
-            _fallback[key] = value;
+            throw new IOException($"Browser storage write failed for key '{key}': {ex.Message}", ex);
         }
         return ValueTask.CompletedTask;
     }
@@ -57,40 +52,29 @@ public sealed class BrowserStorage : IHostStorage
         {
             _bridge.StorageRemove(key);
         }
-        catch
+        catch (Exception ex)
         {
-            // Ignore blocked storage on delete.
+            throw new IOException($"Browser storage remove failed for key '{key}': {ex.Message}", ex);
         }
-        _fallback.Remove(key);
         return ValueTask.CompletedTask;
     }
 
     public ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
     {
-        var keys = new SortedSet<string>(StringComparer.Ordinal);
+        string json;
         try
         {
-            var json = _bridge.StorageKeysJson(prefix);
-            using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in doc.RootElement.EnumerateArray())
-                {
-                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { } s)
-                        keys.Add(s);
-                }
-            }
+            json = _bridge.StorageKeysJson(prefix);
         }
-        catch
+        catch (Exception ex)
         {
-            // Fall back to in-memory keys only.
+            throw new IOException($"Browser storage key listing failed for prefix '{prefix}': {ex.Message}", ex);
         }
 
-        foreach (var k in _fallback.Keys)
-        {
-            if (k.StartsWith(prefix, StringComparison.Ordinal))
-                keys.Add(k);
-        }
+        var keys = new SortedSet<string>(StringComparer.Ordinal);
+        using var doc = JsonDocument.Parse(json);
+        foreach (var item in doc.RootElement.EnumerateArray())
+            keys.Add(item.GetString()!);
         return ValueTask.FromResult<IReadOnlyList<string>>([.. keys]);
     }
 }
