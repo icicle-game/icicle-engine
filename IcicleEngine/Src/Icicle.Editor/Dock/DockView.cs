@@ -49,7 +49,7 @@ public sealed record DockOptions(
     Action<Func<MessageCatalog, string>> Status,
     Action RequestFrame,
     IMenuController Menus,
-    ILayoutStore? Store = null,
+    Func<ILayoutStore?>? Store = null,
     int SaveDelayMs = DockView.DefaultSaveDelayMs);
 
 /// <summary>Built dock root node and drag-preview overlay nodes.</summary>
@@ -148,6 +148,7 @@ public sealed class DockView : IDisposable
     private DockLayout? _layout;
     private bool _provisional;
     private Timer? _saveTimer;
+    private (ILayoutStore Store, string Text)? _pendingSave;
     private bool _disposed;
     private string _drawn = string.Empty;
     private PendingFocus? _pendingFocus;
@@ -229,10 +230,11 @@ public sealed class DockView : IDisposable
         _provisional = false;
         _base = new LayoutBase(LayoutBaseKind.Preset, "default");
         _applied = null;
-        if (_options.Store is null) return;
+        var store = _options.Store?.Invoke();
+        if (store is null) return;
 
         string? text;
-        try { text = await _options.Store.ReadAsync(); }
+        try { text = await store.ReadAsync(); }
         catch (Exception ex)
         {
             EditorAsync.ReportIfUnexpectedParseOrIo("dock.load", ex);
@@ -686,15 +688,19 @@ public sealed class DockView : IDisposable
         _layout = next;
         _provisional = false;
         _options.Rebuild();
-        if (_options.Store is null) return;
         ScheduleSave();
     }
 
+    // Captures the target store and text on the calling (frame) thread, so a project switch before the timer fires cannot redirect the write.
     private void ScheduleSave()
     {
+        var store = _options.Store?.Invoke();
+        if (store is null || _layout is null) return;
+        var text = DockModel.ToToml(_layout, Applied);
         lock (_saveLock)
         {
             if (_disposed) return;
+            _pendingSave = (store, text);
             _saveTimer ??= new Timer(OnSaveTimer, null, Timeout.Infinite, Timeout.Infinite);
             _saveTimer.Change(Math.Max(0, _options.SaveDelayMs), Timeout.Infinite);
         }
@@ -705,22 +711,20 @@ public sealed class DockView : IDisposable
         lock (_saveLock)
         {
             _saveTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+            _pendingSave = null;
         }
     }
 
     private void OnSaveTimer(object? _)
     {
-        DockLayout? snapshot;
-        AppliedLayout meta;
+        (ILayoutStore Store, string Text)? save;
         lock (_saveLock)
         {
             if (_disposed) return;
-            snapshot = _layout;
-            meta = Applied;
+            save = _pendingSave;
+            _pendingSave = null;
         }
-        if (snapshot is null || _options.Store is null) return;
-        var text = DockModel.ToToml(snapshot, meta);
-        EditorAsync.Track(_options.Store.WriteAsync(text), "dock.save");
+        if (save is { } s) EditorAsync.Track(s.Store.WriteAsync(s.Text), "dock.save");
     }
 
     private double GroupMin(IEnumerable<string> panels, DockAxis axis)

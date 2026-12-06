@@ -181,7 +181,6 @@ public static class EditorPlugin
                     options.Recovery,
                     options.CodeDir);
 
-            var projectLayout = new DelegatingLayoutStore(() => _opened?.Layout);
             var projectHierarchy = new DelegatingLayoutStore(() => _opened?.Hierarchy);
             var projectVfxGraph = new DelegatingLayoutStore(() => _opened?.VfxGraph);
             var projectAssets = new DelegatingLayoutStore(() => _opened?.Assets);
@@ -499,7 +498,7 @@ public static class EditorPlugin
                 Status: SetStatus,
                 RequestFrame: RequestFrame,
                 Menus: _menus,
-                Store: projectLayout));
+                Store: () => _opened?.Layout));
             _dock.Register(_registry);
 
             _layouts = new LayoutsController(
