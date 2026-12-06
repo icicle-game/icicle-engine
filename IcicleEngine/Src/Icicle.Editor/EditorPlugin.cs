@@ -281,7 +281,8 @@ public static class EditorPlugin
                     await _code.CurrentAsync().ConfigureAwait(false);
                 },
                 Started: HandlePlayStarted,
-                Stopped: HandlePlayStopped));
+                Stopped: HandlePlayStopped,
+                Toast: AddToast));
 
             _gameView = new GameViewPanel(new GameViewOptions(
                 Play: () => _play.State,

@@ -288,6 +288,7 @@
     "playStep": "单步",
     "playStop": "停止",
     "playFocusGameView": "运行时聚焦游戏视图",
+    "playLost": "运行中的游戏没有响应，已停止运行。",
     "playStopDescription": "回到编辑模式并丢弃运行期间的改动",
     "availableWhileNotPlaying": "停止运行后可用",
     "notYet": "将在后续版本中可用",

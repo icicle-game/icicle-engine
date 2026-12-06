@@ -288,6 +288,7 @@
     "playStep": "Step",
     "playStop": "Stop",
     "playFocusGameView": "Focus Game View on Play",
+    "playLost": "Play stopped because the Play App stopped answering.",
     "playStopDescription": "Return to Edit mode and discard changes made while playing",
     "availableWhileNotPlaying": "Available while not playing",
     "notYet": "Available in a later version",

@@ -32,11 +32,12 @@ public sealed record PlaySessionOptions(
     Action Changed,
     Func<Task> Leaving,
     Action? Started = null,
-    Action? Stopped = null);
+    Action? Stopped = null,
+    Action<EditorToast>? Toast = null);
 
 /// <summary>
 /// Manages the Play session (<see cref="PlayApp"/>): spawns via <c>host.create_app</c>, pauses/resumes/steps,
-/// polls simulated time at 100 ms, and tears down via <c>host.dispose_app</c>.
+/// polls simulated time at 100 ms, and tears down via <c>host.dispose_app</c>, also when a clock poll fails.
 /// </summary>
 public sealed class PlaySession
 {
@@ -225,7 +226,9 @@ public sealed class PlaySession
         catch (Exception ex)
         {
             EditorAsync.ReportIfUnexpected("play.poll_clock", ex);
-            if (!_busy) SetState(PlayState.Stopped);
+            if (_busy || _state == PlayState.Stopped) return;
+            _options.Toast?.Invoke(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.CommandsPlayLost), Detail: ex.Message));
+            await StopAsync();
         }
         finally
         {

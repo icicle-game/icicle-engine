@@ -225,13 +225,21 @@ public sealed class SessionsAndAppearanceTests
             var id = parsed["id"]?.DeepClone();
             var method = parsed["method"]!.GetValue<string>();
             var p = parsed["params"] as JsonObject;
-            var result = handle(method, p);
-            var response = new JsonObject
+            JsonObject response;
+            try
             {
-                ["jsonrpc"] = "2.0",
-                ["id"] = id,
-                ["result"] = result,
-            };
+                var result = handle(method, p);
+                response = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result };
+            }
+            catch (IcicleError ie)
+            {
+                response = new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = id,
+                    ["error"] = new JsonObject { ["code"] = -32000, ["message"] = ie.Message, ["data"] = new JsonObject { ["kind"] = ie.Code } },
+                };
+            }
             return Task.FromResult<string?>(response.ToJsonString());
         };
 
@@ -318,6 +326,64 @@ public sealed class SessionsAndAppearanceTests
         Assert.Equal(PlayState.Stopped, play.State);
         Assert.Equal(1, stopped);
         Assert.Contains(calls, c => c.Method == "host.dispose_app");
+    }
+
+    [Fact]
+    public async Task FailedPlayClockPollDisposesThePlayAppSoPlayCanStartAgain()
+    {
+        var calls = new List<string>();
+        var hosted = false;
+        var stalled = false;
+        var toasts = new List<EditorToast>();
+        var selection = new SelectionModel();
+        AppSession MakeApp(string id) => new(new AppSessionOptions(
+            Id: id,
+            Connect: _ => RpcHandler((method, _) =>
+            {
+                calls.Add(method);
+                switch (method)
+                {
+                    case "host.create_app":
+                        if (hosted) throw IcicleError.Conflict("appId", "App \"play\" already exists");
+                        hosted = true;
+                        return new JsonObject();
+                    case "host.dispose_app":
+                        hosted = false;
+                        return new JsonObject();
+                    case "app.info":
+                        if (stalled) throw new IcicleError(IcicleErrorCodes.Timeout, "app.info timed out");
+                        return new JsonObject { ["paused"] = false, ["time"] = 1.0, ["frame"] = 60L };
+                    default:
+                        return new JsonObject();
+                }
+            }),
+            Selection: selection,
+            Now: () => 0.0));
+
+        var play = new PlaySession(new PlaySessionOptions(
+            Main: MakeApp("main"),
+            Game: MakeApp(PlaySession.PlayApp),
+            Save: (_, _, _, _) => Task.FromResult(true),
+            Changed: () => { },
+            Leaving: () => Task.CompletedTask,
+            Toast: toasts.Add));
+        var registry = new EditorCommandRegistry(() => new StubServices(selection), () => new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection));
+        play.Register(registry);
+
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        stalled = true;
+        play.Frame(100.0);
+        for (var i = 0; i < 100 && play.State != PlayState.Stopped; i++)
+            await Task.Delay(10);
+
+        Assert.Equal(PlayState.Stopped, play.State);
+        Assert.Contains("host.dispose_app", calls);
+        var toast = Assert.Single(toasts);
+        Assert.Equal(ToastKind.Error, toast.Kind);
+        Assert.Equal("app.info timed out", toast.Detail);
+        stalled = false;
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        Assert.Equal(PlayState.Running, play.State);
     }
 
     [Fact]
