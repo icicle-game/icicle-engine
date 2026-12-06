@@ -252,13 +252,13 @@ public sealed class BenchAndStressTests : IDisposable
     }
 
     [Theory]
-    [InlineData("stress-ecs-geometry", "Templates/StressEcsGeometry")]
-    [InlineData("stress-particles", "Templates/StressParticles")]
-    [InlineData("stress-physics", "Templates/StressPhysics")]
-    [InlineData("stress-sprites", "Templates/StressSprites")]
-    [InlineData("stress-gi-lighting", "Templates/StressGiLighting")]
-    [InlineData("stress-ui-animation", "Templates/StressUiAnimation")]
-    public async Task StressTemplateCanBeScaffoldedAndPassesSmokeChecksRun(string slug, string relDir)
+    [InlineData("stress-ecs-geometry")]
+    [InlineData("stress-particles")]
+    [InlineData("stress-physics")]
+    [InlineData("stress-sprites")]
+    [InlineData("stress-gi-lighting")]
+    [InlineData("stress-ui-animation")]
+    public async Task StressTemplateCanBeScaffoldedAndPassesSmokeChecksRun(string slug)
     {
         Assert.Contains(slug, Launch.ProjectTemplates);
 
@@ -268,12 +268,11 @@ public sealed class BenchAndStressTests : IDisposable
         Assert.True(File.Exists(Path.Combine(destDir, "project.icicle")));
         Assert.True(File.Exists(Path.Combine(destDir, "Src", "Game.cs")));
 
-        var projectDir = Path.Combine(RepoRoot(), relDir);
-        var scriptPath = Path.Combine(projectDir, "checks.run");
+        var scriptPath = Path.Combine(destDir, "checks.run");
         Assert.True(File.Exists(scriptPath), $"Missing {scriptPath}");
 
         var (runCode, runOut, runErr) = await ExecAsync(
-            ["run", projectDir, "--script", scriptPath, "--adapter", "software"]);
+            ["run", destDir, "--script", scriptPath, "--adapter", "software"]);
         Assert.True(runCode == 0, $"checks.run failed for {slug} (exit {runCode}):\nOUT: {runOut}\nERR: {runErr}");
         var res = JsonNode.Parse(runOut)!.AsObject();
         Assert.True(res["ok"]!.GetValue<bool>(), $"checks.run ok=false for {slug}: {runOut}");
