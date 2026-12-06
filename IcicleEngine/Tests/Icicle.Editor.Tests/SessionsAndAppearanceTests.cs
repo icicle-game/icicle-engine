@@ -142,10 +142,12 @@ public sealed class SessionsAndAppearanceTests
         public IReadOnlyList<string> Templates { get; } = ["3d", "2d", "particles"];
         public string Home => "/home/dev";
         public bool SupportsPublish { get; set; } = true;
+        public bool SupportsPatch { get; set; } = true;
         public bool SupportsRevealPath { get; set; } = true;
         public HashSet<string> ValidProjects { get; } = ["/home/dev/alpha", "/home/dev/beta"];
         public HashSet<string> ExistingFolders { get; } = [];
         public List<PublishProjectRequest> Published { get; } = [];
+        public List<PatchProjectRequest> Patched { get; } = [];
         public List<string> Revealed { get; } = [];
         public int CloseCount { get; private set; }
 
@@ -174,7 +176,17 @@ public sealed class SessionsAndAppearanceTests
         public Task<PublishProjectResult> PublishAsync(PublishProjectRequest request)
         {
             Published.Add(request);
-            return Task.FromResult(new PublishProjectResult(request.Target, request.OutDir, $"{request.OutDir}/game", 7));
+            return Task.FromResult(new PublishProjectResult(request.Target, request.OutDir, $"{request.OutDir}/game", 7, request.Timestamp));
+        }
+
+        public Task<PatchProjectResult> PatchAsync(PatchProjectRequest request)
+        {
+            Patched.Add(request);
+            var ts = request.Timestamp ?? 9001L;
+            var packPath = request.OutPath.EndsWith(".icpak", StringComparison.OrdinalIgnoreCase)
+                ? request.OutPath
+                : $"{request.OutPath}/patch-{ts}.icpak";
+            return Task.FromResult(new PatchProjectResult(ts, packPath, 1, 2, request.Delete?.Count ?? 0, request.Assemblies?.Count ?? 0, 3));
         }
 
         public Task RevealPathAsync(string path) { Revealed.Add(path); return Task.CompletedTask; }
@@ -412,6 +424,7 @@ public sealed class SessionsAndAppearanceTests
             "project.new",
             "project.browse-location",
             "project.publish",
+            "project.patch",
             "project.reveal-published",
             "project.close",
             "project.remove-recent",
@@ -479,6 +492,59 @@ public sealed class SessionsAndAppearanceTests
             ["profile"] = "turbo",
         });
         Assert.False(badProfile.Ok);
+
+        // Publish forwards positive 64-bit timestamp and rejects non-positive timestamp
+        var pubTs = await registry.RunAsync("project.publish", new JsonObject
+        {
+            ["target"] = "desktop",
+            ["outDir"] = "/tmp/out-ts",
+            ["timestamp"] = 1_796_507_438_123L,
+        });
+        Assert.True(pubTs.Ok);
+        Assert.Equal(1_796_507_438_123L, session.Published[^1].Timestamp);
+        Assert.Equal(1_796_507_438_123L, pubTs.Result?["buildTimestamp"]?.GetValue<long>());
+        Assert.False((await registry.RunAsync("project.publish", new JsonObject { ["target"] = "desktop", ["outDir"] = "/tmp/out-ts0", ["timestamp"] = 0 })).Ok);
+
+        // Patch supports incremental diff against basePath and selective asset/assembly/delete packs
+        var patchDiff = await registry.RunAsync("project.patch", new JsonObject
+        {
+            ["basePath"] = "/tmp/base",
+            ["outPath"] = "/tmp/patches",
+            ["timestamp"] = 5000L,
+            ["assetsOnly"] = true,
+        });
+        Assert.True(patchDiff.Ok);
+        Assert.Equal("/tmp/base", session.Patched[^1].BasePath);
+        Assert.Equal(5000L, patchDiff.Result?["buildTimestamp"]?.GetValue<long>());
+        Assert.Equal("/tmp/patches/patch-5000.icpak", patchDiff.Result?["packPath"]?.GetValue<string>());
+        Assert.True((await registry.RunAsync("project.reveal-published")).Ok);
+        Assert.Equal("/tmp/patches", session.Revealed[^1]);
+
+        var patchSel = await registry.RunAsync("project.patch", new JsonObject
+        {
+            ["outPath"] = "/tmp/sel/custom.icpak",
+            ["assets"] = new JsonArray("Assets/UI/", "Assets/msg.txt"),
+            ["assemblies"] = new JsonArray("Demo.Shared.dll"),
+            ["delete"] = new JsonArray("Assets/old.txt", "Demo.Legacy.dll"),
+            ["name"] = "Demo",
+        });
+        Assert.True(patchSel.Ok);
+        Assert.Null(session.Patched[^1].BasePath);
+        Assert.Equal(["Assets/UI/", "Assets/msg.txt"], session.Patched[^1].Assets!);
+        Assert.Equal(["Demo.Shared.dll"], session.Patched[^1].Assemblies!);
+        Assert.Equal(["Assets/old.txt", "Demo.Legacy.dll"], session.Patched[^1].Delete!);
+        Assert.Equal(1, patchSel.Result?["updatedAssemblies"]?.GetValue<int>());
+        Assert.Equal(2, patchSel.Result?["deletedEntries"]?.GetValue<int>());
+
+        // Patch fails closed on missing base+selectors, assetsOnly+assemblies, non-positive timestamp, invalid name, and per-.cs code selections
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p" })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assetsOnly"] = true, ["assemblies"] = new JsonArray("Demo.Game.dll") })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["basePath"] = "/tmp/base", ["outPath"] = "/tmp/p", ["timestamp"] = 0 })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["basePath"] = "/tmp/base", ["outPath"] = "/tmp/p", ["name"] = "a/b" })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assets"] = new JsonArray("Src/Game.cs") })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assemblies"] = new JsonArray("Game.cs") })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assemblies"] = new JsonArray("not-a-dll") })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["delete"] = new JsonArray("Src/Game.cs") })).Ok);
 
         // Remove recent & Start Screen build
         Assert.True((await registry.RunAsync("project.remove-recent", new JsonObject { ["path"] = "/home/dev/p0" })).Ok);

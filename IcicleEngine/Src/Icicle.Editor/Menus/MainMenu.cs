@@ -29,7 +29,7 @@ public static class MainMenu
                 .. Cmds("scene.new", "scene.open", "scene.save", "scene.save-as", "scene.revert", "-"),
                 .. Cmds("project.new", "project.open"),
                 new MenuSubmenu("recent-projects", static m => m.Get(I18nKeys.MenusRecentProjects), recent ?? []),
-                .. Cmds("project.publish", "project.close", "-", "app.quit"),
+                .. Cmds("project.publish", "project.patch", "project.close", "-", "app.quit"),
             ]),
             new MenuSubmenu("edit", static m => m.Get(I18nKeys.MenusEdit), Cmds(
                 "edit.undo", "edit.redo", "-",

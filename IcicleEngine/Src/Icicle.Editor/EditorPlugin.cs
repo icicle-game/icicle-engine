@@ -67,6 +67,7 @@ public static class EditorPlugin
         "project.open",
         "project.new",
         "project.publish",
+        "project.patch",
         "project.reveal",
         "project.close",
     ];

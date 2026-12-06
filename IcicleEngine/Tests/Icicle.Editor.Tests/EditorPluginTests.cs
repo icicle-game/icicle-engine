@@ -21,6 +21,7 @@ public sealed partial class EditorPluginTests
         "project.new",
         "project.browse-location",
         "project.publish",
+        "project.patch",
         "project.reveal-published",
         "project.close",
         "project.remove-recent",
@@ -33,10 +34,10 @@ public sealed partial class EditorPluginTests
     private static partial Regex TypedMessageKeyRegex();
 
     [Fact]
-    public async Task CommandRegistryMatchesAll200EnUsDescriptionsWithAndWithoutProjectSession()
+    public async Task CommandRegistryMatchesAll201EnUsDescriptionsWithAndWithoutProjectSession()
     {
         var expectedAll = MessageCatalog.EnUs.KeyOrder("descriptions");
-        Assert.Equal(200, expectedAll.Length);
+        Assert.Equal(201, expectedAll.Length);
 
         var (withProjectsApp, withProjectsSend) = await StartEditorAsync(
             project: "/fake/project",
@@ -54,7 +55,7 @@ public sealed partial class EditorPluginTests
             var extra = actualSet.Except(expectedSet).OrderBy(static s => s, StringComparer.Ordinal).ToArray();
             Assert.Empty(missing);
             Assert.Empty(extra);
-            Assert.Equal(200, ids.Count);
+            Assert.Equal(201, ids.Count);
         }
 
         var (withoutProjectsApp, withoutProjectsSend) = await StartEditorAsync(project: "/fake/project", projects: null);
