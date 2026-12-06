@@ -187,4 +187,88 @@ public sealed class PhysicsVolumeTests
         Assert.Equal(1f, ((float[])w.Get(hero, PhysicsComponents.CharacterState)!["velocity"]!)[0], 3);
         Assert.Equal(1f, ((float[])w.Get(hero2d, PhysicsComponents.CharacterState2D)!["velocity"]!)[0], 3);
     }
+
+    private static Entity SpawnStaticBox(World w, float[] at, float[] halfExtents) => w.Spawn(
+        CoreComponents.Transform.Init(("translation", at)),
+        PhysicsComponents.RigidBody.Init(("kind", "static")),
+        PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", halfExtents)));
+
+    private static float[] StepHoldingStill(World w, App app, Entity hero, int steps)
+    {
+        for (var i = 0; i < steps; i++)
+        {
+            w.Insert(hero, PhysicsComponents.CharacterMove.Init(("velocity", Vec3(0f, 0f, 0f))));
+            app.Step(1.0 / 60.0);
+        }
+        return (float[])w.Get(hero, PhysicsComponents.CharacterState)!["velocity"]!;
+    }
+
+    [Fact]
+    public async Task WindVolume_PressingACharacterIntoAWall_DoesNotBankVelocity()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        SpawnStaticBox(w, Vec3(0f, -0.5f, 0f), Vec3(20f, 0.5f, 20f));
+        var wall = SpawnStaticBox(w, Vec3(1.5f, 1.5f, 0f), Vec3(0.5f, 1.5f, 5f));
+        w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
+            PhysicsComponents.PhysicsVolume.Init(("force", Vec3(6f, 0f, 0f))));
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init());
+
+        StepHoldingStill(w, app, hero, 180);
+        w.Despawn(wall);
+        var vel = StepHoldingStill(w, app, hero, 2);
+
+        Assert.True(vel[0] < 2f, $"Expected the wall to have absorbed the wind, got vx={vel[0]}.");
+    }
+
+    [Fact]
+    public async Task WindVolume_KeepsPushingACharacterWalkingUpwind()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        SpawnStaticBox(w, Vec3(0f, -0.5f, 0f), Vec3(20f, 0.5f, 20f));
+        w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
+            PhysicsComponents.PhysicsVolume.Init(("force", Vec3(6f, 0f, 0f))));
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init(("velocity", Vec3(-5f, 0f, 0f))));
+
+        for (var i = 0; i < 60; i++) app.Step(1.0 / 60.0);
+
+        var vel = (float[])w.Get(hero, PhysicsComponents.CharacterState)!["velocity"]!;
+        Assert.Equal(1f, vel[0], 0.2f);
+    }
+
+    [Fact]
+    public async Task BuoyantVolume_PressingACharacterIntoACeiling_DoesNotBankVelocity()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        SpawnStaticBox(w, Vec3(0f, -0.5f, 0f), Vec3(20f, 0.5f, 20f));
+        var ceiling = SpawnStaticBox(w, Vec3(0f, 3f, 0f), Vec3(5f, 0.5f, 5f));
+        w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
+            PhysicsComponents.PhysicsVolume.Init(
+                ("buoyancy", 2f),
+                ("flags", (uint)(PhysicsVolumeFlags.Fluid | PhysicsVolumeFlags.AffectCharacters))));
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init());
+
+        StepHoldingStill(w, app, hero, 180);
+        w.Despawn(ceiling);
+        var vel = StepHoldingStill(w, app, hero, 2);
+
+        Assert.True(vel[1] < 2f, $"Expected the ceiling to have absorbed the lift, got vy={vel[1]}.");
+    }
 }

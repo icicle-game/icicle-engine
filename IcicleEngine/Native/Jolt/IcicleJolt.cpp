@@ -2226,6 +2226,7 @@ IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
                 ch->RefreshContacts(bp_filter, obj_filter, body_filter, shape_filter, *w->temp_alloc);
             }
 
+            const RVec3 start_pos = ch->GetPosition();
             Vec3 eff_gravity = w->gravity * g_scale;
             if (rec.is_planar) eff_gravity.SetZ(0.0f);
 
@@ -2282,6 +2283,25 @@ IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
                 if (v.GetZ() != 0.0f) {
                     v.SetZ(0.0f);
                     ch->SetLinearVelocity(v);
+                }
+            }
+
+            // Collision does not clip the velocity the character is fed, so drop the volume velocity the
+            // step could not realize; otherwise a wall or ceiling lets it bank without bound.
+            if (dt > 0.0f) {
+                const Vec3 realized = Vec3(ch->GetPosition() - start_pos) / dt;
+                const float vv_len = rec.volume_vel.Length();
+                if (vv_len > 0.0f) {
+                    const Vec3 dir = rec.volume_vel / vv_len;
+                    const float lost = (new_vel - realized).Dot(dir);
+                    if (lost > 0.0f) rec.volume_vel = dir * std::max(0.0f, vv_len - lost);
+                }
+                if (lifted) {
+                    Vec3 v = ch->GetLinearVelocity();
+                    if (v.GetY() > realized.GetY()) {
+                        v.SetY(realized.GetY());
+                        ch->SetLinearVelocity(v);
+                    }
                 }
             }
 
