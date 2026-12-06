@@ -305,6 +305,36 @@ public sealed class PatchCommandTests : IDisposable
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b6.icpak"), "--assets-only", "--assembly", "Demo.Game.dll"], cliOpts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b7.icpak"), "--asset", "Assets/does-not-exist.txt"], cliOpts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b8.icpak"), "--name", "Demo", "--assembly", "Missing.dll"], cliOpts)).Code);
+
+        // 7. Explicit --delete wins over overlapping --asset / --assembly even while files still exist on disk.
+        var overlapPack = Path.Combine(_tempRoot, "sel-overlap-del.icpak");
+        var (rc7, _, err7) = await RunCliAsync(
+            [
+                "patch", projDir, "--base", assetPack, "--out", overlapPack, "--timestamp", "8000", "--name", "Demo",
+                "--asset", "Assets/UI/", "--delete", "Assets/UI/icon.txt",
+                "--assembly", "Demo.Game.dll", "--assembly", "Demo.Shared.dll", "--delete", "Demo.Shared.dll",
+            ],
+            cliOpts);
+        Assert.Equal(0, rc7);
+        Assert.Equal(string.Empty, err7);
+        using (var opened = OpenedContentPack.Open(overlapPack))
+        {
+            Assert.DoesNotContain("Assets/UI/icon.txt", opened.Toc.Assets.Keys);
+            Assert.Contains("Assets/UI/hud.txt", opened.Toc.Assets.Keys);
+            Assert.Equal(["Demo.Game.dll"], opened.Toc.Assemblies!.Keys.ToArray());
+            Assert.Contains("Assets/UI/icon.txt", opened.Toc.Deleted!);
+            Assert.Contains("Demo.Shared.dll", opened.Toc.Deleted!);
+        }
+        var mergedDir = Path.Combine(_tempRoot, "merged-overlap");
+        Directory.CreateDirectory(mergedDir);
+        File.Copy(assetPack, Path.Combine(mergedDir, "base-5000.icpak"));
+        File.Copy(overlapPack, Path.Combine(mergedDir, "patch-8000.icpak"));
+        using (var set = ContentPackSet.OpenDirectory(mergedDir))
+        {
+            Assert.False(set.Index.ContainsAsset("Assets/UI/icon.txt"));
+            Assert.True(set.Index.ContainsAsset("Assets/UI/hud.txt"));
+            await Assert.ThrowsAsync<InvalidDataException>(() => set.Index.ReadAssemblyAsync("Demo.Shared.dll"));
+        }
     }
 
     private static async Task<(int Code, string Stdout, string Stderr)> RunCliAsync(string[] args, CliAppOptions opts)

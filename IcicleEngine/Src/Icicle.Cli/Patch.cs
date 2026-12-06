@@ -238,6 +238,8 @@ public static class Patch
         {
             foreach (var (key, bytes) in collected.Assets)
             {
+                if (explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                    continue;
                 var sha = Sha256Hex(bytes);
                 if (baseManifest is null || !baseManifest.Assets.TryGetValue(key, out var baseSha))
                 {
@@ -265,6 +267,8 @@ public static class Patch
 
             foreach (var (key, bytes) in collected.Chunks)
             {
+                if (explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                    continue;
                 var sha = Sha256Hex(bytes);
                 if (baseManifest?.Chunks is null ||
                     !baseManifest.Chunks.TryGetValue(key, out var baseSha) ||
@@ -288,6 +292,8 @@ public static class Patch
 
             foreach (var (key, id) in collected.Ids)
             {
+                if (explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                    continue;
                 if (baseManifest is null || !baseManifest.Ids.TryGetValue(key, out var baseId) || !string.Equals(id, baseId, StringComparison.Ordinal))
                     patchIds[key] = id;
             }
@@ -305,18 +311,30 @@ public static class Patch
             {
                 foreach (var (key, bytes) in collected.Assets)
                 {
-                    if (!patchAssets.ContainsKey(key) && AssetManifest.IsDeletedKey(deleted, key))
+                    if (!patchAssets.ContainsKey(key) &&
+                        !(explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key)) &&
+                        AssetManifest.IsDeletedKey(deleted, key))
+                    {
                         patchAssets[key] = bytes;
+                    }
                 }
                 foreach (var (key, bytes) in collected.Chunks)
                 {
-                    if (!patchChunks.ContainsKey(key) && AssetManifest.IsDeletedKey(deleted, key))
+                    if (!patchChunks.ContainsKey(key) &&
+                        !(explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key)) &&
+                        AssetManifest.IsDeletedKey(deleted, key))
+                    {
                         patchChunks[key] = bytes;
+                    }
                 }
                 foreach (var (key, id) in collected.Ids)
                 {
-                    if (!patchIds.ContainsKey(key) && AssetManifest.IsDeletedKey(deleted, key))
+                    if (!patchIds.ContainsKey(key) &&
+                        !(explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key)) &&
+                        AssetManifest.IsDeletedKey(deleted, key))
+                    {
                         patchIds[key] = id;
+                    }
                 }
             }
         }
@@ -326,6 +344,8 @@ public static class Patch
         {
             foreach (var (asmName, bytes) in curAssemblies)
             {
+                if (explicitDeletes.Contains(asmName))
+                    continue;
                 var sha = Sha256Hex(bytes);
                 if (baseManifest?.Assemblies is not null &&
                     baseManifest.Assemblies.TryGetValue(asmName, out var baseEntry) &&
@@ -348,8 +368,12 @@ public static class Patch
                         deleted.Add(asmName);
                 }
             }
-            if (curGameEntry is not null && curGameEntry != baseManifest?.GameEntry)
+            if (curGameEntry is not null &&
+                !explicitDeletes.Contains(curGameEntry.Assembly) &&
+                curGameEntry != baseManifest?.GameEntry)
+            {
                 patchGameEntry = curGameEntry;
+            }
         }
 
         _ = await ContentPackStore.WritePackAtomicAsync(

@@ -226,7 +226,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var opts = options ?? new NativeAppHostOptions();
-        var keptBase = opts.Launch with { GamePath = null, GamePlugin = null, GameFactory = null, ScenePath = null, SceneDocument = null, Mounts = null, Baked = false };
+        var keptBase = opts.Launch with { GamePath = null, GamePlugin = null, GameFactory = null, ScenePath = null, SceneDocument = null, Mounts = null, Files = null, Baked = false };
         var initial = await ResolveLaunchAsync(opts.Launch, cancellationToken).ConfigureAwait(false);
         var host = new NativeAppHost(opts, keptBase, initial);
         try
@@ -887,16 +887,22 @@ public sealed class NativeAppHost : IAsyncDisposable
             previous = _current;
             _current = next;
         }
-        await EndBuildsAsync().ConfigureAwait(false);
-
-        string[] gameApps;
-        lock (_gate)
+        try
         {
-            gameApps = _table.Values.Where(static e => !e.IsEditor).Select(static e => e.AppId).ToArray();
+            await EndBuildsAsync().ConfigureAwait(false);
+
+            string[] gameApps;
+            lock (_gate)
+            {
+                gameApps = _table.Values.Where(static e => !e.IsEditor).Select(static e => e.AppId).ToArray();
+            }
+            foreach (var id in gameApps)
+                await DisposeAppAsync(id, ct).ConfigureAwait(false);
         }
-        foreach (var id in gameApps)
-            await DisposeAppAsync(id, ct).ConfigureAwait(false);
-        previous.Dispose();
+        finally
+        {
+            previous.Dispose();
+        }
 
         if (dir is not null)
         {

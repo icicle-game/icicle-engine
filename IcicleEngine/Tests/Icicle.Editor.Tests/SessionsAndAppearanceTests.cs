@@ -23,6 +23,7 @@ public sealed class SessionsAndAppearanceTests
         public List<EditorToast> Toasts { get; } = [];
         public List<string> Statuses { get; } = [];
         public Func<object, (bool, object?)>? OnQuickPick { get; set; }
+        public bool PickFirstWhenUnhandled { get; set; }
         public Func<InputBoxSpec, string?>? OnInputBox { get; set; }
 
         public ISelectionStore Selection => selection;
@@ -34,8 +35,10 @@ public sealed class SessionsAndAppearanceTests
             if (OnQuickPick is not null)
             {
                 var (ok, val) = OnQuickPick(spec);
-                return Task.FromResult((ok, (T?)val));
+                if (ok) return Task.FromResult((true, (T?)val));
             }
+            if (PickFirstWhenUnhandled && spec.Items.Count > 0)
+                return Task.FromResult<(bool, T?)>((true, spec.Items[0].Value));
             return Task.FromResult((false, default(T)));
         }
         public Task<string?> InputBoxAsync(InputBoxSpec spec) =>
@@ -545,6 +548,61 @@ public sealed class SessionsAndAppearanceTests
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assemblies"] = new JsonArray("Game.cs") })).Ok);
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assemblies"] = new JsonArray("not-a-dll") })).Ok);
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["delete"] = new JsonArray("Src/Game.cs") })).Ok);
+
+        // Patch interactive Ask flow: diff mode, selective mode with live .cs/non-.dll input validators, and empty cancel
+        var patchCmd = registry.Get("project.patch")!;
+        Assert.NotNull(patchCmd.Ask);
+        var askCtx = registry.CreateContext(CommandSource.Menu, true);
+
+        // 1) diff mode picks base folder then output folder
+        services.PickFirstWhenUnhandled = true;
+        services.OnQuickPick = specObj => specObj is QuickPickSpec<string> modeSpec
+            ? (true, modeSpec.Items.First(i => i.Id == "diff").Value)
+            : (false, null);
+        var (diffOk, diffArgs) = await patchCmd.Ask!(askCtx);
+        Assert.True(diffOk);
+        Assert.Equal("/home/dev", diffArgs?["basePath"]?.GetValue<string>());
+        Assert.Equal("/home/dev", diffArgs?["outPath"]?.GetValue<string>());
+
+        // 2) selective mode validates .cs rejection in assets & non-.dll rejection in assemblies, then emits CSV arrays
+        var inputStep = 0;
+        Func<MessageCatalog, string>? csAssetErr = null;
+        Func<MessageCatalog, string>? csAsmErr = null;
+        Func<MessageCatalog, string>? badAsmErr = null;
+        services.OnQuickPick = specObj => specObj is QuickPickSpec<string> modeSpec
+            ? (true, modeSpec.Items.First(i => i.Id == "selective").Value)
+            : (false, null);
+        services.OnInputBox = spec =>
+        {
+            inputStep++;
+            if (inputStep == 1)
+            {
+                csAssetErr = spec.Validate?.Invoke("Src/Game.cs");
+                Assert.Null(spec.Validate?.Invoke("Assets/UI/, Assets/msg.txt"));
+                return "Assets/UI/, Assets/msg.txt";
+            }
+            csAsmErr = spec.Validate?.Invoke("Game.cs");
+            badAsmErr = spec.Validate?.Invoke("not-a-dll");
+            Assert.Null(spec.Validate?.Invoke("Demo.Game.dll, Demo.Shared.dll"));
+            return "Demo.Game.dll, Demo.Shared.dll";
+        };
+        var (selOk, selArgs) = await patchCmd.Ask!(askCtx);
+        Assert.True(selOk);
+        Assert.NotNull(csAssetErr);
+        Assert.NotNull(csAsmErr);
+        Assert.NotNull(badAsmErr);
+        Assert.Equal(["Assets/UI/", "Assets/msg.txt"], selArgs!["assets"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray());
+        Assert.Equal(["Demo.Game.dll", "Demo.Shared.dll"], selArgs["assemblies"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray());
+        Assert.Equal("/home/dev", selArgs["outPath"]?.GetValue<string>());
+
+        // 3) selective mode with both inputs empty cancels cleanly
+        services.OnInputBox = _ => "   ";
+        var (emptyOk, emptyArgs) = await patchCmd.Ask!(askCtx);
+        Assert.False(emptyOk);
+        Assert.Null(emptyArgs);
+        services.PickFirstWhenUnhandled = false;
+        services.OnQuickPick = null;
+        services.OnInputBox = null;
 
         // Remove recent & Start Screen build
         Assert.True((await registry.RunAsync("project.remove-recent", new JsonObject { ["path"] = "/home/dev/p0" })).Ok);

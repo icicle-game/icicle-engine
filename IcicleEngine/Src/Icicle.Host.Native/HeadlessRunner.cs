@@ -931,7 +931,9 @@ public static class HeadlessRunner
                 SharedGpuDevice.Create(options.Gpu ?? NativeGpuFactory.Create(options.GpuAdapter)));
             Func<Task<IGpuDevice>> gpuDevice = () => sharedGpu.Value();
 
-            var usePackSet = baked && packSet is not null && mounts is { Count: > 0 };
+            var contentExcluded = options.Without is { Count: > 0 } without &&
+                without.Contains(ContentDirectoryPlugin.PluginName, StringComparer.Ordinal);
+            var usePackSet = baked && packSet is not null && mounts is { Count: > 0 } && !contentExcluded;
             var host = new NativeHost(new NativeHostOptions
             {
                 Name = "native",
@@ -969,9 +971,9 @@ public static class HeadlessRunner
                 Without: options.Without,
                 Configure: MergeAppConfigure(options.Configure, options.Seed),
                 Mode: options.Mode));
+            await app.StartAsync(ct).ConfigureAwait(false);
             if (usePackSet)
                 packSet = null;
-            await app.StartAsync(ct).ConfigureAwait(false);
 
             if (options.SceneDocument is not null)
             {
