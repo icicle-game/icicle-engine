@@ -603,7 +603,8 @@ public readonly record struct UiPaintTarget(
     UiColor? Clear = null,
     double? Time = null);
 
-public readonly record struct UiPaintResult(bool Changed);
+/// <param name="Retry">Glyphs a full atlas dropped are retried by the next frame, which nothing else may ask for.</param>
+public readonly record struct UiPaintResult(bool Changed, bool Retry = false);
 
 /// <summary>Positioned <see cref="TextLayout"/> for an editable text field in window logical pixels.</summary>
 public readonly record struct UiTextFieldLayout(TextLayout Layout, double X, double Y);
@@ -1687,7 +1688,8 @@ public sealed class UiTree
         }
         var dropped = atlas.Dropped;
         PaintInto(list, s, atlas, surface, images, bars);
-        // Glyphs the full atlas dropped are retried by repainting next frame.
+        // Glyphs the full atlas dropped are retried by repainting next frame, asked for once so a full atlas does not spin.
+        var retried = _paintDroppedGlyphs;
         _paintDroppedGlyphs = atlas.Dropped != dropped;
         _paintedList = list;
         _paintedHeader = headerKey;
@@ -1696,7 +1698,7 @@ public sealed class UiTree
         (_paintedBars, _currentBars) = (_currentBars, _paintedBars);
         _currentBars.Clear();
         _hasPainted = true;
-        return new UiPaintResult(true);
+        return new UiPaintResult(true, Retry: _paintDroppedGlyphs && !retried);
     }
 
     private double SmoothScrollT95() =>

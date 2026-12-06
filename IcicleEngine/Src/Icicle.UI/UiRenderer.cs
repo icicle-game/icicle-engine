@@ -17,7 +17,7 @@ public sealed record UiRendererOptions
     public Func<string, string, IGpuTexture?>? WindowTextures { get; init; }
     /// <summary>Frame clock in seconds used to advance UI transitions; <see langword="null"/> snaps immediately.</summary>
     public Func<double?>? Time { get; init; }
-    /// <summary>Called after a frame whose UI still has active motion transitions.</summary>
+    /// <summary>Called after a frame whose UI still has active motion transitions or glyphs to retry.</summary>
     public Action? OnAnimating { get; init; }
 }
 
@@ -1077,7 +1077,7 @@ fn tap(uv: vec2f) -> vec4f {
             ? new UiColor(cc[0], cc[1], cc[2], cc[3])
             : null;
 
-        var changed = surface.Tree.Paint(list, new UiPaintTarget(
+        var painted = surface.Tree.Paint(list, new UiPaintTarget(
             Width: vw,
             Height: vh,
             Scale: scale,
@@ -1085,9 +1085,10 @@ fn tap(uv: vec2f) -> vec4f {
             Surface: surface,
             Images: _images,
             Clear: clearColor,
-            Time: _time?.Invoke())).Changed;
+            Time: _time?.Invoke()));
+        var changed = painted.Changed;
 
-        if (surface.Tree.Motion.Active)
+        if (surface.Tree.Motion.Active || painted.Retry)
         {
             _onAnimating?.Invoke();
         }

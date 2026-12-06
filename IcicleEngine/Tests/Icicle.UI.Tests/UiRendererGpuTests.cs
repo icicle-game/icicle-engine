@@ -359,6 +359,53 @@ public sealed class UiRendererGpuTests
     }
 
     [Fact]
+    public async Task APaintWhoseGlyphsTheFullAtlasDroppedAsksForOneRetryFrame()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine, new GlyphAtlasOptions(PageSize: 32, MaxPages: 1), _ => { });
+        var surface = new UiSurface(new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100) },
+            Text = new UiText("中文", new TextStyle("ui", 20, 24)),
+        }, 64, 64));
+        var requests = 0;
+        using var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+            OnAnimating = () => requests++,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [renderer.Feature] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.dropped.target",
+            Size = new GpuExtent3D(64, 64, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+        });
+        try
+        {
+            var view = MakeHudView(target).ToRenderView();
+            graph.Render([view]);
+            Assert.True(atlas.Dropped > 0);
+            Assert.Equal(1, requests);
+
+            // The two glyphs never fit one page together, so the retry drops again and asks for nothing more.
+            graph.Render([view]);
+            graph.Render([view]);
+            Assert.Equal(1, requests);
+        }
+        finally
+        {
+            target.Destroy();
+        }
+    }
+
+    [Fact]
     public async Task BackdropBlurRunsDualFilterKawasePyramidAndSmoothsHighContrastEdge()
     {
         const int width = 128;
