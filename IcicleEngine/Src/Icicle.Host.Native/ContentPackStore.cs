@@ -292,8 +292,18 @@ public sealed class OpenedContentBundle : IDisposable
     public long HighestBuildTimestamp => _packSet.HighestBuildTimestamp;
 
     /// <summary>Reads and parses a Scene document directly from the winning pack via <see cref="Index"/>.</summary>
-    public Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default) =>
-        ContentPackStore.ReadSceneFromSourcesAsync(Sources, string.IsNullOrEmpty(sceneAssetPath) ? StartSceneAssetPath : sceneAssetPath, cancellationToken);
+    public async Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default)
+    {
+        var path = string.IsNullOrEmpty(sceneAssetPath) ? StartSceneAssetPath : sceneAssetPath;
+        if (string.IsNullOrEmpty(path))
+            return null;
+        var norm = AssetPath.Normalize(path);
+        if (!Sources.Any(s => norm.StartsWith(s.Prefix, StringComparison.Ordinal)))
+            throw new NotFoundError($"No scene \"{path}\".");
+        return await ProjectManifestCodec.ReadSceneRawAsync(
+            norm,
+            async () => Encoding.UTF8.GetString(await Index.ReadAssetAsync(norm, cancellationToken).ConfigureAwait(false))).ConfigureAwait(false);
+    }
 
     /// <summary>Streams and verifies the whole-file CRC-32 of every mounted pack.</summary>
     public Task VerifyAllFilesCrc32Async(CancellationToken cancellationToken = default) =>
@@ -386,13 +396,12 @@ public static class ContentPackStore
             var sources = packSet.CreateSources(mounts);
             var primarySource = sources.FirstOrDefault(static s => s.Id == ContentDirectoryPlugin.PluginName) ?? sources[0];
             var hostFiles = packSet.CreateHostFiles();
-            var opened = await ProjectManifestCodec.OpenProjectAsync(
+            var opened = ProjectManifestCodec.FromManifest(
                 fullBundle,
-                async path => string.Equals(path, ProjectManifestCodec.FileName, StringComparison.Ordinal)
-                    ? projectText
-                    : Encoding.UTF8.GetString(await bundleFs.ReadAsync(path, cancellationToken).ConfigureAwait(false)),
+                projectManifest,
+                packSet.MergedManifest,
                 baked: true,
-                readPackedManifest: () => Task.FromResult<AssetManifest?>(packSet.MergedManifest)).ConfigureAwait(false);
+                async path => Encoding.UTF8.GetString(await bundleFs.ReadAsync(path, cancellationToken).ConfigureAwait(false)));
             var startScene = await opened.GetStartScenePathAsync().ConfigureAwait(false);
             return new OpenedContentBundle(opened, packSet, game, loadedGame, primarySource, sources, hostFiles, startScene);
         }
@@ -402,30 +411,5 @@ public static class ContentPackStore
             packSet.Dispose();
             throw;
         }
-    }
-
-    internal static async Task<JsonObject?> ReadSceneFromSourcesAsync(
-        IReadOnlyList<LayeredPackAssetSource> sources,
-        string? sceneAssetPath,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrEmpty(sceneAssetPath))
-            return null;
-        var norm = AssetPath.Normalize(sceneAssetPath);
-        LayeredPackAssetSource? matched = null;
-        foreach (var src in sources)
-        {
-            if (norm.StartsWith(src.Prefix, StringComparison.Ordinal) &&
-                (matched is null || src.Prefix.Length > matched.Prefix.Length))
-            {
-                matched = src;
-            }
-        }
-        if (matched is null)
-            throw new NotFoundError($"No scene \"{sceneAssetPath}\".");
-        var rel = norm[matched.Prefix.Length..];
-        return await ProjectManifestCodec.ReadSceneRawAsync(
-            norm,
-            async () => Encoding.UTF8.GetString(await matched.ReadAsync(rel, cancellationToken).ConfigureAwait(false))).ConfigureAwait(false);
     }
 }

@@ -256,12 +256,6 @@ public static class CliApp
             OnAppsChanged = () => httpServer?.AppsChanged(),
         }, ct).ConfigureAwait(false);
 
-        if (parsed.App.Baked && appHost.Project is { Baked: false })
-        {
-            throw Launch.UsageError(
-                $"Project \"{appHost.Project.Root}\" has no packaged content (no *{ContentPack.FileExtension} files in {AssetManifest.ContentDirName}/).");
-        }
-
         if (parsed.Http is not null)
         {
             httpServer = await InspectionTransport.ServeHttpAsync(appHost, parsed.Http, ct).ConfigureAwait(false);

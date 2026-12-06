@@ -239,6 +239,19 @@ public static class ProjectManifestCodec
         return last is not null && (found.Length == 0 || found.Contains(last, StringComparer.Ordinal)) ? last : null;
     }
 
+    public static OpenedProject FromManifest(
+        string root,
+        ProjectManifest manifest,
+        AssetManifest? packed,
+        bool baked,
+        Func<string, Task<string>> read,
+        Func<IReadOnlyList<string>, IReadOnlyList<string>, Task<IEnumerable<(string Path, string Id)>>>? ids = null)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(read);
+        return new OpenedProject(root, manifest, packed, baked && packed is not null, read, ids);
+    }
+
     public static async Task<OpenedProject> OpenProjectAsync(
         string root,
         Func<string, Task<string>> read,

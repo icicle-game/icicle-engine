@@ -432,18 +432,7 @@ public sealed class NativeAppHost : IAsyncDisposable
 
         _options.BeforeDeviceDestroy?.Invoke();
 
-        if (lent is not null)
-        {
-            try
-            {
-                var dev = await lent.ConfigureAwait(false);
-                dev.Destroy();
-            }
-            catch
-            {
-                // Ignore device loss or init failure on shutdown.
-            }
-        }
+        await NativeProjectLaunch.DestroyLentDeviceAsync(lent).ConfigureAwait(false);
     }
 
     public ValueTask DisposeAsync() => new(CloseAsync());
@@ -542,9 +531,8 @@ public sealed class NativeAppHost : IAsyncDisposable
                     }
                     else if (request.ScenePath is not null)
                     {
-                        var sceneDoc = launch.Resolved.Baked
-                            ? await ReadPackagedSceneAsync(app, launch, request.ScenePath, ct).ConfigureAwait(false)
-                            : await ReadSceneFileAsync(launch, request.ScenePath, ct).ConfigureAwait(false);
+                        var sceneDoc = await NativeProjectLaunch.ReadSceneAsync(
+                            app, launch.Resolved.Baked, launch.Project, launch.Resolved.Root, request.ScenePath, request.ScenePath, ct).ConfigureAwait(false);
                         SceneCodec.LoadScene(app.World, sceneDoc, SceneLoadMode.Replace);
                     }
                 },
@@ -765,7 +753,14 @@ public sealed class NativeAppHost : IAsyncDisposable
             {
                 Name = lent?.Name ?? "native",
                 Root = launch.Resolved.Root,
-                Files = isEditor ? null : (launch.Resolved.Files ?? launch.PackSet?.CreateHostFiles()),
+                Files = isEditor
+                    ? null
+                    : NativeProjectLaunch.ResolveHostFiles(
+                        launch.Resolved.Baked,
+                        launch.PackSet,
+                        launch.Resolved.Mounts,
+                        launch.Resolved.Without,
+                        launch.Resolved.Files),
                 AssignIds = assignIds,
                 Input = lent?.Input,
                 Audio = lent?.Audio,
@@ -782,13 +777,15 @@ public sealed class NativeAppHost : IAsyncDisposable
                 InspectionPlugin.Instance,
                 StoragePlugin.Instance,
             };
-            if (!isEditor && launch.Resolved.Mounts is { Count: > 0 } mounts)
+            if (!isEditor && NativeProjectLaunch.TryCreateAssetPlugin(
+                    launch.Resolved.Baked,
+                    launch.PackSet,
+                    launch.Resolved.Mounts,
+                    launch.Resolved.Without,
+                    ownsPackSet: false,
+                    out _) is { } assetPlugin)
             {
-                plugins.Add(launch.Resolved.Baked
-                    ? (launch.PackSet is not null
-                        ? ContentDirectoryPlugin.Create(launch.PackSet, mounts, ownsPackSet: false)
-                        : ContentDirectoryPlugin.Create(mounts))
-                    : AssetDirectoryPlugin.Create(mounts));
+                plugins.Add(assetPlugin);
             }
             plugins.Add(PluginRef.From(plugin));
             if (!isEditor && launch.Resolved.ExtraPlugins is { Count: > 0 } extras)
@@ -1013,13 +1010,15 @@ public sealed class NativeAppHost : IAsyncDisposable
 
         async Task<JsonObject> ProjectInfoJsonAsync(OpenedProject known)
         {
-            var reopened = await GameLoader.OpenProjectAsync(known.Root, baked: known.Baked).ConfigureAwait(false) ?? known;
-            var info = await reopened.GetInfoAsync().ConfigureAwait(false);
+            var current = known.Baked
+                ? known
+                : await GameLoader.OpenProjectAsync(known.Root, baked: false).ConfigureAwait(false) ?? known;
+            var info = await current.GetInfoAsync().ConfigureAwait(false);
             var obj = new JsonObject
             {
-                ["root"] = reopened.Root,
+                ["root"] = current.Root,
                 ["manifest"] = info.Manifest.ToJson(),
-                ["baked"] = reopened.Baked,
+                ["baked"] = current.Baked,
             };
             if (info.GamePath is not null) obj["game"] = info.GamePath;
             if (info.StartScenePath is not null) obj["startScene"] = info.StartScenePath;
@@ -1089,8 +1088,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 {
                     LaunchState launch;
                     lock (_gate) launch = _current;
-                    var sceneFile = ResolveScenePath(launch, scene);
-                    if (!File.Exists(sceneFile))
+                    if (!NativeProjectLaunch.SceneExists(launch.Resolved.Baked, launch.PackSet, launch.Project, launch.Resolved.Root, scene))
                         throw IcicleError.UnknownName("Scene", scene, [], "scene");
                 }
 
@@ -1214,44 +1212,35 @@ public sealed class NativeAppHost : IAsyncDisposable
     {
         if (!string.IsNullOrEmpty(inputs.GamePath))
         {
-            var opened = await GameLoader.OpenProjectWithPacksAsync(inputs.GamePath, baked: inputs.AssetsDir is null, ct).ConfigureAwait(false);
-            if (opened is { Project: var project, PackSet: var packSet })
+            var opened = await NativeProjectLaunch.OpenAsync(
+                inputs.GamePath,
+                useBaked: inputs.AssetsDir is null,
+                requireBaked: inputs.Baked,
+                inputs.AssetsDir,
+                inputs.Mounts,
+                inputs.ScenePath,
+                needGamePath: inputs.GamePlugin is null && inputs.GameFactory is null,
+                ct).ConfigureAwait(false);
+            if (opened is not null)
             {
-                try
+                var project = opened.Project;
+                var entryFull = opened.GameRel is null ? null : Path.Combine(project.Root, opened.GameRel);
+                var codeRoot = Path.Combine(project.Root, project.Manifest.CodeDir);
+                var resolved = inputs with
                 {
-                    var mounts = inputs.Mounts ?? (project.Baked
-                        ? AssetMounts.ContentMounts(project.Root, project.Manifest)
-                        : AssetMounts.ProjectMounts(project.Root, project.Manifest, inputs.AssetsDir is null ? null : Path.GetFullPath(inputs.AssetsDir)));
-                    var gameRel = inputs.GamePlugin is null && inputs.GameFactory is null
-                        ? await project.GetGamePathAsync().ConfigureAwait(false)
-                        : null;
-                    var startRel = inputs.ScenePath ?? await project.GetStartScenePathAsync().ConfigureAwait(false);
-                    var startFile = startRel is null
-                        ? null
-                        : (project.Baked ? startRel : GameLoader.SceneFileOf(project, startRel));
-                    var entryFull = gameRel is null ? null : Path.Combine(project.Root, gameRel);
-                    var codeRoot = Path.Combine(project.Root, project.Manifest.CodeDir);
-                    var resolved = inputs with
-                    {
-                        Mounts = mounts,
-                        Baked = project.Baked,
-                        Root = inputs.Root ?? project.Root,
-                        ScenePath = startFile,
-                    };
-                    return new LaunchState(
-                        resolved,
-                        project,
-                        startFile,
-                        codeRoot,
-                        entryFull,
-                        inputs.GamePlugin?.Name ?? gameRel ?? project.Manifest.Game,
-                        packSet);
-                }
-                catch
-                {
-                    packSet?.Dispose();
-                    throw;
-                }
+                    Mounts = opened.Mounts,
+                    Baked = project.Baked,
+                    Root = inputs.Root ?? project.Root,
+                    ScenePath = opened.StartScenePath,
+                };
+                return new LaunchState(
+                    resolved,
+                    project,
+                    opened.StartScenePath,
+                    codeRoot,
+                    entryFull,
+                    inputs.GamePlugin?.Name ?? opened.GameRel ?? project.Manifest.Game,
+                    opened.PackSet);
             }
 
             var fullFile = Path.GetFullPath(inputs.GamePath);
@@ -1272,40 +1261,6 @@ public sealed class NativeAppHost : IAsyncDisposable
             : (inputs.Baked ? inputs.ScenePath : Path.GetFullPath(inputs.ScenePath, inputs.Root ?? "."));
         return new LaunchState(inputs, null, directScene, null, null, directLabel);
     }
-
-    private static async Task<JsonObject> ReadPackagedSceneAsync(App app, LaunchState launch, string scenePath, CancellationToken ct)
-    {
-        var assetPath = scenePath;
-        if (Path.IsPathRooted(scenePath))
-        {
-            var root = launch.Project?.Root ?? launch.Resolved.Root ?? ".";
-            assetPath = Path.GetRelativePath(root, scenePath).Replace('\\', '/');
-        }
-        var norm = AssetPath.Normalize(assetPath);
-        return await ProjectManifestCodec.ReadSceneRawAsync(
-            norm,
-            async () => Encoding.UTF8.GetString(await app.Assets.ReadFileAsync(norm, ct).ConfigureAwait(false))).ConfigureAwait(false);
-    }
-
-    private static async Task<JsonObject> ReadSceneFileAsync(LaunchState launch, string scenePath, CancellationToken ct)
-    {
-        var full = ResolveScenePath(launch, scenePath);
-        return await ProjectManifestCodec.ReadSceneRawAsync(
-            scenePath,
-            async () =>
-            {
-                try { return await File.ReadAllTextAsync(full, Encoding.UTF8, ct).ConfigureAwait(false); }
-                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-                {
-                    throw new NotFoundError($"No scene \"{scenePath}\".", ex);
-                }
-            }).ConfigureAwait(false);
-    }
-
-    private static string ResolveScenePath(LaunchState launch, string scenePath) =>
-        launch.Project is not null
-            ? GameLoader.SceneFileOf(launch.Project, scenePath)
-            : Path.GetFullPath(scenePath, launch.Resolved.Root ?? ".");
 
     private static async Task<List<JsonObject>> ReadExtraWindowsAsync(App app, CancellationToken ct)
     {

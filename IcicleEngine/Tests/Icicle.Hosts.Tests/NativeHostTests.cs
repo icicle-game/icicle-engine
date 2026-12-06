@@ -1078,7 +1078,7 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal(["inspector"], addedWindows);
     }
 
-    private sealed class FakeGpu(Func<IGpuDevice> makeDevice) : IGpu
+    internal sealed class FakeGpu(Func<IGpuDevice> makeDevice) : IGpu
     {
         public Task<IGpuAdapter?> RequestAdapterAsync(GpuRequestAdapterOptions? options = null) =>
             Task.FromResult<IGpuAdapter?>(new FakeGpuAdapter(makeDevice));
@@ -1096,7 +1096,7 @@ public sealed class NativeHostTests : IDisposable
         public void Dispose() { }
     }
 
-    private sealed class FakeGpuDevice(Task<GpuDeviceLostInfo> lost, Action? onDestroy = null) : IGpuDevice
+    internal sealed class FakeGpuDevice(Task<GpuDeviceLostInfo> lost, Action? onDestroy = null) : IGpuDevice
     {
         public string Label { get; set; } = string.Empty;
         public IReadOnlySet<string> Features { get; } = new HashSet<string>(["indirect-first-instance"]);

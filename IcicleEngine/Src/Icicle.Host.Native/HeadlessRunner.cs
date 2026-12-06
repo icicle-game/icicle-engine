@@ -491,8 +491,8 @@ public static class HeadlessRunner
         var expects = new List<ExpectResult>();
         var hashes = new List<FrameHash>();
 
+        StartedHeadlessApp? started = null;
         App? app = null;
-        LoadedGameRevision? loadedRev = null;
         ScriptRunner? runner = null;
         long logCursor = 0;
         WorldHashResult? endHash = null;
@@ -541,9 +541,8 @@ public static class HeadlessRunner
             if (options.ReadOnly && !string.IsNullOrEmpty(options.SavePath))
                 throw new IcicleError(IcicleErrorCodes.Forbidden, "save is not allowed in readOnly mode.");
 
-            var started = await StartHeadlessAppAsync(options, cancellationToken).ConfigureAwait(false);
+            started = await StartHeadlessAppAsync(options, cancellationToken).ConfigureAwait(false);
             app = started.App;
-            loadedRev = started.Revision;
             var ioRoot = started.Root;
 
             var combinedSteps = new List<RunScriptStep>(script.Steps);
@@ -663,14 +662,13 @@ public static class HeadlessRunner
 
             try
             {
-                await app.DisposeAsync().ConfigureAwait(false);
+                await started!.DisposeAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 errors.Add(ToRunError(ex));
             }
         }
-        loadedRev?.Unload();
 
         var failed = expects.Any(static x => !x.Ok) ||
             shots.Any(static s => s.Golden is not null && s.Golden.Status is not (GoldenStatus.Match or GoldenStatus.Updated));
@@ -737,16 +735,16 @@ public static class HeadlessRunner
 
         var inputsA = a.Inputs!;
         var inputsB = b.Inputs!;
-        (App App, LoadedGameRevision? Revision, string Root)? startedA = null;
-        (App App, LoadedGameRevision? Revision, string Root)? startedB = null;
+        StartedHeadlessApp? startedA = null;
+        StartedHeadlessApp? startedB = null;
         try
         {
             startedA = await StartHeadlessAppAsync(inputsA, cancellationToken).ConfigureAwait(false);
             startedB = await StartHeadlessAppAsync(inputsB, cancellationToken).ConfigureAwait(false);
             var scriptA = await LoadScriptAsync(inputsA, cancellationToken).ConfigureAwait(false);
             var scriptB = await LoadScriptAsync(inputsB, cancellationToken).ConfigureAwait(false);
-            var runnerA = new ScriptRunner(startedA.Value.App, scriptA, new RunScriptOptions(a.Dt));
-            var runnerB = new ScriptRunner(startedB.Value.App, scriptB, new RunScriptOptions(b.Dt));
+            var runnerA = new ScriptRunner(startedA.App, scriptA, new RunScriptOptions(a.Dt));
+            var runnerB = new ScriptRunner(startedB.App, scriptB, new RunScriptOptions(b.Dt));
 
             var start = runnerA.Frame;
             for (var frame = start; frame <= parted.Value; frame++)
@@ -764,8 +762,8 @@ public static class HeadlessRunner
 
                 if (frame > matched)
                 {
-                    var appA = startedA.Value.App;
-                    var appB = startedB.Value.App;
+                    var appA = startedA.App;
+                    var appB = startedB.App;
                     var hashA = WorldHasher.Compute(appA.World, appA.Assets.ResolveCanonicalForHash).Hash;
                     var hashB = WorldHasher.Compute(appB.World, appB.Assets.ResolveCanonicalForHash).Hash;
                     if (!string.Equals(hashA, hashB, StringComparison.Ordinal))
@@ -781,16 +779,10 @@ public static class HeadlessRunner
         }
         finally
         {
-            if (startedA.HasValue)
-            {
-                await startedA.Value.App.DisposeAsync().ConfigureAwait(false);
-                startedA.Value.Revision?.Unload();
-            }
-            if (startedB.HasValue)
-            {
-                await startedB.Value.App.DisposeAsync().ConfigureAwait(false);
-                startedB.Value.Revision?.Unload();
-            }
+            if (startedA is not null)
+                await startedA.DisposeAsync().ConfigureAwait(false);
+            if (startedB is not null)
+                await startedB.DisposeAsync().ConfigureAwait(false);
         }
     }
 
@@ -845,17 +837,44 @@ public static class HeadlessRunner
         return RunScriptCodec.Read(text);
     }
 
-    public static async Task<(App App, LoadedGameRevision? Revision, string Root)> StartHeadlessAppAsync(
+    public static async Task<StartedHeadlessApp> StartHeadlessAppAsync(
         RunOptions options,
         CancellationToken ct)
     {
         LoadedGameRevision? rev = null;
         App? app = null;
         ContentPackSet? packSet = null;
+        var gpuGate = new Lock();
+        Func<Task<IGpuDevice>>? gpuProvider = null;
+        Task<IGpuDevice>? lentDevice = null;
+        var takeLentOnAbort = true;
+
+        Task<IGpuDevice>? TakeLentDevice()
+        {
+            lock (gpuGate)
+            {
+                var task = lentDevice;
+                lentDevice = null;
+                return task;
+            }
+        }
+
+        Task<IGpuDevice> GetGpuDeviceAsync()
+        {
+            lock (gpuGate)
+            {
+                gpuProvider ??= SharedGpuDevice.Create(options.Gpu ?? NativeGpuFactory.Create(options.GpuAdapter));
+                var task = gpuProvider();
+                lentDevice = task;
+                return task;
+            }
+        }
+
         try
         {
             IPlugin plugin;
             IReadOnlyList<AssetMount>? mounts = options.Mounts;
+            OpenedProject? project = null;
             var baked = false;
             var root = options.Root ?? Directory.GetCurrentDirectory();
             string? sceneFile = options.ScenePath is null ? null : Path.GetFullPath(options.ScenePath, root);
@@ -863,26 +882,23 @@ public static class HeadlessRunner
             if (!string.IsNullOrEmpty(options.GamePath))
             {
                 var useBaked = options.Baked ?? (options.AssetsDir is null);
-                var opened = await GameLoader.OpenProjectWithPacksAsync(options.GamePath, baked: useBaked, ct).ConfigureAwait(false);
-                if (opened is { Project: var project, PackSet: var openedPacks })
+                var opened = await NativeProjectLaunch.OpenAsync(
+                    options.GamePath,
+                    useBaked,
+                    requireBaked: options.Baked == true,
+                    options.AssetsDir,
+                    options.Mounts,
+                    options.ScenePath,
+                    needGamePath: options.GamePlugin is null,
+                    ct).ConfigureAwait(false);
+                if (opened is not null)
                 {
-                    packSet = openedPacks;
-                    if (options.Baked == true && !project.Baked)
-                    {
-                        throw new IcicleError(
-                            IcicleErrorCodes.InvalidInput,
-                            $"Project \"{project.Root}\" has no packaged content (no *{ContentPack.FileExtension} files in {AssetManifest.ContentDirName}/).",
-                            hint: "Run `icicle bake` first or omit --baked.");
-                    }
+                    project = opened.Project;
+                    packSet = opened.PackSet;
                     root = options.Root ?? project.Root;
                     baked = project.Baked;
-                    mounts ??= baked
-                        ? AssetMounts.ContentMounts(project.Root, project.Manifest)
-                        : AssetMounts.ProjectMounts(project.Root, project.Manifest, options.AssetsDir is null ? null : Path.GetFullPath(options.AssetsDir));
-                    var startRel = options.ScenePath ?? await project.GetStartScenePathAsync().ConfigureAwait(false);
-                    sceneFile = startRel is null
-                        ? null
-                        : (baked ? startRel : GameLoader.SceneFileOf(project, startRel));
+                    mounts = opened.Mounts;
+                    sceneFile = opened.StartScenePath;
 
                     if (options.GamePlugin is not null)
                     {
@@ -890,10 +906,9 @@ public static class HeadlessRunner
                     }
                     else
                     {
-                        var gameRel = await project.GetGamePathAsync().ConfigureAwait(false);
                         rev = GameLoader.LoadFromSource(
                             Path.Combine(project.Root, project.Manifest.CodeDir),
-                            Path.Combine(project.Root, gameRel));
+                            Path.Combine(project.Root, opened.GameRel!));
                         plugin = rev.Plugin;
                     }
                 }
@@ -927,19 +942,12 @@ public static class HeadlessRunner
                 throw new IcicleError(IcicleErrorCodes.InvalidInput, "Name the Game plugin, source file, or Project directory to run.");
             }
 
-            var sharedGpu = new Lazy<Func<Task<IGpuDevice>>>(() =>
-                SharedGpuDevice.Create(options.Gpu ?? NativeGpuFactory.Create(options.GpuAdapter)));
-            Func<Task<IGpuDevice>> gpuDevice = () => sharedGpu.Value();
-
-            var contentExcluded = options.Without is { Count: > 0 } without &&
-                without.Contains(ContentDirectoryPlugin.PluginName, StringComparer.Ordinal);
-            var usePackSet = baked && packSet is not null && mounts is { Count: > 0 } && !contentExcluded;
             var host = new NativeHost(new NativeHostOptions
             {
                 Name = "native",
                 Root = root,
-                Files = usePackSet ? packSet!.CreateHostFiles() : null,
-                GpuDevice = gpuDevice,
+                Files = NativeProjectLaunch.ResolveHostFiles(baked, packSet, mounts, options.Without),
+                GpuDevice = GetGpuDeviceAsync,
             });
 
             var plugins = new List<PluginRef>
@@ -947,14 +955,10 @@ public static class HeadlessRunner
                 InspectionPlugin.Instance,
                 StoragePlugin.Instance,
             };
-            if (mounts is { Count: > 0 })
-            {
-                plugins.Add(baked
-                    ? (usePackSet
-                        ? ContentDirectoryPlugin.Create(packSet!, mounts, ownsPackSet: true)
-                        : ContentDirectoryPlugin.Create(mounts))
-                    : AssetDirectoryPlugin.Create(mounts));
-            }
+            var assetPlugin = NativeProjectLaunch.TryCreateAssetPlugin(
+                baked, packSet, mounts, options.Without, ownsPackSet: true, out var tookPackSet);
+            if (assetPlugin is { } ap)
+                plugins.Add(ap);
             plugins.Add(PluginRef.From(plugin));
             if (options.ExtraPlugins is { Count: > 0 } extras)
                 plugins.AddRange(extras);
@@ -972,7 +976,7 @@ public static class HeadlessRunner
                 Configure: MergeAppConfigure(options.Configure, options.Seed),
                 Mode: options.Mode));
             await app.StartAsync(ct).ConfigureAwait(false);
-            if (usePackSet)
+            if (tookPackSet)
                 packSet = null;
 
             if (options.SceneDocument is not null)
@@ -981,18 +985,8 @@ public static class HeadlessRunner
             }
             else if (sceneFile is not null)
             {
-                var raw = await ProjectManifestCodec.ReadSceneRawAsync(
-                    options.ScenePath ?? sceneFile,
-                    async () =>
-                    {
-                        if (baked)
-                            return Encoding.UTF8.GetString(await app.Assets.ReadFileAsync(sceneFile, ct).ConfigureAwait(false));
-                        try { return await File.ReadAllTextAsync(sceneFile, Encoding.UTF8, ct).ConfigureAwait(false); }
-                        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-                        {
-                            throw new NotFoundError($"No scene \"{sceneFile}\".", ex);
-                        }
-                    }).ConfigureAwait(false);
+                var raw = await NativeProjectLaunch.ReadSceneAsync(
+                    app, baked, project, root, sceneFile, options.ScenePath ?? sceneFile, ct).ConfigureAwait(false);
                 SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace);
             }
 
@@ -1000,7 +994,9 @@ public static class HeadlessRunner
             app = null;
             var startedRev = rev;
             rev = null;
-            return (startedApp, startedRev, root);
+            var transferred = TakeLentDevice;
+            takeLentOnAbort = false;
+            return new StartedHeadlessApp(startedApp, startedRev, root, transferred);
         }
         finally
         {
@@ -1008,6 +1004,8 @@ public static class HeadlessRunner
                 await app.DisposeAsync().ConfigureAwait(false);
             packSet?.Dispose();
             rev?.Unload();
+            if (takeLentOnAbort)
+                await NativeProjectLaunch.DestroyLentDeviceAsync(TakeLentDevice()).ConfigureAwait(false);
         }
     }
 }

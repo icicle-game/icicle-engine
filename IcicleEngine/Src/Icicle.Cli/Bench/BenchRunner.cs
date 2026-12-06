@@ -1079,8 +1079,8 @@ public static class BenchRunner
         bool gpuSync,
         CancellationToken ct)
     {
-        var (app, rev, _) = await HeadlessRunner.StartHeadlessAppAsync(runOpts, ct).ConfigureAwait(false);
-        try
+        await using var started = await HeadlessRunner.StartHeadlessAppAsync(runOpts, ct).ConfigureAwait(false);
+        var app = started.App;
         {
             var client = new ProtocolClient(
                 (app.Inspection ?? new InspectionServer(app)).CreateHandler(new InspectionServeOptions(ReadOnly: false)));
@@ -1177,11 +1177,6 @@ public static class BenchRunner
                 Notes: appliedTierNote);
 
             return (result, devInfo);
-        }
-        finally
-        {
-            await app.DisposeAsync().ConfigureAwait(false);
-            rev?.Unload();
         }
     }
 
