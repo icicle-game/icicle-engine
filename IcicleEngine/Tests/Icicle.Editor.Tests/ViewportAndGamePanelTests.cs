@@ -278,6 +278,22 @@ public sealed class ViewportAndGamePanelTests
         CorePanelTestHarness.BuildTwoFrames(tree);
     }
 
+    private const double LowElevationShadowSpreadPx = 11.0;
+
+    private static void AssertTopLeftCollapsed(UiTree tree, int cellIndex)
+    {
+        var cell = tree.FindKey($"viewport-cell-{cellIndex}")!;
+        var bar = tree.FindKey("top-left-bar")!;
+        Assert.True(
+            bar.Y + bar.Height <= cell.Y - LowElevationShadowSpreadPx,
+            $"Expected collapsed bar above viewport top edge with {LowElevationShadowSpreadPx}px shadow clearance, got bottom={bar.Y + bar.Height}, cellTop={cell.Y}.");
+        Assert.Equal(UiPointerEvents.None, bar.Node.PointerEvents);
+        var peek = tree.FindKey("top-left-peek");
+        Assert.NotNull(peek);
+        Assert.Equal(UiPointerEvents.None, peek!.Node.PointerEvents);
+        Assert.True(peek.TreeOrder < bar.TreeOrder, "Expected top-left-peek to paint behind the sliding top-left-bar.");
+    }
+
     [Fact]
     public void ViewportTopLeftChromeCollapsesUpwardWhenPointerIsOutsideAndRevealsOnHover()
     {
@@ -287,14 +303,12 @@ public sealed class ViewportAndGamePanelTests
         var cell = tree.FindKey("viewport-cell-0")!;
         var zone = tree.FindKey("top-left")!;
         var bar = tree.FindKey("top-left-bar")!;
-        Assert.NotNull(tree.FindKey("top-left-peek"));
-        Assert.Equal(UiPointerEvents.None, tree.FindKey("top-left-peek")!.Node.PointerEvents);
         Assert.True(bar.Node.LayoutTransition);
-        Assert.Equal(UiPointerEvents.None, bar.Node.PointerEvents);
+        Assert.Equal(cell.X + FrameStatsOverlay.ChromeInset, zone.X, 3);
         Assert.Equal(cell.Y, zone.Y, 3);
         Assert.InRange(zone.Height, 8.0, 16.0);
         Assert.Equal(bar.Width, zone.Width, 3);
-        Assert.True(bar.Y + bar.Height <= cell.Y - 8.0, $"Expected collapsed bar above viewport top edge with shadow clearance, got bottom={bar.Y + bar.Height}, cellTop={cell.Y}.");
+        AssertTopLeftCollapsed(tree, 0);
 
         // Moving into top-left hot zone expands the bar down to ChromeInset and bumps memo Version.
         var versionBefore = panel.Version;
@@ -327,9 +341,7 @@ public sealed class ViewportAndGamePanelTests
 
         surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, cell.X + 300.0, cell.Y + 300.0, 0, 0));
         CorePanelTestHarness.BuildTwoFrames(tree);
-        bar = tree.FindKey("top-left-bar")!;
-        Assert.True(bar.Y + bar.Height <= cell.Y - 8.0);
-        Assert.NotNull(tree.FindKey("top-left-peek"));
+        AssertTopLeftCollapsed(tree, 0);
 
         // PointerCancel (cursor leaves window) also collapses the bar upward.
         zone = tree.FindKey("top-left")!;
@@ -339,15 +351,13 @@ public sealed class ViewportAndGamePanelTests
 
         surface.Dispatch(new PointerInputEvent("main", PointerPhase.Cancel, 0, 0.0, 0.0, 0, 0));
         CorePanelTestHarness.BuildTwoFrames(tree);
-        bar = tree.FindKey("top-left-bar")!;
-        Assert.True(bar.Y + bar.Height <= cell.Y - 8.0);
+        AssertTopLeftCollapsed(tree, 0);
 
         // A captured viewport drag passing across the top-left edge keeps the bar collapsed.
         surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, cell.X + 300.0, cell.Y + 300.0, 0, 1));
         surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone.X + 12.0, cell.Y + 4.0, 0, 1));
         CorePanelTestHarness.BuildTwoFrames(tree);
-        bar = tree.FindKey("top-left-bar")!;
-        Assert.True(bar.Y + bar.Height <= cell.Y - 8.0);
+        AssertTopLeftCollapsed(tree, 0);
         surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, cell.X + 300.0, cell.Y + 300.0, 0, 0));
         CorePanelTestHarness.BuildTwoFrames(tree);
     }
@@ -361,17 +371,40 @@ public sealed class ViewportAndGamePanelTests
         var cell0 = tree.FindKey("viewport-cell-0")!;
         var moveBtn = tree.FindKey("tool-move")!;
 
-        // Keyboard focus reveals the bar; blurring retracts it.
+        // Keyboard focus reveals the bar; clicking the same button with the mouse and leaving collapses it.
         surface.Focus(moveBtn.Id, UiInputModality.Keyboard);
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Equal(cell0.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
 
+        var moveExpanded = tree.FindKey("tool-move")!;
+        var mx = moveExpanded.X + moveExpanded.Width * 0.5;
+        var my = moveExpanded.Y + moveExpanded.Height * 0.5;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, mx, my, 0, 1));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, mx, my, 0, 0));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, cell0.X + 300.0, cell0.Y + 300.0, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        AssertTopLeftCollapsed(tree, 0);
+
+        // Same-node modality transitions (Pointer -> Keyboard and Keyboard -> Pointer) reconcile in Frame().
+        surface.Focus(moveBtn.Id, UiInputModality.Keyboard);
+        panel.Frame(0.016, 50.0);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(cell0.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        surface.Focus(moveBtn.Id, UiInputModality.Pointer);
+        panel.Frame(0.016, 66.0);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        AssertTopLeftCollapsed(tree, 0);
+
+        // Blurring keyboard focus retracts immediately.
+        surface.Focus(moveBtn.Id, UiInputModality.Keyboard);
+        panel.Frame(0.016, 82.0);
+        CorePanelTestHarness.BuildTwoFrames(tree);
         surface.Focus(null, UiInputModality.Keyboard);
         CorePanelTestHarness.BuildTwoFrames(tree);
-        var collapsed = tree.FindKey("top-left-bar")!;
-        Assert.True(collapsed.Y + collapsed.Height <= cell0.Y - 8.0);
+        AssertTopLeftCollapsed(tree, 0);
 
-        // Narrow fold removes snapping; stale keyboard focus on space must not keep the bar stuck open.
+        // Wide -> narrow fold removes snapping; stale keyboard focus on space collapses immediately.
         var spaceBtn = tree.FindKey("space")!;
         surface.Focus(spaceBtn.Id, UiInputModality.Keyboard);
         CorePanelTestHarness.BuildTwoFrames(tree);
@@ -382,10 +415,24 @@ public sealed class ViewportAndGamePanelTests
         panel.Frame(0.016, 100.0);
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Null(tree.FindKey("snapping"));
-        collapsed = tree.FindKey("top-left-bar")!;
-        Assert.True(collapsed.Y + collapsed.Height <= tree.FindKey("viewport-cell-0")!.Y - 8.0);
+        AssertTopLeftCollapsed(tree, 0);
+
+        // Narrow -> wide fold removes "more"; stale keyboard focus on more collapses immediately.
+        var moreBtn = tree.FindKey("more")!;
+        surface.Focus(moreBtn.Id, UiInputModality.Keyboard);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(tree.FindKey("viewport-cell-0")!.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        Assert.True((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 1 }, CommandSource.Protocol)).Ok);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        panel.Frame(0.016, 116.0);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Null(tree.FindKey("more"));
+        AssertTopLeftCollapsed(tree, 0);
 
         // Hovering cell 0 then switching focus to cell 1 leaves cell 1 collapsed.
+        Assert.True((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 }, CommandSource.Protocol)).Ok);
+        CorePanelTestHarness.BuildTwoFrames(tree);
         var zone0 = tree.FindKey("top-left")!;
         surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone0.X + 8.0, zone0.Y + 4.0, 0, 0));
         CorePanelTestHarness.BuildTwoFrames(tree);
@@ -393,34 +440,120 @@ public sealed class ViewportAndGamePanelTests
 
         Assert.True((await registry.RunAsync("viewport.focus-cell", new JsonObject { ["cell"] = 1 }, CommandSource.Protocol)).Ok);
         CorePanelTestHarness.BuildTwoFrames(tree);
-        var cell1 = tree.FindKey("viewport-cell-1")!;
-        collapsed = tree.FindKey("top-left-bar")!;
-        Assert.True(collapsed.Y + collapsed.Height <= cell1.Y - 8.0);
+        AssertTopLeftCollapsed(tree, 1);
 
-        // Hovering cell 1 then clicking cell 0 resets reveal state on the newly focused cell.
+        // Shrinking cell count while cell 1 is focused and hovered resets reveal state on cell 0.
         var zone1 = tree.FindKey("top-left")!;
         surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone1.X + 8.0, zone1.Y + 4.0, 0, 0));
         CorePanelTestHarness.BuildTwoFrames(tree);
-        Assert.Equal(cell1.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+        Assert.Equal(tree.FindKey("viewport-cell-1")!.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
 
-        var pic0 = tree.FindKey("viewport-picture-0")!;
-        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, pic0.X + 50.0, pic0.Y + 200.0, 0, 1));
-        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, pic0.X + 50.0, pic0.Y + 200.0, 0, 0));
+        Assert.True((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 1 }, CommandSource.Protocol)).Ok);
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Equal(0, panel.FocusedCell);
-        collapsed = tree.FindKey("top-left-bar")!;
-        Assert.True(collapsed.Y + collapsed.Height <= tree.FindKey("viewport-cell-0")!.Y - 8.0);
+        AssertTopLeftCollapsed(tree, 0);
 
-        // Opened() clears hover reveal state.
-        zone0 = tree.FindKey("top-left")!;
-        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone0.X + 8.0, zone0.Y + 4.0, 0, 0));
+        // Direct OnPointerDown on another cell clears keyboard-focus reveal on the previously focused cell.
+        Assert.True((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 }, CommandSource.Protocol)).Ok);
+        Assert.True((await registry.RunAsync("viewport.focus-cell", new JsonObject { ["cell"] = 1 }, CommandSource.Protocol)).Ok);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        surface.Focus(tree.FindKey("tool-move")!.Id, UiInputModality.Keyboard);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(tree.FindKey("viewport-cell-1")!.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        var pic0 = tree.FindKey("viewport-picture-0")!;
+        pic0.Node.OnPointerDown!(new UiPointerEvent(pic0.Id, pic0.Id, pic0.Id, pic0.X + 50.0, pic0.Y + 200.0, 0, InputModifier.None, 1, () => { }, _ => { }));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(0, panel.FocusedCell);
+        AssertTopLeftCollapsed(tree, 0);
+
+        // Opened() clears keyboard focus on UiSurface and bumps Version once (via MarkStale).
+        surface.Focus(tree.FindKey("tool-move")!.Id, UiInputModality.Keyboard);
         CorePanelTestHarness.BuildTwoFrames(tree);
         Assert.Equal(tree.FindKey("viewport-cell-0")!.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
 
+        var versionBeforeOpen = panel.Version;
         panel.Opened();
+        Assert.Equal(versionBeforeOpen + 1, panel.Version);
+        Assert.Null(surface.State.FocusedId);
         CorePanelTestHarness.BuildTwoFrames(tree);
-        collapsed = tree.FindKey("top-left-bar")!;
-        Assert.True(collapsed.Y + collapsed.Height <= tree.FindKey("viewport-cell-0")!.Y - 8.0);
+        panel.Frame(0.016, 150.0);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        AssertTopLeftCollapsed(tree, 0);
+    }
+
+    [Fact]
+    public void ViewportTopLeftChromeResetsWhenPanelIsUnmounted()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        var sel = new SelectionModel();
+        var feed = new CorePanelTestHarness.StubFeed();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => 0.0));
+        var mounted = true;
+        UiTree? tree = null;
+        UiSurface? surface = null;
+        var panel = new ViewportPanel(new ViewportPanelOptions(
+            Main: main,
+            Game: game,
+            Selection: sel,
+            Surface: () => surface,
+            Rebuild: () => tree?.Invalidate(),
+            RequestFrame: () => { },
+            Play: () => PlayState.Stopped,
+            Feed: feed));
+
+        var tokens = CorePanelTestHarness.DefaultTokens();
+        var messages = MessageCatalog.EnUs;
+        tree = new UiTree(
+            ui =>
+            {
+                var ctx = new BuildContext(tokens, messages, id => new UiTooltip(id), ui);
+                var body = mounted
+                    ? ui.Memo($"panel:{PanelIds.Viewport}", [tokens, messages, panel.Version], () => panel.Build(ctx))
+                    : new UiNode { Key = "other-tab", Style = new UiStyle { FlexGrow = 1.0 } };
+                return new UiNode
+                {
+                    Key = "root",
+                    Style = new UiStyle { Width = 960, Height = 600, FlexDirection = FlexDirection.Column },
+                    Children = [body],
+                };
+            },
+            width: 960,
+            height: 600)
+        {
+            CheckBoundaries = true,
+        };
+        surface = new UiSurface(tree);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        // Hover top-left, then unmount panel (simulates switching to Game tab / Play / maximize).
+        var zone = tree.FindKey("top-left")!;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone.X + 8.0, zone.Y + 4.0, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(tree.FindKey("viewport-cell-0")!.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        mounted = false;
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, 480.0, 300.0, 0, 0));
+        panel.Frame(0.016, 100.0);
+
+        mounted = true;
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        AssertTopLeftCollapsed(tree, 0);
+
+        // Repeat with keyboard focus held before unmount.
+        surface.Focus(tree.FindKey("tool-move")!.Id, UiInputModality.Keyboard);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(tree.FindKey("viewport-cell-0")!.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        mounted = false;
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        panel.Frame(0.016, 132.0);
+
+        mounted = true;
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        AssertTopLeftCollapsed(tree, 0);
     }
 
     private static (ViewportPanel Panel, EditorCommandRegistry Registry, UiTree Tree, UiSurface Surface) CreateViewportHarness(

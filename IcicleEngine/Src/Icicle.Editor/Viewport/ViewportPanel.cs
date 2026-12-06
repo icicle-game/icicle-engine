@@ -404,9 +404,9 @@ public sealed class ViewportPanel : IEditorPanel
         _savedEditCameras = new EditorCamera?[4];
         _requestedUpscaling = null;
         _upscalingError = null;
-        var chromeChanged = ClearTopLeftReveal();
+        ClearTopLeftReveal();
+        ClearTopLeftSurfaceFocus();
         MarkStale();
-        if (chromeChanged) Bump();
     }
 
     /// <summary>Cancels any active gizmo drag, restoring original entity transforms via <see cref="IUndoGesture.CancelAsync"/>.</summary>
@@ -561,6 +561,7 @@ public sealed class ViewportPanel : IEditorPanel
             changed = true;
         }
 
+        if (SyncTopLeftReveal()) changed = true;
         if (UpdateFold()) changed = true;
         if (changed) Bump();
 
@@ -1355,23 +1356,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         var revealed = IsTopLeftRevealed;
         var barTop = revealed ? FrameStatsOverlay.ChromeInset : -(t.Size.Toolbar + TopLeftRetractClearance);
-        var children = new List<UiNode>(2)
-        {
-            new()
-            {
-                Key = "top-left-bar",
-                LayoutTransition = true,
-                PointerEvents = revealed ? null : UiPointerEvents.None,
-                Style = new UiStyle
-                {
-                    FlexDirection = FlexDirection.Row,
-                    Gap = 6.0,
-                    FlexShrink = 0.0,
-                    Margin = new Edges(barTop, 0.0, 0.0, 0.0),
-                },
-                Children = groups,
-            },
-        };
+        var children = new List<UiNode>(2);
         if (!revealed)
         {
             children.Add(new UiNode
@@ -1391,6 +1376,20 @@ public sealed class ViewportPanel : IEditorPanel
                 },
             });
         }
+        children.Add(new UiNode
+        {
+            Key = "top-left-bar",
+            LayoutTransition = true,
+            PointerEvents = revealed ? null : UiPointerEvents.None,
+            Style = new UiStyle
+            {
+                FlexDirection = FlexDirection.Row,
+                Gap = 6.0,
+                FlexShrink = 0.0,
+                Margin = new Edges(barTop, 0.0, 0.0, 0.0),
+            },
+            Children = groups,
+        });
         return new UiNode
         {
             Key = "top-left",
@@ -1445,6 +1444,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void SetTopLeftHovered(bool hovered)
     {
+        if (hovered && _options.Surface()?.State.Drag is not null) return;
         var wasRevealed = IsTopLeftRevealed;
         _topLeftHovered = hovered;
         if (!hovered && _topLeftFocusedKey is not null &&
@@ -1478,6 +1478,49 @@ public sealed class ViewportPanel : IEditorPanel
         }
     }
 
+    private bool SyncTopLeftReveal()
+    {
+        var s = _options.Surface();
+        if (s is null) return false;
+        var zone = FocusedTopLeftZone(s);
+        if (zone is null) return ClearTopLeftReveal();
+
+        var state = s.State;
+        var wasRevealed = IsTopLeftRevealed;
+        _topLeftHovered = state.Drag is null && state.Hovered.Contains(zone.Id);
+        _topLeftFocusedKey = state.Modality == UiInputModality.Keyboard &&
+                             state.FocusedId is { } fid &&
+                             s.Tree.FindLayout(fid) is { } focusedLayout &&
+                             IsDescendantOf(focusedLayout, zone)
+            ? focusedLayout.Key
+            : null;
+        return IsTopLeftRevealed != wasRevealed;
+    }
+
+    private void ClearTopLeftSurfaceFocus()
+    {
+        var s = _options.Surface();
+        if (s is null || s.State.FocusedId is not { } fid) return;
+        var zone = FocusedTopLeftZone(s);
+        if (zone is not null && s.Tree.FindLayout(fid) is { } focusedLayout && IsDescendantOf(focusedLayout, zone))
+            s.Focus(null, UiInputModality.Pointer);
+    }
+
+    private LaidOutUiNode? FocusedTopLeftZone(UiSurface surface)
+    {
+        var cell = surface.Tree.FindKey($"viewport-cell-{_focused}");
+        return cell is null ? null : surface.Tree.FindLayout($"{cell.Id}/top-left");
+    }
+
+    private static bool IsDescendantOf(LaidOutUiNode node, LaidOutUiNode ancestor)
+    {
+        for (var cur = node.Parent; cur is not null; cur = cur.Parent)
+        {
+            if (ReferenceEquals(cur, ancestor)) return true;
+        }
+        return false;
+    }
+
     private bool ClearTopLeftReveal()
     {
         var wasRevealed = IsTopLeftRevealed;
@@ -1486,8 +1529,20 @@ public sealed class ViewportPanel : IEditorPanel
         return wasRevealed;
     }
 
-    private static bool IsToolsButtonKey(string key) =>
-        key.StartsWith("tool-", StringComparison.Ordinal) || string.Equals(key, "more", StringComparison.Ordinal);
+    private static bool IsToolsButtonKey(string key)
+    {
+        if (string.Equals(key, "more", StringComparison.Ordinal)) return true;
+        foreach (var (id, _, _, _) in Tools)
+        {
+            if (key.Length == 5 + id.Length &&
+                key.StartsWith("tool-", StringComparison.Ordinal) &&
+                key.AsSpan(5).SequenceEqual(id.AsSpan()))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private UiNode BuildToolsGroup(BuildContext ctx, bool includeMore)
     {
