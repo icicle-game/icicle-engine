@@ -279,6 +279,183 @@ public sealed class ViewportAndGamePanelTests
     }
 
     [Fact]
+    public void ViewportTopLeftChromeCollapsesUpwardWhenPointerIsOutsideAndRevealsOnHover()
+    {
+        var (panel, _, tree, surface) = CreateViewportHarness();
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        var cell = tree.FindKey("viewport-cell-0")!;
+        var zone = tree.FindKey("top-left")!;
+        var bar = tree.FindKey("top-left-bar")!;
+        Assert.NotNull(tree.FindKey("top-left-peek"));
+        Assert.Equal(UiPointerEvents.None, tree.FindKey("top-left-peek")!.Node.PointerEvents);
+        Assert.True(bar.Node.LayoutTransition);
+        Assert.Equal(UiPointerEvents.None, bar.Node.PointerEvents);
+        Assert.Equal(cell.Y, zone.Y, 3);
+        Assert.InRange(zone.Height, 8.0, 16.0);
+        Assert.Equal(bar.Width, zone.Width, 3);
+        Assert.True(bar.Y + bar.Height <= cell.Y - 8.0, $"Expected collapsed bar above viewport top edge with shadow clearance, got bottom={bar.Y + bar.Height}, cellTop={cell.Y}.");
+
+        // Moving into top-left hot zone expands the bar down to ChromeInset and bumps memo Version.
+        var versionBefore = panel.Version;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone.X + 12.0, cell.Y + 4.0, 0, 0));
+        Assert.True(panel.Version > versionBefore);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        bar = tree.FindKey("top-left-bar")!;
+        Assert.Null(tree.FindKey("top-left-peek"));
+        Assert.NotEqual(UiPointerEvents.None, bar.Node.PointerEvents);
+        Assert.Equal(cell.Y + FrameStatsOverlay.ChromeInset, bar.Y, 3);
+
+        // Moving across the horizontal gap between tools and snapping keeps the bar revealed.
+        var tools = tree.FindKey("tools")!;
+        var snapping = tree.FindKey("snapping")!;
+        var gapX = (tools.X + tools.Width + snapping.X) * 0.5;
+        var midY = bar.Y + bar.Height * 0.5;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, gapX, midY, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(cell.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        // Clicking tool-move with the mouse switches tools without pinning the bar open once the pointer leaves.
+        var moveBtn = tree.FindKey("tool-move")!;
+        var moveX = moveBtn.X + moveBtn.Width * 0.5;
+        var moveY = moveBtn.Y + moveBtn.Height * 0.5;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, moveX, moveY, 0, 1));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, moveX, moveY, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal("move", panel.ActiveTool);
+
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, cell.X + 300.0, cell.Y + 300.0, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        bar = tree.FindKey("top-left-bar")!;
+        Assert.True(bar.Y + bar.Height <= cell.Y - 8.0);
+        Assert.NotNull(tree.FindKey("top-left-peek"));
+
+        // PointerCancel (cursor leaves window) also collapses the bar upward.
+        zone = tree.FindKey("top-left")!;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone.X + 12.0, cell.Y + 4.0, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(cell.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Cancel, 0, 0.0, 0.0, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        bar = tree.FindKey("top-left-bar")!;
+        Assert.True(bar.Y + bar.Height <= cell.Y - 8.0);
+
+        // A captured viewport drag passing across the top-left edge keeps the bar collapsed.
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, cell.X + 300.0, cell.Y + 300.0, 0, 1));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone.X + 12.0, cell.Y + 4.0, 0, 1));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        bar = tree.FindKey("top-left-bar")!;
+        Assert.True(bar.Y + bar.Height <= cell.Y - 8.0);
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, cell.X + 300.0, cell.Y + 300.0, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+    }
+
+    [Fact]
+    public async Task ViewportTopLeftChromeRevealsOnKeyboardFocusAndResetsOnCellSwitchNarrowFoldAndOpen()
+    {
+        var (panel, registry, tree, surface) = CreateViewportHarness(width: 960, height: 600);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        var cell0 = tree.FindKey("viewport-cell-0")!;
+        var moveBtn = tree.FindKey("tool-move")!;
+
+        // Keyboard focus reveals the bar; blurring retracts it.
+        surface.Focus(moveBtn.Id, UiInputModality.Keyboard);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(cell0.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        surface.Focus(null, UiInputModality.Keyboard);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        var collapsed = tree.FindKey("top-left-bar")!;
+        Assert.True(collapsed.Y + collapsed.Height <= cell0.Y - 8.0);
+
+        // Narrow fold removes snapping; stale keyboard focus on space must not keep the bar stuck open.
+        var spaceBtn = tree.FindKey("space")!;
+        surface.Focus(spaceBtn.Id, UiInputModality.Keyboard);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(cell0.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        Assert.True((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 }, CommandSource.Protocol)).Ok);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        panel.Frame(0.016, 100.0);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Null(tree.FindKey("snapping"));
+        collapsed = tree.FindKey("top-left-bar")!;
+        Assert.True(collapsed.Y + collapsed.Height <= tree.FindKey("viewport-cell-0")!.Y - 8.0);
+
+        // Hovering cell 0 then switching focus to cell 1 leaves cell 1 collapsed.
+        var zone0 = tree.FindKey("top-left")!;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone0.X + 8.0, zone0.Y + 4.0, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(tree.FindKey("viewport-cell-0")!.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        Assert.True((await registry.RunAsync("viewport.focus-cell", new JsonObject { ["cell"] = 1 }, CommandSource.Protocol)).Ok);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        var cell1 = tree.FindKey("viewport-cell-1")!;
+        collapsed = tree.FindKey("top-left-bar")!;
+        Assert.True(collapsed.Y + collapsed.Height <= cell1.Y - 8.0);
+
+        // Hovering cell 1 then clicking cell 0 resets reveal state on the newly focused cell.
+        var zone1 = tree.FindKey("top-left")!;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone1.X + 8.0, zone1.Y + 4.0, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(cell1.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        var pic0 = tree.FindKey("viewport-picture-0")!;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 0, pic0.X + 50.0, pic0.Y + 200.0, 0, 1));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 0, pic0.X + 50.0, pic0.Y + 200.0, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(0, panel.FocusedCell);
+        collapsed = tree.FindKey("top-left-bar")!;
+        Assert.True(collapsed.Y + collapsed.Height <= tree.FindKey("viewport-cell-0")!.Y - 8.0);
+
+        // Opened() clears hover reveal state.
+        zone0 = tree.FindKey("top-left")!;
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, zone0.X + 8.0, zone0.Y + 4.0, 0, 0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Equal(tree.FindKey("viewport-cell-0")!.Y + FrameStatsOverlay.ChromeInset, tree.FindKey("top-left-bar")!.Y, 3);
+
+        panel.Opened();
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        collapsed = tree.FindKey("top-left-bar")!;
+        Assert.True(collapsed.Y + collapsed.Height <= tree.FindKey("viewport-cell-0")!.Y - 8.0);
+    }
+
+    private static (ViewportPanel Panel, EditorCommandRegistry Registry, UiTree Tree, UiSurface Surface) CreateViewportHarness(
+        double width = 960,
+        double height = 600)
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, _) => Task.FromResult<JsonNode?>(method == "render.pick"
+                ? new JsonObject { ["stale"] = false }
+                : new JsonObject()),
+        };
+        var sel = new SelectionModel();
+        var feed = new CorePanelTestHarness.StubFeed();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => 0.0));
+        UiTree? tree = null;
+        UiSurface? surface = null;
+        var panel = new ViewportPanel(new ViewportPanelOptions(
+            Main: main,
+            Game: game,
+            Selection: sel,
+            Surface: () => surface,
+            Rebuild: () => tree?.Invalidate(),
+            RequestFrame: () => { },
+            Play: () => PlayState.Stopped,
+            Feed: feed));
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+        (tree, surface) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Viewport, width, height);
+        return (panel, registry, tree, surface);
+    }
+
+    [Fact]
     public async Task GameViewPanelFitCommandsInputFocusAndMemoBoundariesWork()
     {
         var free = GameViewPanel.Fit("free", 1.0, 800, 600, 2.0);
