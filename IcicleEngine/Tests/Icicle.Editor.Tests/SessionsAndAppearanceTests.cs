@@ -215,6 +215,8 @@ public sealed class SessionsAndAppearanceTests
         public string? Keys(string commandId) => commandId == "project.open" ? "Ctrl+O" : null;
         public void Run(string commandId, JsonObject? args = null) => RanCommands.Add(commandId);
         public void Rebuild() => RebuildCount++;
+        public List<EditorToast> Toasts { get; } = [];
+        public void Toast(EditorToast toast) => Toasts.Add(toast);
         public Func<DateTimeOffset>? Clock => () => new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
     }
 
@@ -527,11 +529,16 @@ public sealed class SessionsAndAppearanceTests
         Assert.Null(session.State().Scene?.Path);
     }
 
-    [Fact]
-    public async Task ProjectControllerKeepsUnparseableRecentFileUntouchedAndReportsTheParseError()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProjectControllerKeepsAnUnreadableRecentFileUntouchedAndToastsWhy(bool io)
     {
         var prefs = new MemoryPreferences();
-        prefs.Unreadable[PreferenceFile.Recent] = new TomlSyntaxError(3, 9, "unterminated string");
+        Exception error = io
+            ? new IOException("The process cannot access the file because it is being used by another process.")
+            : new TomlSyntaxError(3, 9, "unterminated string");
+        prefs.Unreadable[PreferenceFile.Recent] = error;
         var host = new StubProjectsHost(new StubProjectSession(), prefs) { CurrentPath = "/home/dev/alpha" };
         var controller = new ProjectController(host);
         var reported = new List<EditorAsyncFailure>();
@@ -550,9 +557,11 @@ public sealed class SessionsAndAppearanceTests
 
         Assert.False(prefs.Files.ContainsKey(PreferenceFile.Recent));
         Assert.Equal("/home/dev/alpha", Assert.Single(controller.State()).Path);
-        var failure = Assert.Single(reported);
-        Assert.Equal("projects.load_recent", failure.Context);
-        Assert.IsType<TomlSyntaxError>(failure.Exception);
+        Assert.Empty(reported);
+        var toast = Assert.Single(host.Toasts);
+        Assert.Equal(ToastKind.Error, toast.Kind);
+        Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.SettingsRecentUnreadable), toast.Text(MessageCatalog.EnUs));
+        Assert.Equal(error.Message, toast.Detail);
     }
 
     [Fact]

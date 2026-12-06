@@ -621,6 +621,7 @@
     "themeKept": "“{name}” has {errors} errors. Keeping its last colors until the theme file is fixed.",
     "notSaved": "Couldn't save settings. Fix the syntax error in settings.toml to save them again.",
     "notWatched": "Edits made to settings.toml, keymap.toml, layouts.toml, and theme files outside the Editor won't be picked up until it restarts.",
+    "recentUnreadable": "Couldn't read recent.toml. Recent projects won't be saved until the Editor restarts.",
     "keymapUnknownCommand": "“{id}” in keymap.toml isn't a command — ignoring it.",
     "keymapBadShortcut": "“{chord}” for “{id}” in keymap.toml isn't a shortcut — ignoring it.",
     "keymapConflictWarning": "{chord} runs both {first} and {second}.",

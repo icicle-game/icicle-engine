@@ -1924,6 +1924,7 @@ public static class EditorPlugin
             public string? CodeDir() => owner._opened?.CodeDir;
             public Task MoveToAsync(Func<Task<OpenedProject?>> swap) => owner.MoveToAsync(swap);
             public Task<bool> GoOnAsync(CommandContext ctx) => owner._sceneSession.ConfirmAsync(ctx);
+            public void Toast(EditorToast toast) => owner.AddToast(toast);
 
             public string? Keys(string commandId)
             {

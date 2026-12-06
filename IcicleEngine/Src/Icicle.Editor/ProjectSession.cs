@@ -138,6 +138,7 @@ public interface IProjectsHost
     string? Keys(string commandId);
     void Run(string commandId, JsonObject? args = null);
     void Rebuild();
+    void Toast(EditorToast toast);
     Task<string?>? NativeFolder() => null;
     Func<DateTimeOffset>? Clock => null;
 }
@@ -217,7 +218,7 @@ public sealed class ProjectController
         catch (Exception ex)
         {
             _recentUnreadable = true;
-            EditorAsync.ReportIfUnexpected("projects.load_recent", ex);
+            _host.Toast(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsRecentUnreadable), Detail: ex.Message));
             doc = new JsonObject();
         }
 

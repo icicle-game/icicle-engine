@@ -621,6 +621,7 @@
     "themeKept": "“{name}”有 {errors} 处错误。修复主题文件前保留它上次的颜色。",
     "notSaved": "无法保存设置。修复设置文件中的语法错误后即可再次保存。",
     "notWatched": "在编辑器外对设置、键位映射、布局和主题文件的修改，要重启编辑器后才会生效。",
+    "recentUnreadable": "无法读取最近项目文件。重启编辑器前不会保存最近项目。",
     "keymapUnknownCommand": "键位映射文件中的“{id}”不是命令，已忽略。",
     "keymapBadShortcut": "键位映射文件中“{id}”的“{chord}”不是快捷键，已忽略。",
     "keymapConflictWarning": "{chord} 同时绑定了 {first} 和 {second}。",
