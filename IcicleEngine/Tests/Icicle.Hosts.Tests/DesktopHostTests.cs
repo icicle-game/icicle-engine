@@ -1086,6 +1086,33 @@ public sealed class DesktopHostTests
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(20), $"The run took {sw.Elapsed}.");
     }
 
+    [Fact]
+    public async Task DesktopDriver_MaxFramesWithPausedApp_RunsWithoutWaitingForEvents()
+    {
+        var addon = new FakeDesktopAddon { WaitOverride = TimeSpan.FromSeconds(30) };
+        var game = new PluginDefinition(
+            "test.paused.frames",
+            build: (app, _) => app.AddSystems(CoreSchedules.Update, [SystemDefinition.Define(
+                "test.paused.frames.pause",
+                ctx => ((AppDriver)ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!).Pause(),
+                paramsMap: new() { ["world"] = SystemParam.World() })]));
+
+        var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, GpuAdapter = GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Title = "Paused Frames Test", Width = 320, Height = 200, Headless = true },
+                Upscaler = "auto",
+                WatchCode = false,
+            },
+            MaxFrames = 20,
+        }).WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.Equal(20, result.Frames);
+    }
+
     private sealed class FakeDesktopAddon : IDesktopNativeAddon
     {
         public PollEventsResult NextPoll { get; set; } = new([], [], [], []);

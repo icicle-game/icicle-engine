@@ -449,8 +449,9 @@ public static class DesktopDriver
                     running.Frame(Stopwatch.GetElapsedTime(startTicks).TotalMilliseconds)).ConfigureAwait(false);
                 frames++;
 
-                // A frame bound counts frames, so on-demand Apps step every frame instead of idling between requests.
-                if (options.MaxFrames.HasValue)
+                // A frame bound counts frames, so the loop never idles on demand: on-demand Apps step every frame.
+                var bounded = options.MaxFrames.HasValue;
+                if (bounded)
                 {
                     foreach (var app in running.AppHost.Apps())
                         running.AppHost.RequestFrame(app.AppId);
@@ -461,7 +462,7 @@ public static class DesktopDriver
 
                 if (running.Window.Presentation.PresentedFrames != presentedBefore)
                     await Task.Yield();
-                else if (!await running.Thread.InvokeAsync(() => running.WaitForWork(cancellationToken)).ConfigureAwait(false))
+                else if (!await running.Thread.InvokeAsync(() => bounded ? running.Window.WaitEventsWhileHidden() : running.WaitForWork(cancellationToken)).ConfigureAwait(false))
                     await Task.Delay(1, CancellationToken.None).ConfigureAwait(false);
             }
 
