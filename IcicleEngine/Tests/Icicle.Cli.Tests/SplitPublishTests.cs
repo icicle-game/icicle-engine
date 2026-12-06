@@ -403,7 +403,7 @@ public sealed class SplitPublishTests : IDisposable
         Assert.Equal("PrepCheck.Game.dll", entry.Assembly);
         Assert.Equal(["PrepCheck.Game.dll", "User.Helper.dll"], assemblies.Keys.OrderBy(static k => k, StringComparer.Ordinal).ToArray());
 
-        // PublishStage lives in Icicle.Cli, rejects outputDir containing projectDir, and rolls back newly created outRoot.
+        // PublishStage lives in Icicle.Cli, rejects outputDir containing projectDir, and rolls back staging and newly created outRoot.
         var nestedProj = CreateMinimalProject(Path.Combine("app-web", "sub"));
         var badStage = await Assert.ThrowsAsync<IcicleError>(() =>
             Icicle.Cli.PublishStage.WithPublishTargetAsync(
@@ -417,8 +417,7 @@ public sealed class SplitPublishTests : IDisposable
                 new Icicle.Cli.PublishStageOptions(proj, freshOutRoot, "linux-x64", Name: "demo", Bake: false),
                 stage =>
                 {
-                    Directory.CreateDirectory(stage.OutputDir);
-                    File.WriteAllText(Path.Combine(stage.OutputDir, "partial.bin"), "x");
+                    File.WriteAllText(Path.Combine(stage.StagingDir, "partial.bin"), "x");
                     throw new InvalidOperationException("stage failed");
                 }));
         Assert.False(Directory.Exists(freshOutRoot));
@@ -438,7 +437,12 @@ public sealed class SplitPublishTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             Icicle.Cli.PublishStage.WithPublishTargetAsync<int>(
                 new Icicle.Cli.PublishStageOptions(proj, existingRoot, "linux-x64", Name: "keep", Bake: false),
-                _ => throw new InvalidOperationException("preflight failed")));
-        Assert.True(File.Exists(sentinel));
+                stage =>
+                {
+                    File.WriteAllText(Path.Combine(stage.StagingDir, "partial.bin"), "x");
+                    throw new InvalidOperationException("build failed");
+                }));
+        Assert.Equal([sentinel], Directory.GetFileSystemEntries(existingOut));
+        Assert.Equal([existingOut], Directory.GetFileSystemEntries(existingRoot));
     }
 }

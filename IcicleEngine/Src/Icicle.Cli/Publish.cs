@@ -1375,10 +1375,6 @@ public static partial class Publish
                         hint: "Build native libraries into IcicleEngine/Native/Build/ or set ICICLE_WGPU_NATIVE_LIB, ICICLE_DESKTOP_ADDON, ICICLE_TEXT_LIB, and ICICLE_JOLT_LIB.");
                 }
 
-                if (Directory.Exists(stage.OutputDir))
-                    Directory.Delete(stage.OutputDir, recursive: true);
-                Directory.CreateDirectory(stage.OutputDir);
-
                 var bakedAssets = 0;
                 long? buildTimestamp = null;
 
@@ -1388,7 +1384,7 @@ public static partial class Publish
                     var exeName = rid.StartsWith("win", StringComparison.OrdinalIgnoreCase)
                         ? $"{stage.Name}.exe"
                         : stage.Name;
-                    var destExe = Path.Combine(stage.OutputDir, exeName);
+                    var destExe = Path.Combine(stage.StagingDir, exeName);
 
                     if (profile == PublishProfile.Split)
                     {
@@ -1396,7 +1392,7 @@ public static partial class Publish
                             stage.Name, runner, ct).ConfigureAwait(false);
 
                         var bakeRes = await stage.BakeIntoAsync(
-                            stage.OutputDir,
+                            stage.StagingDir,
                             ct,
                             buildTimestamp: options.BuildTimestamp,
                             assemblies: assemblyBytes,
@@ -1405,7 +1401,7 @@ public static partial class Publish
                         buildTimestamp = bakeRes.BuildTimestamp;
                         File.Copy(
                             Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
-                            Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
+                            Path.Combine(stage.StagingDir, ProjectManifestCodec.FileName),
                             overwrite: true);
 
                         var hostCsprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
@@ -1425,23 +1421,23 @@ public static partial class Publish
 
                         _ = await RunDesktopDotnetPublishAsync(
                             hostCsprojPath, stage.ProjectDir, profile, rid, publishOut, exeName, "desktop split host", runner, tempDir, ct).ConfigureAwait(false);
-                        CopyDirectoryRecursive(publishOut, stage.OutputDir, ct, excludePdb: true);
+                        CopyDirectoryRecursive(publishOut, stage.StagingDir, ct, excludePdb: true);
                     }
                     else
                     {
                         if (stage.ShouldBake)
                         {
-                            var bakeRes = await stage.BakeIntoAsync(stage.OutputDir, ct, buildTimestamp: options.BuildTimestamp).ConfigureAwait(false);
+                            var bakeRes = await stage.BakeIntoAsync(stage.StagingDir, ct, buildTimestamp: options.BuildTimestamp).ConfigureAwait(false);
                             bakedAssets = bakeRes.Assets;
                             buildTimestamp = bakeRes.BuildTimestamp;
                             File.Copy(
                                 Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
-                                Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
+                                Path.Combine(stage.StagingDir, ProjectManifestCodec.FileName),
                                 overwrite: true);
                         }
                         else
                         {
-                            CopyUnbakedProject(stage.ProjectDir, stage.OutputDir, ct);
+                            CopyUnbakedProject(stage.ProjectDir, stage.StagingDir, stage.OutputDir, ct);
                         }
 
                         var gameExpr = DiscoverGameEntryExpression(prepared.Sources, prepared.EntryFull);
@@ -1468,19 +1464,19 @@ public static partial class Publish
                         SetExecutableBit(destExe);
 
                     foreach (var lib in nativeLibs)
-                        File.Copy(lib.SourcePath, Path.Combine(stage.OutputDir, lib.FileName), overwrite: true);
+                        File.Copy(lib.SourcePath, Path.Combine(stage.StagingDir, lib.FileName), overwrite: true);
 
                     var licenses = FindLicenseFiles(repoRoot, includePhysics: features.Physics);
                     if (licenses.Count > 0)
                     {
-                        var licDir = Path.Combine(stage.OutputDir, "LICENSES");
+                        var licDir = Path.Combine(stage.StagingDir, "LICENSES");
                         Directory.CreateDirectory(licDir);
                         foreach (var lic in licenses)
                             File.Copy(lic.SourcePath, Path.Combine(licDir, lic.FileName), overwrite: true);
                     }
 
                     var profileSlug = profile == PublishProfile.Split ? "split" : "aot";
-                    return new PublishProjectResult(PublishTarget.Desktop, stage.OutputDir, destExe, bakedAssets, profileSlug, buildTimestamp);
+                    return new PublishProjectResult(PublishTarget.Desktop, stage.OutputDir, Path.Combine(stage.OutputDir, exeName), bakedAssets, profileSlug, buildTimestamp);
                 }
                 finally
                 {
@@ -1653,10 +1649,6 @@ public static partial class Publish
                         IcicleErrorCodes.InvalidInput,
                         "Web publishing requires packaged content (omit --no-bake).");
                 }
-                if (Directory.Exists(stage.OutputDir))
-                    Directory.Delete(stage.OutputDir, recursive: true);
-                Directory.CreateDirectory(stage.OutputDir);
-
                 var tempDir = CreateTempStagingDir();
                 try
                 {
@@ -1727,7 +1719,7 @@ public static partial class Publish
 
                     // Bake before calling dotnet publish so broken asset refs fail fast.
                     var bakeRes = await stage.BakeIntoAsync(
-                        stage.OutputDir,
+                        stage.StagingDir,
                         ct,
                         buildTimestamp: options.BuildTimestamp,
                         writePackIndex: true).ConfigureAwait(false);
@@ -1750,35 +1742,35 @@ public static partial class Publish
                         throw new IcicleError("icicle.build_failed", $"Failed to publish web bundle: {detail}");
                     }
 
-                    CopyDirectoryRecursive(wwwroot, stage.OutputDir, ct);
+                    CopyDirectoryRecursive(wwwroot, stage.StagingDir, ct);
                     var publishedWwwroot = Path.Combine(publishOut, "wwwroot");
                     if (Directory.Exists(publishedWwwroot))
-                        CopyDirectoryRecursive(publishedWwwroot, stage.OutputDir, ct);
+                        CopyDirectoryRecursive(publishedWwwroot, stage.StagingDir, ct);
                     if (!includeText)
                     {
                         foreach (var file in new[] { "icicle-text.wasm", "icicle-text.wasm.br", "icicle-text.wasm.gz" })
-                            File.Delete(Path.Combine(stage.OutputDir, file));
+                            File.Delete(Path.Combine(stage.StagingDir, file));
                     }
                     if (!includeJolt)
                     {
                         foreach (var file in new[] { "icicle-jolt.wasm", "icicle-jolt.wasm.br", "icicle-jolt.wasm.gz" })
-                            File.Delete(Path.Combine(stage.OutputDir, file));
+                            File.Delete(Path.Combine(stage.StagingDir, file));
                     }
                     if (!options.Threads)
                     {
                         foreach (var file in new[] { "worker.js", "worker.js.br", "worker.js.gz" })
-                            File.Delete(Path.Combine(stage.OutputDir, file));
+                            File.Delete(Path.Combine(stage.StagingDir, file));
                     }
 
                     File.Copy(
                         Path.Combine(stage.ProjectDir, ProjectManifestCodec.FileName),
-                        Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
+                        Path.Combine(stage.StagingDir, ProjectManifestCodec.FileName),
                         overwrite: true);
 
                     var webLicDir = Path.Combine(repoRoot, "Native", "Text", "Licenses");
                     if (Directory.Exists(webLicDir))
                     {
-                        var destLicDir = Path.Combine(stage.OutputDir, "LICENSES");
+                        var destLicDir = Path.Combine(stage.StagingDir, "LICENSES");
                         Directory.CreateDirectory(destLicDir);
                         foreach (var licPath in Directory.EnumerateFiles(webLicDir))
                             File.Copy(licPath, Path.Combine(destLicDir, Path.GetFileName(licPath)), overwrite: true);
@@ -1788,7 +1780,7 @@ public static partial class Publish
                         var joltLic = Path.Combine(repoRoot, "Native", "Jolt", "Licenses", "JoltPhysics-MIT.txt");
                         if (File.Exists(joltLic))
                         {
-                            var destLicDir = Path.Combine(stage.OutputDir, "LICENSES");
+                            var destLicDir = Path.Combine(stage.StagingDir, "LICENSES");
                             Directory.CreateDirectory(destLicDir);
                             File.Copy(joltLic, Path.Combine(destLicDir, "JoltPhysics-MIT.txt"), overwrite: true);
                         }
@@ -1834,13 +1826,13 @@ public static partial class Publish
             throw Launch.UsageError($"Invalid bundle name \"{name}\".");
     }
 
-    private static void CopyUnbakedProject(string sourceRoot, string destRoot, CancellationToken ct)
+    private static void CopyUnbakedProject(string sourceRoot, string destRoot, string outputDir, CancellationToken ct)
     {
         foreach (var entry in new DirectoryInfo(sourceRoot).EnumerateFileSystemInfos())
         {
             ct.ThrowIfCancellationRequested();
             if (CopyExcluded.Contains(entry.Name)) continue;
-            if (PublishStage.ContainsPath(entry.FullName, destRoot)) continue;
+            if (PublishStage.ContainsPath(entry.FullName, destRoot) || PublishStage.ContainsPath(entry.FullName, outputDir)) continue;
             var target = Path.Combine(destRoot, entry.Name);
             if (entry is DirectoryInfo)
                 CopyDirectoryRecursive(entry.FullName, target, ct);

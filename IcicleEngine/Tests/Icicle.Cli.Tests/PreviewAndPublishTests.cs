@@ -834,6 +834,79 @@ public sealed class PreviewAndPublishTests : IDisposable
         }));
     }
 
+    [Fact]
+    public async Task RepublishKeepsPreviousReleaseIntactWhenPublishFailsOrIsCancelledAndReplacesItOnSuccess()
+    {
+        var projDir = CreateMinimalCSharpProject("republish-proj");
+        var outDir = Path.Combine(_tempRoot, "republish-out");
+        var releaseDir = Path.Combine(outDir, "game-web");
+        Directory.CreateDirectory(releaseDir);
+        var keep = Path.Combine(releaseDir, "keep.txt");
+        await File.WriteAllTextAsync(keep, "previous release");
+
+        PublishProjectOptions Web(PublishProcessRunner run) => new()
+        {
+            ProjectDir = projDir,
+            Target = PublishTarget.Web,
+            OutDir = outDir,
+            Name = "game",
+            RunProcess = run,
+        };
+
+        var failed = await Assert.ThrowsAsync<IcicleError>(() => Publish.PublishProjectAsync(
+            Web((_, _, _, _) => Task.FromResult(new PublishProcessResult(1, string.Empty, "compile error")))));
+        Assert.Contains("compile error", failed.Message);
+        Assert.Equal([keep], Directory.GetFileSystemEntries(releaseDir));
+        Assert.Equal("previous release", await File.ReadAllTextAsync(keep));
+        Assert.Equal([releaseDir], Directory.GetFileSystemEntries(outDir));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Publish.PublishProjectAsync(
+            Web((_, _, _, _) => throw new OperationCanceledException())));
+        Assert.Equal([keep], Directory.GetFileSystemEntries(releaseDir));
+        Assert.Equal([releaseDir], Directory.GetFileSystemEntries(outDir));
+
+        var result = await Publish.PublishProjectAsync(Web((_, _, _, _) =>
+            Task.FromResult(new PublishProcessResult(0, string.Empty, string.Empty))));
+        Assert.Equal(releaseDir, result.OutputDir);
+        Assert.False(File.Exists(keep));
+        Assert.True(File.Exists(Path.Combine(releaseDir, "index.html")));
+        Assert.True(File.Exists(Path.Combine(releaseDir, "content", $"base-{result.BuildTimestamp}.icpak")));
+        Assert.Equal([releaseDir], Directory.GetFileSystemEntries(outDir));
+    }
+
+    [Fact]
+    public async Task UnbakedDesktopRepublishIntoProjectDirDoesNotCopyPreviousReleaseIntoNewOne()
+    {
+        var projDir = CreateMinimalCSharpProject("unbaked-in-place");
+        var fakeNativeDir = Path.Combine(_tempRoot, "fake-native-unbaked");
+        Directory.CreateDirectory(fakeNativeDir);
+        foreach (var lib in new[] { "wgpu_native", "icicle_desktop", "icicle_text" })
+            await File.WriteAllBytesAsync(Path.Combine(fakeNativeDir, Publish.SharedLibFileName(lib)), [1, 2, 3, 4]);
+
+        Task<PublishProjectResult> PublishAsync() => Publish.PublishProjectAsync(new PublishProjectOptions
+        {
+            ProjectDir = projDir,
+            Target = PublishTarget.Desktop,
+            OutDir = projDir,
+            Name = "app",
+            Bake = false,
+            NativeBuildDir = fakeNativeDir,
+            RunProcess = async (_, args, _, ct) =>
+            {
+                var pubOut = args[args.ToList().IndexOf("-o") + 1];
+                Directory.CreateDirectory(pubOut);
+                await File.WriteAllBytesAsync(Path.Combine(pubOut, OperatingSystem.IsWindows() ? "app.exe" : "app"), [0x7f], ct);
+                return new PublishProcessResult(0, "ok", string.Empty);
+            },
+        });
+
+        var first = await PublishAsync();
+        var second = await PublishAsync();
+        Assert.Equal(first.OutputDir, second.OutputDir);
+        Assert.True(File.Exists(second.Entry));
+        Assert.False(Directory.Exists(Path.Combine(second.OutputDir, Path.GetFileName(second.OutputDir))));
+    }
+
     private async Task AssertJsModuleSyntaxAsync(string fileName, string source)
     {
         var nodePath = FindEmscriptenNode();
