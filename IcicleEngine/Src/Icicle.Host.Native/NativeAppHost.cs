@@ -172,6 +172,8 @@ public sealed class NativeAppHost : IAsyncDisposable
     private readonly AppLaunchInputs _keptBase;
     private readonly CodeRevisionTracker _revisions = new();
     private readonly Lock _gate = new();
+    // Held for a whole Tick: an App's driver stops, and its Window Textures go, only between Steps of every App.
+    private readonly Lock _tickGate = new();
     private readonly Dictionary<string, Entry> _table = new(StringComparer.Ordinal);
     private readonly HashSet<string> _starting = new(StringComparer.Ordinal);
     private readonly Dictionary<Task, CancellationTokenSource> _building = new(ReferenceEqualityComparer.Instance);
@@ -314,6 +316,7 @@ public sealed class NativeAppHost : IAsyncDisposable
 
         try
         {
+            using var stepping = _tickGate.EnterScope();
             // Game Apps first, Editor App(s) last so Editor samples freshly rendered WindowTextures.
             foreach (var (isEditor, cb) in batch)
             {
@@ -363,8 +366,11 @@ public sealed class NativeAppHost : IAsyncDisposable
             _pendingFrames.Remove(appId);
         }
 
-        entry.Driver.Stop();
-        WindowTextures.Release(appId);
+        lock (_tickGate)
+        {
+            entry.Driver.Stop();
+            WindowTextures.Release(appId);
+        }
         try
         {
             await entry.App.DisposeAsync().ConfigureAwait(false);
@@ -802,7 +808,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         }
 
         launch.CurrentRevision = revision;
-        old.Driver.Stop();
+        lock (_tickGate) old.Driver.Stop();
         try
         {
             await old.App.DisposeAsync().ConfigureAwait(false);
@@ -1058,7 +1064,8 @@ public sealed class NativeAppHost : IAsyncDisposable
         Task<T> task;
         lock (_gate)
         {
-            task = run(cts.Token);
+            // Off this thread: a build that finishes synchronously would otherwise notify listeners while _gate is held.
+            task = Task.Run(() => run(cts.Token));
             _building[task] = cts;
         }
         try

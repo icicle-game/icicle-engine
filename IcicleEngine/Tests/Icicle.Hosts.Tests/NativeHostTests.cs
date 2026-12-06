@@ -502,6 +502,79 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeAppHost_DisposeAppWaitsForTheStepItsTickIsRunning()
+    {
+        Action<double>? scheduled = null;
+        var hold = false;
+        var disposed = false;
+        var sawDisposedInStep = false;
+        using var inStep = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var gamePlugin = new PluginDefinition(
+            "test.game",
+            build: (app, _) => app.AddSystems(
+                CoreSchedules.Update,
+                [SystemDefinition.Define("test.held_tick", _ =>
+                {
+                    if (!Volatile.Read(ref hold)) return;
+                    inStep.Set();
+                    release.Wait(TimeSpan.FromSeconds(10));
+                    sawDisposedInStep = Volatile.Read(ref disposed);
+                })]),
+            disposeSync: (_, _) => Volatile.Write(ref disposed, true));
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = gamePlugin },
+            Paused = true,
+            RequestFrame = cb => Volatile.Write(ref scheduled, cb),
+            WatchCode = false,
+        });
+        await host.CreateAsync(new CreateAppRequest { AppId = "play" });
+
+        Volatile.Write(ref hold, true);
+        var tick = Task.Run(() => Interlocked.Exchange(ref scheduled, null)!(16.0));
+        Assert.True(inStep.Wait(TimeSpan.FromSeconds(10)));
+
+        var disposing = Task.Run(() => host.DisposeAppAsync("play"));
+        var first = await Task.WhenAny(disposing, Task.Delay(300));
+        Assert.NotSame(disposing, first);
+        Assert.False(Volatile.Read(ref disposed));
+
+        release.Set();
+        await tick.WaitAsync(TimeSpan.FromSeconds(10));
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(sawDisposedInStep);
+        Assert.True(Volatile.Read(ref disposed));
+    }
+
+    [Fact]
+    public async Task NativeAppHost_AppsChangedListenerThatWaitsOnAnotherThreadReadingTheHostDoesNotDeadlock()
+    {
+        NativeAppHost? host = null;
+        var otherThreadReadApps = new List<bool>();
+        host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = MakeCounterPlugin() },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+            // Like a desktop host handing the new App list to its window thread and waiting for it.
+            OnAppsChanged = () =>
+            {
+                if (host is not null)
+                    otherThreadReadApps.Add(Task.Run(() => host.Apps()).Wait(TimeSpan.FromSeconds(5)));
+            },
+        });
+        await using var _ = host;
+
+        await host.CreateAsync(new CreateAppRequest { AppId = "play", Paused = true });
+
+        Assert.NotEmpty(otherThreadReadApps);
+        Assert.All(otherThreadReadApps, Assert.True);
+    }
+
+    [Fact]
     public async Task NativeAppHost_CreateSceneFrom_MutuallyExclusiveWithScene_AndHostOnlyFallback()
     {
         var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
