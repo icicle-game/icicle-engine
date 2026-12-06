@@ -272,6 +272,32 @@ public sealed class PhysicsVolumeTests
     }
 
     [Fact]
+    public async Task WindVolume_KeepsPushingACharacterThatPushesAFreeBox()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        SpawnStaticBox(w, Vec3(0f, -0.5f, 0f), Vec3(20f, 0.5f, 20f));
+        var box = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(1.5f, 0.5f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
+            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.5f, 0.5f, 0.5f))));
+        w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
+            PhysicsComponents.PhysicsVolume.Init(("force", Vec3(6f, 0f, 0f)), ("flags", (uint)PhysicsVolumeFlags.AffectCharacters)));
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init());
+
+        var vel = StepHoldingStill(w, app, hero, 120);
+
+        var x = ((float[])w.Get(box, CoreComponents.Transform)!["translation"]!)[0];
+        Assert.True(x > 3f, $"Expected the character to push the box downwind, got box x={x}.");
+        Assert.True(vel[0] > 10f, $"Expected a box that gives way not to absorb the wind, got vx={vel[0]}.");
+    }
+
+    [Fact]
     public async Task WindVolume_BlowingUpAWalkableRamp_PushesTheCharacterUpIt()
     {
         await using var app = await StartAppAsync();
