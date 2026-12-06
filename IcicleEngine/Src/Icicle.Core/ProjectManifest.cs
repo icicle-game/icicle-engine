@@ -265,7 +265,8 @@ public static class ProjectManifestCodec
         string root,
         Func<string, Task<string>> read,
         bool baked = true,
-        Func<IReadOnlyList<string>, IReadOnlyList<string>, Task<IEnumerable<(string Path, string Id)>>>? ids = null)
+        Func<IReadOnlyList<string>, IReadOnlyList<string>, Task<IEnumerable<(string Path, string Id)>>>? ids = null,
+        Func<Task<AssetManifest?>>? readPackedManifest = null)
     {
         IcicleError Bad(string what, string file, Exception e, string hint) =>
             new(IcicleErrorCodes.InvalidInput, $"Cannot read the {what} \"{root.TrimEnd('/')}/{file}\": {e.Message}", hint: hint);
@@ -278,7 +279,9 @@ public static class ProjectManifestCodec
         AssetManifest? packed = null;
         try
         {
-            packed = AssetManifest.Parse(await read(AssetManifest.ManifestRelativePath).ConfigureAwait(false));
+            packed = readPackedManifest is not null
+                ? await readPackedManifest().ConfigureAwait(false)
+                : AssetManifest.Parse(await read(AssetManifest.ManifestRelativePath).ConfigureAwait(false));
         }
         catch (NotFoundError)
         {

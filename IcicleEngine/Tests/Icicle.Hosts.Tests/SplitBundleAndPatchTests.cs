@@ -1,4 +1,3 @@
-using System.Reflection.PortableExecutable;
 using Icicle.Core;
 using Icicle.Host.Native;
 using Microsoft.CodeAnalysis;
@@ -19,7 +18,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         catch { }
     }
 
-    private static byte[] CompilePureIl(string assemblyName, string source, params (string Name, byte[] Bytes)[] extraRefs)
+    private static byte[] CompileAssembly(string assemblyName, string source, params (string Name, byte[] Bytes)[] extraRefs)
     {
 #pragma warning disable IL3000
         var refs = new List<MetadataReference>
@@ -63,35 +62,10 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         """;
 
     [Fact]
-    public void PureIlInspectorAcceptsPureIlAndRejectsNonIlAndNativeHeader()
+    public void SplitGameLoaderResolvesMultiAssembly()
     {
-        var pure = CompilePureIl("Pure.Test", MakeGameSource("pure"));
-        Assert.True(PureIlInspector.IsPureIl(pure, out var reason), reason);
-
-        Assert.False(PureIlInspector.IsPureIl("not a pe"u8.ToArray(), out _));
-
-        // Flip ILOnly flag off inside the COR20 header to simulate mixed-mode native code.
-        var nonIlOnly = (byte[])pure.Clone();
-        int corOffset;
-        using (var pe = new PEReader(new MemoryStream(pure, writable: false)))
-        {
-            corOffset = pe.PEHeaders.CorHeaderStartOffset;
-        }
-        // CorHeader layout: cb(4), major(2), minor(2), metadata(8), flags(4 at +16), entryToken(4), ..., managedNativeHeader(8 at +64).
-        nonIlOnly[corOffset + 16] &= unchecked((byte)~(int)CorFlags.ILOnly);
-        Assert.False(PureIlInspector.IsPureIl(nonIlOnly, out _));
-
-        // Populate ManagedNativeHeaderDirectory size (+68) to simulate a ReadyToRun native image.
-        var fakeR2R = (byte[])pure.Clone();
-        fakeR2R[corOffset + 68] = 64;
-        Assert.False(PureIlInspector.IsPureIl(fakeR2R, out _));
-    }
-
-    [Fact]
-    public void SplitGameLoaderResolvesMultiAssemblyAndEnforcesNoJitGuard()
-    {
-        var helper = CompilePureIl("Demo.Helper", "namespace Demo; public static class H { public static string Tag() => \"-helper\"; }");
-        var game = CompilePureIl("Demo.Game", MakeGameSource("multi", "H.Tag()"), ("Demo.Helper", helper));
+        var helper = CompileAssembly("Demo.Helper", "namespace Demo; public static class H { public static string Tag() => \"-helper\"; }");
+        var game = CompileAssembly("Demo.Game", MakeGameSource("multi", "H.Tag()"), ("Demo.Helper", helper));
         var map = new Dictionary<string, byte[]>
         {
             ["Demo.Helper.dll"] = helper,
@@ -99,13 +73,8 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         };
         var entry = new ContentGameEntry("Demo.Game.dll", "Demo.Entry", "CreatePlugin");
 
-        using (var loaded = SplitGameLoader.Load(map, entry, noJit: true, isDynamicCodeCompiled: () => false))
-        {
-            Assert.Equal("multi-helper", loaded.Plugin.Name);
-        }
-
-        Assert.Throws<InvalidOperationException>(() =>
-            SplitGameLoader.Load(map, entry, noJit: true, isDynamicCodeCompiled: () => true));
+        using var loaded = SplitGameLoader.Load(map, entry);
+        Assert.Equal("multi-helper", loaded.Plugin.Name);
     }
 
     [Fact]
@@ -133,7 +102,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         Assert.Equal(".ctor", target.Member);
         Assert.Equal("new global::Demo.Sub.Outer.Inner()", target.Expr);
 
-        var dllNested = CompilePureIl("Nested.Game", File.ReadAllText(nestedFile));
+        var dllNested = CompileAssembly("Nested.Game", File.ReadAllText(nestedFile));
         using (var loaded = SplitGameLoader.Load(
             new Dictionary<string, byte[]> { ["Nested.Game.dll"] = dllNested },
             new ContentGameEntry("Nested.Game.dll", target.ReflectionType, target.Member)))
@@ -154,7 +123,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         Assert.Equal("InternalGame", mTarget.ReflectionType);
         Assert.Equal("CreatePlugin", mTarget.Member);
 
-        var dllMethod = CompilePureIl("Method.Game", File.ReadAllText(internalMethodFile));
+        var dllMethod = CompileAssembly("Method.Game", File.ReadAllText(internalMethodFile));
         using (var loaded = SplitGameLoader.Load(
             new Dictionary<string, byte[]> { ["Method.Game.dll"] = dllMethod },
             new ContentGameEntry("Method.Game.dll", mTarget.ReflectionType, mTarget.Member)))

@@ -1,9 +1,7 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Host.Native;
-using Icicle.IO;
 
 namespace Icicle.Cli;
 
@@ -17,9 +15,6 @@ public sealed record BuildPatchOptions
     /// <summary>Optional positive 64-bit build timestamp (defaults to current UTC Unix ms); must be strictly greater than the base highest build timestamp.</summary>
     public long? BuildTimestamp { get; init; }
     public string? Name { get; init; }
-    public string? MinEngineVersion { get; init; }
-    public string? MaxEngineVersion { get; init; }
-    public string? PrivateKeyPem { get; init; }
     public bool AssetsOnly { get; init; }
     public bool IncludeFonts { get; init; }
     public string? RepoRoot { get; init; }
@@ -31,96 +26,32 @@ public sealed record BuildPatchOptions
 public sealed record BuildPatchResult(
     long BuildTimestamp,
     string PackPath,
-    string? SignaturePath,
-    string HeaderSha256,
     int AddedAssets,
     int ChangedAssets,
     int DeletedEntries,
     int UpdatedAssemblies,
-    int UnchangedSkipped,
-    bool Signed)
+    int UnchangedSkipped)
 {
-    public JsonObject ToJson()
+    public JsonObject ToJson() => new()
     {
-        var obj = new JsonObject
-        {
-            ["ok"] = true,
-            ["buildTimestamp"] = BuildTimestamp,
-            ["packPath"] = PackPath,
-            ["headerSha256"] = HeaderSha256,
-            ["addedAssets"] = AddedAssets,
-            ["changedAssets"] = ChangedAssets,
-            ["deletedEntries"] = DeletedEntries,
-            ["updatedAssemblies"] = UpdatedAssemblies,
-            ["unchangedSkipped"] = UnchangedSkipped,
-            ["signed"] = Signed,
-        };
-        if (SignaturePath is not null)
-            obj["signaturePath"] = SignaturePath;
-        return obj;
-    }
+        ["ok"] = true,
+        ["buildTimestamp"] = BuildTimestamp,
+        ["packPath"] = PackPath,
+        ["addedAssets"] = AddedAssets,
+        ["changedAssets"] = ChangedAssets,
+        ["deletedEntries"] = DeletedEntries,
+        ["updatedAssemblies"] = UpdatedAssemblies,
+        ["unchangedSkipped"] = UnchangedSkipped,
+    };
 }
 
-/// <summary>Generates ECDSA NIST P-256 signing keys and incremental <c>.icpak</c> delta packs stamped with 64-bit build timestamps.</summary>
+/// <summary>Builds incremental <c>.icpak</c> delta packs stamped with positive 64-bit build timestamps.</summary>
 public static class Patch
 {
-    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly StringComparison PathCmp =
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    /// <summary>Generates a new ECDSA NIST P-256 key pair, writing the private key atomically with <c>0600</c> Unix permissions.</summary>
-    public static async Task<(string PrivateKeyPath, string PublicKeyPath)> GenerateKeyPairAsync(
-        string privateKeyPath,
-        string publicKeyPath,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(privateKeyPath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(publicKeyPath);
-
-        var fullPriv = Path.GetFullPath(privateKeyPath);
-        var fullPub = Path.GetFullPath(publicKeyPath);
-        EnsureNotSymlinkIfExists(fullPriv, "private key");
-        EnsureNotSymlinkIfExists(fullPub, "public key");
-
-        var (privPem, pubPem) = PatchSignature.GenerateKeyPairPem();
-        var privBytes = Utf8NoBom.GetBytes(privPem);
-        var privParent = Path.GetDirectoryName(fullPriv);
-        if (!string.IsNullOrEmpty(privParent))
-            Directory.CreateDirectory(privParent);
-        if (OperatingSystem.IsWindows())
-        {
-            await AtomicFile.WriteWholeAsync(fullPriv, privBytes, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            var tempPriv = $"{fullPriv}.{Guid.NewGuid():D}.tmp";
-            try
-            {
-                await using (var fs = new FileStream(tempPriv, new FileStreamOptions
-                {
-                    Mode = FileMode.CreateNew,
-                    Access = FileAccess.Write,
-                    Share = FileShare.None,
-                    Options = FileOptions.Asynchronous,
-                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
-                }))
-                {
-                    await fs.WriteAsync(privBytes, cancellationToken).ConfigureAwait(false);
-                }
-                File.Move(tempPriv, fullPriv, overwrite: true);
-            }
-            catch
-            {
-                try { if (File.Exists(tempPriv)) File.Delete(tempPriv); }
-                catch { }
-                throw;
-            }
-        }
-        await AtomicFile.WriteWholeAsync(fullPub, Utf8NoBom.GetBytes(pubPem), cancellationToken).ConfigureAwait(false);
-        return (fullPriv, fullPub);
-    }
-
-    /// <summary>Builds a single immutable delta <c>.icpak</c> archive (and optional <c>.icpak.sig</c>) against the merged state of <see cref="BuildPatchOptions.BasePath"/>.</summary>
+    /// <summary>Builds a single immutable delta <c>.icpak</c> archive against the merged state of <see cref="BuildPatchOptions.BasePath"/>.</summary>
     public static async Task<BuildPatchResult> BuildPatchAsync(
         BuildPatchOptions options,
         CancellationToken cancellationToken = default)
@@ -133,29 +64,6 @@ public static class Patch
                 IcicleErrorCodes.InvalidInput,
                 $"Invalid 64-bit build timestamp {buildTimestamp}; expected a positive Int64 integer.");
         }
-
-        string? minEngine = null;
-        (int Major, int Minor, int Patch)? minVer = null;
-        if (!string.IsNullOrWhiteSpace(options.MinEngineVersion))
-        {
-            minEngine = options.MinEngineVersion.Trim();
-            if (!PatchManifest.TryParseCoreSemVer(minEngine, out var parsed))
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid --min-engine version \"{options.MinEngineVersion}\".");
-            minVer = parsed;
-        }
-        string? maxEngine = null;
-        if (!string.IsNullOrWhiteSpace(options.MaxEngineVersion))
-        {
-            maxEngine = options.MaxEngineVersion.Trim();
-            if (!PatchManifest.TryParseCoreSemVer(maxEngine, out var parsed))
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid --max-engine version \"{options.MaxEngineVersion}\".");
-            if (minVer is { } mn && mn.CompareTo(parsed) > 0)
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, "--min-engine must not be greater than --max-engine.");
-        }
-
-        var privateKeyPem = string.IsNullOrWhiteSpace(options.PrivateKeyPem) ? null : options.PrivateKeyPem;
-        if (privateKeyPem is not null)
-            ValidatePrivateKeyPem(privateKeyPem);
 
         if (string.IsNullOrWhiteSpace(options.BasePath))
             throw new IcicleError(IcicleErrorCodes.InvalidInput, "--base is required.");
@@ -347,7 +255,7 @@ public static class Patch
                 patchGameEntry = curGameEntry;
         }
 
-        var (header, _) = await ContentPackStore.WritePackAtomicAsync(
+        _ = await ContentPackStore.WritePackAtomicAsync(
             outPackPath,
             new ContentPackWriteRequest
             {
@@ -358,31 +266,23 @@ public static class Patch
                 Assemblies = patchAssemblies.Count > 0 ? patchAssemblies : null,
                 GameEntry = patchGameEntry,
                 Deleted = deleted.Count > 0 ? deleted.ToArray() : null,
-                MinEngineVersion = minEngine,
-                MaxEngineVersion = maxEngine,
             },
-            privateKeyPem,
             cancellationToken).ConfigureAwait(false);
 
-        var sigPath = privateKeyPem is not null ? outPackPath + ContentPack.SignatureExtension : null;
         return new BuildPatchResult(
             buildTimestamp,
             outPackPath,
-            sigPath,
-            header.HeaderSha256Hex,
             addedAssets,
             changedAssets,
             deleted.Count,
             updatedAssemblies,
-            unchangedSkipped,
-            Signed: privateKeyPem is not null);
+            unchangedSkipped);
     }
 
     private static string ResolveOutputPackPath(string rawOutPath, long buildTimestamp, string[] basePackPaths)
     {
         var fullOut = Path.GetFullPath(rawOutPath);
         string outFile;
-        string parentDir;
         if (fullOut.EndsWith(ContentPack.FileExtension, StringComparison.OrdinalIgnoreCase))
         {
             if (Directory.Exists(fullOut))
@@ -391,23 +291,15 @@ public static class Patch
             var fileName = Path.GetFileName(outFile);
             if (!ContentPack.IsSafePackFileName(fileName))
                 throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid content pack file name \"{fileName}\".");
-            parentDir = Path.GetDirectoryName(outFile)
-                ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output path \"{rawOutPath}\" has no parent directory.");
+            if (Path.GetDirectoryName(outFile) is null)
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output path \"{rawOutPath}\" has no parent directory.");
         }
         else
         {
             if (File.Exists(fullOut))
                 throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output directory \"{rawOutPath}\" is an existing file; use a directory or a *{ContentPack.FileExtension} file path.");
-            parentDir = fullOut;
             outFile = Path.Combine(fullOut, $"patch-{buildTimestamp.ToString(System.Globalization.CultureInfo.InvariantCulture)}{ContentPack.FileExtension}");
         }
-
-        var dirInfo = new DirectoryInfo(parentDir);
-        if (dirInfo.LinkTarget is not null || (dirInfo.Exists && (dirInfo.Attributes & FileAttributes.ReparsePoint) != 0))
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Patch output directory \"{parentDir}\" must not be a symbolic link.");
-
-        EnsureNotSymlinkIfExists(outFile, "content pack");
-        EnsureNotSymlinkIfExists(outFile + ContentPack.SignatureExtension, "content pack signature");
 
         foreach (var baseFile in basePackPaths)
         {
@@ -429,24 +321,5 @@ public static class Patch
         if (!string.IsNullOrEmpty(asm) && asm.EndsWith(".Game.dll", StringComparison.OrdinalIgnoreCase) && asm.Length > 9)
             return asm[..^9];
         return Path.GetFileName(projectDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-    }
-
-    private static void ValidatePrivateKeyPem(string pem)
-    {
-        try
-        {
-            _ = PatchSignature.Sign([], pem);
-        }
-        catch (Exception ex) when (ex is CryptographicException or ArgumentException)
-        {
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid ECDSA NIST P-256 private key PEM: {ex.Message}");
-        }
-    }
-
-    internal static void EnsureNotSymlinkIfExists(string fullPath, string label)
-    {
-        var info = new FileInfo(fullPath);
-        if (info.LinkTarget is not null || (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0))
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"The {label} file \"{fullPath}\" must not be a symbolic link.");
     }
 }

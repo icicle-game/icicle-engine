@@ -60,30 +60,24 @@ public sealed class ContentPackTests
                 ["Demo.Game.dll"] = [0x4d, 0x5a, 0x90, 0x00],
             },
             GameEntry = new ContentGameEntry("Demo.Game.dll", "Demo.Game", "CreatePlugin"),
-            MinEngineVersion = "1.3.0",
-            MaxEngineVersion = "1.9.0",
         };
 
         using var ms1 = new MemoryStream();
         using var ms2 = new MemoryStream();
         var (h1, toc1) = await ContentPack.WriteAsync(ms1, req);
-        var (h2, _) = await ContentPack.WriteAsync(ms2, req);
+        _ = await ContentPack.WriteAsync(ms2, req);
 
         // 64-byte aligned header preserves exact 64-bit timestamp (> 2^53) deterministically.
+        var raw1 = ms1.ToArray();
         Assert.Equal(64, ContentPack.HeaderSize);
-        Assert.Equal(64, h1.RawBytes.Length);
         Assert.Equal(TsHigh64, h1.BuildTimestamp);
-        Assert.Equal(TsHigh64, BinaryPrimitives.ReadInt64LittleEndian(h1.RawBytes.AsSpan(8, 8)));
-        Assert.Equal(ms1.ToArray(), ms2.ToArray());
-        Assert.Equal(h1.HeaderSha256Hex, h2.HeaderSha256Hex);
+        Assert.Equal(TsHigh64, BinaryPrimitives.ReadInt64LittleEndian(raw1.AsSpan(8, 8)));
+        Assert.Equal(raw1, ms2.ToArray());
         // 4 unique blobs: shared (a+b deduped), empty, chunk, dll.
         Assert.Equal(4, toc1.Entries.Count);
         Assert.Equal(toc1.Assets["Assets/a.txt"], toc1.Assets["Assets/b.txt"]);
 
-        var (privPem, pubPem) = PatchSignature.GenerateKeyPairPem();
-        var sig = PatchSignature.Sign(h1.RawBytes, privPem);
-
-        var layer = ContentPack.ParseFromMemory(ms1.ToArray(), sig, pubPem, engineVersion: "1.3.0");
+        var layer = ContentPack.ParseFromMemory(raw1);
         Assert.Equal(TsHigh64, layer.Toc.BuildTimestamp);
         var src = new LayeredPackAssetSource("icicle.content", "Assets/", [layer]);
         Assert.Equal(TsHigh64, src.HighestBuildTimestamp);
@@ -100,34 +94,22 @@ public sealed class ContentPackTests
         Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@1","buildTimestamp":123.5,"entries":{},"assets":{},"ids":{}}"""));
         Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@1","buildTimestamp":0,"entries":{},"assets":{},"ids":{}}"""));
 
-        // Tampering signature, header timestamp, flags, TOC byte, or payload byte fails closed.
-        var (_, wrongPub) = PatchSignature.GenerateKeyPairPem();
-        Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(ms1.ToArray(), sig, wrongPub, "1.3.0"));
-        Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(ms1.ToArray(), null, pubPem, "1.3.0"));
-        Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(ms1.ToArray(), sig, pubPem, "2.0.0"));
-
-        var badHeaderTs = ms1.ToArray();
+        // Corrupt header timestamp, flags, or TOC bytes fail closed.
+        var badHeaderTs = (byte[])raw1.Clone();
         BinaryPrimitives.WriteInt64LittleEndian(badHeaderTs.AsSpan(8, 8), TsHigh64 + 1);
         Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(badHeaderTs));
 
-        var zeroHeaderTs = ms1.ToArray();
+        var zeroHeaderTs = (byte[])raw1.Clone();
         BinaryPrimitives.WriteInt64LittleEndian(zeroHeaderTs.AsSpan(8, 8), 0L);
         Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(zeroHeaderTs));
 
-        var badFlags = ms1.ToArray();
+        var badFlags = (byte[])raw1.Clone();
         BinaryPrimitives.WriteUInt32LittleEndian(badFlags.AsSpan(28, 4), 1u);
         Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(badFlags));
 
-        var badToc = ms1.ToArray();
+        var badToc = (byte[])raw1.Clone();
         badToc[^2] ^= 0x01;
         Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(badToc));
-
-        var badPayload = ms1.ToArray();
-        var aSlice = toc1.Entries[toc1.Assets["Assets/a.txt"]];
-        badPayload[aSlice.Offset] ^= 0xFF;
-        var tamperedLayer = ContentPack.ParseFromMemory(badPayload);
-        var tamperedSrc = new LayeredPackAssetSource("icicle.content", "Assets/", [tamperedLayer]);
-        await Assert.ThrowsAsync<InvalidDataException>(() => tamperedSrc.ReadAsync("a.txt"));
     }
 
     [Fact]
@@ -246,5 +228,49 @@ public sealed class ContentPackTests
         var sha = new string('a', 64);
         Assert.Throws<FormatException>(() => ContentPackToc.Parse(
             $"{{\"format\":\"icicle.contentPack@1\",\"buildTimestamp\":1,\"entries\":{{\"{sha}\":{{\"offset\":9223372036854775800,\"length\":100}}}},\"assets\":{{}},\"ids\":{{}}}}"));
+    }
+
+    [Fact]
+    public async Task OpenProjectAsyncUsesPrebuiltManifestWithoutReadingManifestJson()
+    {
+        var hashA = new string('a', 64);
+        var manifest = new AssetManifest(
+            AssetManifest.CurrentFormat,
+            new Dictionary<string, string> { ["Assets/hero.png"] = hashA },
+            new Dictionary<string, string> { ["Assets/hero.png"] = "abcd123456" },
+            Assemblies: new Dictionary<string, ContentAssemblyEntry>
+            {
+                ["MyGame.Game.dll"] = new(hashA, hashA, 4096),
+            },
+            GameEntry: new ContentGameEntry("MyGame.Game.dll", "MyGame.Entry", "CreatePlugin"));
+
+        var parsed = AssetManifest.Parse(manifest.ToJsonString());
+        Assert.Equal("MyGame.Game.dll", parsed.GameEntry!.Assembly);
+        Assert.Equal(4096, parsed.Assemblies!["MyGame.Game.dll"].Bytes);
+
+        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"assemblies":123}"""));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"deleted":"not-array"}"""));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"game":42}"""));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse($"{{\"format\":\"icicle.assetManifest@1\",\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"../evil.dll\":{{\"file\":\"a.bin\",\"sha256\":\"{hashA}\",\"bytes\":10}}}}}}"));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"assemblies":{"Game.dll":{"file":"a.bin","sha256":"not-hex","bytes":10}}}"""));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse($"{{\"format\":\"icicle.assetManifest@1\",\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"Game.dll\":{{\"file\":\"a.bin\",\"sha256\":\"{hashA}\",\"bytes\":0}}}}}}"));
+
+        var opened = await ProjectManifestCodec.OpenProjectAsync(
+            "/proj",
+            path => path == ProjectManifestCodec.FileName
+                ? Task.FromResult("format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nstartScene = \"icicle.scene:abcd123456\"\nassets = \"Assets\"\ncode = \"Src\"\n")
+                : throw new InvalidOperationException($"Unexpected read: {path}"),
+            baked: true,
+            readPackedManifest: () => Task.FromResult<AssetManifest?>(manifest));
+        Assert.True(opened.Baked);
+        Assert.Equal("Assets/hero.png", await opened.GetStartScenePathAsync());
+
+        // Project Manifest errors take precedence over Asset Manifest loading.
+        var manifestErr = await Assert.ThrowsAsync<IcicleError>(() => ProjectManifestCodec.OpenProjectAsync(
+            "/proj",
+            _ => throw new FileNotFoundException("missing project.icicle"),
+            baked: true,
+            readPackedManifest: () => throw new InvalidDataException("corrupt pack")));
+        Assert.Contains("Project Manifest", manifestErr.Message, StringComparison.Ordinal);
     }
 }

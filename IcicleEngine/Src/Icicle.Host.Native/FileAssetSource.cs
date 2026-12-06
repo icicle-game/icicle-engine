@@ -153,7 +153,7 @@ public static class ContentDirectoryPlugin
                 var fullRoot = Path.GetFullPath(mount.Root);
                 if (!byRoot.TryGetValue(fullRoot, out var packSet))
                 {
-                    packSet = ContentPackSet.OpenFromDirectories([fullRoot]);
+                    packSet = ContentPackSet.OpenDirectory(fullRoot);
                     byRoot[fullRoot] = packSet;
                 }
                 sources[i] = packSet.CreateSources([mount])[0];

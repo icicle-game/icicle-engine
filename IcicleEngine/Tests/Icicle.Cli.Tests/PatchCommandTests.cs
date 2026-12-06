@@ -26,46 +26,7 @@ public sealed class PatchCommandTests : IDisposable
     }
 
     [Fact]
-    public async Task KeygenWritesValidP256PairWithRestrictedPrivateKeyPermissions()
-    {
-        var privPath = Path.Combine(_tempRoot, "keys", "patch-priv.pem");
-        var pubPath = Path.Combine(_tempRoot, "keys", "patch-pub.pem");
-
-        var (code, stdout, stderr) = await RunCliAsync(["patch", "--keygen", privPath, pubPath], new CliAppOptions());
-        Assert.Equal(0, code);
-        Assert.Equal(string.Empty, stderr);
-
-        var json = JsonNode.Parse(stdout)!.AsObject();
-        Assert.True(json["ok"]!.GetValue<bool>());
-        Assert.True(File.Exists(privPath));
-        Assert.True(File.Exists(pubPath));
-
-        var privPem = await File.ReadAllTextAsync(privPath, Encoding.UTF8);
-        var pubPem = await File.ReadAllTextAsync(pubPath, Encoding.UTF8);
-        Assert.True(PatchSignature.IsValidPublicKeyPem(pubPem));
-
-        var payload = "icicle-patch-test"u8.ToArray();
-        var sig = PatchSignature.Sign(payload, privPem);
-        Assert.True(PatchSignature.Verify(payload, sig, pubPem));
-
-        if (!OperatingSystem.IsWindows())
-        {
-            var mode = File.GetUnixFileMode(privPath);
-            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
-
-            // Reject writing keys through a symbolic link.
-            var realTarget = Path.Combine(_tempRoot, "real.pem");
-            await File.WriteAllBytesAsync(realTarget, "keep"u8.ToArray());
-            var symPath = Path.Combine(_tempRoot, "sym-priv.pem");
-            File.CreateSymbolicLink(symPath, realTarget);
-            var bad = await RunCliAsync(["patch", "--keygen", symPath, pubPath], new CliAppOptions());
-            Assert.NotEqual(0, bad.Code);
-            Assert.Equal("keep", await File.ReadAllTextAsync(realTarget));
-        }
-    }
-
-    [Fact]
-    public async Task BuildPatchEmitsSignedDeltaIcpakSupportsCumulativeDiffAndMountsWithPinnedBase()
+    public async Task BuildPatchEmitsDeltaIcpakSupportsCumulativeDiffAndOverridesBase()
     {
         const long tsBase = 1_796_507_438_000L;
         const long tsPatch1 = 1_796_507_439_000L;
@@ -73,19 +34,13 @@ public sealed class PatchCommandTests : IDisposable
 
         var projDir = CreateProject("game-proj");
         var fakeNativeDir = CreateFakeNativeDir();
-        var (privPem, pubPem) = PatchSignature.GenerateKeyPairPem();
-        var privPath = Path.Combine(_tempRoot, "priv.pem");
-        var pubPath = Path.Combine(_tempRoot, "pub.pem");
-        await File.WriteAllTextAsync(privPath, privPem, new UTF8Encoding(false));
-        await File.WriteAllTextAsync(pubPath, pubPem, new UTF8Encoding(false));
 
-        var dllV1 = ReadPureIlDll(typeof(PluginDefinition).Assembly);
-        var dllV2 = ReadPureIlDll(typeof(Icicle.IO.RootFs).Assembly);
+        var dllV1 = ReadSampleDll(typeof(PluginDefinition).Assembly);
+        var dllV2 = ReadSampleDll(typeof(Icicle.IO.RootFs).Assembly);
         Assert.False(dllV1.SequenceEqual(dllV2));
 
         var currentDll = dllV1;
-        string? capturedHostProgram = null;
-        PublishProcessRunner runner = async (_, args, workDir, ct) =>
+        PublishProcessRunner runner = async (_, args, _, ct) =>
         {
             var outDir = args[args.ToList().IndexOf("-o") + 1];
             Directory.CreateDirectory(outDir);
@@ -96,7 +51,6 @@ public sealed class PatchCommandTests : IDisposable
             }
             else
             {
-                capturedHostProgram = await File.ReadAllTextAsync(Path.Combine(workDir, "Program.cs"), ct);
                 var exe = OperatingSystem.IsWindows() ? "Demo.exe" : "Demo";
                 await File.WriteAllBytesAsync(Path.Combine(outDir, exe), [0x7f, 0x45, 0x4c, 0x46], ct);
             }
@@ -111,18 +65,13 @@ public sealed class PatchCommandTests : IDisposable
             OutDir = Path.Combine(_tempRoot, "rel"),
             Name = "Demo",
             BuildTimestamp = tsBase,
-            EngineVersion = "1.4.0",
-            PublicKeyPem = pubPem,
             NativeBuildDir = fakeNativeDir,
             RunProcess = runner,
         });
 
         var contentDir = Path.Combine(pubRes.OutputDir, AssetManifest.ContentDirName);
         var basePackPath = Path.Combine(contentDir, $"base-{tsBase}.icpak");
-        string baseHeaderSha;
-        using (var basePack = OpenedContentPack.Open(basePackPath))
-            baseHeaderSha = basePack.Header.HeaderSha256Hex;
-        Assert.Contains(baseHeaderSha, capturedHostProgram!);
+        Assert.True(File.Exists(basePackPath));
 
         // Mutate project: keep unchanged.txt, modify msg.txt, add extra.txt, delete old.txt, update DLL to v2.
         await File.WriteAllBytesAsync(Path.Combine(projDir, "Assets", "msg.txt"), "hello-v2"u8.ToArray());
@@ -137,9 +86,6 @@ public sealed class PatchCommandTests : IDisposable
                 "--base", pubRes.OutputDir,
                 "--out", patchDir,
                 "--timestamp", tsPatch1.ToString(),
-                "--min-engine", "1.4.0",
-                "--max-engine", "1.9.9",
-                "--key", privPath,
             ],
             new CliAppOptions { ProcessRunner = runner });
 
@@ -154,19 +100,17 @@ public sealed class PatchCommandTests : IDisposable
         Assert.Equal(1, summary["deletedEntries"]!.GetValue<int>());
         Assert.Equal(1, summary["updatedAssemblies"]!.GetValue<int>());
         Assert.True(summary["unchangedSkipped"]!.GetValue<int>() >= 2);
-        Assert.True(summary["signed"]!.GetValue<bool>());
+        Assert.Null(summary["signed"]);
+        Assert.Null(summary["signaturePath"]);
 
         var expectedPack = Path.Combine(patchDir, $"patch-{tsPatch1}.icpak");
-        var expectedSig = expectedPack + ContentPack.SignatureExtension;
         Assert.Equal(expectedPack, summary["packPath"]!.GetValue<string>());
-        Assert.Equal(expectedSig, summary["signaturePath"]!.GetValue<string>());
         Assert.True(File.Exists(expectedPack));
-        Assert.True(File.Exists(expectedSig));
+        Assert.False(File.Exists(expectedPack + ".sig"));
         Assert.False(File.Exists(Path.Combine(patchDir, "manifest.json")));
         Assert.False(File.Exists(Path.Combine(patchDir, "patch.json")));
 
-        // Verify delta contents and signature against pinned base pack.
-        using (var patchOpened = OpenedContentPack.Open(expectedPack, publicKeyPem: pubPem, engineVersion: "1.4.0"))
+        using (var patchOpened = OpenedContentPack.Open(expectedPack))
         {
             Assert.Equal(tsPatch1, patchOpened.Toc.BuildTimestamp);
             Assert.Equal(3, patchOpened.Toc.Entries.Count); // msg.txt, extra.txt, Demo.Game.dll
@@ -175,8 +119,9 @@ public sealed class PatchCommandTests : IDisposable
             Assert.Contains("Demo.Game.dll", patchOpened.Toc.Assemblies!.Keys);
         }
 
-        // Mounting base (pinned) + signed patch resolves higher-timestamp files and tombstones.
-        using (var mounted = ContentPackSet.OpenFromDirectories([contentDir, patchDir], pubPem, baseHeaderSha, "1.4.0"))
+        // Dropping patch1 into content/ resolves higher-timestamp files and tombstones.
+        File.Copy(expectedPack, Path.Combine(contentDir, $"patch-{tsPatch1}.icpak"));
+        using (var mounted = ContentPackSet.OpenDirectory(contentDir))
         {
             Assert.Equal([tsBase, tsPatch1], mounted.BuildTimestamps);
             var src = mounted.CreateSources([new AssetMount("icicle.content", "Assets/", contentDir)])[0];
@@ -188,11 +133,8 @@ public sealed class PatchCommandTests : IDisposable
             Assert.Equal(dllV2, asms["Demo.Game.dll"]);
         }
 
-        // Cumulative diff: drop patch1 into content/ and build patch2 directly as an explicit .icpak path.
-        File.Copy(expectedPack, Path.Combine(contentDir, $"patch-{tsPatch1}.icpak"));
-        File.Copy(expectedSig, Path.Combine(contentDir, $"patch-{tsPatch1}.icpak.sig"));
+        // Cumulative diff against content/ (base + patch1) emitted to an explicit .icpak path.
         await File.WriteAllBytesAsync(Path.Combine(projDir, "Assets", "msg.txt"), "hello-v3"u8.ToArray());
-
         var explicitPackOut = Path.Combine(_tempRoot, "custom-patch.icpak");
         var resAssetsOnly = await Patch.BuildPatchAsync(new BuildPatchOptions
         {
@@ -205,16 +147,13 @@ public sealed class PatchCommandTests : IDisposable
         });
         Assert.Equal(tsPatch2, resAssetsOnly.BuildTimestamp);
         Assert.Equal(explicitPackOut, resAssetsOnly.PackPath);
-        Assert.Null(resAssetsOnly.SignaturePath);
-        Assert.False(resAssetsOnly.Signed);
         Assert.Equal(0, resAssetsOnly.AddedAssets);
         Assert.Equal(1, resAssetsOnly.ChangedAssets);
         Assert.Equal(0, resAssetsOnly.DeletedEntries);
         Assert.Equal(0, resAssetsOnly.UpdatedAssemblies);
         Assert.True(File.Exists(explicitPackOut));
-        Assert.False(File.Exists(explicitPackOut + ContentPack.SignatureExtension));
 
-        // BasePath also accepts a single .icpak file directly (with default UTC ms timestamp when omitted).
+        // BasePath also accepts a single .icpak file directly.
         var singleBaseOut = Path.Combine(_tempRoot, "from-single.icpak");
         var resSingle = await Patch.BuildPatchAsync(new BuildPatchOptions
         {
@@ -230,7 +169,7 @@ public sealed class PatchCommandTests : IDisposable
     }
 
     [Fact]
-    public async Task PatchRejectsNonIncreasingTimestampInvalidKeyAndDoesNotTombstoneUidOnlyRemoval()
+    public async Task PatchRejectsNonIncreasingTimestampRemovedFlagsAndDoesNotTombstoneUidOnlyRemoval()
     {
         const long baseTs = 1_796_507_438_000L;
         var projDir = CreateProject("bad-patch");
@@ -241,22 +180,17 @@ public sealed class PatchCommandTests : IDisposable
             Assets = new Dictionary<string, byte[]>(),
         });
 
-        var badKey = Path.Combine(_tempRoot, "not-priv.pem");
-        var (_, pubPem) = PatchSignature.GenerateKeyPairPem();
-        await File.WriteAllTextAsync(badKey, pubPem, new UTF8Encoding(false));
-
         var opts = new CliAppOptions();
-        // Invalid timestamp syntax / removed --patch-version rejected.
+        // Invalid timestamp syntax and removed flags fail closed.
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o1"), "--timestamp", "../evil", "--assets-only"], opts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o1a"), "--timestamp", "0", "--assets-only"], opts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o1b"), "--patch-version", "1.0.1", "--assets-only"], opts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["patch", "--keygen", "a.pem", "b.pem"], opts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o2"), "--key", "a.pem", "--assets-only"], opts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o3"), "--min-engine", "1.0.0", "--assets-only"], opts)).Code);
         // Equal or lower build timestamp fails closed.
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o1c"), "--timestamp", baseTs.ToString(), "--assets-only"], opts)).Code);
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o1d"), "--timestamp", (baseTs - 1).ToString(), "--assets-only"], opts)).Code);
-        // Public key passed as --key rejected.
-        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o2"), "--timestamp", (baseTs + 1).ToString(), "--key", badKey, "--assets-only"], opts)).Code);
-        // Inverted min/max engine versions rejected.
-        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", Path.Combine(_tempRoot, "o3"), "--timestamp", (baseTs + 1).ToString(), "--min-engine", "2.0.0", "--max-engine", "1.0.0", "--assets-only"], opts)).Code);
         // Overwriting an opened base pack file fails closed.
         Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--base", basePack, "--out", basePack, "--timestamp", (baseTs + 1).ToString(), "--assets-only"], opts)).Code);
 
@@ -289,7 +223,7 @@ public sealed class PatchCommandTests : IDisposable
         return (code, stdout.ToString(), stderr.ToString());
     }
 
-    private static byte[] ReadPureIlDll(System.Reflection.Assembly asm)
+    private static byte[] ReadSampleDll(System.Reflection.Assembly asm)
     {
 #pragma warning disable IL3000
         return File.ReadAllBytes(asm.Location);

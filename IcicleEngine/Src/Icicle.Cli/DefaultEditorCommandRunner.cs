@@ -404,7 +404,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 UseSession: true);
         }
 
-        var root = CliProjectSession.ResolveRealPath(given);
+        var root = Path.GetFullPath(given);
         return new ResolvedEditorTarget(root, CliProjectSession.ProjectFiles(root), NotAProject: null, UseSession: true);
     }
 

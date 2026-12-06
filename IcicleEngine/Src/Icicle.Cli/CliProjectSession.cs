@@ -117,25 +117,10 @@ public sealed class CliProjectSession : IProjectSession
         return new UserPreferenceStoreAdapter(new UserPreferenceStore(dir), allowWatch, ignoreSettings);
     }
 
-    /// <summary>Resolves symlinks to the canonical full path when the directory exists.</summary>
-    public static string ResolveRealPath(string path)
-    {
-        var full = Path.GetFullPath(path);
-        try
-        {
-            var resolved = Directory.ResolveLinkTarget(full, returnFinalTarget: true);
-            return resolved is not null ? Path.GetFullPath(resolved.FullName) : full;
-        }
-        catch
-        {
-            return full;
-        }
-    }
-
     public async Task<EditorOpenedProject> OpenAsync(string dir)
     {
         ArgumentException.ThrowIfNullOrEmpty(dir);
-        var root = ResolveRealPath(Expand(dir));
+        var root = Path.GetFullPath(Expand(dir));
         var before = _host.Project?.Root;
         try
         {
@@ -238,7 +223,6 @@ public sealed class CliProjectSession : IProjectSession
             Name = request.Name,
             Bake = request.Bake ?? true,
             Profile = profile,
-            EngineVersion = CliApp.VersionString(),
             Threads = request.Threads ?? false,
             IncludeFonts = request.IncludeFonts ?? false,
             RepoRoot = _cliOptions?.RepoRoot,

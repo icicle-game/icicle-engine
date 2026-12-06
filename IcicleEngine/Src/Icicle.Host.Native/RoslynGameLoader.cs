@@ -66,28 +66,21 @@ public static class GameLoader
 
         var root = Path.GetFullPath(dir);
         var contentDir = Path.Combine(root, AssetManifest.ContentDirName);
-        Task<string> ReadAsync(string relative)
+        Task<AssetManifest?> ReadPackedManifestAsync()
         {
-            if (string.Equals(relative, AssetManifest.ManifestRelativePath, StringComparison.Ordinal))
-            {
-                if (!baked)
-                    return Task.FromException<string>(new NotFoundError($"No packaged content at \"{contentDir}\"."));
-                var dirInfo = new DirectoryInfo(contentDir);
-                ContentPackStore.RejectDirectorySymlink(dirInfo, contentDir);
-                if (!dirInfo.Exists || !dirInfo.EnumerateFiles($"*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly).Any())
-                    return Task.FromException<string>(new NotFoundError($"No \"{ContentPack.FileExtension}\" content packs found in \"{contentDir}\"."));
-                using var packSet = ContentPackSet.OpenFromDirectories([contentDir]);
-                return Task.FromResult(packSet.MergedManifest.ToJsonString());
-            }
-            return ReadProjectTextAsync(root, relative, cancellationToken);
+            if (!baked || !ContentPackStore.HasPacks(contentDir))
+                return Task.FromResult<AssetManifest?>(null);
+            using var packSet = ContentPackSet.OpenDirectory(contentDir);
+            return Task.FromResult<AssetManifest?>(packSet.MergedManifest);
         }
+        Task<string> ReadAsync(string relative) => ReadProjectTextAsync(root, relative, cancellationToken);
         Task<IEnumerable<(string Path, string Id)>> IdsAsync(IReadOnlyList<string> dirs, IReadOnlyList<string> authored)
         {
             var scanner = new AssetIdScanner(root, dirs);
             return Task.FromResult<IEnumerable<(string Path, string Id)>>(scanner.Scan(authored));
         }
 
-        return await ProjectManifestCodec.OpenProjectAsync(root, ReadAsync, baked, IdsAsync).ConfigureAwait(false);
+        return await ProjectManifestCodec.OpenProjectAsync(root, ReadAsync, baked, IdsAsync, ReadPackedManifestAsync).ConfigureAwait(false);
     }
 
     /// <summary>Resolves a Scene path (absolute or Project-relative) to its source or baked file path.</summary>
@@ -174,8 +167,6 @@ public static class GameLoader
         Array.Sort(entries, static (a, b) => string.CompareOrdinal(a.Name, b.Name));
         foreach (var entry in entries)
         {
-            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
             if (entry is DirectoryInfo sub)
             {
                 if (!AssetId.IsPassedOver(sub.Name) &&
