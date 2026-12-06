@@ -105,14 +105,12 @@ public static class GameLoader
         }
     }
 
-    /// <summary>Resolves a Scene path (absolute or Project-relative) to its source or baked file path.</summary>
+    /// <summary>Resolves a source Scene path (absolute or Project-relative) under the Project root.</summary>
     public static string SceneFileOf(OpenedProject project, string path)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentException.ThrowIfNullOrEmpty(path);
-        var resolved = Path.GetFullPath(path, project.Root);
-        var rel = Path.GetRelativePath(project.Root, resolved).Replace('\\', '/');
-        return Path.GetFullPath(project.SceneFile(rel), project.Root);
+        return Path.GetFullPath(path, project.Root);
     }
 
     /// <summary>

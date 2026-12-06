@@ -113,17 +113,6 @@ public sealed class OpenedProject
         throw await LostErrorAsync("start Scene", "startScene", Manifest.StartScene).ConfigureAwait(false);
     }
 
-    public string SceneFile(string path)
-    {
-        if (Baked && _packed is not null && !path.StartsWith('/'))
-        {
-            var normalized = NormalizeSegments(path);
-            if (_packed.Assets.TryGetValue(normalized, out var contentName))
-                return $"{AssetManifest.ContentDirName}/{contentName}";
-        }
-        return path;
-    }
-
     private async Task<IcicleError> LostErrorAsync(string what, string key, string reference)
     {
         var target = TargetOf(reference);
@@ -149,17 +138,6 @@ public sealed class OpenedProject
     }
 
     private static string TargetOf(string reference) => reference[(reference.IndexOf(':') + 1)..];
-
-    private static string NormalizeSegments(string path)
-    {
-        var outSegs = new List<string>();
-        foreach (var s in path.Split('/'))
-        {
-            if (s == ".." && outSegs.Count > 0 && outSegs[^1] != "..") outSegs.RemoveAt(outSegs.Count - 1);
-            else if (s.Length > 0 && s != ".") outSegs.Add(s);
-        }
-        return string.Join('/', outSegs);
-    }
 }
 
 /// <summary>Parsing, validation, canonical TOML serialization, and opening for <c>project.icicle</c>.</summary>
@@ -277,19 +255,20 @@ public static class ProjectManifestCodec
 
         var manifest = FromToml(text);
         AssetManifest? packed = null;
-        try
+        if (readPackedManifest is not null)
         {
-            packed = readPackedManifest is not null
-                ? await readPackedManifest().ConfigureAwait(false)
-                : AssetManifest.Parse(await read(AssetManifest.ManifestRelativePath).ConfigureAwait(false));
-        }
-        catch (NotFoundError)
-        {
-            // No packaged content output; run from source.
-        }
-        catch (Exception ex) when (baked)
-        {
-            throw Bad("Asset Manifest", AssetManifest.ManifestRelativePath, ex, "Run bake again to write it anew.");
+            try
+            {
+                packed = await readPackedManifest().ConfigureAwait(false);
+            }
+            catch (NotFoundError)
+            {
+                // No packaged content output; run from source.
+            }
+            catch (Exception ex) when (baked)
+            {
+                throw Bad("Content Pack", $"{AssetManifest.ContentDirName}/*{ContentPack.FileExtension}", ex, "Run bake again to write it anew.");
+            }
         }
 
         return new OpenedProject(root, manifest, packed, baked && packed is not null, read, ids);

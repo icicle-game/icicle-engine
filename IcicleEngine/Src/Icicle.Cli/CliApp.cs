@@ -259,7 +259,7 @@ public static class CliApp
         if (parsed.App.Baked && appHost.Project is { Baked: false })
         {
             throw Launch.UsageError(
-                $"Project \"{appHost.Project.Root}\" has no packaged content (missing {AssetManifest.ManifestRelativePath}).");
+                $"Project \"{appHost.Project.Root}\" has no packaged content (no *{ContentPack.FileExtension} files in {AssetManifest.ContentDirName}/).");
         }
 
         if (parsed.Http is not null)

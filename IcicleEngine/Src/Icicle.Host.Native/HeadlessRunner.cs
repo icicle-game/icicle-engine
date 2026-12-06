@@ -871,7 +871,7 @@ public static class HeadlessRunner
                     {
                         throw new IcicleError(
                             IcicleErrorCodes.InvalidInput,
-                            $"Project \"{project.Root}\" has no packaged content (missing {AssetManifest.ManifestRelativePath}).",
+                            $"Project \"{project.Root}\" has no packaged content (no *{ContentPack.FileExtension} files in {AssetManifest.ContentDirName}/).",
                             hint: "Run `icicle bake` first or omit --baked.");
                     }
                     root = options.Root ?? project.Root;

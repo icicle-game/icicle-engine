@@ -10,6 +10,135 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
+/// <summary>Metadata for a customer assembly packaged inside an <c>.icpak</c> content pack.</summary>
+public sealed record ContentAssemblyEntry(string Sha256, long Bytes);
+
+/// <summary>Entry point inside a split-mode customer assembly implementing <see cref="IPlugin"/>.</summary>
+public sealed record ContentGameEntry(string Assembly, string Type, string Member);
+
+/// <summary>Merged in-memory/JSON index view projected from mounted <c>.icpak</c> content pack TOCs (<c>format = "icicle.assetManifest@1"</c>).</summary>
+public sealed partial record AssetManifest(
+    string Format,
+    IReadOnlyDictionary<string, string> Assets,
+    IReadOnlyDictionary<string, string> Ids,
+    string? Game = null,
+    IReadOnlyDictionary<string, string>? Chunks = null,
+    IReadOnlyDictionary<string, ContentAssemblyEntry>? Assemblies = null,
+    ContentGameEntry? GameEntry = null,
+    IReadOnlyList<string>? Deleted = null)
+{
+    public const string CurrentFormat = "icicle.assetManifest@1";
+    public const string ContentDirName = "content";
+
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.dll$", RegexOptions.CultureInvariant)]
+    private static partial Regex AssemblyFileRegex();
+
+    public static bool IsSafeAssemblyName(string? name) =>
+        !string.IsNullOrEmpty(name) &&
+        !name.Contains("..", StringComparison.Ordinal) &&
+        AssemblyFileRegex().IsMatch(name);
+
+    public static bool IsValidSha256Hex(string? value)
+    {
+        if (value is null || value.Length != 64) return false;
+        for (var i = 0; i < 64; i++)
+        {
+            var c = value[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                return false;
+        }
+        return true;
+    }
+
+    public JsonObject ToJson()
+    {
+        var obj = new JsonObject { ["format"] = Format };
+        if (Game is not null) obj["game"] = Game;
+        var aObj = new JsonObject();
+        foreach (var (k, v) in Assets.OrderBy(static kv => kv.Key, StringComparer.Ordinal)) aObj[k] = v;
+        obj["assets"] = aObj;
+        var iObj = new JsonObject();
+        foreach (var (k, v) in Ids.OrderBy(static kv => kv.Key, StringComparer.Ordinal)) iObj[k] = v;
+        obj["ids"] = iObj;
+        if (Chunks is { Count: > 0 })
+        {
+            var cObj = new JsonObject();
+            foreach (var (k, v) in Chunks.OrderBy(static kv => kv.Key, StringComparer.Ordinal)) cObj[k] = v;
+            obj["chunks"] = cObj;
+        }
+        if (Assemblies is { Count: > 0 })
+        {
+            var mObj = new JsonObject();
+            foreach (var (k, v) in Assemblies.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            {
+                mObj[k] = new JsonObject
+                {
+                    ["sha256"] = v.Sha256.ToLowerInvariant(),
+                    ["bytes"] = v.Bytes,
+                };
+            }
+            obj["assemblies"] = mObj;
+        }
+        if (GameEntry is not null)
+        {
+            obj["gameEntry"] = new JsonObject
+            {
+                ["assembly"] = GameEntry.Assembly,
+                ["type"] = GameEntry.Type,
+                ["member"] = GameEntry.Member,
+            };
+        }
+        if (Deleted is { Count: > 0 })
+            obj["deleted"] = JsonUtil.StringArray(Deleted.OrderBy(static s => s, StringComparer.Ordinal));
+        return obj;
+    }
+
+    public string ToJsonString() => JsonUtil.ToCompactJson(ToJson());
+
+    internal static ContentGameEntry ReadGameEntry(JsonObject obj)
+    {
+        if (!JsonSchemaValidator.TryGetString(obj["assembly"], out var asm) ||
+            !IsSafeAssemblyName(asm) ||
+            !JsonSchemaValidator.TryGetString(obj["type"], out var typeName) ||
+            string.IsNullOrWhiteSpace(typeName) ||
+            typeName.Any(char.IsWhiteSpace) ||
+            !JsonSchemaValidator.TryGetString(obj["member"], out var member) ||
+            string.IsNullOrWhiteSpace(member) ||
+            member.Any(char.IsWhiteSpace))
+        {
+            throw new FormatException("Invalid gameEntry in content pack TOC.");
+        }
+        return new ContentGameEntry(asm, typeName, member);
+    }
+
+    internal static string[] ReadDeleted(JsonArray arr)
+    {
+        var list = new List<string>(arr.Count);
+        foreach (var node in arr)
+        {
+            if (!JsonSchemaValidator.TryGetString(node, out var item) ||
+                (!IsSafeAssemblyName(item) && !IsSafeManifestPath(item, allowSubAsset: true)))
+            {
+                throw new FormatException("Invalid deleted entry in content pack TOC.");
+            }
+            list.Add(item);
+        }
+        return [.. list];
+    }
+
+    internal static bool IsSafeManifestPath(string path, bool allowSubAsset) =>
+        AssetPath.TryNormalize(path, out var canonical) &&
+        (allowSubAsset || !canonical.Contains('#', StringComparison.Ordinal));
+
+    public static bool IsDeletedKey(IReadOnlySet<string>? deleted, string key)
+    {
+        if (deleted is null) return false;
+        if (deleted.Contains(key)) return true;
+        var sep = key.IndexOf('#');
+        return sep > 0 && deleted.Contains(key[..sep]);
+    }
+}
+
 /// <summary>Byte slice of a deduplicated content payload inside an <c>.icpak</c> file (<see cref="Offset"/> is 0-based relative to <see cref="ContentPackHeader.PayloadOffset"/>).</summary>
 public readonly record struct ContentPackSlice(long Offset, long Length);
 
@@ -185,19 +314,6 @@ public sealed record ContentPackToc(
     }
 
     public string ToJsonString() => JsonUtil.ToCompactJson(ToJson());
-
-    /// <summary>
-    /// Merges one or more pack TOCs strictly from lowest to highest 64-bit <see cref="BuildTimestamp"/>.
-    /// Newer packs override older packs; duplicate timestamps fail closed with <see cref="InvalidDataException"/>.
-    /// </summary>
-    public static AssetManifest MergeToManifest(IReadOnlyList<ContentPackToc> packs)
-    {
-        ArgumentNullException.ThrowIfNull(packs);
-        var layers = new ContentPackLayer[packs.Count];
-        for (var i = 0; i < packs.Count; i++)
-            layers[i] = new ContentPackLayer(packs[i], static (_, _) => throw new NotSupportedException("TOC-only layer cannot read payloads."));
-        return ContentPackIndex.Build(layers).MergedManifest;
-    }
 
     private static Dictionary<string, ContentPackSlice> ReadEntries(JsonObject obj, long? payloadLength)
     {
@@ -708,6 +824,7 @@ public sealed class ContentPackIndex
     private readonly Dictionary<string, ResolvedPackEntry> _chunks;
     private readonly Dictionary<string, ResolvedPackEntry> _assemblies;
     private readonly Dictionary<string, string> _ids;
+    private AssetManifest? _mergedManifest;
 
     private ContentPackIndex(
         long[] buildTimestamps,
@@ -716,8 +833,7 @@ public sealed class ContentPackIndex
         Dictionary<string, ResolvedPackEntry> assemblies,
         Dictionary<string, string> ids,
         string? game,
-        ContentGameEntry? gameEntry,
-        AssetManifest mergedManifest)
+        ContentGameEntry? gameEntry)
     {
         BuildTimestamps = buildTimestamps;
         HighestBuildTimestamp = buildTimestamps[^1];
@@ -727,7 +843,6 @@ public sealed class ContentPackIndex
         _ids = ids;
         Game = game;
         GameEntry = gameEntry;
-        MergedManifest = mergedManifest;
     }
 
     public IReadOnlyList<long> BuildTimestamps { get; }
@@ -738,7 +853,40 @@ public sealed class ContentPackIndex
     public IReadOnlyDictionary<string, string> Ids => _ids;
     public string? Game { get; }
     public ContentGameEntry? GameEntry { get; }
-    public AssetManifest MergedManifest { get; }
+    public AssetManifest MergedManifest => _mergedManifest ??= BuildMergedManifest();
+
+    private AssetManifest BuildMergedManifest()
+    {
+        var manifestAssets = new Dictionary<string, string>(_assets.Count, StringComparer.Ordinal);
+        foreach (var (k, e) in _assets)
+            manifestAssets[k] = e.Sha256;
+
+        Dictionary<string, string>? manifestChunks = null;
+        if (_chunks.Count > 0)
+        {
+            manifestChunks = new Dictionary<string, string>(_chunks.Count, StringComparer.Ordinal);
+            foreach (var (k, e) in _chunks)
+                manifestChunks[k] = e.Sha256;
+        }
+
+        Dictionary<string, ContentAssemblyEntry>? manifestAsms = null;
+        if (_assemblies.Count > 0)
+        {
+            manifestAsms = new Dictionary<string, ContentAssemblyEntry>(_assemblies.Count, StringComparer.Ordinal);
+            foreach (var (k, e) in _assemblies)
+                manifestAsms[k] = new ContentAssemblyEntry(e.Sha256, e.Slice.Length);
+        }
+
+        return new AssetManifest(
+            AssetManifest.CurrentFormat,
+            manifestAssets,
+            _ids,
+            Game,
+            manifestChunks,
+            manifestAsms,
+            GameEntry,
+            Deleted: null);
+    }
 
     public static ContentPackIndex Build(IReadOnlyList<ContentPackLayer> layers)
     {
@@ -795,37 +943,7 @@ public sealed class ContentPackIndex
                 gameEntry = toc.GameEntry;
         }
 
-        var manifestAssets = new Dictionary<string, string>(assets.Count, StringComparer.Ordinal);
-        foreach (var (k, e) in assets)
-            manifestAssets[k] = e.Sha256;
-
-        Dictionary<string, string>? manifestChunks = null;
-        if (chunks.Count > 0)
-        {
-            manifestChunks = new Dictionary<string, string>(chunks.Count, StringComparer.Ordinal);
-            foreach (var (k, e) in chunks)
-                manifestChunks[k] = e.Sha256;
-        }
-
-        Dictionary<string, ContentAssemblyEntry>? manifestAsms = null;
-        if (assemblies.Count > 0)
-        {
-            manifestAsms = new Dictionary<string, ContentAssemblyEntry>(assemblies.Count, StringComparer.Ordinal);
-            foreach (var (k, e) in assemblies)
-                manifestAsms[k] = new ContentAssemblyEntry(e.Sha256, e.Sha256, e.Slice.Length);
-        }
-
-        var mergedManifest = new AssetManifest(
-            AssetManifest.CurrentFormat,
-            manifestAssets,
-            ids,
-            game,
-            manifestChunks,
-            manifestAsms,
-            gameEntry,
-            Deleted: null);
-
-        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry, mergedManifest);
+        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry);
     }
 
     public bool ContainsAsset(string assetPath) => _assets.ContainsKey(assetPath);
