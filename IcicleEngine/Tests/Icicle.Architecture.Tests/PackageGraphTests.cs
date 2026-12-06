@@ -34,6 +34,7 @@ public sealed class PackageGraphTests
             "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Audio",
             "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Importers", "Icicle.Text",
             "Icicle.UI", "Icicle.Editor", "Icicle.IO", "Icicle.Host.Native", "Icicle.Host.Desktop",
+            "Icicle.Mcp",
         ],
         ["Icicle.WebRunner"] =
         [

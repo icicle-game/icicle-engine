@@ -72,7 +72,7 @@ public sealed class CliCommandsTests : IDisposable
         string[] allCommands =
         [
             "run", "serve", "rpc", "schema", "diff", "bake", "publish",
-            "preview", "ids", "new", "desktop", "editor", "editor-shot", "theme", "bench",
+            "preview", "ids", "new", "desktop", "editor", "editor-shot", "theme", "bench", "mcp",
         ];
         foreach (var cmd in allCommands)
         {
@@ -80,6 +80,11 @@ public sealed class CliCommandsTests : IDisposable
             Assert.Equal(0, c);
             Assert.StartsWith($"Usage: icicle {cmd} ", o, StringComparison.Ordinal);
         }
+
+        var (mcpBadCode, mcpBadOut, mcpBadErr) = await ExecAsync(["mcp"]);
+        Assert.Equal(2, mcpBadCode);
+        Assert.Equal(string.Empty, mcpBadOut);
+        Assert.Contains("Usage: icicle mcp", mcpBadErr, StringComparison.Ordinal);
     }
 
     [Fact]

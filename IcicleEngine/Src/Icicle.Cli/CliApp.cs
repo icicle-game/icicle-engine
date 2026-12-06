@@ -8,6 +8,7 @@ using Icicle.Gpu;
 using Icicle.Host.Desktop;
 using Icicle.Host.Native;
 using Icicle.IO;
+using Icicle.Mcp;
 
 namespace Icicle.Cli;
 
@@ -76,6 +77,7 @@ public static class CliApp
         new("editor-shot", "<projectDir> | --demo --out <dir> [flags]", "Runs main and the Editor App headlessly, sets each named state via RPC, and writes screenshots to --out.", Launch.EditorShotFlags, EditorShotCommandAsync),
         new("theme", "list [--json] | check <id | file.toml> [--json] | init <id> [flags]", "Lists, checks, or creates Themes.", Launch.ThemeFlags, ThemeCommandAsync),
         new("bench", "[Game.cs | projectDir] [flags]", "Runs micro-benchmarks and/or end-to-end Project stress benchmarks and emits JSON/Markdown reports.", Launch.BenchFlags, BenchCommandAsync),
+        new("mcp", "<projectDir | Game.cs> [flags]", "Serves the Model Context Protocol (MCP) over stdio, starting a headless App or attaching via --url.", McpCli.Flags, McpCommandAsync),
     ];
 
     private static readonly Dictionary<string, CommandDef> Commands =
@@ -927,4 +929,11 @@ public static class CliApp
         if (r.Url is not null) obj["url"] = r.Url;
         return obj;
     }
+
+    private static Task<int> McpCommandAsync(
+        IReadOnlyList<string> args,
+        CliIo io,
+        CliAppOptions _,
+        CancellationToken ct) =>
+        McpCli.RunAsync(args, io.EffectiveStdin, io.Stdout, io.Stderr, ct);
 }

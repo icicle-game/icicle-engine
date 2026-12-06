@@ -43,7 +43,7 @@ public sealed record ParsedFlagBag(
     }
 }
 
-/// <summary>Lightweight shared flag parser and usage formatter reused by <c>icicle</c> and <c>icicle-mcp</c>.</summary>
+/// <summary>Lightweight shared flag parser and usage formatter reused by <c>icicle</c> commands including <c>icicle mcp</c>.</summary>
 public static partial class CliFlagParser
 {
     public static IcicleError UsageError(string message) =>
