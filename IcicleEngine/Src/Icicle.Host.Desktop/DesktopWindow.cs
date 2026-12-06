@@ -119,6 +119,7 @@ public sealed class DesktopWindow : IDisposable
     private volatile ConfiguredState? _configured;
     private (double X, double Y, int Buttons) _lastPointer;
     private GpuSurfaceAcquireStatus? _lastSkipStatus;
+    private bool _resized;
 
     private DesktopWindow(
         IDesktopNativeAddon addon,
@@ -302,6 +303,14 @@ public sealed class DesktopWindow : IDisposable
         if (_disposed) return false;
         _addon.WaitEvents(0.1);
         return true;
+    }
+
+    /// <summary>Whether the window resized since the last call or its last frame was skipped, so it needs a new frame.</summary>
+    internal bool TakeRepaint()
+    {
+        var repaint = _resized || _lastSkipStatus is not null;
+        _resized = false;
+        return repaint;
     }
 
     /// <summary>Ends a blocked <see cref="WaitEvents"/> from any thread.</summary>
@@ -582,6 +591,7 @@ public sealed class DesktopWindow : IDisposable
         foreach (var r in polled.Resized)
         {
             if (!string.Equals(r.Window, WindowId, StringComparison.Ordinal)) continue;
+            _resized = true;
             _pixelWidth = Math.Max(0, r.PixelWidth);
             _pixelHeight = Math.Max(0, r.PixelHeight);
             if (r.ScaleFactor > 0) Volatile.Write(ref _scaleFactor, (float)r.ScaleFactor);

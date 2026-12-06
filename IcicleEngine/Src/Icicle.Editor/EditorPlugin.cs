@@ -164,6 +164,9 @@ public static class EditorPlugin
         private PressedAssetState? _pressedAsset;
         private bool _broughtGame;
         private bool _moving;
+        private Timer? _wakeTimer;
+        private bool _woke;
+        private double _activeAt = double.NegativeInfinity;
 
         public EditorShellSession(EditorPluginOptions options)
         {
@@ -708,6 +711,7 @@ public static class EditorPlugin
             start: StartAsync,
             disposeSync: (_, _) =>
             {
+                _wakeTimer?.Dispose();
                 _unwatch?.Invoke();
                 _dock.Dispose();
             });
@@ -1015,8 +1019,30 @@ public static class EditorPlugin
                     {
                         RebuildShell();
                     }
+                    ScheduleWake(nowMs);
                 });
             });
+        }
+
+        // The Editor App steps only when asked, so it asks for the frames that only the passing of time would need.
+        private void ScheduleWake(double now)
+        {
+            static double After(double at, double now) => at > now ? at : double.PositiveInfinity;
+
+            // After the last activity, one frame lets the throttled polls see its outcome, and one more after
+            // render.frame_stats' one-second window lets the frame rate read Idle.
+            if (!_woke) _activeAt = now;
+            _woke = false;
+            var next = Math.Min(After(_activeAt + AppSession.StatsMs, now), After(_activeAt + 1000.0 + AppSession.StatsMs, now));
+            next = Math.Min(next, After(_feedback.NextExpiry(), now));
+            next = Math.Min(next, After(_sceneSession.NextRecoveryAt, now));
+            if (_feedback.Receipt is not null && _tokens is { } tokens)
+                next = Math.Min(next, After(_receiptAt + tokens.Motion.Delay.StatusReceipt - tokens.Motion.Hover.T95Ms, now));
+
+            _wakeTimer ??= new Timer(_ => _pump.Post(() => _woke = true));
+            _wakeTimer.Change(
+                double.IsPositiveInfinity(next) ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(Math.Ceiling(next - now) + 1.0),
+                Timeout.InfiniteTimeSpan);
         }
 
         private AppSession CreateAppSession(string id, UndoStack? files)

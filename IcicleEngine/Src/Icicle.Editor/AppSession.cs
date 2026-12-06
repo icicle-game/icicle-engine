@@ -233,9 +233,11 @@ public sealed class AppSession
         where TState : struct, IEquatable<TState>
     {
         try { await call; }
-        catch (Exception)
+        catch (Exception ex)
         {
-            if (_typedSent.TryGetValue(key, out var raw) && raw is TypedSyncSlot<TState> slot && slot.Value.Equals(state))
+            // Only a transient failure is worth resending; any other one would fail the same way on every frame.
+            if (EditorAsync.IsExpectedBoundaryError(ex) &&
+                _typedSent.TryGetValue(key, out var raw) && raw is TypedSyncSlot<TState> slot && slot.Value.Equals(state))
                 _typedSent.Remove(key);
             throw;
         }
@@ -244,9 +246,9 @@ public sealed class AppSession
     private async Task ForgetSentOnFailureAsync(string key, string text, Task<JsonNode?> call)
     {
         try { await call; }
-        catch (Exception)
+        catch (Exception ex)
         {
-            if (_sent.TryGetValue(key, out var cur) && ReferenceEquals(cur, text))
+            if (EditorAsync.IsExpectedBoundaryError(ex) && _sent.TryGetValue(key, out var cur) && ReferenceEquals(cur, text))
                 _sent.Remove(key);
             throw;
         }

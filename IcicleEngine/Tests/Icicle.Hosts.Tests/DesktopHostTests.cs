@@ -944,6 +944,54 @@ public sealed class DesktopHostTests
         Assert.NotEmpty(addon.WaitTimeouts);
     }
 
+    [Fact]
+    public async Task DesktopDriver_IdleEditModeApp_StepsOnceForNativeInputAndOnceForAResize()
+    {
+        var addon = new FakeDesktopAddon { WaitOverride = TimeSpan.FromSeconds(30) };
+        using var stop = new CancellationTokenSource();
+        var runs = 0;
+        var stepped = new SemaphoreSlim(0);
+        var game = new PluginDefinition(
+            "test.edit.idle",
+            build: (app, _) => app.AddSystems(CoreSchedules.PostUpdate, [SystemDefinition.Define(
+                "test.edit.idle.count",
+                _ =>
+                {
+                    Interlocked.Increment(ref runs);
+                    stepped.Release();
+                })]));
+
+        var run = DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, GpuAdapter = GpuAdapterPreference.Software, Mode = AppMode.Edit },
+                Window = new DesktopWindowOptions { Title = "Edit Idle Test", Width = 320, Height = 200, Headless = true },
+                Upscaler = "auto",
+                WatchCode = false,
+            },
+        }, stop.Token);
+
+        Assert.True(await stepped.WaitAsync(TimeSpan.FromSeconds(30)));
+        await Task.Delay(300);
+        Assert.Equal(1, Volatile.Read(ref runs));
+
+        addon.NextPoll = new PollEventsResult([new KeyInputEvent("main", KeyPhase.Down, "KeyA", "a")], [], [], []);
+        addon.PostEmptyEvent();
+        Assert.True(await stepped.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        addon.NextPoll = new PollEventsResult([], [new WindowResizedEvent("main", 400, 300, 400, 300, 1.0)], [], []);
+        addon.PostEmptyEvent();
+        Assert.True(await stepped.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        await Task.Delay(300);
+        stop.Cancel();
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(3, Volatile.Read(ref runs));
+        Assert.True(result.Frames <= 12, $"Expected the idle Edit Mode loop to block on window events, but it ran {result.Frames} frames.");
+    }
+
     private sealed class FakeDesktopAddon : IDesktopNativeAddon
     {
         public PollEventsResult NextPoll { get; set; } = new([], [], [], []);

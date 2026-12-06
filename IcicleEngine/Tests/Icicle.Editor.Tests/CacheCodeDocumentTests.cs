@@ -563,6 +563,41 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Fact]
+    public async Task AppSessionSyncDoesNotResendStateWhoseCallWasRejectedAsInvalid()
+    {
+        var sizeCalls = 0;
+        var showCalls = 0;
+        var session = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((method, _) =>
+            {
+                if (method == "render.set_window_size") sizeCalls++;
+                else showCalls++;
+                throw IcicleError.InvalidParams("visible", "is not a known property");
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
+        var size = new WindowSizeKey("main", 800, 600);
+
+        for (var i = 0; i < 3; i++)
+        {
+            session.Sync("size:main", "render.set_window_size", in size, Build);
+            session.Sync("show", "render.set_show", new JsonObject { ["visible"] = true });
+            await Task.Delay(10);
+        }
+        Assert.Equal(1, sizeCalls);
+        Assert.Equal(1, showCalls);
+
+        var resized = new WindowSizeKey("main", 1024, 768);
+        session.Sync("size:main", "render.set_window_size", in resized, Build);
+        session.Sync("show", "render.set_show", new JsonObject { ["visible"] = false });
+        await Task.Delay(10);
+        Assert.Equal(2, sizeCalls);
+        Assert.Equal(2, showCalls);
+    }
+
+    [Fact]
     public async Task EntityIndexReusesWorldCacheHierarchyWithoutDuplicateRpc()
     {
         var hierarchyCalls = 0;

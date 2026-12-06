@@ -134,6 +134,18 @@ public sealed class FeedbackController
         return expiredReceipt || _entries.Count != prevShown || _leaving.Count != prevLeaving;
     }
 
+    /// <summary>When <see cref="Tick"/> next has something to expire, or <see cref="double.PositiveInfinity"/>.</summary>
+    public double NextExpiry()
+    {
+        var next = _receipt?.Until ?? double.PositiveInfinity;
+        foreach (var e in _entries)
+        {
+            if (!e.Left.HasValue) next = Math.Min(next, e.Closes);
+        }
+        foreach (var l in _leaving) next = Math.Min(next, l.Until);
+        return next;
+    }
+
     public static string ToastId(string id) => $"shell/toasts/{id}";
 
     /// <summary>Builds the bottom-right <see cref="UiLayer.Toast"/> portal, or null when no toasts are active or fading.</summary>

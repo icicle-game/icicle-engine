@@ -157,11 +157,15 @@ public sealed class DesktopAppHost : IAsyncDisposable
             var fontFallback = SystemFontFallback.Create();
             audio = DesktopAudio.Create(addon, headlessNull: options.Window.Headless, thread);
             var storage = new NativeStorage(appName: DefaultDesktopAppName(options.Window.Title, options.App));
-            var input = new InputFocusRouter(presenter, window.Input, (appId, winId) =>
-            {
-                var tex = appHost?.WindowTextures.Get(appId, winId);
-                return tex is null ? null : (tex.Width, tex.Height);
-            });
+            var input = new InputFocusRouter(
+                presenter,
+                window.Input,
+                (appId, winId) =>
+                {
+                    var tex = appHost?.WindowTextures.Get(appId, winId);
+                    return tex is null ? null : (tex.Width, tex.Height);
+                },
+                queued: appId => appHost?.RequestFrame(appId));
 
             var handoffGate = new Lock();
             DesktopAppHost? wrapper = null;
@@ -294,6 +298,8 @@ public sealed class DesktopAppHost : IAsyncDisposable
     public void Frame(double nowMs) => _thread.Invoke(() =>
     {
         _input.Route(Window.Input.Drain());
+        if (Window.TakeRepaint())
+            AppHost.RequestFrame(_input.Home.AppId);
         var next = Interlocked.Exchange(ref _pendingFrame, null);
         next?.Invoke(nowMs);
     });

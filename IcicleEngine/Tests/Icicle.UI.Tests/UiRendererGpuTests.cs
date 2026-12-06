@@ -296,6 +296,69 @@ public sealed class UiRendererGpuTests
     }
 
     [Fact]
+    public async Task APaintWithAUiAnimationInFlightAsksForTheNextFrameUntilItSettles()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine);
+        var root = new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100) },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "fading",
+                    Presence = UiPresenceMode.Fade,
+                    Style = new UiStyle { Width = DimensionValue.Px(20), Height = DimensionValue.Px(20), Background = UiColor.White },
+                },
+            ],
+        };
+        var surface = new UiSurface(new UiTree(root, 64, 64));
+        var time = 0.0;
+        var requests = 0;
+        using var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+            Time = () => time,
+            OnAnimating = () => requests++,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [renderer.Feature] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.anim.target",
+            Size = new GpuExtent3D(64, 64, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+        });
+        try
+        {
+            var view = MakeHudView(target).ToRenderView();
+            graph.Render([view]);
+            Assert.Equal(1, requests);
+
+            for (var i = 0; i < 120 && surface.Tree.Motion.Active; i++)
+            {
+                time += 1.0 / 60.0;
+                graph.Render([view]);
+            }
+            Assert.False(surface.Tree.Motion.Active);
+            var settled = requests;
+            time += 1.0;
+            graph.Render([view]);
+            Assert.Equal(settled, requests);
+        }
+        finally
+        {
+            target.Destroy();
+        }
+    }
+
+    [Fact]
     public async Task BackdropBlurRunsDualFilterKawasePyramidAndSmoothsHighContrastEdge()
     {
         const int width = 128;

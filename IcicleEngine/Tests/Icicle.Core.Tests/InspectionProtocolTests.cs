@@ -37,6 +37,33 @@ public sealed class InspectionProtocolTests
             Mode: mode));
     }
 
+    private sealed class CountingRedraw : IRedrawRequest
+    {
+        public int Requests;
+        public void Request() => Requests++;
+    }
+
+    [Fact]
+    public async Task WriteCallRejectedBeforeItRunsAsksForNoFrame_AndOneThatRunsAsksForOne()
+    {
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance], Mode: AppMode.Edit));
+        await using (app)
+        {
+            await app.StartAsync();
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+            var client = new ProtocolClient(app.Inspection!.CreateHandler());
+            var readOnly = new ProtocolClient(app.Inspection!.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
+
+            await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.spawn_entity", new JsonObject { ["bogus"] = 1 }));
+            await Assert.ThrowsAsync<IcicleError>(() => readOnly.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() }));
+            Assert.Equal(0, redraw.Requests);
+
+            await client.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() });
+            Assert.Equal(1, redraw.Requests);
+        }
+    }
+
     [Fact]
     public void JsonSchemaValidatorCoversCoreKeywordsAndCheckReplaceLocksMethodContract()
     {

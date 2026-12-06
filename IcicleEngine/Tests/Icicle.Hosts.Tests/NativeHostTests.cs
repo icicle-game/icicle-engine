@@ -435,6 +435,51 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeAppHost_IdleEditModeAppAndEditorStepOnlyOnRequest_AndAGameFrameWakesTheEditor()
+    {
+        var order = new List<string>();
+        Action<double>? scheduled = null;
+        var gamePlugin = new PluginDefinition(
+            "test.game",
+            build: (app, _) => app.AddSystems(
+                CoreSchedules.PostUpdate,
+                [SystemDefinition.Define("test.game_tick", _ => order.Add("game"))]));
+        var editorPlugin = new PluginDefinition(
+            "test.editor",
+            build: (app, _) => app.AddSystems(
+                CoreSchedules.Update,
+                [SystemDefinition.Define("test.editor_tick", _ => order.Add("editor"))]));
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = gamePlugin, Mode = AppMode.Edit },
+            Editor = _ => editorPlugin,
+            RequestFrame = cb => scheduled = cb,
+            WatchCode = false,
+        });
+
+        void RunScheduled(double now)
+        {
+            var tick = scheduled;
+            scheduled = null;
+            tick?.Invoke(now);
+        }
+
+        RunScheduled(16.0);
+        Assert.Equal(["game", "editor"], order);
+        for (var i = 1; i <= 10; i++) RunScheduled(16.0 + i * 16.0);
+        Assert.Null(scheduled);
+        Assert.Equal(2, order.Count);
+
+        await new ProtocolClient(host.Connect("main")).CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() });
+        RunScheduled(500.0);
+        Assert.Equal(["game", "editor", "game", "editor"], order);
+        RunScheduled(516.0);
+        Assert.Null(scheduled);
+        Assert.Equal(4, order.Count);
+    }
+
+    [Fact]
     public async Task NativeAppHost_CreateSceneFrom_MutuallyExclusiveWithScene_AndHostOnlyFallback()
     {
         var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions

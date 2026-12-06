@@ -8,7 +8,10 @@ public interface IFramePacing
     bool Ready();
 }
 
-/// <summary>Requests a single coalesced <see cref="App.Redraw"/> on the next frame while paused.</summary>
+/// <summary>
+/// Requests a single coalesced <see cref="App.Redraw"/> on the next frame while paused, or one Step of a running
+/// on-demand App.
+/// </summary>
 public interface IRedrawRequest
 {
     void Request();
@@ -17,12 +20,15 @@ public interface IRedrawRequest
 public sealed record DriveOptions(
     bool Paused = false,
     double? FixedDt = null,
-    Action<bool, string?>? OnPausedChange = null);
+    Action<bool, string?>? OnPausedChange = null,
+    bool OnDemand = false);
 
 /// <summary>
 /// Frame-loop driver supporting real-time stepping (capped at <see cref="MaxStep"/> = 0.1s) with
 /// <see cref="IFramePacing"/> backpressure, fixed-dt stepping (bypassing backpressure), Edit Mode
 /// zero-dt stepping, auto-pause on exception, and coalesced <see cref="IRedrawRequest"/> redraws.
+/// An <see cref="DriveOptions.OnDemand"/> driver steps a running App only when something requests a frame;
+/// a Step that follows an idle gap gets dt 0.
 /// </summary>
 public sealed class AppDriver : IRedrawRequest
 {
@@ -34,7 +40,10 @@ public sealed class AppDriver : IRedrawRequest
     private Action<Action<double>>? _requestFrame;
     private readonly double? _fixedDt;
     private readonly Action<bool, string?>? _onPausedChange;
+    private readonly bool _onDemand;
     private bool _paused;
+    private Action<double>? _loopFrame;
+    private int _stepPending;
     private double? _lastTimestampMs;
     private long _runId;
     private long? _redrawRunId;
@@ -45,6 +54,7 @@ public sealed class AppDriver : IRedrawRequest
         _requestFrame = requestFrame;
         _fixedDt = options.FixedDt;
         _onPausedChange = options.OnPausedChange;
+        _onDemand = options.OnDemand;
         _paused = options.Paused;
     }
 
@@ -110,6 +120,7 @@ public sealed class AppDriver : IRedrawRequest
         _paused = true;
         _runId++;
         _redrawRunId = null;
+        _loopFrame = null;
     }
 
     private void ScheduleLoop()
@@ -127,6 +138,8 @@ public sealed class AppDriver : IRedrawRequest
                 req(Frame);
                 return;
             }
+            // Requests made during this Step schedule the next one.
+            Volatile.Write(ref _stepPending, 0);
             try
             {
                 var realDt = _lastTimestampMs.HasValue
@@ -142,18 +155,38 @@ public sealed class AppDriver : IRedrawRequest
                 SetPaused(true, reason);
                 return;
             }
-            _lastTimestampMs = nowMs;
-            req(Frame);
+            if (!_onDemand)
+            {
+                _lastTimestampMs = nowMs;
+                req(Frame);
+            }
+            else
+            {
+                // Nothing asked for the next frame: the App goes idle and its next Step starts from dt 0.
+                _lastTimestampMs = Volatile.Read(ref _stepPending) == 1 ? nowMs : null;
+            }
         }
 
+        _loopFrame = Frame;
+        Volatile.Write(ref _stepPending, 1);
         req(Frame);
     }
 
-    /// <summary>Coalesces redraw requests while paused into one <see cref="App.Redraw"/> on the next frame.</summary>
+    /// <summary>
+    /// Coalesces requests into one <see cref="App.Redraw"/> on the next frame while paused, or into one Step while
+    /// running on demand; a continuously running App ignores them.
+    /// </summary>
     public void Request()
     {
         var req = _requestFrame;
-        if (!_paused || req is null || _redrawRunId == _runId) return;
+        if (req is null) return;
+        if (!_paused)
+        {
+            if (_onDemand && _loopFrame is { } loop && Interlocked.Exchange(ref _stepPending, 1) == 0)
+                req(loop);
+            return;
+        }
+        if (_redrawRunId == _runId) return;
         var mine = _runId;
         _redrawRunId = mine;
 

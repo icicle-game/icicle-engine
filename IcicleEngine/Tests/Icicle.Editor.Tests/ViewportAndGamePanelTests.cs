@@ -699,6 +699,7 @@ public sealed class ViewportAndGamePanelTests
         var sel = new SelectionModel();
         var feed = new CorePanelTestHarness.StubFeed();
         var nowMs = 0.0;
+        var requested = 0;
         var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => nowMs));
         var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => nowMs));
         UiTree? tree = null;
@@ -709,7 +710,7 @@ public sealed class ViewportAndGamePanelTests
             Selection: sel,
             Surface: () => surface,
             Rebuild: () => tree?.Invalidate(),
-            RequestFrame: () => { },
+            RequestFrame: () => requested++,
             Play: () => PlayState.Stopped,
             Feed: feed));
         var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
@@ -762,6 +763,9 @@ public sealed class ViewportAndGamePanelTests
         var posBeforeFly = afterLook.Translation;
         var speedBefore = afterLook.Speed;
         surface.Dispatch(new KeyInputEvent("main", KeyPhase.Down, "KeyW", "w"));
+        requested = 0;
+        panel.Frame(0.0, 150.0);
+        Assert.True(requested > 0, "A held fly key must ask for the next frame even when this frame's dt is 0.");
         panel.Frame(0.5, 200.0);
         CorePanelTestHarness.BuildTwoFrames(tree);
         var afterFly = panel.State().Viewports[0].Camera!;

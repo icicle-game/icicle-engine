@@ -372,6 +372,57 @@ public sealed partial class EditorPluginTests
         Assert.Empty(missing);
     }
 
+    [Fact]
+    public async Task IdleOnDemandEditorStepsOnlyAFewTimes_AndWakesItselfWhenAStatusReceiptExpires()
+    {
+        // The Editor reads the host's wall clock while its Steps carry no time.
+        var (app, send) = await StartEditorAsync(
+            project: "/fake/project",
+            projects: new FakeProjectSession(),
+            host: new MultithreadedHost(coreBudget: 1));
+        await using (app)
+        {
+            var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+            var surface = runtime.WindowSurface("main")!;
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+            long Steps() => app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value;
+
+            async Task RunUntilAsync(Func<bool> done, int maxMs)
+            {
+                var end = clock.ElapsedMilliseconds + maxMs;
+                while (!done() && clock.ElapsedMilliseconds < end)
+                {
+                    while (frames.TryDequeue(out var frame))
+                    {
+                        frame(clock.Elapsed.TotalMilliseconds);
+                        surface.Tree.Build();
+                        surface.Tree.Layout(runtime.Atlas.Engine);
+                    }
+                    await Task.Delay(5);
+                }
+            }
+
+            await RunUntilAsync(static () => false, 1500);
+            var settled = Steps();
+            await RunUntilAsync(static () => false, 1000);
+            Assert.InRange(Steps() - settled, 0, 3);
+
+            await RunCmdAsync(send, "lightmap.clear");
+            Assert.Equal("Cleared lightmaps.", (await RpcAsync(send, EditorRpcMethods.State))!["status"]!.GetValue<string>());
+            // Nothing but the receipt's own expiry asks for the frame that clears it.
+            var status = (string?)"Cleared lightmaps.";
+            for (var i = 0; i < 80 && status is not null; i++)
+            {
+                await RunUntilAsync(static () => false, 100);
+                status = (await RpcAsync(send, EditorRpcMethods.State))!["status"]?.GetValue<string>();
+            }
+            Assert.Null(status);
+            driver.Stop();
+        }
+    }
+
     private static async Task<(App App, ProtocolSend Send)> StartEditorAsync(
         string? project,
         IProjectSession? projects,
@@ -380,7 +431,8 @@ public sealed partial class EditorPluginTests
         string? notAProject = null,
         FakeMainHost? mainHost = null,
         int width = 1280,
-        int height = 720)
+        int height = 720,
+        IHost? host = null)
     {
         mainHost ??= new FakeMainHost();
         var plugin = EditorPlugin.Create(new EditorPluginOptions(
@@ -392,7 +444,9 @@ public sealed partial class EditorPluginTests
             NotAProject: notAProject));
 
         var app = App.Create(new AppOptions(
-            Plugins: [.. CoreAndUiPlugins(), plugin]));
+            Plugins: [.. CoreAndUiPlugins(), plugin],
+            Host: host,
+            ExecutorMode: ExecutorMode.Single));
         await app.StartAsync();
 
         var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;

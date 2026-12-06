@@ -257,7 +257,11 @@ public sealed class App : IAsyncDisposable
 
             uint ReadFrame() => world.GetResourceWords(CoreResources.Time)[2];
             var log = new EngineLog(ReadFrame);
-            var assets = new AssetStore(assembled.Registry, host.Files, msg => log.Write(LogLevel.Warn, "icicle.asset", msg));
+            var assets = new AssetStore(
+                assembled.Registry,
+                host.Files,
+                msg => log.Write(LogLevel.Warn, "icicle.asset", msg),
+                () => world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request());
             world.InsertObjectResource(CoreResources.Assets, assets);
 
             App? created = null;

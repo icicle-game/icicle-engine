@@ -278,6 +278,14 @@ public sealed class NativeAppHost : IAsyncDisposable
         lock (_gate) return _table.TryGetValue(appId, out var e) ? e.App : null;
     }
 
+    /// <summary>Asks a running App for a frame, e.g. because input arrived for it; paused and unknown Apps ignore it.</summary>
+    public void RequestFrame(string appId)
+    {
+        AppDriver? driver;
+        lock (_gate) driver = _table.TryGetValue(appId, out var e) && !e.Driver.Paused ? e.Driver : null;
+        driver?.Request();
+    }
+
     /// <summary>Triggers one deterministic code-watch poll cycle immediately.</summary>
     public void PollCodeChanges() => _watcher?.PollOnce();
 
@@ -310,6 +318,12 @@ public sealed class NativeAppHost : IAsyncDisposable
             foreach (var (isEditor, cb) in batch)
             {
                 if (!isEditor) cb(nowMs);
+            }
+            // A Game App frame just asked the Editor App for one, which belongs to this tick, after the Game Apps it shows.
+            lock (_gate)
+            {
+                if (EditorDriverLocked() is not null && _pendingFrames.Remove("editor", out var asked))
+                    batch.Add((true, asked));
             }
             foreach (var (isEditor, cb) in batch)
             {
@@ -547,6 +561,7 @@ public sealed class NativeAppHost : IAsyncDisposable
     private void ScheduleAppFrame(string appId, Action<double> callback)
     {
         var shouldSchedule = false;
+        AppDriver? editor;
         lock (_gate)
         {
             if (_closed) return;
@@ -556,14 +571,22 @@ public sealed class NativeAppHost : IAsyncDisposable
                 _frameScheduled = true;
                 shouldSchedule = true;
             }
+            editor = appId == "editor" ? null : EditorDriverLocked();
         }
 
-        if (!shouldSchedule) return;
-        if (_options.RequestFrame is not null)
-            _options.RequestFrame(_tick);
-        else
-            _defaultTimer?.Change(DefaultFrameMs, Timeout.Infinite);
+        if (shouldSchedule)
+        {
+            if (_options.RequestFrame is not null)
+                _options.RequestFrame(_tick);
+            else
+                _defaultTimer?.Change(DefaultFrameMs, Timeout.Infinite);
+        }
+        // The Editor App shows the other Apps' Window Textures and follows their state, so their frames are its frames.
+        editor?.Request();
     }
+
+    private AppDriver? EditorDriverLocked() =>
+        _table.TryGetValue("editor", out var e) && e.IsEditor ? e.Driver : null;
 
     private async Task<HostAppInfo> CreateCoreAsync(CreateAppRequest request, CancellationToken ct)
     {
@@ -927,6 +950,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 new DriveOptions(
                     Paused: startPaused,
                     FixedDt: _options.FixedDt,
+                    OnDemand: isEditor || mode == AppMode.Edit,
                     OnPausedChange: (isPaused, reason) =>
                     {
                         if (entry is null) return;
@@ -1089,6 +1113,9 @@ public sealed class NativeAppHost : IAsyncDisposable
     {
         Action<string>[] snapshot;
         string payload;
+        AppDriver? editor;
+        lock (_gate) editor = EditorDriverLocked();
+        editor?.Request();
         lock (_gate)
         {
             if (_listeners.Count == 0) return;

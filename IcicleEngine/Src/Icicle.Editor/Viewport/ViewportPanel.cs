@@ -611,12 +611,13 @@ public sealed class ViewportPanel : IEditorPanel
                 }
             }
 
-            if (_gesture?.Kind == GestureKind.Fly && _gesture.Cell == i && cell.Camera is { } flyCam && dt > 0.0 && s is not null)
+            if (_gesture?.Kind == GestureKind.Fly && _gesture.Cell == i && cell.Camera is { } flyCam && s is not null)
             {
-                var stepped = StepFly(flyCam, s.State.PressedKeys, dt);
-                if (stepped != flyCam)
+                var keys = s.State.PressedKeys;
+                // The first frame after an idle gap has dt 0, so a held key asks for frames, not only a move.
+                if (StepFly(flyCam, keys, 1.0) != flyCam)
                 {
-                    cell.Camera = stepped;
+                    cell.Camera = StepFly(flyCam, keys, dt);
                     _options.RequestFrame();
                 }
             }

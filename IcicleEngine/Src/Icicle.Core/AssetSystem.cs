@@ -1011,6 +1011,7 @@ public sealed partial class AssetStore : IDisposable
     private readonly IRegistry _registry;
     private readonly IHostFiles? _hostFiles;
     private readonly Action<string> _warn;
+    private readonly Action? _workQueued;
     private readonly Dictionary<string, AssetKindDefinition> _kinds = new(StringComparer.Ordinal);
     private readonly List<AssetKindDefinition> _kindList = [];
     private readonly List<ImporterDefinition> _importers = [];
@@ -1031,12 +1032,14 @@ public sealed partial class AssetStore : IDisposable
     private int _jobsFailed;
     private bool _disposed;
 
-    public AssetStore(IRegistry registry, IHostFiles? hostFiles = null, Action<string>? warn = null)
+    /// <param name="workQueued">Called from any thread when a finished load or a watched file change waits for the next Step.</param>
+    public AssetStore(IRegistry registry, IHostFiles? hostFiles = null, Action<string>? warn = null, Action? workQueued = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         _registry = registry;
         _hostFiles = hostFiles;
         _warn = warn ?? (static _ => { });
+        _workQueued = workQueued;
         Index = new AssetIndex();
         Changes = new RingFeed<AssetChange>(ChangesKept);
         FileChanges = new RingFeed<string>(ChangesKept);
@@ -1063,6 +1066,7 @@ public sealed partial class AssetStore : IDisposable
                 {
                     foreach (var fp in full) FileChanges.Push(fp);
                 }
+                _workQueued?.Invoke();
             });
             if (sub is not null) _watchSubs.Add(sub);
         }
@@ -1968,6 +1972,7 @@ public sealed partial class AssetStore : IDisposable
                 slot.QueuedCommit = commit;
                 _commitQueue.Add(commit);
             }
+            _workQueued?.Invoke();
         }
         catch (Exception ex)
         {
@@ -1985,6 +1990,7 @@ public sealed partial class AssetStore : IDisposable
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
         }
+        _workQueued?.Invoke();
     }
 
     public void Dispose()

@@ -26,6 +26,7 @@ public sealed class RenderGpuTests
         public bool CanBlock => true;
         public int CoreBudget => 2;
         public IGpu Gpu { get; } = gpu;
+        public Func<Task<IGpuDevice>>? SharedDeviceFactory { get; init; }
         public string GpuBackend => "vulkan-llvmpipe";
         public Dictionary<string, RgbaImage> Images { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, byte[]> PngBytes { get; } = new(StringComparer.Ordinal);
@@ -74,15 +75,21 @@ public sealed class RenderGpuTests
             await first.OnSession(_ => replays.Add((Environment.CurrentManagedThreadId, app.Stepping)));
             replays.Clear();
 
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
             first.Session.Device.Destroy();
             var deadline = DateTime.UtcNow.AddSeconds(30);
             while (!first.Rebuilding && DateTime.UtcNow < deadline) await Task.Delay(5);
             Assert.True(first.Rebuilding);
 
+            // Every stage of the rebuild asks for the frame that takes the next one, so Stepping only on request finishes it.
             var steppingThreads = new HashSet<int>();
+            var consumed = 0;
             while ((ReferenceEquals(Renderer.Of(app), first) || Renderer.Of(app).Rebuilding) && DateTime.UtcNow < deadline)
             {
                 await Task.Delay(5);
+                if (redraw.Requests == consumed) continue;
+                consumed = redraw.Requests;
                 steppingThreads.Add(Environment.CurrentManagedThreadId);
                 app.Step(1.0 / 60.0);
             }
@@ -98,6 +105,47 @@ public sealed class RenderGpuTests
             var frames = rebuilt.Frames;
             app.Step(1.0 / 60.0);
             Assert.Equal(frames + 1, Renderer.Of(app).Frames);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    private sealed class CountingRedraw : IRedrawRequest
+    {
+        private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
+        public void Request() => Interlocked.Increment(ref _requests);
+    }
+
+    [Fact]
+    public async Task AFrameThatLeftPipelinesCompilingAsksForAnotherFrameOnceTheyAreReady()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var compiled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var device = new GpuCacheLifetimeTests.CountingDevice(native.Device, compiled.Task);
+        var app = await StartRenderAppAsync(new TestGpuHost(gpu) { SharedDeviceFactory = () => Task.FromResult<IGpuDevice>(device) }, 32, 32);
+        try
+        {
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", "icicle.forwardPlus")));
+            app.Step(1.0 / 60.0);
+            var pipelines = Renderer.StateOf(app).Session.Pipelines;
+            Assert.True(pipelines.HasPending);
+            await Task.Delay(50);
+            Assert.Equal(0, redraw.Requests);
+
+            compiled.SetResult();
+            await pipelines.ReadyAsync();
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (redraw.Requests == 0 && DateTime.UtcNow < deadline) await Task.Delay(5);
+            Assert.True(redraw.Requests > 0);
         }
         finally
         {
@@ -717,7 +765,7 @@ public sealed class GpuCacheLifetimeTests
         }
     }
 
-    private sealed class CountingDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrappable
+    internal sealed class CountingDevice(IGpuDevice inner, Task? holdPipelines = null) : IGpuDevice, IGpuUnwrappable
     {
         public int LiveBindGroups;
         public int LivePipelineLayouts;
@@ -752,9 +800,11 @@ public sealed class GpuCacheLifetimeTests
 
         public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => inner.CreateShaderModule(descriptor);
         public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipeline(descriptor);
-        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipelineAsync(descriptor);
+        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) =>
+            Held(inner.CreateComputePipelineAsync(descriptor));
         public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipeline(descriptor);
-        public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipelineAsync(descriptor);
+        public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) =>
+            Held(inner.CreateRenderPipelineAsync(descriptor));
         public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => inner.CreateCommandEncoder(descriptor);
         public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => inner.CreateRenderBundleEncoder(descriptor);
         public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) => inner.CreateQuerySet(descriptor);
@@ -762,6 +812,12 @@ public sealed class GpuCacheLifetimeTests
         public Task<GpuError?> PopErrorScopeAsync() => inner.PopErrorScopeAsync();
         public void Destroy() => inner.Destroy();
         public void Dispose() { }
+
+        private async Task<T> Held<T>(Task<T> created)
+        {
+            if (holdPipelines is not null) await holdPipelines.ConfigureAwait(false);
+            return await created.ConfigureAwait(false);
+        }
     }
 
     [Fact]

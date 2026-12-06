@@ -197,12 +197,16 @@ public sealed partial class SceneSession
         _options.Rebuild();
     }
 
+    /// <summary>When <see cref="Frame"/> next writes recovery, or <see cref="double.PositiveInfinity"/> while nothing waits.</summary>
+    public double NextRecoveryAt =>
+        _options.Recovery is null || _writing || !IsDirty || _recoveredPosition == _options.Undo.Position
+            ? double.PositiveInfinity
+            : _lastWrite + RecoveryIntervalMs;
+
     /// <summary>Once per frame: saves a recovery snapshot when the scene has unwritten changes at most every 2 s.</summary>
     public void Frame(double now)
     {
-        if (_options.Recovery is null || _writing || !IsDirty || _recoveredPosition == _options.Undo.Position)
-            return;
-        if (now - _lastWrite < RecoveryIntervalMs) return;
+        if (now < NextRecoveryAt) return;
         _writing = true;
         _lastWrite = now;
         var at = _options.Undo.Position;

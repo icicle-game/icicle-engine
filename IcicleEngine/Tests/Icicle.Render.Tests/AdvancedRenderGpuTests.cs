@@ -19,6 +19,12 @@ namespace Icicle.Render.Tests;
 [Collection("RenderLlvmpipeGpu")]
 public sealed class AdvancedRenderGpuTests
 {
+    private sealed class CountingRedraw : IRedrawRequest
+    {
+        public int Requests;
+        public void Request() => Requests++;
+    }
+
     private sealed class TestGpuHost(IGpu gpu) : IRenderHost
     {
         public string Name => "test-gpu-advanced";
@@ -587,6 +593,51 @@ public sealed class AdvancedRenderGpuTests
                 if (err is not null) errors.Add(err.Message);
             }
             Assert.Empty(errors);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task PlayingParticlePreviewInEditModeAsksForTheNextFrameOnEveryFrame()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            var effect = app.Assets.Create("icicle.vfx:preview_fx", VfxAsset.ParseToml("""
+                format = "icicle.vfx@1"
+                [[emitters]]
+                name = "core"
+                capacity = 32
+                looping = true
+                [emitters.spawn]
+                rate = 30.0
+                [emitters.render]
+                mode = "billboard"
+                sortMode = "none"
+                """));
+            var ps = app.World.Spawn();
+            app.World.Insert(ps, CoreComponents.Transform.Init());
+            app.World.Insert(ps, ParticlePlugin.ParticleSystem.Init(("effect", effect)));
+            app.Step(0.0);
+
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+            await CallRpcAsync(app, "particles.preview", new JsonObject { ["entity"] = ps.Raw, ["playing"] = true });
+            var playing = redraw.Requests;
+            app.Step(0.0);
+            app.Step(0.0);
+            Assert.Equal(playing + 2, redraw.Requests);
+
+            await CallRpcAsync(app, "particles.preview", new JsonObject { ["playing"] = false });
+            var paused = redraw.Requests;
+            app.Step(0.0);
+            Assert.Equal(paused, redraw.Requests);
         }
         finally
         {
