@@ -1039,6 +1039,36 @@ public sealed class DesktopHostTests
         Assert.True(result.Frames <= 12, $"Expected the idle Edit Mode loop to block on window events, but it ran {result.Frames} frames.");
     }
 
+    [Fact]
+    public async Task DesktopDriver_MaxFramesWithIdleEditModeApp_StepsEveryFrameWithoutWaitingForEvents()
+    {
+        var addon = new FakeDesktopAddon { WaitOverride = TimeSpan.FromSeconds(30) };
+        var runs = 0;
+        var game = new PluginDefinition(
+            "test.edit.frames",
+            build: (app, _) => app.AddSystems(CoreSchedules.PostUpdate, [SystemDefinition.Define(
+                "test.edit.frames.count",
+                _ => Interlocked.Increment(ref runs))]));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, GpuAdapter = GpuAdapterPreference.Software, Mode = AppMode.Edit },
+                Window = new DesktopWindowOptions { Title = "Edit Frames Test", Width = 320, Height = 200, Headless = true },
+                Upscaler = "auto",
+                WatchCode = false,
+            },
+            MaxFrames = 20,
+        }).WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.Equal(20, result.Frames);
+        Assert.Equal(20, Volatile.Read(ref runs));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(20), $"The run took {sw.Elapsed}.");
+    }
+
     private sealed class FakeDesktopAddon : IDesktopNativeAddon
     {
         public PollEventsResult NextPoll { get; set; } = new([], [], [], []);
