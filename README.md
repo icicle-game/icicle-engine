@@ -101,7 +101,7 @@ dotnet run --project IcicleEngine/Src/Icicle.Mcp -- --url auto my-game
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
 | `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`11` panels, `200` commands, `1,051` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
 | `Icicle.IO` | Root-confined `RootFs`, atomic file writes, `AssetIdScanner`, preference store, loopback HTTP server, template copier |
-| `Icicle.Host.Native` | Headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (64-bit build-timestamp layered loading), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
+| `Icicle.Host.Native` | Headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (header-only mount with CRC-32, unified `ContentPackIndex`, on-demand slice reads), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `--threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |
 | `Icicle.Cli` | `icicle` CLI (`run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `theme`, `bench`, `publish`, `patch`, `preview`) |

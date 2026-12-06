@@ -75,6 +75,7 @@ public sealed class SplitPublishTests : IDisposable
         var splitProg = Publish.GenerateDesktopSplitProgram("MyGame");
         Assert.DoesNotContain("--patch-dir", splitProg);
         Assert.Contains("ContentPackStore.OpenSplitBundleAsync(bundleDir, cts.Token)", splitProg);
+        Assert.Contains("Files = split.HostFiles", splitProg);
         Assert.Contains("Mounts = []", splitProg);
         Assert.Contains("Baked = true", splitProg);
         Assert.Contains("PluginRef.From(split.AssetPlugin)", splitProg);

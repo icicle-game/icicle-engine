@@ -419,6 +419,9 @@ public static partial class BrowserInterop
     [JSImport("fetchBegin", ModuleName)]
     public static partial Task<string> FetchBeginAsync(string url, bool noStore);
 
+    [JSImport("fetchRangeBegin", ModuleName)]
+    public static partial Task<string> FetchRangeBeginAsync(string url, bool noStore, double start, double endInclusive);
+
     [JSImport("fetchTakeBytes", ModuleName)]
     public static partial byte[] FetchTakeBytes(int token);
 
@@ -768,7 +771,22 @@ public static partial class BrowserInterop
         public async Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var metaJson = await FetchBeginAsync(url, noStore).ConfigureAwait(false);
+            return FinishFetch(await FetchBeginAsync(url, noStore).ConfigureAwait(false), cancellationToken);
+        }
+
+        public async Task<BrowserFetchResult> FetchRangeAsync(
+            string url,
+            long start,
+            long endInclusive,
+            bool noStore = false,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return FinishFetch(await FetchRangeBeginAsync(url, noStore, start, endInclusive).ConfigureAwait(false), cancellationToken);
+        }
+
+        private static BrowserFetchResult FinishFetch(string metaJson, CancellationToken cancellationToken)
+        {
             int status;
             string statusText;
             string contentType;

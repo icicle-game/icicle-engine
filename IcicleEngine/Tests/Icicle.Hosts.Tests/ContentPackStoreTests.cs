@@ -232,4 +232,70 @@ public sealed class ContentPackStoreTests : IDisposable
 
         await Assert.ThrowsAsync<BadImageFormatException>(() => ContentPackStore.OpenSplitBundleAsync(badBundle));
     }
+
+    [Fact]
+    public async Task HeadlessBakedGamePluginReadsMergedIndexThroughBothAssetStoreAndHostFiles()
+    {
+        var projDir = Path.Combine(_tempRoot, "baked-game");
+        var contentDir = Path.Combine(projDir, AssetManifest.ContentDirName);
+        Directory.CreateDirectory(contentDir);
+        await File.WriteAllTextAsync(Path.Combine(projDir, ProjectManifestCodec.FileName), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+            """);
+        await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, "base-1000.icpak"), new ContentPackWriteRequest
+        {
+            BuildTimestamp = 1000L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["Assets/data.txt"] = "old-value"u8.ToArray(),
+                ["Assets/gone.txt"] = "removed"u8.ToArray(),
+            },
+        });
+        await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, "patch-2000.icpak"), new ContentPackWriteRequest
+        {
+            BuildTimestamp = 2000L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["Assets/data.txt"] = "new-value"u8.ToArray(),
+            },
+            Deleted = ["Assets/gone.txt"],
+        });
+
+        string? fromHostFiles = null;
+        string? fromAssets = null;
+        IReadOnlyList<string>? listed = null;
+        var isPackHostFiles = false;
+        var game = new PluginDefinition(
+            "test.lazy",
+            start: async (ctx, _, ct) =>
+            {
+                isPackHostFiles = ctx.Host.Files is ContentPackHostFiles;
+                listed = await ctx.Host.Files!.ListAsync("Assets", ct);
+                fromHostFiles = Encoding.UTF8.GetString(await ctx.Host.Files.ReadAsync("Assets/data.txt", ct));
+                fromAssets = Encoding.UTF8.GetString(await AssetStore.Of(ctx.World).ReadFileAsync("Assets/data.txt", ct));
+                await Assert.ThrowsAsync<NotFoundError>(() => ctx.Host.Files.ReadAsync("Assets/gone.txt", ct));
+            });
+
+        var (app, rev, _) = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        {
+            GamePath = projDir,
+            GamePlugin = game,
+            Baked = true,
+        }, CancellationToken.None);
+        try
+        {
+            Assert.True(isPackHostFiles);
+            Assert.Equal(["data.txt"], listed);
+            Assert.Equal("new-value", fromHostFiles);
+            Assert.Equal("new-value", fromAssets);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            rev?.Unload();
+        }
+    }
 }

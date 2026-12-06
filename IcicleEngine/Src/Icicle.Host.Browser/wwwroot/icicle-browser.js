@@ -2556,8 +2556,7 @@ export function storageKeys(prefix) {
 let nextFetchToken = 1;
 const fetchPayloads = new Map();
 
-export async function fetchBegin(url, noStore) {
-  const response = await fetch(url, noStore ? { cache: "no-store" } : undefined);
+async function finishFetch(response) {
   const contentType = response.headers.get("content-type") ?? "";
   let token = 0;
   if (response.ok) {
@@ -2570,6 +2569,18 @@ export async function fetchBegin(url, noStore) {
     contentType,
     token,
   });
+}
+
+export async function fetchBegin(url, noStore) {
+  const response = await fetch(url, noStore ? { cache: "no-store" } : undefined);
+  return finishFetch(response);
+}
+
+export async function fetchRangeBegin(url, noStore, start, endInclusive) {
+  const init = { headers: { Range: `bytes=${start}-${endInclusive}` } };
+  if (noStore) init.cache = "no-store";
+  const response = await fetch(url, init);
+  return finishFetch(response);
 }
 
 export function fetchTakeBytes(token) {

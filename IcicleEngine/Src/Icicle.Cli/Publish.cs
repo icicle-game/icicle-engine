@@ -722,6 +722,7 @@ public static partial class Publish
                         Mounts = [],
                         Baked = true,
                         Root = split.Project.Root,
+                        Files = split.HostFiles,
                         SceneDocument = sceneDoc,
                         Mode = AppMode.Play,
                         GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
@@ -800,6 +801,7 @@ public static partial class Publish
                         Mounts = [],
                         Baked = true,
                         Root = bundle.Project.Root,
+                        Files = bundle.HostFiles,
                         SceneDocument = sceneDoc,
                         Mode = AppMode.Play,
                         GpuAdapter = software ? GpuAdapterPreference.Software : GpuAdapterPreference.Hardware,
@@ -1109,7 +1111,8 @@ public static partial class Publish
                         ExecutorMode: ExecutorMode.Auto,
                         CanvasSelector: "#icicle-canvas",
                         Paused: false,
-                        Inspect: false)).ConfigureAwait(false);
+                        Inspect: false,
+                        Files: content.CreateHostFiles())).ConfigureAwait(false);
 
                     var startScene = (string?){{sceneLit}};
                     var app = host.TryGetApp("main");

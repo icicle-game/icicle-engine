@@ -189,6 +189,13 @@ public interface IBrowserBridge
     string StorageKeysJson(string prefix);
 
     Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default);
+    Task<BrowserFetchResult> FetchRangeAsync(
+        string url,
+        long start,
+        long endInclusive,
+        bool noStore = false,
+        CancellationToken cancellationToken = default) =>
+        FetchAsync(url, noStore, cancellationToken);
 
     Task<BrowserTextInitResult> TextInitAsync(string wasmUrl);
     Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes);
