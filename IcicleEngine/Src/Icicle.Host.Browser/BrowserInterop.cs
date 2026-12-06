@@ -168,12 +168,6 @@ public static partial class BrowserInterop
     [JSImport("gpuDeviceCreateCommandEncoder", ModuleName)]
     public static partial int GpuDeviceCreateCommandEncoder(int deviceHandle, string label);
 
-    [JSImport("gpuEncoderBeginRenderPass", ModuleName)]
-    public static partial int GpuEncoderBeginRenderPass(int encoderHandle, string descriptorJson);
-
-    [JSImport("gpuEncoderBeginComputePass", ModuleName)]
-    public static partial int GpuEncoderBeginComputePass(int encoderHandle, string descriptorJson);
-
     [JSImport("gpuEncoderCopyBufferToBuffer", ModuleName)]
     public static partial void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size);
 
@@ -633,10 +627,6 @@ public static partial class BrowserInterop
 
         public int GpuDeviceCreateCommandEncoder(int deviceHandle, string label) =>
             BrowserInterop.GpuDeviceCreateCommandEncoder(deviceHandle, label);
-        public int GpuEncoderBeginRenderPass(int encoderHandle, string descriptorJson) =>
-            BrowserInterop.GpuEncoderBeginRenderPass(encoderHandle, descriptorJson);
-        public int GpuEncoderBeginComputePass(int encoderHandle, string descriptorJson) =>
-            BrowserInterop.GpuEncoderBeginComputePass(encoderHandle, descriptorJson);
         public void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size) =>
             BrowserInterop.GpuEncoderCopyBufferToBuffer(encoderHandle, src, srcOffset, dst, dstOffset, size);
         public void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson) =>

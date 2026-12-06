@@ -79,8 +79,6 @@ public interface IBrowserBridge
     int GpuRbeFinish(int rbeHandle, string label);
 
     int GpuDeviceCreateCommandEncoder(int deviceHandle, string label);
-    int GpuEncoderBeginRenderPass(int encoderHandle, string descriptorJson);
-    int GpuEncoderBeginComputePass(int encoderHandle, string descriptorJson);
     void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size);
     void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson);
     void GpuEncoderCopyTextureToBuffer(int encoderHandle, string descriptorJson);

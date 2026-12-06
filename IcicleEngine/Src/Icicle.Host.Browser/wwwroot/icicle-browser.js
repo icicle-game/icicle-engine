@@ -377,18 +377,6 @@ function resolveComputePipelineDescriptor(raw) {
   };
 }
 
-function resolveTimestampWrites(ts) {
-  if (!ts) return undefined;
-  const out = { querySet: getGpu(ts.querySet) };
-  if (ts.beginningOfPassWriteIndex !== undefined && ts.beginningOfPassWriteIndex !== null) {
-    out.beginningOfPassWriteIndex = ts.beginningOfPassWriteIndex;
-  }
-  if (ts.endOfPassWriteIndex !== undefined && ts.endOfPassWriteIndex !== null) {
-    out.endOfPassWriteIndex = ts.endOfPassWriteIndex;
-  }
-  return out;
-}
-
 function resolveTexelCopyTexture(info) {
   return {
     texture: getGpu(info.texture),
@@ -708,55 +696,83 @@ export function gpuDeviceCreateCommandEncoder(deviceHandle, label) {
   return allocGpu(getGpu(deviceHandle).createCommandEncoder(label ? { label } : undefined));
 }
 
-function beginRenderPassRaw(encHandle, descJson) {
-  const raw = JSON.parse(descJson);
-  const colorAttachments = raw.colorAttachments.map((a) => {
-    if (!a || !a.view) return null;
-    const out = {
-      view: getGpu(a.view),
-      loadOp: a.loadOp,
-      storeOp: a.storeOp,
-    };
-    if (a.resolveTarget) out.resolveTarget = getGpu(a.resolveTarget);
-    if (a.depthSlice !== undefined && a.depthSlice !== null) out.depthSlice = a.depthSlice;
-    if (a.clearValue) out.clearValue = a.clearValue;
-    return out;
-  });
-  const desc = { label: raw.label ?? "", colorAttachments };
-  if (raw.depthStencilAttachment) {
-    const ds = raw.depthStencilAttachment;
-    const out = { view: getGpu(ds.view) };
-    if (ds.depthClearValue !== undefined && ds.depthClearValue !== null) out.depthClearValue = ds.depthClearValue;
-    if (ds.depthLoadOp) out.depthLoadOp = ds.depthLoadOp;
-    if (ds.depthStoreOp) out.depthStoreOp = ds.depthStoreOp;
-    if (ds.depthReadOnly) out.depthReadOnly = true;
-    if (ds.stencilClearValue !== undefined) out.stencilClearValue = ds.stencilClearValue;
-    if (ds.stencilLoadOp) out.stencilLoadOp = ds.stencilLoadOp;
-    if (ds.stencilStoreOp) out.stencilStoreOp = ds.stencilStoreOp;
-    if (ds.stencilReadOnly) out.stencilReadOnly = true;
+// Binary pass descriptor layout written by BrowserCommandStream.WriteBeginRenderPass / WriteBeginComputePass.
+const LOAD_OPS = [undefined, "clear", "load"];
+const STORE_OPS = [undefined, "store", "discard"];
+const COLOR_ATTACHMENT_BYTES = 51;
+const DEPTH_STENCIL_BYTES = 17;
+const TIMESTAMP_WRITES_BYTES = 21;
+
+function readTimestampWrites(view, dv, pos) {
+  if (!view[pos]) return undefined;
+  const out = { querySet: getGpu(dv.getInt32(pos + 1, true)) };
+  const begin = dv.getFloat64(pos + 5, true);
+  const end = dv.getFloat64(pos + 13, true);
+  if (begin >= 0) out.beginningOfPassWriteIndex = begin;
+  if (end >= 0) out.endOfPassWriteIndex = end;
+  return out;
+}
+
+// Returns the position after the descriptor; stores the pass in localPasses.
+function replayBeginRenderPass(view, dv, pos, localPasses) {
+  const slot = dv.getInt32(pos, true); pos += 4;
+  const enc = dv.getInt32(pos, true); pos += 4;
+  const slen = dv.getInt32(pos, true); pos += 4;
+  const label = decodeUtf8Slice(view, pos, slen); pos += slen;
+  const count = dv.getInt32(pos, true); pos += 4;
+  const colorAttachments = new Array(count);
+  for (let i = 0; i < count; i++, pos += COLOR_ATTACHMENT_BYTES) {
+    const v = dv.getInt32(pos, true);
+    if (v === 0) { colorAttachments[i] = null; continue; }
+    const out = { view: getGpu(v), loadOp: LOAD_OPS[view[pos + 16]], storeOp: STORE_OPS[view[pos + 17]] };
+    const resolve = dv.getInt32(pos + 4, true);
+    if (resolve !== 0) out.resolveTarget = getGpu(resolve);
+    const depthSlice = dv.getFloat64(pos + 8, true);
+    if (depthSlice >= 0) out.depthSlice = depthSlice;
+    if (view[pos + 18]) {
+      out.clearValue = {
+        r: dv.getFloat64(pos + 19, true),
+        g: dv.getFloat64(pos + 27, true),
+        b: dv.getFloat64(pos + 35, true),
+        a: dv.getFloat64(pos + 43, true),
+      };
+    }
+    colorAttachments[i] = out;
+  }
+  const desc = { label, colorAttachments };
+  const flags = view[pos];
+  if (flags & 1) {
+    const out = { view: getGpu(dv.getInt32(pos + 1, true)) };
+    if (flags & 2) out.depthClearValue = dv.getFloat32(pos + 5, true);
+    if (view[pos + 9]) out.depthLoadOp = LOAD_OPS[view[pos + 9]];
+    if (view[pos + 10]) out.depthStoreOp = STORE_OPS[view[pos + 10]];
+    if (flags & 4) out.depthReadOnly = true;
+    out.stencilClearValue = dv.getUint32(pos + 11, true);
+    if (view[pos + 15]) out.stencilLoadOp = LOAD_OPS[view[pos + 15]];
+    if (view[pos + 16]) out.stencilStoreOp = STORE_OPS[view[pos + 16]];
+    if (flags & 8) out.stencilReadOnly = true;
     desc.depthStencilAttachment = out;
   }
-  if (raw.occlusionQuerySet) desc.occlusionQuerySet = getGpu(raw.occlusionQuerySet);
-  const ts = resolveTimestampWrites(raw.timestampWrites);
+  pos += DEPTH_STENCIL_BYTES;
+  const occlusion = dv.getInt32(pos, true); pos += 4;
+  if (occlusion !== 0) desc.occlusionQuerySet = getGpu(occlusion);
+  const ts = readTimestampWrites(view, dv, pos); pos += TIMESTAMP_WRITES_BYTES;
   if (ts) desc.timestampWrites = ts;
-  return getGpu(encHandle).beginRenderPass(desc);
+  localPasses[-slot - 1] = getGpu(enc).beginRenderPass(desc);
+  return pos;
 }
 
-export function gpuEncoderBeginRenderPass(encHandle, descJson) {
-  return allocGpu(beginRenderPassRaw(encHandle, descJson));
-}
-
-function beginComputePassRaw(encHandle, descJson) {
-  const raw = descJson ? JSON.parse(descJson) : {};
+function replayBeginComputePass(view, dv, pos, localPasses) {
+  const slot = dv.getInt32(pos, true); pos += 4;
+  const enc = dv.getInt32(pos, true); pos += 4;
+  const slen = dv.getInt32(pos, true); pos += 4;
+  const label = decodeUtf8Slice(view, pos, slen); pos += slen;
   const desc = {};
-  if (raw.label) desc.label = raw.label;
-  const ts = resolveTimestampWrites(raw.timestampWrites);
+  if (label) desc.label = label;
+  const ts = readTimestampWrites(view, dv, pos); pos += TIMESTAMP_WRITES_BYTES;
   if (ts) desc.timestampWrites = ts;
-  return getGpu(encHandle).beginComputePass(desc);
-}
-
-export function gpuEncoderBeginComputePass(encHandle, descJson) {
-  return allocGpu(beginComputePassRaw(encHandle, descJson));
+  localPasses[-slot - 1] = getGpu(enc).beginComputePass(desc);
+  return pos;
 }
 
 export function gpuEncoderCopyBufferToBuffer(encHandle, src, srcOff, dst, dstOff, size) {
@@ -1011,22 +1027,12 @@ export function gpuReplayCommands(commands) {
   while (pos < len) {
     const op = view[pos++];
     switch (op) {
-      case 1: { // BeginRenderPass
-        const slot = dv.getInt32(pos, true); pos += 4;
-        const enc = dv.getInt32(pos, true); pos += 4;
-        const slen = dv.getInt32(pos, true); pos += 4;
-        const json = decodeUtf8Slice(view, pos, slen); pos += slen;
-        localPasses[-slot - 1] = beginRenderPassRaw(enc, json);
+      case 1: // BeginRenderPass
+        pos = replayBeginRenderPass(view, dv, pos, localPasses);
         break;
-      }
-      case 2: { // BeginComputePass
-        const slot = dv.getInt32(pos, true); pos += 4;
-        const enc = dv.getInt32(pos, true); pos += 4;
-        const slen = dv.getInt32(pos, true); pos += 4;
-        const json = decodeUtf8Slice(view, pos, slen); pos += slen;
-        localPasses[-slot - 1] = beginComputePassRaw(enc, json);
+      case 2: // BeginComputePass
+        pos = replayBeginComputePass(view, dv, pos, localPasses);
         break;
-      }
       case 3: { // SetPipeline
         const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
         const pipe = getGpu(dv.getInt32(pos, true)); pos += 4;

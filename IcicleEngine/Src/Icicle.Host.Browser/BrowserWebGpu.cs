@@ -824,11 +824,11 @@ internal sealed class BrowserGpuCommandEncoder(
         ArgumentNullException.ThrowIfNull(descriptor);
         var h = RequireHandle();
         var s = RequireStream();
-        var json = BrowserGpuJson.WriteRenderPassDescriptor(
+        var slot = s.WriteBeginRenderPass(
+            h,
             descriptor,
             static v => GpuUnwrap.Unwrap<BrowserGpuTextureView>(v).Handle,
             static q => GpuUnwrap.Unwrap<BrowserGpuQuerySet>(q).Handle);
-        var slot = s.WriteBeginRenderPass(h, json);
         return new BrowserGpuRenderPassEncoder(Bridge, s, slot, descriptor.Label);
     }
 
@@ -836,10 +836,7 @@ internal sealed class BrowserGpuCommandEncoder(
     {
         var h = RequireHandle();
         var s = RequireStream();
-        var json = BrowserGpuJson.WriteComputePassDescriptor(
-            descriptor,
-            static q => GpuUnwrap.Unwrap<BrowserGpuQuerySet>(q).Handle);
-        var slot = s.WriteBeginComputePass(h, json);
+        var slot = s.WriteBeginComputePass(h, descriptor, static q => GpuUnwrap.Unwrap<BrowserGpuQuerySet>(q).Handle);
         return new BrowserGpuComputePassEncoder(Bridge, s, slot, descriptor?.Label ?? string.Empty);
     }
 

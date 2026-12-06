@@ -965,7 +965,7 @@ public sealed class BrowserHostTests
     public void BrowserCommandStreamRoundTripsAllBatchableOpcodes()
     {
         var stream = new BrowserCommandStream(initialCapacity: 16);
-        var rp = stream.WriteBeginRenderPass(10, "{\"label\":\"rp\"}");
+        var rp = stream.WriteBeginRenderPass(10, new GpuRenderPassDescriptor { Label = "rp", ColorAttachments = [] }, static _ => 0, static _ => 0);
         Assert.Equal(-1, rp);
         stream.WriteSetPipeline(rp, 20);
         stream.WriteSetBindGroup(rp, 1, 21, [64u, 128u]);
@@ -988,7 +988,7 @@ public sealed class BrowserHostTests
         stream.WriteSetLabel(rp, "renamed");
         stream.WriteEndPass(rp);
 
-        var cp = stream.WriteBeginComputePass(10, "{\"label\":\"cp\"}");
+        var cp = stream.WriteBeginComputePass(10, new GpuComputePassDescriptor { Label = "cp" }, static _ => 0);
         Assert.Equal(-2, cp);
         stream.WriteSetPipeline(cp, 40);
         stream.WriteSetBindGroup(cp, 0, 41, []);
@@ -1011,7 +1011,7 @@ public sealed class BrowserHostTests
         Assert.Equal(BrowserGpuOpcode.BeginRenderPass, decoded[0].Opcode);
         Assert.Equal(-1, decoded[0].Target);
         Assert.Equal(10, decoded[0].HandleA);
-        Assert.Equal("{\"label\":\"rp\"}", decoded[0].Text);
+        Assert.Equal("{\"label\":\"rp\",\"colorAttachments\":[]}", decoded[0].Text);
 
         Assert.Equal(BrowserGpuOpcode.SetBindGroup, decoded[2].Opcode);
         Assert.Equal([64u, 128u], decoded[2].UIntArgs!);
@@ -1044,7 +1044,7 @@ public sealed class BrowserHostTests
 
         stream.Reset();
         Assert.True(stream.IsEmpty);
-        Assert.Equal(-1, stream.WriteBeginRenderPass(10, "{}"));
+        Assert.Equal(-1, stream.WriteBeginComputePass(10, null, static _ => 0));
     }
 
     [Fact]
@@ -1200,6 +1200,141 @@ public sealed class BrowserHostTests
         var bgHandle = Assert.Single(BrowserCommandStream.Decode(bridge.ReplayedCommandBatches[^1]), c => c.Opcode == BrowserGpuOpcode.SetBindGroup).HandleA;
         Assert.DoesNotContain(bgHandle, bridge.ReleasedAtReplay[^1]);
         Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == bgHandle));
+    }
+
+    [Fact]
+    public async Task BrowserPassDescriptorsReachReplayWithEveryAttachmentFieldIntact()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+        using var device = await adapter.RequestDeviceAsync();
+        using var tex = device.CreateTexture(new GpuTextureDescriptor
+        {
+            Size = new GpuExtent3D(4, 4, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        using var color = tex.CreateView(new GpuTextureViewDescriptor { Label = "color" });
+        var colorH = bridge.CreatedTextureViewCalls[^1].ViewHandle;
+        using var resolve = tex.CreateView(new GpuTextureViewDescriptor { Label = "resolve" });
+        var resolveH = bridge.CreatedTextureViewCalls[^1].ViewHandle;
+        using var depth = tex.CreateView(new GpuTextureViewDescriptor { Label = "depth" });
+        var depthH = bridge.CreatedTextureViewCalls[^1].ViewHandle;
+        using var occlusion = device.CreateQuerySet(new GpuQuerySetDescriptor { Type = GpuQueryType.Occlusion, Count = 1 });
+        using var timestamps = device.CreateQuerySet(new GpuQuerySetDescriptor { Type = GpuQueryType.Timestamp, Count = 2 });
+        var (occlusionH, timestampsH) = (bridge.CreatedQuerySetHandles[0], bridge.CreatedQuerySetHandles[1]);
+
+        using var encoder = device.CreateCommandEncoder();
+        encoder.BeginRenderPass(new GpuRenderPassDescriptor
+        {
+            Label = "main \"pass\"",
+            ColorAttachments =
+            [
+                new GpuRenderPassColorAttachment { ClearValue = new GpuColor(1, 1, 1, 1) },
+                new GpuRenderPassColorAttachment
+                {
+                    View = color,
+                    ResolveTarget = resolve,
+                    DepthSlice = 2,
+                    LoadOp = GpuLoadOp.Clear,
+                    StoreOp = GpuStoreOp.Discard,
+                    ClearValue = new GpuColor(0.25, 0.1, 0.75, 1),
+                },
+                new GpuRenderPassColorAttachment { View = color, LoadOp = GpuLoadOp.Load, StoreOp = GpuStoreOp.Store },
+            ],
+            DepthStencilAttachment = new GpuRenderPassDepthStencilAttachment
+            {
+                View = depth,
+                DepthClearValue = 0.1f,
+                DepthLoadOp = GpuLoadOp.Clear,
+                DepthStoreOp = GpuStoreOp.Store,
+                StencilClearValue = 3,
+                StencilReadOnly = true,
+            },
+            OcclusionQuerySet = occlusion,
+            TimestampWrites = new GpuPassTimestampWrites(timestamps, BeginningOfPassWriteIndex: 0),
+        }).End();
+        encoder.BeginRenderPass(new GpuRenderPassDescriptor
+        {
+            ColorAttachments = [],
+            DepthStencilAttachment = new GpuRenderPassDepthStencilAttachment
+            {
+                View = depth,
+                DepthReadOnly = true,
+                StencilLoadOp = GpuLoadOp.Load,
+                StencilStoreOp = GpuStoreOp.Discard,
+            },
+        }).End();
+        encoder.BeginComputePass(new GpuComputePassDescriptor
+        {
+            Label = "cull",
+            TimestampWrites = new GpuPassTimestampWrites(timestamps, EndOfPassWriteIndex: 1),
+        }).End();
+        encoder.BeginComputePass(new GpuComputePassDescriptor()).End();
+        using var cmd = encoder.Finish();
+
+        var begins = BrowserCommandStream.Decode(bridge.ReplayedCommandBatches[^1])
+            .Where(c => c.Opcode is BrowserGpuOpcode.BeginRenderPass or BrowserGpuOpcode.BeginComputePass)
+            .Select(c => c.Text!)
+            .ToArray();
+        Assert.Equal(
+            [
+                $$$"""{"label":"main \u0022pass\u0022","colorAttachments":[null,{"view":{{{colorH}}},"resolveTarget":{{{resolveH}}},"depthSlice":2,"loadOp":"clear","storeOp":"discard","clearValue":{"r":0.25,"g":0.1,"b":0.75,"a":1}},{"view":{{{colorH}}},"loadOp":"load","storeOp":"store"}],"depthStencilAttachment":{"view":{{{depthH}}},"depthClearValue":0.1,"depthLoadOp":"clear","depthStoreOp":"store","depthReadOnly":false,"stencilClearValue":3,"stencilReadOnly":true},"occlusionQuerySet":{{{occlusionH}}},"timestampWrites":{"querySet":{{{timestampsH}}},"beginningOfPassWriteIndex":0}}""",
+                $$$"""{"label":"","colorAttachments":[],"depthStencilAttachment":{"view":{{{depthH}}},"depthReadOnly":true,"stencilClearValue":0,"stencilLoadOp":"load","stencilStoreOp":"discard","stencilReadOnly":false}}""",
+                $$$"""{"label":"cull","timestampWrites":{"querySet":{{{timestampsH}}},"endOfPassWriteIndex":1}}""",
+                "{}",
+            ],
+            begins);
+    }
+
+    [Fact]
+    public async Task BrowserBeginRenderPassOnAWarmEncoderAllocatesOnlyThePassEncoder()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+        using var device = await adapter.RequestDeviceAsync();
+        using var tex = device.CreateTexture(new GpuTextureDescriptor
+        {
+            Size = new GpuExtent3D(4, 4, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        using var view = tex.CreateView();
+        var descriptor = new GpuRenderPassDescriptor
+        {
+            Label = "opaque",
+            ColorAttachments = [new GpuRenderPassColorAttachment { View = view, LoadOp = GpuLoadOp.Clear, StoreOp = GpuStoreOp.Store, ClearValue = new GpuColor(0, 0, 0, 1) }],
+            DepthStencilAttachment = new GpuRenderPassDepthStencilAttachment { View = view, DepthClearValue = 1, DepthLoadOp = GpuLoadOp.Clear, DepthStoreOp = GpuStoreOp.Store },
+        };
+        var compute = new GpuComputePassDescriptor { Label = "cull" };
+        const int Passes = 100;
+        // A previous frame grows the pooled command stream so the measured frame never resizes it.
+        using (var warm = device.CreateCommandEncoder())
+        {
+            for (var i = 0; i < Passes; i++)
+            {
+                warm.BeginRenderPass(descriptor).End();
+                warm.BeginComputePass(compute).End();
+            }
+            using var warmCmd = warm.Finish();
+        }
+
+        using var encoder = device.CreateCommandEncoder();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < Passes; i++)
+        {
+            encoder.BeginRenderPass(descriptor).End();
+            encoder.BeginComputePass(compute).End();
+        }
+        var perPassPair = (GC.GetAllocatedBytesForCurrentThread() - before) / Passes;
+
+        // Two small pass-encoder objects; descriptors go straight into the command stream.
+        Assert.True(perPassPair < 200, $"Allocated {perPassPair} bytes per render+compute pass pair.");
+        using var cmd = encoder.Finish();
     }
 
     [Fact]
@@ -1644,14 +1779,17 @@ public sealed class BrowserHostTests
             PipelineBindGroupLayoutCalls.Add((pipelineHandle, index, bglHandle));
             return bglHandle;
         }
-        public int GpuDeviceCreateQuerySet(int deviceHandle, string type, int count, string label) => _nextHandle++;
+        public List<int> CreatedQuerySetHandles { get; } = [];
+        public int GpuDeviceCreateQuerySet(int deviceHandle, string type, int count, string label)
+        {
+            CreatedQuerySetHandles.Add(_nextHandle);
+            return _nextHandle++;
+        }
         public void GpuQuerySetDestroy(int querySetHandle) { }
         public int GpuDeviceCreateRenderBundleEncoder(int deviceHandle, string descriptorJson) => _nextHandle++;
         public int GpuRbeFinish(int rbeHandle, string label) => _nextHandle++;
 
         public int GpuDeviceCreateCommandEncoder(int deviceHandle, string label) => _nextHandle++;
-        public int GpuEncoderBeginRenderPass(int encoderHandle, string descriptorJson) => _nextHandle++;
-        public int GpuEncoderBeginComputePass(int encoderHandle, string descriptorJson) => _nextHandle++;
         public void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size) { }
         public void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson) { }
         public void GpuEncoderCopyTextureToBuffer(int encoderHandle, string descriptorJson) { }

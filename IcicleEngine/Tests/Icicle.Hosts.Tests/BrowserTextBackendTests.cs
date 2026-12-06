@@ -277,8 +277,6 @@ public sealed class BrowserTextBackendTests
         public int GpuDeviceCreateRenderBundleEncoder(int deviceHandle, string descriptorJson) => throw new NotSupportedException();
         public int GpuRbeFinish(int rbeHandle, string label) => throw new NotSupportedException();
         public int GpuDeviceCreateCommandEncoder(int deviceHandle, string label) => throw new NotSupportedException();
-        public int GpuEncoderBeginRenderPass(int encoderHandle, string descriptorJson) => throw new NotSupportedException();
-        public int GpuEncoderBeginComputePass(int encoderHandle, string descriptorJson) => throw new NotSupportedException();
         public void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size) => throw new NotSupportedException();
         public void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson) => throw new NotSupportedException();
         public void GpuEncoderCopyTextureToBuffer(int encoderHandle, string descriptorJson) => throw new NotSupportedException();
