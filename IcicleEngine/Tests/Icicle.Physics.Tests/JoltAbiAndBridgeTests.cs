@@ -277,6 +277,15 @@ public sealed class JoltAbiAndBridgeTests
         }
     }
 
+    [Fact]
+    public void JoltPhysicsWorld_RejectsABridgeWithAnotherAbiVersion_BeforeCreatingAWorld()
+    {
+        var bridge = new RecordingJoltBridge { VersionValue = JoltAbi.AbiVersion + 1u };
+        var ex = Assert.Throws<InvalidOperationException>(() => new JoltPhysicsWorld(bridge: bridge));
+        Assert.Contains($"expected {JoltAbi.AbiVersion}", ex.Message, StringComparison.Ordinal);
+        Assert.Equal(0, bridge.WorldCreateCalls);
+    }
+
     private sealed class RecordingJoltBridge : IJoltBridge
     {
         private uint _nextBody = 1u;
@@ -284,12 +293,14 @@ public sealed class JoltAbiAndBridgeTests
         public int BodyCreateCalls;
         public int JointMotorUpdateCalls;
         public int JointDestroyCalls;
+        public int WorldCreateCalls;
         public int WorldDestroyCalls;
         public int QueryCalls;
         public (float Target, float MaxForce, uint PositionMode) LastMotorUpdate;
 
-        public uint Version() => JoltAbi.AbiVersion;
-        public uint WorldCreate(uint maxBodies, uint maxBodyPairs, uint maxContactConstraints, int workerThreads, uint velocityIterations, uint positionIterations) => 1u;
+        public uint VersionValue = JoltAbi.AbiVersion;
+        public uint Version() => VersionValue;
+        public uint WorldCreate(uint maxBodies, uint maxBodyPairs, uint maxContactConstraints, int workerThreads, uint velocityIterations, uint positionIterations) { WorldCreateCalls++; return 1u; }
         public void WorldDestroy(uint world) => WorldDestroyCalls++;
         public void WorldSetGravity(uint world, float gx, float gy, float gz) { }
         public uint BodyCreate(uint world, in IjBodyDesc desc, ReadOnlySpan<float> hullVerts, uint hullVertCount) { BodyCreateCalls++; return _nextBody++; }

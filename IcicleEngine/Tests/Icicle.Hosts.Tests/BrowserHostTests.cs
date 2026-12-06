@@ -160,6 +160,18 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public void JoltLoad_LeavesTheAbiVersionCheckToTheManagedPhysicsWorld()
+    {
+        var text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "wwwroot", "icicle-browser.js"), Encoding.UTF8);
+        var start = text.IndexOf("export function joltLoad(", StringComparison.Ordinal);
+        Assert.True(start >= 0, "icicle-browser.js must export joltLoad.");
+        var end = text.IndexOf("\nexport function ", start + 1, StringComparison.Ordinal);
+        var joltLoad = text[start..end];
+        // A second copy of the ABI version here drifts from JoltAbi.AbiVersion and rejects the shipped icicle-jolt.wasm.
+        Assert.DoesNotContain("ij_version", joltLoad, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task BrowserStoragePersistsAndSurfacesLocalStorageFailuresWithoutMemoryFallback()
     {
         var bridge = new FakeBrowserBridge();

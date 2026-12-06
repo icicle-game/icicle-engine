@@ -3116,8 +3116,6 @@ export function joltLoad(wasmUrl) {
       });
       exp = instance.exports;
       if (typeof exp._initialize === "function") exp._initialize();
-      const ver = exp.ij_version() >>> 0;
-      if (ver !== 1) throw new Error(`Unsupported icicle-jolt.wasm ABI version ${ver}; expected 1.`);
       joltExports = exp;
       joltScratch = {};
     } catch (err) {
