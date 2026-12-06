@@ -39,7 +39,7 @@ public static class Game
                     var tx = txCol.Get<TransformData>(i);
                     var delta = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, spins[i].Speed * dt);
                     var cur = new Quaternion(tx.Rotation.X, tx.Rotation.Y, tx.Rotation.Z, tx.Rotation.W);
-                    var next = delta * cur;
+                    var next = Quaternion.Normalize(delta * cur);
                     txCol.Set(i, tx with { Rotation = new Vector4(next.X, next.Y, next.Z, next.W) });
                 }
             });
