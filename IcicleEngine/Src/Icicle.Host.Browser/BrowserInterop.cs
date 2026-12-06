@@ -407,16 +407,16 @@ public static partial class BrowserInterop
 
     // Storage
     [JSImport("storageGet", ModuleName)]
-    public static partial string? StorageGet(string key);
+    public static partial Task<string?> StorageGetAsync(string key);
 
     [JSImport("storageSet", ModuleName)]
-    public static partial void StorageSet(string key, string value);
+    public static partial Task StorageSetAsync(string key, string value);
 
     [JSImport("storageRemove", ModuleName)]
-    public static partial void StorageRemove(string key);
+    public static partial Task StorageRemoveAsync(string key);
 
     [JSImport("storageKeys", ModuleName)]
-    public static partial string StorageKeys(string prefix);
+    public static partial Task<string> StorageKeysAsync(string prefix);
 
     // HTTP Fetch
     [JSImport("fetchBegin", ModuleName)]
@@ -767,10 +767,10 @@ public static partial class BrowserInterop
         public void AudioResume(int audioId) => BrowserInterop.AudioResume(audioId);
         public void AudioDispose(int audioId) => BrowserInterop.AudioDispose(audioId);
 
-        public string? StorageGet(string key) => BrowserInterop.StorageGet(key);
-        public void StorageSet(string key, string value) => BrowserInterop.StorageSet(key, value);
-        public void StorageRemove(string key) => BrowserInterop.StorageRemove(key);
-        public string StorageKeysJson(string prefix) => BrowserInterop.StorageKeys(prefix);
+        public Task<string?> StorageGetAsync(string key) => BrowserInterop.StorageGetAsync(key);
+        public Task StorageSetAsync(string key, string value) => BrowserInterop.StorageSetAsync(key, value);
+        public Task StorageRemoveAsync(string key) => BrowserInterop.StorageRemoveAsync(key);
+        public Task<string> StorageKeysJsonAsync(string prefix) => BrowserInterop.StorageKeysAsync(prefix);
 
         public async Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default)
         {

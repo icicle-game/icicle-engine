@@ -2577,36 +2577,91 @@ export function audioDispose(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Storage Bridge (localStorage with "icicle.save:" prefix; failures throw to the caller)
+// Storage Bridge (localStorage with "icicle.save:" prefix; failures reject to the caller)
+// A Dedicated Worker has no localStorage: it posts "icicle:storage" requests to the page, which answers
+// them from its own localStorage via serveWorkerStorage.
 // ---------------------------------------------------------------------------
 
-function localStorageOrThrow() {
+const storageInWorker =
+  typeof globalThis.WorkerGlobalScope === "function" && globalThis instanceof globalThis.WorkerGlobalScope;
+let storageReplies = null;
+let nextStorageRequest = 1;
+
+function storageLocal(op, key, value) {
   const ls = globalThis.localStorage;
   if (!ls) throw new Error("localStorage is unavailable");
-  return ls;
+  switch (op) {
+    case "get":
+      return ls.getItem(`${STORAGE_PREFIX}${key}`);
+    case "set":
+      ls.setItem(`${STORAGE_PREFIX}${key}`, value);
+      return null;
+    case "remove":
+      ls.removeItem(`${STORAGE_PREFIX}${key}`);
+      return null;
+    case "keys": {
+      const fullPrefix = `${STORAGE_PREFIX}${key}`;
+      const out = [];
+      for (let i = 0; i < ls.length; i++) {
+        const k = ls.key(i);
+        if (k && k.startsWith(fullPrefix)) out.push(k.slice(STORAGE_PREFIX.length));
+      }
+      return JSON.stringify(out.sort());
+    }
+  }
+  throw new Error(`Unknown storage operation "${op}".`);
+}
+
+function storageCall(op, key, value) {
+  if (!storageInWorker) return new Promise((resolve) => resolve(storageLocal(op, key, value)));
+  if (!storageReplies) {
+    storageReplies = new Map();
+    globalThis.addEventListener("message", (ev) => {
+      const data = ev?.data;
+      if (data?.type !== "icicle:storage-result") return;
+      const pending = storageReplies.get(data.id);
+      if (!pending) return;
+      storageReplies.delete(data.id);
+      if (data.ok) pending.resolve(data.value);
+      else pending.reject(new Error(data.error));
+    });
+  }
+  const id = nextStorageRequest++;
+  return new Promise((resolve, reject) => {
+    storageReplies.set(id, { resolve, reject });
+    globalThis.postMessage({ type: "icicle:storage", id, op, key, value });
+  });
 }
 
 export function storageGet(key) {
-  return localStorageOrThrow().getItem(`${STORAGE_PREFIX}${key}`);
+  return storageCall("get", key);
 }
 
 export function storageSet(key, value) {
-  localStorageOrThrow().setItem(`${STORAGE_PREFIX}${key}`, value);
+  return storageCall("set", key, value);
 }
 
 export function storageRemove(key) {
-  localStorageOrThrow().removeItem(`${STORAGE_PREFIX}${key}`);
+  return storageCall("remove", key);
 }
 
 export function storageKeys(prefix) {
-  const ls = localStorageOrThrow();
-  const fullPrefix = `${STORAGE_PREFIX}${prefix}`;
-  const out = [];
-  for (let i = 0; i < ls.length; i++) {
-    const k = ls.key(i);
-    if (k && k.startsWith(fullPrefix)) out.push(k.slice(STORAGE_PREFIX.length));
-  }
-  return JSON.stringify(out.sort());
+  return storageCall("keys", prefix);
+}
+
+/** Answers a Dedicated Worker's "icicle:storage" requests from this page's localStorage. */
+export function serveWorkerStorage(worker) {
+  worker.addEventListener("message", (ev) => {
+    const data = ev?.data;
+    if (data?.type !== "icicle:storage") return;
+    try {
+      const value = storageLocal(data.op, data.key, data.value);
+      worker.postMessage({ type: "icicle:storage-result", id: data.id, ok: true, value });
+    } catch (err) {
+      const error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      worker.postMessage({ type: "icicle:storage-result", id: data.id, ok: false, error });
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------

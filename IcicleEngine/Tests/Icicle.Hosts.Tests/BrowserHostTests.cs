@@ -1786,23 +1786,26 @@ public sealed class BrowserHostTests
         public void AudioResume(int audioId) { }
         public void AudioDispose(int audioId) { }
 
-        public string? StorageGet(string key) =>
-            ThrowOnStorage ? throw new InvalidOperationException("SecurityError") : Store.GetValueOrDefault(key);
-        public void StorageSet(string key, string value)
+        // Rejected promises: localStorage failures arrive asynchronously, as they do when a worker forwards them.
+        public Task<string?> StorageGetAsync(string key) =>
+            ThrowOnStorage ? Task.FromException<string?>(new InvalidOperationException("SecurityError")) : Task.FromResult(Store.GetValueOrDefault(key));
+        public Task StorageSetAsync(string key, string value)
         {
-            if (ThrowOnStorage) throw new InvalidOperationException("QuotaExceededError");
+            if (ThrowOnStorage) return Task.FromException(new InvalidOperationException("QuotaExceededError"));
             Store[key] = value;
+            return Task.CompletedTask;
         }
-        public void StorageRemove(string key)
+        public Task StorageRemoveAsync(string key)
         {
-            if (ThrowOnStorage) throw new InvalidOperationException("SecurityError");
+            if (ThrowOnStorage) return Task.FromException(new InvalidOperationException("SecurityError"));
             Store.Remove(key);
+            return Task.CompletedTask;
         }
-        public string StorageKeysJson(string prefix)
+        public Task<string> StorageKeysJsonAsync(string prefix)
         {
-            if (ThrowOnStorage) throw new InvalidOperationException("SecurityError");
-            return JsonUtil.ToCompactJson(JsonUtil.StringArray(
-                Store.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).OrderBy(k => k, StringComparer.Ordinal)));
+            if (ThrowOnStorage) return Task.FromException<string>(new InvalidOperationException("SecurityError"));
+            return Task.FromResult(JsonUtil.ToCompactJson(JsonUtil.StringArray(
+                Store.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).OrderBy(k => k, StringComparer.Ordinal))));
         }
 
         public bool SupportRange { get; set; }

@@ -620,6 +620,9 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Contains("icicle:error", mainJs);
         Assert.DoesNotContain("import { dotnet }", mainJs);
         Assert.Contains("import.meta.resolve('./_framework/dotnet.js')", mainJs);
+        // The worker has no localStorage: the page answers its storage requests.
+        Assert.Contains("import { serveWorkerStorage } from './icicle-browser.js';", mainJs);
+        Assert.Contains("serveWorkerStorage(worker);", mainJs);
 
         var workerJs = await File.ReadAllTextAsync(workerJsPath);
         Assert.Contains("./icicle-browser.js", workerJs);

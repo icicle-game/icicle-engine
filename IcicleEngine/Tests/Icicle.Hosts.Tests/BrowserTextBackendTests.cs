@@ -341,10 +341,10 @@ public sealed class BrowserTextBackendTests
         public void AudioSetListener(int audioId, float px, float py, float pz, float fx, float fy, float fz, float ux, float uy, float uz, float gain) => throw new NotSupportedException();
         public void AudioResume(int audioId) => throw new NotSupportedException();
         public void AudioDispose(int audioId) => throw new NotSupportedException();
-        public string? StorageGet(string key) => throw new NotSupportedException();
-        public void StorageSet(string key, string value) => throw new NotSupportedException();
-        public void StorageRemove(string key) => throw new NotSupportedException();
-        public string StorageKeysJson(string prefix) => throw new NotSupportedException();
+        public Task<string?> StorageGetAsync(string key) => throw new NotSupportedException();
+        public Task StorageSetAsync(string key, string value) => throw new NotSupportedException();
+        public Task StorageRemoveAsync(string key) => throw new NotSupportedException();
+        public Task<string> StorageKeysJsonAsync(string prefix) => throw new NotSupportedException();
         public Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public int RelayConnect(string url, Action<string> onMessage, Action<string> onState) => throw new NotSupportedException();
         public bool RelaySend(int relayId, string json) => throw new NotSupportedException();

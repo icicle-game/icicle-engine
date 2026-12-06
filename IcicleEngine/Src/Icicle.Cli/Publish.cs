@@ -1063,6 +1063,8 @@ public static partial class Publish
         if (threads)
         {
             return """
+                import { serveWorkerStorage } from './icicle-browser.js';
+
                 const errorBox = document.querySelector('#error');
                 const showError = (message) => {
                   if (!(errorBox instanceof HTMLElement)) return;
@@ -1096,6 +1098,7 @@ public static partial class Publish
                   const offscreen = canvas.transferControlToOffscreen();
 
                   const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+                  serveWorkerStorage(worker);
                   worker.addEventListener('message', (ev) => {
                     const data = ev.data;
                     if (data && data.type === 'icicle:error') {

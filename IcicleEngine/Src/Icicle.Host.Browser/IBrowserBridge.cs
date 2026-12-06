@@ -184,10 +184,10 @@ public interface IBrowserBridge
     void AudioResume(int audioId);
     void AudioDispose(int audioId);
 
-    string? StorageGet(string key);
-    void StorageSet(string key, string value);
-    void StorageRemove(string key);
-    string StorageKeysJson(string prefix);
+    Task<string?> StorageGetAsync(string key);
+    Task StorageSetAsync(string key, string value);
+    Task StorageRemoveAsync(string key);
+    Task<string> StorageKeysJsonAsync(string prefix);
 
     Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default);
     Task<BrowserFetchResult> FetchRangeAsync(

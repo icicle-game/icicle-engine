@@ -4,8 +4,9 @@ using Icicle.Core;
 namespace Icicle.Host.Browser;
 
 /// <summary>
-/// <see cref="IHostStorage"/> backed by browser <c>localStorage</c> (<c>icicle.save:</c> prefix).
-/// Any storage failure (blocked, unavailable, quota exceeded) surfaces as an <see cref="IOException"/>.
+/// <see cref="IHostStorage"/> backed by browser <c>localStorage</c> (<c>icicle.save:</c> prefix); a Dedicated Worker
+/// reaches the page's <c>localStorage</c> through the page. Any storage failure (blocked, unavailable, quota
+/// exceeded) surfaces as an <see cref="IOException"/>.
 /// </summary>
 public sealed class BrowserStorage : IHostStorage
 {
@@ -21,11 +22,11 @@ public sealed class BrowserStorage : IHostStorage
 
     public string Backend => "localStorage";
 
-    public ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
+    public async ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
     {
         try
         {
-            return ValueTask.FromResult(_bridge.StorageGet(key));
+            return await _bridge.StorageGetAsync(key).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -33,38 +34,36 @@ public sealed class BrowserStorage : IHostStorage
         }
     }
 
-    public ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
+    public async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
     {
         try
         {
-            _bridge.StorageSet(key, value);
+            await _bridge.StorageSetAsync(key, value).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             throw new IOException($"Browser storage write failed for key '{key}': {ex.Message}", ex);
         }
-        return ValueTask.CompletedTask;
     }
 
-    public ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
+    public async ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
         try
         {
-            _bridge.StorageRemove(key);
+            await _bridge.StorageRemoveAsync(key).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             throw new IOException($"Browser storage remove failed for key '{key}': {ex.Message}", ex);
         }
-        return ValueTask.CompletedTask;
     }
 
-    public ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<string>> KeysAsync(string prefix = "", CancellationToken cancellationToken = default)
     {
         string json;
         try
         {
-            json = _bridge.StorageKeysJson(prefix);
+            json = await _bridge.StorageKeysJsonAsync(prefix).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -75,6 +74,6 @@ public sealed class BrowserStorage : IHostStorage
         using var doc = JsonDocument.Parse(json);
         foreach (var item in doc.RootElement.EnumerateArray())
             keys.Add(item.GetString()!);
-        return ValueTask.FromResult<IReadOnlyList<string>>([.. keys]);
+        return [.. keys];
     }
 }
