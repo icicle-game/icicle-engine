@@ -39,13 +39,9 @@ internal static unsafe partial class NativeJoltBindings
     private static nint LoadLibrary()
     {
         var fileName = NativeLibSearch.PlatformFileName(LibraryName);
-        var fromEnv = Environment.GetEnvironmentVariable(EnvVar);
-        if (!string.IsNullOrEmpty(fromEnv))
-        {
-            var envPath = Directory.Exists(fromEnv) ? Path.Combine(fromEnv, fileName) : fromEnv;
-            if (File.Exists(envPath) && NativeLibrary.TryLoad(envPath, out var envHandle))
-                return envHandle;
-        }
+        var fromEnv = NativeLibSearch.EnvOverridePath(LibraryName, EnvVar);
+        if (fromEnv is not null)
+            return NativeLibrary.Load(fromEnv);
 
         var baseDir = AppContext.BaseDirectory;
         var besideExe = Path.Combine(baseDir, fileName);
