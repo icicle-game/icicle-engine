@@ -1209,7 +1209,12 @@ public static class EditorPlugin
             RebuildShell();
         }
 
-        private void RebuildShell() => _ui?.Tree.Invalidate();
+        // The Editor App steps only on demand, so an invalidation from a continuation off the frame asks for the frame that draws it.
+        private void RebuildShell()
+        {
+            _ui?.Tree.Invalidate();
+            RequestFrame();
+        }
 
         private Action PanelRebuild(params string[] ids) => () =>
         {
@@ -1541,22 +1546,26 @@ public static class EditorPlugin
             return saved;
         }
 
-        // Toasts and receipts also come from command continuations off the frame thread, so they ask for their frame.
-        private void AddToast(EditorToast given)
+        private void AddToast(EditorToast given) => OnPump(() =>
         {
             _feedback.Toast(given);
             _toLog.Add(given);
             RebuildShell();
-            RequestFrame();
-        }
+        });
 
-        private void SetStatus(Func<MessageCatalog, string> receipt)
+        private void SetStatus(Func<MessageCatalog, string> receipt) => OnPump(() =>
         {
             _feedback.Status(receipt);
             _receiptId++;
             _receiptAt = Now();
             RebuildShell();
-            RequestFrame();
+        });
+
+        // Toasts and receipts also come from command continuations off the frame thread; those reach the shell through the pump.
+        private void OnPump(Action write)
+        {
+            if (EditorTaskPump.Current == _pump) write();
+            else _pump.Post(write);
         }
 
         private IReadOnlyList<MenuEntry> MainMenuEntries() =>
