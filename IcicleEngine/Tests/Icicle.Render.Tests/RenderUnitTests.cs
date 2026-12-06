@@ -159,17 +159,32 @@ public sealed class RenderUnitTests
     [InlineData(new[] { -1 })]
     public void BakedMeshCodecRejectsStreamingPageDependingOnItselfOrALaterPage(int[] page1Deps)
     {
+        var header = System.Text.Encoding.UTF8.GetBytes(
+            $$$"""{"streaming":{"pages":[{"deps":[]},{"deps":[{{{string.Join(",", page1Deps)}}}]},{"deps":[0,1]}]}}""");
+        var bytes = new byte[header.Length + 8];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)header.Length);
+        header.CopyTo(bytes.AsSpan(4));
+
+        var ex = Assert.Throws<InvalidDataException>(() => BakedMeshCodec.Decode(bytes));
+        Assert.Contains("page 1", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(new[] { 1 })]
+    [InlineData(new[] { 2 })]
+    [InlineData(new[] { -1 })]
+    public void BakedMeshStreamingRejectsPageDependingOnItselfOrALaterPage(int[] page1Deps)
+    {
         static BakedMeshPageMeta Page(int clusterOffset, int[] deps) => new()
         {
             Section = 0, ClusterOffset = clusterOffset, ClusterCount = 1, VertexCount = 3, Deps = deps, ChunkId = $"p{clusterOffset}",
         };
-        var baked = BakedMesh.FromMeshData(Primitives.CreateBox()) with
-        {
-            Streaming = new BakedMeshStreaming([Page(0, []), Page(1, page1Deps), Page(2, [0, 1])]),
-        };
+        BakedMeshPageMeta[] pages = [Page(0, []), Page(1, page1Deps), Page(2, [0, 1])];
+        BakedMeshPageMeta[] valid = [Page(0, []), Page(1, [0]), Page(2, [0, 1])];
 
-        var ex = Assert.Throws<InvalidDataException>(() => BakedMeshCodec.Decode(BakedMeshCodec.Encode(baked)));
+        var ex = Assert.Throws<ArgumentException>(() => new BakedMeshStreaming(pages));
         Assert.Contains("page 1", ex.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => new BakedMeshStreaming(valid) with { Pages = pages });
     }
 
     [Fact]
@@ -190,6 +205,24 @@ public sealed class RenderUnitTests
         Assert.True(allocated < 1 << 20, $"allocated {allocated} bytes");
         Assert.IsType<InvalidDataException>(mesh);
         Assert.IsType<InvalidDataException>(page);
+    }
+
+    [Theory]
+    [InlineData(600000000)]
+    [InlineData(100000)]
+    [InlineData(-8)]
+    public void BakedMeshCodecRejectsSkippedStreamOutsideThePayload(int length)
+    {
+        var header = System.Text.Encoding.UTF8.GetBytes(
+            $$$"""{"unknown":{"$stream":"Float32Array","length":{{{length}}}},"positions":{"$stream":"Float32Array","length":0}}""");
+        var bytes = new byte[256];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)header.Length);
+        header.CopyTo(bytes.AsSpan(4));
+
+        var mesh = Assert.IsType<InvalidDataException>(Record.Exception(() => BakedMeshCodec.Decode(bytes)));
+        var page = Assert.IsType<InvalidDataException>(Record.Exception(() => BakedMeshCodec.DecodePage(bytes)));
+        Assert.Contains("runs past the end of the payload", mesh.Message, StringComparison.Ordinal);
+        Assert.Contains("runs past the end of the payload", page.Message, StringComparison.Ordinal);
     }
 
     [Fact]

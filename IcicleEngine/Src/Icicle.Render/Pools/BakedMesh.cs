@@ -52,8 +52,31 @@ public sealed record BakedMeshPageMeta
     public required string ChunkId { get; init; }
 }
 
-/// <summary>Streaming page layout of a multi-page <see cref="BakedMesh"/>; Page 0 is inline and pinned.</summary>
-public sealed record BakedMeshStreaming(IReadOnlyList<BakedMeshPageMeta> Pages);
+/// <summary>
+/// Streaming page layout of a multi-page <see cref="BakedMesh"/>; Page 0 is inline and pinned.
+/// Each page depends only on earlier pages, so dependency walks always terminate.
+/// </summary>
+public sealed record BakedMeshStreaming
+{
+    public BakedMeshStreaming(IReadOnlyList<BakedMeshPageMeta> pages) => Pages = pages;
+
+    public IReadOnlyList<BakedMeshPageMeta> Pages
+    {
+        get;
+        init
+        {
+            for (var i = 0; i < value.Count; i++)
+            {
+                foreach (var dep in value[i].Deps)
+                {
+                    if ((uint)dep >= (uint)i)
+                        throw new ArgumentException($"Streaming page {i} depends on page {dep}; a page may depend only on earlier pages.", nameof(Pages));
+                }
+            }
+            field = value;
+        }
+    }
+}
 
 /// <summary>Binary payload of one on-demand streamed geometry page (<c>localPage &gt;= 1</c>).</summary>
 public sealed record BakedMeshPage
@@ -583,7 +606,10 @@ public static class BakedMeshCodec
                 StreamKind.Uint8 => 1,
                 _ => throw new InvalidDataException("Unknown baked mesh stream type."),
             };
-            _offset += Pad4(checked(length * elemBytes));
+            var byteLen = (long)length * elemBytes;
+            if (length < 0 || byteLen > _bytes.Length - _offset)
+                throw new InvalidDataException($"Baked mesh stream of {length} elements runs past the end of the payload.");
+            _offset += Pad4((int)byteLen);
         }
     }
 
