@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render;
@@ -596,6 +595,19 @@ fn tap(uv: vec2f) -> vec4f {
         }
     }
 
+    // The white fallback group borrows the shared white view, so View is null for it.
+    private sealed class ImageGroupEntry(IGpuTextureView? view, IGpuBindGroup group)
+    {
+        public IGpuBindGroup Group { get; } = group;
+        public bool Drawn { get; set; } = true;
+
+        public void Dispose()
+        {
+            Group.Dispose();
+            view?.Dispose();
+        }
+    }
+
     private sealed class ViewBuffers(
         IGpuBuffer uniforms,
         IGpuBuffer instances,
@@ -627,7 +639,7 @@ fn tap(uv: vec2f) -> vec4f {
     private readonly UiImageCache _images;
     private readonly HashSet<string> _seenThisFrame = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ViewBuffers> _perView = new(StringComparer.Ordinal);
-    private readonly ConditionalWeakTable<IGpuTexture, IGpuBindGroup> _imageGroups = new();
+    private readonly Dictionary<IGpuTexture, ImageGroupEntry> _imageGroups = new(ReferenceEqualityComparer.Instance);
 
     private readonly IGpuSampler _sampler;
     private readonly IGpuSampler _nearestSampler;
@@ -801,6 +813,11 @@ fn tap(uv: vec2f) -> vec4f {
         {
             Release(id);
         }
+        foreach (var entry in _imageGroups.Values)
+        {
+            entry.Dispose();
+        }
+        _imageGroups.Clear();
         _whiteView.Dispose();
         _whiteTex.Destroy();
         _images.Dispose();
@@ -828,11 +845,18 @@ fn tap(uv: vec2f) -> vec4f {
     private IGpuBindGroup ImageGroup(IGpuTexture? texture)
     {
         var key = texture ?? _whiteTex;
-        return _imageGroups.GetValue(key, k => _device.CreateBindGroup(new GpuBindGroupDescriptor
+        if (!_imageGroups.TryGetValue(key, out var entry))
         {
-            Layout = _imageLayout,
-            Entries = [GpuBindGroupEntry.FromTextureView(0, ReferenceEquals(k, _whiteTex) ? _whiteView : k.CreateView())],
-        }));
+            var view = ReferenceEquals(key, _whiteTex) ? null : key.CreateView();
+            entry = new ImageGroupEntry(view, _device.CreateBindGroup(new GpuBindGroupDescriptor
+            {
+                Layout = _imageLayout,
+                Entries = [GpuBindGroupEntry.FromTextureView(0, view ?? _whiteView)],
+            }));
+            _imageGroups[key] = entry;
+        }
+        entry.Drawn = true;
+        return entry.Group;
     }
 
     private CachedPipeline<IGpuRenderPipeline> UiPipelineFor(GpuTextureFormat format)
@@ -915,9 +939,19 @@ fn tap(uv: vec2f) -> vec4f {
         buffers.Group?.Dispose();
     }
 
-    // Ends a frame, releasing the buffers of the views that drew no UI in it.
+    // Ends a frame, releasing the buffers of the views that drew no UI in it and the image
+    // bind groups of textures no batch drew (a replaced texture is never drawn again).
     private void EndFrame()
     {
+        foreach (var (texture, entry) in _imageGroups)
+        {
+            if (!entry.Drawn)
+            {
+                entry.Dispose();
+                _imageGroups.Remove(texture);
+            }
+            entry.Drawn = false;
+        }
         _images.EndFrame();
         _atlas.NextFrame();
         _seenThisFrame.Clear();

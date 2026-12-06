@@ -590,6 +590,102 @@ public sealed class UiRendererGpuTests
     }
 
     [Fact]
+    public async Task ImageBindGroupsAreReleasedWhenTheirTextureIsReplacedAndOnDestroy()
+    {
+        const int width = 32;
+        const int height = 32;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var device = new CountingDevice(native.Device);
+        using var session = GpuSession.CreateBorrowed(device);
+        var validationErrors = new List<string>();
+        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
+
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine);
+
+        var images = new List<IGpuTexture>();
+        IGpuTexture NewImage()
+        {
+            var tex = session.CreateTexture(new GpuTextureDescriptor
+            {
+                Label = $"test.image.{images.Count}",
+                Size = new GpuExtent3D(4, 4, 1),
+                Format = GpuTextureFormat.Rgba8Unorm,
+                Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.CopyDst,
+            });
+            images.Add(tex);
+            return tex;
+        }
+        var current = NewImage();
+        var tree = new UiTree(_ => new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100) },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "img",
+                    Style = new UiStyle { Width = DimensionValue.Px(16), Height = DimensionValue.Px(16) },
+                    Image = new UiImage(UiImageSource.FromTexture(current)),
+                },
+            ],
+        }, width, height);
+        var surface = new UiSurface(tree);
+        var liveBeforeRenderer = device.LiveBindGroups;
+        var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [renderer.Feature] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.image.groups.target",
+            Size = new GpuExtent3D(width, height, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc | GpuTextureUsage.CopyDst,
+        });
+
+        try
+        {
+            var view = MakeHudView(target).ToRenderView();
+            graph.Render([view]);
+            await session.Pipelines.ReadyAsync();
+            graph.Render([view]);
+            var liveAfterFirstSwap = -1;
+
+            for (var frame = 0; frame < 10; frame++)
+            {
+                // A resized Window Texture arrives as a new texture object.
+                current = NewImage();
+                tree.Invalidate();
+                graph.Render([view]);
+                if (frame == 0)
+                {
+                    liveAfterFirstSwap = device.LiveBindGroups;
+                }
+            }
+
+            Assert.Equal(liveAfterFirstSwap, device.LiveBindGroups);
+            renderer.Destroy();
+            Assert.Equal(liveBeforeRenderer, device.LiveBindGroups);
+            Assert.Empty(validationErrors);
+        }
+        finally
+        {
+            renderer.Destroy();
+            target.Destroy();
+            foreach (var tex in images)
+            {
+                tex.Destroy();
+            }
+        }
+    }
+
+    [Fact]
     public async Task SeparateOutputAndPublishOverlayCompositePremultipliedOverTarget()
     {
         const int width = 96;
