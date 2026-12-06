@@ -117,13 +117,10 @@ public sealed class CliProjectSession : IProjectSession
         return new UserPreferenceStoreAdapter(new UserPreferenceStore(dir), allowWatch, ignoreSettings);
     }
 
-    /// <summary>Returns the normalized full path.</summary>
-    public static string ResolveRealPath(string path) => Path.GetFullPath(path);
-
     public async Task<EditorOpenedProject> OpenAsync(string dir)
     {
         ArgumentException.ThrowIfNullOrEmpty(dir);
-        var root = ResolveRealPath(Expand(dir));
+        var root = Path.GetFullPath(Expand(dir));
         var before = _host.Project?.Root;
         try
         {

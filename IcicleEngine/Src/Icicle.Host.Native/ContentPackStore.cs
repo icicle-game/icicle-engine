@@ -411,7 +411,7 @@ public static class ContentPackStore
                 fullBundle,
                 async path => Encoding.UTF8.GetString(await bundleFs.ReadAsync(path, cancellationToken).ConfigureAwait(false)),
                 baked: true,
-                packedManifest: packSet.MergedManifest).ConfigureAwait(false);
+                readPackedManifest: () => Task.FromResult<AssetManifest?>(packSet.MergedManifest)).ConfigureAwait(false);
             var startScene = await opened.GetStartScenePathAsync().ConfigureAwait(false);
             return new OpenedContentBundle(opened, packSet, game, loadedGame, primarySource, sources, startScene);
         }

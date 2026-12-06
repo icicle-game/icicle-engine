@@ -21,14 +21,14 @@ public sealed class LoadedSplitGame(IPlugin plugin, AssemblyLoadContext context,
     }
 }
 
-/// <summary>Loads verified pure-IL customer assemblies from in-memory streams for split-mode published hosts.</summary>
+/// <summary>Loads customer assemblies from in-memory streams for split-mode published hosts.</summary>
 public static class SplitGameLoader
 {
     private sealed class MemorySplitLoadContext(
         IReadOnlyDictionary<string, byte[]> bySimpleName,
         string name) : AssemblyLoadContext(name, isCollectible: true)
     {
-        [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Split-mode hosts disable trimming and retain engine APIs for verified pure-IL customer assemblies.")]
+        [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Split-mode hosts disable trimming and retain engine APIs for customer assemblies.")]
         protected override Assembly? Load(AssemblyName assemblyName)
         {
             var simple = assemblyName.Name;
@@ -100,7 +100,7 @@ public static class SplitGameLoader
         return true;
     }
 
-    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Entry type resides in an unstripped pure-IL customer assembly.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2070", Justification = "Entry type resides in an unstripped customer assembly.")]
     [UnconditionalSuppressMessage("Trimming", "IL2067", Justification = "Entry type constructor is invoked only in split-mode hosts.")]
     private static IPlugin InstantiateEntry(Type type, string member)
     {

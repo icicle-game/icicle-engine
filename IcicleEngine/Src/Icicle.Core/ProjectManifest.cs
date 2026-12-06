@@ -266,7 +266,7 @@ public static class ProjectManifestCodec
         Func<string, Task<string>> read,
         bool baked = true,
         Func<IReadOnlyList<string>, IReadOnlyList<string>, Task<IEnumerable<(string Path, string Id)>>>? ids = null,
-        AssetManifest? packedManifest = null)
+        Func<Task<AssetManifest?>>? readPackedManifest = null)
     {
         IcicleError Bad(string what, string file, Exception e, string hint) =>
             new(IcicleErrorCodes.InvalidInput, $"Cannot read the {what} \"{root.TrimEnd('/')}/{file}\": {e.Message}", hint: hint);
@@ -276,21 +276,20 @@ public static class ProjectManifestCodec
         catch (Exception ex) { throw Bad("Project Manifest", FileName, ex, NoProjectManifestHint); }
 
         var manifest = FromToml(text);
-        AssetManifest? packed = packedManifest;
-        if (packed is null)
+        AssetManifest? packed = null;
+        try
         {
-            try
-            {
-                packed = AssetManifest.Parse(await read(AssetManifest.ManifestRelativePath).ConfigureAwait(false));
-            }
-            catch (NotFoundError)
-            {
-                // No packaged content output; run from source.
-            }
-            catch (Exception ex) when (baked)
-            {
-                throw Bad("Asset Manifest", AssetManifest.ManifestRelativePath, ex, "Run bake again to write it anew.");
-            }
+            packed = readPackedManifest is not null
+                ? await readPackedManifest().ConfigureAwait(false)
+                : AssetManifest.Parse(await read(AssetManifest.ManifestRelativePath).ConfigureAwait(false));
+        }
+        catch (NotFoundError)
+        {
+            // No packaged content output; run from source.
+        }
+        catch (Exception ex) when (baked)
+        {
+            throw Bad("Asset Manifest", AssetManifest.ManifestRelativePath, ex, "Run bake again to write it anew.");
         }
 
         return new OpenedProject(root, manifest, packed, baked && packed is not null, read, ids);

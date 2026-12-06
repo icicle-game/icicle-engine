@@ -370,7 +370,7 @@ public sealed class MemoryAssetSource : IAssetSource
     }
 }
 
-/// <summary>Metadata for a pure-IL customer assembly packaged alongside assets in <c>content/</c>.</summary>
+/// <summary>Metadata for a customer assembly packaged alongside assets in <c>content/</c>.</summary>
 public sealed record ContentAssemblyEntry(string File, string Sha256, long Bytes);
 
 /// <summary>Entry point inside a split-mode customer assembly implementing <see cref="IPlugin"/>.</summary>

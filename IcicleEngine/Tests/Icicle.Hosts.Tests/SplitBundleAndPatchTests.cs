@@ -18,7 +18,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         catch { }
     }
 
-    private static byte[] CompilePureIl(string assemblyName, string source, params (string Name, byte[] Bytes)[] extraRefs)
+    private static byte[] CompileAssembly(string assemblyName, string source, params (string Name, byte[] Bytes)[] extraRefs)
     {
 #pragma warning disable IL3000
         var refs = new List<MetadataReference>
@@ -64,8 +64,8 @@ public sealed class SplitBundleAndPatchTests : IDisposable
     [Fact]
     public void SplitGameLoaderResolvesMultiAssembly()
     {
-        var helper = CompilePureIl("Demo.Helper", "namespace Demo; public static class H { public static string Tag() => \"-helper\"; }");
-        var game = CompilePureIl("Demo.Game", MakeGameSource("multi", "H.Tag()"), ("Demo.Helper", helper));
+        var helper = CompileAssembly("Demo.Helper", "namespace Demo; public static class H { public static string Tag() => \"-helper\"; }");
+        var game = CompileAssembly("Demo.Game", MakeGameSource("multi", "H.Tag()"), ("Demo.Helper", helper));
         var map = new Dictionary<string, byte[]>
         {
             ["Demo.Helper.dll"] = helper,
@@ -102,7 +102,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         Assert.Equal(".ctor", target.Member);
         Assert.Equal("new global::Demo.Sub.Outer.Inner()", target.Expr);
 
-        var dllNested = CompilePureIl("Nested.Game", File.ReadAllText(nestedFile));
+        var dllNested = CompileAssembly("Nested.Game", File.ReadAllText(nestedFile));
         using (var loaded = SplitGameLoader.Load(
             new Dictionary<string, byte[]> { ["Nested.Game.dll"] = dllNested },
             new ContentGameEntry("Nested.Game.dll", target.ReflectionType, target.Member)))
@@ -123,7 +123,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         Assert.Equal("InternalGame", mTarget.ReflectionType);
         Assert.Equal("CreatePlugin", mTarget.Member);
 
-        var dllMethod = CompilePureIl("Method.Game", File.ReadAllText(internalMethodFile));
+        var dllMethod = CompileAssembly("Method.Game", File.ReadAllText(internalMethodFile));
         using (var loaded = SplitGameLoader.Load(
             new Dictionary<string, byte[]> { ["Method.Game.dll"] = dllMethod },
             new ContentGameEntry("Method.Game.dll", mTarget.ReflectionType, mTarget.Member)))

@@ -546,7 +546,7 @@ public static partial class Publish
         return sb.ToString();
     }
 
-    /// <summary>Generates the pure-IL customer game library <c>.csproj</c> (<c>&lt;Name&gt;.Game.dll</c>) for desktop split mode.</summary>
+    /// <summary>Generates the customer game library <c>.csproj</c> (<c>&lt;Name&gt;.Game.dll</c>) for desktop split mode.</summary>
     public static string GenerateDesktopSplitGameCsproj(
         string assemblyName,
         string repoRoot,

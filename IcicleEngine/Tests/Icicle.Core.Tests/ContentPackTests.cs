@@ -251,6 +251,9 @@ public sealed class ContentPackTests
         Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"assemblies":123}"""));
         Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"deleted":"not-array"}"""));
         Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"game":42}"""));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse($"{{\"format\":\"icicle.assetManifest@1\",\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"../evil.dll\":{{\"file\":\"a.bin\",\"sha256\":\"{hashA}\",\"bytes\":10}}}}}}"));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"assemblies":{"Game.dll":{"file":"a.bin","sha256":"not-hex","bytes":10}}}"""));
+        Assert.Throws<FormatException>(() => AssetManifest.Parse($"{{\"format\":\"icicle.assetManifest@1\",\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"Game.dll\":{{\"file\":\"a.bin\",\"sha256\":\"{hashA}\",\"bytes\":0}}}}}}"));
 
         var opened = await ProjectManifestCodec.OpenProjectAsync(
             "/proj",
@@ -258,8 +261,16 @@ public sealed class ContentPackTests
                 ? Task.FromResult("format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nstartScene = \"icicle.scene:abcd123456\"\nassets = \"Assets\"\ncode = \"Src\"\n")
                 : throw new InvalidOperationException($"Unexpected read: {path}"),
             baked: true,
-            packedManifest: manifest);
+            readPackedManifest: () => Task.FromResult<AssetManifest?>(manifest));
         Assert.True(opened.Baked);
         Assert.Equal("Assets/hero.png", await opened.GetStartScenePathAsync());
+
+        // Project Manifest errors take precedence over Asset Manifest loading.
+        var manifestErr = await Assert.ThrowsAsync<IcicleError>(() => ProjectManifestCodec.OpenProjectAsync(
+            "/proj",
+            _ => throw new FileNotFoundException("missing project.icicle"),
+            baked: true,
+            readPackedManifest: () => throw new InvalidDataException("corrupt pack")));
+        Assert.Contains("Project Manifest", manifestErr.Message, StringComparison.Ordinal);
     }
 }

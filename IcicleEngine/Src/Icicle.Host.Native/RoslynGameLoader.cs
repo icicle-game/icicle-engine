@@ -66,33 +66,21 @@ public static class GameLoader
 
         var root = Path.GetFullPath(dir);
         var contentDir = Path.Combine(root, AssetManifest.ContentDirName);
-        AssetManifest? packedManifest = null;
-        if (baked && ContentPackStore.HasPacks(contentDir))
+        Task<AssetManifest?> ReadPackedManifestAsync()
         {
-            try
-            {
-                using var packSet = ContentPackSet.OpenDirectory(contentDir);
-                packedManifest = packSet.MergedManifest;
-            }
-            catch (Exception ex)
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.InvalidInput,
-                    $"Cannot read the Asset Manifest \"{root.TrimEnd('/')}/{AssetManifest.ManifestRelativePath}\": {ex.Message}",
-                    hint: "Run bake again to write it anew.");
-            }
+            if (!baked || !ContentPackStore.HasPacks(contentDir))
+                return Task.FromResult<AssetManifest?>(null);
+            using var packSet = ContentPackSet.OpenDirectory(contentDir);
+            return Task.FromResult<AssetManifest?>(packSet.MergedManifest);
         }
-        Task<string> ReadAsync(string relative) =>
-            string.Equals(relative, AssetManifest.ManifestRelativePath, StringComparison.Ordinal)
-                ? Task.FromException<string>(new NotFoundError($"No \"{ContentPack.FileExtension}\" content packs found in \"{contentDir}\"."))
-                : ReadProjectTextAsync(root, relative, cancellationToken);
+        Task<string> ReadAsync(string relative) => ReadProjectTextAsync(root, relative, cancellationToken);
         Task<IEnumerable<(string Path, string Id)>> IdsAsync(IReadOnlyList<string> dirs, IReadOnlyList<string> authored)
         {
             var scanner = new AssetIdScanner(root, dirs);
             return Task.FromResult<IEnumerable<(string Path, string Id)>>(scanner.Scan(authored));
         }
 
-        return await ProjectManifestCodec.OpenProjectAsync(root, ReadAsync, baked, IdsAsync, packedManifest).ConfigureAwait(false);
+        return await ProjectManifestCodec.OpenProjectAsync(root, ReadAsync, baked, IdsAsync, ReadPackedManifestAsync).ConfigureAwait(false);
     }
 
     /// <summary>Resolves a Scene path (absolute or Project-relative) to its source or baked file path.</summary>
