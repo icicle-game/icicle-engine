@@ -1,0 +1,9 @@
+name = "Fjord"
+extends = "glacier"
+contrast = 0.6
+base = { hue = 200, chroma = 0.02 }
+accent = "oklch(0.74 0.12 170)"
+highlight = "#F3821D"
+
+[colors]
+"surface.app" = "#0A1418"
