@@ -246,6 +246,29 @@ public sealed class LightingExtractTests
     }
 
     [Fact]
+    public async Task IdleStepKeepsExtractedLightingAndWorldRevision_AndALightChangeReplacesIt()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var world = app.World;
+        var light = world.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 3f })),
+            LightingComponents.PointLight.Init(("intensity", 5f), ("range", 12f)));
+        world.Spawn(LightingComponents.SkyEnvironment.Init(), LightingComponents.PostProcess.Init());
+        app.Step(1.0 / 60.0);
+
+        var before = world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting);
+        var revision = world.Revision;
+        app.Step(1.0 / 60.0);
+        Assert.Same(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
+        Assert.Equal(revision, world.Revision);
+
+        world.Insert(light, LightingComponents.PointLight.Init(("intensity", 7f), ("range", 12f)));
+        app.Step(1.0 / 60.0);
+        Assert.NotSame(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
+    }
+
+    [Fact]
     public void PackLightBufferNormalizesSpotAndDirectionalDirectionsWithZeroFallback()
     {
         var bytes = LightingComponents.PackLightBuffer(

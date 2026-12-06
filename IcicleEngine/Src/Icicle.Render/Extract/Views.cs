@@ -192,7 +192,7 @@ public sealed class RenderViews
     /// <summary>Records an advanced frame and returns whether a history-accumulating effect still needs another one to converge.</summary>
     public bool FrameRendered(World world)
     {
-        // Revision moves on every Step because extraction re-inserts its own resources, so writes are judged by
+        // A System that writes a resource on every Step would move Revision every frame, so writes are judged by
         // the Revision a Step started with and by component ticks written during it.
         var assetChanges = world.GetObjectResource<AssetStore>(CoreResources.Assets)?.Changes.End ?? 0;
         var changed = Interlocked.Exchange(ref _inputsChanged, 0) == 1 ||

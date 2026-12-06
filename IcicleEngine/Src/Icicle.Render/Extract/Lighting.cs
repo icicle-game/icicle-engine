@@ -807,10 +807,32 @@ public static class LightingPlugin
         run: static ctx =>
         {
             var prev = ctx.World.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting);
-            ctx.World.InsertObjectResource(
-                SceneLightingResources.ExtractedLighting,
-                LightingComponents.ExtractFromWorld(ctx.World, prev));
+            var next = LightingComponents.ExtractFromWorld(ctx.World, prev);
+            // Inserting moves World.Revision, so an unchanged scene must not write it again.
+            if (prev is null || !SameContent(prev, next))
+                ctx.World.InsertObjectResource(SceneLightingResources.ExtractedLighting, next);
         });
+
+    private static bool Same(float[] a, float[] b) => a.AsSpan().SequenceEqual(b);
+
+    // The records compare their float[] members by reference, so those are compared by value here.
+    private static bool SameContent(ExtractedLightingData a, ExtractedLightingData b) =>
+        Same(a.Lighting.SunDirection, b.Lighting.SunDirection) &&
+        Same(a.Lighting.SunColor, b.Lighting.SunColor) &&
+        Same(a.Lighting.Sky, b.Lighting.Sky) &&
+        Same(a.Lighting.Ground, b.Lighting.Ground) &&
+        a.Lights.AsSpan().SequenceEqual(b.Lights) &&
+        a with { Lighting = b.Lighting, Lights = b.Lights, Sky = b.Sky, PostProcess = b.PostProcess } == b &&
+        (a.Sky is null || b.Sky is null
+            ? a.Sky is null && b.Sky is null
+            : Same(a.Sky.ZenithColor, b.Sky.ZenithColor) &&
+              Same(a.Sky.HorizonColor, b.Sky.HorizonColor) &&
+              Same(a.Sky.GroundColor, b.Sky.GroundColor) &&
+              a.Sky with { ZenithColor = b.Sky.ZenithColor, HorizonColor = b.Sky.HorizonColor, GroundColor = b.Sky.GroundColor } == b.Sky) &&
+        (a.PostProcess is null || b.PostProcess is null
+            ? a.PostProcess is null && b.PostProcess is null
+            : Same(a.PostProcess.FogColor, b.PostProcess.FogColor) &&
+              a.PostProcess with { FogColor = b.PostProcess.FogColor } == b.PostProcess);
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.lighting",
