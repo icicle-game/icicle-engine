@@ -131,7 +131,7 @@ public sealed class AppDriver : IRedrawRequest
 
         void Frame(double nowMs)
         {
-            if (mine != _runId || _paused) return;
+            if (mine != _runId || _paused || _app.IsDisposed) return;
             // Fixed-dt mode bypasses FramePacing backpressure; real-time preserves _lastTimestampMs.
             if (!_fixedDt.HasValue && _app.World.GetObjectResource<IFramePacing>(CoreResources.FramePacing)?.Ready() == false)
             {
@@ -150,6 +150,8 @@ public sealed class AppDriver : IRedrawRequest
             }
             catch (Exception ex)
             {
+                // Disposed under this Frame: its World is gone, and nothing is left to pause or report to.
+                if (_app.IsDisposed) return;
                 var reason = $"The Driver paused: a Step failed: {ex.Message}";
                 _app.Log.Write(LogLevel.Error, "host", reason);
                 SetPaused(true, reason);
@@ -192,7 +194,7 @@ public sealed class AppDriver : IRedrawRequest
 
         void Frame(double _)
         {
-            if (mine != _runId || !_paused) return;
+            if (mine != _runId || !_paused || _app.IsDisposed) return;
             if (_app.World.GetObjectResource<IFramePacing>(CoreResources.FramePacing)?.Ready() == false)
             {
                 req(Frame);
@@ -205,6 +207,7 @@ public sealed class AppDriver : IRedrawRequest
             }
             catch (Exception ex)
             {
+                if (_app.IsDisposed) return;
                 _app.Log.Write(LogLevel.Error, "host", $"The Driver could not redraw the paused App: {ex.Message}");
             }
         }

@@ -177,6 +177,7 @@ public sealed class App : IAsyncDisposable
     public StepProfile Profile => _profile;
     public RingFeed<StepProfileEntry> Profiles { get; }
     public bool Stepping => _stepping;
+    public bool IsDisposed => _state == LifecycleState.Disposed;
 
     public IReadOnlyDictionary<string, double> ScheduleTimings => _scheduleMs;
     public IReadOnlyDictionary<string, double> SystemTimings => _systemMs;
@@ -184,11 +185,15 @@ public sealed class App : IAsyncDisposable
     public RegistryReport GetRegistryReport() => _registryReport;
     public ScheduleReport GetScheduleReport() => _scheduleReport;
 
-    /// <summary>Runs <paramref name="action"/> on the calling thread while no Step or Redraw of this App runs.</summary>
+    /// <summary>Runs <paramref name="action"/> on the calling thread while no Step or Redraw of this App runs; throws once the App is disposed.</summary>
     public void BetweenSteps(Action action)
     {
         ArgumentNullException.ThrowIfNull(action);
-        lock (_stepGate) action();
+        lock (_stepGate)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            action();
+        }
     }
 
     public void OnStep(Action listener)
@@ -443,11 +448,16 @@ public sealed class App : IAsyncDisposable
     {
         if (_stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot step their own App.");
-        if (_state != LifecycleState.Started)
-            throw new InvalidOperationException($"The App cannot step: it is {_state}, not Started.");
         if (!double.IsFinite(dt) || dt < 0.0)
             throw new ArgumentOutOfRangeException(nameof(dt), dt, $"dt must be a finite number of seconds >= 0, not {dt}.");
 
+        // Checked under the gate: DisposeAsync marks the App disposed under it, so no Step overlaps teardown.
+        _stepGate.Enter();
+        if (_state != LifecycleState.Started)
+        {
+            _stepGate.Exit();
+            throw new InvalidOperationException($"The App cannot step: it is {_state}, not Started.");
+        }
         _stepping = true;
         var isEdit = Mode == AppMode.Edit;
         var step = ++_stepNumber.Value;
@@ -465,7 +475,6 @@ public sealed class App : IAsyncDisposable
         var stepStartMs = _collectProfile ? (Host.Now() ?? 0.0) : 0.0;
         StepProfileEntry? profileEntry = null;
 
-        _stepGate.Enter();
         try
         {
             _screen.Step(isEdit ? 0.0 : dt);
@@ -568,13 +577,16 @@ public sealed class App : IAsyncDisposable
     {
         if (_stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot redraw their own App.");
-        if (_state != LifecycleState.Started || !_ranStartup) return false;
-
+        _stepGate.Enter();
+        if (_state != LifecycleState.Started || !_ranStartup)
+        {
+            _stepGate.Exit();
+            return false;
+        }
         _stepping = true;
         var savedSystemMs = _systemMs;
         _systemMs = _systemMsScratch;
         _systemMs.Clear();
-        _stepGate.Enter();
         try
         {
             foreach (var sched in _schedules)
@@ -601,7 +613,8 @@ public sealed class App : IAsyncDisposable
     {
         if (_disposingTask is null)
         {
-            _state = LifecycleState.Disposed;
+            // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it.
+            lock (_stepGate) _state = LifecycleState.Disposed;
             _disposingTask = DisposeCoreAsync();
         }
         return new ValueTask(_disposingTask);

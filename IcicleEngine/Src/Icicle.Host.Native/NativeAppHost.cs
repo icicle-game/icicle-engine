@@ -172,7 +172,7 @@ public sealed class NativeAppHost : IAsyncDisposable
     private readonly AppLaunchInputs _keptBase;
     private readonly CodeRevisionTracker _revisions = new();
     private readonly Lock _gate = new();
-    // Held for a whole Tick: an App's driver stops, and its Window Textures go, only between Steps of every App.
+    // Held for a whole Tick: a driver stops, and Window Textures go, only between Ticks, never under a Frame or the Editor sampling them.
     private readonly Lock _tickGate = new();
     private readonly Dictionary<string, Entry> _table = new(StringComparer.Ordinal);
     private readonly HashSet<string> _starting = new(StringComparer.Ordinal);
@@ -366,17 +366,15 @@ public sealed class NativeAppHost : IAsyncDisposable
             _pendingFrames.Remove(appId);
         }
 
-        lock (_tickGate)
-        {
-            entry.Driver.Stop();
-            WindowTextures.Release(appId);
-        }
+        lock (_tickGate) entry.Driver.Stop();
         try
         {
             await entry.App.DisposeAsync().ConfigureAwait(false);
         }
         finally
         {
+            // After the App's own Steps (Tick or app.step) have ended, so none renders into a released texture.
+            lock (_tickGate) WindowTextures.Release(appId);
             UnloadIfUnused(entry.LoadedRevision);
             TableChanged();
         }

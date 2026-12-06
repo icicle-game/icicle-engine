@@ -549,6 +549,53 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeAppHost_DisposeAppWaitsForAManualStepRunningOnAnotherThread()
+    {
+        var hold = false;
+        var disposed = false;
+        var sawDisposedInStep = false;
+        using var inStep = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var gamePlugin = new PluginDefinition(
+            "test.game",
+            build: (app, _) => app.AddSystems(
+                CoreSchedules.Update,
+                [SystemDefinition.Define("test.held_tick", _ =>
+                {
+                    if (!Volatile.Read(ref hold)) return;
+                    inStep.Set();
+                    release.Wait(TimeSpan.FromSeconds(10));
+                    sawDisposedInStep = Volatile.Read(ref disposed);
+                })]),
+            disposeSync: (_, _) => Volatile.Write(ref disposed, true));
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = gamePlugin },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        await host.CreateAsync(new CreateAppRequest { AppId = "play", Paused = true });
+        var play = new ProtocolClient(host.Connect("play"));
+
+        Volatile.Write(ref hold, true);
+        var step = Task.Run(() => play.CallAsync("app.step", new JsonObject()));
+        Assert.True(inStep.Wait(TimeSpan.FromSeconds(10)));
+
+        var disposing = Task.Run(() => host.DisposeAppAsync("play"));
+        var first = await Task.WhenAny(disposing, Task.Delay(300));
+        Assert.NotSame(disposing, first);
+        Assert.False(Volatile.Read(ref disposed));
+
+        release.Set();
+        await step.WaitAsync(TimeSpan.FromSeconds(10));
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(sawDisposedInStep);
+        Assert.True(Volatile.Read(ref disposed));
+    }
+
+    [Fact]
     public async Task NativeAppHost_AppsChangedListenerThatWaitsOnAnotherThreadReadingTheHostDoesNotDeadlock()
     {
         NativeAppHost? host = null;

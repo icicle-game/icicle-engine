@@ -492,6 +492,27 @@ public sealed class AppAndDriverTests
     }
 
     [Fact]
+    public async Task AFrameOrRedrawQueuedBeforeItsAppWasDisposedDoesNotThrow()
+    {
+        var running = App.Create(new AppOptions(Plugins: []));
+        await running.StartAsync();
+        var frames = new Queue<Action<double>>();
+        AppDriver.Start(running, cb => frames.Enqueue(cb));
+        frames.Dequeue()(100.0);
+        await running.DisposeAsync();
+        frames.Dequeue()(116.0);
+
+        var paused = App.Create(new AppOptions(Plugins: []));
+        await paused.StartAsync();
+        var redraws = new Queue<Action<double>>();
+        var drv = AppDriver.Start(paused, cb => redraws.Enqueue(cb), new DriveOptions(Paused: true));
+        drv.ManualStep();
+        drv.Request();
+        await paused.DisposeAsync();
+        redraws.Dequeue()(116.0);
+    }
+
+    [Fact]
     public async Task OnDemandDriverStepsOnlyWhenRequestedAndStartsWithZeroDtAfterIdle()
     {
         var dts = new List<float>();
