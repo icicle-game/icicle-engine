@@ -273,6 +273,28 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeStorage_FileUnderTheBase64UrlNameEncoding_FailsLookupAndListingNamingTheFile()
+    {
+        var dir = MakeDir("storage-base64url");
+        var storage = new NativeStorage(dir);
+        await storage.SetAsync("slot/new", "n");
+        // "6461.json" (key "da") also reads as the base64url name of valid UTF-8.
+        await storage.SetAsync("da", "d");
+        File.WriteAllText(Path.Combine(dir, "YWFh.json"), "1");
+        File.WriteAllText(Path.Combine(dir, "notes.json"), "{}");
+
+        var get = await Assert.ThrowsAsync<InvalidDataException>(async () => await storage.GetAsync("aaa"));
+        Assert.Contains("YWFh.json", get.Message);
+        var keys = await Assert.ThrowsAsync<InvalidDataException>(async () => await storage.KeysAsync());
+        Assert.Contains("YWFh.json", keys.Message);
+
+        Assert.Equal("d", await storage.GetAsync("da"));
+        Assert.Null(await storage.GetAsync("missing"));
+        File.Delete(Path.Combine(dir, "YWFh.json"));
+        Assert.Equal(["da", "slot/new"], await storage.KeysAsync());
+    }
+
+    [Fact]
     public async Task NativeStorage_LongKeys_RoundTripAndListByPrefix()
     {
         var dir = MakeDir("storage-long");

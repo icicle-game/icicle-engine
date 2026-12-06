@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -12,6 +13,8 @@ namespace Icicle.Host.Native;
 /// Atomic disk-backed <see cref="IHostStorage"/>. Keys up to 64 UTF-8 bytes map to lowercase-hex
 /// <c>&lt;utf8-hex&gt;.json</c> files holding the raw value; longer keys map to <c>_&lt;sha256-hex&gt;.json</c>
 /// files holding <c>&lt;key length&gt;:&lt;key&gt;&lt;value&gt;</c>. Names never differ only by case and stay short.
+/// Files named by the earlier <c>&lt;base64url&gt;.json</c> encoding are not read: a lookup that would have found one,
+/// and any listing that meets one, throws <see cref="InvalidDataException"/> naming it.
 /// </summary>
 public sealed partial class NativeStorage : IHostStorage
 {
@@ -70,6 +73,9 @@ public sealed partial class NativeStorage : IHostStorage
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
+            var legacy = LegacyNameOf(key);
+            if (DecodeHexName(legacy) is null && File.Exists(Path.Combine(_root, legacy)))
+                throw LegacyFileError(legacy);
             return null;
         }
         if (!IsHashedName(name))
@@ -127,6 +133,8 @@ public sealed partial class NativeStorage : IHostStorage
             {
                 continue; // Removed while listing.
             }
+            if (key is null && IsLegacyName(name))
+                throw LegacyFileError(name);
             if (key is not null && key.StartsWith(prefix, StringComparison.Ordinal))
                 keys.Add(key);
         }
@@ -143,6 +151,26 @@ public sealed partial class NativeStorage : IHostStorage
     }
 
     private static bool IsHashedName(string fileName) => fileName.StartsWith('_');
+
+    private static string LegacyNameOf(string key) => $"{Base64Url.EncodeToString(Encoding.UTF8.GetBytes(key))}.json";
+
+    private static bool IsLegacyName(string fileName)
+    {
+        if (!fileName.EndsWith(".json", StringComparison.Ordinal))
+            return false;
+        try
+        {
+            return LegacyNameOf(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(fileName.AsSpan(0, fileName.Length - 5)))) == fileName;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private InvalidDataException LegacyFileError(string fileName) => new(
+        $"Storage file '{Path.Combine(_root, fileName)}' is named by the base64url key encoding of an earlier version, which this version does not read. " +
+        "Migrate its value under the current encoding or remove the file.");
 
     /// <summary>Decodes a hex file name, ignoring any name this encoding would not produce (e.g. foreign files).</summary>
     private static string? DecodeHexName(string fileName)
