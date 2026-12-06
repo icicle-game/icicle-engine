@@ -169,9 +169,11 @@ public static class ProjectIds
         IPlugin? gamePlugin,
         IReadOnlyList<PluginRef>? extraPlugins,
         Func<App, Func<string, bool>, Task<T>> use,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        OpenedProject? openedProject = null)
     {
-        var project = await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
+        var project = openedProject
+            ?? await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
             ?? throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
                 $"\"{dir}\" is not a Project directory.",
@@ -250,9 +252,11 @@ public static class ProjectBaker
         IReadOnlyList<PluginRef>? extraPlugins = null,
         IPlugin? gamePlugin = null,
         CancellationToken cancellationToken = default,
-        Func<string, bool>? includeAsset = null)
+        Func<string, bool>? includeAsset = null,
+        OpenedProject? openedProject = null)
     {
-        var project = await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
+        var project = openedProject
+            ?? await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
             ?? throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
                 $"\"{dir}\" is not a Project directory.",
@@ -419,7 +423,7 @@ public static class ProjectBaker
             }
 
             return new CollectedContent([], collectedAssets, collectedChunks, ids);
-        }, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken, project).ConfigureAwait(false);
     }
 
     public static async Task<BakeResult> BakeAsync(
@@ -431,19 +435,21 @@ public static class ProjectBaker
         long? buildTimestamp = null,
         IReadOnlyDictionary<string, byte[]>? assemblies = null,
         ContentGameEntry? gameEntry = null,
-        bool writePackIndex = false)
+        bool writePackIndex = false,
+        OpenedProject? openedProject = null)
     {
         var timestamp = buildTimestamp ?? ContentPack.CurrentBuildTimestamp();
         if (timestamp <= 0)
             throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid 64-bit build timestamp {timestamp} (must be positive).");
 
-        var project = await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
+        var project = openedProject
+            ?? await GameLoader.OpenProjectAsync(dir, baked: false, cancellationToken).ConfigureAwait(false)
             ?? throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
                 $"\"{dir}\" is not a Project directory.",
                 hint: ProjectManifestCodec.NoProjectManifestHint);
 
-        var collected = await CollectContentAsync(dir, extraPlugins, gamePlugin, cancellationToken).ConfigureAwait(false);
+        var collected = await CollectContentAsync(dir, extraPlugins, gamePlugin, cancellationToken, openedProject: project).ConfigureAwait(false);
         if (collected.Problems.Count > 0)
             return new BakeResult(collected.Problems, 0);
 
@@ -614,129 +620,6 @@ public static class FileImporter
             else segs.Add(part);
         }
         return string.Join('/', segs);
-    }
-}
-
-public sealed record PublishStageOptions(
-    string ProjectDir,
-    string OutDir,
-    string Suffix,
-    string? Name = null,
-    bool Bake = true,
-    IPlugin? GamePlugin = null,
-    IReadOnlyList<PluginRef>? ExtraPlugins = null);
-
-public sealed class PublishStageContext(
-    string projectDir,
-    OpenedProject opened,
-    string name,
-    string outRoot,
-    string outputDir,
-    bool shouldBake,
-    IPlugin? gamePlugin,
-    IReadOnlyList<PluginRef>? extraPlugins)
-{
-    public string ProjectDir { get; } = projectDir;
-    public OpenedProject Opened { get; } = opened;
-    public string Name { get; } = name;
-    public string OutRoot { get; } = outRoot;
-    public string OutputDir { get; } = outputDir;
-    public bool ShouldBake { get; } = shouldBake;
-
-    public async Task<BakeResult> BakeIntoAsync(
-        string destDir,
-        CancellationToken cancellationToken = default,
-        long? buildTimestamp = null,
-        IReadOnlyDictionary<string, byte[]>? assemblies = null,
-        ContentGameEntry? gameEntry = null,
-        bool writePackIndex = false)
-    {
-        var result = await ProjectBaker.BakeAsync(
-            ProjectDir,
-            destDir,
-            extraPlugins,
-            gamePlugin,
-            cancellationToken,
-            buildTimestamp,
-            assemblies,
-            gameEntry,
-            writePackIndex: writePackIndex).ConfigureAwait(false);
-        if (result.Problems.Count > 0)
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, string.Join('\n', result.Problems));
-        return result;
-    }
-}
-
-/// <summary>Validates a publish staging target and rolls back partial outputs on failure.</summary>
-public static class PublishStage
-{
-    private static readonly StringComparison PathCmp =
-        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-    public static bool ContainsPath(string parent, string child)
-    {
-        var p = Path.TrimEndingDirectorySeparator(Path.GetFullPath(parent));
-        var c = Path.TrimEndingDirectorySeparator(Path.GetFullPath(child));
-        return string.Equals(p, c, PathCmp) ||
-            c.StartsWith(p + Path.DirectorySeparatorChar, PathCmp);
-    }
-
-    public static async Task<T> WithPublishTargetAsync<T>(
-        PublishStageOptions options,
-        Func<PublishStageContext, Task<T>> run,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(run);
-
-        var projectDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.ProjectDir));
-        var opened = await GameLoader.OpenProjectAsync(projectDir, baked: false, cancellationToken).ConfigureAwait(false)
-            ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"\"{projectDir}\" is not a Project.");
-
-        var name = string.IsNullOrEmpty(options.Name) ? Path.GetFileName(projectDir) : options.Name;
-        var outRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.OutDir));
-        var outputDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(outRoot, $"{name}-{options.Suffix}")));
-
-        if (ContainsPath(outputDir, projectDir))
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"Output directory \"{outputDir}\" cannot contain the Project directory.");
-        }
-
-        var hadOutRoot = Directory.Exists(outRoot);
-        var stage = new PublishStageContext(
-            projectDir, opened, name, outRoot, outputDir, options.Bake, options.GamePlugin, options.ExtraPlugins);
-
-        try
-        {
-            return await run(stage).ConfigureAwait(false);
-        }
-        catch
-        {
-            try
-            {
-                if (Directory.Exists(outputDir))
-                    Directory.Delete(outputDir, recursive: true);
-            }
-            catch
-            {
-                // Preserve original publish error during rollback.
-            }
-            if (!hadOutRoot)
-            {
-                try
-                {
-                    if (Directory.Exists(outRoot) && !Directory.EnumerateFileSystemEntries(outRoot).Any())
-                        Directory.Delete(outRoot, recursive: false);
-                }
-                catch
-                {
-                    // Preserve original publish error during rollback.
-                }
-            }
-            throw;
-        }
     }
 }
 

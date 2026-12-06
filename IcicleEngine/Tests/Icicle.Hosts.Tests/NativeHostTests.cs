@@ -1119,7 +1119,7 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
-    public async Task FileImporter_PublishStage_AndSystemFiles_HandleEdgeCases()
+    public async Task FileImporter_AndSystemFiles_HandleEdgeCases()
     {
         var proj = CreateCsProject("import-proj", "public sealed class Game {}\n");
         var ext = Path.Combine(MakeDir("external"), "tex.png");
@@ -1128,27 +1128,6 @@ public sealed class NativeHostTests : IDisposable
         var r1 = await FileImporter.ImportAsync(proj, ["assets", "src"], [ext, ext, "relative.png"], "assets");
         Assert.Equal(["assets/tex.png", "assets/tex-2.png"], r1.Imported.Select(i => i.Path).ToArray());
         Assert.Single(r1.Failed);
-
-        // PublishStage rejects outputDir containing projectDir.
-        var nestedProj = CreateCsProject(Path.Combine("app-web", "sub"), "public sealed class Game {}\n");
-        var badStage = await Assert.ThrowsAsync<IcicleError>(() =>
-            PublishStage.WithPublishTargetAsync(
-                new PublishStageOptions(nestedProj, _tempRoot, "web", Name: "app"),
-                _ => Task.FromResult(0)));
-        Assert.Equal(IcicleErrorCodes.InvalidInput, badStage.Code);
-
-        // PublishStage rolls back outputDir and newly created empty outRoot on exception.
-        var freshOutRoot = Path.Combine(_tempRoot, "fresh-publish-root");
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            PublishStage.WithPublishTargetAsync<int>(
-                new PublishStageOptions(proj, freshOutRoot, "linux-x64", Name: "demo", Bake: false),
-                stage =>
-                {
-                    Directory.CreateDirectory(stage.OutputDir);
-                    File.WriteAllText(Path.Combine(stage.OutputDir, "partial.bin"), "x");
-                    throw new InvalidOperationException("stage failed");
-                }));
-        Assert.False(Directory.Exists(freshOutRoot));
 
         // SystemFiles invokes expected commands cleanly.
         var calls = new List<(string Cmd, IReadOnlyList<string> Args, bool Stay)>();

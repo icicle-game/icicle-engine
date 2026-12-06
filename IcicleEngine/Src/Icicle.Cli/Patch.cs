@@ -146,7 +146,8 @@ public static class Patch
                 extraPlugins,
                 options.GamePlugin,
                 cancellationToken,
-                assetFilter).ConfigureAwait(false);
+                assetFilter,
+                openedProject: opened).ConfigureAwait(false);
             if (collected.Problems.Count > 0)
                 throw new IcicleError(IcicleErrorCodes.InvalidInput, string.Join(Environment.NewLine, collected.Problems));
 
@@ -167,29 +168,17 @@ public static class Patch
         {
             var repoRoot = options.RepoRoot ?? Publish.FindRepoRoot()
                 ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");
-            var codeDir = Path.Combine(projectDir, opened.Manifest.CodeDir);
-            var entryRel = await opened.GetGamePathAsync().ConfigureAwait(false);
-            var entryFull = Path.GetFullPath(Path.Combine(projectDir, entryRel));
-            if (!File.Exists(entryFull))
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Game entry \"{entryRel}\" does not exist.");
-
-            var sources = Publish.CollectCSharpSources(codeDir);
-            var userRefs = Publish.DiscoverUserProjectReferences(projectDir, repoRoot);
-            var allScanSources = Publish.CollectScanSources(sources, userRefs);
-            var assetsDir = Path.Combine(projectDir, opened.Manifest.AssetsDir);
-            var features = Publish.DetectFeatures(allScanSources, assetsDir, includeImporters: false, includeFonts: options.IncludeFonts);
-            var runner = options.RunProcess ?? Publish.DefaultProcessRunner;
-
-            (curAssemblies, curGameEntry) = await Publish.BuildCustomerAssembliesAsync(
-                bundleName,
+            var prepared = await PreparedProjectBuild.PrepareAsync(
                 projectDir,
+                opened,
                 repoRoot,
-                codeDir,
-                sources,
-                entryFull,
-                features,
-                userRefs,
-                runner,
+                includeImporters: false,
+                includeFonts: options.IncludeFonts,
+                cancellationToken).ConfigureAwait(false);
+
+            (curAssemblies, curGameEntry) = await prepared.BuildCustomerAssembliesAsync(
+                bundleName,
+                options.RunProcess,
                 cancellationToken).ConfigureAwait(false);
 
             if (selectedAssemblies.Count > 0)
