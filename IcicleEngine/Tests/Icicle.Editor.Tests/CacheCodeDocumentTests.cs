@@ -529,6 +529,40 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Fact]
+    public async Task AppSessionSyncResendsStateWhoseCallFailed()
+    {
+        var sizeCalls = 0;
+        var showCalls = 0;
+        var session = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((method, _) =>
+            {
+                var calls = method == "render.set_window_size" ? ++sizeCalls : ++showCalls;
+                if (calls == 1) throw new IcicleError(IcicleErrorCodes.Busy, "App is busy");
+                return Task.FromResult<JsonNode?>(null);
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
+        var size = new WindowSizeKey("viewport-2", 800, 600);
+
+        session.Sync("size:viewport-2", "render.set_window_size", in size, Build);
+        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
+        for (var i = 0; i < 100 && (session.IsSynced("size:viewport-2") || session.IsSynced("show")); i++)
+            await Task.Delay(10);
+        session.Sync("size:viewport-2", "render.set_window_size", in size, Build);
+        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
+        session.Sync("size:viewport-2", "render.set_window_size", in size, Build);
+        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
+        await Task.Delay(50);
+
+        Assert.Equal(2, sizeCalls);
+        Assert.Equal(2, showCalls);
+        Assert.True(session.IsSynced("size:viewport-2"));
+        Assert.True(session.IsSynced("show"));
+    }
+
+    [Fact]
     public async Task EntityIndexReusesWorldCacheHierarchyWithoutDuplicateRpc()
     {
         var hierarchyCalls = 0;
