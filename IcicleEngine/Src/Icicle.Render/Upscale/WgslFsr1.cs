@@ -144,7 +144,7 @@ fn rcas(
     }
 }
 
-/// <summary>Pure WGSL FSR 1 spatial upscaler (EASU edge-adaptive Lanczos2 + optional RCAS sharpening) with synchronous native-fallback dispatch.</summary>
+/// <summary>Pure WGSL FSR 1 spatial upscaler (EASU edge-adaptive Lanczos2 + optional RCAS sharpening).</summary>
 public sealed class WgslFsr1
 {
     public const string EasuWgsl = """
@@ -305,8 +305,6 @@ fn easu(@builtin(global_invocation_id) gid: vec3u) {
 
     private readonly GpuSession _session;
     private readonly WgslRcas _rcas;
-    private IGpuComputePipeline? _fallbackPipe;
-    private IGpuBuffer? _fallbackUniform;
 
     public WgslFsr1(GpuSession session, WgslRcas? rcas = null)
     {
@@ -337,58 +335,6 @@ fn easu(@builtin(global_invocation_id) gid: vec3u) {
             Inv(displaySize.Width), Inv(displaySize.Height),
         ];
         return MemoryMarshal.AsBytes(floats.AsSpan()).ToArray();
-    }
-
-    public void DispatchFallback(
-        IGpuTexture input,
-        IGpuTexture output,
-        (uint Width, uint Height) renderSize,
-        (uint Width, uint Height) displaySize)
-    {
-        var device = _session.Device;
-        var pipe = GetPipeline().Pipeline;
-        if (pipe is null)
-        {
-            _fallbackPipe ??= device.CreateComputePipeline(new GpuComputePipelineDescriptor
-            {
-                Label = "icicle.upscale.fsr1.easu.fallback",
-                Layout = null,
-                Compute = new GpuProgrammableStage
-                {
-                    Module = device.CreateShaderModule(new GpuShaderModuleDescriptor { Code = Shader.Code }),
-                    EntryPoint = "easu",
-                },
-            });
-            pipe = _fallbackPipe;
-        }
-        var paramBytes = PackEasuParams(renderSize, displaySize);
-        _fallbackUniform ??= _session.CreateBuffer(new GpuBufferDescriptor
-        {
-            Label = "icicle.upscale.fsr1.easu.fallbackParams",
-            Size = (ulong)paramBytes.Length,
-            Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst,
-        });
-        device.Queue.WriteBuffer(_fallbackUniform, 0, paramBytes);
-        using var encoder = device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "upscale.native.fallback" });
-        using var bg = device.CreateBindGroup(new GpuBindGroupDescriptor
-        {
-            Layout = pipe.GetBindGroupLayout(0),
-            Entries =
-            [
-                GpuBindGroupEntry.FromBuffer(0, _fallbackUniform),
-                GpuBindGroupEntry.FromTextureView(1, input.CreateView()),
-                GpuBindGroupEntry.FromTextureView(2, output.CreateView()),
-            ],
-        });
-        using (var pass = encoder.BeginComputePass())
-        {
-            pass.SetPipeline(pipe);
-            pass.SetBindGroup(0, bg);
-            pass.DispatchWorkgroups((displaySize.Width + 7u) / 8u, (displaySize.Height + 7u) / 8u);
-            pass.End();
-        }
-        using var cmd = encoder.Finish();
-        device.Queue.Submit([cmd]);
     }
 
     public GraphTexture Encode(

@@ -107,10 +107,7 @@ public sealed class LightmapRuntimeStore : IDisposable
         var r = _renderer;
         if (r is not null)
         {
-            foreach (var entry in _entries)
-            {
-                try { r.Pages.Remove(entry); } catch { }
-            }
+            foreach (var entry in _entries) r.Pages.Remove(entry);
         }
         _entries.Clear();
         _handles.Clear();

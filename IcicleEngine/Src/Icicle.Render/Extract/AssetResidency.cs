@@ -452,7 +452,7 @@ public static class AssetResidencyPlugin
                 list.Add(new AssetResidencyEvent((uint)msg["asset"]!, (string)msg["event"]!));
             }
             if (list is not null) residency.BeginFrame(list, ctx.Logger);
-            residency.Streamer.Tick();
+            residency.Streamer.Tick(ctx.Logger);
         });
 
     public static InspectionMethodDefinition ResidencyMethod { get; } = InspectionMethodDefinition.DefineSync(
@@ -549,6 +549,7 @@ public static class AssetResidencyPlugin
                         ["pinned"] = streaming.Pages.Pinned,
                         ["loading"] = streaming.Pages.Loading,
                         ["requested"] = streaming.Pages.Requested,
+                        ["failed"] = streaming.Pages.Failed,
                     },
                     ["bytes"] = stBytes,
                     ["counters"] = new JsonObject

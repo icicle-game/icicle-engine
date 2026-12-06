@@ -28,6 +28,7 @@ public sealed class AdvancedRenderGpuTests
         public int CoreBudget => 2;
         public IGpu Gpu { get; } = gpu;
         public string GpuBackend => "vulkan-llvmpipe";
+        public INativeUpscaler? Upscaler { get; init; }
         public Dictionary<string, RgbaImage> Images { get; } = new(StringComparer.Ordinal);
 
         public Func<string, RgbaImage, Task> WriteImageAsync => (path, image) =>
@@ -172,6 +173,52 @@ public sealed class AdvancedRenderGpuTests
         }
     }
 
+    private sealed class FailingNativeUpscaler(bool failCreate) : INativeUpscaler, INativeUpscalerContext
+    {
+        public UpscaleKind Kind => UpscaleKind.Fsr3;
+        public NativeUpscalerCapabilities Capabilities { get; } = new(true, true, true, true, true);
+        public bool IsSupported(GpuAdapterInfo? adapterInfo = null) => true;
+        public UpscaleRecommendation QueryOptimalResolution(UpscaleResolutionQuery query) =>
+            UpscaleMath.QueryDefaultResolution(query, Kind);
+        public INativeUpscalerContext CreateContext(IGpuDevice device, NativeUpscalerConfig config) =>
+            failCreate ? throw new InvalidOperationException("driver refused the context") : this;
+        public bool Evaluate(NativeUpscalerDispatchInputs inputs) => false;
+        public void Dispose() { }
+    }
+
+    [Theory]
+    [InlineData(true, "driver refused the context")]
+    [InlineData(false, "did not run")]
+    public async Task NativeUpscalerFailureFailsTheFrameInsteadOfFallingBack(bool failCreate, string reason)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu) { Upscaler = new FailingNativeUpscaler(failCreate) };
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+            await CallRpcAsync(app, "render.set_upscaling", new JsonObject
+            {
+                ["backend"] = "fsr3",
+                ["renderScale"] = 0.5,
+            });
+
+            var error = Assert.Throws<IcicleError>(() => app.Step(1.0 / 60.0));
+            Assert.Equal(IcicleErrorCodes.BadState, error.Code);
+            Assert.Contains("Upscaler \"fsr3\" failed", error.Message);
+            Assert.Contains(reason, error.Message);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
     [Fact]
     public async Task UpscaleTsrWgslFsrAndFsr1ReconstructLowResToHighResWithoutNaN()
     {
@@ -230,47 +277,7 @@ public sealed class AdvancedRenderGpuTests
                 Assert.True(img.Pixels[center + 2] > img.Pixels[center], $"Expected bluish center pixel for {backend}");
             }
 
-            // Direct rgba16float HDR readback check via WgslFsr1 fallback for zero NaN/Inf.
             var session = Renderer.Of(app).Session;
-            var lowTex = session.CreateTexture(new GpuTextureDescriptor
-            {
-                Format = GpuTextureFormat.Rgba16Float,
-                Size = new GpuExtent3D(16, 16, 1),
-                Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.CopyDst,
-            });
-            var hiTex = session.CreateTexture(new GpuTextureDescriptor
-            {
-                Format = GpuTextureFormat.Rgba16Float,
-                Size = new GpuExtent3D(32, 32, 1),
-                Usage = GpuTextureUsage.StorageBinding | GpuTextureUsage.CopySrc,
-            });
-            var lowData = new Half[16 * 16 * 4];
-            for (var i = 0; i < 16 * 16; i++)
-            {
-                lowData[i * 4] = (Half)0.25f;
-                lowData[i * 4 + 1] = (Half)0.5f;
-                lowData[i * 4 + 2] = (Half)0.8f;
-                lowData[i * 4 + 3] = (Half)1.0f;
-            }
-            session.Device.Queue.WriteTexture(
-                new GpuTexelCopyTextureInfo { Texture = lowTex },
-                MemoryMarshal.AsBytes(lowData.AsSpan()),
-                new GpuTexelCopyBufferLayout { BytesPerRow = 16 * 8, RowsPerImage = 16 },
-                new GpuExtent3D(16, 16, 1));
-            new WgslFsr1(session).DispatchFallback(lowTex, hiTex, (16u, 16u), (32u, 32u));
-            var read = await session.ReadTextureAsync(hiTex);
-            var halves = MemoryMarshal.Cast<byte, Half>(read.AsSpan());
-            var nonZero = 0;
-            for (var i = 0; i < halves.Length; i++)
-            {
-                var v = (float)halves[i];
-                Assert.True(float.IsFinite(v), $"Non-finite HDR pixel at index {i}: {v}");
-                if (v > 0.1f) nonZero++;
-            }
-            Assert.True(nonZero > 100);
-            lowTex.Destroy();
-            hiTex.Destroy();
-
             foreach (var (key, pipe) in session.Pipelines.Entries())
             {
                 Assert.True(pipe.Status != PipelineStatus.Failed, $"Pipeline {key} failed: {string.Join("; ", pipe.Diagnostics.Select(d => d.Message))}");

@@ -8,7 +8,7 @@ namespace Icicle.Render.Upscale;
 /// <summary>
 /// <c>icicle.upscale</c>: zero-overhead when upscaling is disabled; bridges host-provided
 /// <see cref="INativeUpscaler"/> via an external pass (with redraw falling back to historyless <c>tsr</c>
-/// and runtime errors falling back synchronously to <see cref="WgslFsr1.DispatchFallback"/>),
+/// and a failing native context failing the frame with an <see cref="IcicleError"/>),
 /// and otherwise executes <see cref="WgslTsr"/> (default), <see cref="WgslFsr"/>, or <see cref="WgslFsr1"/>.
 /// </summary>
 public static class UpscaleFeature
@@ -26,6 +26,14 @@ public static class UpscaleFeature
             Context = null;
         }
     }
+
+    private static IcicleError NativeFailed(UpscaleKind kind, string reason, Exception? inner = null) =>
+        new(
+            IcicleErrorCodes.BadState,
+            $"Upscaler \"{kind.ToWireName()}\" failed: {reason}.",
+            hint: "Choose another backend: tsr, wgsl-fsr, wgsl-fsr1, or \"none\".",
+            path: "backend",
+            innerException: inner);
 
     private static (float Near, float Far, float FovY) CameraParamsFromProjection(ReadOnlySpan<float> p)
     {
@@ -92,7 +100,7 @@ public static class UpscaleFeature
                     if (contextReset)
                     {
                         native.Dispose();
-                        native.Key = nativeKey;
+                        native.Key = string.Empty;
                         try
                         {
                             native.Context = upscaler!.CreateContext(device, new NativeUpscalerConfig(
@@ -105,10 +113,11 @@ public static class UpscaleFeature
                                 Hdr: true,
                                 DepthInverted: true));
                         }
-                        catch
+                        catch (Exception ex)
                         {
-                            // Fall through to WGSL upscaling until the key changes.
+                            throw NativeFailed(upscaler!.Kind, $"creating its context threw: {ex.Message}", ex);
                         }
+                        native.Key = nativeKey;
                         tsr.WarmUp();
                     }
 
@@ -145,7 +154,7 @@ public static class UpscaleFeature
                             },
                             r =>
                             {
-                                var executed = false;
+                                bool executed;
                                 try
                                 {
                                     executed = activeCtx.Evaluate(new NativeUpscalerDispatchInputs(
@@ -167,15 +176,19 @@ public static class UpscaleFeature
                                         fovY,
                                         cfg.Sharpness));
                                 }
-                                catch
+                                catch (Exception ex)
                                 {
-                                    executed = false;
+                                    native.Dispose();
+                                    native.Key = string.Empty;
+                                    throw NativeFailed(upscaler!.Kind, $"evaluating threw: {ex.Message}", ex);
                                 }
                                 if (!executed)
                                 {
                                     native.Dispose();
-                                    tsr.WarmUp();
-                                    fsr1.DispatchFallback(r.Texture(sceneColor.Value), r.Texture(output), renderSize, displaySize);
+                                    native.Key = string.Empty;
+                                    // A lost device disposes the context; the device-loss rebuild reports that.
+                                    if (!device.Lost.IsCompleted)
+                                        throw NativeFailed(upscaler!.Kind, "the native context did not run");
                                 }
                             });
                         graph.Publish(PublishedResources.UpscaledColor, output);
