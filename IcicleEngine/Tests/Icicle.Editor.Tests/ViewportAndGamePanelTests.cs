@@ -1157,6 +1157,48 @@ public sealed class ViewportAndGamePanelTests
     }
 
     [Fact]
+    public async Task APlayStartedWithTheGamePanelHiddenStillGivesTheViewportACamera()
+    {
+        var rpc = PlayViewportRpc();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => 0.0));
+        var play = PlayState.Stopped;
+        UiSurface? surface = null;
+        var panel = new ViewportPanel(new ViewportPanelOptions(
+            Main: main,
+            Game: game,
+            Selection: sel,
+            Surface: () => surface,
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Play: () => play,
+            Feed: new CorePanelTestHarness.StubFeed()));
+        var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Viewport);
+        surface = surf;
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        panel.Frame(0.016, 100.0);
+        await Task.Delay(20);
+        Assert.NotNull(panel.State().Viewports.Single().Camera);
+
+        // The Play world is read, and the viewport marked stale, before the viewport's next frame sees Play.
+        await game.CallAsync("render.set_enabled", new JsonObject { ["window"] = "main", ["enabled"] = false });
+        play = PlayState.Running;
+        panel.MarkStale();
+        rpc.Calls.Clear();
+        for (var i = 0; i < 4; i++)
+        {
+            panel.Frame(0.016, 1000.0 + i * 100.0);
+            CorePanelTestHarness.BuildTwoFrames(tree);
+            await Task.Delay(20);
+        }
+
+        Assert.Equal("play", panel.State().Viewports.Single().App);
+        Assert.NotNull(panel.State().Viewports.Single().Camera);
+        Assert.Single(rpc.Calls, static c => c.App == "play" && c.Method == "render.view_info");
+    }
+
+    [Fact]
     public void GameViewStopsThePlayAppsMainWindowWhileItsPanelIsHidden()
     {
         var rpc = new CorePanelTestHarness.RecordingRpc();

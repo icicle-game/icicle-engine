@@ -386,6 +386,8 @@ public sealed class ViewportPanel : IEditorPanel
     /// <summary>Marks every cell's camera, gizmo cache, and volume cache as needing a fresh read.</summary>
     public void MarkStale()
     {
+        // A Play world read can land before this panel's next frame; save the Edit cameras before clearing them.
+        FollowPlayState(bump: false);
         foreach (var cell in _cells)
         {
             cell.Camera = null;
