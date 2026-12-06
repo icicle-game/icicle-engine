@@ -76,6 +76,50 @@ public sealed class PackageGraphTests
         "scripts",
     ];
 
+    [Theory]
+    [InlineData("jolt", "Jolt", "libicicle_jolt.so", true)]
+    [InlineData("text", "Text", "libicicle_text.so", false)]
+    public async Task BuildNativeFailsAndDropsStaleLibraryWhenTargetProducesNothing(
+        string target, string nativeDir, string libFile, bool hasCMakeLists)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var root = Directory.CreateTempSubdirectory("icicle-buildnative-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "Scripts"));
+            File.Copy(Path.Combine(FindRepoRoot(), "Scripts", "BuildNative.sh"), Path.Combine(root, "Scripts", "BuildNative.sh"));
+            if (hasCMakeLists)
+            {
+                Directory.CreateDirectory(Path.Combine(root, "Native", nativeDir));
+                File.WriteAllText(Path.Combine(root, "Native", nativeDir, "CMakeLists.txt"),
+                    "cmake_minimum_required(VERSION 3.16)\nproject(empty NONE)\n");
+            }
+            var stale = Path.Combine(root, "Native", "Build", libFile);
+            Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
+            File.WriteAllText(stale, "stale");
+
+            var psi = new System.Diagnostics.ProcessStartInfo("bash")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add(Path.Combine(root, "Scripts", "BuildNative.sh"));
+            psi.ArgumentList.Add(target);
+            using var process = System.Diagnostics.Process.Start(psi)!;
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = await process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+
+            Assert.True(process.ExitCode != 0, $"BuildNative.sh {target} exited 0\n{await stdout}\n{stderr}");
+            Assert.False(File.Exists(stale), $"stale {libFile} survived a build that produced nothing");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
