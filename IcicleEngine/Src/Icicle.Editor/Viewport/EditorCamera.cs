@@ -242,7 +242,7 @@ public static class CameraMath
         if (perspective)
         {
             far = p10 != 0.0 ? p14 / p10 : defaultFar;
-            near = (1.0 + p10) != 0.0 ? (p10 * far) / (1.0 + p10) : defaultNear;
+            near = (1.0 + p10) != 0.0 ? p14 / (1.0 + p10) : defaultNear;
             fovY = p5 > 0.0 ? 2.0 * Math.Atan(1.0 / p5) : defaultFovY;
         }
         else
@@ -251,7 +251,7 @@ public static class CameraMath
             near = p10 != 0.0 ? far - 1.0 / p10 : defaultNear;
             fovY = p5 > 0.0 ? 2.0 * Math.Atan(1.0 / p5 / DefaultPivotDistance) : defaultFovY;
         }
-        if (!double.IsFinite(fovY) || fovY <= 0.0) fovY = defaultFovY;
+        if (!double.IsFinite(fovY) || fovY <= 0.0 || fovY >= Math.PI) fovY = defaultFovY;
         if (!double.IsFinite(near) || !double.IsFinite(far) || far <= near || (perspective && near <= 0.0))
         {
             near = defaultNear;

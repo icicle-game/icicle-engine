@@ -1171,29 +1171,99 @@ public sealed class UiRendererGpuTests
     [Fact]
     public void UiRuntimeScalesPointerLockDeltasByWindowScale()
     {
-        var engine = TextEngine.Create(new NativeTextBackend());
+        using var engine = TextEngine.Create(new NativeTextBackend());
         using var atlas = new GlyphAtlas(engine);
         var hostInput = new HostInputQueue();
         using var runtime = new UiRuntime(new UiRuntimeOptions { Atlas = atlas, HostInput = hostInput });
 
-        (double Dx, double Dy)? received = null;
+        var deltas = new List<(double Dx, double Dy)>();
+        var lockPointer = true;
         var tree = new UiTree(new UiNode
         {
             Key = "surface",
             Style = new UiStyle { Width = 100.0, Height = 100.0 },
-            OnPointerDown = e => e.Capture(pointerLock: true),
-            OnDrag = e => received = (e.Dx, e.Dy),
+            OnPointerDown = e => e.Capture(pointerLock: lockPointer),
+            OnDrag = e => deltas.Add((e.Dx, e.Dy)),
         }, 100, 100, scale: 2.0);
         tree.Layout();
         runtime.SetWindowUi("main", tree);
 
+        // Pointer-locked drag: physical Dx/Dy divided by window scale (2.0).
         hostInput.Push(
             new PointerInputEvent("main", PointerPhase.Down, 1, 80.0, 60.0, Button: 2, Buttons: 2),
-            new PointerInputEvent("main", PointerPhase.Move, 1, 80.0, 60.0, Button: -1, Buttons: 2, Dx: 40.0, Dy: -20.0));
+            new PointerInputEvent("main", PointerPhase.Move, 1, 80.0, 60.0, Button: -1, Buttons: 2, Dx: 40.0, Dy: -20.0),
+            new PointerInputEvent("main", PointerPhase.Up, 1, 80.0, 60.0, Button: 2, Buttons: 0));
         runtime.DrainHostInput();
 
-        Assert.NotNull(received);
-        Assert.Equal(20.0, received!.Value.Dx, 6);
-        Assert.Equal(-10.0, received!.Value.Dy, 6);
+        Assert.Single(deltas);
+        Assert.Equal(20.0, deltas[0].Dx, 6);
+        Assert.Equal(-10.0, deltas[0].Dy, 6);
+
+        // Unlocked drag (Dx/Dy remain null): logical X/Y difference scaled by 2.0.
+        lockPointer = false;
+        hostInput.Push(
+            new PointerInputEvent("main", PointerPhase.Down, 1, 40.0, 40.0, Button: 0, Buttons: 1),
+            new PointerInputEvent("main", PointerPhase.Move, 1, 70.0, 20.0, Button: -1, Buttons: 1),
+            new PointerInputEvent("main", PointerPhase.Up, 1, 70.0, 20.0, Button: 0, Buttons: 0));
+        runtime.DrainHostInput();
+
+        Assert.Equal(2, deltas.Count);
+        Assert.Equal(15.0, deltas[1].Dx, 6);
+        Assert.Equal(-10.0, deltas[1].Dy, 6);
+    }
+
+    [Fact]
+    public async Task RenderViewsWindowOverridePrefers3dOver2dOverUi()
+    {
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderViewsPlugin.Plugin],
+            Host: NoHost.Instance));
+        await app.StartAsync();
+        try
+        {
+            var views = app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!;
+            var tex = new FakeGpuTexture("main", 100, 100);
+            views.Targets = new ViewTargets(
+                new Dictionary<string, IGpuTexture>(StringComparer.Ordinal) { ["main"] = tex },
+                [
+                    new RenderPath("icicle.ui", []),
+                    new RenderPath("icicle.2d", []),
+                    new RenderPath("icicle.forwardPlus", []),
+                ]);
+
+            var uiCam = app.World.Spawn([
+                .. CameraComponents.Camera2d(new Dictionary<string, object?> { ["path"] = "icicle.ui", ["order"] = -2 }),
+            ]);
+            var cam2d = app.World.Spawn([
+                .. CameraComponents.Camera2d(new Dictionary<string, object?> { ["order"] = -1 }),
+            ]);
+            var cam3d = app.World.Spawn([
+                .. CameraComponents.Camera2d(new Dictionary<string, object?> { ["path"] = "icicle.forwardPlus", ["order"] = 0 }),
+            ]);
+
+            var ov = new ResolvedViewOverride(
+                new ViewOverrideTransform([9f, 8f, 7f], [0f, 0f, 0f, 1f]),
+                new ViewOverrideProjection("perspective", 0.1f, 100f, MathF.PI / 3f, null),
+                Camera: null);
+            views.SetOverride("main", ov);
+
+            // Even when icicle.ui (-2) and icicle.2d (-1) precede icicle.forwardPlus (0), override targets the 3D view.
+            views.Extract(app.World);
+            var byCam = views.Views.ToDictionary(static v => v.Camera);
+            Assert.False(views.IsOverridden(byCam[uiCam].Id));
+            Assert.False(views.IsOverridden(byCam[cam2d].Id));
+            Assert.True(views.IsOverridden(byCam[cam3d].Id));
+
+            // Without 3D views, override prefers icicle.2d (-1) over icicle.ui (-2).
+            app.World.Despawn(cam3d);
+            views.Extract(app.World);
+            byCam = views.Views.ToDictionary(static v => v.Camera);
+            Assert.False(views.IsOverridden(byCam[uiCam].Id));
+            Assert.True(views.IsOverridden(byCam[cam2d].Id));
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
     }
 }

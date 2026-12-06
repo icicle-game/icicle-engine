@@ -371,7 +371,7 @@ public sealed class ViewportPanel : IEditorPanel
         if (changed) Bump();
     }
 
-    /// <summary>Marks every cell's camera as needing a fresh <c>render.view_info</c> read.</summary>
+    /// <summary>Marks every cell's camera, gizmo cache, and volume cache as needing a fresh read.</summary>
     public void MarkStale()
     {
         foreach (var cell in _cells)
@@ -380,13 +380,19 @@ public sealed class ViewportPanel : IEditorPanel
             cell.PerspectiveBackup = null;
             cell.Stale = true;
         }
+        MarkWorldChanged();
+        Bump();
+    }
+
+    /// <summary>Invalidates cached entity gizmo and volume overlays after an incremental world update without wiping active cameras.</summary>
+    public void MarkWorldChanged()
+    {
         _cachedGizmoTargets = [];
         _cachedGizmoEntities = [];
         _cachedSelectionKey = string.Empty;
         _lastGizmoStamp = null;
         _volumes = [];
         _lastVolumesStamp = null;
-        Bump();
     }
 
     /// <summary>Resets transient session state when another Project opens.</summary>
@@ -1976,17 +1982,18 @@ public sealed class ViewportPanel : IEditorPanel
     {
         e.Stop();
         var cam = _cells[cellIndex].Camera;
-        if (cam is null || e.Dy == 0.0) return;
+        if (cam is null || !double.IsFinite(e.Dy) || e.Dy == 0.0) return;
 
+        var notches = Math.Clamp(e.Dy, -20.0, 20.0);
         if (_gesture?.Kind == GestureKind.Fly && _gesture.Cell == cellIndex)
         {
-            var factor = Math.Pow(1.15, Math.Sign(e.Dy));
+            var factor = Math.Pow(1.15, notches);
             _defaultSpeed = ClampSpeed(cam.Speed * factor);
             SetCamera(cellIndex, cam with { Speed = _defaultSpeed }, rebuild: false);
             return;
         }
 
-        var meters = e.Dy * cam.Distance * WheelDollyFactor;
+        var meters = cam.Distance * (1.0 - Math.Pow(1.0 - WheelDollyFactor, notches));
         if (PictureOf(cellIndex) is { } pic && pic.Width > 0 && pic.Height > 0)
         {
             var u = ((e.X - pic.X) / pic.Width) * 2.0 - 1.0;
@@ -2631,29 +2638,37 @@ public sealed class ViewportPanel : IEditorPanel
             if (!ReferenceEquals(targetApp, _app)) return;
             if (res?["views"] is JsonArray views)
             {
-                JsonObject? fallback = null;
-                JsonObject? preferred = null;
+                double[]? bestTransform = null;
+                double[]? bestProjection = null;
+                var bestRank = -1;
                 foreach (var item in views)
                 {
                     if (item is not JsonObject vo) continue;
                     if (!JsonNodeHelpers.TryGetString(vo["window"], out var wn) || wn != win) continue;
-                    fallback ??= vo;
-                    if (!JsonNodeHelpers.TryGetString(vo["path"], out var path) || path != "icicle.2d")
+                    var transformMat = ReadDoubleList(vo["transform"]);
+                    var projMat = ReadDoubleList(vo["projection"]);
+                    if (transformMat is not { Length: >= 12 } || projMat is not { Length: >= 16 }) continue;
+                    var rank = JsonNodeHelpers.TryGetString(vo["path"], out var path)
+                        ? path switch
+                        {
+                            "icicle.ui" => 0,
+                            "icicle.2d" => 1,
+                            _ => 2,
+                        }
+                        : 2;
+                    if (rank > bestRank)
                     {
-                        preferred = vo;
-                        break;
+                        bestRank = rank;
+                        bestTransform = transformMat;
+                        bestProjection = projMat;
+                        if (rank == 2) break;
                     }
                 }
-                if ((preferred ?? fallback) is { } chosen)
+                if (bestTransform is not null && bestProjection is not null)
                 {
-                    var transformMat = ReadDoubleList(chosen["transform"]);
-                    var projMat = ReadDoubleList(chosen["projection"]);
-                    if (transformMat is { Length: >= 12 } && projMat is { Length: >= 16 })
-                    {
-                        var cam = CameraMath.FromTransform(transformMat, projMat) with { Speed = _defaultSpeed };
-                        AdoptCamera(index, cam);
-                        Bump();
-                    }
+                    var cam = CameraMath.FromTransform(bestTransform, bestProjection) with { Speed = _defaultSpeed };
+                    AdoptCamera(index, cam);
+                    Bump();
                 }
             }
         }
