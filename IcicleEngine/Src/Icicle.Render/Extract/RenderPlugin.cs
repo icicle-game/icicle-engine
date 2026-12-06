@@ -33,6 +33,7 @@ public static partial class RenderPlugin
         public Task<GpuSession>? NextSession;
         public Task? Replay;
         public Action Advance = static () => { };
+        public string? ScreenTextFailure;
         public readonly List<SessionSetup> Setups = [];
 
         public void Dispose()
@@ -926,8 +927,12 @@ public static partial class RenderPlugin
             var gpuProfiles = new GpuProfileLog();
             var runtime = new WorldRuntime();
             var screenLayouts = new Dictionary<string, ScreenLayout>(StringComparer.Ordinal);
+            // Fails on any thread; Advance moves it into Notices from the frame thread.
             var screenText = new ScreenText(world, ctx.Host, msg =>
-                runtime.Current?.Notices.Add((LogLevel.Warn, $"Screen messages are not drawn: {msg}", null)));
+            {
+                Volatile.Write(ref runtime.ScreenTextFailure, msg);
+                RequestRedraw();
+            });
             runtime.ScreenText = screenText;
             Runtimes.AddOrUpdate(world, runtime);
 
@@ -1040,6 +1045,8 @@ public static partial class RenderPlugin
             runtime.Advance = () =>
             {
                 var state = runtime.Current;
+                if (Interlocked.Exchange(ref runtime.ScreenTextFailure, null) is { } screenTextFailure)
+                    state.Notices.Add((LogLevel.Warn, $"Screen messages are not drawn: {screenTextFailure}", null));
                 try
                 {
                     if (runtime.Replay is { } replay)

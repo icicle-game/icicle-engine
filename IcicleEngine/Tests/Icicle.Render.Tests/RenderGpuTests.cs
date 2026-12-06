@@ -106,6 +106,33 @@ public sealed class RenderGpuTests
     }
 
     [Fact]
+    public async Task ScreenTextLoadFailureOffTheFrameThreadBecomesANoticeOnlyInsideTheNextStep()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var app = await StartRenderAppAsync(new TestGpuHost(gpu), 32, 32);
+        try
+        {
+            app.Step(1.0 / 60.0);
+            Icicle.Text.TextEngine.RegisterDefaultBackendFactory(
+                static () => Task.FromException<Icicle.Text.ITextRasterBackend>(new InvalidOperationException("no text backend")));
+            app.World.GetObjectResource<IScreenMessages>(CoreResources.ScreenMessages)!.Print("hello");
+            var state = Renderer.StateOf(app);
+
+            await Task.Run(() => state.ScreenOverlay!.ReadyAsync());
+
+            Assert.Empty(state.Notices);
+            app.Step(1.0 / 60.0);
+            Assert.Contains(app.Log.Read().Records, r =>
+                r.Level == LogLevel.Warn && r.Message == "Screen messages are not drawn: no text backend");
+        }
+        finally
+        {
+            Icicle.Text.TextEngine.RegisterDefaultBackendFactory(null);
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task AllBuiltInShadingModelsLinkAndCompileZeroErrorsOnNaga()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
