@@ -87,37 +87,84 @@ public sealed class PackageGraphTests
         var root = Directory.CreateTempSubdirectory("icicle-buildnative-").FullName;
         try
         {
-            Directory.CreateDirectory(Path.Combine(root, "Scripts"));
-            File.Copy(Path.Combine(FindRepoRoot(), "Scripts", "BuildNative.sh"), Path.Combine(root, "Scripts", "BuildNative.sh"));
             if (hasCMakeLists)
-            {
-                Directory.CreateDirectory(Path.Combine(root, "Native", nativeDir));
-                File.WriteAllText(Path.Combine(root, "Native", nativeDir, "CMakeLists.txt"),
-                    "cmake_minimum_required(VERSION 3.16)\nproject(empty NONE)\n");
-            }
+                WriteCMakeLists(root, nativeDir, producedFile: null);
             var stale = Path.Combine(root, "Native", "Build", libFile);
             Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
             File.WriteAllText(stale, "stale");
 
-            var psi = new System.Diagnostics.ProcessStartInfo("bash")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            psi.ArgumentList.Add(Path.Combine(root, "Scripts", "BuildNative.sh"));
-            psi.ArgumentList.Add(target);
-            using var process = System.Diagnostics.Process.Start(psi)!;
-            var stdout = process.StandardOutput.ReadToEndAsync();
-            var stderr = await process.StandardError.ReadToEndAsync();
-            await process.WaitForExitAsync();
+            var (exitCode, output) = await RunBuildNativeAsync(root, target, unameOverride: null);
 
-            Assert.True(process.ExitCode != 0, $"BuildNative.sh {target} exited 0\n{await stdout}\n{stderr}");
+            Assert.True(exitCode != 0, $"BuildNative.sh {target} exited 0\n{output}");
             Assert.False(File.Exists(stale), $"stale {libFile} survived a build that produced nothing");
         }
         finally
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Theory]
+    [InlineData(null, "libicicle_jolt.so", "libicicle_jolt.so")]
+    [InlineData("MINGW64_NT-10.0-19045", "libicicle_jolt.dll", "icicle_jolt.dll")]
+    public async Task BuildNativeCopiesTheLibraryUnderTheNameTheLoaderExpects(
+        string? unameOverride, string producedFile, string loaderFile)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        var root = Directory.CreateTempSubdirectory("icicle-buildnative-").FullName;
+        try
+        {
+            WriteCMakeLists(root, "Jolt", producedFile);
+
+            var (exitCode, output) = await RunBuildNativeAsync(root, "jolt", unameOverride);
+
+            Assert.True(exitCode == 0, $"BuildNative.sh jolt exited {exitCode}\n{output}");
+            Assert.True(File.Exists(Path.Combine(root, "Native", "Build", loaderFile)), $"{loaderFile} was not copied\n{output}");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void WriteCMakeLists(string root, string nativeDir, string? producedFile)
+    {
+        var dir = Path.Combine(root, "Native", nativeDir);
+        Directory.CreateDirectory(dir);
+        var body = "cmake_minimum_required(VERSION 3.16)\nproject(fake NONE)\n";
+        if (producedFile is not null)
+            body += $"add_custom_target(fake ALL COMMAND ${{CMAKE_COMMAND}} -E touch ${{CMAKE_BINARY_DIR}}/{producedFile})\n";
+        File.WriteAllText(Path.Combine(dir, "CMakeLists.txt"), body);
+    }
+
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    private static async Task<(int ExitCode, string Output)> RunBuildNativeAsync(string root, string target, string? unameOverride)
+    {
+        Directory.CreateDirectory(Path.Combine(root, "Scripts"));
+        var script = Path.Combine(root, "Scripts", "BuildNative.sh");
+        File.Copy(Path.Combine(FindRepoRoot(), "Scripts", "BuildNative.sh"), script, overwrite: true);
+        var psi = new System.Diagnostics.ProcessStartInfo("bash")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        psi.ArgumentList.Add(script);
+        psi.ArgumentList.Add(target);
+        if (unameOverride is not null)
+        {
+            var bin = Path.Combine(root, "FakeBin");
+            Directory.CreateDirectory(bin);
+            var uname = Path.Combine(bin, "uname");
+            File.WriteAllText(uname, $"#!/bin/sh\necho {unameOverride}\n");
+            File.SetUnixFileMode(uname, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            psi.Environment["PATH"] = bin + Path.PathSeparator + Environment.GetEnvironmentVariable("PATH");
+        }
+        using var process = System.Diagnostics.Process.Start(psi)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = await process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        return (process.ExitCode, $"{await stdout}\n{stderr}");
     }
 
     private static string FindRepoRoot()

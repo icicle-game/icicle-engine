@@ -12,10 +12,18 @@ build_cmake() {
   local lib="$2"
   local src_dir="$ROOT/Native/$name"
   local build_dir="$src_dir/Build"
+  # The name the engine loader looks for, and the names this platform's toolchain may produce.
+  local dest produced=()
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) dest="$lib.dll"; produced=("$lib.dll" "lib$lib.dll") ;;
+    Darwin) dest="lib$lib.dylib"; produced=("$dest") ;;
+    *) dest="lib$lib.so"; produced=("$dest") ;;
+  esac
   # Drop previous copies so a build that produces nothing cannot leave a stale library in use.
+  rm -f "$OUT/$dest"
   local f
-  for f in "lib$lib.so" "lib$lib.dylib" "$lib.dll"; do
-    rm -f "$OUT/$f" "$build_dir/$f" "$build_dir/Release/$f"
+  for f in "${produced[@]}"; do
+    rm -f "$build_dir/$f" "$build_dir/Release/$f"
   done
   if [[ ! -f "$src_dir/CMakeLists.txt" ]]; then
     echo "error: $src_dir/CMakeLists.txt not found; cannot build $name" >&2
@@ -23,13 +31,15 @@ build_cmake() {
   fi
   cmake -S "$src_dir" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release
   cmake --build "$build_dir" --config Release -j"$(nproc 2>/dev/null || echo 4)"
-  local built
-  built="$(find "$build_dir" -maxdepth 2 \( -name "lib$lib.so" -o -name "lib$lib.dylib" -o -name "$lib.dll" \) -print -quit)"
+  local built=""
+  for f in "${produced[@]}"; do
+    [[ -z "$built" ]] && built="$(find "$build_dir" -maxdepth 2 -name "$f" -print -quit)"
+  done
   if [[ -z "$built" ]]; then
     echo "error: building $name produced no $lib library in $build_dir" >&2
     exit 1
   fi
-  cp -f "$built" "$OUT/"
+  cp -f "$built" "$OUT/$dest"
 }
 
 case "$TARGET" in
