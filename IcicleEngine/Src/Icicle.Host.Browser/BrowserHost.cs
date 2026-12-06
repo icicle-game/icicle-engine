@@ -153,6 +153,22 @@ public sealed class BrowserHost : IHost, IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Hands every attached window and its input to <paramref name="next"/> without touching the browser-side
+    /// attachment, which is keyed only by window id; disposing this host afterwards leaves them attached.
+    /// </summary>
+    internal void TransferWindowsTo(BrowserHost next)
+    {
+        foreach (var (windowId, target) in _targets)
+        {
+            next._targets[windowId] = target;
+            next._interfaceTargets[windowId] = target;
+        }
+        _targets.Clear();
+        _interfaceTargets.Clear();
+        BrowserInput.TransferWindowsTo(next.BrowserInput);
+    }
+
     /// <summary>Encodes 8-bit RGBA pixels to PNG via <c>OffscreenCanvas</c> 2D and writes them via <see cref="Files"/>.</summary>
     public async Task WriteImageAsync(
         string path,

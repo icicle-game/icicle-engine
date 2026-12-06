@@ -1423,6 +1423,41 @@ public sealed class BrowserHostTests
         Assert.True(sawHeroOnFirstRaf);
     }
 
+    [Fact]
+    public async Task RebuildAppKeepsCanvasAndInputAttachedWhetherTheRebuildFailsOrSucceeds()
+    {
+        var bridge = new FakeBrowserBridge();
+        var failBuild = false;
+        await using var appHost = new BrowserAppHost(bridge);
+        await appHost.MountAsync(new BrowserAppMountOptions(
+            "main",
+            (host, mode, exec) => failBuild
+                ? throw new InvalidOperationException("simulated compile error")
+                : App.Create(new AppOptions([TransformPlugin.Instance], Host: host, Mode: mode, ExecutorMode: exec)),
+            CanvasSelector: "#main-canvas",
+            Paused: false));
+        appHost.AddWindow("main", "aux", "#aux-canvas");
+        var oldHost = appHost.TryGetHost("main")!;
+
+        failBuild = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => appHost.RebuildAppAsync("main"));
+        Assert.Same(oldHost, appHost.TryGetHost("main"));
+        Assert.Equal(["aux", "main"], bridge.AttachedCanvases.Order(StringComparer.Ordinal));
+        Assert.Equal(["aux", "main"], bridge.AttachedInputs.Order(StringComparer.Ordinal));
+        bridge.TriggerCanvasResize("main", 640, 480, 320, 2f, 2.0);
+        Assert.Equal(640u, oldHost.PresentationTargets["main"].Width);
+
+        failBuild = false;
+        await appHost.RebuildAppAsync("main");
+        var newHost = appHost.TryGetHost("main")!;
+        Assert.NotSame(oldHost, newHost);
+        Assert.Equal(["aux", "main"], bridge.AttachedCanvases.Order(StringComparer.Ordinal));
+        Assert.Equal(["aux", "main"], bridge.AttachedInputs.Order(StringComparer.Ordinal));
+        bridge.TriggerCanvasResize("main", 1024, 768, 512, 2f, 2.0);
+        Assert.Equal(1024u, newHost.PresentationTargets["main"].Width);
+        Assert.Equal(["aux", "main"], newHost.PresentationTargets.Keys.Order(StringComparer.Ordinal));
+    }
+
     private sealed class TogglePacing : IFramePacing
     {
         public bool IsReady { get; set; }
@@ -1660,7 +1695,13 @@ public sealed class BrowserHostTests
         public void GpuQueueWriteTexture(int queueHandle, string descriptorJson, ReadOnlySpan<byte> data) { }
         public Task GpuQueueOnSubmittedWorkDoneAsync(int queueHandle) => Task.CompletedTask;
 
-        public BrowserCanvasMetrics CanvasAttach(string windowId, string selectorOrId, bool syncDpr) => CanvasMetrics;
+        public HashSet<string> AttachedCanvases { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> AttachedInputs { get; } = new(StringComparer.Ordinal);
+        public BrowserCanvasMetrics CanvasAttach(string windowId, string selectorOrId, bool syncDpr)
+        {
+            AttachedCanvases.Add(windowId);
+            return CanvasMetrics;
+        }
         public BrowserCanvasMetrics CanvasGetMetrics(string windowId)
         {
             CanvasGetMetricsCalls++;
@@ -1673,7 +1714,11 @@ public sealed class BrowserHostTests
         }
         public void CanvasSetSize(string windowId, int width, int height) =>
             CanvasMetrics = CanvasMetrics with { Width = (uint)width, Height = (uint)height };
-        public void CanvasDetach(string windowId) { }
+        public void CanvasDetach(string windowId)
+        {
+            AttachedCanvases.Remove(windowId);
+            _resizeCallbacks.Remove(windowId);
+        }
         public List<int> PresentedContexts { get; } = [];
         public Action? OnRequestFrame { get; set; }
         public void GpuCanvasConfigure(int contextHandle, string descriptorJson) { }
@@ -1682,8 +1727,8 @@ public sealed class BrowserHostTests
         public string GpuCanvasGetCurrentTexture(int contextHandle) =>
             $$"""{"handle":{{_nextHandle++}},"width":800,"height":600,"format":"bgra8unorm","usage":16}""";
 
-        public void InputAttach(string windowId, string selectorOrId) { }
-        public void InputDetach(string windowId) { }
+        public void InputAttach(string windowId, string selectorOrId) => AttachedInputs.Add(windowId);
+        public void InputDetach(string windowId) => AttachedInputs.Remove(windowId);
         public string InputDrainJson()
         {
             InputDrainJsonCalls++;

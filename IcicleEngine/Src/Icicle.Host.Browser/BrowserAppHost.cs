@@ -113,7 +113,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
         if (_apps.ContainsKey(options.AppId))
             throw IcicleError.Conflict(options.AppId, "is already mounted");
 
-        var (host, app, driver, entry) = await StartEntryAsync(options, generation: 1, options.Paused, extraWindows: null, savedScene: null)
+        var (host, app, driver, entry) = await StartEntryAsync(options, generation: 1, options.Paused, previous: null, savedScene: null)
             .ConfigureAwait(false);
         _ = host;
         _ = app;
@@ -166,7 +166,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
                 old.Options,
                 old.Generation + 1,
                 old.Paused,
-                old.ExtraWindows,
+                old,
                 snapshot).ConfigureAwait(false);
             _apps[appId] = next;
             await TearDownEntryAsync(old).ConfigureAwait(false);
@@ -257,20 +257,19 @@ public sealed class BrowserAppHost : IAsyncDisposable
         BrowserAppMountOptions options,
         int generation,
         bool paused,
-        Dictionary<string, string>? extraWindows,
+        AppEntry? previous,
         SavedScene? savedScene)
     {
         var host = new BrowserHost(_bridge, options.Files);
         App? app = null;
         try
         {
-            if (!string.IsNullOrEmpty(options.CanvasSelector))
+            // A rebuild takes over the previous host's windows instead of re-attaching them, so neither host's
+            // disposal detaches the canvas and input the surviving App still uses.
+            if (previous is not null)
+                previous.Host.TransferWindowsTo(host);
+            else if (!string.IsNullOrEmpty(options.CanvasSelector))
                 host.AttachWindow("main", options.CanvasSelector, attachInput: true, options.SyncDevicePixelRatio);
-            if (extraWindows is not null)
-            {
-                foreach (var (winId, selector) in extraWindows)
-                    host.AttachWindow(winId, selector, attachInput: true, options.SyncDevicePixelRatio);
-            }
 
             app = options.CreateApp(host, options.Mode, options.ExecutorMode);
             await app.StartAsync().ConfigureAwait(false);
@@ -307,9 +306,9 @@ public sealed class BrowserAppHost : IAsyncDisposable
                 Generation = generation,
                 Paused = paused,
             };
-            if (extraWindows is not null)
+            if (previous is not null)
             {
-                foreach (var kv in extraWindows) entryRef.ExtraWindows[kv.Key] = kv.Value;
+                foreach (var kv in previous.ExtraWindows) entryRef.ExtraWindows[kv.Key] = kv.Value;
             }
             return (host, app, driver, entryRef);
         }
@@ -319,6 +318,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
             {
                 try { await app.DisposeAsync().ConfigureAwait(false); } catch { }
             }
+            if (previous is not null) host.TransferWindowsTo(previous.Host);
             host.Dispose();
             throw;
         }

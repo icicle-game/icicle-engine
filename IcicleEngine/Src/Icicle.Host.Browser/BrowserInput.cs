@@ -69,6 +69,12 @@ public sealed class BrowserInput : IHostInput, IDisposable
             _bridge.InputDetach(windowId);
     }
 
+    internal void TransferWindowsTo(BrowserInput next)
+    {
+        next._attachedWindows.UnionWith(_attachedWindows);
+        _attachedWindows.Clear();
+    }
+
     public IReadOnlyList<HostInputEvent> Drain()
     {
         if (_disposed) return [];
