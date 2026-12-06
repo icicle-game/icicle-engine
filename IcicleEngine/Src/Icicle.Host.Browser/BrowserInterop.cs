@@ -223,6 +223,11 @@ public static partial class BrowserInterop
     [JSImport("inputDetach", ModuleName)]
     public static partial void InputDetach(string windowId);
 
+    [JSImport("inputSetReadyCallback", ModuleName)]
+    public static partial void InputSetReadyCallback(
+        string windowId,
+        [JSMarshalAs<JSType.Function>] Action? callback);
+
     [JSImport("inputDrainJson", ModuleName)]
     public static partial string InputDrainJson();
 
@@ -571,6 +576,8 @@ public static partial class BrowserInterop
         public void InputAttach(string windowId, string selectorOrId) =>
             BrowserInterop.InputAttach(windowId, selectorOrId);
         public void InputDetach(string windowId) => BrowserInterop.InputDetach(windowId);
+        public void InputSetReadyCallback(string windowId, Action? onReady) =>
+            BrowserInterop.InputSetReadyCallback(windowId, onReady);
         public string InputDrainJson() => BrowserInterop.InputDrainJson();
         public int InputDrainBin(Span<byte> destination) => BrowserInterop.InputDrainBin(destination);
         public void InputSetImeState(string windowId, bool active, float x, float y, float width, float height) =>

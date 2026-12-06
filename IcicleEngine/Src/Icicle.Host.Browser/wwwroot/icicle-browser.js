@@ -1569,6 +1569,8 @@ export function inputAttach(windowId, selectorOrId) {
   const gamepads = createGamepadDiffTracker();
   let flushScheduled = false;
   let disposed = false;
+  // Tells .NET that input is waiting, so an App that steps on demand asks for a frame.
+  let onReady = null;
   let composing = false;
   let imeOn = false;
   let pasteKey = false;
@@ -1607,7 +1609,10 @@ export function inputAttach(windowId, selectorOrId) {
       });
     }
     const changed = gamepads.diff(windowId, snapshots);
-    if (changed.length > 0) pending.push(...changed);
+    if (changed.length > 0) {
+      if (pending.length === 0) onReady?.();
+      pending.push(...changed);
+    }
   };
 
   const ensureFlush = () => {
@@ -1630,6 +1635,7 @@ export function inputAttach(windowId, selectorOrId) {
 
   const send = (ev) => {
     if (disposed) return;
+    if (pending.length === 0) onReady?.();
     pending.push(ev);
     ensureFlush();
   };
@@ -1924,11 +1930,15 @@ export function inputAttach(windowId, selectorOrId) {
       if (canvas.style) canvas.style.cursor = cursor;
     },
     setPointerLock,
+    setReadyCallback(callback) {
+      onReady = typeof callback === "function" ? callback : null;
+    },
     dispose() {
       if (disposed) return;
       setPointerLock(false);
       disposed = true;
       pending.length = 0;
+      onReady = null;
       for (const cleanup of cleanups.splice(0)) cleanup();
       textarea?.remove();
       textarea = null;
@@ -1941,6 +1951,10 @@ export function inputDetach(windowId) {
   if (!handle) return;
   inputWindows.delete(windowId);
   handle.dispose();
+}
+
+export function inputSetReadyCallback(windowId, callback) {
+  inputWindows.get(windowId)?.setReadyCallback(callback);
 }
 
 export function inputDrainJson() {

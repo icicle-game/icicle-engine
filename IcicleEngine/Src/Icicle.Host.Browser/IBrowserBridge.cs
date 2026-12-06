@@ -100,6 +100,8 @@ public interface IBrowserBridge
 
     void InputAttach(string windowId, string selectorOrId);
     void InputDetach(string windowId);
+    /// <summary>Calls <paramref name="onReady"/> when the window queues input after its queue was empty.</summary>
+    void InputSetReadyCallback(string windowId, Action? onReady) { }
     string InputDrainJson();
     int InputDrainBin(Span<byte> destination) => int.MinValue;
     void InputSetImeState(string windowId, bool active, float x, float y, float width, float height);

@@ -275,7 +275,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
         AppEntry? previous,
         SavedScene? savedScene)
     {
-        var host = new BrowserHost(_bridge, options.Files);
+        var host = new BrowserHost(_bridge, options.Files, frameRequested: () => RequestFrame(options.AppId));
         App? app = null;
         try
         {
@@ -322,6 +322,13 @@ public sealed class BrowserAppHost : IAsyncDisposable
         }
     }
 
+    // Paused and unknown Apps ignore it; a continuously running App ignores it inside AppDriver.Request.
+    private void RequestFrame(string appId)
+    {
+        if (_apps.TryGetValue(appId, out var entry) && !entry.Driver.Paused)
+            entry.Driver.Request();
+    }
+
     private AppDriver StartDriver(App app, BrowserAppMountOptions options, bool paused, Func<AppEntry?> entry) =>
         AppDriver.Start(
             app,
@@ -329,6 +336,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
             new DriveOptions(
                 Paused: paused,
                 FixedDt: options.FixedDt,
+                OnDemand: options.Mode == AppMode.Edit,
                 OnPausedChange: (isPaused, reason) =>
                 {
                     if (entry() is not { } e) return;

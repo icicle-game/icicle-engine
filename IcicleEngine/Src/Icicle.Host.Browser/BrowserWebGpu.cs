@@ -1168,10 +1168,14 @@ public sealed class BrowserPresentationTarget : IPresentationTarget, IDisposable
     public float ScaleFactor => _metrics.ScaleFactor;
     public GpuTextureFormat Format { get; }
 
+    /// <summary>Called after the canvas resizes or its device pixel ratio changes.</summary>
+    internal Action? Resized { get; set; }
+
     private void UpdateCachedMetrics(BrowserCanvasMetrics metrics)
     {
-        if (!_disposed)
-            _metrics = metrics;
+        if (_disposed) return;
+        _metrics = metrics;
+        Resized?.Invoke();
     }
 
     public static float ComputeScaleFactor(uint canvasWidth, double shownWidth, double devicePixelRatio = 1.0)

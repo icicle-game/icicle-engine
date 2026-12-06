@@ -1659,6 +1659,51 @@ public sealed class BrowserHostTests
         Assert.NotEqual(devices[0], devices[5]);
     }
 
+    [Fact]
+    public async Task IdleEditAppStopsSteppingAndInputOrACanvasResizeWakesItAcrossRebuilds()
+    {
+        var bridge = new FakeBrowserBridge();
+        var steps = 0;
+        var countSteps = new PluginDefinition(
+            "game.steps",
+            register: [SystemDefinition.Define("game.step", on: CoreSchedules.PostUpdate, run: _ => steps++)]);
+        await using var appHost = new BrowserAppHost(bridge);
+        await appHost.MountAsync(new BrowserAppMountOptions(
+            "main",
+            (host, mode, exec) => App.Create(new AppOptions([TransformPlugin.Instance, countSteps], Host: host, Mode: mode, ExecutorMode: exec)),
+            Mode: AppMode.Edit,
+            CanvasSelector: "#main-canvas"));
+
+        void Pump(double startMs)
+        {
+            for (var i = 0; i < 5; i++) bridge.PumpOneFrame(startMs + i * 16);
+        }
+
+        Pump(16);
+        Assert.Equal(1, steps);
+        Assert.Equal(0, bridge.PendingFrameCount);
+
+        bridge.TriggerInputReady("main");
+        Pump(200);
+        Assert.Equal(2, steps);
+        Assert.Equal(0, bridge.PendingFrameCount);
+
+        bridge.TriggerCanvasResize("main", 1024, 768, 512, 2f, 2.0);
+        Pump(400);
+        Assert.Equal(3, steps);
+
+        await appHost.RebuildAppAsync("main");
+        Pump(600);
+        var afterRebuild = steps;
+        bridge.TriggerInputReady("main");
+        Pump(800);
+        Assert.Equal(afterRebuild + 1, steps);
+        bridge.TriggerCanvasResize("main", 640, 480, 320, 2f, 2.0);
+        Pump(1000);
+        Assert.Equal(afterRebuild + 2, steps);
+        Assert.Equal(0, bridge.PendingFrameCount);
+    }
+
     private sealed class TogglePacing : IFramePacing
     {
         public bool IsReady { get; set; }
@@ -1903,8 +1948,22 @@ public sealed class BrowserHostTests
         public string GpuCanvasGetCurrentTexture(int contextHandle) =>
             $$"""{"handle":{{_nextHandle++}},"width":800,"height":600,"format":"bgra8unorm","usage":16}""";
 
+        private readonly Dictionary<string, Action> _inputReadyCallbacks = new(StringComparer.Ordinal);
+        public void TriggerInputReady(string windowId)
+        {
+            if (_inputReadyCallbacks.TryGetValue(windowId, out var cb)) cb();
+        }
         public void InputAttach(string windowId, string selectorOrId) => AttachedInputs.Add(windowId);
-        public void InputDetach(string windowId) => AttachedInputs.Remove(windowId);
+        public void InputDetach(string windowId)
+        {
+            AttachedInputs.Remove(windowId);
+            _inputReadyCallbacks.Remove(windowId);
+        }
+        public void InputSetReadyCallback(string windowId, Action? onReady)
+        {
+            if (onReady is null) _inputReadyCallbacks.Remove(windowId);
+            else _inputReadyCallbacks[windowId] = onReady;
+        }
         public string InputDrainJson()
         {
             InputDrainJsonCalls++;
