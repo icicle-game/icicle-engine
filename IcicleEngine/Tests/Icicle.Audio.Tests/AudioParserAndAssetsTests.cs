@@ -297,7 +297,8 @@ public sealed class AudioParserAndAssetsTests
         Assert.Equal("icicle.audio", AudioAssets.AssetKind.Id);
         Assert.Equal(new AssetLook("Audio", "audio", "audio"), AudioAssets.AssetKind.Look);
         Assert.Equal("icicle.audio", AudioAssets.Importer.Id);
-        Assert.Equal(1, AudioAssets.Importer.Version);
+        // 2: Ogg Opus is rejected at import, so cached Opus imports from version 1 must re-run.
+        Assert.Equal(2, AudioAssets.Importer.Version);
         Assert.Equal([".wav", ".ogg", ".mp3"], AudioAssets.Importer.Extensions);
         Assert.Equal(["icicle.audio"], AudioAssets.Importer.Produces);
 
