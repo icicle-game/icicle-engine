@@ -279,6 +279,37 @@ public sealed class BenchAndStressTests : IDisposable
         Assert.True(res["ok"]!.GetValue<bool>(), $"checks.run ok=false for {slug}: {runOut}");
     }
 
+    [Theory]
+    [InlineData("hello", "Templates/Hello", "checks.run")]
+    [InlineData("ui-upscale", "Templates/UiUpscale", "checks.run")]
+    [InlineData("virtual-geometry", "Templates/VirtualGeometry", "checks.run")]
+    [InlineData("realtime-gi", "Templates/RealtimeGi", "checks.run")]
+    [InlineData("particles", "Templates/Particles", "checks.run")]
+    [InlineData("crowd", "Templates/Crowd", "checks.run", "--seed", "7", "--shot", "10:start", "--shot", "120:end")]
+    [InlineData("orrery", "Templates/Orrery", "checks.run", "--seed", "7", "--shot", "10:start", "--shot", "120:end")]
+    [InlineData("showcase", "Templates/Showcase", "checks.run", "--seed", "7", "--frames", "120", "--shot", "1:start", "--shot", "120:end")]
+    [InlineData("showcase", "Templates/Showcase", "dance.run", "--seed", "7", "--shot", "30:dance-sway", "--shot", "45:dance-hop")]
+    [InlineData("swarm", "Templates/Swarm", "checks.run", "--seed", "7", "--frames", "120", "--config", "icicle.render={\"width\":320,\"height\":180}", "--shot", "60:gather", "--shot", "90:scatter", "--tolerance", "0.02,0.005")]
+    [InlineData("physics-pile", "Templates/PhysicsPile", "checks.run", "--seed", "7", "--frames", "120", "--config", "icicle.render={\"width\":320,\"height\":180}", "--shot", "1:stacked", "--shot", "120:struck")]
+    public async Task TemplateCanBeScaffoldedAndPassesItsRunScriptAndGoldenImages(string slug, string relDir, string script, params string[] flags)
+    {
+        Assert.Contains(slug, Launch.ProjectTemplates);
+
+        var destDir = Path.Combine(_tempRoot, slug);
+        var (newCode, newOut, _) = await ExecAsync(["new", destDir, "--template", slug]);
+        Assert.True(newCode == 0, $"icicle new --template {slug} failed: {newOut}");
+
+        var projectDir = Path.Combine(RepoRoot(), relDir);
+        var scriptPath = Path.Combine(projectDir, script);
+        Assert.True(File.Exists(scriptPath), $"Missing {scriptPath}");
+        string[] golden = flags.Contains("--shot") ? ["--golden", Path.Combine(projectDir, "Golden")] : [];
+
+        var (runCode, runOut, runErr) = await ExecAsync(
+            ["run", projectDir, "--script", scriptPath, "--adapter", "software", "--out", Path.Combine(_tempRoot, "out"), .. golden, .. flags]);
+        Assert.True(runCode == 0, $"{script} failed for {slug} (exit {runCode}):\nOUT: {runOut}\nERR: {runErr}");
+        Assert.True(JsonNode.Parse(runOut)!["ok"]!.GetValue<bool>(), $"{script} ok=false for {slug}: {runOut}");
+    }
+
     [Fact]
     public async Task CliBenchInjectsStressTierOnStressTemplate()
     {
