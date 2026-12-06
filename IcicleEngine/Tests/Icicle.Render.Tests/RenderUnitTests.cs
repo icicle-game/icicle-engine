@@ -856,6 +856,39 @@ public sealed class RenderUnitTests
         Assert.Equal(1, second.LightCount);
     }
 
+    [Fact]
+    public void ImageCopyViewsWriteTheLayerOfTheirImageInAscendingIdOrder()
+    {
+        // The Texture Table places icicle.image:<id> at layer = rank of id in ascending order.
+        var five = new StubTexture();
+        var two = new StubTexture();
+        var images = new Dictionary<int, Gpu.IGpuTexture> { [5] = five, [2] = two };
+        var path = new Gpu.RenderPath("p", []);
+
+        var views = ImageTargets.WithImageCopies([new Gpu.RenderView("a", path, five), new Gpu.RenderView("b", path, two)], images);
+
+        var layers = views.Where(v => v.Id.StartsWith("image-", StringComparison.Ordinal))
+            .ToDictionary(v => v.Id, v => v.Path.Options!["layer"]);
+        Assert.Equal(1, layers["image-5"]);
+        Assert.Equal(0, layers["image-2"]);
+    }
+
+    private sealed class StubTexture : Gpu.IGpuTexture
+    {
+        public string Label { get; set; } = "";
+        public uint Width => 1;
+        public uint Height => 1;
+        public uint DepthOrArrayLayers => 1;
+        public uint MipLevelCount => 1;
+        public uint SampleCount => 1;
+        public Gpu.GpuTextureDimension Dimension => Gpu.GpuTextureDimension.D2;
+        public Gpu.GpuTextureFormat Format => Gpu.GpuTextureFormat.Rgba8UnormSrgb;
+        public Gpu.GpuTextureUsage Usage => Gpu.GpuTextureUsage.CopySrc;
+        public Gpu.IGpuTextureView CreateView(Gpu.GpuTextureViewDescriptor? descriptor = null) => throw new NotSupportedException();
+        public void Destroy() { }
+        public void Dispose() { }
+    }
+
     private sealed class MinimalCpuHost : IHost
     {
         public string Name => "test-cpu";
