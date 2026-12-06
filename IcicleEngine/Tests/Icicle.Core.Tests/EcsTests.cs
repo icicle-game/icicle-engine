@@ -431,6 +431,30 @@ public sealed class EcsTests
     }
 
     [Fact]
+    public void SlicesCoverRowsAddedOrRemovedWithinExistingChunks()
+    {
+        var pos = ComponentDefinition.Define("game.Pos", ComponentSchema.Create(("x", FieldSchema.F32)));
+        var tag = ComponentDefinition.DefineTag("game.Tag");
+        using var world = new World(BuildRegistry(pos, tag));
+        var a = world.Spawn(pos.Init(("x", 1f)));
+        world.Spawn(pos.Init(("x", 2f)));
+        var tagged = world.Spawn(pos.Init(("x", 3f)), tag.Init());
+        var q = world.Query(new QuerySpec([QueryTerm.Read(pos)]));
+        Assert.Equal(3, q.Slices().Sum(s => s.To - s.From));
+
+        world.Spawn(pos.Init(("x", 4f)));
+        Assert.Equal(4, q.Slices().Sum(s => s.To - s.From));
+
+        world.Despawn(a);
+        Assert.Equal(3, q.Slices().Sum(s => s.To - s.From));
+
+        world.Remove(tagged, tag);
+        var rows = q.Slices().SelectMany(s => s.Chunk.Entities[s.From..s.To].ToArray()).ToList();
+        Assert.Equal(3, rows.Distinct().Count());
+        Assert.Contains(tagged, rows);
+    }
+
+    [Fact]
     public void CommandsResolveTemporaryEntitiesPerSliceMarkAndFireLifecycleMessages()
     {
         var link = ComponentDefinition.Define(

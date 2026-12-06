@@ -486,6 +486,8 @@ public sealed unsafe class World : IHierarchy, IDisposable
     public int AliveEntityCount { get; private set; }
     public uint Tick { get; set; }
     public int Revision { get; private set; }
+
+    /// <summary>Advances whenever an archetype is created or any chunk gains or loses a row.</summary>
     public int Structure { get; private set; }
 
     /// <summary>Optional hook notified on every structural mutation (for change feeds / tooling).</summary>
@@ -699,8 +701,8 @@ public sealed unsafe class World : IHierarchy, IDisposable
             tail = AcquireChunk(archetype);
             chunkIdx = chunks.Count;
             chunks.Add(tail);
-            Structure++;
         }
+        Structure++;
         var row = tail.Length++;
         tail.AllEntities[row] = entity;
         return (tail, chunkIdx, row);
@@ -816,6 +818,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             }
         }
         lastChunk.Length--;
+        Structure++;
         if (lastChunk.Length == 0) ReleaseTailChunk(archetype);
     }
 
