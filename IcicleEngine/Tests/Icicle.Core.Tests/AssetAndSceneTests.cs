@@ -542,4 +542,54 @@ public sealed class AssetAndSceneTests
         Assert.Equal(AssetState.Ready, store.GetState(lastHandle));
         Assert.True(store.TryGetGeneration(handle, out _));
     }
+
+    [Fact]
+    public async Task SpawnSceneInstancesAllocatesNothingPerInstanceWhenNothingChanged()
+    {
+        var tag = ComponentDefinition.Define("game.Prop", ComponentSchema.Create(("v", FieldSchema.U32)));
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/prop.scene"] = """
+                id = "q123456789"
+                format = "icicle.scene@1"
+
+                [components]
+                "game.Prop" = 1
+
+                [[entities]]
+                id = "inner"
+
+                [entities.components."game.Prop"]
+                v = 1
+                """,
+        });
+        var plugin = new PluginDefinition("game.alloc", register: [tag, src]);
+        var app = App.Create(new AppOptions(Plugins: [plugin], ExecutorMode: ExecutorMode.Single, Profile: false));
+        await using (app)
+        {
+            await app.StartAsync();
+            var prefab = app.Assets.Load("icicle.scene:assets/prop.scene");
+            await app.Assets.SettledAsync();
+            for (var i = 0; i < 8; i++) app.Step(1.0 / 60.0);
+            Assert.Equal(AssetState.Ready, app.Assets.GetState(new AssetHandle(prefab)));
+
+            long StepAlloc()
+            {
+                var before = GC.GetAllocatedBytesForCurrentThread();
+                app.Step(1.0 / 60.0);
+                return GC.GetAllocatedBytesForCurrentThread() - before;
+            }
+
+            var withoutInstances = StepAlloc();
+            for (var i = 0; i < 1000; i++)
+                app.World.Spawn(SceneComponents.SceneInstance.Init(("scene", prefab)));
+            for (var i = 0; i < 8; i++) app.Step(1.0 / 60.0);
+            Assert.Equal(1000, app.World.Archetypes.Where(a => a.Has(tag)).Sum(a => a.Chunks.Sum(c => c.Length)));
+
+            var withInstances = StepAlloc();
+            Assert.True(
+                withInstances - withoutInstances < 1024,
+                $"Step allocated {withInstances} bytes with 1000 settled Scene Instances vs {withoutInstances} without.");
+        }
+    }
 }

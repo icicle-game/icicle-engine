@@ -284,23 +284,36 @@ public static class SceneCodec
             var assets = AssetStore.Of(world);
             if (assets is null) return;
 
-            var renewed = new HashSet<uint>();
+            HashSet<uint>? renewed = null;
             foreach (var ev in ctx.MessagesReader("events").Read())
             {
                 var kind = ev["event"] as string;
                 if (kind is "loaded" or "reloaded")
-                    renewed.Add((uint)ev["asset"]!);
+                    (renewed ??= []).Add((uint)ev["asset"]!);
             }
 
-            var instances = new List<Entity>();
+            // Pre-filter from raw columns so settled instances cost no allocation; the loop below re-checks each candidate.
+            List<Entity>? instances = null;
             foreach (var arch in world.Archetypes)
             {
-                if (!arch.Has(SceneComponents.SceneInstance)) continue;
+                if (!arch.TryGetSlot(SceneComponents.SceneInstance, out var siSlot)) continue;
+                var hasSpawned = arch.TryGetSlot(SceneComponents.SpawnedScene, out var ssSlot);
                 foreach (var chunk in arch.Chunks)
                 {
-                    foreach (var e in chunk.Entities) instances.Add(e);
+                    var si = chunk.GetColumn(siSlot);
+                    var ss = hasSpawned ? chunk.GetColumn(ssSlot) : default;
+                    for (var row = 0; row < chunk.Length; row++)
+                    {
+                        var sceneHandle = si.Words[row * si.StrideWords + SceneInstanceSceneWord];
+                        var spawnedHandle = hasSpawned ? ss.Words[row * ss.StrideWords + SpawnedSceneSceneWord] : 0u;
+                        if (spawnedHandle == sceneHandle && renewed?.Contains(sceneHandle) != true) continue;
+                        if (sceneHandle != 0u && assets.GetState(new AssetHandle(sceneHandle)) != AssetState.Ready) continue;
+                        (instances ??= []).Add(chunk.Entities[row]);
+                    }
                 }
             }
+            if (instances is null) return;
+            renewed ??= [];
 
             foreach (var e in instances)
             {
@@ -352,6 +365,9 @@ public static class SceneCodec
                 }
             }
         });
+
+    private static readonly int SceneInstanceSceneWord = SceneComponents.SceneInstance.Schema.GetField("scene").WordOffset;
+    private static readonly int SpawnedSceneSceneWord = SceneComponents.SpawnedScene.Schema.GetField("scene").WordOffset;
 
     private static bool IsInsideSameScene(World world, Entity e, uint sceneHandle)
     {
