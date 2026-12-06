@@ -572,6 +572,7 @@ public sealed class PreviewAndPublishTests : IDisposable
     {
         var projDir = CreateMinimalCSharpProject("web-threads");
         string? capturedCsproj = null;
+        string? capturedProgram = null;
         IReadOnlyList<string>? capturedArgs = null;
 
         var threadedRes = await Publish.PublishProjectAsync(new PublishProjectOptions
@@ -587,6 +588,7 @@ public sealed class PreviewAndPublishTests : IDisposable
             {
                 capturedArgs = args;
                 capturedCsproj = await File.ReadAllTextAsync(args[1], ct);
+                capturedProgram = await File.ReadAllTextAsync(Path.Combine(Path.GetDirectoryName(args[1])!, "Program.cs"), ct);
                 var pubWww = Path.Combine(args[args.ToList().IndexOf("-o") + 1], "wwwroot", "_framework");
                 Directory.CreateDirectory(pubWww);
                 await File.WriteAllTextAsync(Path.Combine(pubWww, "dotnet.js"), "export const dotnet = {};", ct);
@@ -595,6 +597,10 @@ public sealed class PreviewAndPublishTests : IDisposable
         });
 
         Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", capturedCsproj!);
+        Assert.Contains("Paused: startScene is not null", capturedProgram!);
+        var loadSceneIdx = capturedProgram!.IndexOf("SceneCodec.LoadScene", StringComparison.Ordinal);
+        var resumeIdx = capturedProgram.IndexOf("host.Resume(\"main\")", StringComparison.Ordinal);
+        Assert.True(loadSceneIdx >= 0 && resumeIdx > loadSceneIdx, "Start scene must finish loading before AppDriver resumes.");
         Assert.Contains($"-p:ArtifactsPath={Path.Combine(projDir, ".icicle", "publish-cache", "web-mt-aot")}", capturedArgs!);
         Assert.False(File.Exists(Path.Combine(threadedRes.OutputDir, "icicle-text.wasm")));
 

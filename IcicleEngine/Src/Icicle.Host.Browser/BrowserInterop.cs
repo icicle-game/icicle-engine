@@ -306,6 +306,9 @@ public static partial class BrowserInterop
     [JSImport("gpuCanvasGetCurrentTexture", ModuleName)]
     public static partial string GpuCanvasGetCurrentTexture(int contextHandle);
 
+    [JSImport("gpuCanvasPresent", ModuleName)]
+    public static partial void GpuCanvasPresent(int contextHandle);
+
     // Input / Clipboard
     [JSImport("inputAttach", ModuleName)]
     public static partial void InputAttach(string windowId, string selectorOrId);
@@ -719,6 +722,7 @@ public static partial class BrowserInterop
         public void GpuCanvasUnconfigure(int contextHandle) => BrowserInterop.GpuCanvasUnconfigure(contextHandle);
         public string GpuCanvasGetCurrentTexture(int contextHandle) =>
             BrowserInterop.GpuCanvasGetCurrentTexture(contextHandle);
+        public void GpuCanvasPresent(int contextHandle) => BrowserInterop.GpuCanvasPresent(contextHandle);
 
         public void InputAttach(string windowId, string selectorOrId) =>
             BrowserInterop.InputAttach(windowId, selectorOrId);

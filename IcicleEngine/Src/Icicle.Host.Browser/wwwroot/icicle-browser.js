@@ -510,6 +510,7 @@ export function gpuSetLabel(handle, label) {
 
 export function gpuRelease(handle) {
   if (!(handle > 0 && handle < gpuHandles.length) || gpuHandles[handle] === undefined) return;
+  disposeOffscreenBackbuffer(handle);
   const meta = gpuDeviceMeta.get(handle);
   if (meta) {
     gpuHandles[handle]?.removeEventListener?.("uncapturederror", meta.onError);
@@ -593,7 +594,7 @@ export function gpuTextureCreateView(textureHandle, descJson) {
 
 export function gpuTextureDestroy(textureHandle) {
   const tex = tryGetGpu(textureHandle);
-  if (tex) tex.destroy();
+  if (tex && !isManagedOffscreenBackbuffer(tex)) tex.destroy();
 }
 
 export function gpuDeviceCreateSampler(deviceHandle, descJson) {
@@ -1449,10 +1450,53 @@ export function canvasDetach(windowId) {
   if (entry.view && entry.onWinResize) {
     entry.view.removeEventListener?.("resize", entry.onWinResize);
   }
+  if (entry.contextHandle) disposeOffscreenBackbuffer(entry.contextHandle);
   if (entry.ctx) {
     try { entry.ctx.unconfigure(); } catch {}
   }
   if (entry.contextHandle) gpuRelease(entry.contextHandle);
+}
+
+// Persistent device-owned backbuffers for OffscreenCanvas contexts so cross-turn proxied
+// JSImport calls in multithreaded WebAssembly never submit against an expired swapchain texture.
+const offscreenBackbuffers = new Map();
+
+function disposeOffscreenBackbuffer(ctxHandle) {
+  const state = offscreenBackbuffers.get(ctxHandle);
+  if (!state) return;
+  offscreenBackbuffers.delete(ctxHandle);
+  if (state.tex) {
+    try { state.tex.destroy(); } catch {}
+    state.tex = null;
+  }
+}
+
+function isManagedOffscreenBackbuffer(tex) {
+  for (const state of offscreenBackbuffers.values()) {
+    if (state.tex === tex) return true;
+  }
+  return false;
+}
+
+function ensureOffscreenBackbuffer(state) {
+  const w = Math.max(1, (state.ctx.canvas?.width >>> 0) || 1);
+  const h = Math.max(1, (state.ctx.canvas?.height >>> 0) || 1);
+  if (state.tex && state.width === w && state.height === h) return state.tex;
+  if (state.tex) {
+    try { state.tex.destroy(); } catch {}
+  }
+  const copySrc = globalThis.GPUTextureUsage?.COPY_SRC ?? 1;
+  const desc = {
+    label: "icicle.offscreen.backbuffer",
+    size: [w, h, 1],
+    format: state.format,
+    usage: state.usage | copySrc,
+  };
+  if (state.viewFormats) desc.viewFormats = state.viewFormats;
+  state.tex = state.device.createTexture(desc);
+  state.width = w;
+  state.height = h;
+  return state.tex;
 }
 
 export function gpuCanvasConfigure(ctxHandle, descJson) {
@@ -1462,24 +1506,54 @@ export function gpuCanvasConfigure(ctxHandle, descJson) {
     if (ctx.canvas.width !== raw.width) ctx.canvas.width = raw.width;
     if (ctx.canvas.height !== raw.height) ctx.canvas.height = raw.height;
   }
+  const useBackbuffer = isOffscreenCanvas(ctx.canvas);
+  const copyDst = globalThis.GPUTextureUsage?.COPY_DST ?? 2;
   const cfg = {
     device: getGpu(raw.device),
     format: raw.format,
-    usage: raw.usage,
+    usage: useBackbuffer ? (raw.usage | copyDst) : raw.usage,
     alphaMode: raw.alphaMode ?? "opaque",
   };
   if (Array.isArray(raw.viewFormats) && raw.viewFormats.length > 0) {
     cfg.viewFormats = raw.viewFormats;
   }
+  disposeOffscreenBackbuffer(ctxHandle);
   ctx.configure(cfg);
+  if (useBackbuffer) {
+    offscreenBackbuffers.set(ctxHandle, {
+      ctx,
+      device: cfg.device,
+      format: cfg.format,
+      usage: raw.usage,
+      viewFormats: cfg.viewFormats,
+      tex: null,
+      width: 0,
+      height: 0,
+      dirty: false,
+    });
+  }
 }
 
 export function gpuCanvasUnconfigure(ctxHandle) {
+  disposeOffscreenBackbuffer(ctxHandle);
   const ctx = tryGetGpu(ctxHandle);
   if (ctx) ctx.unconfigure();
 }
 
 export function gpuCanvasGetCurrentTexture(ctxHandle) {
+  const state = offscreenBackbuffers.get(ctxHandle);
+  if (state) {
+    const tex = ensureOffscreenBackbuffer(state);
+    state.dirty = true;
+    const copySrc = globalThis.GPUTextureUsage?.COPY_SRC ?? 1;
+    return JSON.stringify({
+      handle: allocGpu(tex),
+      width: state.width,
+      height: state.height,
+      format: String(state.format),
+      usage: Number(tex.usage ?? (state.usage | copySrc)),
+    });
+  }
   const tex = getGpu(ctxHandle).getCurrentTexture();
   return JSON.stringify({
     handle: allocGpu(tex),
@@ -1488,6 +1562,23 @@ export function gpuCanvasGetCurrentTexture(ctxHandle) {
     format: String(tex.format),
     usage: Number(tex.usage),
   });
+}
+
+export function gpuCanvasPresent(ctxHandle) {
+  const state = offscreenBackbuffers.get(ctxHandle);
+  if (!state || !state.dirty || !state.tex) return;
+  state.dirty = false;
+  const swap = state.ctx.getCurrentTexture();
+  const cw = Math.min(state.width, swap.width >>> 0);
+  const ch = Math.min(state.height, swap.height >>> 0);
+  if (cw === 0 || ch === 0) return;
+  const enc = state.device.createCommandEncoder({ label: "icicle.offscreen.present" });
+  enc.copyTextureToTexture(
+    { texture: state.tex },
+    { texture: swap },
+    { width: cw, height: ch, depthOrArrayLayers: 1 },
+  );
+  state.device.queue.submit([enc.finish()]);
 }
 
 // ---------------------------------------------------------------------------

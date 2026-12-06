@@ -951,6 +951,7 @@ public static partial class Publish
                     var host = new BrowserAppHost(bridge);
                     s_host = host;
 
+                    var startScene = (string?){{sceneLit}};
                     await host.MountAsync(new BrowserAppMountOptions(
                         "main",
                         (browserHost, mode, exec) => App.Create(new AppOptions(
@@ -967,11 +968,10 @@ public static partial class Publish
                         Mode: AppMode.Play,
                         ExecutorMode: ExecutorMode.Auto,
                         CanvasSelector: "#icicle-canvas",
-                        Paused: false,
+                        Paused: startScene is not null,
                         Inspect: false,
                         Files: content.CreateHostFiles())).ConfigureAwait(false);
 
-                    var startScene = (string?){{sceneLit}};
                     var app = host.TryGetApp("main");
                     if (app is not null && startScene is not null)
                     {
@@ -980,6 +980,7 @@ public static partial class Publish
                             startScene,
                             () => Task.FromResult(Encoding.UTF8.GetString(bytes))).ConfigureAwait(false);
                         SceneCodec.LoadScene(app.World, raw, SceneLoadMode.Replace);
+                        host.Resume("main");
                     }
                 }
             }

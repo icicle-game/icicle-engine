@@ -125,6 +125,15 @@ public sealed class BrowserAppHost : IAsyncDisposable
 
     public App? TryGetApp(string appId) => _apps.TryGetValue(appId, out var entry) ? entry.App : null;
 
+    /// <summary>Resumes a paused mounted App's <see cref="AppDriver"/> loop (e.g. after loading an initial Scene).</summary>
+    public void Resume(string appId)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!_apps.TryGetValue(appId, out var entry))
+            throw IcicleError.UnknownName("App", appId, _apps.Keys, "appId");
+        entry.Driver.Resume();
+    }
+
     public BrowserHost? TryGetHost(string appId) => _apps.TryGetValue(appId, out var entry) ? entry.Host : null;
 
     public IReadOnlyList<HostAppInfo> ListApps() =>
@@ -405,10 +414,17 @@ public sealed class BrowserAppHost : IAsyncDisposable
             (host, m, ex) => _defaultAppFactory(appId, m, ex, host),
             Mode: mode,
             ExecutorMode: exec,
-            Paused: paused)).ConfigureAwait(false);
+            Paused: paused || cloned is not null)).ConfigureAwait(false);
 
         if (cloned is not null && _apps.TryGetValue(appId, out var created))
+        {
             SceneCodec.LoadScene(created.App.World, cloned.Scene, SceneLoadMode.Replace);
+            if (!paused)
+            {
+                created.Driver.Resume();
+                info = ToInfo(created);
+            }
+        }
         return info.ToJson();
     }
 

@@ -1072,8 +1072,11 @@ public sealed class BrowserGpuCanvasContext : IGpuCanvasContext
         return new BrowserGpuTexture(_bridge, texHandle, w, h, fmt, usage);
     }
 
-    /// <summary>Browser WebGPU swaps automatically at the end of the animation frame.</summary>
-    public void Present() { }
+    /// <summary>Main-thread canvases swap automatically; <c>OffscreenCanvas</c> workers copy and submit to the live swapchain texture in one JS turn.</summary>
+    public void Present()
+    {
+        if (_handle != 0) _bridge.GpuCanvasPresent(_handle);
+    }
 
     public void Dispose()
     {

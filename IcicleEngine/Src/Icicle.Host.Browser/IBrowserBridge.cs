@@ -128,6 +128,7 @@ public interface IBrowserBridge
     void GpuCanvasConfigure(int contextHandle, string descriptorJson);
     void GpuCanvasUnconfigure(int contextHandle);
     string GpuCanvasGetCurrentTexture(int contextHandle);
+    void GpuCanvasPresent(int contextHandle) { }
 
     void InputAttach(string windowId, string selectorOrId);
     void InputDetach(string windowId);

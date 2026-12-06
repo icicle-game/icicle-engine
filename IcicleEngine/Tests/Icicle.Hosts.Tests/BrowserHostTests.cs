@@ -1324,6 +1324,45 @@ public sealed class BrowserHostTests
         Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == rPipeHandle));
     }
 
+    [Fact]
+    public async Task CanvasPresentForwardsToBridgeAndAppHostResumeStartsPausedAppAfterSceneLoad()
+    {
+        var bridge = new FakeBrowserBridge();
+        await using var appHost = new BrowserAppHost(bridge, defaultAppFactory: (_, mode, exec, host) =>
+            App.Create(new AppOptions([TransformPlugin.Instance], Host: host, Mode: mode, ExecutorMode: exec)));
+
+        var info = await appHost.MountAsync(new BrowserAppMountOptions(
+            "main",
+            static (host, mode, exec) => App.Create(new AppOptions([TransformPlugin.Instance], Host: host, Mode: mode, ExecutorMode: exec)),
+            CanvasSelector: "#icicle-canvas",
+            Paused: true));
+        Assert.Equal("paused", info.Status);
+        Assert.Equal(0, bridge.PendingFrameCount);
+
+        var target = appHost.TryGetHost("main")!.PresentationTargets["main"];
+        target.Present();
+        Assert.Equal([bridge.CanvasMetrics.ContextHandle], bridge.PresentedContexts);
+
+        appHost.Resume("main");
+        Assert.Equal("running", Assert.Single(appHost.ListApps()).Status);
+        Assert.Equal(1, bridge.PendingFrameCount);
+        Assert.Throws<IcicleError>(() => appHost.Resume("missing"));
+
+        // Cloning a scene in host.create_app with paused=false must populate the cloned entity before the first rAF runs.
+        var mainApp = appHost.TryGetApp("main")!;
+        mainApp.World.Spawn(CoreComponents.SceneId.Init("hero"));
+        var send = appHost.Connect("main");
+        var sawHeroOnFirstRaf = false;
+        bridge.OnRequestFrame = () =>
+        {
+            if (appHost.TryGetApp("clone") is { } cloneApp)
+                sawHeroOnFirstRaf = cloneApp.World.AliveEntityCount > 0;
+        };
+        var reply = await send("""{"jsonrpc":"2.0","id":1,"method":"host.create_app","params":{"appId":"clone","mode":"play","paused":false,"sceneFrom":"main"}}""");
+        Assert.Contains("\"running\"", reply);
+        Assert.True(sawHeroOnFirstRaf);
+    }
+
     private sealed class TogglePacing : IFramePacing
     {
         public bool IsReady { get; set; }
@@ -1334,6 +1373,7 @@ public sealed class BrowserHostTests
     {
         private int _nextHandle = 10;
         private readonly Queue<Action<double>> _frames = new();
+        public int PendingFrameCount => _frames.Count;
         private Action<string>? _relayOnMessage;
         private Action<string>? _relayOnState;
 
@@ -1407,6 +1447,7 @@ public sealed class BrowserHostTests
         public int RequestAnimationFrame(Action<double> callback)
         {
             _frames.Enqueue(callback);
+            OnRequestFrame?.Invoke();
             return _nextHandle++;
         }
         public void CancelAnimationFrame(int token) { }
@@ -1568,8 +1609,11 @@ public sealed class BrowserHostTests
         public void CanvasSetSize(string windowId, int width, int height) =>
             CanvasMetrics = CanvasMetrics with { Width = (uint)width, Height = (uint)height };
         public void CanvasDetach(string windowId) { }
+        public List<int> PresentedContexts { get; } = [];
+        public Action? OnRequestFrame { get; set; }
         public void GpuCanvasConfigure(int contextHandle, string descriptorJson) { }
         public void GpuCanvasUnconfigure(int contextHandle) { }
+        public void GpuCanvasPresent(int contextHandle) => PresentedContexts.Add(contextHandle);
         public string GpuCanvasGetCurrentTexture(int contextHandle) =>
             $$"""{"handle":{{_nextHandle++}},"width":800,"height":600,"format":"bgra8unorm","usage":16}""";
 
