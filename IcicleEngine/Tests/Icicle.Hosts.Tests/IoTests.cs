@@ -479,25 +479,27 @@ public sealed class IoTests : IDisposable
             await Task.Delay(250);
             Assert.Equal(4, Volatile.Read(ref edits));
         }
+    }
 
-        if (OperatingSystem.IsLinux() && !string.Equals(Environment.UserName, "root", StringComparison.Ordinal))
+    [Fact]
+    public void UserPreferenceStoreWatchThrowsWhenAFolderCannotBeWatched()
+    {
+        if (!OperatingSystem.IsLinux() || string.Equals(Environment.UserName, "root", StringComparison.Ordinal))
+            return;
+
+        var dir = CreateTempDir("icicle-io-watch-perm-");
+        var themes = UserConfigPaths.UserThemesDir(dir);
+        Directory.CreateDirectory(themes);
+        File.SetUnixFileMode(themes, UnixFileMode.None);
+        try
         {
-            var restrictedDir = CreateTempDir("icicle-io-watch-perm-");
-            var restrictedThemes = UserConfigPaths.UserThemesDir(restrictedDir);
-            Directory.CreateDirectory(restrictedThemes);
-            File.SetUnixFileMode(restrictedThemes, UnixFileMode.None);
-            try
-            {
-                var restrictedEdits = 0;
-                var restrictedStore = new UserPreferenceStore(restrictedDir);
-                using var restrictedSub = restrictedStore.Watch(() => Interlocked.Increment(ref restrictedEdits));
-                await File.WriteAllTextAsync(Path.Combine(restrictedDir, "editor", "settings.toml"), "[appearance]\ntheme = \"basalt\"\n");
-                await WaitUntilAsync(() => Volatile.Read(ref restrictedEdits) == 1);
-            }
-            finally
-            {
-                File.SetUnixFileMode(restrictedThemes, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
+            var store = new UserPreferenceStore(dir);
+            var ex = Assert.ThrowsAny<Exception>(() => store.Watch(() => { }));
+            Assert.True(ex is IOException or UnauthorizedAccessException, ex.ToString());
+        }
+        finally
+        {
+            File.SetUnixFileMode(themes, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
     }
 

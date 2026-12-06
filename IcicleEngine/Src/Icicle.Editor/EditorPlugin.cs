@@ -922,7 +922,16 @@ public static class EditorPlugin
                 NotifyPanelsOpenedAsync()).ConfigureAwait(false);
 
             if (_options.Preferences is { } prefStore)
-                _unwatch = prefStore.Watch(() => _pump.Post(() => _pump.RunBackground(() => ReloadPreferencesAsync(prefStore), "prefs.reload")));
+            {
+                try
+                {
+                    _unwatch = prefStore.Watch(() => _pump.Post(() => _pump.RunBackground(() => ReloadPreferencesAsync(prefStore), "prefs.reload")));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    AddToast(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsNotWatched), Detail: ex.Message));
+                }
+            }
 
             var hudCamera = UiPlugin.UiHudCamera(new Dictionary<string, object?>(StringComparer.Ordinal)
             {

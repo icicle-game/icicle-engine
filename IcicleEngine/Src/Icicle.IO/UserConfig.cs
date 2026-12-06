@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -308,7 +309,8 @@ public sealed class UserPreferenceStore
     /// Creates <see cref="ThemesDir"/> if needed, then invokes <paramref name="listener"/> 100 ms after
     /// the last external change to <c>settings.toml</c>, <c>keymap.toml</c>, <c>layouts.toml</c>, or
     /// any <c>themes/*.toml</c> file, suppressing echoes of the store's own preference writes.
-    /// Watcher creation failures (such as exhausted OS inotify instances) are swallowed per directory.
+    /// Throws the watcher creation failure (such as exhausted OS inotify instances or an unreadable folder)
+    /// instead of leaving a folder unwatched.
     /// </summary>
     public IDisposable Watch(Action listener)
     {
@@ -387,33 +389,39 @@ public sealed class UserPreferenceStore
             _listener = listener;
             _timer = new Timer(OnTimer, null, Timeout.Infinite, Timeout.Infinite);
 
-            TryWatch(store.EditorDir, IsWatchedPreferenceName, isTheme: false);
-            TryWatch(store.ThemesDir, IsWatchedThemeName, isTheme: true);
-        }
-
-        private void TryWatch(string dir, Func<string?, bool> filter, bool isTheme)
-        {
-            FileSystemWatcher? watcher = null;
             try
             {
-                watcher = new FileSystemWatcher(dir)
-                {
-                    IncludeSubdirectories = false,
-                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime,
-                };
-                watcher.Changed += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
-                watcher.Created += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
-                watcher.Deleted += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
-                watcher.Renamed += (_, e) => { if (filter(e.Name) || filter(e.OldName)) Schedule(isTheme); };
-                watcher.Error += static (_, _) => { };
-                watcher.EnableRaisingEvents = true;
-                _watchers.Add(watcher);
+                AddWatcher(store.EditorDir, IsWatchedPreferenceName, isTheme: false);
+                AddWatcher(store.ThemesDir, IsWatchedThemeName, isTheme: true);
             }
             catch
             {
-                // System watcher limit (e.g. inotify exhaustion) or unreadable folder: leave it unwatched.
-                watcher?.Dispose();
+                Dispose();
+                throw;
             }
+        }
+
+        private void AddWatcher(string dir, Func<string?, bool> filter, bool isTheme)
+        {
+            var watcher = new FileSystemWatcher(dir)
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime,
+            };
+            _watchers.Add(watcher);
+            watcher.Changed += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
+            watcher.Created += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
+            watcher.Deleted += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
+            watcher.Renamed += (_, e) => { if (filter(e.Name) || filter(e.OldName)) Schedule(isTheme); };
+
+            // A folder that cannot be watched is reported through Error while EnableRaisingEvents runs, not thrown.
+            Exception? failure = null;
+            ErrorEventHandler capture = (_, e) => failure ??= e.GetException();
+            watcher.Error += capture;
+            watcher.EnableRaisingEvents = true;
+            watcher.Error -= capture;
+            if (failure is not null)
+                ExceptionDispatchInfo.Throw(failure);
         }
 
         private void Schedule(bool isTheme)

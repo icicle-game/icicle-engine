@@ -322,6 +322,23 @@ public sealed partial class EditorPluginTests
     }
 
     [Fact]
+    public async Task EditorKeepsRunningAndShowsAnErrorToastWhenPreferenceFilesCannotBeWatched()
+    {
+        var prefs = new InMemoryPreferenceStore { WatchFailure = new IOException("inotify instance limit reached") };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), preferences: prefs);
+        await using (app)
+        {
+            StepAndLayout(app, 2);
+
+            var toasts = (await RpcAsync(send, EditorRpcMethods.State))!.AsObject()["toasts"]!.AsArray();
+            var toast = Assert.Single(toasts)!.AsObject();
+            Assert.Equal("error", toast["kind"]!.GetValue<string>());
+            Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.SettingsNotWatched), toast["text"]!.GetValue<string>());
+            Assert.Equal("inotify instance limit reached", toast["detail"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
     public void EditorPluginSourceUsesOnlyExistingI18nKeysInEnUsAndZhCn()
     {
         var root = FindRepoRoot();
@@ -594,6 +611,10 @@ public sealed partial class EditorPluginTests
     private sealed class InMemoryPreferenceStore : IUserPreferenceStore
     {
         private readonly Dictionary<PreferenceFile, JsonObject> _docs = [];
+
+        public Exception? WatchFailure { get; init; }
+
+        public Action? Watch(Action listener) => WatchFailure is null ? null : throw WatchFailure;
 
         public Task<JsonObject> ReadSettingsAsync(PreferenceFile file = PreferenceFile.Settings) =>
             Task.FromResult(_docs.TryGetValue(file, out var doc) ? (JsonObject)doc.DeepClone() : new JsonObject());
