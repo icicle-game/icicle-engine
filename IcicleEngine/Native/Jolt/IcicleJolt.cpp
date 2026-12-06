@@ -2287,10 +2287,11 @@ IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
             }
 
             // Collision does not clip the velocity the character is fed, so drop the volume velocity pressing
-            // into a blocking (unwalkable) contact; otherwise a wall lets it bank without bound. The part along
-            // the wall and up walkable slopes is kept.
+            // into a blocking contact (too steep, or vertical/overhanging even when slopes are unlimited);
+            // otherwise a wall lets it bank without bound. The part along the wall and up walkable slopes is kept.
             for (const CharacterContact& c : ch->GetActiveContacts()) {
-                if (!c.mHadCollision || c.mIsSensorB || c.mWasDiscarded || !ch->IsSlopeTooSteep(c.mSurfaceNormal)) continue;
+                if (!c.mHadCollision || c.mIsSensorB || c.mWasDiscarded) continue;
+                if (!ch->IsSlopeTooSteep(c.mSurfaceNormal) && c.mSurfaceNormal.Dot(ch->GetUp()) > 1.0e-3f) continue;
                 const Vec3 n_h(c.mContactNormal.GetX(), 0.0f, c.mContactNormal.GetZ());
                 const float n_len_sq = n_h.LengthSq();
                 if (n_len_sq < 1.0e-6f) continue;

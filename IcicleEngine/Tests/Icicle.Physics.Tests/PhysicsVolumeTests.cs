@@ -203,8 +203,11 @@ public sealed class PhysicsVolumeTests
         return (float[])w.Get(hero, PhysicsComponents.CharacterState)!["velocity"]!;
     }
 
-    [Fact]
-    public async Task WindVolume_PressingACharacterIntoAWall_DoesNotBankVelocity()
+    [Theory]
+    [InlineData(0.7853982f)]
+    [InlineData(0f)]
+    [InlineData(1.6f)]
+    public async Task WindVolume_PressingACharacterIntoAWall_DoesNotBankVelocity(float maxSlopeAngle)
     {
         await using var app = await StartAppAsync();
         var w = app.World;
@@ -216,7 +219,7 @@ public sealed class PhysicsVolumeTests
             PhysicsComponents.PhysicsVolume.Init(("force", Vec3(6f, 0f, 0f))));
         var hero = w.Spawn(
             CoreComponents.Transform.Init(("translation", Vec3(0f, 1f, 0f))),
-            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterController.Init(("maxSlopeAngle", maxSlopeAngle)),
             PhysicsComponents.CharacterMove.Init());
 
         StepHoldingStill(w, app, hero, 180);
