@@ -46,9 +46,9 @@ public sealed class GltfImporterTests
     }
 
     [Fact]
-    public void ImportsDeepNodeChainOnSmallStack()
+    public void ImportsNodeChainAtMaxDepthOnSmallStack()
     {
-        const int depth = 2000;
+        const int depth = 1024;
         // Each node turns by 90/depth degrees about Z, so the head's model rotation is 90 degrees about Z.
         double half = Math.PI / 4 / depth;
         string rotation = FormattableString.Invariant($"[0, 0, {Math.Sin(half):R}, {Math.Cos(half):R}]");

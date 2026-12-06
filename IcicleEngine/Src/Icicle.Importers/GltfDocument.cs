@@ -829,6 +829,8 @@ public sealed class GltfDocument
         return list;
     }
 
+    private const int MaxNodeDepth = 1024;
+
     private static List<GltfNode> ParseNodes(JsonElement root, int meshCount)
     {
         if (!TryGetArray(root, "nodes", out JsonElement arr))
@@ -933,6 +935,28 @@ public sealed class GltfDocument
             {
                 state[cur] = 2;
                 cur = list[cur].Parent ?? -1;
+            }
+        }
+
+        // Bounds the importer's path-based Scene ids, whose total length grows with depth squared.
+        int[] depth = new int[count]; // 0 = not computed yet; roots are level 1
+        var path = new Stack<int>();
+        for (int ni = 0; ni < count; ni++)
+        {
+            int cur = ni;
+            while (depth[cur] == 0 && list[cur].Parent is int p)
+            {
+                path.Push(cur);
+                cur = p;
+            }
+            if (depth[cur] == 0)
+                depth[cur] = 1;
+            while (path.TryPop(out int child))
+            {
+                depth[child] = depth[cur] + 1;
+                if (depth[child] > MaxNodeDepth)
+                    throw new InvalidDataException($"nodes[{child}] is nested deeper than {MaxNodeDepth} levels.");
+                cur = child;
             }
         }
 

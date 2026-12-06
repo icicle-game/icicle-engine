@@ -329,6 +329,21 @@ public sealed class GltfDocumentTests
         Assert.Throws<InvalidDataException>(() => GltfDocument.Parse(Encoding.UTF8.GetBytes(badBv)));
     }
 
+    [Fact]
+    public void AcceptsNodeChainOf1024LevelsAndRejectsDeeper()
+    {
+        static byte[] Chain(int depth) => Encoding.UTF8.GetBytes($$"""
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [{{string.Join(", ", Enumerable.Range(0, depth).Select(i => i < depth - 1 ? $"{{ \"children\": [{i + 1}] }}" : "{}"))}}]
+        }
+        """);
+
+        Assert.Equal(1024, GltfDocument.Parse(Chain(1024)).Nodes.Count);
+        var ex = Assert.Throws<InvalidDataException>(() => GltfDocument.Parse(Chain(1025)));
+        Assert.Contains("nodes[1024] is nested deeper than 1024 levels", ex.Message, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("[0, 1]", "scenes[0].nodes[1] is not a root node")]
     [InlineData("[0, 0]", "scenes[0].nodes[1] repeats nodes[0]")]
