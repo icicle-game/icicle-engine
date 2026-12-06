@@ -759,4 +759,66 @@ public sealed class UiTreeTests
         var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.True(alloc < 8192, $"Expected low per-paint allocations without style clones/closures/gradient copies, got {alloc} bytes.");
     }
+
+    [Fact]
+    public void IconRepaintReusesResolvedIconGlyphsWithoutQueryingTheTextBackend()
+    {
+        var backend = new CountingTextBackend();
+        var engine = TextEngine.Create(backend);
+        var icons = new UiNode[50];
+        for (var i = 0; i < icons.Length; i++)
+        {
+            icons[i] = new UiNode
+            {
+                Style = new UiStyle { Width = 16, Height = 16 },
+                Icon = UiIcons.Icon(i % 2 == 0 ? IconName.Play : IconName.Pause, 16),
+            };
+        }
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 800, Height = 16, FlexDirection = FlexDirection.Row },
+            Children = icons,
+        }, 800, 16);
+        using var atlas = new GlyphAtlas(engine);
+        var target = new UiPaintTarget(800, 16, 1.0, atlas);
+        var first = new UiInstanceList();
+        Assert.True(tree.Paint(first, target).Changed);
+        Assert.Equal(50, first.Count);
+
+        backend.Calls = 0;
+        var second = new UiInstanceList();
+        Assert.True(tree.Paint(second, target).Changed);
+        Assert.Equal(first.Instances.ToArray(), second.Instances.ToArray());
+        Assert.Equal(0, backend.Calls);
+    }
+
+    private sealed class CountingTextBackend : ITextRasterBackend
+    {
+        private readonly NativeTextBackend _inner = new();
+
+        public int Calls { get; set; }
+
+        public string Version => _inner.Version;
+        public string BackendSha256 => _inner.BackendSha256;
+        public int LoadFace(ReadOnlySpan<byte> bytes, uint index, Hinting hinting) => _inner.LoadFace(bytes, index, hinting);
+        public void UnloadFace(int face) => _inner.UnloadFace(face);
+        public int GetInstance(int face, float wght, float opsz)
+        {
+            Calls++;
+            return _inner.GetInstance(face, wght, opsz);
+        }
+        public ShapedGlyph[] Shape(int inst, ReadOnlySpan<char> utf16, string features, uint script, string lang) =>
+            _inner.Shape(inst, utf16, features, script, lang);
+        public int GlyphFor(int inst, uint codePoint)
+        {
+            Calls++;
+            return _inner.GlyphFor(inst, codePoint);
+        }
+        public uint ScriptFor(uint codePoint) => _inner.ScriptFor(codePoint);
+        public FontMetrics GetMetrics(int inst) => _inner.GetMetrics(inst);
+        public RasterizedGlyph Rasterize(int inst, uint glyphId, uint size26_6, uint bin) => _inner.Rasterize(inst, glyphId, size26_6, bin);
+        public ProbeVerdict ProbeFace(ReadOnlySpan<byte> bytes, uint index, Hinting hinting, uint? testCodePoint = null) =>
+            _inner.ProbeFace(bytes, index, hinting, testCodePoint);
+    }
 }
