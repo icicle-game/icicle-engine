@@ -117,6 +117,62 @@ public sealed class AdvancedRenderGpuTests
     }
 
     [Fact]
+    public async Task VisibilityBufferResolvesShadingBinWithMoreTilesThanOneDispatchDimension()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            // 512 x 130 = 66560 tiles of 8x8, all in one Shading Bin: more than 65535 workgroups in x.
+            const int width = 4096, height = 1040;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = width, ["height"] = height });
+            var meshH = app.Assets.Create("icicle.mesh:box", BakedMesh.FromMeshData(Primitives.CreateBox(4f, 4f, 4f)));
+            var matH = app.Assets.Create("icicle.material:red", MaterialData.Create(
+                BuiltInShadingModels.Unlit,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = new JsonArray
+                    {
+                        (JsonNode?)JsonValue.Create(0.9),
+                        (JsonNode?)JsonValue.Create(0.2),
+                        (JsonNode?)JsonValue.Create(0.15),
+                        (JsonNode?)JsonValue.Create(1.0),
+                    },
+                }));
+
+            var wall = app.World.Spawn();
+            app.World.Insert(wall, CoreComponents.Transform.Init());
+            app.World.Insert(wall, MeshRendererComponents.MeshRenderer.Init(("mesh", meshH), ("material", matH)));
+
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5.0f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0.04f, 0.06f, 0.12f, 1.0f })));
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "vis-4k.png" });
+            Assert.True(host.Images.TryGetValue("vis-4k.png", out var img));
+            Assert.Equal((width, height), (img!.Width, img.Height));
+            foreach (var (x, y) in new[] { (0, 0), (width - 1, 0), (width / 2, height / 2), (0, height - 1), (width - 1, height - 1) })
+            {
+                var at = (y * img.Width + x) * 4;
+                Assert.True(img.Pixels[at] > img.Pixels[at + 2], $"Expected reddish pixel at ({x},{y}), got ({img.Pixels[at]},{img.Pixels[at + 1]},{img.Pixels[at + 2]})");
+            }
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task UpscaleTsrWgslFsrAndFsr1ReconstructLowResToHighResWithoutNaN()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

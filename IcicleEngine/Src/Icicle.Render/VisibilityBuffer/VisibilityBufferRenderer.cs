@@ -45,6 +45,11 @@ struct ShadingBin {
   max_tiles: u32,
   size: vec2u,
 }
+
+const max_dispatch_x = 65535u;
+
+// Each bin's tile list is a count followed by max_tiles packed tile coordinates.
+fn tile_list_base(b: u32, max_tiles: u32) -> u32 { return b * (max_tiles + 1u); }
 """;
 
     private static readonly string VisRasterEntry = $$"""
@@ -129,10 +134,20 @@ fn bin_count() -> u32 { return arrayLength(&resolve_dispatch) / 4u; }
   if (bin < bin_count()) {
     let bit = (atomicLoad(&tile_mask[lidx >> 5u]) >> (lidx & 31u)) & 1u;
     if (bit != 0u) {
-      let at = atomicAdd(&resolve_dispatch[bin * 4u], 1u);
-      if (at < cfg.max_tiles) { tile_lists[bin * cfg.max_tiles + at] = wg.x | (wg.y << 16u); }
+      let at = atomicAdd(&resolve_dispatch[bin * 4u + 3u], 1u);
+      if (at < cfg.max_tiles) { tile_lists[tile_list_base(bin, cfg.max_tiles) + 1u + at] = wg.x | (wg.y << 16u); }
     }
   }
+}
+
+// Folds each bin's tile count into a 2-D resolve dispatch that stays within the per-dimension limit.
+@compute @workgroup_size(64) fn fold_dispatch(@builtin(global_invocation_id) id: vec3u) {
+  let b = id.x;
+  if (b >= bin_count()) { return; }
+  let count = min(atomicLoad(&resolve_dispatch[b * 4u + 3u]), cfg.max_tiles);
+  tile_lists[tile_list_base(b, cfg.max_tiles)] = count;
+  atomicStore(&resolve_dispatch[b * 4u], min(count, max_dispatch_x));
+  atomicStore(&resolve_dispatch[b * 4u + 1u], (count + max_dispatch_x - 1u) / max_dispatch_x);
 }
 """;
 
@@ -195,9 +210,11 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
   @builtin(local_invocation_id) lid: vec3u,
   @builtin(local_invocation_index) lidx: u32,
 ) {
-  let packed = tile_lists[bin_cfg.bin * bin_cfg.max_tiles + wg.x];
+  let base = tile_list_base(bin_cfg.bin, bin_cfg.max_tiles);
+  let tile = wg.x + wg.y * max_dispatch_x;
+  let packed = tile_lists[base + 1u + tile];
   let px = vec2u(packed & 0xffffu, packed >> 16u) * 8u + lid.xy;
-  var is_active = all(px < bin_cfg.size);
+  var is_active = tile < tile_lists[base] && all(px < bin_cfg.size);
   var vis = 0u;
   if (is_active) {
     vis = textureLoad(vis_buffer, px, 0).r;
@@ -376,6 +393,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
     private readonly IGpuPipelineLayout _resolvePipeLayout;
     private readonly CachedPipeline<IGpuComputePipeline> _resetDispatchPipe;
     private readonly CachedPipeline<IGpuComputePipeline> _classifyPipe;
+    private readonly CachedPipeline<IGpuComputePipeline> _foldDispatchPipe;
     private readonly Dictionary<string, CachedPipeline<IGpuComputePipeline>> _resolvePipelines = new(StringComparer.Ordinal);
     private ShaderSource? _errorColor;
 
@@ -494,6 +512,16 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
                     Layout = _classifyPipeLayout,
                     Compute = new ComputeStageState { EntryPoint = "classify" },
                 }));
+        _foldDispatchPipe = _session.Pipelines.Compute(
+            $"icicle.vis.foldDispatch/{tier}",
+            new ComputePipelineRequest(
+                () => _opaqueGeometry.Link("icicle_vis::classify", null, ClassifyConstants),
+                new ComputePipelineState
+                {
+                    Label = "icicle.vis.foldDispatch",
+                    Layout = _classifyPipeLayout,
+                    Compute = new ComputeStageState { EntryPoint = "fold_dispatch" },
+                }));
 
         var resolve = new DelegateViewFeature(
             "icicle.visResolve",
@@ -587,7 +615,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
         }
         var binUniforms = graph.UploadBuffer("icicle.visResolveBins", binWords.AsSpan());
         // shortcut: each Shading Bin reserves space for every tile; switch to a shared compacted list when bin counts grow large.
-        var tileLists = graph.CreateBuffer("icicle.visTileLists", new GraphBufferDescriptor(4UL * maxTiles * (ulong)room));
+        var tileLists = graph.CreateBuffer("icicle.visTileLists", new GraphBufferDescriptor(4UL * (maxTiles + 1UL) * (ulong)room));
         var resolveDispatch = graph.CreateBuffer("icicle.visResolveDispatch", new GraphBufferDescriptor(16UL * (ulong)room));
 
         var device = _session.Device;
@@ -616,7 +644,8 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
             {
                 var resetPipe = _resetDispatchPipe.Pipeline;
                 var clsPipe = _classifyPipe.Pipeline;
-                if (resetPipe is null || clsPipe is null) return;
+                var foldPipe = _foldDispatchPipe.Pipeline;
+                if (resetPipe is null || clsPipe is null || foldPipe is null) return;
                 var classifyGroup = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = _classifyLayout,
@@ -645,6 +674,11 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
                     pass.SetBindGroup(0, classifyGroup, dyn);
                     pass.DispatchWorkgroups(tilesX, tilesY);
                 }
+
+                dyn[0] = 0u;
+                pass.SetPipeline(foldPipe);
+                pass.SetBindGroup(0, classifyGroup, dyn);
+                pass.DispatchWorkgroups((uint)((room + 63) / 64));
             });
 
         var shading = _opaqueGeometry.ShadingComputeOf(graph, context);
@@ -676,7 +710,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
             },
             (pass, r) =>
             {
-                if (_resetDispatchPipe.Pipeline is null || _classifyPipe.Pipeline is null) return;
+                if (_resetDispatchPipe.Pipeline is null || _classifyPipe.Pipeline is null || _foldDispatchPipe.Pipeline is null) return;
                 var resolveGroup = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Layout = _resolveLayout,
