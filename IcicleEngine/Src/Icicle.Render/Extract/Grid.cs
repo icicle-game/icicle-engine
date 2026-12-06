@@ -117,7 +117,7 @@ fn coverage(d: vec2f, width: f32) -> f32 {
   let linear = select(pow((color + 0.055) / 1.055, vec3f(2.4)), color / 12.92, color <= vec3f(0.04045));
   return vec4f(select(color, linear, decode_srgb), alpha * visibility);
 }
-""" + FullscreenPass.VertexShader, trusted: true);
+""" + FullscreenPass.VertexShader);
 
     private static (uint X, uint Y, uint Z) PlaneAxes(string plane) => plane switch
     {

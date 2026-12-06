@@ -78,21 +78,9 @@ function unsharedBytes(bytes) {
 }
 
 function decodeUtf8Slice(view, offset, length) {
-  if (length < 0 || offset < 0 || offset + length > view.byteLength) {
-    throw new RangeError(`Invalid UTF-8 slice length ${length} at offset ${offset} (buffer size ${view.byteLength}).`);
-  }
-  if (length === 0) return "";
+  if (length <= 0) return "";
   const sub = view.subarray(offset, offset + length);
   return textDecoder.decode(sub.buffer instanceof ArrayBuffer ? sub : sub.slice());
-}
-
-function isWorkerContext() {
-  const scope = typeof self !== "undefined" ? self : globalThis;
-  return (
-    typeof globalThis.window === "undefined" &&
-    typeof globalThis.WorkerGlobalScope === "function" &&
-    scope instanceof globalThis.WorkerGlobalScope
-  );
 }
 
 const offscreenCanvases = new Map();
@@ -132,14 +120,6 @@ export function unregisterOffscreenCanvas(id) {
 export function attachWorkerCanvasHost(defaultWindowId = "main") {
   if (typeof globalThis.addEventListener !== "function") return () => {};
   const onMessage = (ev) => {
-    const scope = typeof self !== "undefined" ? self : globalThis;
-    const expectedOrigin = scope.location?.origin;
-    const origin = ev?.origin ?? "";
-    if (isWorkerContext()) {
-      if (origin !== "" && origin !== expectedOrigin) return;
-    } else if (!expectedOrigin || expectedOrigin === "null" || origin !== expectedOrigin) {
-      return;
-    }
     const data = ev?.data;
     if (!data || typeof data !== "object") return;
     const id = String(data.windowId || defaultWindowId);
@@ -192,7 +172,10 @@ function resolveCanvas(selectorOrId, windowId) {
 export function envInfo() {
   const nav = typeof navigator !== "undefined" ? navigator : undefined;
   const perf = typeof performance !== "undefined" ? performance : undefined;
-  const isWorker = isWorkerContext();
+  const isWorker =
+    typeof globalThis.WorkerGlobalScope === "function" &&
+    typeof self !== "undefined" &&
+    self instanceof globalThis.WorkerGlobalScope;
   return JSON.stringify({
     crossOriginIsolated: Boolean(globalThis.crossOriginIsolated),
     hardwareConcurrency: Number(nav?.hardwareConcurrency || 1),
@@ -1057,9 +1040,6 @@ export function gpuReplayCommands(commands) {
         if (count === 0) {
           pass.setBindGroup(index, bg);
         } else {
-          if (count * 4 > len - pos) {
-            throw new RangeError(`SetBindGroup dynamic offset count ${count} exceeds command buffer.`);
-          }
           const dst = ensureReplayDynOffsets(count);
           for (let i = 0; i < count; i++) {
             dst[i] = dv.getUint32(pos, true);
@@ -1171,9 +1151,6 @@ export function gpuReplayCommands(commands) {
       case 17: { // ExecuteBundles
         const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
         const count = dv.getUint32(pos, true); pos += 4;
-        if (count * 4 > len - pos) {
-          throw new RangeError(`ExecuteBundles count ${count} exceeds command buffer.`);
-        }
         const bundles = new Array(count);
         for (let i = 0; i < count; i++) {
           bundles[i] = getGpu(dv.getInt32(pos, true));
@@ -2579,33 +2556,8 @@ export function storageKeys(prefix) {
 let nextFetchToken = 1;
 const fetchPayloads = new Map();
 
-function resolveSameOriginFetchUrl(url) {
-  const raw = String(url);
-  const cleaned = raw.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "").replace(/[\t\r\n]/g, "");
-  const scope = typeof self !== "undefined" ? self : globalThis;
-  const baseHref = scope.location?.href;
-  const baseOrigin = scope.location?.origin;
-  if (!baseHref || !baseOrigin || baseOrigin === "null") {
-    if (
-      /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned) ||
-      cleaned.startsWith("//") ||
-      cleaned.startsWith("/\\") ||
-      cleaned.startsWith("\\")
-    ) {
-      throw new Error(`Cross-origin or non-relative fetch URL rejected: "${raw}".`);
-    }
-    return cleaned;
-  }
-  const parsed = new URL(cleaned, baseHref);
-  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.origin !== baseOrigin) {
-    throw new Error(`Cross-origin fetch URL rejected: "${raw}".`);
-  }
-  return parsed.href;
-}
-
 export async function fetchBegin(url, noStore) {
-  const resolved = resolveSameOriginFetchUrl(url);
-  const response = await fetch(resolved, noStore ? { cache: "no-store" } : undefined);
+  const response = await fetch(url, noStore ? { cache: "no-store" } : undefined);
   const contentType = response.headers.get("content-type") ?? "";
   let token = 0;
   if (response.ok) {
@@ -2648,7 +2600,6 @@ const WASI_STUB_NAMES = [
 ];
 
 const TEXT_PROBE_MAX_MEMORY_BYTES = 64 * 1024 * 1024;
-const MAX_TEXT_SCRATCH_BYTES = 0x7fff_ffff;
 
 let textModule = null;
 let textExports = null;
@@ -2673,7 +2624,6 @@ function createEmptyTextScratch() {
 }
 
 function ensureTextScratch(x, ptrKey, capKey, needed) {
-  if (!Number.isSafeInteger(needed) || needed < 0 || needed > MAX_TEXT_SCRATCH_BYTES) return 0;
   const prevCap = textScratch[capKey];
   if (prevCap >= needed && textScratch[ptrKey] !== 0) return textScratch[ptrKey];
   if (textScratch[ptrKey] !== 0) {
@@ -2681,8 +2631,7 @@ function ensureTextScratch(x, ptrKey, capKey, needed) {
     textScratch[ptrKey] = 0;
     textScratch[capKey] = 0;
   }
-  const cap = Math.min(MAX_TEXT_SCRATCH_BYTES, Math.max(needed, prevCap * 2, 64));
-  if (!Number.isSafeInteger(cap) || cap < 0 || cap > MAX_TEXT_SCRATCH_BYTES) return 0;
+  const cap = Math.max(needed, prevCap * 2, 64);
   const ptr = x.itx_alloc(cap);
   if (!ptr) return 0;
   textScratch[ptrKey] = ptr;
@@ -2740,9 +2689,6 @@ function readCString(mem, ptr) {
 
 function openFaceRaw(x, bytes, index, hinting) {
   const view = asByteView(bytes);
-  if (!Number.isSafeInteger(view.byteLength) || view.byteLength > MAX_TEXT_SCRATCH_BYTES) {
-    return { face: -1, at: 0, oom: true };
-  }
   const at = x.itx_alloc(view.byteLength);
   if (!at) return { face: -1, at: 0, oom: true };
   new Uint8Array(x.memory.buffer, at, view.byteLength).set(view);
@@ -2960,7 +2906,7 @@ export function textAnalyzeCodepoints(codePointBytes, instanceBytes, scriptBytes
   const wantScripts = scriptView.byteLength > 0;
   const wantCov = covView.byteLength > 0 && instCount > 0;
   if (wantScripts && scriptView.byteLength < cpBytesLen) return -1;
-  if (wantCov && (!Number.isSafeInteger(covBytesLen) || covBytesLen > MAX_TEXT_SCRATCH_BYTES || covView.byteLength < covBytesLen)) return -1;
+  if (wantCov && covView.byteLength < covBytesLen) return -1;
   return wrapWasmCall(() => {
     const cpPtr = ensureTextScratch(x, "cpPtr", "cpCap", cpBytesLen);
     const instPtr = wantCov ? ensureTextScratch(x, "instPtr", "instCap", instBytesLen) : 0;
@@ -3012,18 +2958,11 @@ export function textRasterize(inst, glyphId, size26_6, bin) {
   return wrapWasmCall(() => {
     const ptr = x.itx_raster(resolveRawInst(inst | 0), glyphId >>> 0, size26_6 >>> 0, bin >>> 0);
     if (!ptr) return new Uint8Array(0);
-    const uptr = ptr >>> 0;
-    const buf = x.memory.buffer;
-    if (uptr + 16 > buf.byteLength) return new Uint8Array(0);
-    const hdr = new DataView(buf, uptr, 16);
+    const hdr = new DataView(x.memory.buffer, ptr, 16);
     const width = hdr.getInt32(0, true);
     const height = hdr.getInt32(4, true);
-    if (width < 0 || height < 0) return new Uint8Array(0);
-    const pixels = width * height;
-    if (!Number.isSafeInteger(pixels) || pixels > MAX_TEXT_SCRATCH_BYTES - 16) return new Uint8Array(0);
-    const total = 16 + pixels;
-    if (uptr + total > buf.byteLength) return new Uint8Array(0);
-    return new Uint8Array(buf, uptr, total).slice();
+    const total = 16 + width * height;
+    return new Uint8Array(x.memory.buffer, ptr, total).slice();
   });
 }
 
@@ -3105,19 +3044,12 @@ export function textRebuild(replay) {
 // WebSocket Relay Client
 // ---------------------------------------------------------------------------
 
-const RELAY_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 let nextRelayId = 1;
 const relaySockets = new Map();
 
 export function relayConnect(url, onMessage, onState) {
-  const scope = typeof self !== "undefined" ? self : globalThis;
-  const base = scope.location?.href;
-  const parsed = base ? new URL(String(url), base) : new URL(String(url));
-  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
-    throw new Error(`Unsupported Relay WebSocket protocol "${parsed.protocol}"; expected ws: or wss:.`);
-  }
   const id = nextRelayId++;
-  const ws = new WebSocket(parsed.href);
+  const ws = new WebSocket(url);
   ws.addEventListener("open", () => onState("open"));
   ws.addEventListener("close", () => {
     relaySockets.delete(id);
@@ -3125,16 +3057,7 @@ export function relayConnect(url, onMessage, onState) {
   });
   ws.addEventListener("error", () => onState("error"));
   ws.addEventListener("message", (ev) => {
-    if (typeof ev.data !== "string") return;
-    if (
-      ev.data.length > RELAY_MAX_MESSAGE_BYTES ||
-      (ev.data.length * 3 > RELAY_MAX_MESSAGE_BYTES && textEncoder.encode(ev.data).byteLength > RELAY_MAX_MESSAGE_BYTES)
-    ) {
-      onState("error");
-      relayClose(id);
-      return;
-    }
-    onMessage(ev.data);
+    if (typeof ev.data === "string") onMessage(ev.data);
   });
   relaySockets.set(id, ws);
   return id;

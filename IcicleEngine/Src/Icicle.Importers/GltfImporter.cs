@@ -23,7 +23,6 @@ public static partial class GltfImporter
     public const string Id = "icicle.gltf";
     public const int Version = 14;
     public const int MaxMorphTargets = 128;
-    public const int MaxNodeDepth = 256;
 
     private const int ModeTriangles = 4;
     private const int ModeTriangleStrip = 5;
@@ -631,21 +630,9 @@ public static partial class GltfImporter
         var order = new List<int>();
         var ids = new Dictionary<int, string>();
         var taken = new HashSet<string>(StringComparer.Ordinal);
-        var stack = new Stack<(int NodeIdx, string ParentPrefix, int Depth)>(roots.Length);
 
-        for (int i = roots.Length - 1; i >= 0; i--)
-            stack.Push((roots[i], string.Empty, 0));
-
-        while (stack.Count > 0)
+        void Visit(int nodeIdx, string parentPrefix)
         {
-            var (nodeIdx, parentPrefix, depth) = stack.Pop();
-            if ((uint)nodeIdx >= (uint)doc.Nodes.Count)
-                throw new InvalidDataException($"Scene node index {nodeIdx} is out of range.");
-            if (depth > MaxNodeDepth)
-                throw new InvalidDataException($"Node hierarchy exceeds maximum depth ({MaxNodeDepth}) at nodes[{nodeIdx}].");
-            if (ids.ContainsKey(nodeIdx))
-                throw new InvalidDataException($"Node hierarchy contains a cycle or duplicate visit involving nodes[{nodeIdx}].");
-
             var node = doc.Nodes[nodeIdx];
             string rawName = node.Name ?? string.Empty;
             string segment = rawName.Length > 0
@@ -660,14 +647,13 @@ public static partial class GltfImporter
 
             ids[nodeIdx] = id;
             order.Add(nodeIdx);
-            var children = node.Children;
-            if (children.Length > 0)
-            {
-                string childPrefix = $"{id}/";
-                for (int i = children.Length - 1; i >= 0; i--)
-                    stack.Push((children[i], childPrefix, depth + 1));
-            }
+            string childPrefix = $"{id}/";
+            foreach (int child in node.Children)
+                Visit(child, childPrefix);
         }
+
+        foreach (int r in roots)
+            Visit(r, string.Empty);
 
         return (order, ids);
     }
@@ -1331,22 +1317,11 @@ public static partial class GltfImporter
 
     private static Vector4 ModelRotation(GltfDocument doc, int? nodeIdx)
     {
-        var chain = new List<int>();
-        var seen = new HashSet<int>();
-        int? cur = nodeIdx;
-        while (cur is int ni)
-        {
-            if (!seen.Add(ni))
-                throw new InvalidDataException($"Node hierarchy contains a cycle involving nodes[{ni}].");
-            if (chain.Count > MaxNodeDepth)
-                throw new InvalidDataException($"Node hierarchy exceeds maximum depth ({MaxNodeDepth}) at nodes[{ni}].");
-            chain.Add(ni);
-            cur = doc.Nodes[ni].Parent;
-        }
-        var rot = new Vector4(0f, 0f, 0f, 1f);
-        for (int i = chain.Count - 1; i >= 0; i--)
-            rot = TransformMath.MultiplyRotations(in rot, doc.Nodes[chain[i]].Rotation);
-        return rot;
+        if (nodeIdx is not int ni)
+            return new Vector4(0f, 0f, 0f, 1f);
+        var node = doc.Nodes[ni];
+        Vector4 parent = ModelRotation(doc, node.Parent);
+        return TransformMath.MultiplyRotations(in parent, node.Rotation);
     }
 
     private static JsonObject? BuildEyeRest(GltfDocument doc, GltfVrmExtension vrm, Dictionary<int, string> ids, string bone)

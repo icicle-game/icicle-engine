@@ -319,10 +319,9 @@ public sealed class AssetIndex
         {
             if (AssetId.IsValid(id) &&
                 Protocol.JsonSchemaValidator.TryGetString(val, out var path) &&
-                AssetPath.TryNormalize(path, out var canonical) &&
                 !_seen.ContainsKey(id))
             {
-                _seen[id] = canonical;
+                _seen[id] = path;
             }
         }
     }

@@ -13,7 +13,6 @@ public sealed record ShaderLibrary
     public required string Name { get; init; }
     public string Edition { get; init; } = "2026_pre";
     public required IReadOnlyDictionary<string, string> Modules { get; init; }
-    internal bool Trusted { get; init; }
 
     public ShaderLibrary() { }
 
@@ -33,7 +32,7 @@ public sealed record ShaderLibrary
 
     private static readonly ConcurrentDictionary<string, ShaderLibrary> Interned = new(StringComparer.Ordinal);
 
-    internal static ShaderLibrary GetOrAdd(string name, IReadOnlyDictionary<string, string> modules, bool trusted = false)
+    internal static ShaderLibrary GetOrAdd(string name, IReadOnlyDictionary<string, string> modules)
     {
         var keys = new string[modules.Count];
         var i = 0;
@@ -50,8 +49,8 @@ public sealed record ShaderLibrary
         }
         Span<byte> digest = stackalloc byte[32];
         hasher.GetHashAndReset(digest);
-        var cacheKey = $"{(trusted ? 'T' : 'U')}:{name}:{Convert.ToHexStringLower(digest)}";
-        return Interned.GetOrAdd(cacheKey, _ => new ShaderLibrary(name, modules) { Trusted = trusted });
+        var cacheKey = $"{name}:{Convert.ToHexStringLower(digest)}";
+        return Interned.GetOrAdd(cacheKey, _ => new ShaderLibrary(name, modules));
     }
 }
 

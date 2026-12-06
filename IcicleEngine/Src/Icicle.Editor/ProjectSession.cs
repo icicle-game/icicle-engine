@@ -127,9 +127,6 @@ public sealed partial class ProjectController
     [GeneratedRegex(@"^[^\\/:*?""<>|]+$", RegexOptions.CultureInvariant)]
     private static partial Regex ProjectNameRegex();
 
-    private static bool IsValidProjectName(string name) =>
-        ProjectNameRegex().IsMatch(name) && name.Trim() is not ("" or "." or "..");
-
     private static readonly FrozenDictionary<string, (string NameKey, string HintKey)> ShippedTemplates =
         new Dictionary<string, (string, string)>(StringComparer.Ordinal)
         {
@@ -386,7 +383,7 @@ public sealed partial class ProjectController
             {
                 if (args is JsonObject obj &&
                     JsonNodeHelpers.TryGetString(obj["name"], out var name) &&
-                    !IsValidProjectName(name))
+                    !ProjectNameRegex().IsMatch(name))
                 {
                     return new SchemaMismatch("$.name", NotAName);
                 }
@@ -406,7 +403,7 @@ public sealed partial class ProjectController
                 var name = await ctx.InputBoxAsync(new InputBoxSpec(
                     Placeholder: static m => m.Get(I18nKeys.CommandsProjectName),
                     Value: _folder,
-                    Validate: text => IsValidProjectName(text)
+                    Validate: text => ProjectNameRegex().IsMatch(text)
                         ? null
                         : static m => m.Get(I18nKeys.CommandsProjectNameInvalid)));
                 if (name is null) return (false, null);
@@ -523,7 +520,7 @@ public sealed partial class ProjectController
                 {
                     if (obj["name"] is not null &&
                         JsonNodeHelpers.TryGetString(obj["name"], out var name) &&
-                        !IsValidProjectName(name))
+                        !ProjectNameRegex().IsMatch(name))
                     {
                         return new SchemaMismatch("$.name", NotAName);
                     }
@@ -563,7 +560,7 @@ public sealed partial class ProjectController
                 var name = await ctx.InputBoxAsync(new InputBoxSpec(
                     Placeholder: static m => m.Get(I18nKeys.CommandsPublishName),
                     Value: defaultName,
-                    Validate: text => IsValidProjectName(text)
+                    Validate: text => ProjectNameRegex().IsMatch(text)
                         ? null
                         : static m => m.Get(I18nKeys.CommandsProjectNameInvalid)));
                 if (name is null) return (false, null);

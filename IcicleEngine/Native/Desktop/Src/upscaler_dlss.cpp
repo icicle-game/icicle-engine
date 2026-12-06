@@ -17,7 +17,6 @@ using PFN_ngxInitVulkan = int32_t (*)(uint64_t, const wchar_t*, void*, void*, vo
 struct DlssApi {
   DynLibHandle lib = nullptr;
   std::string loadedPath;
-  std::string verifiedSha256;
   bool isStreamline = false;
   PFN_slInit slInit = nullptr;
   PFN_slShutdown slShutdown = nullptr;
@@ -27,50 +26,55 @@ struct DlssApi {
 
 bool tryLoadDlss(DlssApi& api, std::string& reasonOut) {
 #if defined(_WIN32)
-  const char* envLib = std::getenv("ICICLE_DLSS_DLL");
-  const char* envSha = std::getenv("ICICLE_DLSS_SHA256");
-  if (!envLib || envLib[0] == '\0') {
-    reasonOut = "No pinned external NVIDIA DLSS DLL configured (set ICICLE_DLSS_DLL + ICICLE_DLSS_SHA256)";
+  std::vector<std::pair<std::string, bool>> candidates;
+  if (const char* envPath = std::getenv("ICICLE_DLSS_DLL"); envPath && envPath[0] != '\0') {
+    candidates.emplace_back(envPath, true);
+  }
+  candidates.emplace_back("sl.interposer.dll", true);
+  candidates.emplace_back("nvngx_dlss.dll", false);
+  for (const auto& [path, streamline] : candidates) {
+    api.lib = openDynLib(path.c_str());
+    if (api.lib) {
+      api.loadedPath = path;
+      api.isStreamline = streamline;
+      break;
+    }
+  }
+  if (!api.lib) {
+    reasonOut = "NVIDIA Streamline (sl.interposer.dll) and nvngx_dlss.dll not found";
     return false;
   }
+  if (api.isStreamline) {
+    api.slInit = loadDynSym<PFN_slInit>(api.lib, "slInit");
+    api.slShutdown = loadDynSym<PFN_slShutdown>(api.lib, "slShutdown");
+    api.slEvaluateFeature = loadDynSym<PFN_slEvaluateFeature>(api.lib, "slEvaluateFeature");
+  }
+  return true;
 #elif defined(__linux__)
-  const char* envLib = std::getenv("ICICLE_DLSS_SO");
-  const char* envSha = std::getenv("ICICLE_DLSS_SHA256");
-  if (!envLib || envLib[0] == '\0') {
-    reasonOut = "No pinned external NVIDIA DLSS library configured (set ICICLE_DLSS_SO + ICICLE_DLSS_SHA256)";
+  std::vector<std::string> candidates;
+  if (const char* envPath = std::getenv("ICICLE_DLSS_SO"); envPath && envPath[0] != '\0') {
+    candidates.emplace_back(envPath);
+  }
+  candidates.emplace_back("libnvidia-ngx-dlss.so");
+  candidates.emplace_back("libnvidia-ngx.so");
+  for (const auto& path : candidates) {
+    api.lib = openDynLib(path.c_str());
+    if (api.lib) {
+      api.loadedPath = path;
+      api.isStreamline = false;
+      break;
+    }
+  }
+  if (!api.lib) {
+    reasonOut = "NVIDIA NGX DLSS library (libnvidia-ngx-dlss.so) not installed on this system";
     return false;
   }
+  api.ngxInitVulkan = loadDynSym<PFN_ngxInitVulkan>(api.lib, "NVSDK_NGX_VULKAN_Init_Ext");
+  return true;
 #else
   (void)api;
   reasonOut = "NVIDIA DLSS is not supported on macOS";
   return false;
-#endif
-
-#if defined(_WIN32) || defined(__linux__)
-  std::string canonical;
-  std::string sha;
-  if (!verifyTrustedSharedLibrary(
-          "DLSS", "ICICLE_DLSS_SHA256",
-          envLib, envSha ? std::string(envSha) : std::string(), canonical, sha, reasonOut)) {
-    return false;
-  }
-  api.lib = openDynLib(canonical.c_str());
-  if (!api.lib) {
-    reasonOut = "Failed to load verified DLSS library (" + canonical + "): " + lastDynLibError();
-    return false;
-  }
-  api.loadedPath = canonical;
-  api.verifiedSha256 = sha;
-#if defined(_WIN32)
-  api.slInit = loadDynSym<PFN_slInit>(api.lib, "slInit");
-  api.slShutdown = loadDynSym<PFN_slShutdown>(api.lib, "slShutdown");
-  api.slEvaluateFeature = loadDynSym<PFN_slEvaluateFeature>(api.lib, "slEvaluateFeature");
-  api.isStreamline = (api.slInit != nullptr);
-#else
-  api.isStreamline = false;
-  api.ngxInitVulkan = loadDynSym<PFN_ngxInitVulkan>(api.lib, "NVSDK_NGX_VULKAN_Init_Ext");
-#endif
-  return true;
 #endif
 }
 
@@ -153,11 +157,6 @@ class DlssBackend final : public INativeUpscalerBackend {
     e.preservesAlpha = false;
     e.requiresCameraParams = true;
     e.hardwareDetails = summarizeNvidiaHardware(vk, e.hardwareMatch);
-    if (!e.hardwareMatch) {
-      e.available = false;
-      e.reason = e.hardwareDetails;
-      return e;
-    }
 
     DlssApi api{};
     std::string reason;

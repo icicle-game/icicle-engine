@@ -44,8 +44,6 @@ public sealed record TomlEmitSchema(JsonObject Schema)
 /// <summary>Zero-dependency TOML 1.0 (plus TOML 1.1 multi-line inline tables / <c>\e</c> / <c>\xHH</c>) codec.</summary>
 public static class TomlCodec
 {
-    public const int MaxDepth = 64;
-
     public static JsonObject Parse(string text) => TomlParser.Parse(text);
 
     public static string Emit(JsonObject doc, TomlEmitSchema? schema = null) =>
@@ -76,7 +74,6 @@ public static class TomlParser
         private int _pos;
         private int _line = 1;
         private int _col = 1;
-        private int _depth;
         private readonly Dictionary<JsonObject, TableState> _tableStates = new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<JsonArray> _arrayTables = new(ReferenceEqualityComparer.Instance);
 
@@ -242,8 +239,6 @@ public static class TomlParser
                 if (Peek() != '.') break;
                 Advance();
                 SkipWs();
-                if (parts.Count >= TomlCodec.MaxDepth)
-                    throw Fail($"maximum nesting depth ({TomlCodec.MaxDepth}) exceeded");
                 parts.Add(ParseSimpleKey());
             }
             return parts;
@@ -552,7 +547,7 @@ public static class TomlParser
             var startLine = _line;
             var startCol = _col;
             if (_pos + digits > _src.Length) throw FailAt(startLine, startCol, "incomplete unicode escape");
-            uint val = 0;
+            var val = 0;
             for (var i = 0; i < digits; i++)
             {
                 var ch = Advance();
@@ -564,11 +559,11 @@ public static class TomlParser
                     _ => -1,
                 };
                 if (d < 0) throw FailAt(startLine, startCol, $"invalid hex digit '{ch}' in unicode escape");
-                val = (val << 4) | (uint)d;
+                val = (val << 4) | d;
             }
-            if (val > 0x10FFFFu || (val >= 0xD800u && val <= 0xDFFFu))
+            if (val > 0x10FFFF || (val >= 0xD800 && val <= 0xDFFF))
                 throw FailAt(startLine, startCol, $"unicode escape U+{val:X4} is not a valid scalar value");
-            return char.ConvertFromUtf32((int)val);
+            return char.ConvertFromUtf32(val);
         }
 
         private string ParseLiteralString()
@@ -637,80 +632,62 @@ public static class TomlParser
 
         private JsonArray ParseArray()
         {
-            if (++_depth > TomlCodec.MaxDepth)
-                throw Fail($"maximum nesting depth ({TomlCodec.MaxDepth}) exceeded");
-            try
+            Advance(); // [
+            var arr = new JsonArray();
+            while (true)
             {
-                Advance(); // [
-                var arr = new JsonArray();
-                while (true)
+                SkipWsAndNewlines();
+                if (Eof) throw Fail("expected comma or end of structure");
+                if (Peek() == ']')
                 {
-                    SkipWsAndNewlines();
-                    if (Eof) throw Fail("expected comma or end of structure");
-                    if (Peek() == ']')
-                    {
-                        Advance();
-                        return arr;
-                    }
-                    arr.Add(ParseValue());
-                    SkipWsAndNewlines();
-                    if (Eof) throw Fail("expected comma or end of structure");
-                    if (Peek() == ',')
-                    {
-                        Advance();
-                        continue;
-                    }
-                    if (Peek() == ']')
-                    {
-                        Advance();
-                        return arr;
-                    }
-                    throw Fail("expected comma or end of structure");
+                    Advance();
+                    return arr;
                 }
-            }
-            finally
-            {
-                _depth--;
+                arr.Add(ParseValue());
+                SkipWsAndNewlines();
+                if (Eof) throw Fail("expected comma or end of structure");
+                if (Peek() == ',')
+                {
+                    Advance();
+                    continue;
+                }
+                if (Peek() == ']')
+                {
+                    Advance();
+                    return arr;
+                }
+                throw Fail("expected comma or end of structure");
             }
         }
 
         private JsonObject ParseInlineTable()
         {
-            if (++_depth > TomlCodec.MaxDepth)
-                throw Fail($"maximum nesting depth ({TomlCodec.MaxDepth}) exceeded");
-            try
+            Advance(); // {
+            var obj = new JsonObject();
+            _tableStates[obj] = TableState.Inline;
+            while (true)
             {
-                Advance(); // {
-                var obj = new JsonObject();
-                _tableStates[obj] = TableState.Inline;
-                while (true)
+                SkipWsAndNewlines();
+                if (Eof) throw Fail("expected '}' to close inline table");
+                if (Peek() == '}')
                 {
-                    SkipWsAndNewlines();
-                    if (Eof) throw Fail("expected '}' to close inline table");
-                    if (Peek() == '}')
-                    {
-                        Advance();
-                        return obj;
-                    }
-                    ParseKeyValue(obj, isInline: true);
-                    SkipWsAndNewlines();
-                    if (Eof) throw Fail("expected comma or end of structure");
-                    if (Peek() == ',')
-                    {
-                        Advance();
-                        continue;
-                    }
-                    if (Peek() == '}')
-                    {
-                        Advance();
-                        return obj;
-                    }
-                    throw Fail("expected comma or end of structure");
+                    Advance();
+                    return obj;
                 }
-            }
-            finally
-            {
-                _depth--;
+                ParseKeyValue(obj, isInline: true);
+                SkipWsAndNewlines();
+                if (Eof) throw Fail("expected comma or end of structure");
+                if (Peek() == ',')
+                {
+                    Advance();
+                    continue;
+                }
+                if (Peek() == '}')
+                {
+                    Advance();
+                    return obj;
+                }
+                throw Fail("expected comma or end of structure");
             }
         }
 
@@ -920,7 +897,7 @@ public static partial class TomlEmitter
     {
         ArgumentNullException.ThrowIfNull(doc);
         var lines = new List<string>();
-        EmitTable(lines, doc, schema, string.Empty, string.Empty, header: null, depth: 0);
+        EmitTable(lines, doc, schema, string.Empty, string.Empty, header: null);
         return string.Join('\n', lines) + "\n";
     }
 
@@ -1140,7 +1117,7 @@ public static partial class TomlEmitter
         return WholeNumberRegex().IsMatch(text) ? $"{text}.0" : text;
     }
 
-    private static string FormatInline(JsonNode? value, JsonObject? schema, string path, bool nested, int depth)
+    private static string FormatInline(JsonNode? value, JsonObject? schema, string path, bool nested)
     {
         var s = PickBranch(schema, value);
         if (value is null) throw new TomlValueError(path, "null has no TOML form here");
@@ -1157,9 +1134,6 @@ public static partial class TomlEmitter
             }
             return FormatNumber(jv, s);
         }
-        var nextDepth = depth + 1;
-        if (nextDepth > TomlCodec.MaxDepth)
-            throw new FormatException($"TOML maximum nesting depth ({TomlCodec.MaxDepth}) exceeded at \"{path}\".");
         if (value is JsonArray arr)
         {
             var itemsSchema = ItemsSchema(s);
@@ -1173,7 +1147,7 @@ public static partial class TomlEmitter
                 if (item is not null)
                 {
                     if (item is JsonObject && !IsOperator(item)) hasNonOpTable = true;
-                    formatted[i] = FormatInline(item, itemSchema, p, nested: true, nextDepth);
+                    formatted[i] = FormatInline(item, itemSchema, p, nested: true);
                 }
                 else
                 {
@@ -1204,7 +1178,7 @@ public static partial class TomlEmitter
         {
             var k = ks[i];
             var p = At(path, k);
-            members[i] = $"{FormatKey(k, p)} = {FormatInline(tbl[k], ChildSchema(s, k), p, nested: true, nextDepth)}";
+            members[i] = $"{FormatKey(k, p)} = {FormatInline(tbl[k], ChildSchema(s, k), p, nested: true)}";
         }
         return $"{{ {string.Join(", ", members)} }}";
     }
@@ -1226,12 +1200,8 @@ public static partial class TomlEmitter
         JsonObject? schema,
         string path,
         string name,
-        string? header,
-        int depth)
+        string? header)
     {
-        if (depth > TomlCodec.MaxDepth)
-            throw new FormatException($"TOML maximum nesting depth ({TomlCodec.MaxDepth}) exceeded at \"{path}\".");
-
         var ks = KeysOf(table, schema);
         var plain = new List<string>();
         var plainSet = new HashSet<string>(StringComparer.Ordinal);
@@ -1253,7 +1223,7 @@ public static partial class TomlEmitter
         foreach (var k in plain)
         {
             var p = At(path, k);
-            lines.Add($"{FormatKey(k, p)} = {FormatInline(table[k], ChildSchema(schema, k), p, nested: false, depth)}");
+            lines.Add($"{FormatKey(k, p)} = {FormatInline(table[k], ChildSchema(schema, k), p, nested: false)}");
         }
 
         foreach (var k in ks)
@@ -1268,12 +1238,12 @@ public static partial class TomlEmitter
                 var itemSchema = ItemsSchema(cs);
                 for (var i = 0; i < arr.Count; i++)
                 {
-                    EmitTable(lines, (JsonObject)arr[i]!, itemSchema, $"{p}[{i}]", n, $"[[{n}]]", depth + 1);
+                    EmitTable(lines, (JsonObject)arr[i]!, itemSchema, $"{p}[{i}]", n, $"[[{n}]]");
                 }
             }
             else if (v is JsonObject sub)
             {
-                EmitTable(lines, sub, cs, p, n, $"[{n}]", depth + 1);
+                EmitTable(lines, sub, cs, p, n, $"[{n}]");
             }
         }
     }

@@ -374,8 +374,6 @@ public static class ProjectTemplateCopier
         foreach (var entry in new DirectoryInfo(sourceDir).EnumerateFileSystemInfos())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
             var name = entry.Name;
             if (ExcludedDirectories.Contains(name))
                 continue;

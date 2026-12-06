@@ -73,7 +73,7 @@ struct Instance {
   lightmap_st: vec4f,
 }
 """,
-        }) { Trusted = true };
+        });
 
     private const uint DenseEntityCap = 2_097_152u;
     private const ulong TemporaryEntityBit = 1UL << 63;

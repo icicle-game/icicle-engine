@@ -18,7 +18,6 @@ public sealed record DesktopAppHostOptions
     /// <summary>Native upscaler preference (<c>"auto"</c> or wire <see cref="UpscaleKind"/> name).</summary>
     public string Upscaler { get; init; } = "auto";
     public IDesktopNativeAddon? Addon { get; init; }
-    public bool ReadOnly { get; init; }
     public bool WatchCode { get; init; } = true;
 }
 
@@ -175,7 +174,6 @@ public sealed class DesktopAppHost : IAsyncDisposable
                         return options.Editor(host);
                     },
                 FixedDt = options.FixedDt,
-                ReadOnly = options.ReadOnly,
                 WatchCode = options.WatchCode,
                 SystemFiles = options.SystemFiles ?? Icicle.Host.Native.SystemFiles.Create(),
                 RequestFrame = cb =>
@@ -359,7 +357,6 @@ public static class DesktopDriver
 
             running = await DesktopAppHost.CreateAsync(hostOpts with
             {
-                ReadOnly = hostOpts.ReadOnly || (options.Http?.ReadOnly ?? false),
                 Upscaler = pref,
                 OnAppsChanged = () =>
                 {

@@ -62,7 +62,7 @@ fn draw_bucket(slot: u32, pass_index: u32) -> u32 {
   return materials[word / 4u][word % 4u];
 }
 """,
-        }) { Trusted = true };
+        });
 
     private readonly record struct TextureFieldRef(int WordOffset, string Ref);
 

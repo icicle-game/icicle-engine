@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <mutex>
 #include <string>
 
 namespace icicle::desktop {
@@ -71,7 +70,6 @@ bool loadInstanceFn(
 }  // namespace
 
 struct VulkanComputeUpscaler::Impl {
-  std::mutex evalMutex;
   // Borrowed from wgpu-native; never destroyed by this class.
   VkInstance instance = nullptr;
   VkPhysicalDevice physicalDevice = nullptr;
@@ -546,7 +544,6 @@ std::unique_ptr<VulkanComputeUpscaler> VulkanComputeUpscaler::create(
 }
 
 bool VulkanComputeUpscaler::evaluate(const UpscalerEvaluateParams& params, std::string& errorOut) {
-  std::lock_guard<std::mutex> lock(impl_->evalMutex);
   if (params.renderWidth == 0 || params.renderHeight == 0 ||
       params.displayWidth == 0 || params.displayHeight == 0) {
     errorOut = "Upscaler dimensions must be positive";

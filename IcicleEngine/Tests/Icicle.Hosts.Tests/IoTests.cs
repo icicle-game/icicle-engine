@@ -572,8 +572,8 @@ public sealed class IoTests : IDisposable
                 return Task.FromResult(RpcDispatchResult.Ok($"{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"{appId ?? "default"}\"}}"));
             });
 
-        static LocalHttpRequest Req(string method, string url, string? host = "127.0.0.1:15710", string? origin = null, Stream? body = null, string? contentType = "application/json") =>
-            new(method, url, host, origin, body ?? Stream.Null, contentType);
+        static LocalHttpRequest Req(string method, string url, string? host = "127.0.0.1:15710", string? origin = null, Stream? body = null) =>
+            new(method, url, host, origin, body ?? Stream.Null);
 
         var apps = await LocalInspectionHttp.HandleAsync(Req("GET", "/__icicle/apps"), handler);
         Assert.Equal(200, apps.StatusCode);
@@ -602,15 +602,9 @@ public sealed class IoTests : IDisposable
             Assert.Equal(403, denied.StatusCode);
         }
 
-        foreach (var (goodHost, goodOrigin) in new[]
+        foreach (var goodOrigin in new[] { "http://localhost:5173", "https://127.0.0.1:5173", "http://[::1]:5173", "http://app.localhost:5173" })
         {
-            ("localhost:5173", "http://localhost:5173"),
-            ("127.0.0.1:5173", "https://127.0.0.1:5173"),
-            ("[::1]:5173", "http://[::1]:5173"),
-            ("app.localhost:5173", "http://app.localhost:5173"),
-        })
-        {
-            var allowed = await LocalInspectionHttp.HandleAsync(Req("POST", "/__icicle/rpc/main", host: goodHost, origin: goodOrigin, body: new MemoryStream("{}"u8.ToArray())), handler);
+            var allowed = await LocalInspectionHttp.HandleAsync(Req("POST", "/__icicle/rpc/main", origin: goodOrigin, body: new MemoryStream("{}"u8.ToArray())), handler);
             Assert.Equal(200, allowed.StatusCode);
         }
 

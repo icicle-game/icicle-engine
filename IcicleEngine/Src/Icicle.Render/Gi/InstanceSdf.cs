@@ -69,5 +69,5 @@ fn instance_sdf(inst: Instance, world_p: vec3f) -> InstanceSdf {
   return instance_sdf_scaled(inst, world_p, scale);
 }
 """,
-        }) { Trusted = true };
+        });
 }

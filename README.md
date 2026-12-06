@@ -35,7 +35,6 @@ Everything else — ECS, TOML 1.0, WESL shader linker, Forward+/VisBuffer/VFX/DD
 ./IcicleEngine/Scripts/BuildNative.sh
 dotnet build IcicleEngine/IcicleEngine.slnx -c Release
 ICICLE_CHECK_BOUNDARIES=1 dotnet test IcicleEngine/IcicleEngine.slnx -v minimal
-dotnet list IcicleEngine/IcicleEngine.slnx package --vulnerable --include-transitive
 ```
 
 ### Create, Run, Edit, and Publish a Project

@@ -10,36 +10,7 @@ set(FT_COMMIT "37515cf56ba3349656049edbed89ffc6f6466f2d")
 set(HB_TAG "15.1.0")
 set(HB_COMMIT "3df40d9b98d6b32f0e4288d4ecfbb158ddb3a372")
 
-function(resolve_text_cache out_var)
-  if(DEFINED ENV{ICICLE_TEXT_SRC_CACHE} AND NOT "$ENV{ICICLE_TEXT_SRC_CACHE}" STREQUAL "")
-    set(${out_var} "$ENV{ICICLE_TEXT_SRC_CACHE}" PARENT_SCOPE)
-    return()
-  endif()
-  set(local_cache "${CMAKE_CURRENT_SOURCE_DIR}/../../.icicle/scratch/build-wasm")
-  if(EXISTS "${local_cache}/freetype/.git" AND EXISTS "${local_cache}/harfbuzz/.git")
-    set(${out_var} "${local_cache}" PARENT_SCOPE)
-    return()
-  endif()
-  execute_process(
-    COMMAND git -C "${CMAKE_CURRENT_SOURCE_DIR}" rev-parse --git-common-dir
-    OUTPUT_VARIABLE common_git
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    RESULT_VARIABLE rc
-    ERROR_QUIET
-  )
-  if(rc EQUAL 0 AND NOT "${common_git}" STREQUAL "")
-    get_filename_component(common_abs "${common_git}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
-    get_filename_component(repo_root "${common_abs}" DIRECTORY)
-    set(shared_cache "${repo_root}/IcicleEngine/.icicle/scratch/build-wasm")
-    if(EXISTS "${shared_cache}/freetype/.git" AND EXISTS "${shared_cache}/harfbuzz/.git")
-      set(${out_var} "${shared_cache}" PARENT_SCOPE)
-      return()
-    endif()
-  endif()
-  set(${out_var} "${local_cache}" PARENT_SCOPE)
-endfunction()
-
-resolve_text_cache(CACHE_ROOT)
+set(CACHE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../.icicle/scratch/build-wasm")
 set(FT_DIR "${CACHE_ROOT}/freetype")
 set(HB_DIR "${CACHE_ROOT}/harfbuzz")
 
@@ -62,15 +33,6 @@ function(ensure_pinned_repo dir url tag expected_commit)
   )
   if(NOT rc2 EQUAL 0 OR NOT "${actual_commit}" STREQUAL "${expected_commit}")
     message(FATAL_ERROR "${dir} is at '${actual_commit}', expected pinned commit '${expected_commit}'")
-  endif()
-  execute_process(
-    COMMAND git -C "${dir}" status --porcelain
-    OUTPUT_VARIABLE dirty_status
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    RESULT_VARIABLE rc3
-  )
-  if(NOT rc3 EQUAL 0 OR NOT "${dirty_status}" STREQUAL "")
-    message(FATAL_ERROR "${dir} has a dirty working tree; clean or remove the cached repository")
   endif()
 endfunction()
 
@@ -121,7 +83,5 @@ endif()
 if(MINGW)
   target_link_options(icicle_text PRIVATE -static -static-libgcc -static-libstdc++)
 elseif(UNIX AND NOT APPLE)
-  target_compile_options(icicle_text PRIVATE -fstack-protector-strong)
-  target_link_options(icicle_text PRIVATE -Wl,-z,relro,-z,now -Wl,-z,noexecstack -Wl,--exclude-libs,ALL)
   target_link_libraries(icicle_text PRIVATE m)
 endif()

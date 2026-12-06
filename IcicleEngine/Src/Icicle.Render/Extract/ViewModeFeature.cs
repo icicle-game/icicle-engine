@@ -151,7 +151,7 @@ const cluster_lod_meta_word = 10u;
   let r = textureLoad(reactive_mask, texel_for(position, textureDimensions(reactive_mask)), 0).r;
   return display(vec3f(r));
 }
-""" + FullscreenPass.VertexShader, trusted: true);
+""" + FullscreenPass.VertexShader);
 
     private const string DisplayFnWesl = """
 fn display(c: vec3f) -> vec4f {
@@ -172,11 +172,11 @@ fn display(c: vec3f) -> vec4f {
         libs.Add(ShaderLibrary.GetOrAdd("icicle_gi_debug_sdf", new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl,
-        }, trusted: true));
+        }));
         libs.Add(ShaderLibrary.GetOrAdd("icicle_gi_debug_ddgi", new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["./lib.wesl"] = DdgiBinding.DdgiCommonWesl,
-        }, trusted: true));
+        }));
         libs.Add(ShaderLibrary.GetOrAdd("icicle_gi_debug", new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["./global_sdf.wesl"] = """
@@ -304,7 +304,7 @@ struct ProbeOut {
   return display(irrad);
 }
 """,
-        }, trusted: true));
+        }));
         return libs;
     });
 

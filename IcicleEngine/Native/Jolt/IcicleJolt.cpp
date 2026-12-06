@@ -45,7 +45,6 @@
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -131,12 +130,6 @@ namespace {
 using namespace JPH;
 
 constexpr uint32_t kMaxPendingEvents = 65536u;
-constexpr uint32_t kMaxWorldBodies = 1000000u;
-constexpr uint32_t kMaxWorldBodyPairs = 8000000u;
-constexpr uint32_t kMaxContactConstraints = 4000000u;
-constexpr int32_t  kMaxWorkerThreads = 128;
-constexpr int32_t  kMaxCollisionSteps = 64;
-constexpr uint32_t kMaxHullVerts = 65536u;
 
 namespace Layers {
     constexpr ObjectLayer kNonMoving3D = 0;
@@ -191,9 +184,7 @@ std::atomic<uint64_t> g_jolt_heap_bytes{0};
 void* JoltAlignedAlloc(size_t size, size_t alignment) {
     if (size == 0) size = 1;
     if (alignment < 16) alignment = 16;
-    if ((alignment & (alignment - 1)) != 0) return nullptr;
     const size_t header = 2 * sizeof(size_t);
-    if (alignment > SIZE_MAX - header || size > SIZE_MAX - alignment - header) return nullptr;
     void* raw = std::malloc(size + alignment + header);
     if (!raw) return nullptr;
     uintptr_t start = reinterpret_cast<uintptr_t>(raw) + header;
@@ -380,7 +371,7 @@ inline int CompareFloatTotal(float left, float right) {
 }
 
 inline bool HasValidPolygon2D(const float* xy, uint32_t count) {
-    if (!xy || count < 3u || count > kMaxHullVerts || static_cast<size_t>(count) > (SIZE_MAX / 2u)) return false;
+    if (!xy || count < 3u || count > (UINT32_MAX / 2u)) return false;
     const size_t total = static_cast<size_t>(count) * 2u;
     for (size_t i = 0; i < total; ++i) {
         if (!std::isfinite(xy[i])) return false;
@@ -401,7 +392,7 @@ inline bool HasValidPolygon2D(const float* xy, uint32_t count) {
 }
 
 inline bool HasValidHull3D(const float* xyz, uint32_t count) {
-    if (!xyz || count < 4u || count > kMaxHullVerts || static_cast<size_t>(count) > (SIZE_MAX / 3u)) return false;
+    if (!xyz || count < 4u || count > (UINT32_MAX / 3u)) return false;
     const size_t total = static_cast<size_t>(count) * 3u;
     for (size_t i = 0; i < total; ++i) {
         if (!std::isfinite(xyz[i])) return false;
@@ -495,7 +486,6 @@ RefConst<Shape> BuildShape(
             }
             case IJ_SHAPE2D_POLYGON: {
                 if (!HasValidPolygon2D(hull_verts, hull_vert_count)) return nullptr;
-                if (static_cast<size_t>(hull_vert_count) > SIZE_MAX / 2u) return nullptr;
                 Array<Vec3> pts;
                 pts.reserve(static_cast<size_t>(hull_vert_count) * 2u);
                 for (uint32_t i = 0; i < hull_vert_count; ++i) {
@@ -556,8 +546,7 @@ RefConst<Shape> BuildShape(
             Array<Vec3> pts;
             pts.reserve(hull_vert_count);
             for (uint32_t i = 0; i < hull_vert_count; ++i) {
-                const size_t ii = static_cast<size_t>(i) * 3u;
-                pts.emplace_back(hull_verts[ii], hull_verts[ii + 1u], hull_verts[ii + 2u]);
+                pts.emplace_back(hull_verts[i * 3], hull_verts[i * 3 + 1], hull_verts[i * 3 + 2]);
             }
             return BuildConvexHullShape(pts, d);
         }
@@ -681,7 +670,6 @@ struct WorldContext {
     std::vector<uint32_t>        step_report_handles;
     BodyIDVector                 jolt_active_ids;
 
-    OptionalMutex                world_mutex;
     OptionalMutex                contact_mutex;
     std::vector<RawContactOp>    step_ops;
     std::unordered_map<uint64_t, ActiveContactInfo> active_contacts;
@@ -1445,14 +1433,6 @@ IJ_API uint32_t ij_world_create(
     uint32_t velocity_iterations,
     uint32_t position_iterations)
 {
-    if (max_bodies > kMaxWorldBodies ||
-        max_body_pairs > kMaxWorldBodyPairs ||
-        max_contact_constraints > kMaxContactConstraints ||
-        worker_threads < 0 ||
-        worker_threads > kMaxWorkerThreads) {
-        return 0u;
-    }
-
     OptionalUniqueLock lock(g_registry_mutex);
     EnsureJoltInitializedLocked();
 
@@ -1524,7 +1504,6 @@ IJ_API void ij_world_destroy(uint32_t world) {
 IJ_API void ij_world_set_gravity(uint32_t world, float gx, float gy, float gz) {
     auto w = LookupWorld(world);
     if (!w || !std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz)) return;
-    OptionalLock wlock(w->world_mutex);
     const Vec3 next(gx, gy, gz);
     if (next == w->gravity) return;
     w->gravity = next;
@@ -1545,7 +1524,6 @@ IJ_API uint32_t ij_body_create(
 {
     auto w = LookupWorld(world);
     if (!w || !desc || !IsFinite3(desc->position)) return IJ_INVALID_HANDLE;
-    OptionalLock wlock(w->world_mutex);
 
     const bool is_planar = desc->is_planar != 0u;
     RefConst<Shape> shape = BuildShape(
@@ -1665,7 +1643,6 @@ IJ_API uint32_t ij_body_create(
 IJ_API void ij_body_destroy(uint32_t world, uint32_t body_handle) {
     auto w = LookupWorld(world);
     if (!w) return;
-    OptionalLock wlock(w->world_mutex);
     BodyRecord* rec = w->GetBody(body_handle);
     if (!rec) return;
 
@@ -1712,7 +1689,6 @@ IJ_API void ij_body_set_pose(
 {
     auto w = LookupWorld(world);
     if (!w || !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) return;
-    OptionalLock wlock(w->world_mutex);
     BodyRecord* rec = w->GetBody(body_handle);
     if (!rec) return;
 
@@ -1733,7 +1709,6 @@ IJ_API void ij_body_set_velocity(
 {
     auto w = LookupWorld(world);
     if (!w) return;
-    OptionalLock wlock(w->world_mutex);
     BodyRecord* rec = w->GetBody(body_handle);
     if (!rec || rec->kind == IJ_BODY_STATIC) return;
     if (!std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(lz) ||
@@ -1755,7 +1730,6 @@ IJ_API void ij_body_move_kinematic(
 {
     auto w = LookupWorld(world);
     if (!w || !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) return;
-    OptionalLock wlock(w->world_mutex);
     BodyRecord* rec = w->GetBody(body_handle);
     if (!rec || rec->kind != IJ_BODY_KINEMATIC) return;
 
@@ -1777,7 +1751,6 @@ IJ_API void ij_body_add_force(
 {
     auto w = LookupWorld(world);
     if (!w) return;
-    OptionalLock wlock(w->world_mutex);
     BodyRecord* rec = w->GetBody(body_handle);
     if (!rec || rec->kind != IJ_BODY_DYNAMIC) return;
     if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(fz) ||
@@ -1797,7 +1770,6 @@ IJ_API void ij_body_add_impulse(
 {
     auto w = LookupWorld(world);
     if (!w) return;
-    OptionalLock wlock(w->world_mutex);
     BodyRecord* rec = w->GetBody(body_handle);
     if (!rec || rec->kind != IJ_BODY_DYNAMIC) return;
     if (!std::isfinite(lx) || !std::isfinite(ly) || !std::isfinite(lz) ||
@@ -1817,7 +1789,6 @@ IJ_API void ij_body_set_dynamic_props(
 {
     auto w = LookupWorld(world);
     if (!w || !props) return;
-    OptionalLock wlock(w->world_mutex);
     BodyRecord* rec = w->GetBody(body_handle);
     if (!rec || rec->kind != IJ_BODY_DYNAMIC) return;
 
@@ -1848,7 +1819,6 @@ IJ_API uint32_t ij_body_get_info(
 {
     auto w = LookupWorld(world);
     if (!w || !out_state) return 0u;
-    OptionalLock wlock(w->world_mutex);
     const BodyRecord* rec = w->GetBody(body_handle);
     if (!rec) return 0u;
     FillBodyState(*w, *rec, *out_state);
@@ -1859,7 +1829,6 @@ IJ_API uint32_t ij_joint_create(uint32_t world, const IjJointDesc* desc) {
     auto w = LookupWorld(world);
     if (!w || !desc) return IJ_INVALID_HANDLE;
     if (!IsFinite3(desc->anchor_a) || !IsFinite3(desc->anchor_b)) return IJ_INVALID_HANDLE;
-    OptionalLock wlock(w->world_mutex);
 
     const bool fixed_to_world = (desc->flags & IJ_JOINT_FLAG_FIXED_TO_WORLD) != 0u;
     const bool motor_pos = (desc->flags & IJ_JOINT_FLAG_MOTOR_POSITION) != 0u;
@@ -2060,7 +2029,6 @@ IJ_API uint32_t ij_joint_update_motor(
 {
     auto w = LookupWorld(world);
     if (!w) return 0u;
-    OptionalLock wlock(w->world_mutex);
     JointRecord* jr = w->GetJoint(joint_handle);
     if (!jr || jr->constraint == nullptr) return 0u;
 
@@ -2094,7 +2062,6 @@ IJ_API uint32_t ij_joint_update_motor(
 IJ_API void ij_joint_destroy(uint32_t world, uint32_t joint_handle) {
     auto w = LookupWorld(world);
     if (!w) return;
-    OptionalLock wlock(w->world_mutex);
     RemoveJointLocked(*w, joint_handle);
 }
 
@@ -2109,7 +2076,6 @@ IJ_API uint32_t ij_character_create(
     if (!w || !desc || !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) {
         return IJ_INVALID_HANDLE;
     }
-    OptionalLock wlock(w->world_mutex);
 
     const float r = std::max(std::isfinite(desc->radius) ? desc->radius : 0.35f, IJ_MIN_SHAPE_DIM);
     const float hh = std::max(std::isfinite(desc->half_height) ? desc->half_height : 0.55f, IJ_MIN_SHAPE_DIM);
@@ -2164,7 +2130,6 @@ IJ_API uint32_t ij_character_create(
 IJ_API void ij_character_destroy(uint32_t world, uint32_t char_handle) {
     auto w = LookupWorld(world);
     if (!w) return;
-    OptionalLock wlock(w->world_mutex);
     CharacterRecord* rec = w->GetCharacter(char_handle);
     if (!rec) return;
     rec->character = nullptr;
@@ -2181,7 +2146,6 @@ IJ_API void ij_character_prepare(
 {
     auto w = LookupWorld(world);
     if (!w || !input) return;
-    OptionalLock wlock(w->world_mutex);
     CharacterRecord* rec = w->GetCharacter(char_handle);
     if (!rec) return;
     rec->input = *input;
@@ -2191,9 +2155,8 @@ IJ_API void ij_character_prepare(
 IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
     auto w = LookupWorld(world);
     if (!w || !std::isfinite(dt) || dt <= 0.0f) return;
-    OptionalLock wlock(w->world_mutex);
 
-    const int steps = static_cast<int>(std::clamp<int32_t>(collision_steps, 1, kMaxCollisionSteps));
+    const int steps = std::max(1, static_cast<int>(collision_steps));
 
     if ((w->step_count == 0 && w->live_body_count > 0) || w->bodies_added_since_opt >= 64u) {
         w->system.OptimizeBroadPhase();
@@ -2360,7 +2323,6 @@ IJ_API uint32_t ij_world_copy_active_states(
 {
     auto w = LookupWorld(world);
     if (!w) return 0u;
-    OptionalLock wlock(w->world_mutex);
 
     std::vector<uint32_t> handles;
     handles.reserve(w->step_report_handles.size() + w->dirty_handles.size());
@@ -2397,7 +2359,6 @@ IJ_API uint32_t ij_world_copy_all_states(
 {
     auto w = LookupWorld(world);
     if (!w) return 0u;
-    OptionalLock wlock(w->world_mutex);
 
     std::vector<uint32_t> handles;
     handles.reserve(w->live_body_count);
@@ -2425,7 +2386,6 @@ IJ_API uint32_t ij_world_copy_character_results(
 {
     auto w = LookupWorld(world);
     if (!w) return 0u;
-    OptionalLock wlock(w->world_mutex);
 
     std::vector<uint32_t> order;
     order.reserve(w->live_char_count);
@@ -2474,14 +2434,8 @@ IJ_API void ij_world_get_event_counts(
     uint32_t* out_ended)
 {
     auto w = LookupWorld(world);
-    if (!w) {
-        if (out_started) *out_started = 0u;
-        if (out_ended)   *out_ended   = 0u;
-        return;
-    }
-    OptionalLock wlock(w->world_mutex);
-    if (out_started) *out_started = static_cast<uint32_t>(w->pending_started.size());
-    if (out_ended)   *out_ended   = static_cast<uint32_t>(w->pending_ended.size());
+    if (out_started) *out_started = w ? static_cast<uint32_t>(w->pending_started.size()) : 0u;
+    if (out_ended)   *out_ended   = w ? static_cast<uint32_t>(w->pending_ended.size())   : 0u;
 }
 
 IJ_API void ij_world_drain_events(
@@ -2493,7 +2447,6 @@ IJ_API void ij_world_drain_events(
 {
     auto w = LookupWorld(world);
     if (!w) return;
-    OptionalLock wlock(w->world_mutex);
 
     std::stable_sort(w->pending_started.begin(), w->pending_started.end(),
         [](const IjContactEvent& x, const IjContactEvent& y) {
@@ -2520,7 +2473,6 @@ IJ_API void ij_world_drain_events(
 IJ_API uint32_t ij_world_get_stats(uint32_t world, IjWorldStats* out_stats) {
     auto w = LookupWorld(world);
     if (!w || !out_stats) return 0u;
-    OptionalLock wlock(w->world_mutex);
     out_stats->heap_bytes = g_jolt_heap_bytes.load(std::memory_order_relaxed);
     out_stats->bodies = w->live_body_count;
     out_stats->active_bodies = w->system.GetNumActiveBodies(EBodyType::RigidBody);
@@ -2544,7 +2496,6 @@ IJ_API uint32_t ij_query_raycast(
     auto w = LookupWorld(world);
     if (!w || !q || !IsFinite3(q->origin) || !IsFinite3(q->direction)) return 0u;
     if (!std::isfinite(q->max_distance) || q->max_distance <= 0.0f) return 0u;
-    OptionalLock wlock(w->world_mutex);
 
     const bool is_planar = q->is_planar != 0u;
     const Vec3 origin(q->origin[0], q->origin[1], is_planar ? 0.0f : q->origin[2]);
@@ -2603,7 +2554,6 @@ IJ_API uint32_t ij_query_shape_cast(
     auto w = LookupWorld(world);
     if (!w || !q || !IsFinite3(q->position) || !IsFinite3(q->direction)) return 0u;
     if (!std::isfinite(q->max_distance) || q->max_distance <= 0.0f) return 0u;
-    OptionalLock wlock(w->world_mutex);
 
     const bool is_planar = q->is_planar != 0u;
     Vec3 dir(q->direction[0], q->direction[1], is_planar ? 0.0f : q->direction[2]);
@@ -2652,7 +2602,6 @@ IJ_API uint32_t ij_query_overlap_shape(
 {
     auto w = LookupWorld(world);
     if (!w || !q || !IsFinite3(q->position)) return 0u;
-    OptionalLock wlock(w->world_mutex);
 
     const bool is_planar = q->is_planar != 0u;
     QueryShapeHandle shape = AcquireQueryShape(
@@ -2696,7 +2645,6 @@ IJ_API uint32_t ij_query_overlap_point(
 {
     auto w = LookupWorld(world);
     if (!w || !std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz)) return 0u;
-    OptionalLock wlock(w->world_mutex);
 
     const bool planar = is_planar != 0u;
     const RVec3 pt(px, py, planar ? 0.0f : pz);

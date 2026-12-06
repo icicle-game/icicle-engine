@@ -512,7 +512,7 @@ public sealed class ParticleRenderer : IDisposable
             ["./billboard.wesl"] = BillboardWesl,
             ["./ribbon.wesl"] = RibbonWesl,
             ["./mesh.wesl"] = MeshWesl,
-        }) { Trusted = true };
+        });
 
     private static readonly GpuBlendState PremulBlend = new()
     {

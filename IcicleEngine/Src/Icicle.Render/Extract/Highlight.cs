@@ -64,7 +64,7 @@ fn entry(id: u32) -> i32 {
   if (best < 0 || entry(textureLoad(scene_id, texel, 0).r) >= 0) { discard; }
   return highlight.entries[best].color;
 }
-""" + FullscreenPass.VertexShader, trusted: true);
+""" + FullscreenPass.VertexShader);
 
     private static void AddQuadCorners(List<(float X, float Y, float Z)> dst, float[] m, float[] anchor, float w, float h)
     {

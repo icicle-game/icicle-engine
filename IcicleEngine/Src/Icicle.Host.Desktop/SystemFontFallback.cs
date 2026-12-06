@@ -162,8 +162,6 @@ public static class SystemFontFallback
         return WindowsCandidates.Select(c => ($@"{fonts}\{c.File}", c.Name)).ToArray();
     }
 
-    private static readonly TimeSpan FcMatchTimeout = TimeSpan.FromSeconds(5);
-
     private static async Task<string> DefaultFcMatchAsync(uint codePoint)
     {
         try
@@ -179,32 +177,15 @@ public static class SystemFontFallback
             psi.ArgumentList.Add($"sans-serif:charset={codePoint:x}");
             using var proc = Process.Start(psi);
             if (proc is null) return string.Empty;
-            using var cts = new CancellationTokenSource(FcMatchTimeout);
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync(cts.Token);
-            var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
-            try
-            {
-                await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-                var stdout = await stdoutTask.ConfigureAwait(false);
-                await stderrTask.ConfigureAwait(false);
-                return proc.ExitCode == 0 ? stdout : string.Empty;
-            }
-            catch (OperationCanceledException)
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { /* Best-effort kill on timeout. */ }
-                ObserveQuietly(stdoutTask);
-                ObserveQuietly(stderrTask);
-                return string.Empty;
-            }
+            var stdout = await proc.StandardOutput.ReadToEndAsync().ConfigureAwait(false);
+            await proc.WaitForExitAsync().ConfigureAwait(false);
+            return proc.ExitCode == 0 ? stdout : string.Empty;
         }
         catch
         {
             return string.Empty;
         }
     }
-
-    private static void ObserveQuietly(Task task) =>
-        _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously);
 
     private static OSPlatform CurrentPlatform()
     {

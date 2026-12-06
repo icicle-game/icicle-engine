@@ -83,10 +83,39 @@ public static class Patch
         EnsureNotSymlinkIfExists(fullPub, "public key");
 
         var (privPem, pubPem) = PatchSignature.GenerateKeyPairPem();
-        UnixFileMode? privMode = OperatingSystem.IsWindows()
-            ? null
-            : UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        await AtomicFile.WriteWholeAsync(fullPriv, Utf8NoBom.GetBytes(privPem), cancellationToken, unixCreateMode: privMode).ConfigureAwait(false);
+        var privBytes = Utf8NoBom.GetBytes(privPem);
+        var privParent = Path.GetDirectoryName(fullPriv);
+        if (!string.IsNullOrEmpty(privParent))
+            Directory.CreateDirectory(privParent);
+        if (OperatingSystem.IsWindows())
+        {
+            await AtomicFile.WriteWholeAsync(fullPriv, privBytes, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            var tempPriv = $"{fullPriv}.{Guid.NewGuid():D}.tmp";
+            try
+            {
+                await using (var fs = new FileStream(tempPriv, new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew,
+                    Access = FileAccess.Write,
+                    Share = FileShare.None,
+                    Options = FileOptions.Asynchronous,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                }))
+                {
+                    await fs.WriteAsync(privBytes, cancellationToken).ConfigureAwait(false);
+                }
+                File.Move(tempPriv, fullPriv, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tempPriv)) File.Delete(tempPriv); }
+                catch { }
+                throw;
+            }
+        }
         await AtomicFile.WriteWholeAsync(fullPub, Utf8NoBom.GetBytes(pubPem), cancellationToken).ConfigureAwait(false);
         return (fullPriv, fullPub);
     }

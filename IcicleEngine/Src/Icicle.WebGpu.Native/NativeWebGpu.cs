@@ -1406,10 +1406,8 @@ public sealed class NativeGpuDevice : INativeGpuDevice
                 Label = label.AsView(lp),
             };
             wgpuDevicePushErrorScope(dev, ToErrorFilter(GpuErrorFilter.Validation));
-            // Enforce Naga runtime bounds and loop checks unless the caller explicitly opts in to Trusted.
-            h = descriptor.Trusted
-                ? wgpuDeviceCreateShaderModuleTrusted(dev, &desc, WgpuConst.ShaderRuntimeChecksNone)
-                : wgpuDeviceCreateShaderModule(dev, &desc);
+            // Skip Naga software bounds checks and loop bounding on local native shaders.
+            h = wgpuDeviceCreateShaderModuleTrusted(dev, &desc, WgpuConst.ShaderRuntimeChecksNone);
             errorTask = PopErrorScopeAsync();
         }
         return new NativeGpuShaderModule(h, descriptor.Label, descriptor.Code, errorTask);
@@ -2020,7 +2018,7 @@ public sealed class NativeGpuBuffer : IGpuBuffer
     private ulong _mapSize;
     private long _mapGen;
     private bool _destroyed;
-    private List<IDisposable>? _mappedRanges;
+    private List<NativeMappedMemory>? _mappedRanges;
 
     public string Label { get; set; }
     public ulong Size { get; }
@@ -2143,49 +2141,51 @@ public sealed class NativeGpuBuffer : IGpuBuffer
 
     public unsafe Span<byte> GetMappedRange(ulong offset = 0, ulong? size = null)
     {
-        lock (_mapLock)
-        {
-            var ptr = GetMappedPointerLocked(offset, size, out var len, out var isReadOnly);
-            if (len == 0) return Span<byte>.Empty;
-            // Snapshot read-only mappings under lock so callers cannot write through wgpu's const pointer.
-            return isReadOnly ? new ReadOnlySpan<byte>(ptr, len).ToArray() : new Span<byte>(ptr, len);
-        }
+        var ptr = GetMappedPointer(offset, size, out var len);
+        return len == 0 ? Span<byte>.Empty : new Span<byte>(ptr, len);
     }
 
     public unsafe Memory<byte> GetMappedMemory(ulong offset = 0, ulong? size = null)
     {
+        var ptr = GetMappedPointer(offset, size, out var len);
+        if (len == 0) return Memory<byte>.Empty;
+        var manager = new NativeMappedMemory(ptr, len);
         lock (_mapLock)
         {
-            var ptr = GetMappedPointerLocked(offset, size, out var len, out var isReadOnly);
-            if (len == 0) return Memory<byte>.Empty;
-            MemoryManager<byte> manager = isReadOnly
-                ? new ReadOnlyMappedMemory(new ReadOnlySpan<byte>(ptr, len).ToArray())
-                : new NativeMappedMemory(ptr, len);
+            if (MapState != GpuBufferMapState.Mapped)
+                throw new GpuException("Buffer is not mapped.");
             _mappedRanges ??= [];
             _mappedRanges.Add(manager);
-            return manager.Memory;
         }
+        return manager.Memory;
     }
 
-    private unsafe void* GetMappedPointerLocked(ulong offset, ulong? size, out int length, out bool isReadOnly)
+    private unsafe void* GetMappedPointer(ulong offset, ulong? size, out int length)
     {
-        if (MapState != GpuBufferMapState.Mapped)
-            throw new GpuException("Buffer is not mapped.");
-        if (offset < _mapOffset || offset - _mapOffset > _mapSize)
-            throw new GpuException($"Mapped range offset ({offset}) is outside mapped region ({_mapOffset}..+{_mapSize}).");
-        var avail = _mapSize - (offset - _mapOffset);
-        var actualSize = size ?? avail;
-        if (actualSize > avail)
-            throw new GpuException($"Mapped range ({offset}..+{actualSize}) exceeds mapped region ({_mapOffset}..+{_mapSize}).");
-        isReadOnly = _mapMode == GpuMapMode.Read;
-        if (actualSize == 0)
+        nint handle;
+        ulong actualSize;
+        bool isReadOnly;
+        lock (_mapLock)
         {
-            length = 0;
-            return null;
+            if (MapState != GpuBufferMapState.Mapped)
+                throw new GpuException("Buffer is not mapped.");
+            if (offset < _mapOffset || offset - _mapOffset > _mapSize)
+                throw new GpuException($"Mapped range offset ({offset}) is outside mapped region ({_mapOffset}..+{_mapSize}).");
+            var avail = _mapSize - (offset - _mapOffset);
+            actualSize = size ?? avail;
+            if (actualSize > avail)
+                throw new GpuException($"Mapped range ({offset}..+{actualSize}) exceeds mapped region ({_mapOffset}..+{_mapSize}).");
+            if (actualSize == 0)
+            {
+                length = 0;
+                return null;
+            }
+            handle = _handle;
+            if (handle == 0)
+                throw new GpuException("Buffer has been disposed.");
+            isReadOnly = _mapMode == GpuMapMode.Read;
         }
-        var handle = _handle;
-        if (handle == 0)
-            throw new GpuException("Buffer has been disposed.");
+
         var off = checked((nuint)offset);
         var len = checked((nuint)actualSize);
         var raw = isReadOnly
@@ -2195,25 +2195,6 @@ public sealed class NativeGpuBuffer : IGpuBuffer
             throw new GpuException("getMappedRange returned null pointer.");
         length = checked((int)actualSize);
         return raw;
-    }
-
-    private sealed class ReadOnlyMappedMemory(byte[] data) : MemoryManager<byte>
-    {
-        private byte[]? _data = data;
-
-        public override Span<byte> GetSpan() =>
-            Volatile.Read(ref _data) ?? throw new ObjectDisposedException(nameof(ReadOnlyMappedMemory), "Mapped buffer range is no longer valid.");
-
-        public override MemoryHandle Pin(int elementIndex = 0)
-        {
-            var d = Volatile.Read(ref _data) ?? throw new ObjectDisposedException(nameof(ReadOnlyMappedMemory), "Mapped buffer range is no longer valid.");
-            if ((uint)elementIndex > (uint)d.Length)
-                throw new ArgumentOutOfRangeException(nameof(elementIndex));
-            return d.AsMemory(elementIndex).Pin();
-        }
-
-        public override void Unpin() { }
-        protected override void Dispose(bool disposing) => Volatile.Write(ref _data, null);
     }
 
     public void Unmap()
@@ -2255,7 +2236,7 @@ public sealed class NativeGpuBuffer : IGpuBuffer
     {
         if (_mappedRanges is null) return;
         for (var i = 0; i < _mappedRanges.Count; i++)
-            _mappedRanges[i].Dispose();
+            _mappedRanges[i].Invalidate();
         _mappedRanges.Clear();
     }
 

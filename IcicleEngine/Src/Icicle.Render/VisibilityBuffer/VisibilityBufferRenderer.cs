@@ -389,15 +389,13 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
         {
             ["./classify.wesl"] = ClassifyTilesShader,
         };
-        var allTrusted = true;
         foreach (var model in models)
         {
-            if (!model.IsTrusted) allTrusted = false;
             var id = MaterialSchema.SnakeCase(model.Id);
             modules[$"./raster/{id}.wesl"] = DrawShaders.ModelEntry(model, VisRasterEntry);
             modules[$"./resolve/{id}.wesl"] = DrawShaders.ModelEntry(model, ResolveEntry);
         }
-        return ShaderLibrary.GetOrAdd("icicle_vis", modules, trusted: allTrusted);
+        return ShaderLibrary.GetOrAdd("icicle_vis", modules);
     }
 
     public VisibilityBufferRenderer(OpaqueGeometryOptions options)

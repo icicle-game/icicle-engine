@@ -745,8 +745,8 @@ public static class HeadlessRunner
             startedB = await StartHeadlessAppAsync(inputsB, cancellationToken).ConfigureAwait(false);
             var scriptA = await LoadScriptAsync(inputsA, cancellationToken).ConfigureAwait(false);
             var scriptB = await LoadScriptAsync(inputsB, cancellationToken).ConfigureAwait(false);
-            var runnerA = new ScriptRunner(startedA.Value.App, scriptA, new RunScriptOptions(a.Dt, inputsA.ReadOnly));
-            var runnerB = new ScriptRunner(startedB.Value.App, scriptB, new RunScriptOptions(b.Dt, inputsB.ReadOnly));
+            var runnerA = new ScriptRunner(startedA.Value.App, scriptA, new RunScriptOptions(a.Dt));
+            var runnerB = new ScriptRunner(startedB.Value.App, scriptB, new RunScriptOptions(b.Dt));
 
             var start = runnerA.Frame;
             for (var frame = start; frame <= parted.Value; frame++)
@@ -929,14 +929,10 @@ public static class HeadlessRunner
                 SharedGpuDevice.Create(options.Gpu ?? NativeGpuFactory.Create(options.GpuAdapter)));
             Func<Task<IGpuDevice>> gpuDevice = () => sharedGpu.Value();
 
-            var imageOutRoot = options.Shots is { Count: > 0 } && !string.IsNullOrEmpty(options.OutDir)
-                ? Path.GetFullPath(options.OutDir, root)
-                : null;
             var host = new NativeHost(new NativeHostOptions
             {
                 Name = "native",
                 Root = root,
-                ImageOutRoot = imageOutRoot,
                 GpuDevice = gpuDevice,
             });
 

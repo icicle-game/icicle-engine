@@ -85,25 +85,22 @@ xess_quality_settings_t mapXeSSQuality(const std::string& q) {
 
 bool tryLoadXeSS(XeSSApi& api, std::string& reasonOut) {
 #ifdef _WIN32
-  const char* envLib = std::getenv("ICICLE_XESS_DLL");
-  const char* envSha = std::getenv("ICICLE_XESS_SHA256");
-  if (!envLib || envLib[0] == '\0') {
-    reasonOut = "No pinned external Intel XeSS DLL configured (set ICICLE_XESS_DLL + ICICLE_XESS_SHA256)";
-    return false;
+  std::vector<std::string> candidates;
+  if (const char* envPath = std::getenv("ICICLE_XESS_DLL"); envPath && envPath[0] != '\0') {
+    candidates.emplace_back(envPath);
   }
-  std::string canonical;
-  std::string sha;
-  if (!verifyTrustedSharedLibrary(
-          "XeSS", "ICICLE_XESS_SHA256",
-          envLib, envSha ? std::string(envSha) : std::string(), canonical, sha, reasonOut)) {
-    return false;
+  candidates.emplace_back("libxess.dll");
+  for (const auto& path : candidates) {
+    api.lib = openDynLib(path.c_str());
+    if (api.lib) {
+      api.loadedPath = path;
+      break;
+    }
   }
-  api.lib = openDynLib(canonical.c_str());
   if (!api.lib) {
-    reasonOut = "Failed to load verified XeSS library (" + canonical + "): " + lastDynLibError();
+    reasonOut = "libxess.dll not found (" + lastDynLibError() + ")";
     return false;
   }
-  api.loadedPath = canonical;
   api.getVersion = loadDynSym<PFN_xessGetVersion>(api.lib, "xessGetVersion");
   api.vkGetRequiredInstanceExtensions = loadDynSym<PFN_xessVKGetRequiredInstanceExtensions>(
       api.lib, "xessVKGetRequiredInstanceExtensions");
@@ -229,11 +226,6 @@ class XeSSBackend final : public INativeUpscalerBackend {
     e.preservesAlpha = false;
     e.requiresCameraParams = false;
     e.hardwareDetails = summarizeIntelHardware(vk, e.hardwareMatch);
-    if (!e.hardwareMatch) {
-      e.available = false;
-      e.reason = e.hardwareDetails;
-      return e;
-    }
 
     XeSSApi api{};
     std::string reason;

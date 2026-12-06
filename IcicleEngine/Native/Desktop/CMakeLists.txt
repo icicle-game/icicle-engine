@@ -110,16 +110,6 @@ target_link_libraries(icicle_desktop PRIVATE glfw)
 if(UNIX AND NOT APPLE)
   find_package(X11 REQUIRED)
   find_package(Threads REQUIRED)
-  target_compile_options(icicle_desktop PRIVATE
-    -fstack-protector-strong
-    -fvisibility=hidden
-    -fvisibility-inlines-hidden
-  )
-  target_link_options(icicle_desktop PRIVATE
-    -Wl,-z,relro,-z,now
-    -Wl,-z,noexecstack
-    -Wl,--exclude-libs,ALL
-  )
   target_link_libraries(icicle_desktop PRIVATE dl m Threads::Threads ${X11_LIBRARIES})
 elseif(APPLE)
   target_link_libraries(icicle_desktop PRIVATE

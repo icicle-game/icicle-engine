@@ -255,7 +255,7 @@ var<workgroup> batch_count: atomic<u32>;
         {
             ["./lib.wesl"] = DdgiBinding.GlobalSdfWesl,
             ["./inject.wesl"] = InjectShader,
-        }) { Trusted = true };
+        });
 
     public GlobalSdf(GlobalSdfOptions options)
     {

@@ -258,7 +258,6 @@ public sealed record GpuShaderModuleDescriptor
 {
     public string Label { get; init; } = string.Empty;
     public required string Code { get; init; }
-    public bool Trusted { get; init; }
 }
 
 public sealed record GpuProgrammableStage

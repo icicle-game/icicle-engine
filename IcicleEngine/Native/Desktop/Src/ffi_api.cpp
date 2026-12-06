@@ -225,41 +225,13 @@ std::string safeStr(const char* p, const char* fallback = "") {
   return p ? std::string(p) : std::string(fallback);
 }
 
-bool isAllowedEnvName(const char* name) {
-  if (!name || name[0] == '\0' || std::strchr(name, '=') != nullptr) return false;
-  static constexpr const char* kAllowed[] = {
-      "ICICLE_GLFW_PLATFORM",
-      "ICICLE_FSR_DLL",
-      "ICICLE_FSR3_SO",
-      "ICICLE_FSR3_DLL",
-      "ICICLE_FSR3_SHA256",
-      "ICICLE_FSR4_SO",
-      "ICICLE_FSR4_DLL",
-      "ICICLE_FSR4_SHA256",
-      "ICICLE_DLSS_SO",
-      "ICICLE_DLSS_DLL",
-      "ICICLE_DLSS_SHA256",
-      "ICICLE_XESS_DLL",
-      "ICICLE_XESS_SHA256",
-      "ICICLE_DIRECTSR_DLL",
-      "ICICLE_DIRECTSR_SHA256",
-  };
-  for (const char* allowed : kAllowed) {
-    if (std::strcmp(name, allowed) == 0) return true;
-  }
-  return false;
-}
-
 }  // namespace
 
 extern "C" {
 
 ICICLE_API void icicle_desktop_set_env(const char* name, const char* value) {
   try {
-    if (!isAllowedEnvName(name)) {
-      setErr("Rejected disallowed environment variable name.");
-      return;
-    }
+    if (!name || name[0] == '\0') return;
 #if defined(_WIN32)
     _putenv_s(name, value ? value : "");
 #else

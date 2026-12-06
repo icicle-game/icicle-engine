@@ -714,8 +714,7 @@ public sealed class TexturePages : IDisposable
 
         return ShaderLibrary.GetOrAdd(
             "icicle_texture",
-            new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = sb.ToString() },
-            trusted: true);
+            new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = sb.ToString() });
     }
 
     public void Dispose()

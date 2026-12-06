@@ -1,8 +1,5 @@
 using System.Buffers;
-using System.Diagnostics.CodeAnalysis;
 using System.Net;
-using System.Net.Http.Headers;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -67,9 +64,7 @@ public sealed record LocalHttpRequest(
     string Url,
     string? Host,
     string? Origin,
-    Stream Body,
-    string? ContentType = null,
-    string? Authorization = null);
+    Stream Body);
 
 /// <summary>Transport-agnostic HTTP response produced by <see cref="LocalInspectionHttp"/>.</summary>
 public sealed record LocalHttpResponse(
@@ -102,38 +97,34 @@ public static partial class LocalInspectionHttp
     [GeneratedRegex(@"^/__icicle/rpc(?:/([^/]+))?$")]
     private static partial Regex RpcRouteRegex();
 
-    [GeneratedRegex(@"^[A-Za-z0-9._-]+$")]
-    private static partial Regex AppIdRegex();
-
-    /// <summary>Whether <paramref name="appId"/> is a safe single path segment matching <c>^[A-Za-z0-9._-]+$</c>.</summary>
-    public static bool IsValidAppId(string? appId) =>
-        !string.IsNullOrEmpty(appId) &&
-        appId is not "." and not ".." &&
-        AppIdRegex().IsMatch(appId);
-
     /// <summary>
     /// Whether an HTTP <c>Host</c> header value names this machine (<c>localhost</c>,
     /// <c>127.0.0.1</c>, <c>[::1]</c>, or <c>*.localhost</c>).
     /// </summary>
-    public static bool IsLocalHost(string? host) => TryParseLocalHost(host, out _);
-
-    /// <summary>Whether an HTTP <c>Origin</c> URL uses <c>http</c> or <c>https</c> and targets a local hostname.</summary>
-    public static bool IsLocalOrigin(string? origin) => TryParseLocalOrigin(origin, out _);
-
-    /// <summary>
-    /// Rejects cross-site, cross-port, and DNS-rebinding requests: <c>Host</c> must be local and any present
-    /// <c>Origin</c> must use <c>http</c>/<c>https</c> with an exact host and port match against <c>Host</c>.
-    /// </summary>
-    public static bool IsLocalRequest(string? host, string? origin)
+    public static bool IsLocalHost(string? host)
     {
-        if (!TryParseLocalHost(host, out var hostUri))
+        if (string.IsNullOrWhiteSpace(host) || host.IndexOfAny(ForbiddenHostChars) >= 0)
             return false;
-        if (origin is null)
-            return true;
-        return TryParseLocalOrigin(origin, out var originUri) &&
-            string.Equals(originUri.Host, hostUri.Host, StringComparison.OrdinalIgnoreCase) &&
-            originUri.Port == hostUri.Port;
+        if (!Uri.TryCreate($"http://{host}", UriKind.Absolute, out var uri))
+            return false;
+        return string.IsNullOrEmpty(uri.UserInfo) &&
+            string.Equals(uri.PathAndQuery, "/", StringComparison.Ordinal) &&
+            IsLocalHostname(uri.Host);
     }
+
+    /// <summary>Whether an HTTP <c>Origin</c> URL targets a local hostname.</summary>
+    public static bool IsLocalOrigin(string? origin)
+    {
+        if (string.IsNullOrWhiteSpace(origin))
+            return false;
+        return Uri.TryCreate(origin, UriKind.Absolute, out var uri) &&
+            !string.IsNullOrEmpty(uri.Host) &&
+            IsLocalHostname(uri.Host);
+    }
+
+    /// <summary>Rejects cross-site requests and DNS rebinding: <c>Host</c> and any <c>Origin</c> must be local.</summary>
+    public static bool IsLocalRequest(string? host, string? origin) =>
+        IsLocalHost(host) && (origin is null || IsLocalOrigin(origin));
 
     /// <summary>Handles one <see cref="LocalHttpRequest"/> against <paramref name="handler"/>.</summary>
     public static async Task<LocalHttpResponse> HandleAsync(
@@ -141,8 +132,7 @@ public static partial class LocalInspectionHttp
         ILocalInspectionHandler handler,
         bool allowPassthrough = false,
         CancellationToken cancellationToken = default,
-        int maxBodyBytes = DefaultMaxRequestBodyBytes,
-        string? authToken = null)
+        int maxBodyBytes = DefaultMaxRequestBodyBytes)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(handler);
@@ -159,8 +149,8 @@ public static partial class LocalInspectionHttp
                 : JsonReply(404, SerializeSimpleError("Not found; POST to /__icicle/rpc."));
         }
 
-        if (ValidateAccess(request.Host, request.Origin, request.Authorization, authToken) is { } denied)
-            return denied;
+        if (!IsLocalRequest(request.Host, request.Origin))
+            return JsonReply(403, SerializeSimpleError("Only local clients may connect."));
 
         if (isApps)
         {
@@ -171,9 +161,6 @@ public static partial class LocalInspectionHttp
 
         if (!string.Equals(request.Method, "POST", StringComparison.Ordinal))
             return JsonReply(405, SerializeSimpleError("POST a JSON-RPC message."));
-
-        if (!IsJsonContentType(request.ContentType))
-            return JsonReply(415, SerializeSimpleError("Content-Type must be application/json."));
 
         var (body, tooLarge) = await ReadUtf8BodyAsync(request.Body, maxBodyBytes, cancellationToken).ConfigureAwait(false);
         if (tooLarge)
@@ -204,41 +191,32 @@ public static partial class LocalInspectionHttp
         ILocalInspectionHandler handler,
         Func<Task>? next = null,
         CancellationToken cancellationToken = default,
-        int maxBodyBytes = DefaultMaxRequestBodyBytes,
-        string? authToken = null)
+        int maxBodyBytes = DefaultMaxRequestBodyBytes)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(handler);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes);
 
         var req = context.Request;
-        var host = req.Headers["Host"];
-        var origin = req.Headers["Origin"];
-        var contentType = req.Headers["Content-Type"];
-        var authorization = req.Headers["Authorization"];
-
         LocalHttpResponse response;
         if (string.Equals(req.HttpMethod, "POST", StringComparison.Ordinal) &&
             req.ContentLength64 > maxBodyBytes &&
             RpcRouteRegex().IsMatch(ExtractPath(req.RawUrl)))
         {
-            response = ValidateAccess(host, origin, authorization, authToken)
-                ?? (!IsJsonContentType(contentType)
-                    ? JsonReply(415, SerializeSimpleError("Content-Type must be application/json."))
-                    : JsonReply(413, SerializeSimpleError($"Request body exceeds maximum size of {maxBodyBytes} bytes.")));
+            response = IsLocalRequest(req.Headers["Host"], req.Headers["Origin"])
+                ? JsonReply(413, SerializeSimpleError($"Request body exceeds maximum size of {maxBodyBytes} bytes."))
+                : JsonReply(403, SerializeSimpleError("Only local clients may connect."));
         }
         else
         {
             var localRequest = new LocalHttpRequest(
                 req.HttpMethod,
                 req.RawUrl ?? "/",
-                host,
-                origin,
-                req.InputStream,
-                contentType,
-                authorization);
+                req.Headers["Host"],
+                req.Headers["Origin"],
+                req.InputStream);
 
-            response = await HandleAsync(localRequest, handler, allowPassthrough: next is not null, cancellationToken, maxBodyBytes, authToken)
+            response = await HandleAsync(localRequest, handler, allowPassthrough: next is not null, cancellationToken, maxBodyBytes)
                 .ConfigureAwait(false);
         }
 
@@ -282,84 +260,12 @@ public static partial class LocalInspectionHttp
         return true;
     }
 
-    /// <summary>
-    /// Whether <paramref name="hostname"/> (as formatted by <see cref="Uri.Host"/>) names this machine
-    /// (<c>localhost</c>, <c>127.0.0.1</c>, <c>[::1]</c>, or <c>*.localhost</c>).
-    /// </summary>
-    public static bool IsLocalHostname(string hostname) =>
+    private static bool IsLocalHostname(string hostname) =>
         string.Equals(hostname, "localhost", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(hostname, "127.0.0.1", StringComparison.Ordinal) ||
         string.Equals(hostname, "[::1]", StringComparison.Ordinal) ||
         (hostname.Length > LocalhostSuffix.Length &&
          hostname.EndsWith(LocalhostSuffix, StringComparison.OrdinalIgnoreCase));
-
-    private static bool TryParseLocalHost(string? host, [NotNullWhen(true)] out Uri? uri)
-    {
-        uri = null;
-        if (string.IsNullOrWhiteSpace(host) || host.IndexOfAny(ForbiddenHostChars) >= 0)
-            return false;
-        if (!Uri.TryCreate($"http://{host}", UriKind.Absolute, out var parsed))
-            return false;
-        if (!string.IsNullOrEmpty(parsed.UserInfo) ||
-            !string.Equals(parsed.PathAndQuery, "/", StringComparison.Ordinal) ||
-            !IsLocalHostname(parsed.Host))
-        {
-            return false;
-        }
-        uri = parsed;
-        return true;
-    }
-
-    private static bool TryParseLocalOrigin(string? origin, [NotNullWhen(true)] out Uri? uri)
-    {
-        uri = null;
-        if (string.IsNullOrWhiteSpace(origin) || origin.IndexOfAny(['?', '#']) >= 0)
-            return false;
-        if (!Uri.TryCreate(origin, UriKind.Absolute, out var parsed))
-            return false;
-        if ((!string.Equals(parsed.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase) &&
-             !string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) ||
-            string.IsNullOrEmpty(parsed.Host) ||
-            !string.IsNullOrEmpty(parsed.UserInfo) ||
-            !string.Equals(parsed.PathAndQuery, "/", StringComparison.Ordinal) ||
-            !string.IsNullOrEmpty(parsed.Fragment) ||
-            !IsLocalHostname(parsed.Host))
-        {
-            return false;
-        }
-        uri = parsed;
-        return true;
-    }
-
-    private static bool IsJsonContentType(string? contentType) =>
-        !string.IsNullOrWhiteSpace(contentType) &&
-        MediaTypeHeaderValue.TryParse(contentType, out var parsed) &&
-        string.Equals(parsed.MediaType, JsonContentType, StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsAuthorized(string? authorization, string? authToken)
-    {
-        if (string.IsNullOrEmpty(authToken))
-            return true;
-        const string prefix = "Bearer ";
-        if (string.IsNullOrEmpty(authorization) ||
-            !authorization.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-            authorization.Length == prefix.Length)
-        {
-            return false;
-        }
-        var provided = Encoding.UTF8.GetBytes(authorization[prefix.Length..]);
-        var expected = Encoding.UTF8.GetBytes(authToken);
-        return CryptographicOperations.FixedTimeEquals(provided, expected);
-    }
-
-    private static LocalHttpResponse? ValidateAccess(string? host, string? origin, string? authorization, string? authToken)
-    {
-        if (!IsLocalRequest(host, origin))
-            return JsonReply(403, SerializeSimpleError("Only local clients may connect."));
-        if (!IsAuthorized(authorization, authToken))
-            return JsonReply(401, SerializeSimpleError("Unauthorized."));
-        return null;
-    }
 
     private static string ExtractPath(string? url)
     {

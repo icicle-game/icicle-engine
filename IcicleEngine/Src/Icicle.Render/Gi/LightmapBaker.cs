@@ -399,24 +399,24 @@ public static class LightmapBaker
     private static uint[] BuildIndicesFromClusters(MeshData mesh)
     {
         var clusterCount = mesh.Clusters.Length / 4;
-        long totalTris = 0;
-        for (var c = 0; c < clusterCount; c++) totalTris = checked(totalTris + mesh.Clusters[c * 4 + 3]);
-        var indices = new uint[checked((int)checked(totalTris * 3L))];
+        var totalTris = 0;
+        for (var c = 0; c < clusterCount; c++) totalTris += (int)mesh.Clusters[c * 4 + 3];
+        var indices = new uint[totalTris * 3];
         var o = 0;
         for (var c = 0; c < clusterCount; c++)
         {
-            long firstVertex = mesh.Clusters[c * 4];
-            long firstTriByte = mesh.Clusters[c * 4 + 1];
-            uint triCount = mesh.Clusters[c * 4 + 3];
-            for (uint t = 0; t < triCount; t++)
+            var firstVertex = (int)mesh.Clusters[c * 4];
+            var firstTriByte = (int)mesh.Clusters[c * 4 + 1];
+            var triCount = (int)mesh.Clusters[c * 4 + 3];
+            for (var t = 0; t < triCount; t++)
             {
-                var tb = firstTriByte + t * 3L;
-                var k0 = tb < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[(int)tb] : 0;
-                var k1 = tb + 1 < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[(int)(tb + 1)] : 0;
-                var k2 = tb + 2 < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[(int)(tb + 2)] : 0;
-                indices[o++] = firstVertex + k0 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[(int)(firstVertex + k0)] : 0u;
-                indices[o++] = firstVertex + k1 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[(int)(firstVertex + k1)] : 0u;
-                indices[o++] = firstVertex + k2 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[(int)(firstVertex + k2)] : 0u;
+                var tb = firstTriByte + t * 3;
+                var k0 = tb < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[tb] : 0;
+                var k1 = tb + 1 < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[tb + 1] : 0;
+                var k2 = tb + 2 < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[tb + 2] : 0;
+                indices[o++] = firstVertex + k0 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[firstVertex + k0] : 0u;
+                indices[o++] = firstVertex + k1 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[firstVertex + k1] : 0u;
+                indices[o++] = firstVertex + k2 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[firstVertex + k2] : 0u;
             }
         }
         return indices;
@@ -1037,18 +1037,10 @@ public static class LightmapBaker
         if (double.IsFinite(pMinX) && allTris.Count > 0)
         {
             double extX = Math.Max(0.1, pMaxX - pMinX), extY = Math.Max(0.1, pMaxY - pMinY), extZ = Math.Max(0.1, pMaxZ - pMinZ);
-            static int InitialAxisProbes(double extent, double spacing)
-            {
-                if (!double.IsFinite(extent)) return MaxProbes;
-                var raw = Math.Round(extent / spacing, MidpointRounding.AwayFromZero) + 1.0;
-                if (!double.IsFinite(raw) || raw >= MaxProbes) return MaxProbes;
-                return Math.Max(2, (int)raw);
-            }
-
-            var nx = InitialAxisProbes(extX, spacingTarget);
-            var ny = InitialAxisProbes(extY, spacingTarget);
-            var nz = InitialAxisProbes(extZ, spacingTarget);
-            while ((long)nx * ny * nz > MaxProbes)
+            var nx = Math.Max(2, (int)Math.Round(extX / spacingTarget, MidpointRounding.AwayFromZero) + 1);
+            var ny = Math.Max(2, (int)Math.Round(extY / spacingTarget, MidpointRounding.AwayFromZero) + 1);
+            var nz = Math.Max(2, (int)Math.Round(extZ / spacingTarget, MidpointRounding.AwayFromZero) + 1);
+            while (nx * ny * nz > MaxProbes)
             {
                 if (nx >= ny && nx >= nz && nx > 2) nx--;
                 else if (ny >= nz && ny > 2) ny--;
@@ -1056,8 +1048,8 @@ public static class LightmapBaker
                 else break;
             }
             double sx = extX / Math.Max(1, nx - 1), sy = extY / Math.Max(1, ny - 1), sz = extZ / Math.Max(1, nz - 1);
-            probeCount = checked(nx * ny * nz);
-            var data = new float[checked(probeCount * 3)];
+            probeCount = nx * ny * nz;
+            var data = new float[probeCount * 3];
             var probeRays = Math.Clamp(samples, 8, 32);
             var goldenAngle = Math.PI * (3.0 - Math.Sqrt(5.0));
 

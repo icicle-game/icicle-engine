@@ -262,7 +262,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
 }
 """;
 
-    public static readonly ShaderSource Shader = ShaderSource.RawShader("icicle.upscale.fsr", Wgsl, trusted: true);
+    public static readonly ShaderSource Shader = ShaderSource.RawShader("icicle.upscale.fsr", Wgsl);
 
     private readonly GpuSession _session;
     private readonly IGpuSampler _linearSampler;

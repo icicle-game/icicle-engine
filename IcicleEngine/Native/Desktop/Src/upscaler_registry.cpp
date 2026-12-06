@@ -1,6 +1,5 @@
 #include "upscaler_common.h"
 
-#include <mutex>
 #include <unordered_map>
 
 namespace icicle::desktop {
@@ -57,9 +56,8 @@ std::vector<std::unique_ptr<INativeUpscalerBackend>>& registryBackends() {
   return backends;
 }
 
-std::mutex g_contextsMutex;
 uint64_t g_nextContextId = 1;
-std::unordered_map<uint64_t, std::shared_ptr<INativeUpscalerContext>> g_contexts;
+std::unordered_map<uint64_t, std::unique_ptr<INativeUpscalerContext>> g_contexts;
 
 std::string currentPlatformName() {
 #if defined(_WIN32)
@@ -98,9 +96,8 @@ uint64_t createNativeUpscalerContext(const UpscalerCreateParams& params, std::st
     if (backend->kind() == params.kind) {
       auto ctx = backend->createContext(params, errorOut);
       if (!ctx) return 0;
-      std::lock_guard<std::mutex> lock(g_contextsMutex);
       uint64_t id = g_nextContextId++;
-      g_contexts[id] = std::shared_ptr<INativeUpscalerContext>(std::move(ctx));
+      g_contexts[id] = std::move(ctx);
       return id;
     }
   }
@@ -110,28 +107,15 @@ uint64_t createNativeUpscalerContext(const UpscalerCreateParams& params, std::st
 
 UpscalerEvaluateResult evaluateNativeUpscalerContext(
     uint64_t contextId, const UpscalerEvaluateParams& params) {
-  std::shared_ptr<INativeUpscalerContext> ctx;
-  {
-    std::lock_guard<std::mutex> lock(g_contextsMutex);
-    auto it = g_contexts.find(contextId);
-    if (it != g_contexts.end()) ctx = it->second;
-  }
-  if (!ctx) {
+  auto it = g_contexts.find(contextId);
+  if (it == g_contexts.end() || !it->second) {
     return UpscalerEvaluateResult{false, false, "Unknown native upscaler context id"};
   }
-  return ctx->evaluate(params);
+  return it->second->evaluate(params);
 }
 
 bool destroyNativeUpscalerContext(uint64_t contextId) {
-  std::shared_ptr<INativeUpscalerContext> owned;
-  {
-    std::lock_guard<std::mutex> lock(g_contextsMutex);
-    auto it = g_contexts.find(contextId);
-    if (it == g_contexts.end()) return false;
-    owned = std::move(it->second);
-    g_contexts.erase(it);
-  }
-  return owned != nullptr;
+  return g_contexts.erase(contextId) > 0;
 }
 
 }  // namespace icicle::desktop

@@ -268,14 +268,12 @@ struct Out {
             ["./cull.wesl"] = CullWesl,
             ["./draw.wesl"] = DrawWesl,
         };
-        var allTrusted = true;
         foreach (var model in models)
         {
-            if (!model.IsTrusted) allTrusted = false;
             modules[$"./{PassName}/{MaterialSchema.SnakeCase(model.Id)}.wesl"] =
                 $"import {model.Shader.Module} as model;\nimport {model.ParamsLibrary.Name} as params;\n{EntryWesl}";
         }
-        return ShaderLibrary.GetOrAdd("icicle_sprite", modules, trusted: allTrusted);
+        return ShaderLibrary.GetOrAdd("icicle_sprite", modules);
     }
 
     private static ulong BasesAt(int segments) => (ulong)(((16 * segments + 255) / 256) * 256);

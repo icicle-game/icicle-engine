@@ -128,7 +128,7 @@ fn invert_affine_point(world_pos: vec3f, w: mat3x4f) -> vec3f {
         libs.Add(ShaderLibrary.GetOrAdd("icicle_motion_vectors", new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["./motion.wesl"] = MotionVectorsWesl,
-        }, trusted: true));
+        }));
         return libs;
     });
 

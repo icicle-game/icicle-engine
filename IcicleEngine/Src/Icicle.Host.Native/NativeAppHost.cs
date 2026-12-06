@@ -1067,15 +1067,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 {
                     LaunchState launch;
                     lock (_gate) launch = _current;
-                    string sceneFile;
-                    try
-                    {
-                        sceneFile = ResolveScenePath(launch, scene);
-                    }
-                    catch (ArgumentOutOfRangeException ex)
-                    {
-                        throw IcicleError.InvalidParams("scene", ex.Message.TrimEnd('.'));
-                    }
+                    var sceneFile = ResolveScenePath(launch, scene);
                     if (!File.Exists(sceneFile))
                         throw IcicleError.UnknownName("Scene", scene, [], "scene");
                 }
@@ -1152,25 +1144,19 @@ public sealed class NativeAppHost : IAsyncDisposable
                         : RequireProject().Root;
                     if (isThemes) Directory.CreateDirectory(baseDir);
 
-                    string? full = null;
-                    if (rel.Length == 0)
-                    {
-                        full = Path.GetFullPath(baseDir);
-                    }
-                    else if (!Path.IsPathRooted(rel))
-                    {
-                        var label = isThemes ? "user's Theme folder" : "Project";
-                        try { full = new RootFs(baseDir, new RootFsOptions(Label: label)).Inside(rel); }
-                        catch (ArgumentOutOfRangeException) { full = null; }
-                    }
-                    var isDir = full is not null && Directory.Exists(full);
-                    var isFile = full is not null && !isDir && File.Exists(full);
+                    var full = Path.GetFullPath(Path.Combine(baseDir, rel));
+                    var inside = Path.GetRelativePath(baseDir, full);
+                    var isInvalid = Path.IsPathRooted(rel) || inside == ".." ||
+                        inside.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
+                        inside.StartsWith($"..{Path.AltDirectorySeparatorChar}", StringComparison.Ordinal);
+                    var isDir = !isInvalid && Directory.Exists(full);
+                    var isFile = !isInvalid && !isDir && File.Exists(full);
                     if (!isDir && !isFile)
                     {
                         var what = $"file or directory in the {(isThemes ? "user's Theme folder" : "Project")}";
                         throw IcicleError.UnknownName(what, rel, [], "path", "path is relative to root, '' for the root itself.");
                     }
-                    await sys.RevealAsync(full!, isDir).ConfigureAwait(false);
+                    await sys.RevealAsync(full, isDir).ConfigureAwait(false);
                     return null;
                 },
             OpenCode = sys is null
@@ -1184,13 +1170,8 @@ public sealed class NativeAppHost : IAsyncDisposable
                     var inDirs = AssetMounts.ProjectDirs(proj.Manifest).Any(d => norm.StartsWith($"{d}/", StringComparison.Ordinal));
                     var isCodeExt = CodeAssetKinds.ScriptExtensions.Any(e => AssetId.EndsIn(norm, e)) ||
                         CodeAssetKinds.ShaderExtensions.Any(e => AssetId.EndsIn(norm, e));
-                    string? full = null;
-                    if (inDirs && isCodeExt)
-                    {
-                        try { full = new RootFs(proj.Root, new RootFsOptions(Label: "Project")).Inside(norm); }
-                        catch (ArgumentOutOfRangeException) { full = null; }
-                    }
-                    if (full is null || !File.Exists(full))
+                    var full = Path.Combine(proj.Root, norm);
+                    if (!inDirs || !isCodeExt || !File.Exists(full))
                         throw IcicleError.UnknownName("Script or Shader", rel, [], "path");
                     await sys.OpenCodeAsync(full, proj.Root).ConfigureAwait(false);
                     return null;
@@ -1290,15 +1271,10 @@ public sealed class NativeAppHost : IAsyncDisposable
             }).ConfigureAwait(false);
     }
 
-    private static string ResolveScenePath(LaunchState launch, string scenePath)
-    {
-        var root = launch.Project?.Root ?? launch.Resolved.Root ?? ".";
-        var fs = new RootFs(root, new RootFsOptions(Label: "Project"));
-        var checkedInput = fs.Inside(scenePath);
-        if (launch.Project is null)
-            return checkedInput;
-        return fs.Inside(GameLoader.SceneFileOf(launch.Project, scenePath));
-    }
+    private static string ResolveScenePath(LaunchState launch, string scenePath) =>
+        launch.Project is not null
+            ? GameLoader.SceneFileOf(launch.Project, scenePath)
+            : Path.GetFullPath(scenePath, launch.Resolved.Root ?? ".");
 
     private static async Task<List<JsonObject>> ReadExtraWindowsAsync(App app, CancellationToken ct)
     {

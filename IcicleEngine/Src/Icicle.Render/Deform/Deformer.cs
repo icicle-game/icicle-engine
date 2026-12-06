@@ -307,7 +307,7 @@ var<workgroup> hi: array<vec3f, 64>;
         {
             ["./deform.wesl"] = DeformWesl,
             ["./bounds.wesl"] = BoundsWesl,
-        }) { Trusted = true };
+        });
 
     public Deformer(GpuSession session, GeometryPool geometry, InstancePool instances)
     {

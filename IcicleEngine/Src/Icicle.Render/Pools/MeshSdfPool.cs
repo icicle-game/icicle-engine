@@ -152,7 +152,7 @@ fn sample_mesh_sdf(sdf_id: u32, local_p: vec3f) -> MeshSdfSample {
   return sample_mesh_sdf_with_header(mesh_sdf_header(sdf_id), local_p);
 }
 """,
-        }) { Trusted = true };
+        });
 
     private readonly record struct Allocation(int VoxelOffset, int VoxelCount);
 

@@ -92,7 +92,7 @@ struct SkyUniforms {
 
   return vec4f(col, 1.0);
 }
-""" + FullscreenPass.VertexShader, trusted: true);
+""" + FullscreenPass.VertexShader);
 
     private static readonly GpuBlendComponent Over = new(
         GpuBlendOperation.Add,

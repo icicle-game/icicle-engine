@@ -16,8 +16,6 @@ public sealed record NativeHostOptions
 {
     public string Name { get; init; } = "native";
     public string? Root { get; init; }
-    /// <summary>Optional extra root directory allowed for <see cref="NativeHost.WriteImageAsync"/> (e.g. CLI <c>--out</c>).</summary>
-    public string? ImageOutRoot { get; init; }
     public bool SharedMemory { get; init; } = true;
     public bool Threads { get; init; } = true;
     public bool CanBlock { get; init; } = true;
@@ -49,8 +47,6 @@ public sealed class NativeHost : IHost
     private readonly long _startTicks = Stopwatch.GetTimestamp();
     private readonly Func<double>? _clock;
     private readonly string? _root;
-    private readonly RootFs? _rootFs;
-    private readonly RootFs? _imageOutFs;
     private readonly bool _customFiles;
 
     public NativeHost(NativeHostOptions? options = null)
@@ -63,10 +59,6 @@ public sealed class NativeHost : IHost
         CoreBudget = opts.CoreBudget ?? Math.Max(1, Environment.ProcessorCount);
         GpuBackend = opts.GpuBackend;
         _root = opts.Root is not null ? Path.GetFullPath(opts.Root) : null;
-        _rootFs = _root is not null ? new RootFs(_root, new RootFsOptions(Label: "Project root")) : null;
-        _imageOutFs = !string.IsNullOrEmpty(opts.ImageOutRoot)
-            ? new RootFs(Path.GetFullPath(opts.ImageOutRoot), new RootFsOptions(Label: "Output directory"))
-            : null;
         _customFiles = opts.Files is not null;
         Files = opts.Files ?? (opts.Root is not null ? AssetMounts.CreateNativeFiles(opts.Root) : null);
         AssignIds = opts.AssignIds;
@@ -105,20 +97,12 @@ public sealed class NativeHost : IHost
             ? _clock()
             : Stopwatch.GetElapsedTime(_startTicks).TotalMilliseconds;
 
-    /// <summary>Encodes <paramref name="image"/> as PNG and writes it atomically within the configured root or <see cref="NativeHostOptions.ImageOutRoot"/>.</summary>
+    /// <summary>Encodes <paramref name="image"/> as PNG and writes it atomically (local host allows external output paths like <c>--out</c>).</summary>
     public Task WriteImageAsync(string path, RgbaImage image, CancellationToken cancellationToken = default)
     {
-        if (!_customFiles && _rootFs is not null && _root is not null)
+        if (!_customFiles && _root is not null)
         {
-            string target;
-            try
-            {
-                target = _rootFs.Inside(path);
-            }
-            catch (ArgumentOutOfRangeException) when (_imageOutFs is not null)
-            {
-                target = _imageOutFs.Inside(Path.GetFullPath(path, _root));
-            }
+            var target = Path.GetFullPath(path, _root);
             return AtomicFile.WriteWholeAsync(target, NativePng.Encode(image), cancellationToken);
         }
         if (Files is null)

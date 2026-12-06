@@ -310,23 +310,6 @@ public sealed class GltfDocument
         }
     }
 
-    private static string ValidateExternalUri(string uri)
-    {
-        string unescaped = Uri.UnescapeDataString(uri);
-        if (unescaped.Length == 0 ||
-            unescaped.StartsWith('/') ||
-            unescaped.IndexOfAny([':', '\\', '\0']) >= 0)
-        {
-            throw new InvalidDataException($"Invalid external glTF URI \"{uri}\".");
-        }
-        foreach (string seg in unescaped.Split('/'))
-        {
-            if (seg == "..")
-                throw new InvalidDataException($"External glTF URI \"{uri}\" must not contain '..' path segments.");
-        }
-        return unescaped;
-    }
-
     private static void CollectExternalUris(JsonElement root, string prop, HashSet<string> seen, List<string> uris)
     {
         if (!TryGetArray(root, prop, out JsonElement list))
@@ -336,7 +319,6 @@ public sealed class GltfDocument
             if (item.ValueKind != JsonValueKind.Object) continue;
             if (!TryGetStringProp(item, "uri", out string uri) || uri.Length == 0 || uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
                 continue;
-            ValidateExternalUri(uri);
             if (seen.Add(uri))
                 uris.Add(uri);
         }
@@ -353,7 +335,7 @@ public sealed class GltfDocument
         if (uris.Count == 1)
         {
             string uri = uris[0];
-            resources[uri] = await readExternalAsync(dir + ValidateExternalUri(uri)).ConfigureAwait(false);
+            resources[uri] = await readExternalAsync(dir + Uri.UnescapeDataString(uri)).ConfigureAwait(false);
             return;
         }
 
@@ -363,7 +345,7 @@ public sealed class GltfDocument
         for (int i = 0; i < uris.Count; i++)
         {
             int idx = i;
-            string fullPath = dir + ValidateExternalUri(uris[idx]);
+            string fullPath = dir + Uri.UnescapeDataString(uris[idx]);
             tasks[idx] = FetchAsync(idx, fullPath);
         }
         await Task.WhenAll(tasks).ConfigureAwait(false);
@@ -547,13 +529,13 @@ public sealed class GltfDocument
                 (byte[] decoded, _) = DecodeDataUri(uri, $"buffers[{i}].uri");
                 data = decoded;
             }
+            else if (resources.TryGetValue(uri, out byte[]? ext))
+            {
+                data = ext;
+            }
             else
             {
-                ValidateExternalUri(uri);
-                if (resources.TryGetValue(uri, out byte[]? ext))
-                    data = ext;
-                else
-                    throw new InvalidDataException($"buffers[{i}] references unresolved external uri \"{uri}\".");
+                throw new InvalidDataException($"buffers[{i}] references unresolved external uri \"{uri}\".");
             }
 
             if (data.Length < byteLength)
@@ -720,11 +702,9 @@ public sealed class GltfDocument
                     bytes = decoded;
                     mime ??= dataMime;
                 }
-                else if (uri.Length > 0)
+                else if (resources.TryGetValue(uri, out byte[]? ext))
                 {
-                    ValidateExternalUri(uri);
-                    if (resources.TryGetValue(uri, out byte[]? ext))
-                        bytes = ext;
+                    bytes = ext;
                 }
             }
 

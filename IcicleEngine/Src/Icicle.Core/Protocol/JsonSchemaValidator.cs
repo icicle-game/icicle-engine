@@ -22,15 +22,14 @@ public static class JsonSchemaValidator
     private const double MaxInt64ExclusiveAsDouble = 9_223_372_036_854_775_808.0; // 2^63
     private const double MaxUInt64ExclusiveAsDouble = 18_446_744_073_709_551_616.0; // 2^64
     private const int MaxCachedRegexes = 256;
-    private static readonly TimeSpan RegexMatchTimeout = TimeSpan.FromMilliseconds(200);
     private static readonly ConcurrentDictionary<string, Regex> RegexCache = new(StringComparer.Ordinal);
 
     private static Regex GetOrCompileRegex(string pattern)
     {
         if (RegexCache.TryGetValue(pattern, out var cached)) return cached;
         if (RegexCache.Count >= MaxCachedRegexes)
-            return new Regex(pattern, RegexOptions.CultureInvariant, RegexMatchTimeout);
-        return RegexCache.GetOrAdd(pattern, static p => new Regex(p, RegexOptions.CultureInvariant | RegexOptions.Compiled, RegexMatchTimeout));
+            return new Regex(pattern, RegexOptions.CultureInvariant);
+        return RegexCache.GetOrAdd(pattern, static p => new Regex(p, RegexOptions.CultureInvariant | RegexOptions.Compiled));
     }
 
     public static SchemaMismatch? Validate(JsonNode? value, JsonObject? schema, string path = "")
@@ -117,15 +116,8 @@ public static class JsonSchemaValidator
                 return new SchemaMismatch(path, $"must have length <= {(int)maxLen}");
             if (TryGetString(schema["pattern"], out var pat))
             {
-                try
-                {
-                    if (!GetOrCompileRegex(pat).IsMatch(str))
-                        return new SchemaMismatch(path, $"must match pattern \"{pat}\"");
-                }
-                catch (RegexMatchTimeoutException)
-                {
-                    return new SchemaMismatch(path, $"pattern \"{pat}\" timed out");
-                }
+                if (!GetOrCompileRegex(pat).IsMatch(str))
+                    return new SchemaMismatch(path, $"must match pattern \"{pat}\"");
             }
             if (schema["x-icicle"] is JsonObject meta && TryGetDouble(meta["maxBytes"], out var maxBytes))
             {

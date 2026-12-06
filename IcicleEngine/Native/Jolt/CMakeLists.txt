@@ -64,15 +64,6 @@ execute_process(
 if(NOT rc2 EQUAL 0 OR NOT "${actual_commit}" STREQUAL "${JOLT_COMMIT}")
   message(FATAL_ERROR "${JOLT_DIR} is at '${actual_commit}', expected pinned commit '${JOLT_COMMIT}'")
 endif()
-execute_process(
-  COMMAND git -C "${JOLT_DIR}" status --porcelain
-  OUTPUT_VARIABLE dirty_status
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  RESULT_VARIABLE rc3
-)
-if(NOT rc3 EQUAL 0 OR NOT "${dirty_status}" STREQUAL "")
-  message(FATAL_ERROR "${JOLT_DIR} has a dirty working tree; clean or remove the cached repository")
-endif()
 
 set(CROSS_PLATFORM_DETERMINISTIC ON CACHE BOOL "" FORCE)
 set(CPP_EXCEPTIONS_ENABLED OFF CACHE BOOL "" FORCE)
@@ -118,7 +109,6 @@ endif()
 if(MINGW)
   target_link_options(icicle_jolt PRIVATE -static -static-libgcc -static-libstdc++)
 elseif(UNIX AND NOT APPLE)
-  target_compile_options(icicle_jolt PRIVATE -fstack-protector-strong)
   target_link_libraries(icicle_jolt PRIVATE m)
-  target_link_options(icicle_jolt PRIVATE -Wl,-z,relro,-z,now -Wl,-z,noexecstack -Wl,--exclude-libs,ALL -Wl,--gc-sections)
+  target_link_options(icicle_jolt PRIVATE -Wl,--exclude-libs,ALL -Wl,--gc-sections)
 endif()

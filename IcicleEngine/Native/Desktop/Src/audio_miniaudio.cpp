@@ -7,7 +7,6 @@
 #include "audio_miniaudio.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -146,30 +145,13 @@ int32_t nativeAudioLoadClip(uint64_t handle, uint32_t clipId, const uint8_t* dat
   clip->channels = decoder.outputChannels;
   clip->sampleRate = decoder.outputSampleRate;
 
-  constexpr size_t kMaxDecodedClipBytes = 256u * 1024u * 1024u;
-  constexpr size_t kMaxDecodedClipSamples = kMaxDecodedClipBytes / sizeof(float);
   constexpr uint64_t kChunkFrames = 4096;
-  if (clip->channels == 0 || clip->channels > 64 ||
-      kChunkFrames > kMaxDecodedClipSamples / clip->channels) {
-    ma_decoder_uninit(&decoder);
-    return 0;
-  }
-
-  std::vector<float> tmp(static_cast<size_t>(kChunkFrames) * clip->channels);
+  std::vector<float> tmp(kChunkFrames * clip->channels);
   for (;;) {
     ma_uint64 readFrames = 0;
     ma_result r = ma_decoder_read_pcm_frames(&decoder, tmp.data(), kChunkFrames, &readFrames);
     if (readFrames > 0) {
-      if (readFrames > kMaxDecodedClipSamples / clip->channels) {
-        ma_decoder_uninit(&decoder);
-        return 0;
-      }
-      const size_t newSamples = static_cast<size_t>(readFrames) * clip->channels;
-      if (newSamples > kMaxDecodedClipSamples - clip->pcm.size()) {
-        ma_decoder_uninit(&decoder);
-        return 0;
-      }
-      clip->pcm.insert(clip->pcm.end(), tmp.begin(), tmp.begin() + static_cast<ptrdiff_t>(newSamples));
+      clip->pcm.insert(clip->pcm.end(), tmp.begin(), tmp.begin() + static_cast<size_t>(readFrames * clip->channels));
       clip->frameCount += readFrames;
     }
     if (r != MA_SUCCESS || readFrames < kChunkFrames) break;
@@ -190,8 +172,6 @@ void nativeAudioUnloadClip(uint64_t handle, uint32_t clipId) {
 }
 
 int32_t nativeAudioPlayVoice(uint64_t handle, uint32_t voiceId, const NativeAudioVoiceParams& p) {
-  const double offset = static_cast<double>(p.offsetSeconds);
-  if (!std::isfinite(offset) || offset < 0.0) return 0;
   auto inst = findAudio(handle);
   if (!inst) return 0;
   std::lock_guard<std::mutex> lock(inst->mu);
@@ -219,14 +199,10 @@ int32_t nativeAudioPlayVoice(uint64_t handle, uint32_t voiceId, const NativeAudi
   }
   voice->soundInit = true;
   applyVoiceParams(&voice->sound, p);
-  if (offset > 0.0 && voice->clip->frameCount > 0 && voice->clip->sampleRate > 0) {
-    const double maxFrame = static_cast<double>(voice->clip->frameCount);
-    const double scaled = std::min(offset * static_cast<double>(voice->clip->sampleRate), maxFrame);
-    if (scaled < maxFrame) {
-      const auto frame = static_cast<ma_uint64>(scaled);
-      if (frame < voice->clip->frameCount) {
-        ma_sound_seek_to_pcm_frame(&voice->sound, frame);
-      }
+  if (p.offsetSeconds > 0.0f) {
+    auto frame = static_cast<ma_uint64>(p.offsetSeconds * static_cast<float>(voice->clip->sampleRate));
+    if (frame < voice->clip->frameCount) {
+      ma_sound_seek_to_pcm_frame(&voice->sound, frame);
     }
   }
   ma_sound_start(&voice->sound);

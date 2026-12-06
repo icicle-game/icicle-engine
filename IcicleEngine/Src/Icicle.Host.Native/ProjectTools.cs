@@ -522,13 +522,21 @@ public static class FileImporter
             throw IcicleError.InvalidParams("folder", "is in a dot directory or node_modules, where no Asset is found");
 
         string destDir;
-        try
+        if (string.Equals(normalized, matchDir, StringComparison.Ordinal))
         {
-            destDir = new RootFs(root, new RootFsOptions(Label: "Project")).Inside(normalized);
+            destDir = Path.Combine(root, normalized);
         }
-        catch (Exception ex)
+        else
         {
-            throw IcicleError.InvalidParams("folder", $"cannot be imported into: {ex.Message.TrimEnd('.')}");
+            var sub = normalized[(matchDir.Length + 1)..];
+            try
+            {
+                destDir = new RootFs(Path.Combine(root, matchDir), new RootFsOptions(Label: "Project")).Inside(sub);
+            }
+            catch (Exception ex)
+            {
+                throw IcicleError.InvalidParams("folder", $"cannot be imported into: {ex.Message.TrimEnd('.')}");
+            }
         }
 
         var imported = new List<ImportedFile>();
@@ -688,16 +696,8 @@ public static class PublishStage
             ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"\"{projectDir}\" is not a Project.");
 
         var name = string.IsNullOrEmpty(options.Name) ? Path.GetFileName(projectDir) : options.Name;
-        ValidateStageSegment(name, "bundle name");
-        ValidateStageSegment(options.Suffix, "publish target suffix");
         var outRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.OutDir));
         var outputDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(outRoot, $"{name}-{options.Suffix}")));
-        if (string.Equals(outRoot, outputDir, PathCmp) || !ContainsPath(outRoot, outputDir))
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"Output directory \"{outputDir}\" escapes \"{outRoot}\".");
-        }
 
         if (ContainsPath(outputDir, projectDir))
         {
@@ -707,7 +707,6 @@ public static class PublishStage
         }
 
         var hadOutRoot = Directory.Exists(outRoot);
-        var hadOutputDir = Directory.Exists(outputDir);
         var stage = new PublishStageContext(
             projectDir, opened, name, outRoot, outputDir, options.Bake, options.GamePlugin, options.ExtraPlugins);
 
@@ -717,17 +716,14 @@ public static class PublishStage
         }
         catch
         {
-            if (!hadOutputDir)
+            try
             {
-                try
-                {
-                    if (Directory.Exists(outputDir))
-                        Directory.Delete(outputDir, recursive: true);
-                }
-                catch
-                {
-                    // Preserve original publish error during rollback.
-                }
+                if (Directory.Exists(outputDir))
+                    Directory.Delete(outputDir, recursive: true);
+            }
+            catch
+            {
+                // Preserve original publish error during rollback.
             }
             if (!hadOutRoot)
             {
@@ -742,19 +738,6 @@ public static class PublishStage
                 }
             }
             throw;
-        }
-    }
-
-    private static void ValidateStageSegment(string value, string label)
-    {
-        if (string.IsNullOrWhiteSpace(value) ||
-            value is "." or ".." ||
-            value.Contains("..", StringComparison.Ordinal) ||
-            value.Contains('/', StringComparison.Ordinal) ||
-            value.Contains('\\', StringComparison.Ordinal) ||
-            value.Contains('\0', StringComparison.Ordinal))
-        {
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid {label} \"{value}\".");
         }
     }
 }
@@ -845,7 +828,7 @@ public static class SystemFiles
             {
                 try
                 {
-                    var uri = new Uri(Path.GetFullPath(path)).AbsoluteUri.Replace(",", "%2C", StringComparison.Ordinal);
+                    var uri = new Uri(Path.GetFullPath(path)).AbsoluteUri;
                     var res = await launch("dbus-send", [
                         "--session",
                         "--print-reply",

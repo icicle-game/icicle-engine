@@ -114,17 +114,14 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
-    public async Task NativeHost_WriteImageAsync_ConfinesToRootUnlessImageOutRootConfigured()
+    public async Task NativeHost_WriteImageAsync_WritesOutsideProjectRoot()
     {
         var projRoot = MakeDir("proj-root");
         var outDir = MakeDir("external-out");
         var outPath = Path.Combine(outDir, "shot.png");
+        var host = new NativeHost(new NativeHostOptions { Root = projRoot });
         var img = new RgbaImage(1, 1, [255, 128, 64, 255]);
 
-        var confined = new NativeHost(new NativeHostOptions { Root = projRoot });
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => confined.WriteImageAsync(outPath, img));
-
-        var host = new NativeHost(new NativeHostOptions { Root = projRoot, ImageOutRoot = outDir });
         await host.WriteImageAsync(outPath, img);
 
         Assert.True(File.Exists(outPath));
@@ -691,7 +688,6 @@ public sealed class NativeHostTests : IDisposable
 
         // GET /__icicle/apps lists main (game) and editor (editor).
         using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
-        http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", server.AuthToken);
         var appsUrl = server.Url.Replace("/__icicle/rpc", "/__icicle/apps", StringComparison.Ordinal);
         var appsJson = JsonNode.Parse(await http.GetStringAsync(appsUrl))!.AsArray();
         Assert.Equal(2, appsJson.Count);

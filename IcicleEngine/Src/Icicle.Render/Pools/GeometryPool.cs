@@ -250,7 +250,7 @@ fn uv1(v: u32) -> vec2f {
   return vec2f(float(9u, 2u * v), float(9u, 2u * v + 1u));
 }
 """,
-        }) { Trusted = true };
+        });
 
     private readonly struct PendingWrite(int offsetWords, int words, byte[]? data, uint fill)
     {

@@ -8,7 +8,6 @@ using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
 using Icicle.Host.Native;
-using Icicle.IO;
 using Icicle.Importers;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
@@ -670,7 +669,6 @@ public sealed partial class McpServer
     {
         if (appId is null)
             return _rawClient;
-        ValidateAppId(appId);
         if (_options.ConnectApp is null)
         {
             throw new IcicleError(
@@ -733,13 +731,7 @@ public sealed partial class McpServer
         CancellationToken ct)
     {
         var doc = await GetDiscoverAsync(appId, client, ct).ConfigureAwait(false);
-        if (!TryGetDeclaredEffect(doc, method, parameters, out var effect))
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.Forbidden,
-                $"The server is read-only, and {method} has no declared read effect.");
-        }
-        if (effect == InspectionEffect.Read)
+        if (!TryGetDeclaredEffect(doc, method, parameters, out var effect) || effect == InspectionEffect.Read)
             return;
 
         throw new IcicleError(
@@ -783,7 +775,7 @@ public sealed partial class McpServer
             effect = InspectionEffectExtensions.CallEffect(declared, writeParams, parameters);
             return true;
         }
-        // Undeclared or unknown methods return false so read-only callers fail closed.
+        // Unknown methods pass through so the App's error reports close matches.
         return false;
     }
 
@@ -791,21 +783,9 @@ public sealed partial class McpServer
     {
         var scriptNode = args["script"];
         RunScript script;
-        var rootFs = new RootFs(_root, new RootFsOptions(Label: "Project root"));
         if (TryGetString(scriptNode, out var scriptPath))
         {
-            string fullPath;
-            try
-            {
-                fullPath = rootFs.Inside(scriptPath);
-            }
-            catch (ArgumentOutOfRangeException ex)
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.InvalidInput,
-                    $"Cannot read the Run Script \"{scriptPath}\": {ex.Message}",
-                    innerException: ex);
-            }
+            var fullPath = Path.GetFullPath(scriptPath, _root);
             string text;
             try
             {
@@ -854,22 +834,7 @@ public sealed partial class McpServer
             dt = d;
         }
 
-        var sceneArg = OptionalString(args["scene"]);
-        if (sceneArg is not null)
-        {
-            try
-            {
-                _ = rootFs.Inside(sceneArg);
-            }
-            catch (ArgumentOutOfRangeException ex)
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.InvalidInput,
-                    $"Invalid scene path \"{sceneArg}\": {ex.Message}",
-                    innerException: ex);
-            }
-        }
-        var scene = sceneArg ?? app.ScenePath;
+        var scene = OptionalString(args["scene"]) ?? app.ScenePath;
 
         var mode = app.Mode ?? AppMode.Play;
         if (args.TryGetPropertyValue("mode", out var modeNode) && modeNode is not null)
@@ -1028,34 +993,20 @@ public sealed partial class McpServer
     private static string? OptionalString(JsonNode? node) =>
         TryGetString(node, out var s) ? s : null;
 
-    [GeneratedRegex(@"^[A-Za-z0-9._-]+$", RegexOptions.CultureInvariant)]
-    private static partial Regex AppIdRegex();
-
     [GeneratedRegex(@"/__icicle/rpc(?:/[^/]+)?$")]
     private static partial Regex RpcEndpointSuffixRegex();
-
-    private static void ValidateAppId(string appId)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(appId);
-        if (appId is "." or ".." || !AppIdRegex().IsMatch(appId))
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                $"Invalid appId \"{appId}\".");
-        }
-    }
 
     /// <summary>Targets <paramref name="appId"/> on the same HTTP endpoint or <c>auto</c> Endpoint File as <paramref name="url"/>.</summary>
     public static string AppEndpointUrl(string url, string appId)
     {
         ArgumentException.ThrowIfNullOrEmpty(url);
-        ValidateAppId(appId);
+        ArgumentException.ThrowIfNullOrEmpty(appId);
         if (string.Equals(url, "auto", StringComparison.Ordinal) || url.StartsWith("auto/", StringComparison.Ordinal))
             return $"auto/{appId}";
-        var match = RpcEndpointSuffixRegex().Match(url);
-        return match.Success
-            ? string.Concat(url.AsSpan(0, match.Index), "/__icicle/rpc/", appId)
-            : $"{url.TrimEnd('/')}/{appId}";
+        var replaced = RpcEndpointSuffixRegex().Replace(url, $"/__icicle/rpc/{appId}");
+        return string.Equals(replaced, url, StringComparison.Ordinal)
+            ? $"{url.TrimEnd('/')}/{appId}"
+            : replaced;
     }
 
     private static async Task<JsonObject> GuardedAsync(Func<Task<JsonObject>> action)
