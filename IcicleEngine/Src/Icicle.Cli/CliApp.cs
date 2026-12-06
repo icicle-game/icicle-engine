@@ -77,7 +77,7 @@ public static class CliApp
         new("editor-shot", "<projectDir> | --demo --out <dir> [flags]", "Runs main and the Editor App headlessly, sets each named state via RPC, and writes screenshots to --out.", Launch.EditorShotFlags, EditorShotCommandAsync),
         new("theme", "list [--json] | check <id | file.toml> [--json] | init <id> [flags]", "Lists, checks, or creates Themes.", Launch.ThemeFlags, ThemeCommandAsync),
         new("bench", "[Game.cs | projectDir] [flags]", "Runs micro-benchmarks and/or end-to-end Project stress benchmarks and emits JSON/Markdown reports.", Launch.BenchFlags, BenchCommandAsync),
-        new("mcp", "<projectDir | Game.cs> [flags]", "Serves the Model Context Protocol (MCP) over stdio, starting a headless App or attaching via --url.", McpCli.Flags, McpCommandAsync),
+        new("mcp", "<projectDir | Game.cs> [flags]", "Serves the Model Context Protocol (MCP) over stdio, starting a headless App or attaching via --url <endpoint> [projectDir | Game.cs].", McpCli.Flags, McpCommandAsync),
     ];
 
     private static readonly Dictionary<string, CommandDef> Commands =

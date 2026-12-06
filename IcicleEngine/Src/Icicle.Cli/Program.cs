@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Icicle.Host.Native;
@@ -10,6 +9,7 @@ namespace Icicle.Cli;
 public static partial class Program
 {
     private const int AttachParentProcess = -1;
+    private const int MaxCrashLogChars = 64 * 1024;
 
     [LibraryImport("kernel32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -49,8 +49,8 @@ public static partial class Program
             });
         }
 
-        using var outBuf = capture ? new StringWriter(CultureInfo.InvariantCulture) : null;
-        using var errBuf = capture ? new StringWriter(CultureInfo.InvariantCulture) : null;
+        using var outBuf = capture ? new BoundedTextWriter(MaxCrashLogChars) : null;
+        using var errBuf = capture ? new BoundedTextWriter(MaxCrashLogChars) : null;
 
         try
         {
@@ -77,14 +77,23 @@ public static partial class Program
         }
     }
 
-    private static bool IsWindowedGuiLaunch(string[] args)
+    internal static bool IsWindowedGuiLaunch(IReadOnlyList<string> args)
     {
-        if (args.Length == 0)
+        if (args.Count == 0)
             return true;
         if (args[0] is not ("editor" or "desktop"))
             return false;
-        return !CliFlagParser.HasHelpFlag(args)
-            && !args.Contains("--serve", StringComparer.Ordinal);
+        if (CliFlagParser.HasHelpFlag(args))
+            return false;
+        for (var i = 1; i < args.Count; i++)
+        {
+            var arg = args[i];
+            if (arg == "--")
+                break;
+            if ((args[0] == "editor" && arg == "--serve") || arg == "--headless")
+                return false;
+        }
+        return true;
     }
 
     private static bool HasDetachedStdStreams()
@@ -100,13 +109,48 @@ public static partial class Program
         {
             var dir = UserConfigPaths.UserConfigDir();
             Directory.CreateDirectory(dir);
-            var path = Path.Combine(dir, "editor-crash.log");
+            var path = Path.Combine(dir, "icicle-crash.log");
             var entry = $"[{DateTimeOffset.UtcNow:O}]\n{text.Trim()}\n\n";
             File.AppendAllText(path, entry, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
         catch
         {
             // Ignore logging failures when exiting from a detached GUI process.
+        }
+    }
+
+    private sealed class BoundedTextWriter(int maxChars) : TextWriter
+    {
+        private readonly Lock _gate = new();
+        private readonly StringBuilder _buffer = new();
+
+        public override Encoding Encoding => Encoding.UTF8;
+
+        public override void Write(char value)
+        {
+            lock (_gate)
+            {
+                if (_buffer.Length < maxChars)
+                    _buffer.Append(value);
+            }
+        }
+
+        public override void Write(string? value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return;
+            lock (_gate)
+            {
+                var remaining = maxChars - _buffer.Length;
+                if (remaining > 0)
+                    _buffer.Append(value, 0, Math.Min(value.Length, remaining));
+            }
+        }
+
+        public override string ToString()
+        {
+            lock (_gate)
+                return _buffer.ToString();
         }
     }
 }

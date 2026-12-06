@@ -364,7 +364,7 @@ void cbMouseButton(GLFWwindow* win, int button, int action, int mods) {
     }
 #if defined(_WIN32)
     // The press that began the drag was cancelled, so its release says nothing either.
-    if (action == GLFW_RELEASE && button == GLFW_MOUSE_BUTTON_LEFT && g_windowDrag) return;
+    if (action == GLFW_RELEASE && button == GLFW_MOUSE_BUTTON_LEFT && g_windowDrag && g_windowDrag->windowId == rec->id) return;
 #endif
     HostInputEventData e{};
     e.kind = "pointer";
@@ -781,40 +781,36 @@ void updateWindowDrag() {
   const auto& d = *g_windowDrag;
   auto it = g_windowsById.find(d.windowId);
   GLFWwindow* win = it != g_windowsById.end() ? it->second.handle : nullptr;
+  HWND hwnd = win ? glfwGetWin32Window(win) : nullptr;
   POINT at{};
-  if (!win || !GetCursorPos(&at)) {
+  if (!win || !hwnd || IsIconic(hwnd) || glfwGetWindowMonitor(win) != nullptr ||
+      glfwGetWindowAttrib(win, GLFW_FOCUSED) == GLFW_FALSE || !GetCursorPos(&at)) {
     g_windowDrag.reset();
     return;
   }
   const LONG dx = at.x - d.cursor.x;
   const LONG dy = at.y - d.cursor.y;
-  HWND hwnd = glfwGetWin32Window(win);
   using M = WindowDragMode;
   const M m = d.mode;
+  RECT target = d.start;
+  UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
   if (m == M::Move) {
-    const LONG nx = d.start.left + dx;
-    const LONG ny = d.start.top + dy;
-    RECT now{};
-    GetWindowRect(hwnd, &now);
-    if (now.left != nx || now.top != ny) {
-      SetWindowPos(hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    }
+    OffsetRect(&target, dx, dy);
+    flags |= SWP_NOSIZE;
   } else {
     float scale = 1.0f;
     glfwGetWindowContentScale(win, &scale, nullptr);
     const LONG minW = static_cast<LONG>(320 * scale);
     const LONG minH = static_cast<LONG>(240 * scale);
-    RECT r = d.start;
-    if (m == M::W || m == M::NW || m == M::SW) r.left = std::min(r.left + dx, r.right - minW);
-    if (m == M::E || m == M::NE || m == M::SE) r.right = std::max(r.right + dx, r.left + minW);
-    if (m == M::N || m == M::NW || m == M::NE) r.top = std::min(r.top + dy, r.bottom - minH);
-    if (m == M::S || m == M::SW || m == M::SE) r.bottom = std::max(r.bottom + dy, r.top + minH);
-    RECT now{};
-    GetWindowRect(hwnd, &now);
-    if (!EqualRect(&now, &r)) {
-      SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                   SWP_NOZORDER | SWP_NOACTIVATE);
-    }
+    if (m == M::W || m == M::NW || m == M::SW) target.left = std::min(target.left + dx, target.right - minW);
+    if (m == M::E || m == M::NE || m == M::SE) target.right = std::max(target.right + dx, target.left + minW);
+    if (m == M::N || m == M::NW || m == M::NE) target.top = std::min(target.top + dy, target.bottom - minH);
+    if (m == M::S || m == M::SW || m == M::SE) target.bottom = std::max(target.bottom + dy, target.top + minH);
+  }
+  RECT now{};
+  GetWindowRect(hwnd, &now);
+  if ((flags & SWP_NOSIZE) ? (now.left != target.left || now.top != target.top) : !EqualRect(&now, &target)) {
+    SetWindowPos(hwnd, nullptr, target.left, target.top, target.right - target.left, target.bottom - target.top, flags);
   }
   if (!isPrimaryMouseDown()) g_windowDrag.reset();
 }
@@ -897,7 +893,7 @@ bool startDesktopWindowDrag(const std::string& windowId, const std::string& mode
   return false;
 #elif defined(_WIN32)
   HWND hwnd = glfwGetWin32Window(it->second.handle);
-  if (!hwnd || !isPrimaryMouseDown()) return false;
+  if (!hwnd || IsIconic(hwnd) || glfwGetWindowMonitor(it->second.handle) != nullptr || !isPrimaryMouseDown()) return false;
   POINT pt{};
   if (!GetCursorPos(&pt)) return false;
   if (parsed != WindowDragMode::Move) {
@@ -907,14 +903,23 @@ bool startDesktopWindowDrag(const std::string& windowId, const std::string& mode
     GetWindowRect(hwnd, &maxRect);
     const LONG maxW = std::max<LONG>(1, maxRect.right - maxRect.left);
     const double ratio = std::clamp(static_cast<double>(pt.x - maxRect.left) / static_cast<double>(maxW), 0.0, 1.0);
+    const LONG grabY = std::max<LONG>(0, pt.y - maxRect.top);
     glfwRestoreWindow(it->second.handle);
     RECT restored{};
     GetWindowRect(hwnd, &restored);
     const LONG w = std::max<LONG>(1, restored.right - restored.left);
     const LONG h = std::max<LONG>(1, restored.bottom - restored.top);
-    const LONG nx = pt.x - static_cast<LONG>(ratio * static_cast<double>(w));
-    const LONG ny = pt.y - std::clamp<LONG>(pt.y - maxRect.top, 0, h / 4);
-    SetWindowPos(hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(hwnd, nullptr, pt.x - static_cast<LONG>(ratio * static_cast<double>(w)),
+                 pt.y - std::min<LONG>(grabY, h / 4), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    // Re-anchor once if moving onto a different-DPI monitor triggered WM_DPICHANGED scaling.
+    RECT after{};
+    GetWindowRect(hwnd, &after);
+    const LONG w2 = std::max<LONG>(1, after.right - after.left);
+    const LONG h2 = std::max<LONG>(1, after.bottom - after.top);
+    if (w2 != w || h2 != h) {
+      SetWindowPos(hwnd, nullptr, pt.x - static_cast<LONG>(ratio * static_cast<double>(w2)),
+                   pt.y - std::min<LONG>(grabY, h2 / 4), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
   }
   // Drive frameless move and resize non-modally from pollDesktopEvents() so Windows WS_POPUP
   // windows drag reliably after async RPC dispatch without stalling the render loop.

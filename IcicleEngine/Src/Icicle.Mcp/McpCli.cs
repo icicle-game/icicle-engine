@@ -42,7 +42,7 @@ public static class McpCli
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(error);
 
-        if (CliFlagParser.HasHelpFlag(args, allowShort: false))
+        if (CliFlagParser.HasHelpFlag(args))
         {
             await output.WriteAsync(Usage).ConfigureAwait(false);
             await output.FlushAsync(cancellationToken).ConfigureAwait(false);

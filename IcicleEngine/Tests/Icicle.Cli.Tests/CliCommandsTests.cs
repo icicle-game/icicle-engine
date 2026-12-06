@@ -81,6 +81,10 @@ public sealed class CliCommandsTests : IDisposable
             Assert.StartsWith($"Usage: icicle {cmd} ", o, StringComparison.Ordinal);
         }
 
+        var (mcpHelpCode, mcpHelpOut, _) = await ExecAsync(["mcp", "-h"]);
+        Assert.Equal(0, mcpHelpCode);
+        Assert.Contains("--url <endpoint>", mcpHelpOut, StringComparison.Ordinal);
+
         var (mcpBadCode, mcpBadOut, mcpBadErr) = await ExecAsync(["mcp"]);
         Assert.Equal(2, mcpBadCode);
         Assert.Equal(string.Empty, mcpBadOut);
