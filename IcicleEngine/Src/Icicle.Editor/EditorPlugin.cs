@@ -589,8 +589,9 @@ public static class EditorPlugin
                             _timeline.Frame(dt);
                             _gameView.Frame(dt, nowMs);
                             _themeEditor.Frame();
+                            // Drops write to the Edit App, so they name its Windows.
                             _drops.Frame(
-                                _viewport.WindowOf,
+                                i => ViewportPanel.Windows[i],
                                 (i, x, y) => _viewport.DropPointAsync(i, x, y),
                                 async (i, x, y) =>
                                 {

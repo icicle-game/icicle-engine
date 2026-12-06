@@ -377,11 +377,17 @@ public sealed class EditorCliTests : IDisposable
                 await Task.Delay(20, cts.Token);
             }
             JsonNode PlayWindow(string id) => playWindows!.Single(w => w!["id"]!.GetValue<string>() == id)!;
-            Assert.True(PlayWindow("viewport")["overridden"]!.GetValue<bool>());
             Assert.False(PlayWindow("main")["overridden"]!.GetValue<bool>());
+            Assert.True(PlayWindow("viewport")["overridden"]!.GetValue<bool>());
             // Play brings the Game tab forward over the Scene tab, so only main draws.
             Assert.False(PlayWindow("viewport")["enabled"]!.GetValue<bool>());
             Assert.True(PlayWindow("main")["enabled"]!.GetValue<bool>());
+
+            await editorClient.CallAsync("editor.run_command", new JsonObject { ["id"] = "panel.focus.viewport" });
+            await editorClient.CallAsync("app.step", new JsonObject { ["dt"] = 0.3 });
+            playWindows = (await playClient.CallAsync("render.view_info", new JsonObject()))!["windows"]!.AsArray();
+            Assert.True(PlayWindow("viewport")["enabled"]!.GetValue<bool>());
+            Assert.False(PlayWindow("main")["enabled"]!.GetValue<bool>());
 
             await cts.CancelAsync();
             var exitCode = await runTask;
