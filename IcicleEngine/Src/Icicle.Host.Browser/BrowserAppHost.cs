@@ -151,7 +151,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
     /// <summary>
     /// Rebuilds a mounted App in place: captures its Scene snapshot when <paramref name="keepWorld"/> is true,
     /// preserves paused state and extra windows, and stops the previous App's frame loop while the new App starts.
-    /// If the rebuild fails, the previous App gets its canvas configurations and frame loop back.
+    /// If the rebuild fails, the previous App gets its canvas configurations and frame loop back and redraws once.
     /// </summary>
     public async Task<HostAppInfo> RebuildAppAsync(string appId, bool keepWorld = true)
     {
@@ -184,6 +184,8 @@ public sealed class BrowserAppHost : IAsyncDisposable
                 else target.Configure(config.Device, config.Usage);
             }
             old.Driver = StartDriver(old.App, old.Options, old.Paused, () => old);
+            // Reconfiguring cleared the canvas; a running loop redraws on its next frame, a paused one needs a request.
+            old.Driver.Request();
             old.LastError = ex.Message;
             NotifyTableChanged();
             throw;

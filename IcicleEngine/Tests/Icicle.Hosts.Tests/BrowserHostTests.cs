@@ -1594,19 +1594,23 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task RebuildAppSuspendsTheOldFrameLoopAndRestoresItsCanvasConfigurationWhenTheRebuildFails()
+    public async Task RebuildAppSuspendsTheOldFrameLoopAndRestoresItsCanvasConfigurationAndPictureWhenTheRebuildFails()
     {
         var bridge = new FakeBrowserBridge();
         var failBuild = false;
         App? oldApp = null;
         var oldFramesDuringBuild = new List<uint>();
+        var postUpdateRuns = 0;
+        var countPostUpdates = new PluginDefinition(
+            "game.post_updates",
+            register: [SystemDefinition.Define("game.post_update", on: CoreSchedules.PostUpdate, run: _ => postUpdateRuns++)]);
         uint FrameOf(App app) => app.World.GetResourceWords(CoreResources.Time)[2];
         await using var appHost = new BrowserAppHost(bridge);
         await appHost.MountAsync(new BrowserAppMountOptions(
             "main",
             (host, mode, exec) =>
             {
-                var app = App.Create(new AppOptions([TransformPlugin.Instance], Host: host, Mode: mode, ExecutorMode: exec));
+                var app = App.Create(new AppOptions([TransformPlugin.Instance, countPostUpdates], Host: host, Mode: mode, ExecutorMode: exec));
                 var adapter = host.Gpu!.RequestAdapterAsync().GetAwaiter().GetResult()!;
                 host.PresentationTargets["main"].Configure(adapter.RequestDeviceAsync().GetAwaiter().GetResult());
                 if (oldApp is not null)
@@ -1634,11 +1638,23 @@ public sealed class BrowserHostTests
         for (var i = 0; i < 4; i++) bridge.PumpOneFrame(300 + i * 16);
         Assert.True(FrameOf(oldApp) > frame, "the old App's frame loop resumes after a failed rebuild");
 
+        // A paused old App draws its picture once into the restored canvas.
+        ((AppDriver)oldApp.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!).Pause();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => appHost.RebuildAppAsync("main"));
+        Assert.Equal(5, devices.Count);
+        Assert.Equal(devices[0], devices[4]);
+        frame = FrameOf(oldApp);
+        var postUpdatesBefore = postUpdateRuns;
+        for (var i = 0; i < 4; i++) bridge.PumpOneFrame(400 + i * 16);
+        Assert.Equal(postUpdatesBefore + 1, postUpdateRuns);
+        Assert.Equal(frame, FrameOf(oldApp));
+        Assert.Equal("paused", Assert.Single(appHost.ListApps()).Status);
+
         failBuild = false;
         await appHost.RebuildAppAsync("main");
-        Assert.Equal([0u, 0u], oldFramesDuringBuild);
-        Assert.Equal(4, devices.Count);
-        Assert.NotEqual(devices[0], devices[3]);
+        Assert.Equal([0u, 0u, 0u], oldFramesDuringBuild);
+        Assert.Equal(6, devices.Count);
+        Assert.NotEqual(devices[0], devices[5]);
     }
 
     private sealed class TogglePacing : IFramePacing
