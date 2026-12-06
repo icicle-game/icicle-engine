@@ -1,0 +1,130 @@
+name: Release
+
+# Started by hand (Actions → Release → Run workflow). Each platform is built on its own runner:
+# Linux on Ubuntu, Windows on Windows (MSVC); nothing is cross-compiled.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, MAJOR.MINOR.PATCH[-suffix]; tagged v<version>"
+        required: true
+        type: string
+      publish:
+        description: "Create the GitHub Release (off: build only, bundles kept as workflow artifacts)"
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version }}
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  build:
+    name: Build ${{ matrix.rid }}
+    strategy:
+      matrix:
+        include:
+          # 22.04 keeps the glibc floor low so the Linux bundles run on older distributions.
+          - { os: ubuntu-22.04, rid: linux-x64 }
+          - { os: windows-2025, rid: win-x64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the version and that its tag is free
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::version \"$VERSION\" is not MAJOR.MINOR.PATCH[-suffix]"; exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+            echo "::error::tag v$VERSION already exists"; exit 1
+          fi
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: IcicleEngine/global.json
+
+      - name: Install native build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build build-essential pkg-config \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+            libwayland-dev libxkbcommon-dev
+
+      - name: Install Rust toolchain (wgpu-native)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native libraries (WebGpu, Desktop, Text, Jolt)
+        run: ./IcicleEngine/Scripts/BuildNative.sh
+
+      - name: Pack the jit bundle (self-contained, with the C# compiler)
+        run: ./IcicleEngine/Scripts/PackRelease.sh "$VERSION" ${{ matrix.rid }} jit dist
+
+      - name: Pack the aot bundle (Native AOT, without the C# compiler)
+        run: ./IcicleEngine/Scripts/PackRelease.sh "$VERSION" ${{ matrix.rid }} aot dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundles-${{ matrix.rid }}
+          path: |
+            dist/*.tar.xz
+            dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bundles-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write checksums and notes
+        run: |
+          cd dist
+          sha256sum -- *.tar.xz *.zip > SHA256SUMS
+          cat SHA256SUMS
+          cat > ../notes.md <<EOF
+          ## Artifacts
+
+          | Platform | Bundle | Contents |
+          |---|---|---|
+          | Windows x64 | \`icicle-editor-$VERSION-win-x64.zip\` | Self-contained .NET runtime with the C# compiler: opens Projects with C# code and hot-reloads it. |
+          | Windows x64 | \`icicle-editor-$VERSION-win-x64-aot.zip\` | Native AOT executable: smaller and faster to start, but has no C# compiler. Projects with C# code (every template) and \`icicle publish\` / \`patch\` report an error. |
+          | Linux x64 | \`icicle-editor-$VERSION-linux-x64.tar.xz\` | As the Windows jit bundle. Needs glibc 2.35 or newer. |
+          | Linux x64 | \`icicle-editor-$VERSION-linux-x64-aot.tar.xz\` | As the Windows aot bundle. Needs glibc 2.35 or newer. |
+
+          Every bundle carries \`Templates/\`, \`wasm/\`, the native libraries, \`VERSION\` and \`LICENSES/\`; the Windows bundles also carry the VC++ runtime DLLs. \`SHA256SUMS\` lists every archive.
+
+          EOF
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Icicle Engine v$VERSION" \
+            --notes-file notes.md \
+            --generate-notes
