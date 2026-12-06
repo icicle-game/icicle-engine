@@ -392,6 +392,52 @@ public sealed class RenderGpuTests
     }
 
     [Fact]
+    public async Task AThumbnailCalledOffTheSteppingThreadDrawsOnlyBetweenSteps()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var hold = false;
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = new PluginDefinition(
+            "test.hold",
+            register:
+            [
+                SystemDefinition.Define("test.hold", on: CoreSchedules.Update, run: _ =>
+                {
+                    if (!Volatile.Read(ref hold)) return;
+                    entered.Set();
+                    release.Wait();
+                }),
+            ]);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, holder], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            app.Assets.Create("icicle.mesh:test/cube.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+            app.Step(1.0 / 60.0);
+
+            Volatile.Write(ref hold, true);
+            var step = Task.Factory.StartNew(() => app.Step(1.0 / 60.0), TaskCreationOptions.LongRunning);
+            entered.Wait();
+            var thumb = Task.Run(() => CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.mesh:test/cube.mesh", ["size"] = 32, ["inline"] = "preview", ["file"] = false }));
+            var finishedInsideStep = await Task.WhenAny(thumb, Task.Delay(TimeSpan.FromSeconds(2))) == thumb;
+            Volatile.Write(ref hold, false);
+            release.Set();
+            await step;
+            var result = (await thumb)!.AsObject();
+
+            Assert.False(finishedInsideStep, "the thumbnail drew while a Step on another thread was running");
+            Assert.Equal(32, result["width"]!.GetValue<int>());
+        }
+        finally
+        {
+            release.Set();
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task ForwardPlusRendersPbrCubeAndSupportsPickAndRpcSuite()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

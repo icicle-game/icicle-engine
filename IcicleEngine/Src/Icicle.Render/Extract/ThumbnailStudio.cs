@@ -154,7 +154,7 @@ public static class ThumbnailStudio
         });
 
     private static async Task<ThumbnailDrawResult> ShootAsync(
-        Renderer renderer,
+        App app,
         RenderGraph graph,
         RenderViews views,
         RenderPath path,
@@ -163,7 +163,7 @@ public static class ThumbnailStudio
         float[] transform,
         bool readBack)
     {
-        var session = renderer.Session;
+        var session = Renderer.RenderingOf(app).Session;
         var target = session.CreateTexture(new GpuTextureDescriptor
         {
             Label = "thumbnail",
@@ -189,7 +189,8 @@ public static class ThumbnailStudio
         var rv = cv.ToRenderView(new GpuColor(0, 0, 0, 0));
         try
         {
-            await CaptureService.RenderSettledAsync(session, () => graph.Render([rv])).ConfigureAwait(false);
+            // Inspection calls can run off the stepping thread, and the draw shares Texture Pages and pools with Steps.
+            await CaptureService.RenderSettledAsync(session, () => app.BetweenSteps(() => graph.Render([rv]))).ConfigureAwait(false);
             if (!readBack)
                 return new ThumbnailDrawResult(null, target, size, size);
             var raw = await session.ReadTextureAsync(target).ConfigureAwait(false);
@@ -202,7 +203,7 @@ public static class ThumbnailStudio
         }
     }
 
-    private static async Task<ThumbnailDrawResult> Render3dAsync(Studio3d studio, Renderer renderer, Shot shot, int size, bool readBack)
+    private static async Task<ThumbnailDrawResult> Render3dAsync(Studio3d studio, App app, Shot shot, int size, bool readBack)
     {
         if (shot.Draws.Count == 0) return EmptyResult(size);
         var s = shot.Radius > 0f ? 1f / shot.Radius : 1f;
@@ -240,7 +241,7 @@ public static class ThumbnailStudio
         try
         {
             return await ShootAsync(
-                renderer,
+                app,
                 studio.Graph,
                 studio.Views,
                 studio.Path,
@@ -255,7 +256,7 @@ public static class ThumbnailStudio
         }
     }
 
-    private static async Task<ThumbnailDrawResult> Render2dAsync(Studio2d studio, Renderer renderer, IReadOnlyList<SpriteDrawItem> draws, int size, float fill, bool readBack)
+    private static async Task<ThumbnailDrawResult> Render2dAsync(Studio2d studio, App app, IReadOnlyList<SpriteDrawItem> draws, int size, float fill, bool readBack)
     {
         if (draws.Count == 0) return EmptyResult(size);
         var pool = studio.Pool;
@@ -299,7 +300,7 @@ public static class ThumbnailStudio
                 Height = span > 0f ? span / fill : 1f,
             };
             return await ShootAsync(
-                renderer,
+                app,
                 studio.Graph,
                 studio.Views,
                 studio.Path,
@@ -394,7 +395,7 @@ public static class ThumbnailStudio
             {
                 var resident = residency.MeshOf(asset) ?? throw NotResident(RefOf(app, asset));
                 var slots = ResolveMaterialSlots(app, asset, resident.Materials, studio.SlotOf);
-                return await Render3dAsync(studio, renderer, Alone(resident.Mesh, slots), size, readBack).ConfigureAwait(false);
+                return await Render3dAsync(studio, app, Alone(resident.Mesh, slots), size, readBack).ConfigureAwait(false);
             }
             finally
             {
@@ -417,7 +418,7 @@ public static class ThumbnailStudio
                     {
                         var slot = studio.SlotOf(asset) ?? throw NotResident(RefOf(app, asset));
                         studio.Sphere ??= residency.Geometry.Add(Primitives.CreateSphere(1f, 32, 16));
-                        return await Render3dAsync(studio, renderer, Alone(studio.Sphere, [(uint)slot], round: true), size, readBack).ConfigureAwait(false);
+                        return await Render3dAsync(studio, app, Alone(studio.Sphere, [(uint)slot], round: true), size, readBack).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -435,7 +436,7 @@ public static class ThumbnailStudio
                     new SpriteData { Size = [1f, 1f], Material = asset },
                     Identity,
                     SortKeyPacker.Pack(0, 0, 0f));
-                return await Render2dAsync(flat, renderer, [draw], size, 1f, readBack).ConfigureAwait(false);
+                return await Render2dAsync(flat, app, [draw], size, 1f, readBack).ConfigureAwait(false);
             }
             finally
             {
@@ -595,7 +596,7 @@ public static class ThumbnailStudio
                         (max[0] - center[0]) * (max[0] - center[0]) +
                         (max[1] - center[1]) * (max[1] - center[1]) +
                         (max[2] - center[2]) * (max[2] - center[2]));
-                    return await Render3dAsync(studio, renderer, new Shot(draws, center, radius, [min[0], min[1], min[2], max[0], max[1], max[2]]), size, readBack).ConfigureAwait(false);
+                    return await Render3dAsync(studio, app, new Shot(draws, center, radius, [min[0], min[1], min[2], max[0], max[1], max[2]]), size, readBack).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -637,7 +638,7 @@ public static class ThumbnailStudio
                         var order = RenderJson.OptInt(sort, "order") ?? 0;
                         draws.Add(new SpriteDrawItem(data, w, SpriteComponents.ComputeSpriteSortKey(layer, order, w, null)));
                     }
-                    return await Render2dAsync(flat, renderer, draws, size, 0.95f, readBack).ConfigureAwait(false);
+                    return await Render2dAsync(flat, app, draws, size, 0.95f, readBack).ConfigureAwait(false);
                 }
                 finally
                 {
