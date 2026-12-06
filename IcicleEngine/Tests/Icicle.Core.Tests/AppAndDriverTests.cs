@@ -574,6 +574,59 @@ public sealed class AppAndDriverTests
     }
 
     [Fact]
+    public async Task OnDemandEditAppSpawnsNestedSceneInstanceWhoseSceneIsAlreadyLoaded()
+    {
+        var leaf = ComponentDefinition.DefineTag("game.Leaf");
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/inner.scene"] = """
+                id = "inner12345"
+                format = "icicle.scene@1"
+
+                [components]
+                "game.Leaf" = 1
+
+                [[entities]]
+                id = "leaf"
+
+                [entities.components."game.Leaf"]
+                """,
+            ["assets/outer.scene"] = """
+                id = "outer12345"
+                format = "icicle.scene@1"
+
+                [components]
+                "icicle.SceneInstance" = 1
+
+                [[entities]]
+                id = "nested"
+
+                [entities.components."icicle.SceneInstance"]
+                scene = "icicle.scene:assets/inner.scene"
+                """,
+        });
+        var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game.nested", register: [leaf, src])], Mode: AppMode.Edit));
+        await using (app)
+        {
+            await app.StartAsync();
+            var outer = app.Assets.Load("icicle.scene:assets/outer.scene");
+            app.Assets.Load("icicle.scene:assets/inner.scene");
+            await app.Assets.SettledAsync();
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var drv = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+            var now = 100.0;
+            while (frames.TryDequeue(out var f)) f(now += 16.0);
+
+            app.World.Spawn(SceneComponents.SceneInstance.Init(("scene", outer)));
+            app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!.Request();
+            while (frames.TryDequeue(out var f)) f(now += 16.0);
+
+            Assert.Equal(1, app.World.Archetypes.Where(a => a.Has(leaf)).Sum(a => a.Chunks.Sum(c => c.Length)));
+            drv.Stop();
+        }
+    }
+
+    [Fact]
     public async Task AppStepReusesTimingDictionariesAndRollsBackOnFailure()
     {
         var shouldThrow = false;

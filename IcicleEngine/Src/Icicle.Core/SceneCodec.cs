@@ -356,7 +356,14 @@ public static class SceneCodec
                     var raw = sceneData as JsonObject
                         ?? (sceneData as SceneDocument)?.ToJson()
                         ?? throw new SceneError("format", "decoded scene asset is invalid");
-                    LoadScene(world, raw, SceneLoadMode.Additive, under: e);
+                    var spawned = LoadScene(world, raw, SceneLoadMode.Additive, under: e);
+                    // Nested instances spawn next Step; an on-demand App only steps again when asked.
+                    foreach (var s in spawned)
+                    {
+                        if (world.Get(s, SceneComponents.SceneInstance) is null) continue;
+                        world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                        break;
+                    }
                 }
                 catch (Exception ex)
                 {
