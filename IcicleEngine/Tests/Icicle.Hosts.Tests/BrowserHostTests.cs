@@ -615,6 +615,98 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public async Task BrowserContentAssetsFetchesOnlyHeadersAndWinningSlicesViaHttpRange()
+    {
+        static async Task<(byte[] Bytes, ContentPackHeader Header)> BuildPackAsync(ContentPackWriteRequest req)
+        {
+            using var ms = new MemoryStream();
+            var (header, _) = await ContentPack.WriteAsync(ms, req);
+            return (ms.ToArray(), header);
+        }
+
+        var (basePack, baseHeader) = await BuildPackAsync(new ContentPackWriteRequest
+        {
+            BuildTimestamp = 1_796_507_438_000L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["assets/tex.png"] = [1, 2, 3, 4],
+                ["assets/keep.txt"] = "kept"u8.ToArray(),
+                ["assets/empty.txt"] = [],
+                ["assets/unused.bin"] = new byte[512],
+                ["assets/old.png"] = [7, 7],
+            },
+            Ids = new Dictionary<string, string>
+            {
+                ["assets/tex.png"] = "uid-tex",
+                ["assets/keep.txt"] = "uid-keep",
+            },
+            Chunks = new Dictionary<string, byte[]>
+            {
+                ["assets/tex.png#c0"] = [4, 5],
+            },
+        });
+        var (patchPack, patchHeader) = await BuildPackAsync(new ContentPackWriteRequest
+        {
+            BuildTimestamp = 1_796_507_439_000L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["assets/tex.png"] = [9, 8, 7],
+            },
+            Deleted = ["assets/old.png"],
+        });
+
+        const string baseUrl = "https://cdn.test/game/content/base-1796507438000.icpak";
+        const string patchUrl = "https://cdn.test/game/content/patch-1796507439000.icpak";
+        var bridge = new FakeBrowserBridge { SupportRange = true };
+        bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
+            new BrowserFetchResult(200, "OK", "application/json",
+                Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-1796507438000.icpak", "patch-1796507439000.icpak"])));
+        bridge.HttpResponses[baseUrl] = new BrowserFetchResult(200, "OK", "application/octet-stream", basePack);
+        bridge.HttpResponses[patchUrl] = new BrowserFetchResult(200, "OK", "application/octet-stream", patchPack);
+
+        // Mount fetches ONLY 40B fixed headers + front-loaded TOCs (zero payload bytes!).
+        var baked = await BrowserContentAssets.LoadAsync(bridge, "https://cdn.test/game");
+        var source = baked.CreateSource("icicle.project", "assets/");
+        var hostFiles = baked.CreateHostFiles();
+        Assert.Equal(["empty.txt", "keep.txt", "tex.png", "unused.bin"], await source.ListAsync());
+        Assert.Equal(["empty.txt", "keep.txt", "tex.png", "unused.bin"], await hostFiles.ListAsync("assets"));
+        Assert.Equal(4, bridge.RecordedRanges.Count);
+        Assert.Equal((baseUrl, 0L, 39L), bridge.RecordedRanges[0]);
+        Assert.Equal((baseUrl, 40L, baseHeader.PayloadOffset - 1), bridge.RecordedRanges[1]);
+        Assert.Equal((patchUrl, 0L, 39L), bridge.RecordedRanges[2]);
+        Assert.Equal((patchUrl, 40L, patchHeader.PayloadOffset - 1), bridge.RecordedRanges[3]);
+
+        // Empty 0-byte asset triggers ZERO Range requests.
+        bridge.RecordedRanges.Clear();
+        Assert.Empty(await source.ReadAsync("empty.txt"));
+        Assert.Empty(bridge.RecordedRanges);
+
+        // Overridden asset fetches ONLY the winning patch pack's exact 3-byte slice.
+        Assert.Equal(new byte[] { 9, 8, 7 }, await source.ReadAsync("tex.png"));
+        Assert.Single(bridge.RecordedRanges);
+        Assert.Equal(patchUrl, bridge.RecordedRanges[0].Url);
+        Assert.Equal(3, bridge.RecordedRanges[0].End - bridge.RecordedRanges[0].Start + 1);
+
+        // HostFiles reads through the same merged index lazily.
+        bridge.RecordedRanges.Clear();
+        Assert.Equal("kept", Encoding.UTF8.GetString(await hostFiles.ReadAsync("assets/keep.txt")));
+        Assert.Single(bridge.RecordedRanges);
+        Assert.Equal(baseUrl, bridge.RecordedRanges[0].Url);
+        Assert.Equal(4, bridge.RecordedRanges[0].End - bridge.RecordedRanges[0].Start + 1);
+
+        // Chunk read fetches only its exact 2-byte slice from base pack.
+        bridge.RecordedRanges.Clear();
+        Assert.Equal(new byte[] { 4, 5 }, await source.ReadChunkAsync("tex.png#c0"));
+        Assert.Single(bridge.RecordedRanges);
+        Assert.Equal(2, bridge.RecordedRanges[0].End - bridge.RecordedRanges[0].Start + 1);
+
+        // Deleted asset rejects without issuing any HTTP request.
+        bridge.RecordedRanges.Clear();
+        await Assert.ThrowsAsync<NotFoundError>(() => hostFiles.ReadAsync("assets/old.png"));
+        Assert.Empty(bridge.RecordedRanges);
+    }
+
+    [Fact]
     public async Task BrowserTextBackendUnpacksProtocolTranslatesTrapsAndRebuilds()
     {
         var bridge = new FakeBrowserBridge();
@@ -1519,12 +1611,36 @@ public sealed class BrowserHostTests
                 Store.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).OrderBy(k => k, StringComparer.Ordinal)));
         }
 
+        public bool SupportRange { get; set; }
+        public List<(string Url, long Start, long End)> RecordedRanges { get; } = [];
+
         public Task<BrowserFetchResult> FetchAsync(string url, bool noStore, CancellationToken cancellationToken = default)
         {
             LastFetchNoStore = noStore;
             return Task.FromResult(HttpResponses.TryGetValue(url, out var r)
                 ? r
                 : new BrowserFetchResult(404, "Not Found", "text/plain", []));
+        }
+
+        public Task<BrowserFetchResult> FetchRangeAsync(
+            string url,
+            long start,
+            long endInclusive,
+            bool noStore = false,
+            CancellationToken cancellationToken = default)
+        {
+            LastFetchNoStore = noStore;
+            if (!SupportRange)
+                return FetchAsync(url, noStore, cancellationToken);
+            RecordedRanges.Add((url, start, endInclusive));
+            if (!HttpResponses.TryGetValue(url, out var r))
+                return Task.FromResult(new BrowserFetchResult(404, "Not Found", "text/plain", []));
+            if (r.Status != 200 || start < 0 || endInclusive < start || start >= r.Bytes.Length)
+                return Task.FromResult(new BrowserFetchResult(416, "Range Not Satisfiable", "text/plain", []));
+            var clampedEnd = Math.Min(endInclusive, r.Bytes.LongLength - 1);
+            var len = (int)(clampedEnd - start + 1);
+            var slice = r.Bytes.AsSpan((int)start, len).ToArray();
+            return Task.FromResult(new BrowserFetchResult(206, "Partial Content", r.ContentType, slice));
         }
 
         private int _nextFace;

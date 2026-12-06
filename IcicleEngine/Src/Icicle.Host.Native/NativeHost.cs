@@ -100,7 +100,7 @@ public sealed class NativeHost : IHost
     /// <summary>Encodes <paramref name="image"/> as PNG and writes it atomically (local host allows external output paths like <c>--out</c>).</summary>
     public Task WriteImageAsync(string path, RgbaImage image, CancellationToken cancellationToken = default)
     {
-        if (!_customFiles && _root is not null)
+        if ((!_customFiles || Files is ContentPackHostFiles) && _root is not null)
         {
             var target = Path.GetFullPath(path, _root);
             return AtomicFile.WriteWholeAsync(target, NativePng.Encode(image), cancellationToken);

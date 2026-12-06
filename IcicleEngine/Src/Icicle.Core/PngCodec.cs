@@ -57,13 +57,15 @@ public static class PngCodec
         return true;
     }
 
-    public static uint ComputeCrc32(ReadOnlySpan<byte> data)
+    public static uint UpdateCrc32(uint crc, ReadOnlySpan<byte> data)
     {
-        uint crc = 0xffffffffu;
         for (int i = 0; i < data.Length; i++)
             crc = CrcTable[(crc ^ data[i]) & 0xff] ^ (crc >> 8);
-        return ~crc;
+        return crc;
     }
+
+    public static uint ComputeCrc32(ReadOnlySpan<byte> data) =>
+        ~UpdateCrc32(0xffffffffu, data);
 
     /// <summary>Decodes any standard PNG into tightly packed top-down RGBA8 bytes.</summary>
     public static (int Width, int Height, byte[] Pixels) DecodeRgba8(ReadOnlySpan<byte> bytes, bool verifyCrc = false)

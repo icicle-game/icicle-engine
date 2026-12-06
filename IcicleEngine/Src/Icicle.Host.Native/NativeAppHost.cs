@@ -52,6 +52,8 @@ public sealed record AppLaunchInputs
     public bool Baked { get; init; }
     /// <summary>Project or working root directory for <see cref="IHost.Files"/>.</summary>
     public string? Root { get; init; }
+    /// <summary>Optional custom <see cref="IHostFiles"/> (e.g. <see cref="ContentPackHostFiles"/> backed by the merged pack index).</summary>
+    public IHostFiles? Files { get; init; }
     /// <summary>Default App execution mode.</summary>
     public AppMode Mode { get; init; } = AppMode.Play;
     /// <summary>Plugin names to omit during resolution.</summary>
@@ -126,7 +128,8 @@ public sealed class NativeAppHost : IAsyncDisposable
         string? startScenePath,
         string? codeRoot,
         string? entryScriptPath,
-        string gameLabel)
+        string gameLabel,
+        ContentPackSet? packSet = null) : IDisposable
     {
         public AppLaunchInputs Resolved { get; } = resolved;
         public OpenedProject? Project { get; } = project;
@@ -134,7 +137,9 @@ public sealed class NativeAppHost : IAsyncDisposable
         public string? CodeRoot { get; } = codeRoot;
         public string? EntryScriptPath { get; } = entryScriptPath;
         public string GameLabel { get; } = gameLabel;
+        public ContentPackSet? PackSet { get; } = packSet;
         public int CurrentRevision;
+        public void Dispose() => PackSet?.Dispose();
     }
 
     private sealed class Entry(
@@ -221,7 +226,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         var opts = options ?? new NativeAppHostOptions();
-        var keptBase = opts.Launch with { GamePath = null, GamePlugin = null, GameFactory = null, ScenePath = null, SceneDocument = null, Mounts = null, Baked = false };
+        var keptBase = opts.Launch with { GamePath = null, GamePlugin = null, GameFactory = null, ScenePath = null, SceneDocument = null, Mounts = null, Files = null, Baked = false };
         var initial = await ResolveLaunchAsync(opts.Launch, cancellationToken).ConfigureAwait(false);
         var host = new NativeAppHost(opts, keptBase, initial);
         try
@@ -423,6 +428,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         })).ConfigureAwait(false);
 
         await EndBuildsAsync().ConfigureAwait(false);
+        _current.Dispose();
 
         _options.BeforeDeviceDestroy?.Invoke();
 
@@ -759,6 +765,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             {
                 Name = lent?.Name ?? "native",
                 Root = launch.Resolved.Root,
+                Files = isEditor ? null : (launch.Resolved.Files ?? launch.PackSet?.CreateHostFiles()),
                 AssignIds = assignIds,
                 Input = lent?.Input,
                 Audio = lent?.Audio,
@@ -778,7 +785,9 @@ public sealed class NativeAppHost : IAsyncDisposable
             if (!isEditor && launch.Resolved.Mounts is { Count: > 0 } mounts)
             {
                 plugins.Add(launch.Resolved.Baked
-                    ? ContentDirectoryPlugin.Create(mounts)
+                    ? (launch.PackSet is not null
+                        ? ContentDirectoryPlugin.Create(launch.PackSet, mounts, ownsPackSet: false)
+                        : ContentDirectoryPlugin.Create(mounts))
                     : AssetDirectoryPlugin.Create(mounts));
             }
             plugins.Add(PluginRef.From(plugin));
@@ -865,22 +874,35 @@ public sealed class NativeAppHost : IAsyncDisposable
         var next = await ResolveLaunchAsync(nextInputs, ct).ConfigureAwait(false);
         if (dir is not null && next.Project is null)
         {
+            next.Dispose();
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
                 $"\"{dir}\" is not a directory.",
                 hint: ProjectManifestCodec.NoProjectManifestHint);
         }
 
-        lock (_gate) _current = next;
-        await EndBuildsAsync().ConfigureAwait(false);
-
-        string[] gameApps;
+        LaunchState previous;
         lock (_gate)
         {
-            gameApps = _table.Values.Where(static e => !e.IsEditor).Select(static e => e.AppId).ToArray();
+            previous = _current;
+            _current = next;
         }
-        foreach (var id in gameApps)
-            await DisposeAppAsync(id, ct).ConfigureAwait(false);
+        try
+        {
+            await EndBuildsAsync().ConfigureAwait(false);
+
+            string[] gameApps;
+            lock (_gate)
+            {
+                gameApps = _table.Values.Where(static e => !e.IsEditor).Select(static e => e.AppId).ToArray();
+            }
+            foreach (var id in gameApps)
+                await DisposeAppAsync(id, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            previous.Dispose();
+        }
 
         if (dir is not null)
         {
@@ -1192,35 +1214,44 @@ public sealed class NativeAppHost : IAsyncDisposable
     {
         if (!string.IsNullOrEmpty(inputs.GamePath))
         {
-            var project = await GameLoader.OpenProjectAsync(inputs.GamePath, baked: inputs.AssetsDir is null, ct).ConfigureAwait(false);
-            if (project is not null)
+            var opened = await GameLoader.OpenProjectWithPacksAsync(inputs.GamePath, baked: inputs.AssetsDir is null, ct).ConfigureAwait(false);
+            if (opened is { Project: var project, PackSet: var packSet })
             {
-                var mounts = inputs.Mounts ?? (project.Baked
-                    ? AssetMounts.ContentMounts(project.Root, project.Manifest)
-                    : AssetMounts.ProjectMounts(project.Root, project.Manifest, inputs.AssetsDir is null ? null : Path.GetFullPath(inputs.AssetsDir)));
-                var gameRel = inputs.GamePlugin is null && inputs.GameFactory is null
-                    ? await project.GetGamePathAsync().ConfigureAwait(false)
-                    : null;
-                var startRel = inputs.ScenePath ?? await project.GetStartScenePathAsync().ConfigureAwait(false);
-                var startFile = startRel is null
-                    ? null
-                    : (project.Baked ? startRel : GameLoader.SceneFileOf(project, startRel));
-                var entryFull = gameRel is null ? null : Path.Combine(project.Root, gameRel);
-                var codeRoot = Path.Combine(project.Root, project.Manifest.CodeDir);
-                var resolved = inputs with
+                try
                 {
-                    Mounts = mounts,
-                    Baked = project.Baked,
-                    Root = inputs.Root ?? project.Root,
-                    ScenePath = startFile,
-                };
-                return new LaunchState(
-                    resolved,
-                    project,
-                    startFile,
-                    codeRoot,
-                    entryFull,
-                    inputs.GamePlugin?.Name ?? gameRel ?? project.Manifest.Game);
+                    var mounts = inputs.Mounts ?? (project.Baked
+                        ? AssetMounts.ContentMounts(project.Root, project.Manifest)
+                        : AssetMounts.ProjectMounts(project.Root, project.Manifest, inputs.AssetsDir is null ? null : Path.GetFullPath(inputs.AssetsDir)));
+                    var gameRel = inputs.GamePlugin is null && inputs.GameFactory is null
+                        ? await project.GetGamePathAsync().ConfigureAwait(false)
+                        : null;
+                    var startRel = inputs.ScenePath ?? await project.GetStartScenePathAsync().ConfigureAwait(false);
+                    var startFile = startRel is null
+                        ? null
+                        : (project.Baked ? startRel : GameLoader.SceneFileOf(project, startRel));
+                    var entryFull = gameRel is null ? null : Path.Combine(project.Root, gameRel);
+                    var codeRoot = Path.Combine(project.Root, project.Manifest.CodeDir);
+                    var resolved = inputs with
+                    {
+                        Mounts = mounts,
+                        Baked = project.Baked,
+                        Root = inputs.Root ?? project.Root,
+                        ScenePath = startFile,
+                    };
+                    return new LaunchState(
+                        resolved,
+                        project,
+                        startFile,
+                        codeRoot,
+                        entryFull,
+                        inputs.GamePlugin?.Name ?? gameRel ?? project.Manifest.Game,
+                        packSet);
+                }
+                catch
+                {
+                    packSet?.Dispose();
+                    throw;
+                }
             }
 
             var fullFile = Path.GetFullPath(inputs.GamePath);

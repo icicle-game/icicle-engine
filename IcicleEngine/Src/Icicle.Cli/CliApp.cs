@@ -643,8 +643,11 @@ public static class CliApp
         CancellationToken ct)
     {
         var bag = Launch.ParseArgs(args, Launch.PatchFlags);
-        var basePath = bag.GetString("base") ?? throw Launch.UsageError("Missing required flag --base <bundleDir|packDir|pack.icpak>.");
+        var basePath = bag.GetString("base");
         var outPath = bag.GetString("out") ?? throw Launch.UsageError("Missing required flag --out <dir|pack.icpak>.");
+        var includeAssets = bag.GetList("asset");
+        var includeAssemblies = bag.GetList("assembly");
+        var deleteEntries = bag.GetList("delete");
         var buildTimestamp = ParseOptionalTimestamp(bag.GetString("timestamp"));
 
         var dir = Launch.ProjectDirOf(bag.Positionals) ?? ".";
@@ -655,6 +658,9 @@ public static class CliApp
             OutPath = outPath,
             BuildTimestamp = buildTimestamp,
             Name = bag.GetString("name"),
+            IncludeAssets = includeAssets,
+            IncludeAssemblies = includeAssemblies,
+            DeleteEntries = deleteEntries,
             AssetsOnly = bag.GetBool("assets-only"),
             IncludeFonts = bag.GetBool("include-fonts"),
             RepoRoot = opts.RepoRoot,

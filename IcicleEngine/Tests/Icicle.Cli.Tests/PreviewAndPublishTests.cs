@@ -116,6 +116,24 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         var encodedTraversal = await SendRawGetAsync("127.0.0.1", server.Port, "/%2e%2e/secret.txt");
         Assert.StartsWith("HTTP/1.1 403", encodedTraversal, StringComparison.Ordinal);
+
+        // HTTP Range returns 206 Partial Content on raw bytes (bypassing .br/.gz sidecars) and 416 when out of bounds.
+        await File.WriteAllBytesAsync(Path.Combine(webDir, "raw.icpak"), [10, 20, 30, 40, 50, 60]);
+        await File.WriteAllBytesAsync(Path.Combine(webDir, "raw.icpak.br"), [0xde, 0xad]);
+        using var rangeReq = new HttpRequestMessage(HttpMethod.Get, $"{server.Url}raw.icpak");
+        rangeReq.Headers.TryAddWithoutValidation("Accept-Encoding", "br, gzip");
+        rangeReq.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(1, 3);
+        var rangeRes = await client.SendAsync(rangeReq);
+        Assert.Equal(HttpStatusCode.PartialContent, rangeRes.StatusCode);
+        Assert.Equal("bytes", rangeRes.Headers.AcceptRanges.Single());
+        Assert.Empty(rangeRes.Content.Headers.ContentEncoding);
+        Assert.Equal("bytes 1-3/6", rangeRes.Content.Headers.ContentRange!.ToString());
+        Assert.Equal(new byte[] { 20, 30, 40 }, await rangeRes.Content.ReadAsByteArrayAsync());
+
+        using var badRangeReq = new HttpRequestMessage(HttpMethod.Get, $"{server.Url}raw.icpak");
+        badRangeReq.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(99, 120);
+        var badRangeRes = await client.SendAsync(badRangeReq);
+        Assert.Equal(HttpStatusCode.RequestedRangeNotSatisfiable, badRangeRes.StatusCode);
     }
 
     [Fact]
@@ -179,6 +197,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         var deskProg = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo");
         Assert.Contains("global::Demo.Game.CreatePlugin()", deskProg);
         Assert.Contains("ContentPackStore.OpenPackBundleAsync(bundleDir, game, cts.Token)", deskProg);
+        Assert.Contains("Files = bundle.HostFiles", deskProg);
         Assert.DoesNotContain("--patch-dir", deskProg);
         Assert.Contains("NativeRenderHostAdapter.Wrap", deskProg);
         Assert.DoesNotContain("Upscaler => null", deskProg);
@@ -189,6 +208,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         var webProg = Publish.GenerateWebProgram("global::Demo.Game.CreatePlugin()", "assets", "src", "assets/scenes/main.scene");
         Assert.Contains("[JSExport]", webProg);
         Assert.Contains("BrowserContentAssets.LoadAsync", webProg);
+        Assert.Contains("Files: content.CreateHostFiles()", webProg);
         Assert.Contains("BrowserRenderHostAdapter", webProg);
         Assert.DoesNotContain(".ToDictionary(", webProg);
         Assert.Contains("assets/scenes/main.scene", webProg);

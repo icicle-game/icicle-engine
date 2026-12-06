@@ -51,6 +51,7 @@ public sealed class CliProjectSession : IProjectSession
     public IReadOnlyList<string> Templates { get; }
     public string Home { get; }
     public bool SupportsPublish => true;
+    public bool SupportsPatch => true;
     public bool SupportsRevealPath => _allowReveal;
 
     /// <summary>Returns the default shipped template roots (<c>Templates/</c>) when inside a repo checkout.</summary>
@@ -223,6 +224,7 @@ public sealed class CliProjectSession : IProjectSession
             Name = request.Name,
             Bake = request.Bake ?? true,
             Profile = profile,
+            BuildTimestamp = request.Timestamp,
             Threads = request.Threads ?? false,
             IncludeFonts = request.IncludeFonts ?? false,
             RepoRoot = _cliOptions?.RepoRoot,
@@ -234,7 +236,39 @@ public sealed class CliProjectSession : IProjectSession
         var editorTarget = res.Target == CliPublishTarget.Web
             ? EditorPublishTarget.Web
             : EditorPublishTarget.Desktop;
-        return new EditorPublishResult(editorTarget, res.OutputDir, res.Entry, res.BakedAssets);
+        return new EditorPublishResult(editorTarget, res.OutputDir, res.Entry, res.BakedAssets, res.BuildTimestamp);
+    }
+
+    public async Task<PatchProjectResult> PatchAsync(PatchProjectRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var root = _host.Project?.Root
+            ?? throw new IcicleError(IcicleErrorCodes.BadState, "No Project is open to patch.");
+        var res = await Patch.BuildPatchAsync(new BuildPatchOptions
+        {
+            ProjectDir = root,
+            BasePath = string.IsNullOrWhiteSpace(request.BasePath) ? null : Path.GetFullPath(Expand(request.BasePath)),
+            OutPath = Path.GetFullPath(Expand(request.OutPath)),
+            IncludeAssets = request.Assets,
+            IncludeAssemblies = request.Assemblies,
+            DeleteEntries = request.Delete,
+            BuildTimestamp = request.Timestamp,
+            Name = request.Name,
+            AssetsOnly = request.AssetsOnly ?? false,
+            IncludeFonts = request.IncludeFonts ?? false,
+            RepoRoot = _cliOptions?.RepoRoot,
+            ExtraPlugins = _cliOptions?.OfflineAssetPlugins ?? CliEnginePlugins.OfflineAssets,
+            RunProcess = _cliOptions?.ProcessRunner,
+        }).ConfigureAwait(false);
+        _lastPublishedDir = Path.GetDirectoryName(Path.GetFullPath(res.PackPath));
+        return new PatchProjectResult(
+            res.BuildTimestamp,
+            res.PackPath,
+            res.AddedAssets,
+            res.ChangedAssets,
+            res.DeletedEntries,
+            res.UpdatedAssemblies,
+            res.UnchangedSkipped);
     }
 
     public Task RevealPathAsync(string path)

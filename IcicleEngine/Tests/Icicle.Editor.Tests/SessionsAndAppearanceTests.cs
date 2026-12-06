@@ -23,6 +23,7 @@ public sealed class SessionsAndAppearanceTests
         public List<EditorToast> Toasts { get; } = [];
         public List<string> Statuses { get; } = [];
         public Func<object, (bool, object?)>? OnQuickPick { get; set; }
+        public bool PickFirstWhenUnhandled { get; set; }
         public Func<InputBoxSpec, string?>? OnInputBox { get; set; }
 
         public ISelectionStore Selection => selection;
@@ -34,8 +35,10 @@ public sealed class SessionsAndAppearanceTests
             if (OnQuickPick is not null)
             {
                 var (ok, val) = OnQuickPick(spec);
-                return Task.FromResult((ok, (T?)val));
+                if (ok) return Task.FromResult((true, (T?)val));
             }
+            if (PickFirstWhenUnhandled && spec.Items.Count > 0)
+                return Task.FromResult<(bool, T?)>((true, spec.Items[0].Value));
             return Task.FromResult((false, default(T)));
         }
         public Task<string?> InputBoxAsync(InputBoxSpec spec) =>
@@ -142,10 +145,12 @@ public sealed class SessionsAndAppearanceTests
         public IReadOnlyList<string> Templates { get; } = ["3d", "2d", "particles"];
         public string Home => "/home/dev";
         public bool SupportsPublish { get; set; } = true;
+        public bool SupportsPatch { get; set; } = true;
         public bool SupportsRevealPath { get; set; } = true;
         public HashSet<string> ValidProjects { get; } = ["/home/dev/alpha", "/home/dev/beta"];
         public HashSet<string> ExistingFolders { get; } = [];
         public List<PublishProjectRequest> Published { get; } = [];
+        public List<PatchProjectRequest> Patched { get; } = [];
         public List<string> Revealed { get; } = [];
         public int CloseCount { get; private set; }
 
@@ -174,7 +179,17 @@ public sealed class SessionsAndAppearanceTests
         public Task<PublishProjectResult> PublishAsync(PublishProjectRequest request)
         {
             Published.Add(request);
-            return Task.FromResult(new PublishProjectResult(request.Target, request.OutDir, $"{request.OutDir}/game", 7));
+            return Task.FromResult(new PublishProjectResult(request.Target, request.OutDir, $"{request.OutDir}/game", 7, request.Timestamp));
+        }
+
+        public Task<PatchProjectResult> PatchAsync(PatchProjectRequest request)
+        {
+            Patched.Add(request);
+            var ts = request.Timestamp ?? 9001L;
+            var packPath = request.OutPath.EndsWith(".icpak", StringComparison.OrdinalIgnoreCase)
+                ? request.OutPath
+                : $"{request.OutPath}/patch-{ts}.icpak";
+            return Task.FromResult(new PatchProjectResult(ts, packPath, 1, 2, request.Delete?.Count ?? 0, request.Assemblies?.Count ?? 0, 3));
         }
 
         public Task RevealPathAsync(string path) { Revealed.Add(path); return Task.CompletedTask; }
@@ -412,6 +427,7 @@ public sealed class SessionsAndAppearanceTests
             "project.new",
             "project.browse-location",
             "project.publish",
+            "project.patch",
             "project.reveal-published",
             "project.close",
             "project.remove-recent",
@@ -479,6 +495,114 @@ public sealed class SessionsAndAppearanceTests
             ["profile"] = "turbo",
         });
         Assert.False(badProfile.Ok);
+
+        // Publish forwards positive 64-bit timestamp and rejects non-positive timestamp
+        var pubTs = await registry.RunAsync("project.publish", new JsonObject
+        {
+            ["target"] = "desktop",
+            ["outDir"] = "/tmp/out-ts",
+            ["timestamp"] = 1_796_507_438_123L,
+        });
+        Assert.True(pubTs.Ok);
+        Assert.Equal(1_796_507_438_123L, session.Published[^1].Timestamp);
+        Assert.Equal(1_796_507_438_123L, pubTs.Result?["buildTimestamp"]?.GetValue<long>());
+        Assert.False((await registry.RunAsync("project.publish", new JsonObject { ["target"] = "desktop", ["outDir"] = "/tmp/out-ts0", ["timestamp"] = 0 })).Ok);
+
+        // Patch supports incremental diff against basePath and selective asset/assembly/delete packs
+        var patchDiff = await registry.RunAsync("project.patch", new JsonObject
+        {
+            ["basePath"] = "/tmp/base",
+            ["outPath"] = "/tmp/patches",
+            ["timestamp"] = 5000L,
+            ["assetsOnly"] = true,
+        });
+        Assert.True(patchDiff.Ok);
+        Assert.Equal("/tmp/base", session.Patched[^1].BasePath);
+        Assert.Equal(5000L, patchDiff.Result?["buildTimestamp"]?.GetValue<long>());
+        Assert.Equal("/tmp/patches/patch-5000.icpak", patchDiff.Result?["packPath"]?.GetValue<string>());
+        Assert.True((await registry.RunAsync("project.reveal-published")).Ok);
+        Assert.Equal("/tmp/patches", session.Revealed[^1]);
+
+        var patchSel = await registry.RunAsync("project.patch", new JsonObject
+        {
+            ["outPath"] = "/tmp/sel/custom.icpak",
+            ["assets"] = new JsonArray("Assets/UI/", "Assets/msg.txt"),
+            ["assemblies"] = new JsonArray("Demo.Shared.dll"),
+            ["delete"] = new JsonArray("Assets/old.txt", "Demo.Legacy.dll"),
+            ["name"] = "Demo",
+        });
+        Assert.True(patchSel.Ok);
+        Assert.Null(session.Patched[^1].BasePath);
+        Assert.Equal(["Assets/UI/", "Assets/msg.txt"], session.Patched[^1].Assets!);
+        Assert.Equal(["Demo.Shared.dll"], session.Patched[^1].Assemblies!);
+        Assert.Equal(["Assets/old.txt", "Demo.Legacy.dll"], session.Patched[^1].Delete!);
+        Assert.Equal(1, patchSel.Result?["updatedAssemblies"]?.GetValue<int>());
+        Assert.Equal(2, patchSel.Result?["deletedEntries"]?.GetValue<int>());
+
+        // Patch fails closed on missing base+selectors, assetsOnly+assemblies, non-positive timestamp, invalid name, and per-.cs code selections
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p" })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assetsOnly"] = true, ["assemblies"] = new JsonArray("Demo.Game.dll") })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["basePath"] = "/tmp/base", ["outPath"] = "/tmp/p", ["timestamp"] = 0 })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["basePath"] = "/tmp/base", ["outPath"] = "/tmp/p", ["name"] = "a/b" })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assets"] = new JsonArray("Src/Game.cs") })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assemblies"] = new JsonArray("Game.cs") })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assemblies"] = new JsonArray("not-a-dll") })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["delete"] = new JsonArray("Src/Game.cs") })).Ok);
+
+        // Patch interactive Ask flow: diff mode, selective mode with live .cs/non-.dll input validators, and empty cancel
+        var patchCmd = registry.Get("project.patch")!;
+        Assert.NotNull(patchCmd.Ask);
+        var askCtx = registry.CreateContext(CommandSource.Menu, true);
+
+        // 1) diff mode picks base folder then output folder
+        services.PickFirstWhenUnhandled = true;
+        services.OnQuickPick = specObj => specObj is QuickPickSpec<string> modeSpec
+            ? (true, modeSpec.Items.First(i => i.Id == "diff").Value)
+            : (false, null);
+        var (diffOk, diffArgs) = await patchCmd.Ask!(askCtx);
+        Assert.True(diffOk);
+        Assert.Equal("/home/dev", diffArgs?["basePath"]?.GetValue<string>());
+        Assert.Equal("/home/dev", diffArgs?["outPath"]?.GetValue<string>());
+
+        // 2) selective mode validates .cs rejection in assets & non-.dll rejection in assemblies, then emits CSV arrays
+        var inputStep = 0;
+        Func<MessageCatalog, string>? csAssetErr = null;
+        Func<MessageCatalog, string>? csAsmErr = null;
+        Func<MessageCatalog, string>? badAsmErr = null;
+        services.OnQuickPick = specObj => specObj is QuickPickSpec<string> modeSpec
+            ? (true, modeSpec.Items.First(i => i.Id == "selective").Value)
+            : (false, null);
+        services.OnInputBox = spec =>
+        {
+            inputStep++;
+            if (inputStep == 1)
+            {
+                csAssetErr = spec.Validate?.Invoke("Src/Game.cs");
+                Assert.Null(spec.Validate?.Invoke("Assets/UI/, Assets/msg.txt"));
+                return "Assets/UI/, Assets/msg.txt";
+            }
+            csAsmErr = spec.Validate?.Invoke("Game.cs");
+            badAsmErr = spec.Validate?.Invoke("not-a-dll");
+            Assert.Null(spec.Validate?.Invoke("Demo.Game.dll, Demo.Shared.dll"));
+            return "Demo.Game.dll, Demo.Shared.dll";
+        };
+        var (selOk, selArgs) = await patchCmd.Ask!(askCtx);
+        Assert.True(selOk);
+        Assert.NotNull(csAssetErr);
+        Assert.NotNull(csAsmErr);
+        Assert.NotNull(badAsmErr);
+        Assert.Equal(["Assets/UI/", "Assets/msg.txt"], selArgs!["assets"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray());
+        Assert.Equal(["Demo.Game.dll", "Demo.Shared.dll"], selArgs["assemblies"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray());
+        Assert.Equal("/home/dev", selArgs["outPath"]?.GetValue<string>());
+
+        // 3) selective mode with both inputs empty cancels cleanly
+        services.OnInputBox = _ => "   ";
+        var (emptyOk, emptyArgs) = await patchCmd.Ask!(askCtx);
+        Assert.False(emptyOk);
+        Assert.Null(emptyArgs);
+        services.PickFirstWhenUnhandled = false;
+        services.OnQuickPick = null;
+        services.OnInputBox = null;
 
         // Remove recent & Start Screen build
         Assert.True((await registry.RunAsync("project.remove-recent", new JsonObject { ["path"] = "/home/dev/p0" })).Ok);

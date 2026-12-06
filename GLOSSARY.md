@@ -953,7 +953,7 @@ _Avoid_: Extract（那是渲染阶段）, Export, Unpack, Convert
 _Avoid_: Build, Cook, Export, Compile
 
 **Content Pack**:
-不可变、自描述的合并资产包文件（`.icpak`）：由 64 字节固定小端包头（魔数 `ICPAK\0\0\x01`、正 64 位 `Int64` 构建时间戳 `buildTimestamp`、`tocOffset`、`tocLength`、`flags == 0` 与 32 字节 TOC SHA-256）、按 SHA-256 字典序去重排列的原始载荷区，以及尾部紧凑 UTF-8 JSON 目录（`icicle.contentPack@1`，含 `buildTimestamp`、`entries`、`assets`、`ids`、可选 `chunks`/`assemblies`/`gameEntry`/`deleted`）组成。运行时挂载 `content/` 下全部 `*.icpak`（Web 端经 `content/packs.json` 列出），按 64 位 `buildTimestamp` 从高到低解析读取（新包覆盖旧包，`deleted` 墓碑阻断旧包命中，重复时间戳直接 fail-closed 报错）。
+不可变、自描述的合并资产包文件（`.icpak`）：由 40 字节固定小端包头（魔数 `ICPAK\0\0\x02`、正 64 位 `Int64` 构建时间戳 `buildTimestamp`、`Int64 payloadLength`、`Int32 tocLength`、`flags == 0`、`UInt32 headerCrc32` 与 `UInt32 fileCrc32`）、紧随包头的前置紧凑 UTF-8 JSON 资产目录（`icicle.contentPack@2`，含 `buildTimestamp`、`entries` [相对 `PayloadOffset` 的 0 基 `offset`/`length`]、`assets`、`ids`、可选 `chunks`/`assemblies`/`gameEntry`/`deleted`）以及按 SHA-256 字典序去重排列的原始载荷区组成。挂载时仅读取每个 `*.icpak` 的包头与前置资产列表并校验 `headerCrc32`（Web 端经 HTTP `Range` 拉取），绝不读取实际资产文件内容；完成全部包的列表汇总（高 64 位时间戳覆盖旧包、`deleted` 墓碑移除旧条目、重复时间戳 fail-closed 报错）生成单一 `ContentPackIndex` 汇总映射表后，引擎与游戏侧 API（`AssetStore` 与只读 `IHost.Files`）才在真正需要时按 O(1) 映射按需读取对应切片；整包完整性可通过流式 `fileCrc32` 校验。
 _Avoid_: Loose blobs, Mutable archive, CASC database
 
 **Asset Manifest**:
@@ -965,7 +965,7 @@ _Avoid_: Bundle, Pak, Catalog
 _Avoid_: Partial AOT, Mixed bundle
 
 **Patch Bundle**:
-由 `icicle patch` 离线产出的单个增量 **Content Pack** 文件（`patch-<timestamp>.icpak`），其 64 位 `buildTimestamp` 必须严格大于基线最高时间戳，仅收录新增/变更资产、客户程序集与 `deleted` 墓碑；放入 `content/` 后由 `ContentPackStore` 自动按时间戳高值覆盖加载（格式损坏或时间戳重复一律 fail-closed 报错，不自动降级）。
+由 `icicle patch` 离线产出的单个增量或选择性 **Content Pack** 文件（`patch-<timestamp>.icpak`）：既可基于 `--base` 做全工程或限定范围增量 diff（此时 64 位 `buildTimestamp` 必须严格大于基线最高时间戳），也可不带 `--base` 显式通过 `--asset <path|dir/>`、`--assembly <Name.dll>` 与 `--delete` 打包部分资产、完整编译程序集与 `deleted` 墓碑（代码严格以 `.dll` 程序集为单位，禁止按单个 `.cs` 文件打包）；放入 `content/` 后由 `ContentPackStore` 仅读包头汇总映射并按时间戳高值覆盖加载（CRC/格式损坏或时间戳重复一律 fail-closed 报错，不自动降级）。
 _Avoid_: Hotfix server, Auto-updater
 
 **Material Mapper**:

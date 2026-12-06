@@ -61,16 +61,29 @@ public static class GameLoader
         bool baked = true,
         CancellationToken cancellationToken = default)
     {
+        var opened = await OpenProjectWithPacksAsync(dir, baked, cancellationToken).ConfigureAwait(false);
+        if (opened is null)
+            return null;
+        opened.Value.PackSet?.Dispose();
+        return opened.Value.Project;
+    }
+
+    internal static async Task<(OpenedProject Project, ContentPackSet? PackSet)?> OpenProjectWithPacksAsync(
+        string dir,
+        bool baked = true,
+        CancellationToken cancellationToken = default)
+    {
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
             return null;
 
         var root = Path.GetFullPath(dir);
         var contentDir = Path.Combine(root, AssetManifest.ContentDirName);
+        ContentPackSet? packSet = null;
         Task<AssetManifest?> ReadPackedManifestAsync()
         {
             if (!baked || !ContentPackStore.HasPacks(contentDir))
                 return Task.FromResult<AssetManifest?>(null);
-            using var packSet = ContentPackSet.OpenDirectory(contentDir);
+            packSet = ContentPackSet.OpenDirectory(contentDir);
             return Task.FromResult<AssetManifest?>(packSet.MergedManifest);
         }
         Task<string> ReadAsync(string relative) => ReadProjectTextAsync(root, relative, cancellationToken);
@@ -80,7 +93,16 @@ public static class GameLoader
             return Task.FromResult<IEnumerable<(string Path, string Id)>>(scanner.Scan(authored));
         }
 
-        return await ProjectManifestCodec.OpenProjectAsync(root, ReadAsync, baked, IdsAsync, ReadPackedManifestAsync).ConfigureAwait(false);
+        try
+        {
+            var project = await ProjectManifestCodec.OpenProjectAsync(root, ReadAsync, baked, IdsAsync, ReadPackedManifestAsync).ConfigureAwait(false);
+            return (project, packSet);
+        }
+        catch
+        {
+            packSet?.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Resolves a Scene path (absolute or Project-relative) to its source or baked file path.</summary>

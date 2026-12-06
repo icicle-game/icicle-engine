@@ -28,13 +28,25 @@ public sealed class ContentPackTests
         Assert.False(ContentPack.TryParseBuildTimestamp(" 100", out _));
         Assert.False(ContentPack.TryParseBuildTimestamp("100.0", out _));
         Assert.False(ContentPack.TryParseBuildTimestamp("1.0.0", out _));
-        Assert.False(ContentPack.TryParseBuildTimestamp("9223372036854775808", out _)); // Int64 overflow
+        Assert.False(ContentPack.TryParseBuildTimestamp("9223372036854775808", out _));
         Assert.False(ContentPack.TryParseBuildTimestamp("", out _));
         Assert.Throws<FormatException>(() => ContentPack.ParseBuildTimestamp("0"));
     }
 
     [Fact]
-    public async Task WriteAndReadRoundTripsDeduplicatedEntriesAndFull64BitTimestampDeterministically()
+    public void StreamingCrc32MatchesOneShotCrc32()
+    {
+        var data = Encoding.UTF8.GetBytes("icicle-content-pack-crc32-streaming-check-0123456789");
+        var expected = PngCodec.ComputeCrc32(data);
+        uint crc = 0xffffffffu;
+        crc = PngCodec.UpdateCrc32(crc, data.AsSpan(0, 11));
+        crc = PngCodec.UpdateCrc32(crc, data.AsSpan(11, 0));
+        crc = PngCodec.UpdateCrc32(crc, data.AsSpan(11));
+        Assert.Equal(expected, ~crc);
+    }
+
+    [Fact]
+    public async Task WriteProducesFrontLoadedTocRelativeOffsetsAndValidCrc32()
     {
         var shared = "same-texture-bytes"u8.ToArray();
         var req = new ContentPackWriteRequest
@@ -62,20 +74,36 @@ public sealed class ContentPackTests
             GameEntry = new ContentGameEntry("Demo.Game.dll", "Demo.Game", "CreatePlugin"),
         };
 
+        // Sequential non-seekable write works because TOC lives at the front with 0-based payload offsets.
         using var ms1 = new MemoryStream();
         using var ms2 = new MemoryStream();
         var (h1, toc1) = await ContentPack.WriteAsync(ms1, req);
         _ = await ContentPack.WriteAsync(ms2, req);
 
-        // 64-byte aligned header preserves exact 64-bit timestamp (> 2^53) deterministically.
         var raw1 = ms1.ToArray();
-        Assert.Equal(64, ContentPack.HeaderSize);
+        Assert.Equal(40, ContentPack.HeaderSize);
+        Assert.Equal("ICPAK\0\0\x02"u8.ToArray(), raw1[..8]);
         Assert.Equal(TsHigh64, h1.BuildTimestamp);
         Assert.Equal(TsHigh64, BinaryPrimitives.ReadInt64LittleEndian(raw1.AsSpan(8, 8)));
+        Assert.Equal(ContentPack.HeaderSize + h1.TocLength, h1.PayloadOffset);
+        Assert.Equal(h1.PayloadOffset + h1.PayloadLength, raw1.Length);
         Assert.Equal(raw1, ms2.ToArray());
-        // 4 unique blobs: shared (a+b deduped), empty, chunk, dll.
+
+        // TOC JSON sits immediately after the 40-byte fixed header and starts with '{'.
+        Assert.Equal((byte)'{', raw1[ContentPack.HeaderSize]);
+        Assert.Equal((byte)'}', raw1[h1.PayloadOffset - 1]);
+
+        // 4 unique blobs: shared (a+b deduped), empty, chunk, dll; offsets are 0-based relative to PayloadOffset.
         Assert.Equal(4, toc1.Entries.Count);
         Assert.Equal(toc1.Assets["Assets/a.txt"], toc1.Assets["Assets/b.txt"]);
+        Assert.Contains(toc1.Entries.Values, static s => s.Offset == 0);
+        Assert.All(toc1.Entries.Values, s => Assert.True(s.Offset >= 0 && s.Offset + s.Length <= h1.PayloadLength));
+
+        // Streaming whole-file CRC-32 passes on untouched archive.
+        ms1.Position = 0;
+        var verifiedHeader = await ContentPack.VerifyFileCrc32Async(ms1);
+        Assert.Equal(h1.FileCrc32, verifiedHeader.FileCrc32);
+        Assert.Equal(h1.HeaderCrc32, verifiedHeader.HeaderCrc32);
 
         var layer = ContentPack.ParseFromMemory(raw1);
         Assert.Equal(TsHigh64, layer.Toc.BuildTimestamp);
@@ -90,11 +118,16 @@ public sealed class ContentPackTests
         using var badStream = new MemoryStream();
         await Assert.ThrowsAsync<FormatException>(() => ContentPack.WriteAsync(badStream, req with { BuildTimestamp = 0 }));
         await Assert.ThrowsAsync<FormatException>(() => ContentPack.WriteAsync(badStream, req with { BuildTimestamp = -5 }));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@1","buildTimestamp":"123","entries":{},"assets":{},"ids":{}}"""));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@1","buildTimestamp":123.5,"entries":{},"assets":{},"ids":{}}"""));
-        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@1","buildTimestamp":0,"entries":{},"assets":{},"ids":{}}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":"123","entries":{},"assets":{},"ids":{}}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":123.5,"entries":{},"assets":{},"ids":{}}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":0,"entries":{},"assets":{},"ids":{}}"""));
 
-        // Corrupt header timestamp, flags, or TOC bytes fail closed.
+        // Legacy v1 magic fails closed.
+        var v1Magic = (byte[])raw1.Clone();
+        v1Magic[7] = 1;
+        Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(v1Magic));
+
+        // Corrupt header timestamp, flags, or front-loaded TOC byte fails HeaderCrc32 check.
         var badHeaderTs = (byte[])raw1.Clone();
         BinaryPrimitives.WriteInt64LittleEndian(badHeaderTs.AsSpan(8, 8), TsHigh64 + 1);
         Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(badHeaderTs));
@@ -108,21 +141,44 @@ public sealed class ContentPackTests
         Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(badFlags));
 
         var badToc = (byte[])raw1.Clone();
-        badToc[^2] ^= 0x01;
+        badToc[ContentPack.HeaderSize + 5] ^= 0x01;
         Assert.Throws<InvalidDataException>(() => ContentPack.ParseFromMemory(badToc));
+
+        // Corrupt payload byte leaves header mount fast, but whole-file CRC-32 fails closed.
+        var badPayload = (byte[])raw1.Clone();
+        badPayload[h1.PayloadOffset] ^= 0x80;
+        using var badPayloadStream = new MemoryStream(badPayload);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPack.VerifyFileCrc32Async(badPayloadStream));
+
+        // Trailing garbage byte fails length / file CRC check.
+        var trailing = new byte[raw1.Length + 1];
+        raw1.CopyTo(trailing, 0);
+        using var trailingStream = new MemoryStream(trailing);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPack.VerifyFileCrc32Async(trailingStream));
     }
 
     [Fact]
-    public async Task LayeredPackAssetSourceOverridesOlderTimestampsHonorsTombstonesAndRejectsDuplicates()
+    public async Task ContentPackIndexMergesHeadersWithoutReadingPayloadsAndOnlyReadsWinningSliceOnDemand()
     {
-        static async Task<ContentPackLayer> MakePack(ContentPackWriteRequest req)
+        var readCalls = new List<(long Timestamp, ContentPackSlice Slice)>();
+
+        async Task<ContentPackLayer> MakeTrackedPack(ContentPackWriteRequest req)
         {
             using var ms = new MemoryStream();
-            await ContentPack.WriteAsync(ms, req);
-            return ContentPack.ParseFromMemory(ms.ToArray());
+            var (header, _) = await ContentPack.WriteAsync(ms, req);
+            var raw = ms.ToArray();
+            var toc = ContentPack.VerifyAndParseToc(header, raw.AsSpan(ContentPack.HeaderSize, header.TocLength));
+            return new ContentPackLayer(toc, (slice, _) =>
+            {
+                readCalls.Add((toc.BuildTimestamp, slice));
+                if (slice.Length == 0)
+                    return Task.FromResult(Array.Empty<byte>());
+                var start = checked((int)(header.PayloadOffset + slice.Offset));
+                return Task.FromResult(raw.AsSpan(start, checked((int)slice.Length)).ToArray());
+            });
         }
 
-        var p1 = await MakePack(new ContentPackWriteRequest
+        var p1 = await MakeTrackedPack(new ContentPackWriteRequest
         {
             BuildTimestamp = TsBase,
             Assets = new Dictionary<string, byte[]>
@@ -131,6 +187,7 @@ public sealed class ContentPackTests
                 ["Assets/mod.txt"] = "v1-mod"u8.ToArray(),
                 ["Assets/del.txt"] = "v1-del"u8.ToArray(),
                 ["Assets/readd.txt"] = "v1-readd"u8.ToArray(),
+                ["Assets/unused.txt"] = "never-read"u8.ToArray(),
             },
             Ids = new Dictionary<string, string>
             {
@@ -146,7 +203,7 @@ public sealed class ContentPackTests
             GameEntry = new ContentGameEntry("Game.dll", "Game", "CreatePlugin"),
         });
 
-        var p2 = await MakePack(new ContentPackWriteRequest
+        var p2 = await MakeTrackedPack(new ContentPackWriteRequest
         {
             BuildTimestamp = TsMid,
             Assets = new Dictionary<string, byte[]>
@@ -161,8 +218,7 @@ public sealed class ContentPackTests
             Deleted = ["Assets/del.txt", "Assets/readd.txt", "Old.dll"],
         });
 
-        // Distinct by +1 above 2^53 to verify exact Int64 comparison (no double rounding).
-        var p3 = await MakePack(new ContentPackWriteRequest
+        var p3 = await MakeTrackedPack(new ContentPackWriteRequest
         {
             BuildTimestamp = TsHigh64,
             Assets = new Dictionary<string, byte[]>
@@ -175,7 +231,7 @@ public sealed class ContentPackTests
                 ["Game.dll"] = [1, 0, 2],
             },
         });
-        var p4 = await MakePack(new ContentPackWriteRequest
+        var p4 = await MakeTrackedPack(new ContentPackWriteRequest
         {
             BuildTimestamp = long.MaxValue,
             Assets = new Dictionary<string, byte[]>
@@ -184,33 +240,55 @@ public sealed class ContentPackTests
             },
         });
 
-        // Deliberately pass unsorted order: highest 64-bit timestamp must still win.
-        var src = new LayeredPackAssetSource("icicle.content", "Assets/", [p2, p4, p1, p3]);
-        Assert.Equal(long.MaxValue, src.HighestBuildTimestamp);
-        Assert.Equal("v1-keep", Encoding.UTF8.GetString(await src.ReadAsync("keep.txt")));
-        Assert.Equal("v4-max-int64", Encoding.UTF8.GetString(await src.ReadAsync("mod.txt")));
-        Assert.Equal("v2-new", Encoding.UTF8.GetString(await src.ReadAsync("new.txt")));
-        Assert.Equal("v3-readd", Encoding.UTF8.GetString(await src.ReadAsync("readd.txt")));
-        await Assert.ThrowsAsync<NotFoundError>(() => src.ReadAsync("del.txt"));
+        // Build unified merged mapping table from unsorted layers, create sources & host files, list files & scan IDs.
+        var index = ContentPackIndex.Build([p2, p4, p1, p3]);
+        var src = new LayeredPackAssetSource("icicle.content", "Assets/", index);
+        var hostFiles = new ContentPackHostFiles(index);
 
-        Assert.Equal(["keep.txt", "mod.txt", "new.txt", "readd.txt"], await src.ListAsync());
+        Assert.Equal([TsBase, TsMid, TsHigh64, long.MaxValue], index.BuildTimestamps);
+        Assert.Equal(long.MaxValue, index.HighestBuildTimestamp);
+        Assert.Equal(long.MaxValue, src.HighestBuildTimestamp);
+        Assert.True(index.ContainsAsset("Assets/mod.txt"));
+        Assert.False(index.ContainsAsset("Assets/del.txt"));
+        Assert.Equal(["keep.txt", "mod.txt", "new.txt", "readd.txt", "unused.txt"], await src.ListAsync());
+        Assert.Equal(["keep.txt", "mod.txt", "new.txt", "readd.txt", "unused.txt"], await hostFiles.ListAsync("Assets"));
         var ids = src.GetIds([]).OrderBy(static x => x.Path, StringComparer.Ordinal).ToArray();
         Assert.Equal([("keep.txt", "idkeep0001"), ("mod.txt", "idmod00001"), ("new.txt", "idnew00002")], ids);
 
-        // MergeToManifest merges assemblies & tombstones consistently.
-        var merged = ContentPackToc.MergeToManifest([p3.Toc, p1.Toc, p2.Toc]);
-        Assert.Single(merged.Assemblies!);
-        Assert.Equal(p3.Toc.Assemblies!["Game.dll"], merged.Assemblies!["Game.dll"].Sha256);
-        Assert.False(merged.Assets.ContainsKey("Assets/del.txt"));
-        Assert.Equal(p3.Toc.Assets["Assets/readd.txt"], merged.Assets["Assets/readd.txt"]);
+        // ZERO payload bytes read before an asset is actually requested!
+        Assert.Empty(readCalls);
 
-        // Duplicate timestamps fail closed (no silent tie-breaking).
-        var dup = await MakePack(new ContentPackWriteRequest
+        // Reading overridden asset hits ONLY the winning highest-timestamp pack (never p1/p2/p3).
+        Assert.Equal("v4-max-int64", Encoding.UTF8.GetString(await src.ReadAsync("mod.txt")));
+        Assert.Single(readCalls);
+        Assert.Equal(long.MaxValue, readCalls[0].Timestamp);
+
+        // ContentPackHostFiles uses the exact same merged mapping table on demand and rejects writes.
+        Assert.Equal("v1-keep", Encoding.UTF8.GetString(await hostFiles.ReadAsync("Assets/keep.txt")));
+        Assert.Equal("v2-new", Encoding.UTF8.GetString(await src.ReadAsync("new.txt")));
+        Assert.Equal("v3-readd", Encoding.UTF8.GetString(await src.ReadAsync("readd.txt")));
+        await Assert.ThrowsAsync<NotFoundError>(() => src.ReadAsync("del.txt"));
+        await Assert.ThrowsAsync<NotFoundError>(() => hostFiles.ReadAsync("Assets/del.txt"));
+        await Assert.ThrowsAsync<NotSupportedException>(() => hostFiles.WriteAsync("Assets/x.txt", new byte[1]));
+
+        // Only the 4 explicitly requested assets triggered slice reads (unused.txt & overridden versions never read).
+        Assert.Equal(4, readCalls.Count);
+
+        // ReadAllAssembliesAsync reads only the winning assembly from p3 (never p1's old Game.dll or deleted Old.dll).
+        readCalls.Clear();
+        var asms = await index.ReadAllAssembliesAsync();
+        Assert.Single(asms);
+        Assert.Equal(new byte[] { 1, 0, 2 }, asms["Game.dll"]);
+        Assert.Single(readCalls);
+        Assert.Equal(TsHigh64, readCalls[0].Timestamp);
+
+        // Duplicate timestamps fail closed.
+        var dup = await MakeTrackedPack(new ContentPackWriteRequest
         {
             BuildTimestamp = TsMid,
             Assets = new Dictionary<string, byte[]>(),
         });
-        Assert.Throws<InvalidDataException>(() => new LayeredPackAssetSource("icicle.content", "Assets/", [p1, p2, dup]));
+        Assert.Throws<InvalidDataException>(() => ContentPackIndex.Build([p1, p2, dup]));
         Assert.Throws<InvalidDataException>(() => ContentPackToc.MergeToManifest([p2.Toc, dup.Toc]));
     }
 
@@ -227,7 +305,9 @@ public sealed class ContentPackTests
         Assert.False(ContentPack.IsSafePackFileName("base-1.icpak\n"));
         var sha = new string('a', 64);
         Assert.Throws<FormatException>(() => ContentPackToc.Parse(
-            $"{{\"format\":\"icicle.contentPack@1\",\"buildTimestamp\":1,\"entries\":{{\"{sha}\":{{\"offset\":9223372036854775800,\"length\":100}}}},\"assets\":{{}},\"ids\":{{}}}}"));
+            $"{{\"format\":\"icicle.contentPack@2\",\"buildTimestamp\":1,\"entries\":{{\"{sha}\":{{\"offset\":9223372036854775800,\"length\":100}}}},\"assets\":{{}},\"ids\":{{}}}}"));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse(
+            $"{{\"format\":\"icicle.contentPack@2\",\"buildTimestamp\":1,\"entries\":{{\"{sha}\":{{\"offset\":-1,\"length\":1}}}},\"assets\":{{}},\"ids\":{{}}}}"));
     }
 
     [Fact]

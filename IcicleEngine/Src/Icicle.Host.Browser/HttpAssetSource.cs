@@ -35,6 +35,34 @@ public static class HttpFileFetcher
         return result.Bytes;
     }
 
+    public static async Task<BrowserFetchResult> FetchRangeAsync(
+        IBrowserBridge bridge,
+        string url,
+        string path,
+        long start,
+        long endInclusive,
+        bool noStore = false,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(bridge);
+        var result = await bridge.FetchRangeAsync(url, start, endInclusive, noStore, cancellationToken).ConfigureAwait(false);
+        if (result.Status is not (200 or 206))
+        {
+            var detail = string.IsNullOrEmpty(result.StatusText)
+                ? result.Status.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : $"{result.Status} {result.StatusText}";
+            var msg = $"\"{path}\" range {start}-{endInclusive} could not be fetched: {detail}";
+            if (result.Status == 404) throw new NotFoundError(msg);
+            throw new IOException(msg);
+        }
+        if (!IsHtmlPath(path) &&
+            result.ContentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new NotFoundError($"\"{path}\" could not be fetched: the server sent an HTML page");
+        }
+        return result;
+    }
+
     public static string BuildProjectFileUrl(string rootUrl, string relativePath, bool rawQuery = true)
     {
         ValidateInsideProject(relativePath);
@@ -210,27 +238,23 @@ public sealed class HttpAssetSource : IAssetSource
 }
 
 /// <summary>
-/// Loads <c>content/packs.json</c> and every listed versioned <c>.icpak</c> archive over HTTP,
-/// building <see cref="LayeredPackAssetSource"/> mounts where higher versions override lower ones.
+/// Loads <c>content/packs.json</c> and fetches ONLY the 40-byte fixed header and front-loaded TOC
+/// of each listed <c>.icpak</c> archive via HTTP <c>Range</c> requests, merging them into one
+/// <see cref="ContentPackIndex"/> before fetching individual asset payload slices on demand.
 /// </summary>
 public sealed class BrowserContentAssets
 {
-    private readonly ContentPackLayer[] _layers;
-
     public BrowserContentAssets(string rootUrl, IReadOnlyList<ContentPackLayer> layers)
     {
         ArgumentNullException.ThrowIfNull(layers);
-        if (layers.Count == 0)
-            throw new InvalidDataException("At least one content pack is required.");
         RootUrl = HttpFileFetcher.EnsureTrailingSlash(rootUrl);
-        _layers = layers.OrderBy(static l => l.Toc.BuildTimestamp).ToArray();
-        Manifest = ContentPackToc.MergeToManifest(_layers.Select(static l => l.Toc).ToArray());
-        HighestBuildTimestamp = _layers[^1].Toc.BuildTimestamp;
+        Index = ContentPackIndex.Build(layers);
     }
 
     public string RootUrl { get; }
-    public AssetManifest Manifest { get; }
-    public long HighestBuildTimestamp { get; }
+    public ContentPackIndex Index { get; }
+    public AssetManifest Manifest => Index.MergedManifest;
+    public long HighestBuildTimestamp => Index.HighestBuildTimestamp;
 
     public static async Task<BrowserContentAssets> LoadAsync(
         IBrowserBridge bridge,
@@ -254,19 +278,87 @@ public sealed class BrowserContentAssets
         {
             var packName = packNames[i];
             var url = HttpFileFetcher.BuildProjectFileUrl(contentBaseUrl, packName, rawQuery: false);
-            var bytes = await HttpFileFetcher.FetchAsync(
-                bridge,
-                url,
-                $"{AssetManifest.ContentDirName}/{packName}",
-                noStore: false,
-                cancellationToken).ConfigureAwait(false);
-            layers[i] = ContentPack.ParseFromMemory(bytes);
+            var rel = $"{AssetManifest.ContentDirName}/{packName}";
+            layers[i] = await LoadPackLayerAsync(bridge, url, rel, cancellationToken).ConfigureAwait(false);
         }
         return new BrowserContentAssets(normalized, layers);
     }
 
+    private static async Task<ContentPackLayer> LoadPackLayerAsync(
+        IBrowserBridge bridge,
+        string url,
+        string relPath,
+        CancellationToken cancellationToken)
+    {
+        var headRes = await HttpFileFetcher.FetchRangeAsync(
+            bridge,
+            url,
+            relPath,
+            0,
+            ContentPack.HeaderSize - 1,
+            noStore: false,
+            cancellationToken).ConfigureAwait(false);
+        if (headRes.Status == 200)
+            return ContentPack.ParseFromMemory(headRes.Bytes);
+        if (headRes.Bytes.Length != ContentPack.HeaderSize)
+            throw new InvalidDataException($"Content pack \"{relPath}\" header range length mismatch ({headRes.Bytes.Length} != {ContentPack.HeaderSize}).");
+
+        var header = ContentPack.ParseHeader(headRes.Bytes);
+        var tocEnd = checked((long)ContentPack.HeaderSize + header.TocLength - 1);
+        var tocRes = await HttpFileFetcher.FetchRangeAsync(
+            bridge,
+            url,
+            relPath,
+            ContentPack.HeaderSize,
+            tocEnd,
+            noStore: false,
+            cancellationToken).ConfigureAwait(false);
+        if (tocRes.Status == 200)
+            return ContentPack.ParseFromMemory(tocRes.Bytes);
+        if (tocRes.Bytes.Length != header.TocLength)
+            throw new InvalidDataException($"Content pack \"{relPath}\" TOC range length mismatch ({tocRes.Bytes.Length} != {header.TocLength}).");
+
+        var toc = ContentPack.VerifyAndParseToc(header, tocRes.Bytes);
+        var payloadOffset = header.PayloadOffset;
+        byte[]? cachedFull = null;
+
+        return new ContentPackLayer(
+            toc,
+            async (slice, ct) =>
+            {
+                if (slice.Offset < 0 || slice.Length < 0 || checked(slice.Offset + slice.Length) > header.PayloadLength)
+                    throw new InvalidDataException($"Content pack \"{relPath}\" slice ({slice.Offset}, {slice.Length}) is out of bounds.");
+                var start = checked(payloadOffset + slice.Offset);
+                var len = checked((int)slice.Length);
+                if (cachedFull is { } full)
+                    return full.AsSpan(checked((int)start), len).ToArray();
+
+                var end = checked(start + slice.Length - 1);
+                var sliceRes = await HttpFileFetcher.FetchRangeAsync(
+                    bridge,
+                    url,
+                    relPath,
+                    start,
+                    end,
+                    noStore: false,
+                    ct).ConfigureAwait(false);
+                if (sliceRes.Status == 200)
+                {
+                    if (sliceRes.Bytes.LongLength != header.TotalLength)
+                        throw new InvalidDataException($"Content pack \"{relPath}\" full response size mismatch.");
+                    cachedFull = sliceRes.Bytes;
+                    return sliceRes.Bytes.AsSpan(checked((int)start), len).ToArray();
+                }
+                if (sliceRes.Bytes.Length != len)
+                    throw new InvalidDataException($"Content pack \"{relPath}\" slice range length mismatch ({sliceRes.Bytes.Length} != {len}).");
+                return sliceRes.Bytes;
+            });
+    }
+
     public LayeredPackAssetSource CreateSource(string id, string prefix) =>
-        new(id, prefix, _layers);
+        new(id, prefix, Index);
+
+    public ContentPackHostFiles CreateHostFiles() => new(Index);
 
     public IReadOnlyList<LayeredPackAssetSource> CreateProjectSources(string assetsDir = "assets", string codeDir = "src") =>
     [

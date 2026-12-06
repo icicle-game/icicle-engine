@@ -132,14 +132,29 @@ public sealed class EditorCliTests : IDisposable
             Bake: true,
             Profile: "aot",
             Threads: true,
-            IncludeFonts: true));
+            IncludeFonts: true,
+            Timestamp: 4000L));
 
+        Assert.Equal(4000L, res.BuildTimestamp);
         Assert.Contains("<RunAOTCompilation>true</RunAOTCompilation>", capturedCsproj!);
         Assert.Contains("<WasmStripILAfterAOT>true</WasmStripILAfterAOT>", capturedCsproj!);
         Assert.Contains("<WasmEnableThreads>true</WasmEnableThreads>", capturedCsproj!);
         Assert.Contains("BuiltInFonts.Register();", capturedProgram!);
         Assert.True(File.Exists(Path.Combine(res.OutputDir, "worker.js")));
         Assert.True(File.Exists(Path.Combine(res.OutputDir, "icicle-text.wasm")));
+
+        Assert.True(session.SupportsPatch);
+        var patchDir = Path.Combine(_tempRoot, "patch-out");
+        var patchRes = await session.PatchAsync(new PatchProjectRequest(
+            OutPath: patchDir,
+            Assets: ["assets/scenes/main.scene"],
+            Timestamp: 5000L));
+        Assert.Equal(5000L, patchRes.BuildTimestamp);
+        Assert.True(File.Exists(patchRes.PackPath));
+        await Assert.ThrowsAsync<IcicleError>(() => session.PatchAsync(new PatchProjectRequest(
+            OutPath: patchDir,
+            Assets: ["src/Game.cs"],
+            Timestamp: 6000L)));
 
         var badWebSplit = await Assert.ThrowsAsync<IcicleError>(() => session.PublishAsync(new PublishProjectRequest(
             Editor.PublishTarget.Web,
@@ -157,7 +172,7 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public async Task EditorServeExposesEditorAndMainRpcsWith200CommandsAndCleansEndpointOnClose()
+    public async Task EditorServeExposesEditorAndMainRpcsWith201CommandsAndCleansEndpointOnClose()
     {
         var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");
         Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", "1");
@@ -220,7 +235,7 @@ public sealed class EditorCliTests : IDisposable
             Assert.NotNull(mainInfo);
 
             var commands = (await editorClient.CallAsync("editor.commands", new JsonObject()))!.AsArray();
-            Assert.Equal(200, commands.Count);
+            Assert.Equal(201, commands.Count);
 
             var state = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
             Assert.Equal("glacier", state["theme"]!.AsObject()["active"]!.GetValue<string>());

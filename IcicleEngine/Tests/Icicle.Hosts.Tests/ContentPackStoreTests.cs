@@ -157,8 +157,13 @@ public sealed class ContentPackStoreTests : IDisposable
             Assert.Equal(ts3, open3.HighestBuildTimestamp);
             Assert.Equal("game-v3", open3.Game.Name);
             Assert.Equal("hello-v3", Encoding.UTF8.GetString(await open3.PrimarySource.ReadAsync("msg.txt")));
+            Assert.Equal("hello-v3", Encoding.UTF8.GetString(await open3.HostFiles.ReadAsync("Assets/msg.txt")));
+            Assert.Equal(["Scenes/main.scene", "msg.txt"], await open3.HostFiles.ListAsync("Assets"));
             Assert.Equal("scene-v2", (await open3.ReadSceneAsync())!["name"]?.GetValue<string>());
             await Assert.ThrowsAsync<NotFoundError>(() => open3.PrimarySource.ReadAsync("old.txt"));
+            await Assert.ThrowsAsync<NotFoundError>(() => open3.HostFiles.ReadAsync("Assets/old.txt"));
+            await Assert.ThrowsAsync<NotSupportedException>(() => open3.HostFiles.WriteAsync("Assets/new.txt", new byte[1]));
+            await open3.VerifyAllFilesCrc32Async();
         }
 
         // Duplicate build timestamp inside content/ fails closed.
@@ -171,11 +176,14 @@ public sealed class ContentPackStoreTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(bundleDir));
         File.Delete(dupPath);
 
-        // Out-of-bounds ReadSliceAsync fails closed.
+        // Out-of-bounds ReadSliceAsync fails closed (0-based relative to PayloadOffset).
         using (var direct = OpenedContentPack.Open(basePackPath))
         {
+            await direct.VerifyFileCrc32Async();
             await Assert.ThrowsAsync<InvalidDataException>(() =>
-                direct.ReadSliceAsync(new ContentPackSlice(direct.Header.TocOffset, 16)));
+                direct.ReadSliceAsync(new ContentPackSlice(direct.Header.PayloadLength, 16)));
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                direct.ReadSliceAsync(new ContentPackSlice(-1, 4)));
         }
 
         // OpenPath supports bundle root, content directory, and single .icpak file.
@@ -183,6 +191,27 @@ public sealed class ContentPackStoreTests : IDisposable
             Assert.Equal([ts1, ts2, ts3], fromRoot.BuildTimestamps);
         using (var fromFile = ContentPackSet.OpenPath(basePackPath))
             Assert.Equal([ts1], fromFile.BuildTimestamps);
+
+        // NativeHost.WriteImageAsync still writes PNG output when Host.Files is read-only ContentPackHostFiles.
+        using (var packSet = ContentPackSet.OpenDirectory(contentDir))
+        {
+            var host = new NativeHost(new NativeHostOptions { Root = bundleDir, Files = packSet.CreateHostFiles() });
+            var shot = Path.Combine(_tempRoot, "shot.png");
+            await host.WriteImageAsync(shot, new RgbaImage(1, 1, [255, 0, 0, 255]));
+            Assert.True(File.Exists(shot));
+        }
+
+        // Flipping a payload byte in an overridden base pack leaves lazy header mount and winning read unaffected,
+        // while streaming VerifyAllFilesCrc32Async fails closed.
+        var baseBytes = await File.ReadAllBytesAsync(basePackPath);
+        using (var before = OpenedContentPack.Open(basePackPath))
+            baseBytes[before.Header.PayloadOffset] ^= 0xFF;
+        await File.WriteAllBytesAsync(basePackPath, baseBytes);
+        using (var afterCorrupt = await ContentPackStore.OpenSplitBundleAsync(bundleDir))
+        {
+            Assert.Equal("hello-v3", Encoding.UTF8.GetString(await afterCorrupt.HostFiles.ReadAsync("Assets/msg.txt")));
+            await Assert.ThrowsAsync<InvalidDataException>(() => afterCorrupt.VerifyAllFilesCrc32Async());
+        }
     }
 
     [Fact]
@@ -202,5 +231,153 @@ public sealed class ContentPackStoreTests : IDisposable
         });
 
         await Assert.ThrowsAsync<BadImageFormatException>(() => ContentPackStore.OpenSplitBundleAsync(badBundle));
+    }
+
+    [Fact]
+    public async Task HeadlessBakedGamePluginReadsMergedIndexThroughBothAssetStoreAndHostFiles()
+    {
+        var projDir = Path.Combine(_tempRoot, "baked-game");
+        var contentDir = Path.Combine(projDir, AssetManifest.ContentDirName);
+        Directory.CreateDirectory(contentDir);
+        await File.WriteAllTextAsync(Path.Combine(projDir, ProjectManifestCodec.FileName), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+            """);
+        await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, "base-1000.icpak"), new ContentPackWriteRequest
+        {
+            BuildTimestamp = 1000L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["Assets/data.txt"] = "old-value"u8.ToArray(),
+                ["Assets/gone.txt"] = "removed"u8.ToArray(),
+            },
+        });
+        await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, "patch-2000.icpak"), new ContentPackWriteRequest
+        {
+            BuildTimestamp = 2000L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["Assets/data.txt"] = "new-value"u8.ToArray(),
+            },
+            Deleted = ["Assets/gone.txt"],
+        });
+
+        string? fromHostFiles = null;
+        string? fromAssets = null;
+        IReadOnlyList<string>? listed = null;
+        var isPackHostFiles = false;
+        var game = new PluginDefinition(
+            "test.lazy",
+            start: async (ctx, _, ct) =>
+            {
+                isPackHostFiles = ctx.Host.Files is ContentPackHostFiles;
+                listed = await ctx.Host.Files!.ListAsync("Assets", ct);
+                fromHostFiles = Encoding.UTF8.GetString(await ctx.Host.Files.ReadAsync("Assets/data.txt", ct));
+                fromAssets = Encoding.UTF8.GetString(await AssetStore.Of(ctx.World)!.ReadFileAsync("Assets/data.txt", ct));
+                await Assert.ThrowsAsync<NotFoundError>(() => ctx.Host.Files!.ReadAsync("Assets/gone.txt", ct));
+            });
+
+        var (app, rev, _) = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        {
+            GamePath = projDir,
+            GamePlugin = game,
+            Baked = true,
+        }, CancellationToken.None);
+        try
+        {
+            Assert.True(isPackHostFiles);
+            Assert.Equal(["data.txt"], listed);
+            Assert.Equal("new-value", fromHostFiles);
+            Assert.Equal("new-value", fromAssets);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            rev?.Unload();
+        }
+    }
+
+    [Fact]
+    public async Task HeadlessRunnerDisposesPackSetOnCanceledStartAndExcludedContentAndAppHostClearsKeptFiles()
+    {
+        var projDir = Path.Combine(_tempRoot, "lifecycle-baked");
+        var contentDir = Path.Combine(projDir, AssetManifest.ContentDirName);
+        Directory.CreateDirectory(contentDir);
+        await File.WriteAllTextAsync(Path.Combine(projDir, ProjectManifestCodec.FileName), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+            """);
+        await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, "base-1000.icpak"), new ContentPackWriteRequest
+        {
+            BuildTimestamp = 1000L,
+            Assets = new Dictionary<string, byte[]> { ["Assets/data.txt"] = "payload"u8.ToArray() },
+        });
+
+        // 1. Canceled StartAsync before icicle.content starts must dispose packSet.
+        using var cts = new CancellationTokenSource();
+        IHostFiles? canceledFiles = null;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        {
+            GamePath = projDir,
+            GamePlugin = new PluginDefinition("test.noop"),
+            Baked = true,
+            WrapHost = h =>
+            {
+                canceledFiles = h.Files;
+                cts.Cancel();
+                return h;
+            },
+        }, cts.Token));
+        Assert.IsType<ContentPackHostFiles>(canceledFiles);
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => canceledFiles!.ReadAsync("Assets/data.txt"));
+
+        // 2. Excluding icicle.content via Without must not attach or leak ContentPackHostFiles.
+        IHostFiles? excludedFiles = null;
+        var (excludedApp, excludedRev, _) = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        {
+            GamePath = projDir,
+            GamePlugin = new PluginDefinition("test.noop"),
+            Baked = true,
+            Without = [ContentDirectoryPlugin.PluginName],
+            WrapHost = h => { excludedFiles = h.Files; return h; },
+        }, CancellationToken.None);
+        await excludedApp.DisposeAsync();
+        excludedRev?.Unload();
+        Assert.IsNotType<ContentPackHostFiles>(excludedFiles);
+
+        // 3. NativeAppHost switching projects must not carry over an initial custom Files instance.
+        var looseProj = Path.Combine(_tempRoot, "lifecycle-loose");
+        Directory.CreateDirectory(Path.Combine(looseProj, "Assets"));
+        Directory.CreateDirectory(Path.Combine(looseProj, "Src"));
+        await File.WriteAllTextAsync(Path.Combine(looseProj, ProjectManifestCodec.FileName), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+            """);
+        await File.WriteAllTextAsync(Path.Combine(looseProj, "Src", "Game.cs"), """
+            using Icicle.Core;
+            public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition("test.loose"); }
+            """);
+        using var initialSet = ContentPackSet.OpenDirectory(contentDir);
+        var initialFiles = initialSet.CreateHostFiles();
+        IHostFiles? latestFiles = null;
+        await using var appHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs
+            {
+                Files = initialFiles,
+                WrapHost = h => { latestFiles = h.Files; return h; },
+            },
+        });
+        await appHost.OpenProjectAsync(looseProj);
+        Assert.NotNull(latestFiles);
+        Assert.NotSame(initialFiles, latestFiles);
     }
 }

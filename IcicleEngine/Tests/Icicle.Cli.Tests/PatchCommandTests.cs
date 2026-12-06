@@ -215,6 +215,128 @@ public sealed class PatchCommandTests : IDisposable
         Assert.Null(uidOpened.Toc.Deleted);
     }
 
+    [Fact]
+    public async Task SelectivePackSupportsAssetsAssembliesAndDeletesWithoutBaseAndRejectsCsSourceFiles()
+    {
+        var projDir = CreateProject("selective-proj");
+        Directory.CreateDirectory(Path.Combine(projDir, "Assets", "UI"));
+        await File.WriteAllBytesAsync(Path.Combine(projDir, "Assets", "UI", "hud.txt"), "hud-v1"u8.ToArray());
+        await File.WriteAllBytesAsync(Path.Combine(projDir, "Assets", "UI", "icon.txt"), "icon-v1"u8.ToArray());
+
+        var gameDll = ReadSampleDll(typeof(PluginDefinition).Assembly);
+        var sharedDll = ReadSampleDll(typeof(Icicle.IO.RootFs).Assembly);
+        var buildInvoked = 0;
+        PublishProcessRunner runner = async (_, args, _, ct) =>
+        {
+            buildInvoked++;
+            var outDir = args[args.ToList().IndexOf("-o") + 1];
+            Directory.CreateDirectory(outDir);
+            await File.WriteAllBytesAsync(Path.Combine(outDir, "Demo.Game.dll"), gameDll, ct);
+            await File.WriteAllBytesAsync(Path.Combine(outDir, "Demo.Shared.dll"), sharedDll, ct);
+            return new PublishProcessResult(0, "ok", string.Empty);
+        };
+        var cliOpts = new CliAppOptions { ProcessRunner = runner };
+
+        // 1. Asset-only selective pack (no --base) skips dotnet build and packs ONLY selected file/folder.
+        var assetPack = Path.Combine(_tempRoot, "sel-assets.icpak");
+        var (rc1, _, err1) = await RunCliAsync(
+            ["patch", projDir, "--out", assetPack, "--timestamp", "5000", "--asset", "Assets/UI/", "--asset", "Assets/msg.txt"],
+            cliOpts);
+        Assert.Equal(0, rc1);
+        Assert.Equal(string.Empty, err1);
+        Assert.Equal(0, buildInvoked);
+        using (var opened = OpenedContentPack.Open(assetPack))
+        {
+            await opened.VerifyFileCrc32Async();
+            Assert.Equal(["Assets/UI/hud.txt", "Assets/UI/icon.txt", "Assets/msg.txt"], opened.Toc.Assets.Keys.OrderBy(static k => k, StringComparer.Ordinal).ToArray());
+            Assert.Null(opened.Toc.Assemblies);
+        }
+
+        // 2. Assembly-only selective pack (no --base) packs ONLY the chosen .dll (never .cs files or assets).
+        var asmPack = Path.Combine(_tempRoot, "sel-asm.icpak");
+        var (rc2, _, err2) = await RunCliAsync(
+            ["patch", projDir, "--out", asmPack, "--timestamp", "6000", "--name", "Demo", "--assembly", "Demo.Shared.dll"],
+            cliOpts);
+        Assert.Equal(0, rc2);
+        Assert.Equal(string.Empty, err2);
+        Assert.Equal(1, buildInvoked);
+        using (var opened = OpenedContentPack.Open(asmPack))
+        {
+            Assert.Empty(opened.Toc.Assets);
+            Assert.Equal(["Demo.Shared.dll"], opened.Toc.Assemblies!.Keys.ToArray());
+            Assert.Null(opened.Toc.GameEntry);
+        }
+
+        // 3. Explicit --delete tombstone pack (no --base) skips both asset collection and dotnet build.
+        var delPack = Path.Combine(_tempRoot, "sel-del.icpak");
+        var (rc3, _, err3) = await RunCliAsync(
+            ["patch", projDir, "--out", delPack, "--timestamp", "7000", "--delete", "Assets/old.txt", "--delete", "Demo.Legacy.dll"],
+            cliOpts);
+        Assert.Equal(0, rc3);
+        Assert.Equal(string.Empty, err3);
+        Assert.Equal(1, buildInvoked);
+        using (var opened = OpenedContentPack.Open(delPack))
+        {
+            Assert.Empty(opened.Toc.Assets);
+            Assert.Equal(["Assets/old.txt", "Demo.Legacy.dll"], opened.Toc.Deleted!);
+        }
+
+        // 4. Selective diff combined with --base only diffs chosen assets (ignores unrelated changes).
+        await File.WriteAllBytesAsync(Path.Combine(projDir, "Assets", "msg.txt"), "msg-v2"u8.ToArray());
+        await File.WriteAllBytesAsync(Path.Combine(projDir, "Assets", "UI", "hud.txt"), "hud-v2"u8.ToArray());
+        var scopedDiff = Path.Combine(_tempRoot, "scoped-diff.icpak");
+        var (rc4, _, _) = await RunCliAsync(
+            ["patch", projDir, "--base", assetPack, "--out", scopedDiff, "--timestamp", "5500", "--asset", "Assets/UI/"],
+            cliOpts);
+        Assert.Equal(0, rc4);
+        using (var opened = OpenedContentPack.Open(scopedDiff))
+            Assert.Equal(["Assets/UI/hud.txt"], opened.Toc.Assets.Keys.ToArray());
+
+        // 5. Code per-.cs file is rejected fail-closed across --asset, --assembly, and --delete.
+        var badCsAsset = await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b1.icpak"), "--asset", "Src/SampleGame.cs"], cliOpts);
+        Assert.NotEqual(0, badCsAsset.Code);
+        Assert.Contains("--assembly", badCsAsset.Stdout, StringComparison.Ordinal);
+        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b2.icpak"), "--asset", "Src/"], cliOpts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b3.icpak"), "--assembly", "SampleGame.cs"], cliOpts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b4.icpak"), "--delete", "Src/SampleGame.cs"], cliOpts)).Code);
+
+        // 6. Missing base+selectors, --assets-only + --assembly, unmatched asset, and missing assembly all fail closed.
+        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b5.icpak")], cliOpts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b6.icpak"), "--assets-only", "--assembly", "Demo.Game.dll"], cliOpts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b7.icpak"), "--asset", "Assets/does-not-exist.txt"], cliOpts)).Code);
+        Assert.NotEqual(0, (await RunCliAsync(["patch", projDir, "--out", Path.Combine(_tempRoot, "b8.icpak"), "--name", "Demo", "--assembly", "Missing.dll"], cliOpts)).Code);
+
+        // 7. Explicit --delete wins over overlapping --asset / --assembly even while files still exist on disk.
+        var overlapPack = Path.Combine(_tempRoot, "sel-overlap-del.icpak");
+        var (rc7, _, err7) = await RunCliAsync(
+            [
+                "patch", projDir, "--base", assetPack, "--out", overlapPack, "--timestamp", "8000", "--name", "Demo",
+                "--asset", "Assets/UI/", "--delete", "Assets/UI/icon.txt",
+                "--assembly", "Demo.Game.dll", "--assembly", "Demo.Shared.dll", "--delete", "Demo.Shared.dll",
+            ],
+            cliOpts);
+        Assert.Equal(0, rc7);
+        Assert.Equal(string.Empty, err7);
+        using (var opened = OpenedContentPack.Open(overlapPack))
+        {
+            Assert.DoesNotContain("Assets/UI/icon.txt", opened.Toc.Assets.Keys);
+            Assert.Contains("Assets/UI/hud.txt", opened.Toc.Assets.Keys);
+            Assert.Equal(["Demo.Game.dll"], opened.Toc.Assemblies!.Keys.ToArray());
+            Assert.Contains("Assets/UI/icon.txt", opened.Toc.Deleted!);
+            Assert.Contains("Demo.Shared.dll", opened.Toc.Deleted!);
+        }
+        var mergedDir = Path.Combine(_tempRoot, "merged-overlap");
+        Directory.CreateDirectory(mergedDir);
+        File.Copy(assetPack, Path.Combine(mergedDir, "base-5000.icpak"));
+        File.Copy(overlapPack, Path.Combine(mergedDir, "patch-8000.icpak"));
+        using (var set = ContentPackSet.OpenDirectory(mergedDir))
+        {
+            Assert.False(set.Index.ContainsAsset("Assets/UI/icon.txt"));
+            Assert.True(set.Index.ContainsAsset("Assets/UI/hud.txt"));
+            await Assert.ThrowsAsync<InvalidDataException>(() => set.Index.ReadAssemblyAsync("Demo.Shared.dll"));
+        }
+    }
+
     private static async Task<(int Code, string Stdout, string Stderr)> RunCliAsync(string[] args, CliAppOptions opts)
     {
         var stdout = new StringWriter();

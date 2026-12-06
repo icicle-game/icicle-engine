@@ -298,7 +298,13 @@ public sealed class PreviewServer : IAsyncDisposable
             }
         }
 
-        var (servePath, contentType, contentEncoding, addVary) = ResolveRepresentation(rootFs, rel, target, req.Headers["Accept-Encoding"]);
+        var rangeHeader = req.Headers["Range"];
+        var hasRange = !string.IsNullOrWhiteSpace(rangeHeader);
+        var (servePath, contentType, contentEncoding, addVary) = ResolveRepresentation(
+            rootFs,
+            rel,
+            target,
+            hasRange ? null : req.Headers["Accept-Encoding"]);
         if (servePath is null || !File.Exists(servePath))
         {
             await WriteTextAsync(res, 404, "Not Found", isHead, ct).ConfigureAwait(false);
@@ -314,14 +320,39 @@ public sealed class PreviewServer : IAsyncDisposable
                 FileAccess.Read,
                 FileShare.ReadWrite,
                 StreamBufferSize,
-                FileOptions.Asynchronous | FileOptions.SequentialScan);
+                FileOptions.Asynchronous | (hasRange ? FileOptions.RandomAccess : FileOptions.SequentialScan));
             var length = stream.Length;
-            res.StatusCode = 200;
+            res.Headers["Accept-Ranges"] = "bytes";
             res.ContentType = contentType;
             if (contentEncoding is not null)
                 res.Headers["Content-Encoding"] = contentEncoding;
             if (addVary)
                 res.Headers["Vary"] = "Accept-Encoding";
+
+            if (hasRange)
+            {
+                if (!TryParseSingleByteRange(rangeHeader!, length, out var start, out var end))
+                {
+                    res.StatusCode = 416;
+                    res.Headers["Content-Range"] = $"bytes */{length}";
+                    res.ContentLength64 = 0;
+                    res.Close();
+                    return;
+                }
+                var rangeLen = end - start + 1;
+                res.StatusCode = 206;
+                res.Headers["Content-Range"] = $"bytes {start}-{end}/{length}";
+                res.ContentLength64 = rangeLen;
+                if (!isHead && rangeLen > 0)
+                {
+                    stream.Seek(start, SeekOrigin.Begin);
+                    await CopyExactAsync(stream, res.OutputStream, rangeLen, StreamBufferSize, ct).ConfigureAwait(false);
+                }
+                res.Close();
+                return;
+            }
+
+            res.StatusCode = 200;
             res.ContentLength64 = length;
             if (!isHead && length > 0)
                 await stream.CopyToAsync(res.OutputStream, StreamBufferSize, ct).ConfigureAwait(false);
@@ -330,6 +361,61 @@ public sealed class PreviewServer : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             await WriteTextAsync(res, 500, "Internal Server Error", isHead, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static bool TryParseSingleByteRange(string header, long totalLength, out long start, out long end)
+    {
+        start = 0;
+        end = 0;
+        if (totalLength <= 0) return false;
+        var span = header.AsSpan().Trim();
+        if (!span.StartsWith("bytes=", StringComparison.OrdinalIgnoreCase)) return false;
+        span = span[6..].Trim();
+        if (span.Contains(',')) return false;
+        var dash = span.IndexOf('-');
+        if (dash < 0) return false;
+        var left = span[..dash].Trim();
+        var right = span[(dash + 1)..].Trim();
+        if (left.IsEmpty)
+        {
+            if (right.IsEmpty || !long.TryParse(right, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var suffix) || suffix <= 0)
+                return false;
+            start = Math.Max(0, totalLength - suffix);
+            end = totalLength - 1;
+            return true;
+        }
+        if (!long.TryParse(left, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out start) || start >= totalLength)
+            return false;
+        if (right.IsEmpty)
+        {
+            end = totalLength - 1;
+            return true;
+        }
+        if (!long.TryParse(right, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out end) || end < start)
+            return false;
+        if (end >= totalLength)
+            end = totalLength - 1;
+        return true;
+    }
+
+    private static async Task CopyExactAsync(Stream source, Stream dest, long count, int bufferSize, CancellationToken ct)
+    {
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent((int)Math.Min(bufferSize, count));
+        try
+        {
+            var remaining = count;
+            while (remaining > 0)
+            {
+                var n = await source.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining)), ct).ConfigureAwait(false);
+                if (n == 0) break;
+                await dest.WriteAsync(buffer.AsMemory(0, n), ct).ConfigureAwait(false);
+                remaining -= n;
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 

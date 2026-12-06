@@ -851,6 +851,7 @@ public static class HeadlessRunner
     {
         LoadedGameRevision? rev = null;
         App? app = null;
+        ContentPackSet? packSet = null;
         try
         {
             IPlugin plugin;
@@ -862,9 +863,10 @@ public static class HeadlessRunner
             if (!string.IsNullOrEmpty(options.GamePath))
             {
                 var useBaked = options.Baked ?? (options.AssetsDir is null);
-                var project = await GameLoader.OpenProjectAsync(options.GamePath, baked: useBaked, ct).ConfigureAwait(false);
-                if (project is not null)
+                var opened = await GameLoader.OpenProjectWithPacksAsync(options.GamePath, baked: useBaked, ct).ConfigureAwait(false);
+                if (opened is { Project: var project, PackSet: var openedPacks })
                 {
+                    packSet = openedPacks;
                     if (options.Baked == true && !project.Baked)
                     {
                         throw new IcicleError(
@@ -929,10 +931,14 @@ public static class HeadlessRunner
                 SharedGpuDevice.Create(options.Gpu ?? NativeGpuFactory.Create(options.GpuAdapter)));
             Func<Task<IGpuDevice>> gpuDevice = () => sharedGpu.Value();
 
+            var contentExcluded = options.Without is { Count: > 0 } without &&
+                without.Contains(ContentDirectoryPlugin.PluginName, StringComparer.Ordinal);
+            var usePackSet = baked && packSet is not null && mounts is { Count: > 0 } && !contentExcluded;
             var host = new NativeHost(new NativeHostOptions
             {
                 Name = "native",
                 Root = root,
+                Files = usePackSet ? packSet!.CreateHostFiles() : null,
                 GpuDevice = gpuDevice,
             });
 
@@ -942,7 +948,13 @@ public static class HeadlessRunner
                 StoragePlugin.Instance,
             };
             if (mounts is { Count: > 0 })
-                plugins.Add(baked ? ContentDirectoryPlugin.Create(mounts) : AssetDirectoryPlugin.Create(mounts));
+            {
+                plugins.Add(baked
+                    ? (usePackSet
+                        ? ContentDirectoryPlugin.Create(packSet!, mounts, ownsPackSet: true)
+                        : ContentDirectoryPlugin.Create(mounts))
+                    : AssetDirectoryPlugin.Create(mounts));
+            }
             plugins.Add(PluginRef.From(plugin));
             if (options.ExtraPlugins is { Count: > 0 } extras)
                 plugins.AddRange(extras);
@@ -960,6 +972,8 @@ public static class HeadlessRunner
                 Configure: MergeAppConfigure(options.Configure, options.Seed),
                 Mode: options.Mode));
             await app.StartAsync(ct).ConfigureAwait(false);
+            if (usePackSet)
+                packSet = null;
 
             if (options.SceneDocument is not null)
             {
@@ -992,6 +1006,7 @@ public static class HeadlessRunner
         {
             if (app is not null)
                 await app.DisposeAsync().ConfigureAwait(false);
+            packSet?.Dispose();
             rev?.Unload();
         }
     }
