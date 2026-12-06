@@ -3,6 +3,9 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>icicle</AssemblyName>
     <RootNamespace>Icicle.Cli</RootNamespace>
+    <!-- Set here, not as a global -p:PublishAot, so it does not reach the netstandard2.0 source generator. -->
+    <PublishAot Condition="'$(IcicleAot)' == 'true'">true</PublishAot>
+    <DefineConstants Condition="'$(IcicleExcludeRoslyn)' != 'true' AND '$(PublishAot)' != 'true' AND '$(PublishSingleFile)' != 'true'">$(DefineConstants);ICICLE_ROSLYN</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Native/NativeLibSearch.cs" Link="NativeLibSearch.cs" />
