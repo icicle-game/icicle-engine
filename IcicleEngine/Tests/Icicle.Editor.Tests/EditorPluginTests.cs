@@ -424,6 +424,56 @@ public sealed partial class EditorPluginTests
     }
 
     [Fact]
+    public async Task IdleOnDemandEditorStepsWhenAShortcutStartedCommandWritesItsStatusOffTheFrameThread()
+    {
+        var mainHost = new FakeMainHost { SaveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var (app, send) = await StartEditorAsync(
+            project: "/fake/project",
+            projects: new FakeProjectSession(),
+            mainHost: mainHost,
+            host: new MultithreadedHost(coreBudget: 1));
+        await using (app)
+        {
+            var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+            var surface = runtime.WindowSurface("main")!;
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+            long Steps() => app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value;
+
+            async Task RunUntilAsync(Func<bool> done, int maxMs)
+            {
+                var end = clock.ElapsedMilliseconds + maxMs;
+                while (!done() && clock.ElapsedMilliseconds < end)
+                {
+                    while (frames.TryDequeue(out var frame))
+                    {
+                        frame(clock.Elapsed.TotalMilliseconds);
+                        surface.Tree.Build();
+                        surface.Tree.Layout(runtime.Atlas.Engine);
+                    }
+                    await Task.Delay(5);
+                }
+            }
+
+            await RunUntilAsync(static () => false, 1500);
+            surface.Dispatch(new KeyInputEvent("main", KeyPhase.Down, "KeyS", "s", Modifiers: InputModifier.Control));
+            surface.Dispatch(new KeyInputEvent("main", KeyPhase.Up, "KeyS", "s", Modifiers: InputModifier.Control));
+            await RunUntilAsync(() => mainHost.MainCalls.Any(static c => c["method"]!.GetValue<string>() == "scene.save"), 1000);
+            Assert.Contains(mainHost.MainCalls, static c => c["method"]!.GetValue<string>() == "scene.save");
+            // Past the trailing wakes after the key press, nothing but the command's own outcome may ask for a frame.
+            await RunUntilAsync(static () => false, 2000);
+
+            var before = Steps();
+            await Task.Run(() => mainHost.SaveGate.SetResult());
+            await RunUntilAsync(() => Steps() > before, 500);
+            Assert.True(Steps() > before, "the save's status receipt asked for no frame");
+            driver.Stop();
+            Assert.StartsWith("Saved", (await RpcAsync(send, EditorRpcMethods.State))!["status"]!.GetValue<string>(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task IdleOnDemandEditorSendsTheGridToggleToTheEditedAppWithoutAManualStep()
     {
         var mainHost = new FakeMainHost();
@@ -566,10 +616,16 @@ public sealed partial class EditorPluginTests
 
         public System.Collections.Concurrent.ConcurrentQueue<JsonObject> MainCalls { get; } = new();
 
-        public Task<string?> Send(string raw, CancellationToken ct = default)
+        /// <summary>When set, scene.save answers only once this completes.</summary>
+        public TaskCompletionSource? SaveGate { get; set; }
+
+        public async Task<string?> Send(string raw, CancellationToken ct = default)
         {
-            MainCalls.Enqueue(JsonNode.Parse(raw)!.AsObject());
-            return HandleAsync(raw);
+            var call = JsonNode.Parse(raw)!.AsObject();
+            MainCalls.Enqueue(call);
+            if (SaveGate is { } gate && call["method"]!.GetValue<string>() == "scene.save")
+                await gate.Task;
+            return await HandleAsync(raw);
         }
 
         public Task<string?> SendOther(string raw, CancellationToken ct = default) => HandleAsync(raw);

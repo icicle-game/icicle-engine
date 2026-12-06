@@ -1540,11 +1540,13 @@ public static class EditorPlugin
             return saved;
         }
 
+        // Toasts and receipts also come from command continuations off the frame thread, so they ask for their frame.
         private void AddToast(EditorToast given)
         {
             _feedback.Toast(given);
             _toLog.Add(given);
             RebuildShell();
+            RequestFrame();
         }
 
         private void SetStatus(Func<MessageCatalog, string> receipt)
@@ -1553,6 +1555,7 @@ public static class EditorPlugin
             _receiptId++;
             _receiptAt = Now();
             RebuildShell();
+            RequestFrame();
         }
 
         private IReadOnlyList<MenuEntry> MainMenuEntries() =>
