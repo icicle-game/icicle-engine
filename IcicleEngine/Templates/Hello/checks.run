@@ -1,0 +1,22 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 1
+call = "render.ready"
+
+[[steps]]
+frame = 2
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.2d" }]
+
+[[steps]]
+frame = 2
+call = "render.screenshot"
+
+[steps.params]
+name = "hello"
+
+[steps.expect]
+meanColor = [196, 231, 249, 255]

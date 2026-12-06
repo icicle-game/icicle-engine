@@ -118,7 +118,7 @@ public static partial class Launch
     public static IReadOnlyList<string> ProjectTemplates { get; } =
     [
         "3d", "2d", "virtual-geometry", "realtime-gi", "particles",
-        "showcase", "crowd", "orrery", "swarm", "physics-pile",
+        "showcase", "crowd", "orrery", "swarm", "physics-pile", "hello", "ui-upscale",
         "stress-ecs-geometry", "stress-particles", "stress-physics",
         "stress-sprites", "stress-gi-lighting", "stress-ui-animation",
     ];

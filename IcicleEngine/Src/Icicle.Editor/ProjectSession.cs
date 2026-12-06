@@ -165,6 +165,8 @@ public sealed class ProjectController
             ["orrery"] = ("templateOrrery", "templateHintOrrery"),
             ["swarm"] = ("templateSwarm", "templateHintSwarm"),
             ["physics-pile"] = ("templatePhysicsPile", "templateHintPhysicsPile"),
+            ["hello"] = ("templateHello", "templateHintHello"),
+            ["ui-upscale"] = ("templateUiUpscale", "templateHintUiUpscale"),
             ["stress-ecs-geometry"] = ("templateStressEcsGeometry", "templateHintStressEcsGeometry"),
             ["stress-particles"] = ("templateStressParticles", "templateHintStressParticles"),
             ["stress-physics"] = ("templateStressPhysics", "templateHintStressPhysics"),
