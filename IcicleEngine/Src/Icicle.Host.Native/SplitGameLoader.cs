@@ -84,10 +84,13 @@ public static class SplitGameLoader
         }
     }
 
-    private static bool IsSameAssemblyAccessible(MethodBase method) =>
+    internal static bool IsSameAssemblyAccessible(MethodBase method) =>
         method.IsPublic || method.IsAssembly || method.IsFamilyOrAssembly;
 
-    private static bool IsSameAssemblyAccessibleType(Type type)
+    internal static bool IsSameAssemblyAccessible(FieldInfo field) =>
+        field.IsPublic || field.IsAssembly || field.IsFamilyOrAssembly;
+
+    internal static bool IsSameAssemblyAccessibleType(Type type)
     {
         for (Type? cur = type; cur is not null; cur = cur.DeclaringType)
         {
@@ -126,6 +129,11 @@ public static class SplitGameLoader
                  getter.GetParameters().Length == 0)
         {
             instance = getter.Invoke(null, null);
+        }
+        else if (type.GetField(member, AnyAccess | BindingFlags.Static) is { } field &&
+                 IsSameAssemblyAccessible(field))
+        {
+            instance = field.GetValue(null);
         }
         else
         {

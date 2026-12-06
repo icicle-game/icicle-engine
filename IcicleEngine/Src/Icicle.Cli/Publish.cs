@@ -316,30 +316,8 @@ public static partial class Publish
     }
 
     /// <summary>Collects sorted <c>.cs</c> source files inside <paramref name="codeDir"/>.</summary>
-    public static IReadOnlyList<string> CollectCSharpSources(string codeDir)
-    {
-        if (!Directory.Exists(codeDir)) return [];
-        var list = new List<string>();
-        WalkCs(codeDir, list);
-        list.Sort(StringComparer.Ordinal);
-        return list;
-    }
-
-    private static void WalkCs(string dir, List<string> results)
-    {
-        foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
-        {
-            if (entry is DirectoryInfo sub)
-            {
-                if (!AssetId.IsPassedOver(sub.Name) && sub.Name is not ("bin" or "obj"))
-                    WalkCs(sub.FullName, results);
-            }
-            else if (entry is FileInfo f && f.Name.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-            {
-                results.Add(f.FullName);
-            }
-        }
-    }
+    public static IReadOnlyList<string> CollectCSharpSources(string codeDir) =>
+        GameLoader.CollectCSharpSources(codeDir);
 
     /// <summary>
     /// Conservatively detects which optional engine plugins and embedded fonts a Project uses by
