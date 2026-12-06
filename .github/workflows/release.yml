@@ -31,6 +31,7 @@ jobs:
   build:
     name: Build ${{ matrix.rid }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           # 22.04 keeps the glibc floor low so the Linux bundles run on older distributions.
