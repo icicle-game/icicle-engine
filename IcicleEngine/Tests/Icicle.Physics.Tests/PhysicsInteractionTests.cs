@@ -214,6 +214,60 @@ public sealed class PhysicsInteractionTests
     }
 
     [Fact]
+    public async Task Teleport_KinematicBody_JumpsWithoutSweepingThroughBodiesInBetween()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+        w.InsertResource(PhysicsResources.Gravity, ("value", Vec3(0f, 0f, 0f)));
+
+        var platform = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "kinematic")),
+            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.5f, 0.5f, 0.5f))));
+        var crate = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(5f, 0f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("linearDamping", 0f)),
+            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.5f, 0.5f, 0.5f))));
+        app.Step(1.0 / 60.0);
+
+        PhysicsStep.Teleport(w, platform, new Vector3(10f, 0f, 0f));
+        app.Step(1.0 / 60.0);
+
+        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        Assert.Equal(10f, queries.GetBody(platform)!.Value.Translation.X, precision: 4);
+        var platformV = (float[])w.Get(platform, PhysicsComponents.Velocity)!["linear"]!;
+        Assert.InRange(platformV[0], -0.01f, 0.01f);
+        var crateV = (float[])w.Get(crate, PhysicsComponents.Velocity)!["linear"]!;
+        Assert.InRange(crateV[0], -0.01f, 0.01f);
+        Assert.Equal(5f, ((float[])w.Get(crate, CoreComponents.Transform)!["translation"]!)[0], precision: 4);
+    }
+
+    [Fact]
+    public async Task Teleport_InterpolatedGlobalTransform_StartsAtTheNewPose()
+    {
+        await using var app = await StartAppAsync(interpolate: true);
+        var w = app.World;
+        w.InsertResource(PhysicsResources.Gravity, ("value", Vec3(0f, 0f, 0f)));
+
+        var body = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("linearDamping", 0f)),
+            PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.5f)),
+            PhysicsComponents.Velocity.Init(("linear", Vec3(6f, 0f, 0f))));
+        const double step = 1.0 / 60.0;
+        app.Step(step);
+        app.Step(step);
+
+        PhysicsStep.Teleport(w, body, new Vector3(12f, 0f, 0f));
+        app.Step(step);
+        app.Step(step * 0.5);
+
+        // At most one step of 6 m/s motion past the teleported pose, never between the old and new poses.
+        var gt = (float[])w.Get(body, CoreComponents.GlobalTransform)!["matrix"]!;
+        Assert.InRange(gt[3], 11.999f, 12.101f);
+    }
+
+    [Fact]
     public async Task KinematicBody_PushesDynamicBodyOutOfTheWay()
     {
         await using var app = await StartAppAsync();
