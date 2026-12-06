@@ -309,7 +309,7 @@ public sealed class SelectionUndoDropTests
             {
                 applied.Add((ops[0]["entity"]!.GetValue<string>(), Environment.CurrentManagedThreadId));
                 return Task.FromResult<IReadOnlyList<JsonObject>>(ops);
-            }, selection);
+            }, selection, post: pump.Post);
 
             var earlier = stack.Begin(static _ => "Earlier");
             earlier.Record(Despawn("earlier"));

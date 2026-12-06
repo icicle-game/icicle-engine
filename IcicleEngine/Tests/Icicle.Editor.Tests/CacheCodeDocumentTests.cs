@@ -581,12 +581,15 @@ public sealed class CacheCodeDocumentTests
             Selection: new SelectionModel(),
             Now: () => 0.0));
 
+        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
+        var size = new WindowSizeKey("main", 800, 600);
         for (var i = 0; i < 10; i++)
         {
             session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
+            session.Sync("size:main", "render.set_window_size", in size, Build);
             await Task.Delay(10);
         }
-        Assert.Equal(1, calls);
+        Assert.Equal(2, calls);
     }
 
     [Fact]
