@@ -1274,15 +1274,33 @@ public static partial class GltfImporter
 
     // Points every corner at the first source vertex equal to its own in every kept stream, so unwelded input
     // (non-indexed, or a vertex per corner) shares vertices across triangles and the Cluster DAG can simplify it.
-    // Returns list itself when no two vertices are equal.
+    // Returns list itself when no two vertices are equal. Only vertices sharing a position (floats[0]) can be
+    // equal, so the full key rows are built for those alone, not for every vertex of an already-welded mesh.
     private static uint[] WeldIdenticalVertices(uint[] list, int vertexCount, List<(float[] Values, int Stride)> floats, uint[][] joints)
     {
-        int width = joints.Length * 4;
-        foreach (var (_, stride) in floats) width += stride;
-        int[] rows = new int[checked(vertexCount * width)];
+        float[] positions = floats[0].Values;
+        int[] posRows = new int[checked(vertexCount * 3)];
+        for (int i = 0; i < posRows.Length; i++)
+            posRows[i] = RowIds.CanonicalFloatBits(positions[i]);
+        var (posIds, posFirst) = RowIds.Compute(posRows, 3);
+        if (posFirst.Length == vertexCount)
+            return list;
+        int[] shared = new int[posFirst.Length];
+        foreach (uint id in posIds)
+            shared[id]++;
+        var candidates = new List<int>();
         for (int v = 0; v < vertexCount; v++)
         {
-            int at = v * width;
+            if (shared[posIds[v]] > 1)
+                candidates.Add(v);
+        }
+
+        int width = joints.Length * 4;
+        foreach (var (_, stride) in floats) width += stride;
+        int[] rows = new int[checked(candidates.Count * width)];
+        int at = 0;
+        foreach (int v in candidates)
+        {
             foreach (var (values, stride) in floats)
             {
                 for (int c = 0; c < stride; c++)
@@ -1295,11 +1313,16 @@ public static partial class GltfImporter
             }
         }
         var (ids, first) = RowIds.Compute(rows, width);
-        if (first.Length == vertexCount)
+        if (first.Length == candidates.Count)
             return list;
+        uint[] firstEqual = new uint[vertexCount];
+        for (int v = 0; v < vertexCount; v++)
+            firstEqual[v] = (uint)v;
+        for (int k = 0; k < candidates.Count; k++)
+            firstEqual[candidates[k]] = (uint)candidates[(int)first[ids[k]]];
         uint[] welded = new uint[list.Length];
         for (int k = 0; k < list.Length; k++)
-            welded[k] = first[ids[list[k]]];
+            welded[k] = firstEqual[list[k]];
         return welded;
     }
 
