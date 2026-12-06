@@ -365,6 +365,29 @@ public sealed class EcsTests
     }
 
     [Fact]
+    public void ChildOfWithoutParentValueIsRejectedInsteadOfParentingToFirstEntity()
+    {
+        var label = ComponentDefinition.DefineObject<string>("game.Name");
+        var reg = BuildRegistry(CoreComponents.ChildOf, label);
+        using var world = new World(reg);
+        var a = world.Spawn(label.Init("a"));
+        var b = world.Spawn(label.Init("b"));
+
+        Assert.Throws<InvalidOperationException>(() => world.Insert(b, CoreComponents.ChildOf));
+        Assert.Throws<InvalidOperationException>(() => world.Insert(b, CoreComponents.ChildOf.Init(("parent", null))));
+        Assert.Null(world.Get(b, CoreComponents.ChildOf));
+        Assert.Empty(world.Children(a));
+
+        Assert.Throws<InvalidOperationException>(() => world.Spawn(label.Init("c"), CoreComponents.ChildOf.Init()));
+        Assert.Empty(world.Children(a));
+        Assert.Equal(2, world.AliveEntityCount);
+
+        world.Despawn(a);
+        Assert.Throws<InvalidOperationException>(() => world.Insert(b, CoreComponents.ChildOf.Init()));
+        Assert.True(world.Alive(b));
+    }
+
+    [Fact]
     public void QueryFiltersChangedTickWithWrapAroundAndSlicesDeterministically()
     {
         var pos = ComponentDefinition.Define("game.Pos", ComponentSchema.Create(("x", FieldSchema.F32)));

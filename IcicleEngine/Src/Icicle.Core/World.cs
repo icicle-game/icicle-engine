@@ -878,6 +878,13 @@ public sealed unsafe class World : IHierarchy, IDisposable
 
     public IEnumerable<string> SceneIdKeys => _sceneIdIndex.Keys;
 
+    private static Entity RequireParent(object? value)
+    {
+        if (value is IReadOnlyDictionary<string, object?> dict && dict.TryGetValue("parent", out var raw) && raw is not null)
+            return raw is Entity e ? e : new Entity(Convert.ToUInt64(raw, System.Globalization.CultureInfo.InvariantCulture));
+        throw new InvalidOperationException($"Component \"{CoreComponents.ChildOf.Id}\" needs a \"parent\" Entity value.");
+    }
+
     private Entity ReadParent(Archetype archetype, Chunk chunk, int row)
     {
         var slot = archetype.ChildOfSlot;
@@ -990,6 +997,13 @@ public sealed unsafe class World : IHierarchy, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var archetype = GetOrCreateArchetype(components);
+        if (archetype.ChildOfSlot >= 0)
+        {
+            foreach (ref readonly var init in components)
+            {
+                if (ReferenceEquals(init.Component, CoreComponents.ChildOf)) RequireParent(init.Value);
+            }
+        }
         var entity = AllocateEntityHandle();
         var (chunk, chunkIdx, row) = AllocateRow(archetype, entity);
         ref var loc = ref _locations[entity.Index];
@@ -1203,10 +1217,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
 
         if (isChildOf)
         {
-            if (value is IReadOnlyDictionary<string, object?> dict && dict.TryGetValue("parent", out var rawParent) && rawParent is not null)
-            {
-                newParent = rawParent is Entity pe ? pe : new Entity(Convert.ToUInt64(rawParent, System.Globalization.CultureInfo.InvariantCulture));
-            }
+            newParent = RequireParent(value);
             var hadSameParent = from.ChildOfSlot >= 0 &&
                                 ReadParent(from, chunk, row) == newParent &&
                                 _locations[entity.Index].ParentLink != 0;
