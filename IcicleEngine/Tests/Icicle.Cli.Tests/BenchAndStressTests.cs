@@ -299,13 +299,21 @@ public sealed class BenchAndStressTests : IDisposable
         var (newCode, newOut, _) = await ExecAsync(["new", destDir, "--template", slug]);
         Assert.True(newCode == 0, $"icicle new --template {slug} failed: {newOut}");
 
-        var projectDir = Path.Combine(RepoRoot(), relDir);
-        var scriptPath = Path.Combine(projectDir, script);
+        var scriptPath = Path.Combine(destDir, script);
         Assert.True(File.Exists(scriptPath), $"Missing {scriptPath}");
-        string[] golden = flags.Contains("--shot") ? ["--golden", Path.Combine(projectDir, "Golden")] : [];
+        // Golden Images stay out of scaffolds; a copy keeps mismatch .actual/.diff files out of the repository.
+        string[] golden = [];
+        if (flags.Contains("--shot"))
+        {
+            var goldenDir = Path.Combine(_tempRoot, "golden");
+            Directory.CreateDirectory(goldenDir);
+            foreach (var png in Directory.GetFiles(Path.Combine(RepoRoot(), relDir, "Golden"), "*.png"))
+                File.Copy(png, Path.Combine(goldenDir, Path.GetFileName(png)));
+            golden = ["--golden", goldenDir];
+        }
 
         var (runCode, runOut, runErr) = await ExecAsync(
-            ["run", projectDir, "--script", scriptPath, "--adapter", "software", "--out", Path.Combine(_tempRoot, "out"), .. golden, .. flags]);
+            ["run", destDir, "--script", scriptPath, "--adapter", "software", "--out", Path.Combine(_tempRoot, "out"), .. golden, .. flags]);
         Assert.True(runCode == 0, $"{script} failed for {slug} (exit {runCode}):\nOUT: {runOut}\nERR: {runErr}");
         Assert.True(JsonNode.Parse(runOut)!["ok"]!.GetValue<bool>(), $"{script} ok=false for {slug}: {runOut}");
     }
