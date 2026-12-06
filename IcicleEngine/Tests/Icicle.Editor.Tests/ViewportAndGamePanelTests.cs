@@ -1008,6 +1008,156 @@ public sealed class ViewportAndGamePanelTests
         Assert.All(layers, static p => Assert.Equal("main", p["windows"]!.AsArray().Single()!.GetValue<string>()));
     }
 
+    private static CorePanelTestHarness.RecordingRpc PlayViewportRpc()
+    {
+        var worldMat = MakeWorldTransform(new Vector3(0, 2, 10));
+        var projMat = MakeReversedDepthPerspective(Math.PI / 3.0, 16.0 / 9.0, 0.1, 500.0);
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, _) => Task.FromResult<JsonNode?>(method switch
+        {
+            // Like the real renderer: only main has a camera view until another Window gets a View Override.
+            "render.view_info" => new JsonObject
+            {
+                ["views"] = new JsonArray(new JsonObject
+                {
+                    ["window"] = "main",
+                    ["path"] = "icicle.forwardPlus",
+                    ["transform"] = new JsonArray(worldMat.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                    ["projection"] = new JsonArray(projMat.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                }),
+            },
+            "world.get_components" => new JsonObject
+            {
+                ["components"] = new JsonObject
+                {
+                    ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(0, 0, 0) },
+                },
+            },
+            "volume.list" => new JsonArray(new JsonObject { ["entity"] = 1, ["shape"] = "box" }),
+            "render.pick" => new JsonObject { ["stale"] = false },
+            _ => new JsonObject(),
+        });
+        return rpc;
+    }
+
+    private static IEnumerable<string> WindowsOf(JsonObject? p)
+    {
+        if (p?["window"] is JsonValue w) yield return w.GetValue<string>();
+        if (p?["windows"] is JsonArray ws)
+        {
+            foreach (var x in ws) yield return x!.GetValue<string>();
+        }
+    }
+
+    [Fact]
+    public async Task DuringPlayTheViewportDrivesOnlyThePlayAppsViewportWindowAndStopRestoresTheEditCells()
+    {
+        var rpc = PlayViewportRpc();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => 0.0));
+        var play = PlayState.Stopped;
+        var visible = true;
+        UiSurface? surface = null;
+        var panel = new ViewportPanel(new ViewportPanelOptions(
+            Main: main,
+            Game: game,
+            Selection: sel,
+            Surface: () => surface,
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Play: () => play,
+            Feed: new CorePanelTestHarness.StubFeed(),
+            Visible: () => visible));
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+        var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Viewport);
+        surface = surf;
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        Assert.True((await registry.RunAsync("tool.move", null, CommandSource.Protocol)).Ok);
+        Assert.True((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 2 }, CommandSource.Protocol)).Ok);
+        Assert.True((await registry.RunAsync("viewport.focus-cell", new JsonObject { ["cell"] = 1 }, CommandSource.Protocol)).Ok);
+        sel.Set(["#1"], "#1");
+        panel.Frame(0.016, 100.0);
+        await Task.Delay(20);
+
+        play = PlayState.Running;
+        for (var i = 0; i < 4; i++)
+        {
+            panel.Frame(0.016, 1000.0 + i * 1000.0);
+            CorePanelTestHarness.BuildTwoFrames(tree);
+            await Task.Delay(20);
+        }
+
+        Assert.Empty(rpc.Rejected);
+        var playCalls = rpc.Calls.Where(static c => c.App == "play").ToList();
+        Assert.Contains(playCalls, static c => c.Method == "render.add_window" && c.Params!["window"]!.GetValue<string>() == "viewport");
+        Assert.Contains(playCalls, static c => c.Method == "render.set_view_override" && c.Params!["window"]!.GetValue<string>() == "viewport");
+        Assert.Contains(playCalls, static c => c.Method == "render.set_grid" && c.Params!["window"]!.GetValue<string>() == "viewport");
+        Assert.Contains(playCalls, static c => c.Method == "render.set_highlight");
+        Assert.Contains(playCalls, static c => c.Method == "render.debug_draw" && c.Params!["layer"]!.GetValue<string>() == "editor.gizmo:viewport");
+        Assert.All(playCalls.SelectMany(static c => WindowsOf(c.Params)), static w => Assert.Equal("viewport", w));
+        var playing = panel.State();
+        Assert.Equal(0, playing.FocusedCell);
+        Assert.Equal(("play", "viewport"), (playing.Viewports.Single().App, playing.Viewports.Single().Window));
+        Assert.Equal(UiImageSource.FromWindowTexture("play", "viewport"), tree.FindKey("viewport-picture-0")?.Node.Image?.Source);
+        Assert.False((await registry.RunAsync("viewport.cells", new JsonObject { ["count"] = 4 }, CommandSource.Protocol)).Ok);
+
+        bool? LastEnabled() => rpc.Calls.LastOrDefault(static c => c.App == "play" && c.Method == "render.set_enabled")
+            is { Params: { } p } && p["window"]!.GetValue<string>() == "viewport" ? p["enabled"]!.GetValue<bool>() : null;
+        Assert.True(LastEnabled());
+        visible = false;
+        panel.Frame(0.016, 6000.0);
+        Assert.False(LastEnabled());
+        visible = true;
+        panel.Frame(0.016, 6100.0);
+        Assert.True(LastEnabled());
+
+        // A replaced Play App gets its viewport Window back, seeded from the game camera on main.
+        rpc.Calls.Clear();
+        game.Forget();
+        for (var i = 0; i < 3; i++)
+        {
+            panel.Frame(0.016, 7000.0 + i * 100.0);
+            await Task.Delay(20);
+        }
+        Assert.Contains(rpc.Calls, static c => c.App == "play" && c.Method == "render.add_window");
+        Assert.Contains(rpc.Calls, static c => c.App == "play" && c.Method == "render.set_view_override" && c.Params!["window"]!.GetValue<string>() == "viewport");
+        Assert.Single(rpc.Calls, static c => c.App == "play" && c.Method == "render.view_info");
+
+        play = PlayState.Stopped;
+        panel.Frame(0.016, 9000.0);
+        var stopped = panel.State();
+        Assert.Equal(1, stopped.FocusedCell);
+        Assert.Equal(["main", "viewport-2"], stopped.Viewports.Select(static v => v.Window));
+        Assert.All(stopped.Viewports, static v => Assert.Equal("main", v.App));
+    }
+
+    [Fact]
+    public void GameViewStopsThePlayAppsMainWindowWhileItsPanelIsHidden()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => 0.0));
+        var visible = true;
+        var panel = new GameViewPanel(new GameViewOptions(() => PlayState.Running, main, game, () => null, () => { }, Visible: () => visible));
+
+        bool? LastEnabled() => rpc.Calls.LastOrDefault(static c => c.Method == "render.set_enabled") is { App: "play", Params: { } p }
+            && p["window"]!.GetValue<string>() == "main" ? p["enabled"]!.GetValue<bool>() : null;
+        panel.Frame(0.016, 100.0);
+        Assert.True(LastEnabled());
+        visible = false;
+        panel.Frame(0.016, 200.0);
+        Assert.False(LastEnabled());
+        visible = true;
+        panel.Frame(0.016, 300.0);
+        Assert.True(LastEnabled());
+        Assert.Empty(rpc.Rejected);
+    }
+
     [Fact]
     public async Task GameViewPanelFitCommandsInputFocusAndMemoBoundariesWork()
     {

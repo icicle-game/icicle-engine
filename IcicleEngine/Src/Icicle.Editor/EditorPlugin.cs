@@ -292,7 +292,8 @@ public static class EditorPlugin
                 Main: _main,
                 Game: _game,
                 Surface: () => _ui,
-                Rebuild: PanelRebuild(PanelIds.Game)));
+                Rebuild: PanelRebuild(PanelIds.Game),
+                Visible: () => IsPanelVisible(PanelIds.Game)));
 
             _logPanel = new ConsolePanel(new ConsoleOptions(
                 Cache: source => source switch
@@ -377,7 +378,8 @@ public static class EditorPlugin
                         if (cell is not null) _ui?.Focus(cell.Id, UiInputModality.Pointer);
                     }),
                 Preferences: options.Preferences,
-                PullFeed: () => _feed.PullAsync()));
+                PullFeed: () => _feed.PullAsync(),
+                Visible: () => IsPanelVisible(PanelIds.Viewport)));
 
             var rebuildFields = PanelRebuild(PanelIds.Inspector, PanelIds.FieldGallery);
             _sharedFields = new EditorFields(new FieldsOptions(
@@ -461,7 +463,7 @@ public static class EditorPlugin
 
             _profiler = new ProfilerPanel(new ProfilerOptions(
                 World: CurrentWorld,
-                IsOpen: IsProfilerOpen,
+                IsOpen: () => IsPanelVisible(PanelIds.Profiler),
                 Rebuild: PanelRebuild(PanelIds.Profiler),
                 Sessions: [_main, _game]));
 
@@ -588,7 +590,7 @@ public static class EditorPlugin
                             _gameView.Frame(dt, nowMs);
                             _themeEditor.Frame();
                             _drops.Frame(
-                                i => ViewportPanel.Windows[i],
+                                _viewport.WindowOf,
                                 (i, x, y) => _viewport.DropPointAsync(i, x, y),
                                 async (i, x, y) =>
                                 {
@@ -1169,13 +1171,13 @@ public static class EditorPlugin
         private Task ImportDroppedFilesAsync(IReadOnlyList<string> paths, string folder) => _drops.ImportFilesAsync(paths, folder);
         private bool IsThemeEditorOpen() => _dock.Layout is null || DockModel.GroupOf(_dock.Layout, PanelIds.ThemeEditor) is not null;
 
-        private bool IsProfilerOpen()
+        private bool IsPanelVisible(string panel)
         {
             var layout = _dock.Layout;
             if (layout is null) return false;
-            var group = DockModel.GroupOf(layout, PanelIds.Profiler);
+            var group = DockModel.GroupOf(layout, panel);
             return group is not null
-                && group.Active == PanelIds.Profiler
+                && group.Active == panel
                 && (layout.Maximized is null || layout.Maximized == group.Id);
         }
 
