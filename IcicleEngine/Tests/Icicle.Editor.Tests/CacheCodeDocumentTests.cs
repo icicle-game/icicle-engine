@@ -562,6 +562,33 @@ public sealed class CacheCodeDocumentTests
         Assert.True(session.IsSynced("show"));
     }
 
+    [Theory]
+    [InlineData(IcicleErrorCodes.NotFound)]
+    [InlineData(IcicleErrorCodes.BadState)]
+    [InlineData(IcicleErrorCodes.MethodNotFound)]
+    [InlineData(IcicleErrorCodes.Forbidden)]
+    public async Task AppSessionSyncDoesNotResendStateWhoseCallFailedForGood(string code)
+    {
+        var calls = 0;
+        var session = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport(async (_, _) =>
+            {
+                calls++;
+                await Task.Yield();
+                throw new IcicleError(code, "fails the same way every time");
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+
+        for (var i = 0; i < 10; i++)
+        {
+            session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
+            await Task.Delay(10);
+        }
+        Assert.Equal(1, calls);
+    }
+
     [Fact]
     public async Task AppSessionSyncDoesNotResendStateWhoseCallWasRejectedAsInvalid()
     {

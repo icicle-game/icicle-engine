@@ -229,6 +229,14 @@ public sealed class AppSession
         }
     }
 
+    // Only a transient failure is worth resending; any other one would fail the same way on every frame.
+    private static bool IsTransient(Exception ex) => ex switch
+    {
+        IcicleError err => err.Code is IcicleErrorCodes.Disconnected or IcicleErrorCodes.Timeout or IcicleErrorCodes.Busy,
+        IOException or TimeoutException or OperationCanceledException => true,
+        _ => false,
+    };
+
     // A failed sync leaves the App without that state, so the next equal Sync must send it again.
     private async Task ForgetSentOnFailureAsync<TState>(string key, TState state, Task<JsonNode?> call)
         where TState : struct, IEquatable<TState>
@@ -236,8 +244,7 @@ public sealed class AppSession
         try { await call; }
         catch (Exception ex)
         {
-            // Only a transient failure is worth resending; any other one would fail the same way on every frame.
-            if (EditorAsync.IsExpectedBoundaryError(ex) &&
+            if (IsTransient(ex) &&
                 _typedSent.TryGetValue(key, out var raw) && raw is TypedSyncSlot<TState> slot && slot.Value.Equals(state))
                 _typedSent.Remove(key);
             throw;
@@ -249,7 +256,7 @@ public sealed class AppSession
         try { await call; }
         catch (Exception ex)
         {
-            if (EditorAsync.IsExpectedBoundaryError(ex) && _sent.TryGetValue(key, out var cur) && ReferenceEquals(cur, text))
+            if (IsTransient(ex) && _sent.TryGetValue(key, out var cur) && ReferenceEquals(cur, text))
                 _sent.Remove(key);
             throw;
         }
