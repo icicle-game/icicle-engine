@@ -65,6 +65,20 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
+    public async Task AppInfoFrameIsTheSimulationFrameThatEditModeStepsDoNotAdvance_AndItsSummarySaysSo()
+    {
+        await using var app = CreateApp(AppMode.Edit);
+        await app.StartAsync();
+        for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var info = (JsonObject)(await client.CallAsync("app.info"))!;
+        Assert.Equal(0u, info["frame"]!.GetValue<uint>());
+        foreach (var method in new[] { "app.info", "app.step" })
+            Assert.Contains("Edit Mode", app.Registry.GetEntry(InspectionMethodDefinition.Kind, method)!.Value.Summary);
+    }
+
+    [Fact]
     public void JsonSchemaValidatorCoversCoreKeywordsAndCheckReplaceLocksMethodContract()
     {
         var schema = JsonSchemaValidator.ObjectSchema(
