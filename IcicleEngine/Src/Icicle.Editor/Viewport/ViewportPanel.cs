@@ -138,16 +138,16 @@ public sealed class ViewportPanel : IEditorPanel
         public override int GetHashCode() =>
             HashCode.Combine(StringComparer.Ordinal.GetHashCode(Layer), Order, Color, WindowCount, Entities.Length);
     }
-    private readonly record struct VolumesSyncKey(string Window, bool Visible, ImmutableArray<VolumeGizmoInfo> Volumes, string SelectionKey) : IEquatable<VolumesSyncKey>
+    private readonly record struct VolumesSyncKey(string Window, bool Visible, ImmutableArray<VolumeGizmoInfo> Volumes, Selection<string> Selection) : IEquatable<VolumesSyncKey>
     {
         public bool Equals(VolumesSyncKey other) =>
             Visible == other.Visible &&
             string.Equals(Window, other.Window, StringComparison.Ordinal) &&
             Volumes == other.Volumes &&
-            string.Equals(SelectionKey, other.SelectionKey, StringComparison.Ordinal);
+            SameSelection(Selection, other.Selection);
 
         public override int GetHashCode() =>
-            HashCode.Combine(StringComparer.Ordinal.GetHashCode(Window), Visible, Volumes.IsDefault ? 0 : Volumes.Length, StringComparer.Ordinal.GetHashCode(SelectionKey));
+            HashCode.Combine(StringComparer.Ordinal.GetHashCode(Window), Visible, Volumes.IsDefault ? 0 : Volumes.Length, Selection.Count);
     }
     private readonly record struct EmptyGizmoSyncKey(string Window);
     private readonly record struct GizmoSyncKey(
@@ -282,7 +282,8 @@ public sealed class ViewportPanel : IEditorPanel
     private ImmutableArray<GizmoTarget> _cachedGizmoTargets = [];
     private ImmutableArray<bool> _cachedGizmoNested = [];
     private Vec3D? _cachedBoxCenter;
-    private string _cachedSelectionKey = string.Empty;
+    private Selection<string>? _cachedSelection;
+    private (Selection<string>? Selection, AppSession? App, EntityIndex? Index, ulong[] Entities) _highlighted = (null, null, null, []);
     private double _lastGizmoRead = double.NegativeInfinity;
     private bool _readingGizmo;
     private (AppSession? App, long Version)? _lastGizmoStamp;
@@ -389,7 +390,7 @@ public sealed class ViewportPanel : IEditorPanel
     {
         _cachedGizmoTargets = [];
         _cachedGizmoEntities = [];
-        _cachedSelectionKey = string.Empty;
+        _cachedSelection = null;
         _lastGizmoStamp = null;
         _volumes = [];
         _lastVolumesStamp = null;
@@ -2261,10 +2262,9 @@ public sealed class ViewportPanel : IEditorPanel
     private void SyncGizmos(double now, double dpr)
     {
         var sel = _options.Selection.Current;
-        var key = string.Join('|', sel.Ids) + "#" + (sel.Active ?? string.Empty);
-        if (!string.Equals(key, _cachedSelectionKey, StringComparison.Ordinal))
+        if (!SameSelection(sel, _cachedSelection))
         {
-            _cachedSelectionKey = key;
+            _cachedSelection = sel;
             _lastGizmoRead = double.NegativeInfinity;
             _lastGizmoStamp = null;
             if (sel.Ids.Length == 0)
@@ -2484,7 +2484,7 @@ public sealed class ViewportPanel : IEditorPanel
                 var win = Windows[i];
                 if (_app.IsSynced($"volumes:{win}"))
                 {
-                    var hideKey = new VolumesSyncKey(win, false, ImmutableArray<VolumeGizmoInfo>.Empty, string.Empty);
+                    var hideKey = new VolumesSyncKey(win, false, ImmutableArray<VolumeGizmoInfo>.Empty, SelectionOps.Empty);
                     _app.Sync($"volumes:{win}", "render.debug_draw", in hideKey, static k => new JsonObject
                     {
                         ["window"] = k.Window,
@@ -2515,7 +2515,7 @@ public sealed class ViewportPanel : IEditorPanel
         for (var i = 0; i < _count; i++)
         {
             var win = Windows[i];
-            var volKey = new VolumesSyncKey(win, true, _volumes, _cachedSelectionKey);
+            var volKey = new VolumesSyncKey(win, true, _volumes, _options.Selection.Current);
             _app.Sync($"volumes:{win}", "render.debug_draw", in volKey, k =>
             {
                 builtShapes ??= VolumeGizmo.ShapesJson(_volumes, new HashSet<ulong>(ResolvedEntities(_options.Selection.Current.Ids)));
@@ -2556,7 +2556,7 @@ public sealed class ViewportPanel : IEditorPanel
         var vpColors = _theme.Color.Viewport;
         var sel = _options.Selection.Current;
         var hoverList = _show.Outline && _hoveredEntity.HasValue ? new[] { _hoveredEntity.Value } : Array.Empty<ulong>();
-        var selList = _show.Outline ? ResolvedEntities(sel.Ids).ToArray() : Array.Empty<ulong>();
+        var selList = _show.Outline ? SelectedEntities(sel) : Array.Empty<ulong>();
         var activeEnt = _show.Outline && sel.Active is { } act ? ResolveSingleEntity(act) : null;
         var activeList = activeEnt.HasValue ? new[] { activeEnt.Value } : Array.Empty<ulong>();
 
@@ -2564,6 +2564,21 @@ public sealed class ViewportPanel : IEditorPanel
         SyncHighlightLayer("selection", 1, selList, vpColors.Selection, _count);
         SyncHighlightLayer("active", 2, activeList, vpColors.Active, _count);
     }
+
+    // Resolves the selection once per selection or index change instead of every frame.
+    private ulong[] SelectedEntities(Selection<string> sel)
+    {
+        var (last, app, index, entities) = _highlighted;
+        var current = _app.LastIndex;
+        if (ReferenceEquals(app, _app) && ReferenceEquals(index, current) && SameSelection(sel, last))
+            return entities;
+        entities = [.. ResolvedEntities(sel.Ids)];
+        _highlighted = (sel, _app, current, entities);
+        return entities;
+    }
+
+    private static bool SameSelection(Selection<string> a, Selection<string>? b) =>
+        ReferenceEquals(a, b) || a.SequenceEquals(b, StringComparer.Ordinal);
 
     private void SyncHighlightLayer(string layer, int order, ulong[] entities, UiColor color, int windowCount)
     {
@@ -2834,7 +2849,7 @@ public sealed class ViewportPanel : IEditorPanel
 
     private void InvalidateGizmoCache()
     {
-        _cachedSelectionKey = string.Empty;
+        _cachedSelection = null;
         _lastGizmoRead = double.NegativeInfinity;
         _lastGizmoStamp = null;
     }
@@ -2890,9 +2905,10 @@ public sealed class ViewportPanel : IEditorPanel
     private List<ulong> ResolvedEntities(IReadOnlyList<string> ids)
     {
         var list = new List<ulong>(ids.Count);
+        var seen = new HashSet<ulong>();
         foreach (var id in ids)
         {
-            if (ResolveSingleEntity(id) is { } e && !list.Contains(e))
+            if (ResolveSingleEntity(id) is { } e && seen.Add(e))
                 list.Add(e);
         }
         return list;

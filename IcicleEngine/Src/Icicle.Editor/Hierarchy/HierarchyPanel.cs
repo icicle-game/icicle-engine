@@ -66,6 +66,8 @@ public sealed partial class HierarchyPanel : IEditorPanel
     private double _indent = 16.0;
     private int _version;
     private string _frameSig = string.Empty;
+    private Selection<string>? _frameSelection;
+    private (AppSession? App, EntityIndex? Index, int Version) _hiddenSynced;
 
     private (EntityIndex Index, int OpenVersion, string Filter, IReadOnlyList<HierarchyRow> Rows)? _cachedView;
 
@@ -301,10 +303,13 @@ public sealed partial class HierarchyPanel : IEditorPanel
         var focused = string.Equals(s?.FocusedPanel(), PanelId, StringComparison.Ordinal);
         var sel = _options.Selection.Current;
         var sig = string.Create(CultureInfo.InvariantCulture,
-            $"{focused}|{index?.GetHashCode() ?? 0}|{sel.Active}|{string.Join(',', sel.Ids)}|{drop?.ToJson().ToJsonString()}|{string.Join(',', dragged)}");
-        if (!string.Equals(sig, _frameSig, StringComparison.Ordinal))
+            $"{focused}|{index?.GetHashCode() ?? 0}|{drop?.ToJson().ToJsonString()}|{string.Join(',', dragged)}");
+        // The selection is compared by value instead of joined into the signature, so a large unchanged selection stays free.
+        var sameSelection = ReferenceEquals(sel, _frameSelection) || sel.SequenceEquals(_frameSelection, StringComparer.Ordinal);
+        if (!sameSelection || !string.Equals(sig, _frameSig, StringComparison.Ordinal))
         {
             _frameSig = sig;
+            _frameSelection = sel;
             Invalidate();
         }
 
@@ -891,6 +896,10 @@ public sealed partial class HierarchyPanel : IEditorPanel
 
     private void SyncHidden(AppSession app, EntityIndex index)
     {
+        // Rebuilds the hidden subtree list only when the App, its index, or the hidden set changed, or the App forgot what it was sent.
+        var state = (app, index, _hidden.Version);
+        if (state == _hiddenSynced && app.IsSynced("hidden")) return;
+        _hiddenSynced = state;
         var hides = new JsonArray();
         void AddBelow(ulong e)
         {

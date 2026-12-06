@@ -416,6 +416,37 @@ public sealed class InspectorPanelTests
     }
 
     [Fact]
+    public async Task InspectorFrameWithAnUnchangedLargeSelectionDoesNotAllocatePerSelectedId()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var panel = new InspectorPanel(new InspectorPanelOptions(
+            Main: main,
+            Assets: new AssetCatalogue(main),
+            World: () => main,
+            Selection: () => sel.Current,
+            Asset: () => null,
+            Fields: new EditorFields(new FieldsOptions(() => { }, () => null)),
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            Surface: () => null,
+            Rebuild: () => { },
+            Now: () => 0.0,
+            Preferences: new CorePanelTestHarness.MemoryPreferences(),
+            SceneName: _ => "main.scene"));
+
+        sel.Set(Enumerable.Range(0, 10_000).Select(static i => $"#{i}"), "#0");
+        await panel.RefreshAsync();
+        for (var i = 0; i < 3; i++) panel.Frame();
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 100; i++) panel.Frame();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allocated < 64 * 1024, $"100 frames allocated {allocated} bytes");
+    }
+
+    [Fact]
     public void EulerCacheStaysBoundedAtMaxCapacityWithLruEviction()
     {
         InspectorPanel.ClearEulerCache();

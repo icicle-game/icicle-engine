@@ -511,6 +511,42 @@ public sealed class ViewportAndGamePanelTests
     }
 
     [Fact]
+    public void ViewportFrameWithUnchangedLargeSelectionDoesNotAllocatePerSelectedId()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        UiSurface? surface = null;
+        var panel = new ViewportPanel(new ViewportPanelOptions(
+            Main: main,
+            Game: main,
+            Selection: sel,
+            Surface: () => surface,
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Play: () => PlayState.Stopped,
+            Feed: new CorePanelTestHarness.StubFeed()));
+        var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Viewport);
+        surface = surf;
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        long AllocatedOver100Frames(int selected)
+        {
+            sel.Set(Enumerable.Range(1, selected).Select(static i => $"#{i}"), "#1");
+            // Warm-up absorbs the one-time work a selection change triggers (gizmo target read, volume poll).
+            for (var i = 0; i < 100; i++) panel.Frame(0.0, 100.0);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 100; i++) panel.Frame(0.0, 100.0);
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        var one = AllocatedOver100Frames(1);
+        var many = AllocatedOver100Frames(2_000);
+
+        Assert.True(many - one < 16 * 1024, $"100 frames allocated {many} bytes with 2000 selected vs {one} with 1");
+    }
+
+    [Fact]
     public void ViewportTopLeftChromeResetsWhenPanelIsUnmounted()
     {
         var rpc = new CorePanelTestHarness.RecordingRpc();
