@@ -52,14 +52,8 @@ public sealed record PublishProjectOptions
     public bool Bake { get; init; } = true;
     /// <summary>Build packaging profile (<see cref="PublishProfile.Aot"/> or desktop-only <see cref="PublishProfile.Split"/>).</summary>
     public PublishProfile Profile { get; init; } = PublishProfile.Aot;
-    /// <summary>Disables runtime JIT compilation for desktop split bundles (auto-enabled for iOS/tvOS/MacCatalyst RIDs).</summary>
-    public bool NoJit { get; init; }
-    /// <summary>Optional ECDSA NIST P-256 public key PEM embedded into split hosts for patch signature verification.</summary>
-    public string? PublicKeyPem { get; init; }
     /// <summary>Optional positive 64-bit build timestamp stamped into <c>content/base-&lt;timestamp&gt;.icpak</c> (defaults to current UTC Unix ms).</summary>
     public long? BuildTimestamp { get; init; }
-    /// <summary>Engine version string embedded into published hosts for pack compatibility checks; defaults to CLI version.</summary>
-    public string? EngineVersion { get; init; }
     /// <summary>Enables WebAssembly threading (<c>WasmEnableThreads=true</c>) for Web targets.</summary>
     public bool Threads { get; init; }
     /// <summary>Forces linking <c>Icicle.Text.Fonts</c> and calling <c>BuiltInFonts.Register()</c> even without detected UI/text usage.</summary>
@@ -335,8 +329,6 @@ public static partial class Publish
     {
         foreach (var entry in new DirectoryInfo(dir).EnumerateFileSystemInfos())
         {
-            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
             if (entry is DirectoryInfo sub)
             {
                 if (!AssetId.IsPassedOver(sub.Name) && sub.Name is not ("bin" or "obj"))
@@ -438,26 +430,9 @@ public static partial class Publish
         "icicle.dll",
     };
 
-    /// <summary>Returns <see langword="true"/> for Apple interpreter-only RIDs where runtime JIT must be disabled.</summary>
-    public static bool IsNoJitRid(string rid) =>
-        !string.IsNullOrEmpty(rid) &&
-        (rid.Equals("ios", StringComparison.OrdinalIgnoreCase) ||
-         rid.StartsWith("ios-", StringComparison.OrdinalIgnoreCase) ||
-         rid.Equals("iossimulator", StringComparison.OrdinalIgnoreCase) ||
-         rid.StartsWith("iossimulator-", StringComparison.OrdinalIgnoreCase) ||
-         rid.Equals("maccatalyst", StringComparison.OrdinalIgnoreCase) ||
-         rid.StartsWith("maccatalyst-", StringComparison.OrdinalIgnoreCase) ||
-         rid.Equals("tvos", StringComparison.OrdinalIgnoreCase) ||
-         rid.StartsWith("tvos-", StringComparison.OrdinalIgnoreCase) ||
-         rid.Equals("tvossimulator", StringComparison.OrdinalIgnoreCase) ||
-         rid.StartsWith("tvossimulator-", StringComparison.OrdinalIgnoreCase));
-
     private const int MaxProjectRefDepth = 16;
 
-    /// <summary>
-    /// Discovers direct and transitive non-engine, non-analyzer <c>&lt;ProjectReference&gt;</c> paths declared by top-level <c>.csproj</c> files in <paramref name="projectDir"/>.
-    /// Rejects DTD/XXE XML and symbolic links.
-    /// </summary>
+    /// <summary>Discovers direct and transitive non-engine, non-analyzer <c>&lt;ProjectReference&gt;</c> paths declared by top-level <c>.csproj</c> files in <paramref name="projectDir"/>.</summary>
     public static IReadOnlyList<string> DiscoverUserProjectReferences(string projectDir, string repoRoot)
     {
         ArgumentException.ThrowIfNullOrEmpty(projectDir);
@@ -469,11 +444,6 @@ public static partial class Publish
         var engineRoot = EnsureTrailingSeparator(Path.GetFullPath(repoRoot));
         var engineSrcRoot = EnsureTrailingSeparator(Path.GetFullPath(Path.Combine(repoRoot, "Src")));
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var xmlSettings = new XmlReaderSettings
-        {
-            DtdProcessing = DtdProcessing.Prohibit,
-            XmlResolver = null,
-        };
 
         var discovered = new SortedSet<string>(StringComparer.Ordinal);
         var visited = new HashSet<string>(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
@@ -483,8 +453,6 @@ public static partial class Publish
                      .EnumerateFiles("*.csproj", SearchOption.TopDirectoryOnly)
                      .OrderBy(static f => f.Name, StringComparer.Ordinal))
         {
-            if (file.LinkTarget is not null || (file.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Project file \"{file.Name}\" must not be a symbolic link.");
             if (visited.Add(file.FullName))
                 queue.Enqueue((file.FullName, 0));
         }
@@ -498,9 +466,7 @@ public static partial class Publish
             XDocument doc;
             try
             {
-                using var stream = File.OpenRead(csprojPath);
-                using var reader = XmlReader.Create(stream, xmlSettings);
-                doc = XDocument.Load(reader);
+                doc = XDocument.Load(csprojPath);
             }
             catch (XmlException ex)
             {
@@ -527,10 +493,6 @@ public static partial class Publish
                     continue;
                 if (!File.Exists(resolved))
                     throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Referenced project \"{include}\" does not exist.");
-
-                var refInfo = new FileInfo(resolved);
-                if (refInfo.LinkTarget is not null || (refInfo.Attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Referenced project \"{include}\" must not be a symbolic link.");
 
                 discovered.Add(resolved);
                 if (visited.Add(resolved))
@@ -621,7 +583,6 @@ public static partial class Publish
     public static string GenerateDesktopSplitHostCsproj(
         string assemblyName,
         string repoRoot,
-        bool noJit = false,
         PublishFeatures? features = null)
     {
         var feat = features ?? PublishFeatures.All(importers: false);
@@ -643,18 +604,9 @@ public static partial class Publish
         sb.AppendLine("    <PublishReadyToRun>true</PublishReadyToRun>");
         sb.AppendLine("    <PublishSingleFile>false</PublishSingleFile>");
         sb.AppendLine("    <PublishTrimmed>false</PublishTrimmed>");
-        if (noJit)
-        {
-            sb.AppendLine("    <UseMonoRuntime>false</UseMonoRuntime>");
-            sb.AppendLine("    <UseInterpreter>true</UseInterpreter>");
-            sb.AppendLine("    <DynamicCodeSupport>false</DynamicCodeSupport>");
-            sb.AppendLine("    <TieredCompilation>false</TieredCompilation>");
-        }
         sb.AppendLine("  </PropertyGroup>");
         sb.AppendLine("  <ItemGroup>");
         sb.AppendLine($"    <PublishReadyToRunExclude Include=\"{EscapeXml(assemblyName)}.dll\" />");
-        if (noJit)
-            sb.AppendLine("    <RuntimeHostConfigurationOption Include=\"System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled\" Value=\"false\" />");
         sb.AppendLine("  </ItemGroup>");
         sb.AppendLine("  <ItemGroup>");
         AppendEngineReferences(sb, repoRoot, DesktopBaseEngineProjects, feat);
@@ -663,14 +615,10 @@ public static partial class Publish
         return sb.ToString();
     }
 
-    /// <summary>Generates the desktop split-mode entry point that loads verified pure-IL customer assemblies and assets through <see cref="ContentPackStore"/>.</summary>
+    /// <summary>Generates the desktop split-mode entry point that loads customer assemblies and assets through <see cref="ContentPackStore"/>.</summary>
     public static string GenerateDesktopSplitProgram(
         string appTitle,
-        string engineVersion,
-        string? publicKeyPem = null,
-        bool noJit = false,
-        PublishFeatures? features = null,
-        string? basePackHeaderSha256 = null)
+        PublishFeatures? features = null)
     {
         var feat = features ?? PublishFeatures.All(importers: false);
         var usings = new StringBuilder();
@@ -692,10 +640,6 @@ public static partial class Publish
 
         var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
         var safeTitle = JsonUtil.ToCompactJson(JsonValue.Create(appTitle));
-        var safeEngineVer = JsonUtil.ToCompactJson(JsonValue.Create(engineVersion));
-        var safePubKey = string.IsNullOrWhiteSpace(publicKeyPem) ? "null" : JsonUtil.ToCompactJson(JsonValue.Create(publicKeyPem));
-        var safeBaseHash = string.IsNullOrWhiteSpace(basePackHeaderSha256) ? "null" : JsonUtil.ToCompactJson(JsonValue.Create(basePackHeaderSha256));
-        var noJitLit = noJit ? "true" : "false";
         return $$"""
             using System.Globalization;
             using System.Runtime.InteropServices;
@@ -720,7 +664,6 @@ public static partial class Publish
                     var title = {{safeTitle}};
                     var upscaler = "auto";
                     string? scene = null;
-                    string? patchDir = null;
 
                     for (var i = 0; i < args.Length; i++)
                     {
@@ -728,7 +671,7 @@ public static partial class Publish
                         {
                             case "-h":
                             case "--help":
-                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path> --patch-dir <dir>");
+                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path>");
                                 return 0;
                             case "--headless": headless = true; break;
                             case "--software": software = true; break;
@@ -756,9 +699,6 @@ public static partial class Publish
                             case "--scene" when i + 1 < args.Length:
                                 scene = args[++i];
                                 break;
-                            case "--patch-dir" when i + 1 < args.Length:
-                                patchDir = args[++i];
-                                break;
                         }
                     }
 
@@ -769,15 +709,7 @@ public static partial class Publish
                         : PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; cts.Cancel(); });
 
             {{fontReg}}        var bundleDir = AppContext.BaseDirectory;
-                    using var split = await ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-                    {
-                        BundleDir = bundleDir,
-                        PatchDir = patchDir,
-                        EngineVersion = {{safeEngineVer}},
-                        PublicKeyPem = {{safePubKey}},
-                        BasePackHeaderSha256 = {{safeBaseHash}},
-                        NoJit = {{noJitLit}},
-                    }, cts.Token).ConfigureAwait(false);
+                    using var split = await ContentPackStore.OpenSplitBundleAsync(bundleDir, cts.Token).ConfigureAwait(false);
 
                     var sceneDoc = await split.ReadSceneAsync(scene, cts.Token).ConfigureAwait(false);
                     IReadOnlyList<PluginRef> extras =
@@ -826,8 +758,7 @@ public static partial class Publish
         string gameExpr,
         string appTitle,
         bool includeImporters = false,
-        PublishFeatures? features = null,
-        string? engineVersion = null)
+        PublishFeatures? features = null)
     {
         var feat = features ?? PublishFeatures.All(includeImporters);
         if (includeImporters && !feat.Importers)
@@ -855,20 +786,9 @@ public static partial class Publish
 
         var fontReg = feat.Fonts && !feat.Ui ? "        BuiltInFonts.Register();\n" : string.Empty;
         var safeTitle = JsonUtil.ToCompactJson(JsonValue.Create(appTitle));
-        var safeEngineVer = string.IsNullOrWhiteSpace(engineVersion) ? "null" : JsonUtil.ToCompactJson(JsonValue.Create(engineVersion));
-        var patchFlagHelp = baked ? " --patch-dir <dir>" : string.Empty;
-        var patchDirDecl = baked ? "        string? patchDir = null;\n" : string.Empty;
-        var patchDirCase = baked
-            ? "                case \"--patch-dir\" when i + 1 < args.Length:\n                    patchDir = args[++i];\n                    break;\n"
-            : string.Empty;
         var openAndLaunch = baked
             ? $$"""
-                    using var bundle = await ContentPackStore.OpenPackBundleAsync(
-                        bundleDir,
-                        game,
-                        patchDir: patchDir,
-                        engineVersion: {{safeEngineVer}},
-                        cancellationToken: cts.Token).ConfigureAwait(false);
+                    using var bundle = await ContentPackStore.OpenPackBundleAsync(bundleDir, game, cts.Token).ConfigureAwait(false);
                     var sceneDoc = await bundle.ReadSceneAsync(scene, cts.Token).ConfigureAwait(false);
                     IReadOnlyList<PluginRef> extras =
                     [
@@ -931,14 +851,14 @@ public static partial class Publish
                     var title = {{safeTitle}};
                     var upscaler = "auto";
                     string? scene = null;
-            {{patchDirDecl}}
+
                     for (var i = 0; i < args.Length; i++)
                     {
                         switch (args[i])
                         {
                             case "-h":
                             case "--help":
-                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path>{{patchFlagHelp}}");
+                                Console.WriteLine($"{title}\nOptions: --headless --software --adapter <hardware|software> --frames <n> --dt <sec> --width <px> --height <px> --title <text> --upscaler <mode> --scene <path>");
                                 return 0;
                             case "--headless": headless = true; break;
                             case "--software": software = true; break;
@@ -966,7 +886,7 @@ public static partial class Publish
                             case "--scene" when i + 1 < args.Length:
                                 scene = args[++i];
                                 break;
-            {{patchDirCase}}            }
+                        }
                     }
 
                     using var cts = new CancellationTokenSource();
@@ -1554,23 +1474,11 @@ public static partial class Publish
         CancellationToken ct)
     {
         var profile = options.Profile;
-        if (profile == PublishProfile.Aot && (options.NoJit || !string.IsNullOrWhiteSpace(options.PublicKeyPem)))
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                "--no-jit and --pub-key are only valid with --profile split.");
-        }
         if (profile == PublishProfile.Split && !options.Bake)
         {
             throw new IcicleError(
                 IcicleErrorCodes.InvalidInput,
                 "Desktop split publishing requires packaged content (omit --no-bake).");
-        }
-        if (!string.IsNullOrWhiteSpace(options.PublicKeyPem) && !PatchSignature.IsValidPublicKeyPem(options.PublicKeyPem))
-        {
-            throw new IcicleError(
-                IcicleErrorCodes.InvalidInput,
-                "Invalid ECDSA NIST P-256 public key PEM.");
         }
 
         var repoRoot = options.RepoRoot ?? FindRepoRoot()
@@ -1612,9 +1520,6 @@ public static partial class Publish
 
                 var bakedAssets = 0;
                 long? buildTimestamp = null;
-                var engineVersion = string.IsNullOrWhiteSpace(options.EngineVersion)
-                    ? CliApp.VersionString()
-                    : options.EngineVersion;
 
                 var tempDir = CreateTempStagingDir();
                 try
@@ -1651,20 +1556,18 @@ public static partial class Publish
                             Path.Combine(stage.OutputDir, ProjectManifestCodec.FileName),
                             overwrite: true);
 
-                        var noJit = options.NoJit || IsNoJitRid(rid);
-                        var pinnedBaseHash = string.IsNullOrWhiteSpace(options.PublicKeyPem) ? null : bakeRes.HeaderSha256;
                         var hostCsprojPath = Path.Combine(tempDir, $"{stage.Name}.csproj");
                         var hostProgramPath = Path.Combine(tempDir, "Program.cs");
                         var publishOut = Path.Combine(tempDir, "out");
 
                         await File.WriteAllTextAsync(
                             hostCsprojPath,
-                            GenerateDesktopSplitHostCsproj(stage.Name, repoRoot, noJit, features),
+                            GenerateDesktopSplitHostCsproj(stage.Name, repoRoot, features),
                             Utf8NoBom,
                             ct).ConfigureAwait(false);
                         await File.WriteAllTextAsync(
                             hostProgramPath,
-                            GenerateDesktopSplitProgram(stage.Name, engineVersion, options.PublicKeyPem, noJit, features, pinnedBaseHash),
+                            GenerateDesktopSplitProgram(stage.Name, features),
                             Utf8NoBom,
                             ct).ConfigureAwait(false);
 
@@ -1721,7 +1624,7 @@ public static partial class Publish
                             ct).ConfigureAwait(false);
                         await File.WriteAllTextAsync(
                             programPath,
-                            GenerateDesktopProgram(gameExpr, stage.Name, includeImporters: !stage.ShouldBake, features, engineVersion),
+                            GenerateDesktopProgram(gameExpr, stage.Name, includeImporters: !stage.ShouldBake, features),
                             Utf8NoBom,
                             ct).ConfigureAwait(false);
 
@@ -1827,8 +1730,6 @@ public static partial class Publish
             foreach (var dll in dlls)
             {
                 ct.ThrowIfCancellationRequested();
-                if (dll.LinkTarget is not null || (dll.Attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Customer assembly \"{dll.Name}\" must not be a symbolic link.");
                 var fileName = dll.Name;
                 var isEntry = string.Equals(fileName, entryAsmFile, StringComparison.OrdinalIgnoreCase);
                 if (!isEntry && EngineAssemblyNames.Contains(fileName))
@@ -1836,11 +1737,7 @@ public static partial class Publish
                 if (!AssetManifest.IsSafeAssemblyName(fileName))
                     throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Unsafe customer assembly name \"{fileName}\".");
 
-                var bytes = await File.ReadAllBytesAsync(dll.FullName, ct).ConfigureAwait(false);
-                if (!PureIlInspector.IsPureIl(bytes, out var reason))
-                    throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Customer assembly \"{fileName}\" is not pure IL: {reason}");
-
-                assemblies[isEntry ? entryAsmFile : fileName] = bytes;
+                assemblies[isEntry ? entryAsmFile : fileName] = await File.ReadAllBytesAsync(dll.FullName, ct).ConfigureAwait(false);
             }
 
             if (!assemblies.ContainsKey(entryAsmFile))
@@ -1877,8 +1774,6 @@ public static partial class Publish
         var profile = options.Profile;
         if (profile != PublishProfile.Aot)
             throw new IcicleError(IcicleErrorCodes.InvalidInput, "Web publishing only supports full AOT mode (--profile aot).");
-        if (options.NoJit || !string.IsNullOrWhiteSpace(options.PublicKeyPem))
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, "--no-jit and --pub-key are only valid for desktop split bundles.");
 
         var repoRoot = options.RepoRoot ?? FindRepoRoot()
             ?? throw new IcicleError(IcicleErrorCodes.BadState, "Cannot locate the Icicle engine source root (IcicleEngine.slnx).");

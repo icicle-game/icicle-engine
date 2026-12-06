@@ -44,10 +44,6 @@ public sealed class PreviewAndPublishTests : IDisposable
         await File.WriteAllBytesAsync(Path.Combine(webDir, "blob.bin"), [9, 8, 7]);
         await File.WriteAllBytesAsync(Path.Combine(webDir, "pic.png"), NativePng.Encode(new RgbaImage(1, 1, [255, 0, 0, 255])));
 
-        var linkPath = Path.Combine(webDir, "escape.txt");
-        try { File.CreateSymbolicLink(linkPath, outsideFile); }
-        catch { /* Skip symlink on restricted filesystems. */ }
-
         await using var server = await PreviewServer.StartAsync(new PreviewServerOptions(webDir, "127.0.0.1", 0));
         Assert.True(server.Port > 0);
 
@@ -120,12 +116,6 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         var encodedTraversal = await SendRawGetAsync("127.0.0.1", server.Port, "/%2e%2e/secret.txt");
         Assert.StartsWith("HTTP/1.1 403", encodedTraversal, StringComparison.Ordinal);
-
-        if (File.Exists(linkPath))
-        {
-            var symRes = await client.GetAsync($"{server.Url}escape.txt");
-            Assert.Equal(HttpStatusCode.Forbidden, symRes.StatusCode);
-        }
     }
 
     [Fact]
@@ -188,8 +178,8 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         var deskProg = Publish.GenerateDesktopProgram("global::Demo.Game.CreatePlugin()", "Demo");
         Assert.Contains("global::Demo.Game.CreatePlugin()", deskProg);
-        Assert.Contains("ContentPackStore.OpenPackBundleAsync", deskProg);
-        Assert.Contains("--patch-dir", deskProg);
+        Assert.Contains("ContentPackStore.OpenPackBundleAsync(bundleDir, game, cts.Token)", deskProg);
+        Assert.DoesNotContain("--patch-dir", deskProg);
         Assert.Contains("NativeRenderHostAdapter.Wrap", deskProg);
         Assert.DoesNotContain("Upscaler => null", deskProg);
 

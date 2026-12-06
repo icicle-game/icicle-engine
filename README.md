@@ -59,14 +59,13 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- run IcicleEngine/Templates/S
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --suite all --tier extreme --markdown bench-micro.md
 dotnet run --project IcicleEngine/Src/Icicle.Cli -c Release -- bench --templates all --tier extreme --adapter hardware --pass-timing --markdown bench-gpu.md
 
-# Publish a standalone Desktop bundle (full NativeAOT by default, or --profile split for joint asset + pure-IL code updates) or a full-AOT static Web bundle
+# Publish a standalone Desktop bundle (full NativeAOT by default, or --profile split for joint asset + game DLL updates) or a full-AOT static Web bundle
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target desktop --profile aot
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target desktop --profile split --pub-key patch-pub.pem
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target desktop --profile split
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- publish my-game --target web
 
-# Generate ECDSA NIST P-256 signing keys and build an incremental merged .icpak patch (64-bit UTC Unix ms build timestamp by default)
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- patch --keygen patch-priv.pem patch-pub.pem
-dotnet run --project IcicleEngine/Src/Icicle.Cli -- patch my-game --base my-game/release/my-game-linux-x64 --out patches --min-engine 1.4.0 --key patch-priv.pem
+# Build an incremental merged .icpak patch (64-bit UTC Unix ms build timestamp by default)
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- patch my-game --base my-game/release/my-game-linux-x64 --out patches
 
 # Preview a published Web bundle with COOP/COEP headers & Brotli/Gzip negotiation
 dotnet run --project IcicleEngine/Src/Icicle.Cli -- preview my-game/release/my-game-web
@@ -101,8 +100,8 @@ dotnet run --project IcicleEngine/Src/Icicle.Mcp -- --url auto my-game
 | `Icicle.Importers` | 100% pure C# PNG/JPEG codecs, Mipmaps, Mesh SDF baker, MikkTSpace, Meshoptimizer, ClusterDAG, glTF 2.0/GLB & VRM 0.x/1.0 importers |
 | `Icicle.UI` | Retained GPU UI: Oklch design tokens, 4 WCAG-checked themes, 135×5 icons, Flexbox layout, `UiTree`, `BuildBoundary`, `UiPortal`, `VirtualList`, Kawase backdrop blur, 2D HUD & 3D world panels |
 | `Icicle.Editor` | Pure-protocol self-hosted GPU Editor (`11` panels, `200` commands, `1,051` `en-US`/`zh-CN` i18n keys, `en-XA` pseudoloc, zero dependency on `Icicle.Render`) |
-| `Icicle.IO` | Anti-symlink-escape `RootFs`, atomic file writes, `AssetIdScanner`, preference store, loopback HTTP server, template copier |
-| `Icicle.Host.Native` | Headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (64-bit build-timestamp layered loading & `.icpak.sig` verification), `SplitGameLoader` (`PureIlInspector` + no-JIT guard), `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
+| `Icicle.IO` | Root-confined `RootFs`, atomic file writes, `AssetIdScanner`, preference store, loopback HTTP server, template copier |
+| `Icicle.Host.Native` | Headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (64-bit build-timestamp layered loading), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `--threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |
 | `Icicle.Cli` | `icicle` CLI (`run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `theme`, `bench`, `publish`, `patch`, `preview`) |

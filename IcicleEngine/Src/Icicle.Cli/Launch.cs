@@ -246,29 +246,23 @@ public static partial class Launch
     public static IReadOnlyList<FlagSpec> PublishFlags { get; } =
     [
         new("target", "desktop or web; desktop by default", "<desktop|web>"),
-        new("profile", "aot (full AOT, default) or split (desktop only: R2R engine + pure-IL game DLL in content/*.icpak)", "<aot|split>"),
+        new("profile", "aot (full AOT, default) or split (desktop only: R2R engine + game DLL in content/*.icpak)", "<aot|split>"),
         new("out", "Where to write the published bundle; <projectDir>/release by default", "<dir>"),
         new("name", "Name of the published bundle; the Project folder name by default", "<name>"),
         new("timestamp", "Positive 64-bit base content pack build timestamp (Int64); current UTC Unix ms by default", "<int64>"),
-        new("rid", "Target runtime identifier for desktop bundles (e.g. linux-x64, win-x64, ios-arm64)", "<rid>"),
+        new("rid", "Target runtime identifier for desktop bundles (e.g. linux-x64, win-x64, osx-arm64)", "<rid>"),
         new("no-bake", "Skip baking Assets before publishing (desktop aot only)", IsBoolean: true),
-        new("no-jit", "Disable runtime JIT compilation for split bundles (auto-enabled on iOS/tvOS/MacCatalyst RIDs)", IsBoolean: true),
-        new("pub-key", "ECDSA NIST P-256 public key PEM embedded into split hosts to verify .icpak.sig headers", "<file>"),
         new("threads", "Enable WebAssembly multithreading (WasmEnableThreads) for web bundles", IsBoolean: true),
         new("include-fonts", "Always link built-in embedded fonts even without detected UI/text usage", IsBoolean: true),
     ];
 
     public static IReadOnlyList<FlagSpec> PatchFlags { get; } =
     [
-        new("keygen", "Generate an ECDSA NIST P-256 key pair: `icicle patch --keygen <private.pem> <public.pem>`", IsBoolean: true),
         new("base", "Base bundle directory (containing content/*.icpak), directory of *.icpak files, or single .icpak path", "<path>"),
         new("out", "Output directory (writes patch-<timestamp>.icpak) or explicit *.icpak file path", "<path>"),
         new("timestamp", "Positive 64-bit build timestamp strictly greater than base highest (Int64); current UTC Unix ms by default", "<int64>"),
         new("name", "Bundle name override (defaults to base gameEntry assembly stem or Project folder name)", "<name>"),
-        new("min-engine", "Minimum compatible engine SemVer (e.g. 1.4.0)", "<ver>"),
-        new("max-engine", "Maximum compatible engine SemVer (optional)", "<ver>"),
-        new("key", "ECDSA NIST P-256 private key PEM used to write <pack>.icpak.sig over the 64-byte header", "<file>"),
-        new("assets-only", "Diff and package Assets only without rebuilding pure-IL customer assemblies", IsBoolean: true),
+        new("assets-only", "Diff and package Assets only without rebuilding customer assemblies", IsBoolean: true),
         new("include-fonts", "Always link built-in embedded fonts when building customer assemblies", IsBoolean: true),
     ];
 
