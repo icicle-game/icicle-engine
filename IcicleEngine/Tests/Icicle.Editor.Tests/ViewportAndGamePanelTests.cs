@@ -941,6 +941,74 @@ public sealed class ViewportAndGamePanelTests
     }
 
     [Fact]
+    public async Task ViewportGridTransformGizmoAndVolumeGizmoCallsPassTheEngineSchemas()
+    {
+        var worldMat = MakeWorldTransform(new Vector3(0, 2, 10));
+        var projMat = MakeReversedDepthPerspective(Math.PI / 3.0, 16.0 / 9.0, 0.1, 500.0);
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, _) => Task.FromResult<JsonNode?>(method switch
+        {
+            "render.view_info" => new JsonObject
+            {
+                ["views"] = new JsonArray(new JsonObject
+                {
+                    ["window"] = "main",
+                    ["path"] = "icicle.forwardPlus",
+                    ["transform"] = new JsonArray(worldMat.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                    ["projection"] = new JsonArray(projMat.Select(v => (JsonNode?)JsonValue.Create(v)).ToArray()),
+                }),
+            },
+            "world.get_components" => new JsonObject
+            {
+                ["components"] = new JsonObject
+                {
+                    ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(0, 0, 0) },
+                },
+            },
+            "volume.list" => new JsonArray(new JsonObject { ["entity"] = 1, ["shape"] = "box" }),
+            "render.pick" => new JsonObject { ["stale"] = false },
+            _ => new JsonObject(),
+        });
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        UiSurface? surface = null;
+        var panel = new ViewportPanel(new ViewportPanelOptions(
+            Main: main,
+            Game: main,
+            Selection: sel,
+            Surface: () => surface,
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Play: () => PlayState.Stopped,
+            Feed: new CorePanelTestHarness.StubFeed()));
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+        var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Viewport);
+        surface = surf;
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        Assert.True((await registry.RunAsync("tool.move", null, CommandSource.Protocol)).Ok);
+        sel.Set(["#1"], "#1");
+        for (var i = 0; i < 4; i++)
+        {
+            panel.Frame(0.016, 100.0 + i * 1000.0);
+            await Task.Delay(20);
+        }
+        Assert.True((await registry.RunAsync("viewport.toggle-grid", new JsonObject { ["visible"] = false }, CommandSource.Protocol)).Ok);
+        panel.Frame(0.016, 5000.0);
+        await Task.Delay(20);
+
+        Assert.Empty(rpc.Rejected);
+        var grids = rpc.Calls.Where(static c => c.Method == "render.set_grid").Select(static c => c.Params!).ToList();
+        Assert.Equal([true, false], grids.Select(static p => p["grid"]!.GetValue<bool>()));
+        var layers = rpc.Calls.Where(static c => c.Method == "render.debug_draw").Select(static c => c.Params!).ToList();
+        Assert.Contains(layers, static p => p["layer"]!.GetValue<string>() == "editor.gizmo:main" && p["shapes"]!.AsArray().Count > 0);
+        Assert.Contains(layers, static p => p["layer"]!.GetValue<string>() == "editor.volumes:main" && p["shapes"]!.AsArray().Count > 0);
+        Assert.All(layers, static p => Assert.Equal("main", p["windows"]!.AsArray().Single()!.GetValue<string>()));
+    }
+
+    [Fact]
     public async Task GameViewPanelFitCommandsInputFocusAndMemoBoundariesWork()
     {
         var free = GameViewPanel.Fit("free", 1.0, 800, 600, 2.0);

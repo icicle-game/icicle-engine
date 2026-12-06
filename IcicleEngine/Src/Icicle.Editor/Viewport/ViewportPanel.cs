@@ -643,7 +643,7 @@ public sealed class ViewportPanel : IEditorPanel
             _app.Sync($"grid:{win}", "render.set_grid", in gridKey, static k => new JsonObject
             {
                 ["window"] = k.Window,
-                ["visible"] = k.Visible,
+                ["grid"] = k.Visible,
             });
 
             if (_theme is { } theme)
@@ -2352,7 +2352,7 @@ public sealed class ViewportPanel : IEditorPanel
                         : null;
                     return new JsonObject
                     {
-                        ["window"] = k.Window,
+                        ["windows"] = new JsonArray((JsonNode?)k.Window),
                         ["layer"] = $"editor.gizmo:{k.Window}",
                         ["shapes"] = TransformGizmo.ShapesJson(placed, new GizmoLens(cam, k.Width, k.Height), k.Scale, pal, k.Hot, sweep),
                     };
@@ -2363,7 +2363,7 @@ public sealed class ViewportPanel : IEditorPanel
                 var emptyKey = new EmptyGizmoSyncKey(win);
                 _app.Sync($"gizmo:{win}", "render.debug_draw", in emptyKey, static k => new JsonObject
                 {
-                    ["window"] = k.Window,
+                    ["windows"] = new JsonArray((JsonNode?)k.Window),
                     ["layer"] = $"editor.gizmo:{k.Window}",
                     ["shapes"] = new JsonArray(),
                 });
@@ -2488,7 +2488,7 @@ public sealed class ViewportPanel : IEditorPanel
                     var hideKey = new VolumesSyncKey(win, false, ImmutableArray<VolumeGizmoInfo>.Empty, SelectionOps.Empty);
                     _app.Sync($"volumes:{win}", "render.debug_draw", in hideKey, static k => new JsonObject
                     {
-                        ["window"] = k.Window,
+                        ["windows"] = new JsonArray((JsonNode?)k.Window),
                         ["layer"] = $"editor.volumes:{k.Window}",
                         ["shapes"] = new JsonArray(),
                     });
@@ -2522,7 +2522,7 @@ public sealed class ViewportPanel : IEditorPanel
                 builtShapes ??= VolumeGizmo.ShapesJson(_volumes, new HashSet<ulong>(ResolvedEntities(_options.Selection.Current.Ids)));
                 return new JsonObject
                 {
-                    ["window"] = k.Window,
+                    ["windows"] = new JsonArray((JsonNode?)k.Window),
                     ["layer"] = $"editor.volumes:{k.Window}",
                     ["shapes"] = builtShapes.DeepClone(),
                 };

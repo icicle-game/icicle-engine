@@ -329,6 +329,16 @@ public sealed class EditorCliTests : IDisposable
             var uiTree = (await editorClient.CallAsync("editor.ui_tree", new JsonObject { ["depth"] = 2 }))!.AsObject();
             Assert.NotEmpty(uiTree["nodes"]!.AsArray());
 
+            // The Viewport's first frame shows the Ground Grid on the real main App.
+            JsonNode? mainWindow = null;
+            for (var i = 0; i < 200 && mainWindow?["grid"] is null; i++)
+            {
+                var info = (await mainClient.CallAsync("render.view_info", new JsonObject()))!.AsObject();
+                mainWindow = info["windows"]!.AsArray().FirstOrDefault(static w => w!["id"]!.GetValue<string>() == "main");
+                if (mainWindow?["grid"] is null) await Task.Delay(50, cts.Token);
+            }
+            Assert.Equal("xz", mainWindow?["grid"]?["plane"]?.GetValue<string>());
+
             await cts.CancelAsync();
             var exitCode = await runTask;
             Assert.Equal(0, exitCode);

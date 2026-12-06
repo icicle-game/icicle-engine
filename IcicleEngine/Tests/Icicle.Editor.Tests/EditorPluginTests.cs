@@ -423,6 +423,53 @@ public sealed partial class EditorPluginTests
         }
     }
 
+    [Fact]
+    public async Task IdleOnDemandEditorSendsTheGridToggleToTheEditedAppWithoutAManualStep()
+    {
+        var mainHost = new FakeMainHost();
+        var (app, send) = await StartEditorAsync(
+            project: "/fake/project",
+            projects: new FakeProjectSession(),
+            mainHost: mainHost,
+            host: new MultithreadedHost(coreBudget: 1));
+        await using (app)
+        {
+            var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+            var surface = runtime.WindowSurface("main")!;
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+
+            bool GridSent(bool shown) => mainHost.MainCalls.Any(c =>
+                c["method"]!.GetValue<string>() == "render.set_grid" &&
+                c["params"]?["window"]?.GetValue<string>() == "main" &&
+                c["params"]?["grid"]?.GetValue<bool>() == shown);
+            async Task RunUntilAsync(Func<bool> done, int maxMs)
+            {
+                var end = clock.ElapsedMilliseconds + maxMs;
+                while (!done() && clock.ElapsedMilliseconds < end)
+                {
+                    while (frames.TryDequeue(out var frame))
+                    {
+                        frame(clock.Elapsed.TotalMilliseconds);
+                        surface.Tree.Build();
+                        surface.Tree.Layout(runtime.Atlas.Engine);
+                    }
+                    await Task.Delay(5);
+                }
+            }
+
+            await RunUntilAsync(() => GridSent(true), 3000);
+            Assert.True(GridSent(true));
+            await RunUntilAsync(static () => false, 1500);
+
+            await RunCmdAsync(send, "viewport.toggle-grid", new JsonObject { ["visible"] = false });
+            await RunUntilAsync(() => GridSent(false), 3000);
+            Assert.True(GridSent(false));
+            driver.Stop();
+        }
+    }
+
     private static async Task<(App App, ProtocolSend Send)> StartEditorAsync(
         string? project,
         IProjectSession? projects,
@@ -517,7 +564,14 @@ public sealed partial class EditorPluginTests
         private long _nextEntity = 10;
         private readonly List<(ulong Id, string SceneId)> _entities = [(1, "cube")];
 
-        public Task<string?> Send(string raw, CancellationToken ct = default) => HandleAsync(raw);
+        public System.Collections.Concurrent.ConcurrentQueue<JsonObject> MainCalls { get; } = new();
+
+        public Task<string?> Send(string raw, CancellationToken ct = default)
+        {
+            MainCalls.Enqueue(JsonNode.Parse(raw)!.AsObject());
+            return HandleAsync(raw);
+        }
+
         public Task<string?> SendOther(string raw, CancellationToken ct = default) => HandleAsync(raw);
 
         private Task<string?> HandleAsync(string raw)
