@@ -446,14 +446,8 @@ public sealed class UserPreferenceStore
                 _themesDirty = false;
             }
 
-            foreach (var file in WatchedFiles)
-            {
-                var text = ReadTextOrEmpty(_store.PathOf(file));
-                var previous = _store._known.GetValueOrDefault(file, string.Empty);
-                if (!string.Equals(text, previous, StringComparison.Ordinal))
-                    edited = true;
-                _store._known[file] = text;
-            }
+            // Runs in the write queue so a store write cannot land between reading a file and recording it as known.
+            edited |= _store.EnqueueAsync(() => Task.Run(ReadChangedFiles)).GetAwaiter().GetResult();
 
             bool shouldNotify;
             lock (_sync)
@@ -463,6 +457,20 @@ public sealed class UserPreferenceStore
 
             if (shouldNotify)
                 _listener();
+        }
+
+        private bool ReadChangedFiles()
+        {
+            var changed = false;
+            foreach (var file in WatchedFiles)
+            {
+                var text = ReadTextOrEmpty(_store.PathOf(file));
+                var previous = _store._known.GetValueOrDefault(file, string.Empty);
+                if (!string.Equals(text, previous, StringComparison.Ordinal))
+                    changed = true;
+                _store._known[file] = text;
+            }
+            return changed;
         }
 
         private static string ReadTextOrEmpty(string path)

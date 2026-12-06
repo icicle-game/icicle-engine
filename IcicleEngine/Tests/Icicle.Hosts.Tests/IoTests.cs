@@ -503,6 +503,39 @@ public sealed class IoTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task UserPreferenceStoreWatchDoesNotNotifyForItsOwnWriteThatLandsWhileAWatchCheckReadsTheFile()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        var dir = CreateTempDir("icicle-io-watch-race-");
+        var store = new UserPreferenceStore(dir);
+        var edits = 0;
+        using var sub = store.Watch(() => Interlocked.Increment(ref edits));
+
+        // settings.toml starts as a FIFO, so the debounced check blocks reading it until the test writes the
+        // external text; the store's own write lands in between.
+        var settings = Path.Combine(dir, "editor", "settings.toml");
+        using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", [settings]))
+            await mkfifo.WaitForExitAsync();
+        var gate = await Task.Run(() => new FileStream(settings, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var write = store.WriteSettingsAsync(new JsonObject { ["appearance"] = new JsonObject { ["theme"] = "basalt" } }, PreferenceFile.Settings);
+        await Task.WhenAny(write, Task.Delay(500));
+        gate.Write(Encoding.UTF8.GetBytes("[appearance]\ntheme = \"glacier\"\n"));
+        gate.Dispose();
+        Assert.True(await write.WaitAsync(TimeSpan.FromSeconds(5)));
+        await WaitUntilAsync(() => Volatile.Read(ref edits) >= 1);
+
+        // Rewriting the store's own text unchanged is not an edit.
+        await Task.Delay(250);
+        await File.WriteAllTextAsync(settings, await File.ReadAllTextAsync(settings));
+        await Task.Delay(400);
+        Assert.Equal(1, Volatile.Read(ref edits));
+    }
+
     private sealed class StubInspectionHandler(
         IReadOnlyList<ListedApp> apps,
         Func<string?, string, Task<RpcDispatchResult>> rpc) : ILocalInspectionHandler
