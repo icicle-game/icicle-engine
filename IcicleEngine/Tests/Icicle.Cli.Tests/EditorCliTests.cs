@@ -172,6 +172,34 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
+    public async Task DefaultTemplateRootsDiscoversBundledTemplatesOutsideRepoAndCreatesProject()
+    {
+        var fakeBundle = Path.Combine(_tempRoot, "standalone-bundle");
+        var bundledTpl = Path.Combine(fakeBundle, "Templates");
+        var templateDir = Path.Combine(bundledTpl, "3d");
+        Directory.CreateDirectory(templateDir);
+        await File.WriteAllTextAsync(Path.Combine(templateDir, "project.icicle"), "format = \"icicle.project@1\"\nname = \"Template3D\"\n");
+
+        var roots = CliProjectSession.DefaultTemplateRoots(repoRootOverride: null, baseDirectory: fakeBundle, probeRepoRoot: false);
+        Assert.Equal([bundledTpl], roots);
+        Assert.Equal(["3d"], CliProjectSession.StartTemplates(roots));
+        Assert.Empty(CliProjectSession.DefaultTemplateRoots(repoRootOverride: null, baseDirectory: Path.Combine(_tempRoot, "no-tpl"), probeRepoRoot: false));
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Paused = true,
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs { GamePath = null },
+        });
+        var session = new CliProjectSession(host, roots, CliProjectSession.StartTemplates(roots), home: _tempRoot, allowReveal: false);
+        var outParent = Path.Combine(_tempRoot, "created");
+        var created = await session.CreateAsync(new NewProject("3d", "my-game", outParent));
+        Assert.Equal(Path.Combine(outParent, "my-game"), created);
+        Assert.True(File.Exists(Path.Combine(outParent, "my-game", "project.icicle")));
+    }
+
+    [Fact]
     public async Task EditorServeExposesEditorAndMainRpcsWith201CommandsAndCleansEndpointOnClose()
     {
         var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");

@@ -54,15 +54,28 @@ public sealed class CliProjectSession : IProjectSession
     public bool SupportsPatch => true;
     public bool SupportsRevealPath => _allowReveal;
 
-    /// <summary>Returns the default shipped template roots (<c>Templates/</c>) when inside a repo checkout.</summary>
-    public static IReadOnlyList<string> DefaultTemplateRoots(string? repoRootOverride = null)
+    /// <summary>Returns the default shipped template roots (<c>Templates/</c>) from the repo checkout or beside the executable.</summary>
+    public static IReadOnlyList<string> DefaultTemplateRoots(
+        string? repoRootOverride = null,
+        string? baseDirectory = null,
+        bool probeRepoRoot = true)
     {
-        var root = repoRootOverride ?? Publish.FindRepoRoot();
-        if (root is null) return [];
-        return
-        [
-            Path.Combine(root, "Templates"),
-        ];
+        var root = repoRootOverride ?? (probeRepoRoot ? Publish.FindRepoRoot() : null);
+        if (root is not null)
+        {
+            return
+            [
+                Path.Combine(root, "Templates"),
+            ];
+        }
+        var dir = baseDirectory ?? AppContext.BaseDirectory;
+        if (!string.IsNullOrEmpty(dir))
+        {
+            var bundled = Path.Combine(dir, "Templates");
+            if (Directory.Exists(bundled))
+                return [bundled];
+        }
+        return [];
     }
 
     /// <summary>Filters <paramref name="offered"/> to templates actually discovered under <paramref name="roots"/>, preserving display order.</summary>
