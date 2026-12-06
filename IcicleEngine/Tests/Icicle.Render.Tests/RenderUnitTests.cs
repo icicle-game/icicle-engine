@@ -19,9 +19,9 @@ namespace Icicle.Render.Tests;
 public sealed class RenderUnitTests
 {
     [Fact]
-    public void RangeAllocatorMergeAndNoMergeSplitAndCoalesce()
+    public void RangeAllocatorSplitsAndCoalescesFreedRuns()
     {
-        var merged = new RangeAllocator(merge: true);
+        var merged = new RangeAllocator();
         var a = merged.Allocate(10);
         var b = merged.Allocate(20);
         var c = merged.Allocate(10);
@@ -39,17 +39,21 @@ public sealed class RenderUnitTests
         Assert.Equal(5, merged.LargestFree());
         Assert.Equal(40, merged.End);
 
-        // Non-merging allocator keeps freed spans separated.
-        var separate = new RangeAllocator(merge: false);
-        var s0 = separate.Allocate(8);
-        var s1 = separate.Allocate(8);
-        separate.Free(s0, 8);
-        separate.Free(s1, 8);
-        Assert.Equal(8, separate.LargestFree());
-        Assert.Null(separate.Fit(16));
-        Assert.Equal(24, separate.EndToFit(16));
-        separate.ExtendTo(64);
-        Assert.Equal(64, separate.End);
+        merged.ExtendTo(64);
+        Assert.Equal(64, merged.End);
+    }
+
+    [Fact]
+    public void InstancePoolReusesAdjacentFreedSlotsForLargerAllocation()
+    {
+        using var pool = new InstancePool();
+        pool.Allocate(1, 1);
+        pool.Allocate(2, 1);
+        pool.Free(1);
+        pool.Free(2);
+
+        Assert.Equal(0, pool.Allocate(3, 2));
+        Assert.Equal(2, pool.Length);
     }
 
     [Fact]

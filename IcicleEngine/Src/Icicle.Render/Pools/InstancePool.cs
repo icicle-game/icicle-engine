@@ -83,7 +83,7 @@ struct Instance {
     private ulong[] _denseEntities = [];
     private readonly Dictionary<ulong, InstanceSlots> _slots = [];
     private int _entityCount;
-    private readonly RangeAllocator _space = new(merge: false);
+    private readonly RangeAllocator _space = new();
     private readonly GpuSession? _session;
     private int _capacity;
     private uint[] _words = [];
