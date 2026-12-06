@@ -906,6 +906,36 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.Equal(first.OutputDir, second.OutputDir);
         Assert.True(File.Exists(second.Entry));
         Assert.False(Directory.Exists(Path.Combine(second.OutputDir, Path.GetFileName(second.OutputDir))));
+
+        // Leftovers of an interrupted publish sit beside the release, inside the Project.
+        var release = Path.GetFileName(second.OutputDir);
+        foreach (var leftover in new[] { $".{release}.previous-x", $".{release}.staging-y" })
+        {
+            Directory.CreateDirectory(Path.Combine(projDir, leftover));
+            await File.WriteAllBytesAsync(Path.Combine(projDir, leftover, "junk.bin"), [1]);
+        }
+        var third = await PublishAsync();
+        var junk = Directory.GetFiles(third.OutputDir, "junk.bin", SearchOption.AllDirectories);
+        Assert.True(junk.Length == 0, string.Join("\n", junk));
+
+        if (OperatingSystem.IsWindows())
+            return;
+        // A previous release that cannot be deleted is reported, not left behind silently.
+        var locked = Path.Combine(third.OutputDir, "locked");
+        Directory.CreateDirectory(locked);
+        await File.WriteAllBytesAsync(Path.Combine(locked, "f"), [1]);
+        File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var error = await Assert.ThrowsAsync<IcicleError>(PublishAsync);
+            Assert.Contains("previous release", error.Message);
+            Assert.True(File.Exists(third.Entry));
+        }
+        finally
+        {
+            foreach (var dir in Directory.GetDirectories(projDir, "locked", SearchOption.AllDirectories))
+                File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     private async Task AssertJsModuleSyntaxAsync(string fileName, string source)

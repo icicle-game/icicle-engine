@@ -163,9 +163,11 @@ public static class PublishStage
         {
             Directory.Delete(previousDir, recursive: true);
         }
-        catch
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            // The new release is in place; a leftover previous release only costs disk space.
+            throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                $"The new release is in \"{outputDir}\", but the previous release moved to \"{previousDir}\" could not be deleted: {e.Message}");
         }
     }
 }

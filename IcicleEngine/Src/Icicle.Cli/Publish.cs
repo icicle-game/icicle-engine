@@ -1821,10 +1821,14 @@ public static partial class Publish
 
     private static void CopyUnbakedProject(string sourceRoot, string destRoot, string outputDir, CancellationToken ct)
     {
+        // Staging and previous-release dirs of an interrupted publish into the Project sit beside outputDir.
+        var leftoverPrefix = $".{Path.GetFileName(outputDir)}.";
         foreach (var entry in new DirectoryInfo(sourceRoot).EnumerateFileSystemInfos())
         {
             ct.ThrowIfCancellationRequested();
             if (CopyExcluded.Contains(entry.Name)) continue;
+            if (entry.Name.StartsWith(leftoverPrefix + "staging-", StringComparison.Ordinal) ||
+                entry.Name.StartsWith(leftoverPrefix + "previous-", StringComparison.Ordinal)) continue;
             if (PublishStage.ContainsPath(entry.FullName, destRoot) || PublishStage.ContainsPath(entry.FullName, outputDir)) continue;
             var target = Path.Combine(destRoot, entry.Name);
             if (entry is DirectoryInfo)
