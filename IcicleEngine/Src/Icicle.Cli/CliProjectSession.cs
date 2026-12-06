@@ -123,30 +123,7 @@ public sealed class CliProjectSession : IProjectSession
     {
         ArgumentException.ThrowIfNullOrEmpty(dir);
         var root = Path.GetFullPath(Expand(dir));
-        var before = _host.Project?.Root;
-        try
-        {
-            await _host.OpenProjectAsync(root).ConfigureAwait(false);
-        }
-        catch
-        {
-            if (!string.Equals(_host.Project?.Root, before, StringComparison.Ordinal))
-            {
-                try
-                {
-                    if (before is not null)
-                        await _host.OpenProjectAsync(before).ConfigureAwait(false);
-                    else
-                        await _host.CloseProjectAsync().ConfigureAwait(false);
-                }
-                catch
-                {
-                    try { await _host.CloseProjectAsync().ConfigureAwait(false); }
-                    catch { /* Best-effort rollback on failed open. */ }
-                }
-            }
-            throw;
-        }
+        await _host.OpenProjectAsync(root).ConfigureAwait(false);
         return ProjectFiles(root, _host.Project?.Manifest.CodeDir);
     }
 

@@ -658,6 +658,87 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeAppHost_OpenProjectRollsBackOnCompileFailureAndAbortedBuildLeavesNoPendingFrame()
+    {
+        var goodDir = Path.Combine(_tempRoot, "open-good");
+        Directory.CreateDirectory(Path.Combine(goodDir, "Assets"));
+        Directory.CreateDirectory(Path.Combine(goodDir, "Src"));
+        await File.WriteAllTextAsync(Path.Combine(goodDir, "project.icicle"), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+            """);
+        await File.WriteAllTextAsync(Path.Combine(goodDir, "Src", "Game.cs"), """
+            using Icicle.Core;
+            public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition("good.game"); }
+            """);
+
+        var brokenDir = Path.Combine(_tempRoot, "open-broken");
+        Directory.CreateDirectory(Path.Combine(brokenDir, "Assets"));
+        Directory.CreateDirectory(Path.Combine(brokenDir, "Src"));
+        await File.WriteAllTextAsync(Path.Combine(brokenDir, "project.icicle"), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+            """);
+        await File.WriteAllTextAsync(Path.Combine(brokenDir, "Src", "Game.cs"), "public static class Broken { syntax error");
+
+        var scheduled = 0;
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = goodDir },
+            Paused = true,
+            RequestFrame = _ => Interlocked.Increment(ref scheduled),
+            WatchCode = false,
+        });
+
+        // 1) Direct C# OpenProjectAsync rolls back when Game.cs fails to compile.
+        await Assert.ThrowsAsync<IcicleError>(() => host.OpenProjectAsync(brokenDir));
+        Assert.Equal(Path.GetFullPath(goodDir), host.Project?.Root);
+        Assert.NotNull(host.TryGetApp("main"));
+
+        // 2) host.open_project RPC shares the exact same transactional rollback.
+        var client = new ProtocolClient(host.Connect("main"));
+        await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("host.open_project", new JsonObject { ["path"] = brokenDir }));
+        Assert.Equal(Path.GetFullPath(goodDir), host.Project?.Root);
+        Assert.NotNull(host.TryGetApp("main"));
+
+        // 3) Aborted unpaused BuildAndStartAppAsync (checkBeforeCommit throws) must not schedule a frame for the disposed App.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startCalls = 0;
+        var slowPlugin = new PluginDefinition(
+            "slow.abort",
+            start: async (_, _, _) =>
+            {
+                if (Interlocked.Increment(ref startCalls) == 2)
+                {
+                    entered.TrySetResult();
+                    await release.Task.ConfigureAwait(false);
+                }
+            });
+
+        var slowScheduled = 0;
+        await using var raceHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = slowPlugin },
+            Paused = true,
+            RequestFrame = _ => Interlocked.Increment(ref slowScheduled),
+            WatchCode = false,
+        });
+        var createTask = raceHost.CreateAsync(new CreateAppRequest { AppId = "race", Mode = AppMode.Play, Paused = false });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var closeTask = raceHost.CloseProjectAsync();
+        release.TrySetResult();
+        await Assert.ThrowsAnyAsync<Exception>(() => createTask);
+        await closeTask;
+        Assert.Equal(0, Volatile.Read(ref slowScheduled));
+        raceHost.Tick(100.0);
+    }
+
+    [Fact]
     public async Task HttpTransport_ServesAppsAndRpc_WritesEndpointFile_AndPinDetectsRebuildAndDispose()
     {
         const string gameSrc = """

@@ -349,11 +349,35 @@ public sealed class NativeAppHost : IAsyncDisposable
         }
     }
 
-    /// <summary>Validates and opens the Project at <paramref name="dir"/>; leaves the current Project untouched on invalid path.</summary>
-    public Task OpenProjectAsync(string dir, CancellationToken cancellationToken = default)
+    /// <summary>Validates and opens the Project at <paramref name="dir"/>; rolls back to the previous Project if compilation or startup fails.</summary>
+    public async Task OpenProjectAsync(string dir, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(dir);
-        return OpenCoreAsync(dir, cancellationToken);
+        var full = Path.GetFullPath(dir);
+        string? before;
+        lock (_gate) before = _current.Project?.Root;
+        try
+        {
+            await OpenCoreAsync(full, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            string? nowRoot;
+            lock (_gate) nowRoot = _current.Project?.Root;
+            if (!string.Equals(nowRoot, before, StringComparison.Ordinal))
+            {
+                try
+                {
+                    await OpenCoreAsync(before, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    try { await OpenCoreAsync(null, CancellationToken.None).ConfigureAwait(false); }
+                    catch { /* Best-effort rollback on failed open. */ }
+                }
+            }
+            throw;
+        }
     }
 
     /// <summary>Closes the current Project and disposes all Game Apps while keeping any Editor App alive.</summary>
@@ -718,6 +742,7 @@ public sealed class NativeAppHost : IAsyncDisposable
     {
         LoadedGameRevision? loadedRev = null;
         App? app = null;
+        AppDriver? driver = null;
         var committed = false;
         try
         {
@@ -815,10 +840,23 @@ public sealed class NativeAppHost : IAsyncDisposable
             var startPaused = request.Paused ?? false;
             var code = new LoadedCode(revision > 0 ? revision : null);
             Entry? entry = null;
+            Action<double>? deferredFrame = null;
+            var driverCommitted = false;
 
-            var driver = AppDriver.Start(
+            driver = AppDriver.Start(
                 app,
-                cb => ScheduleAppFrame(request.AppId, cb),
+                cb =>
+                {
+                    lock (_gate)
+                    {
+                        if (!driverCommitted)
+                        {
+                            deferredFrame = cb;
+                            return;
+                        }
+                    }
+                    ScheduleAppFrame(request.AppId, cb);
+                },
                 new DriveOptions(
                     Paused: startPaused,
                     FixedDt: _options.FixedDt,
@@ -842,12 +880,18 @@ public sealed class NativeAppHost : IAsyncDisposable
                 driver,
                 startPaused);
 
+            Action<double>? pendingToSchedule;
             lock (_gate)
             {
                 checkBeforeCommit();
                 _table[request.AppId] = entry;
+                driverCommitted = true;
                 committed = true;
+                pendingToSchedule = deferredFrame;
+                deferredFrame = null;
             }
+            if (pendingToSchedule is not null)
+                ScheduleAppFrame(request.AppId, pendingToSchedule);
 
             return entry;
         }
@@ -855,6 +899,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         {
             if (!committed)
             {
+                driver?.Stop();
                 if (app is not null)
                 {
                     try { await app.DisposeAsync().ConfigureAwait(false); }
@@ -1037,27 +1082,7 @@ public sealed class NativeAppHost : IAsyncDisposable
             OpenProject = async p =>
             {
                 var dir = p["path"]!.GetValue<string>();
-                string? before;
-                lock (_gate) before = _current.Project?.Root;
-                try
-                {
-                    await OpenCoreAsync(Path.GetFullPath(dir), CancellationToken.None).ConfigureAwait(false);
-                }
-                catch
-                {
-                    string? nowRoot;
-                    lock (_gate) nowRoot = _current.Project?.Root;
-                    if (!string.Equals(nowRoot, before, StringComparison.Ordinal))
-                    {
-                        try { await OpenCoreAsync(before, CancellationToken.None).ConfigureAwait(false); }
-                        catch
-                        {
-                            try { await OpenCoreAsync(null, CancellationToken.None).ConfigureAwait(false); }
-                            catch { /* Best-effort rollback. */ }
-                        }
-                    }
-                    throw;
-                }
+                await OpenProjectAsync(dir, CancellationToken.None).ConfigureAwait(false);
                 return await ProjectInfoJsonAsync(RequireProject()).ConfigureAwait(false);
             },
             CloseProject = async _ =>
