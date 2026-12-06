@@ -30,7 +30,6 @@ public static class ThumbnailStudio
         public required RenderPath Path { get; init; }
         public required Func<uint, int?> SlotOf { get; init; }
         public GeometryMesh? Sphere { get; set; }
-        public SemaphoreSlim Gate { get; } = new(1, 1);
     }
 
     private sealed class Studio2d
@@ -40,7 +39,6 @@ public static class ThumbnailStudio
         public required SpritePool Pool { get; init; }
         public required RenderPath Path { get; init; }
         public required Func<uint, int?> SlotOf { get; init; }
-        public SemaphoreSlim Gate { get; } = new(1, 1);
     }
 
     private sealed record MeshDrawItem(GeometryMesh Mesh, uint[] Slots, float[] World);
@@ -89,16 +87,9 @@ public static class ThumbnailStudio
         return (renderer, residency);
     }
 
-    // Inspection calls can run off the stepping thread; writes to the shared residency and pools must not overlap a Step.
-    private static T BetweenSteps<T>(App app, Func<T> write)
-    {
-        T result = default!;
-        app.BetweenSteps(() => result = write());
-        return result;
-    }
-
+    // Studios are keyed by residency, which a rebuilt GPU Session replaces, so a new Session gets a new studio.
     private static Studio3d GetStudio3d(App app, Renderer renderer, AssetResidency residency) =>
-        BetweenSteps(app, () => Studios3d.GetValue(residency, _ =>
+        Studios3d.GetValue(residency, _ =>
         {
             var session = renderer.Session;
             var instances = new InstancePool(session);
@@ -128,10 +119,10 @@ public static class ThumbnailStudio
                 Path = fp.Path with { Id = "icicle.thumbnail", Features = featureIds },
                 SlotOf = residency.AddMaterialTable(fp.Materials),
             };
-        }));
+        });
 
     private static Studio2d GetStudio2d(App app, Renderer renderer, AssetResidency residency) =>
-        BetweenSteps(app, () => Studios2d.GetValue(residency, _ =>
+        Studios2d.GetValue(residency, _ =>
         {
             var session = renderer.Session;
             var pool = new SpritePool();
@@ -159,17 +150,16 @@ public static class ThumbnailStudio
                 Path = new RenderPath("icicle.thumbnail2d", ["icicle.sprite.cull", "icicle.transparent2d", "icicle.tonemap"]),
                 SlotOf = slotOf,
             };
-        }));
+        });
 
+    // Inspection calls can run off the stepping thread. Each attempt resolves the live render side, what it draws
+    // and the draw itself in one section between Steps, so a Step cannot free a resident Asset or rebuild the GPU
+    // Session in between. draw returns false when there is nothing to draw.
     private static async Task<ThumbnailDrawResult> ShootAsync(
         App app,
-        RenderGraph graph,
-        RenderViews views,
-        RenderPath path,
         int size,
-        float[] projection,
-        float[] transform,
-        bool readBack)
+        bool readBack,
+        Func<Renderer, AssetResidency, IGpuTexture, bool> draw)
     {
         var session = Renderer.RenderingOf(app).Session;
         var target = session.CreateTexture(new GpuTextureDescriptor
@@ -179,6 +169,40 @@ public static class ThumbnailStudio
             Format = GpuTextureFormat.Rgba8Unorm,
             Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.TextureBinding | GpuTextureUsage.CopySrc,
         });
+        try
+        {
+            var drawn = false;
+            await CaptureService.RenderSettledAsync(session, () => app.BetweenSteps(() =>
+            {
+                var (renderer, residency) = RequireLive(app);
+                if (!ReferenceEquals(renderer.Session, session))
+                {
+                    throw new IcicleError(
+                        IcicleErrorCodes.BadState,
+                        "The render side was rebuilt on a new GPU Session while the thumbnail was drawing.",
+                        hint: "Retry render.thumbnail.");
+                }
+                drawn = draw(renderer, residency, target);
+            })).ConfigureAwait(false);
+            if (!drawn)
+            {
+                Thumbnailers.DisposeTexture(target);
+                return EmptyResult(size);
+            }
+            if (!readBack)
+                return new ThumbnailDrawResult(null, target, size, size);
+            var raw = await session.ReadTextureAsync(target).ConfigureAwait(false);
+            return new ThumbnailDrawResult(new RgbaImage(size, size, PngEncoder.StraightAlpha(raw)), target, size, size);
+        }
+        catch
+        {
+            Thumbnailers.DisposeTexture(target);
+            throw;
+        }
+    }
+
+    private static void DrawView(RenderGraph graph, RenderViews views, RenderPath path, IGpuTexture target, int size, float[] projection, float[] transform)
+    {
         var cv = new CameraView
         {
             Id = "thumbnail",
@@ -194,26 +218,12 @@ public static class ThumbnailStudio
             Transform = transform,
         };
         views.SetDirectViews([cv]);
-        var rv = cv.ToRenderView(new GpuColor(0, 0, 0, 0));
-        try
-        {
-            // Inspection calls can run off the stepping thread, and the draw shares Texture Pages and pools with Steps.
-            await CaptureService.RenderSettledAsync(session, () => app.BetweenSteps(() => graph.Render([rv]))).ConfigureAwait(false);
-            if (!readBack)
-                return new ThumbnailDrawResult(null, target, size, size);
-            var raw = await session.ReadTextureAsync(target).ConfigureAwait(false);
-            return new ThumbnailDrawResult(new RgbaImage(size, size, PngEncoder.StraightAlpha(raw)), target, size, size);
-        }
-        catch
-        {
-            Thumbnailers.DisposeTexture(target);
-            throw;
-        }
+        graph.Render([cv.ToRenderView(new GpuColor(0, 0, 0, 0))]);
     }
 
-    private static async Task<ThumbnailDrawResult> Render3dAsync(Studio3d studio, App app, Shot shot, int size, bool readBack)
+    private static bool Draw3d(Studio3d studio, Shot shot, IGpuTexture target, int size)
     {
-        if (shot.Draws.Count == 0) return EmptyResult(size);
+        if (shot.Draws.Count == 0) return false;
         var s = shot.Radius > 0f ? 1f / shot.Radius : 1f;
         var fitted = new float[6];
         for (var i = 0; i < 6; i++) fitted[i] = (shot.Box[i] - shot.Center[i % 3]) * s;
@@ -221,42 +231,35 @@ public static class ThumbnailStudio
         var totalSlots = 0;
         foreach (var d in shot.Draws) totalSlots += d.Mesh.Sections.Count;
         var slot = studio.Instances.Allocate(1ul, totalSlots);
-        foreach (var draw in shot.Draws)
-        {
-            var placed = new float[12];
-            for (var i = 0; i < 12; i++)
-                placed[i] = (i & 3) == 3 ? (draw.World[i] - shot.Center[i >> 2]) * s : draw.World[i] * s;
-            for (var i = 0; i < draw.Mesh.Sections.Count; i++)
-            {
-                var sec = draw.Mesh.Sections[i];
-                studio.Instances.Write(slot++, new InstanceRecord
-                {
-                    World = placed,
-                    Bounds = draw.Mesh.Bounds,
-                    FirstCluster = (uint)sec.FirstCluster,
-                    ClusterCount = (uint)sec.ClusterCount,
-                    Material = draw.Slots[i],
-                    Flags = 0u,
-                    DeformVertexBase = (uint)draw.Mesh.VertexBase,
-                    StaticVertexBase = (uint)draw.Mesh.StaticVertexBase,
-                    InstanceData = 0u,
-                });
-            }
-        }
-
-        var proj = new ProjectionData { Kind = "perspective", FovY = FovY, Near = 0.1f, Far = 10f };
-        var dist = shot.Round ? fitted[3] / MathF.Sin(FovY * 0.5f) / 0.95f : DistanceToFit(fitted);
         try
         {
-            return await ShootAsync(
-                app,
-                studio.Graph,
-                studio.Views,
-                studio.Path,
-                size,
-                CameraComponents.ProjectionMatrix(proj, size, size),
-                LookingAtOrigin(dist),
-                readBack).ConfigureAwait(false);
+            foreach (var draw in shot.Draws)
+            {
+                var placed = new float[12];
+                for (var i = 0; i < 12; i++)
+                    placed[i] = (i & 3) == 3 ? (draw.World[i] - shot.Center[i >> 2]) * s : draw.World[i] * s;
+                for (var i = 0; i < draw.Mesh.Sections.Count; i++)
+                {
+                    var sec = draw.Mesh.Sections[i];
+                    studio.Instances.Write(slot++, new InstanceRecord
+                    {
+                        World = placed,
+                        Bounds = draw.Mesh.Bounds,
+                        FirstCluster = (uint)sec.FirstCluster,
+                        ClusterCount = (uint)sec.ClusterCount,
+                        Material = draw.Slots[i],
+                        Flags = 0u,
+                        DeformVertexBase = (uint)draw.Mesh.VertexBase,
+                        StaticVertexBase = (uint)draw.Mesh.StaticVertexBase,
+                        InstanceData = 0u,
+                    });
+                }
+            }
+
+            var proj = new ProjectionData { Kind = "perspective", FovY = FovY, Near = 0.1f, Far = 10f };
+            var dist = shot.Round ? fitted[3] / MathF.Sin(FovY * 0.5f) / 0.95f : DistanceToFit(fitted);
+            DrawView(studio.Graph, studio.Views, studio.Path, target, size, CameraComponents.ProjectionMatrix(proj, size, size), LookingAtOrigin(dist));
+            return true;
         }
         finally
         {
@@ -264,9 +267,9 @@ public static class ThumbnailStudio
         }
     }
 
-    private static async Task<ThumbnailDrawResult> Render2dAsync(Studio2d studio, App app, IReadOnlyList<SpriteDrawItem> draws, int size, float fill, bool readBack)
+    private static bool Draw2d(Studio2d studio, IReadOnlyList<SpriteDrawItem> draws, IGpuTexture target, int size, float fill)
     {
-        if (draws.Count == 0) return EmptyResult(size);
+        if (draws.Count == 0) return false;
         var pool = studio.Pool;
         float[] min = [float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity];
         float[] max = [float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity];
@@ -290,7 +293,7 @@ public static class ThumbnailStudio
                     }
                 }
             }
-            if (count == 0) return EmptyResult(size);
+            if (count == 0) return false;
             pool.Sort();
             var width = max[0] - min[0];
             var height = max[1] - min[1];
@@ -307,15 +310,8 @@ public static class ThumbnailStudio
                 Scaling = "fixedHeight",
                 Height = span > 0f ? span / fill : 1f,
             };
-            return await ShootAsync(
-                app,
-                studio.Graph,
-                studio.Views,
-                studio.Path,
-                size,
-                CameraComponents.ProjectionMatrix(proj, size, size),
-                [1f, 0f, 0f, cx, 0f, 1f, 0f, cy, 0f, 0f, 1f, cz],
-                readBack).ConfigureAwait(false);
+            DrawView(studio.Graph, studio.Views, studio.Path, target, size, CameraComponents.ProjectionMatrix(proj, size, size), [1f, 0f, 0f, cx, 0f, 1f, 0f, cy, 0f, 0f, 1f, cz]);
+            return true;
         }
         finally
         {
@@ -394,63 +390,36 @@ public static class ThumbnailStudio
 
     public static ThumbnailerEntry MeshThumbnailer { get; } = new(
         "icicle.mesh",
-        static async (app, asset, size, readBack) =>
+        static (app, asset, size, readBack) => ShootAsync(app, size, readBack, (renderer, residency, target) =>
         {
-            var (renderer, residency) = RequireLive(app);
             var studio = GetStudio3d(app, renderer, residency);
-            await studio.Gate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                var resident = residency.MeshOf(asset) ?? throw NotResident(RefOf(app, asset));
-                var slots = ResolveMaterialSlots(app, asset, resident.Materials, studio.SlotOf);
-                return await Render3dAsync(studio, app, Alone(resident.Mesh, slots), size, readBack).ConfigureAwait(false);
-            }
-            finally
-            {
-                studio.Gate.Release();
-            }
-        });
+            var resident = residency.MeshOf(asset) ?? throw NotResident(RefOf(app, asset));
+            var slots = ResolveMaterialSlots(app, asset, resident.Materials, studio.SlotOf);
+            return Draw3d(studio, Alone(resident.Mesh, slots), target, size);
+        }));
 
     public static ThumbnailerEntry MaterialThumbnailer { get; } = new(
         "icicle.material",
-        static async (app, asset, size, readBack) =>
+        static (app, asset, size, readBack) => ShootAsync(app, size, readBack, (renderer, residency, target) =>
         {
-            var (renderer, residency) = RequireLive(app);
             if (renderer.Paths.ContainsKey(ForwardPlusRenderer.PathId))
             {
                 var studio = GetStudio3d(app, renderer, residency);
-                if (studio.SlotOf(asset) is not null)
+                if (studio.SlotOf(asset) is int slot)
                 {
-                    await studio.Gate.WaitAsync().ConfigureAwait(false);
-                    try
-                    {
-                        var slot = studio.SlotOf(asset) ?? throw NotResident(RefOf(app, asset));
-                        studio.Sphere ??= BetweenSteps(app, () => residency.Geometry.Add(Primitives.CreateSphere(1f, 32, 16)));
-                        return await Render3dAsync(studio, app, Alone(studio.Sphere, [(uint)slot], round: true), size, readBack).ConfigureAwait(false);
-                    }
-                    finally
-                    {
-                        studio.Gate.Release();
-                    }
+                    studio.Sphere ??= residency.Geometry.Add(Primitives.CreateSphere(1f, 32, 16));
+                    return Draw3d(studio, Alone(studio.Sphere, [(uint)slot], round: true), target, size);
                 }
             }
 
             var flat = GetStudio2d(app, renderer, residency);
-            await flat.Gate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                _ = flat.SlotOf(asset) ?? throw NotResident(RefOf(app, asset));
-                var draw = new SpriteDrawItem(
-                    new SpriteData { Size = [1f, 1f], Material = asset },
-                    Identity,
-                    SortKeyPacker.Pack(0, 0, 0f));
-                return await Render2dAsync(flat, app, [draw], size, 1f, readBack).ConfigureAwait(false);
-            }
-            finally
-            {
-                flat.Gate.Release();
-            }
-        });
+            _ = flat.SlotOf(asset) ?? throw NotResident(RefOf(app, asset));
+            var draw = new SpriteDrawItem(
+                new SpriteData { Size = [1f, 1f], Material = asset },
+                Identity,
+                SortKeyPacker.Pack(0, 0, 0f));
+            return Draw2d(flat, [draw], target, size, 1f);
+        }));
 
     private static float[] ReadFloats(JsonNode? node, float[] fallback)
     {
@@ -474,7 +443,6 @@ public static class ThumbnailStudio
         "icicle.scene",
         static async (app, asset, size, readBack) =>
         {
-            var (renderer, residency) = RequireLive(app);
             var store = app.Assets;
             var scene = store.GetData<SceneDocument>(asset);
             if (scene is null)
@@ -557,13 +525,12 @@ public static class ThumbnailStudio
                 }
             }
 
-            if (renderer.Paths.ContainsKey(ForwardPlusRenderer.PathId) &&
-                entities.Any(static e => e.Components["icicle.MeshRenderer"]?["mesh"] is not null))
+            return await ShootAsync(app, size, readBack, (renderer, residency, target) =>
             {
-                var studio = GetStudio3d(app, renderer, residency);
-                await studio.Gate.WaitAsync().ConfigureAwait(false);
-                try
+                if (renderer.Paths.ContainsKey(ForwardPlusRenderer.PathId) &&
+                    entities.Any(static e => e.Components["icicle.MeshRenderer"]?["mesh"] is not null))
                 {
+                    var studio = GetStudio3d(app, renderer, residency);
                     var draws = new List<MeshDrawItem>();
                     float[] min = [float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity];
                     float[] max = [float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity];
@@ -604,21 +571,13 @@ public static class ThumbnailStudio
                         (max[0] - center[0]) * (max[0] - center[0]) +
                         (max[1] - center[1]) * (max[1] - center[1]) +
                         (max[2] - center[2]) * (max[2] - center[2]));
-                    return await Render3dAsync(studio, app, new Shot(draws, center, radius, [min[0], min[1], min[2], max[0], max[1], max[2]]), size, readBack).ConfigureAwait(false);
+                    return Draw3d(studio, new Shot(draws, center, radius, [min[0], min[1], min[2], max[0], max[1], max[2]]), target, size);
                 }
-                finally
-                {
-                    studio.Gate.Release();
-                }
-            }
 
-            if (renderer.Paths.ContainsKey(Path2dRenderer.PathId) &&
-                entities.Any(static e => e.Components["icicle.Sprite"] is JsonObject))
-            {
-                var flat = GetStudio2d(app, renderer, residency);
-                await flat.Gate.WaitAsync().ConfigureAwait(false);
-                try
+                if (renderer.Paths.ContainsKey(Path2dRenderer.PathId) &&
+                    entities.Any(static e => e.Components["icicle.Sprite"] is JsonObject))
                 {
+                    var flat = GetStudio2d(app, renderer, residency);
                     var draws = new List<SpriteDrawItem>();
                     foreach (var (comps, w) in entities)
                     {
@@ -646,15 +605,11 @@ public static class ThumbnailStudio
                         var order = RenderJson.OptInt(sort, "order") ?? 0;
                         draws.Add(new SpriteDrawItem(data, w, SpriteComponents.ComputeSpriteSortKey(layer, order, w, null)));
                     }
-                    return await Render2dAsync(flat, app, draws, size, 0.95f, readBack).ConfigureAwait(false);
+                    return Draw2d(flat, draws, target, size, 0.95f);
                 }
-                finally
-                {
-                    flat.Gate.Release();
-                }
-            }
 
-            return EmptyResult(size);
+                return false;
+            }).ConfigureAwait(false);
         });
 }
 
