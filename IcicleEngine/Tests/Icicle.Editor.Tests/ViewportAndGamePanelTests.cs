@@ -748,6 +748,15 @@ public sealed class ViewportAndGamePanelTests
         var afterLook = panel.State().Viewports[0].Camera!;
         Assert.NotEqual(rotBefore.ToArray(), afterLook.Rotation.ToArray());
 
+        // A left tap while flying keeps the right-button capture and fly look alive.
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Down, 1, cx, cy, Button: 0, Buttons: 3));
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Up, 1, cx, cy, Button: 0, Buttons: 2));
+        Assert.True(surface.HoldsPointer);
+        surface.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 1, cx, cy, Button: -1, Buttons: 2, Dx: -10.0, Dy: 5.0));
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.NotEqual(afterLook.Rotation.ToArray(), panel.State().Viewports[0].Camera!.Rotation.ToArray());
+        afterLook = panel.State().Viewports[0].Camera!;
+
         // Holding W while flying steps forward without staling boundaries; wheel adjusts Fly speed smoothly.
         var posBeforeFly = afterLook.Translation;
         var speedBefore = afterLook.Speed;

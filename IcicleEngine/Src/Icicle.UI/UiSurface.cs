@@ -1119,6 +1119,8 @@ public sealed class UiSurface
             captured?.Node.OnCapturePress?.Invoke(MakePointerEvent(captured, capId, e, 0, static () => { }));
             return true;
         }
+        // Only the button that started the capture ends it; another button's release is swallowed.
+        if (press is not null && e.Button != press.Button && (e.Buttons & ButtonBit(press.Button)) != 0) return true;
         Release();
         captured?.Node.OnPointerUp?.Invoke(MakePointerEvent(captured, capId, e, 0, static () => { }));
         var path = Hover(e.X, e.Y);

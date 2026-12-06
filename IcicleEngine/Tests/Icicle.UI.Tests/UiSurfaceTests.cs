@@ -156,6 +156,57 @@ public sealed class UiSurfaceTests
         Assert.Equal(("main", false), host.PointerLockHistory.Last());
     }
 
+    [Fact]
+    public void ReleasingAnotherButtonKeepsCaptureOfTheButtonThatStartedIt()
+    {
+        var host = new FakeHostInput();
+        var log = new List<string>();
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 200, Height = 200 },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "btn",
+                    Role = UiRole.Button,
+                    Style = new UiStyle { Width = 100, Height = 40 },
+                    OnPointerDown = e => e.Capture(pointerLock: e.Button == 2),
+                    OnCapturePress = e => log.Add($"press{e.Button}"),
+                    OnPointerUp = e => log.Add($"up{e.Button}"),
+                    OnClick = e => log.Add($"click{e.Button}"),
+                    OnRightClick = e => log.Add($"right{e.Button}"),
+                },
+            ],
+        }, 200, 200);
+        tree.Layout();
+        var surface = new UiSurface(tree);
+
+        // Left press, right tap: the right release neither ends the capture nor clicks; the left release clicks once.
+        surface.Dispatch(Ptr(PointerPhase.Down, 20, 20, 0, 1), host);
+        surface.Dispatch(Ptr(PointerPhase.Down, 20, 20, 2, 3), host);
+        surface.Dispatch(Ptr(PointerPhase.Up, 20, 20, 2, 1), host);
+        Assert.True(surface.HoldsPointer);
+        Assert.Equal(["press2"], log);
+        surface.Dispatch(Ptr(PointerPhase.Up, 20, 20, 0, 0), host);
+        Assert.False(surface.HoldsPointer);
+        Assert.Equal(["press2", "up0", "click0"], log);
+
+        // Pointer-locked right press, left tap: the lock and capture survive until the right release.
+        log.Clear();
+        surface.Dispatch(Ptr(PointerPhase.Down, 20, 20, 2, 2), host);
+        surface.Dispatch(Ptr(PointerPhase.Down, 20, 20, 0, 3), host);
+        surface.Dispatch(Ptr(PointerPhase.Up, 20, 20, 0, 2), host);
+        Assert.True(surface.HoldsPointer);
+        Assert.Equal(("main", true), host.PointerLockHistory.Last());
+        Assert.Equal(["press0"], log);
+        surface.Dispatch(Ptr(PointerPhase.Up, 20, 20, 2, 0), host);
+        Assert.False(surface.HoldsPointer);
+        Assert.Equal(("main", false), host.PointerLockHistory.Last());
+        Assert.Equal(["press0", "up2", "right2"], log);
+    }
+
     // --- HoverIntent & SafeTriangle ---
 
     [Fact]
