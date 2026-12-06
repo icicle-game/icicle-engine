@@ -392,7 +392,7 @@ public sealed class RenderGpuTests
     }
 
     [Fact]
-    public async Task AThumbnailCalledOffTheSteppingThreadDrawsOnlyBetweenSteps()
+    public async Task AFirstThumbnailCalledOffTheSteppingThreadBuildsAndDrawsOnlyBetweenSteps()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
         var hold = false;
@@ -414,21 +414,26 @@ public sealed class RenderGpuTests
         try
         {
             await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
-            app.Assets.Create("icicle.mesh:test/cube.mesh", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+            app.Assets.Create("icicle.material:test/plain.mat", MaterialData.Create(BuiltInShadingModels.Pbr, new Dictionary<string, JsonNode?>(StringComparer.Ordinal)));
             app.Step(1.0 / 60.0);
+            var geometry = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!.Geometry;
+            var before = geometry.Stats().Bytes.Used;
 
             Volatile.Write(ref hold, true);
             var step = Task.Factory.StartNew(() => app.Step(1.0 / 60.0), TaskCreationOptions.LongRunning);
             entered.Wait();
-            var thumb = Task.Run(() => CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.mesh:test/cube.mesh", ["size"] = 32, ["inline"] = "preview", ["file"] = false }));
+            var thumb = Task.Run(() => CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.material:test/plain.mat", ["size"] = 32, ["inline"] = "preview", ["file"] = false }));
             var finishedInsideStep = await Task.WhenAny(thumb, Task.Delay(TimeSpan.FromSeconds(2))) == thumb;
+            var duringStep = geometry.Stats().Bytes.Used;
             Volatile.Write(ref hold, false);
             release.Set();
             await step;
             var result = (await thumb)!.AsObject();
 
+            Assert.Equal(before, duringStep);
             Assert.False(finishedInsideStep, "the thumbnail drew while a Step on another thread was running");
             Assert.Equal(32, result["width"]!.GetValue<int>());
+            Assert.True(geometry.Stats().Bytes.Used > before, "the first material thumbnail adds its preview sphere");
         }
         finally
         {

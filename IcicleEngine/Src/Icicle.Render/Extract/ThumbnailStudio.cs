@@ -89,8 +89,16 @@ public static class ThumbnailStudio
         return (renderer, residency);
     }
 
+    // Inspection calls can run off the stepping thread; writes to the shared residency and pools must not overlap a Step.
+    private static T BetweenSteps<T>(App app, Func<T> write)
+    {
+        T result = default!;
+        app.BetweenSteps(() => result = write());
+        return result;
+    }
+
     private static Studio3d GetStudio3d(App app, Renderer renderer, AssetResidency residency) =>
-        Studios3d.GetValue(residency, _ =>
+        BetweenSteps(app, () => Studios3d.GetValue(residency, _ =>
         {
             var session = renderer.Session;
             var instances = new InstancePool(session);
@@ -120,10 +128,10 @@ public static class ThumbnailStudio
                 Path = fp.Path with { Id = "icicle.thumbnail", Features = featureIds },
                 SlotOf = residency.AddMaterialTable(fp.Materials),
             };
-        });
+        }));
 
     private static Studio2d GetStudio2d(App app, Renderer renderer, AssetResidency residency) =>
-        Studios2d.GetValue(residency, _ =>
+        BetweenSteps(app, () => Studios2d.GetValue(residency, _ =>
         {
             var session = renderer.Session;
             var pool = new SpritePool();
@@ -151,7 +159,7 @@ public static class ThumbnailStudio
                 Path = new RenderPath("icicle.thumbnail2d", ["icicle.sprite.cull", "icicle.transparent2d", "icicle.tonemap"]),
                 SlotOf = slotOf,
             };
-        });
+        }));
 
     private static async Task<ThumbnailDrawResult> ShootAsync(
         App app,
@@ -417,7 +425,7 @@ public static class ThumbnailStudio
                     try
                     {
                         var slot = studio.SlotOf(asset) ?? throw NotResident(RefOf(app, asset));
-                        studio.Sphere ??= residency.Geometry.Add(Primitives.CreateSphere(1f, 32, 16));
+                        studio.Sphere ??= BetweenSteps(app, () => residency.Geometry.Add(Primitives.CreateSphere(1f, 32, 16)));
                         return await Render3dAsync(studio, app, Alone(studio.Sphere, [(uint)slot], round: true), size, readBack).ConfigureAwait(false);
                     }
                     finally
