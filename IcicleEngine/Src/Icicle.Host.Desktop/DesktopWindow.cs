@@ -250,6 +250,7 @@ public sealed class DesktopWindow : IDisposable
         if (string.Equals(parameters.Action, "close", StringComparison.Ordinal))
         {
             _closeRequested = true;
+            _thread?.Wake();
             return true;
         }
         return RunOnThread(() => ControlOnThread(parameters));
@@ -292,13 +293,19 @@ public sealed class DesktopWindow : IDisposable
         nativeDev.Poll();
 
     /// <summary>While the window is minimized, zero-size, or occluded, blocks on native window events for up to 100 ms and returns true; otherwise returns false at once.</summary>
-    internal bool WaitEventsWhileHidden()
+    internal bool WaitEventsWhileHidden() =>
+        (_pixelWidth <= 0 || _pixelHeight <= 0 || _lastSkipStatus == GpuSurfaceAcquireStatus.Occluded) && WaitEvents();
+
+    /// <summary>Blocks on native window events for up to 100 ms (<see cref="WakeWait"/> ends it early) and returns true; false once disposed.</summary>
+    internal bool WaitEvents()
     {
-        if (_disposed || (_pixelWidth > 0 && _pixelHeight > 0 && _lastSkipStatus != GpuSurfaceAcquireStatus.Occluded))
-            return false;
+        if (_disposed) return false;
         _addon.WaitEvents(0.1);
         return true;
     }
+
+    /// <summary>Ends a blocked <see cref="WaitEvents"/> from any thread.</summary>
+    internal void WakeWait() => _addon.PostEmptyEvent();
 
     /// <summary>Waits for submitted work on the configured device queue, ignoring lost-device errors during shutdown.</summary>
     public async Task FlushAsync()

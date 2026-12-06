@@ -603,6 +603,7 @@ public sealed class DesktopSurfaceAcquireTests
         public bool SetPointerLock(string windowId, bool locked) => true;
         public int WaitEventsCount { get; private set; }
         public void WaitEvents(double timeoutSeconds) => WaitEventsCount++;
+        public void PostEmptyEvent() { }
         public uint PollGamepads(Span<int> outIds, Span<uint> outButtons, Span<float> outAxes) => 0;
         public ulong CreateUpscalerContext(UpscalerContextCreateRequest request) => 1UL;
         public UpscalerEvaluateResult EvaluateUpscaler(ulong contextId, UpscalerEvaluateRequest request) => new(true, true, "ok");

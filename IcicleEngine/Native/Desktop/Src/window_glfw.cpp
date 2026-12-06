@@ -21,12 +21,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <optional>
 #include <sstream>
-#include <thread>
 #include <unordered_map>
 
 namespace icicle::desktop {
@@ -59,6 +60,11 @@ struct GlfwWindowRecord {
 
 bool g_glfwInitialized = false;
 int g_activePlatform = GLFW_ANY_PLATFORM;
+// Lets any thread end waitDesktopEvents: glfwPostEmptyEvent while GLFW has an event queue, else the condition variable.
+std::mutex g_wakeMutex;
+std::condition_variable g_wakeCv;
+bool g_wakePosted = false;
+bool g_glfwPostable = false;  // guarded by g_wakeMutex
 std::string g_lastGlfwError;
 uint32_t g_nextWindowId = 1;
 std::unordered_map<std::string, GlfwWindowRecord> g_windowsById;
@@ -486,7 +492,11 @@ bool ensureGlfwReady(
       if (kv.second) glfwDestroyCursor(kv.second);
     }
     g_cursors.clear();
-    glfwTerminate();
+    {
+      std::lock_guard<std::mutex> lock(g_wakeMutex);
+      g_glfwPostable = false;
+      glfwTerminate();
+    }
     g_glfwInitialized = false;
   }
 
@@ -521,6 +531,8 @@ bool ensureGlfwReady(
       g_glfwInitialized = true;
     }
     g_activePlatform = glfwGetPlatform();
+    std::lock_guard<std::mutex> lock(g_wakeMutex);
+    g_glfwPostable = g_activePlatform != GLFW_PLATFORM_NULL;
   }
 
   int major = 0;
@@ -979,14 +991,28 @@ PollEventsResult pollDesktopEvents() {
 
 void waitDesktopEvents(double timeoutSeconds) {
   if (!(timeoutSeconds > 0.0)) return;
-  if (!g_glfwInitialized || g_activePlatform == GLFW_PLATFORM_NULL) {
-    // No event source: GLFW's null platform returns at once, so wait out the timeout here.
-    std::this_thread::sleep_for(std::chrono::duration<double>(timeoutSeconds));
-    return;
+  {
+    std::unique_lock<std::mutex> lock(g_wakeMutex);
+    if (!g_glfwPostable) {
+      // No event source: GLFW's null platform returns at once, so wait out the timeout or a wake here.
+      g_wakeCv.wait_for(lock, std::chrono::duration<double>(timeoutSeconds), [] { return g_wakePosted; });
+      g_wakePosted = false;
+      return;
+    }
   }
   const auto& p = g_pendingPoll;
   if (!p.events.empty() || !p.resized.empty() || !p.droppedFiles.empty() || !p.closeRequested.empty()) return;
   glfwWaitEventsTimeout(timeoutSeconds);
+}
+
+void wakeDesktopEvents() {
+  std::lock_guard<std::mutex> lock(g_wakeMutex);
+  if (g_glfwPostable) {
+    glfwPostEmptyEvent();
+  } else {
+    g_wakePosted = true;
+    g_wakeCv.notify_all();
+  }
 }
 
 bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state) {

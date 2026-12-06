@@ -52,6 +52,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
     private readonly DesktopWindowThread _thread;
     private readonly Lock _closeGate = new();
     private Action<double>? _pendingFrame;
+    private readonly Action _wakeWait;
     private Task? _closeTask;
 
     private DesktopAppHost(
@@ -66,6 +67,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
         _audio = audio;
         _input = input;
         _thread = thread;
+        _wakeWait = window.WakeWait;
     }
 
     public NativeAppHost AppHost { get; }
@@ -182,7 +184,11 @@ public sealed class DesktopAppHost : IAsyncDisposable
                 {
                     lock (handoffGate)
                     {
-                        if (wrapper is not null) Volatile.Write(ref wrapper._pendingFrame, cb);
+                        if (wrapper is not null)
+                        {
+                            Volatile.Write(ref wrapper._pendingFrame, cb);
+                            thread.Wake();
+                        }
                         else earlyPending = cb;
                     }
                 },
@@ -292,6 +298,25 @@ public sealed class DesktopAppHost : IAsyncDisposable
         next?.Invoke(nowMs);
     });
 
+    /// <summary>
+    /// On the window thread, between frames that presented nothing: with no frame requested, blocks on native window
+    /// events for up to 100 ms (a frame request, window-thread work, close, or <paramref name="ct"/> ends it early);
+    /// with a frame requested, waits only while the window is hidden. Returns whether it waited.
+    /// </summary>
+    internal bool WaitForWork(CancellationToken ct)
+    {
+        if (!_thread.ArmWake(_wakeWait)) return false;
+        try
+        {
+            if (ct.IsCancellationRequested || Window.CloseRequested) return false;
+            return Volatile.Read(ref _pendingFrame) is null ? Window.WaitEvents() : Window.WaitEventsWhileHidden();
+        }
+        finally
+        {
+            _thread.DisarmWake();
+        }
+    }
+
     public Task CloseAsync()
     {
         lock (_closeGate)
@@ -400,6 +425,7 @@ public static class DesktopDriver
                 options.OnListening?.Invoke(server.Url);
             }
 
+            using var wakeOnCancel = cancellationToken.Register(running.Thread.Wake);
             var startTicks = Stopwatch.GetTimestamp();
             var frames = 0;
             while (!cancellationToken.IsCancellationRequested && !running.Window.CloseRequested)
@@ -420,7 +446,7 @@ public static class DesktopDriver
 
                 if (running.Window.Presentation.PresentedFrames != presentedBefore)
                     await Task.Yield();
-                else if (!await running.Thread.InvokeAsync(running.Window.WaitEventsWhileHidden).ConfigureAwait(false))
+                else if (!await running.Thread.InvokeAsync(() => running.WaitForWork(cancellationToken)).ConfigureAwait(false))
                     await Task.Delay(1, CancellationToken.None).ConfigureAwait(false);
             }
 

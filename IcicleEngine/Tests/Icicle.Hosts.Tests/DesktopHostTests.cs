@@ -76,12 +76,28 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
-    public void NativeAddon_ExportsAll37Symbols_VersionVulkanAndUpscalers()
+    public async Task NativeAddon_PostEmptyEvent_EndsAWaitFromAnotherThread()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        using var win = DesktopWindow.Create(addon, new DesktopWindowOptions { Width = 64, Height = 64, Headless = true });
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var wait = Task.Run(() => addon.WaitEvents(10));
+        await Task.Delay(50);
+        addon.PostEmptyEvent();
+        await wait.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"The wait ran {sw.Elapsed} after the wake.");
+    }
+
+    [Fact]
+    public void NativeAddon_ExportsAll38Symbols_VersionVulkanAndUpscalers()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(37, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(38, DesktopNativeBindings.ExportedSymbols.Count);
 
         var missing = new List<string>();
         foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
@@ -877,6 +893,56 @@ public sealed class DesktopHostTests
         Assert.NotEmpty(addon.WaitTimeouts);
     }
 
+    [Fact]
+    public async Task DesktopDriver_IdleVisibleWindow_WaitsOnWindowEventsAndWakesForARedraw()
+    {
+        // Only a wake ends this wait early, so a missed wake shows up as a hang, not as a slow pass.
+        var addon = new FakeDesktopAddon { WaitOverride = TimeSpan.FromSeconds(30) };
+        using var stop = new CancellationTokenSource();
+        IRedrawRequest? redraw = null;
+        var runs = 0;
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var redrawn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var game = new PluginDefinition(
+            "test.idle",
+            build: (app, _) => app.AddSystems(CoreSchedules.Update, [SystemDefinition.Define(
+                "test.idle.count",
+                ctx =>
+                {
+                    if (++runs == 1)
+                    {
+                        redraw = ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest);
+                        ((AppDriver)redraw!).Pause();
+                        paused.TrySetResult();
+                    }
+                    else redrawn.TrySetResult();
+                },
+                paramsMap: new() { ["world"] = SystemParam.World() },
+                edit: EditPolicy.Run)]));
+
+        var run = DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, GpuAdapter = GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Title = "Idle Test", Width = 320, Height = 200, Headless = true },
+                Upscaler = "auto",
+                WatchCode = false,
+            },
+        }, stop.Token);
+
+        await paused.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.Delay(300);
+        redraw!.Request();
+        await redrawn.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        stop.Cancel();
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.True(result.Frames <= 10, $"Expected the idle loop to block on window events, but it ran {result.Frames} frames.");
+        Assert.NotEmpty(addon.WaitTimeouts);
+    }
+
     private sealed class FakeDesktopAddon : IDesktopNativeAddon
     {
         public PollEventsResult NextPoll { get; set; } = new([], [], [], []);
@@ -888,6 +954,8 @@ public sealed class DesktopHostTests
         public int DestroyedUpscalerContexts { get; private set; }
         public bool Minimized { get; set; }
         public ConcurrentQueue<double> WaitTimeouts { get; } = new();
+        public TimeSpan? WaitOverride { get; set; }
+        private readonly AutoResetEvent _posted = new(false);
 
         public void SetEnv(string name, string? value) { }
         public void SyncUpscalerEnv(IReadOnlyDictionary<string, string?>? env = null) { }
@@ -919,8 +987,9 @@ public sealed class DesktopHostTests
         public void WaitEvents(double timeoutSeconds)
         {
             WaitTimeouts.Enqueue(timeoutSeconds);
-            Thread.Sleep(TimeSpan.FromSeconds(timeoutSeconds));
+            _posted.WaitOne(WaitOverride ?? TimeSpan.FromSeconds(timeoutSeconds));
         }
+        public void PostEmptyEvent() => _posted.Set();
         public bool SetImeState(string windowId, HostImeState? state) => true;
         public bool SetCursor(string windowId, string cursor) => true;
         public bool SetPointerLock(string windowId, bool locked) => true;

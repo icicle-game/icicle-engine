@@ -175,7 +175,7 @@ public sealed record UpscalerEvaluateRequest(
 
 public sealed record UpscalerEvaluateResult(bool Ok, bool Executed, string Reason);
 
-/// <summary>High-level interface wrapping the 37 <c>icicle_desktop_*</c> native addon exports.</summary>
+/// <summary>High-level interface wrapping the 38 <c>icicle_desktop_*</c> native addon exports.</summary>
 public interface IDesktopNativeAddon
 {
     void SetEnv(string name, string? value);
@@ -201,6 +201,8 @@ public interface IDesktopNativeAddon
     PollEventsResult PollEvents();
     /// <summary>Blocks until a native window event arrives or <paramref name="timeoutSeconds"/> elapses; queued events are returned by the next <see cref="PollEvents"/>.</summary>
     void WaitEvents(double timeoutSeconds);
+    /// <summary>Ends a blocked <see cref="WaitEvents"/> early; safe to call from any thread.</summary>
+    void PostEmptyEvent();
     bool SetImeState(string windowId, HostImeState? state);
     bool SetCursor(string windowId, string cursor);
     bool SetPointerLock(string windowId, bool locked);
@@ -333,7 +335,7 @@ public struct IcicleDesktopEvent
     public double Dy;
 }
 
-/// <summary><c>[LibraryImport]</c> bindings for all 37 <c>icicle_desktop_*</c> C ABI exports.</summary>
+/// <summary><c>[LibraryImport]</c> bindings for all 38 <c>icicle_desktop_*</c> C ABI exports.</summary>
 public static unsafe partial class DesktopNativeBindings
 {
     public const string LibraryName = "icicle_desktop";
@@ -342,7 +344,7 @@ public static unsafe partial class DesktopNativeBindings
     private static readonly Lock LoadGate = new();
     private static nint _loadedHandle;
 
-    /// <summary>All 37 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
+    /// <summary>All 38 native C ABI symbol names exported by <c>libicicle_desktop</c>.</summary>
     public static IReadOnlyList<string> ExportedSymbols { get; } =
     [
         // General / Probe (6)
@@ -352,7 +354,7 @@ public static unsafe partial class DesktopNativeBindings
         "icicle_desktop_get_version",
         "icicle_desktop_probe_vulkan",
         "icicle_desktop_probe_upscalers",
-        // Window / Input (17 + 1 gamepad)
+        // Window / Input (18 + 1 gamepad)
         "icicle_desktop_create_window",
         "icicle_desktop_destroy_window",
         "icicle_desktop_get_window_metrics_bin",
@@ -367,6 +369,7 @@ public static unsafe partial class DesktopNativeBindings
         "icicle_desktop_set_clipboard_text",
         "icicle_desktop_poll_events_bin",
         "icicle_desktop_wait_events",
+        "icicle_desktop_post_empty_event",
         "icicle_desktop_set_ime_state",
         "icicle_desktop_set_cursor",
         "icicle_desktop_set_pointer_lock",
@@ -518,6 +521,9 @@ public static unsafe partial class DesktopNativeBindings
 
     [LibraryImport(LibraryName)]
     public static partial void icicle_desktop_wait_events(double timeoutSeconds);
+
+    [LibraryImport(LibraryName)]
+    public static partial void icicle_desktop_post_empty_event();
 
     [LibraryImport(LibraryName, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int icicle_desktop_set_ime_state(
@@ -1013,6 +1019,8 @@ public sealed unsafe class DesktopNativeAddon : IDesktopNativeAddon
 
     public void WaitEvents(double timeoutSeconds) =>
         DesktopNativeBindings.icicle_desktop_wait_events(timeoutSeconds);
+
+    public void PostEmptyEvent() => DesktopNativeBindings.icicle_desktop_post_empty_event();
 
     public bool SetCursor(string windowId, string cursor) =>
         DesktopNativeBindings.icicle_desktop_set_cursor(windowId, cursor) != 0;

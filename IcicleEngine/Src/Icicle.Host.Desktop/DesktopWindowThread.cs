@@ -35,6 +35,8 @@ internal sealed class DesktopWindowThread : IDisposable
     private readonly Thread _thread;
     private readonly int _threadId;
     private volatile bool _disposed;
+    // Set while the thread blocks on window events; Enqueue and Wake call it to end the wait.
+    private Action? _wake;
 
     public DesktopWindowThread()
     {
@@ -105,6 +107,30 @@ internal sealed class DesktopWindowThread : IDisposable
         return Enqueue(new WorkItem<T>(func));
     }
 
+    /// <summary>On this thread, before a blocking wait: arms <paramref name="wake"/> for <see cref="Wake"/> and new work; returns false when work is already queued.</summary>
+    public bool ArmWake(Action wake)
+    {
+        lock (_gate)
+        {
+            if (_queue.Count > 0 || _disposed) return false;
+            _wake = wake;
+            return true;
+        }
+    }
+
+    public void DisarmWake()
+    {
+        lock (_gate) _wake = null;
+    }
+
+    /// <summary>Ends the wait armed by <see cref="ArmWake"/>, if any; safe from any thread.</summary>
+    public void Wake()
+    {
+        Action? wake;
+        lock (_gate) wake = _wake;
+        wake?.Invoke();
+    }
+
     public void Dispose()
     {
         lock (_gate)
@@ -134,6 +160,7 @@ internal sealed class DesktopWindowThread : IDisposable
 
     private Task<T> Enqueue<T>(WorkItem<T> item)
     {
+        Action? wake;
         lock (_gate)
         {
             if (_disposed)
@@ -143,7 +170,9 @@ internal sealed class DesktopWindowThread : IDisposable
             }
             _queue.Enqueue(item);
             Monitor.Pulse(_gate);
+            wake = _wake;
         }
+        wake?.Invoke();
         return item.Task;
     }
 
