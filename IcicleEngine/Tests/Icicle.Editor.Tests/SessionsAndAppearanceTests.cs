@@ -387,6 +387,62 @@ public sealed class SessionsAndAppearanceTests
     }
 
     [Fact]
+    public async Task FailedPlayClockPollFromAnEarlierPlayDoesNotStopTheNewerPlay()
+    {
+        var calls = new List<string>();
+        var pendingInfo = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var infoId = (JsonNode?)null;
+        var selection = new SelectionModel();
+        AppSession MakeApp(string id) => new(new AppSessionOptions(
+            Id: id,
+            Connect: _ => (request, _) =>
+            {
+                var parsed = JsonNode.Parse(request)!.AsObject();
+                var method = parsed["method"]!.GetValue<string>();
+                calls.Add(method);
+                if (method == "app.info")
+                {
+                    infoId = parsed["id"]?.DeepClone();
+                    return pendingInfo.Task;
+                }
+                return Task.FromResult<string?>(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = parsed["id"]?.DeepClone(), ["result"] = new JsonObject() }.ToJsonString());
+            },
+            Selection: selection,
+            Now: () => 0.0));
+
+        var toasts = new List<EditorToast>();
+        var play = new PlaySession(new PlaySessionOptions(
+            Main: MakeApp("main"),
+            Game: MakeApp(PlaySession.PlayApp),
+            Save: (_, _, _, _) => Task.FromResult(true),
+            Changed: () => { },
+            Leaving: () => Task.CompletedTask,
+            Toast: toasts.Add));
+        var registry = new EditorCommandRegistry(() => new StubServices(selection), () => new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection));
+        play.Register(registry);
+
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        play.Frame(100.0);
+        Assert.Contains("app.info", calls);
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        Assert.Equal(PlayState.Stopped, play.State);
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        Assert.Equal(PlayState.Running, play.State);
+
+        pendingInfo.SetResult(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = infoId,
+            ["error"] = new JsonObject { ["code"] = -32000, ["message"] = "app.info timed out", ["data"] = new JsonObject { ["kind"] = IcicleErrorCodes.Timeout } },
+        }.ToJsonString());
+        await Task.Delay(100);
+
+        Assert.Equal(PlayState.Running, play.State);
+        Assert.Single(calls, c => c == "host.dispose_app");
+        Assert.Empty(toasts);
+    }
+
+    [Fact]
     public async Task SceneSessionTracksDirtyRecoveryAutosaveAndValidation()
     {
         Assert.True(SceneSession.IsValidScenePath("assets/scenes/main.scene"));
