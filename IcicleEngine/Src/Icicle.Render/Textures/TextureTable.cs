@@ -122,16 +122,21 @@ public sealed class TextureTable : ITextureHandleResolver, IDisposable
     {
         var rect = entry.Rect ?? UvRect.WholePage;
         var handle = HandleOf(reference);
-        var at = WordsPerEntry * (int)handle;
-        _words[at] = (uint)entry.Group;
-        _words[at + 1] = (uint)entry.Layer;
-        _words[at + 2] = (uint)entry.Sampler;
-        _words[at + 3] = 0u;
-        _words[at + 4] = BitConverter.SingleToUInt32Bits(rect.X);
-        _words[at + 5] = BitConverter.SingleToUInt32Bits(rect.Y);
-        _words[at + 6] = BitConverter.SingleToUInt32Bits(rect.Width);
-        _words[at + 7] = BitConverter.SingleToUInt32Bits(rect.Height);
+        ReadOnlySpan<uint> words =
+        [
+            (uint)entry.Group,
+            (uint)entry.Layer,
+            (uint)entry.Sampler,
+            0u,
+            BitConverter.SingleToUInt32Bits(rect.X),
+            BitConverter.SingleToUInt32Bits(rect.Y),
+            BitConverter.SingleToUInt32Bits(rect.Width),
+            BitConverter.SingleToUInt32Bits(rect.Height),
+        ];
         _entries[(int)handle] = entry;
+        var slot = _words.AsSpan(WordsPerEntry * (int)handle, WordsPerEntry);
+        if (slot.SequenceEqual(words)) return;
+        words.CopyTo(slot);
         _dirty = true;
     }
 

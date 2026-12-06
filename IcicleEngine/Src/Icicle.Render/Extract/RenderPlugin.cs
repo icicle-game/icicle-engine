@@ -355,13 +355,10 @@ public static partial class RenderPlugin
 
             if (advances) views.FrameRendered(world);
             state.Frames++;
-            var snap = state.Graph.Snapshot();
-            var totalDraws = 0;
-            foreach (var p in snap.Passes) totalDraws += p.Draws;
-            state.Draws = totalDraws;
+            state.Draws = state.Graph.DrawCount;
             state.Snapshot = null;
 
-            if (state.Session.Pipelines.Entries().Any(static kv => kv.Value.Status == PipelineStatus.Pending))
+            if (state.Session.Pipelines.HasPending)
             {
                 _ = state.Session.Pipelines.ReadyAsync().ContinueWith(
                     _ => world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request(),

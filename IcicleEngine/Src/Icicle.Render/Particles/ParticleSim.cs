@@ -1049,6 +1049,8 @@ public sealed class ParticleSimulator : IDisposable
     private readonly RangeAllocator _particleSpace = new();
     private readonly Stack<int> _freeEmitterSlots = new();
     private readonly Dictionary<int, EmitterSlotState> _activeEmitters = [];
+    private EmitterSlotState[]? _activeBySlot;
+    private readonly uint[] _ctrlCpu = new uint[16 * (EmitterDispatchStride / 4)];
 
     private byte[] _configCpu = [];
     private bool _configsDirty;
@@ -1366,12 +1368,14 @@ public sealed class ParticleSimulator : IDisposable
         var particleBase = _particleSpace.Allocate(count);
         var handle = new ParticleEmitterHandle(slot, particleBase, count);
         _activeEmitters[slot] = new EmitterSlotState(handle);
+        _activeBySlot = null;
         return handle;
     }
 
     public void Free(ParticleEmitterHandle handle)
     {
         if (!_activeEmitters.Remove(handle.EmitterSlot)) return;
+        _activeBySlot = null;
         _particleSpace.Free(handle.ParticleBase, handle.Capacity);
         _freeEmitterSlots.Push(handle.EmitterSlot);
         Array.Clear(_configCpu, handle.EmitterSlot * EmitterConfigBytes, EmitterConfigBytes);
@@ -1514,7 +1518,7 @@ public sealed class ParticleSimulator : IDisposable
         var sdfTexH = graph.TryPublished<GraphTexture>(PublishedResources.GlobalSdf);
         var sdfUniformH = graph.TryPublished<GraphBuffer>(PublishedResources.GlobalSdfUniforms);
 
-        var activeList = _activeEmitters.Values.OrderBy(static s => s.Handle.EmitterSlot).ToArray();
+        var activeList = _activeBySlot ??= [.. _activeEmitters.Values.OrderBy(static s => s.Handle.EmitterSlot)];
         var maxSlotPlus1 = (activeList.Length > 0 ? activeList[^1].Handle.EmitterSlot : 0) + 1;
         var maxDepth = 0;
         foreach (var s in activeList)
@@ -1541,14 +1545,14 @@ public sealed class ParticleSimulator : IDisposable
         ReadOnlySpan<uint> simFrameData = [(uint)maxSlotPlus1, (uint)_forceFieldCount, 0u, 0u];
         queue.WriteBuffer(_simFrameUniform, 0, MemoryMarshal.AsBytes(simFrameData));
 
-        var ctrlData = new uint[depthCount * (EmitterDispatchStride / 4)];
+        var ctrlData = _ctrlCpu.AsSpan(0, depthCount * (EmitterDispatchStride / 4));
         for (var d = 0; d < depthCount; d++)
         {
             var w = d * (EmitterDispatchStride / 4);
             ctrlData[w] = (uint)maxSlotPlus1;
             ctrlData[w + 1] = (uint)d;
         }
-        queue.WriteBuffer(_controlUniforms, 0, MemoryMarshal.AsBytes(ctrlData.AsSpan()));
+        queue.WriteBuffer(_controlUniforms, 0, MemoryMarshal.AsBytes(ctrlData));
 
         var reads = new List<GraphAccess>(6)
         {

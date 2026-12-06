@@ -390,9 +390,9 @@ var<workgroup> batch_count: atomic<u32>;
 
     private void WriteUniforms()
     {
-        var bytes = new byte[UniformBytes];
-        var u32 = MemoryMarshal.Cast<byte, uint>(bytes.AsSpan());
-        var f32 = MemoryMarshal.Cast<byte, float>(bytes.AsSpan());
+        Span<byte> bytes = stackalloc byte[UniformBytes];
+        var u32 = MemoryMarshal.Cast<byte, uint>(bytes);
+        var f32 = MemoryMarshal.Cast<byte, float>(bytes);
         u32[0] = (uint)CascadeCount;
         u32[1] = (uint)Resolution;
         u32[2] = (uint)_instances.Length;

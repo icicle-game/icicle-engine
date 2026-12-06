@@ -604,6 +604,17 @@ public sealed class RenderGraph : IDisposable
         _lastPassCount = frame.Passes.Count;
     }
 
+    /// <summary>Total draw calls recorded by the last rendered frame; the sum of its Graph Snapshot pass draws.</summary>
+    public int DrawCount
+    {
+        get
+        {
+            var total = 0;
+            for (var i = 0; i < _lastPassCount; i++) total += _passCounts[i].Draws;
+            return total;
+        }
+    }
+
     public GraphSnapshot Snapshot()
     {
         if (_lastCompiled is null || _lastPassCount < 0)
