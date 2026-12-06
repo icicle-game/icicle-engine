@@ -74,6 +74,9 @@ public static class TomlParser
         private int _pos;
         private int _line = 1;
         private int _col = 1;
+        // Arrays and inline tables recurse; a fixed cap keeps hostile input from overflowing the stack.
+        private const int MaxValueDepth = 64;
+        private int _depth;
         private readonly Dictionary<JsonObject, TableState> _tableStates = new(ReferenceEqualityComparer.Instance);
         private readonly HashSet<JsonArray> _arrayTables = new(ReferenceEqualityComparer.Instance);
 
@@ -419,8 +422,13 @@ public static class TomlParser
                 var text = (Peek(1) == '\'' && Peek(2) == '\'') ? ParseMultilineLiteralString() : ParseLiteralString();
                 return JsonValue.Create(text);
             }
-            if (c == '[') return ParseArray();
-            if (c == '{') return ParseInlineTable();
+            if (c is '[' or '{')
+            {
+                if (++_depth > MaxValueDepth) throw Fail($"value is nested deeper than {MaxValueDepth} arrays or inline tables");
+                JsonNode nested = c == '[' ? ParseArray() : ParseInlineTable();
+                _depth--;
+                return nested;
+            }
             return ParseScalar();
         }
 

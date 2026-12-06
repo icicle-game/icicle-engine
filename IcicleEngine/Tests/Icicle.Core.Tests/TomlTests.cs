@@ -248,6 +248,26 @@ public sealed class TomlTests
     }
 
     [Fact]
+    public void RejectsValuesNestedDeeperThanSixtyFourLevelsWithSyntaxError()
+    {
+        // A small stack keeps a missing depth limit from overflowing far beyond the test.
+        Exception? arrays = null, tables = null;
+        JsonObject? atLimit = null;
+        var thread = new Thread(() =>
+        {
+            arrays = Record.Exception(() => TomlParser.Parse("a = " + new string('[', 100_000)));
+            tables = Record.Exception(() => TomlParser.Parse("a = " + string.Concat(Enumerable.Repeat("{ b = ", 100_000))));
+            atLimit = TomlParser.Parse("a = " + new string('[', 64) + new string(']', 64));
+        }, maxStackSize: 256 * 1024);
+        thread.Start();
+        thread.Join();
+
+        Assert.Contains("nested deeper than 64", Assert.IsType<TomlSyntaxError>(arrays).Message);
+        Assert.Contains("nested deeper than 64", Assert.IsType<TomlSyntaxError>(tables).Message);
+        Assert.NotNull(atLimit);
+    }
+
+    [Fact]
     public void RejectsInvalidTomlSyntaxWithLineAndColumnAndInvalidEmitValuesWithPath()
     {
         var syn = Assert.Throws<TomlSyntaxError>(() => TomlParser.Parse("a = 1\nx = [1, 2"));
