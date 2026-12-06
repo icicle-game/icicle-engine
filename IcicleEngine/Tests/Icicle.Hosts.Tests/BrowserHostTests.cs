@@ -1177,6 +1177,64 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public async Task BrowserGpuObjectDisposedWhileRecordingStaysAliveUntilItsCommandsReplay()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+        using var device = await adapter.RequestDeviceAsync();
+        using var bgl = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor { Entries = [] });
+
+        using var encoder = device.CreateCommandEncoder();
+        using (var pass = encoder.BeginComputePass())
+        {
+            using var bg = device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = bgl, Entries = [] });
+            pass.SetBindGroup(0, bg);
+            pass.End();
+        }
+        using var cmd = encoder.Finish();
+
+        var bgHandle = Assert.Single(BrowserCommandStream.Decode(bridge.ReplayedCommandBatches[^1]), c => c.Opcode == BrowserGpuOpcode.SetBindGroup).HandleA;
+        Assert.DoesNotContain(bgHandle, bridge.ReleasedAtReplay[^1]);
+        Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == bgHandle));
+    }
+
+    [Fact]
+    public async Task BrowserCanvasReleasesEachFramesTextureAndReacquiresAfterAFrameThatNeverPresented()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+        using var device = await adapter.RequestDeviceAsync();
+        using var target = gpu.AttachCanvas("main", "#c");
+        target.Configure(device);
+
+        // Frame 1 presents; frame 2 throws before Present; frame 3 is current.
+        var textures = new List<IGpuTexture>();
+        var frames = new List<(int Texture, int View)>();
+        for (var i = 0; i < 3; i++)
+        {
+            var tex = target.GetCurrentTexture();
+            textures.Add(tex);
+            tex.CreateView();
+            frames.Add((bridge.CreatedTextureViewCalls[^1].TextureHandle, bridge.CreatedTextureViewCalls[^1].ViewHandle));
+            if (i == 0) target.Present();
+        }
+
+        Assert.NotSame(textures[1], textures[2]);
+        Assert.NotEqual(frames[1].Texture, frames[2].Texture);
+        foreach (var (texture, view) in frames.Take(2))
+        {
+            Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == texture));
+            Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == view));
+        }
+        Assert.DoesNotContain(frames[2].Texture, bridge.ReleasedHandles);
+        Assert.DoesNotContain(frames[2].View, bridge.ReleasedHandles);
+    }
+
+    [Fact]
     public async Task BrowserGpuTextureCachesDefaultViewIgnoresExternalDisposeAndReleasesOnParentDispose()
     {
         var bridge = new FakeBrowserBridge();
@@ -1589,7 +1647,12 @@ public sealed class BrowserHostTests
         public void GpuCpDispatchIndirect(int passHandle, int bufferHandle, double offset) { }
         public void GpuPassEnd(int passHandle) { }
 
-        public void GpuReplayCommands(ReadOnlySpan<byte> commands) => ReplayedCommandBatches.Add(commands.ToArray());
+        public List<int[]> ReleasedAtReplay { get; } = [];
+        public void GpuReplayCommands(ReadOnlySpan<byte> commands)
+        {
+            ReplayedCommandBatches.Add(commands.ToArray());
+            ReleasedAtReplay.Add([.. ReleasedHandles]);
+        }
         public void GpuQueueSubmit(int queueHandle, int[] commandBufferHandles) { }
         public void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, ReadOnlySpan<byte> data) { }
         public void GpuQueueWriteTexture(int queueHandle, string descriptorJson, ReadOnlySpan<byte> data) { }
