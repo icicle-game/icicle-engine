@@ -15,23 +15,7 @@ public static class HttpFileFetcher
     {
         ArgumentNullException.ThrowIfNull(bridge);
         var result = await bridge.FetchAsync(url, noStore, cancellationToken).ConfigureAwait(false);
-        if (result.Status is < 200 or >= 300)
-        {
-            var detail = string.IsNullOrEmpty(result.StatusText)
-                ? result.Status.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : $"{result.Status} {result.StatusText}";
-            var msg = $"\"{path}\" could not be fetched: {detail}";
-            if (result.Status == 404) throw new NotFoundError(msg);
-            throw new IOException(msg);
-        }
-
-        // Dev/preview servers with SPA fallback answer missing files with an HTML page.
-        if (!IsHtmlPath(path) &&
-            result.ContentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new NotFoundError($"\"{path}\" could not be fetched: the server sent an HTML page");
-        }
-
+        ValidateResponse(result, path, $"\"{path}\"", ok: result.Status is >= 200 and < 300);
         return result.Bytes;
     }
 
@@ -46,21 +30,28 @@ public static class HttpFileFetcher
     {
         ArgumentNullException.ThrowIfNull(bridge);
         var result = await bridge.FetchRangeAsync(url, start, endInclusive, noStore, cancellationToken).ConfigureAwait(false);
-        if (result.Status is not (200 or 206))
+        ValidateResponse(result, path, $"\"{path}\" range {start}-{endInclusive}", ok: result.Status is 200 or 206);
+        return result;
+    }
+
+    private static void ValidateResponse(BrowserFetchResult result, string path, string subject, bool ok)
+    {
+        if (!ok)
         {
             var detail = string.IsNullOrEmpty(result.StatusText)
                 ? result.Status.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 : $"{result.Status} {result.StatusText}";
-            var msg = $"\"{path}\" range {start}-{endInclusive} could not be fetched: {detail}";
+            var msg = $"{subject} could not be fetched: {detail}";
             if (result.Status == 404) throw new NotFoundError(msg);
             throw new IOException(msg);
         }
+
+        // Dev/preview servers with SPA fallback answer missing files with an HTML page.
         if (!IsHtmlPath(path) &&
             result.ContentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
         {
             throw new NotFoundError($"\"{path}\" could not be fetched: the server sent an HTML page");
         }
-        return result;
     }
 
     public static string BuildProjectFileUrl(string rootUrl, string relativePath, bool rawQuery = true)
@@ -76,7 +67,7 @@ public static class HttpFileFetcher
 
     public static void ValidateInsideProject(string path)
     {
-        if (path.StartsWith('/') || path.Split('/').Contains("..", StringComparer.Ordinal))
+        if (path.StartsWith('/') || path.Contains('\\', StringComparison.Ordinal) || path.Split('/').Contains("..", StringComparer.Ordinal))
             throw new ArgumentOutOfRangeException(nameof(path), $"\"{path}\" is outside the Project root.");
     }
 
@@ -326,11 +317,9 @@ public sealed class BrowserContentAssets
             toc,
             async (slice, ct) =>
             {
-                if (slice.Offset < 0 || slice.Length < 0 || checked(slice.Offset + slice.Length) > header.PayloadLength)
-                    throw new InvalidDataException($"Content pack \"{relPath}\" slice ({slice.Offset}, {slice.Length}) is out of bounds.");
                 var start = checked(payloadOffset + slice.Offset);
                 var len = checked((int)slice.Length);
-                if (cachedFull is { } full)
+                if (Volatile.Read(ref cachedFull) is { } full)
                     return full.AsSpan(checked((int)start), len).ToArray();
 
                 var end = checked(start + slice.Length - 1);
@@ -344,15 +333,18 @@ public sealed class BrowserContentAssets
                     ct).ConfigureAwait(false);
                 if (sliceRes.Status == 200)
                 {
-                    if (sliceRes.Bytes.LongLength != header.TotalLength)
-                        throw new InvalidDataException($"Content pack \"{relPath}\" full response size mismatch.");
-                    cachedFull = sliceRes.Bytes;
+                    var fullHeader = ContentPack.ParseHeader(sliceRes.Bytes, sliceRes.Bytes.LongLength);
+                    if (fullHeader != header)
+                        throw new InvalidDataException($"Content pack \"{relPath}\" full response header mismatch.");
+                    _ = ContentPack.VerifyAndParseToc(fullHeader, sliceRes.Bytes.AsSpan(ContentPack.HeaderSize, fullHeader.TocLength));
+                    Volatile.Write(ref cachedFull, sliceRes.Bytes);
                     return sliceRes.Bytes.AsSpan(checked((int)start), len).ToArray();
                 }
                 if (sliceRes.Bytes.Length != len)
                     throw new InvalidDataException($"Content pack \"{relPath}\" slice range length mismatch ({sliceRes.Bytes.Length} != {len}).");
                 return sliceRes.Bytes;
-            });
+            },
+            header.PayloadLength);
     }
 
     public LayeredPackAssetSource CreateSource(string id, string prefix) =>

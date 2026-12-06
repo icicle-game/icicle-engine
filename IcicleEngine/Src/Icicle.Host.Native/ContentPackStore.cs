@@ -18,7 +18,7 @@ public sealed class OpenedContentPack : IDisposable
         _handle = handle;
         Header = header;
         Toc = toc;
-        Layer = new ContentPackLayer(toc, ReadSliceAsync);
+        Layer = new ContentPackLayer(toc, ReadSliceAsync, header.PayloadLength);
     }
 
     public string FilePath { get; }
@@ -62,13 +62,7 @@ public sealed class OpenedContentPack : IDisposable
     public async Task<byte[]> ReadSliceAsync(ContentPackSlice slice, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (slice.Offset < 0 || slice.Length < 0)
-            throw new InvalidDataException($"Invalid content pack slice ({slice.Offset}, {slice.Length}).");
-        long sliceEnd;
-        try { sliceEnd = checked(slice.Offset + slice.Length); }
-        catch (OverflowException ex) { throw new InvalidDataException("Content pack slice offset/length overflow.", ex); }
-        if (sliceEnd > Header.PayloadLength)
-            throw new InvalidDataException($"Content pack slice extends past payload length ({sliceEnd} > {Header.PayloadLength}).");
+        ContentPackLayer.ValidateSlice(slice, Header.PayloadLength);
 
         if (slice.Length == 0)
             return [];
@@ -324,7 +318,7 @@ public static class ContentPackStore
         new DirectoryInfo(directory).EnumerateFiles($"*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly).Any();
 
     /// <summary>Atomically writes an <c>.icpak</c> archive.</summary>
-    public static async Task<(ContentPackHeader Header, ContentPackToc Toc)> WritePackAtomicAsync(
+    public static Task<(ContentPackHeader Header, ContentPackToc Toc)> WritePackAtomicAsync(
         string destFilePath,
         ContentPackWriteRequest request,
         CancellationToken cancellationToken = default)
@@ -337,37 +331,11 @@ public static class ContentPackStore
         if (!ContentPack.IsSafePackFileName(fileName))
             throw new InvalidDataException($"Invalid content pack file name \"{fileName}\".");
 
-        var parent = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(parent))
-            Directory.CreateDirectory(parent);
-
-        var temp = $"{full}.{Guid.NewGuid():D}.tmp";
-        try
-        {
-            ContentPackHeader header;
-            ContentPackToc toc;
-            await using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 65536, useAsync: true))
-            {
-                (header, toc) = await ContentPack.WriteAsync(fs, request, cancellationToken).ConfigureAwait(false);
-                fs.Flush(flushToDisk: true);
-            }
-
-            File.Move(temp, full, overwrite: true);
-            return (header, toc);
-        }
-        catch
-        {
-            try
-            {
-                if (File.Exists(temp))
-                    File.Delete(temp);
-            }
-            catch
-            {
-                // Preserve original failure.
-            }
-            throw;
-        }
+        return AtomicFile.WriteStreamAsync(
+            full,
+            (fs, ct) => ContentPack.WriteAsync(fs, request, ct),
+            flushToDisk: true,
+            cancellationToken);
     }
 
     /// <summary>Opens a static/AOT published bundle backed by <c>.icpak</c> packs in <c>content/</c>.</summary>

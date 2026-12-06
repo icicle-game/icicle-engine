@@ -707,6 +707,46 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
+    public async Task BrowserContentAssetsRejectsCorruptSlice200FallbackAndBackslashPaths()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => HttpFileFetcher.ValidateInsideProject(@"assets\evil.png"));
+
+        using var ms = new MemoryStream();
+        await ContentPack.WriteAsync(ms, new ContentPackWriteRequest
+        {
+            BuildTimestamp = 500L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["assets/a.txt"] = "alpha"u8.ToArray(),
+                ["assets/b.txt"] = "bravo"u8.ToArray(),
+            },
+        });
+        var validPack = ms.ToArray();
+        const string packUrl = "https://cdn.test/game/content/base-500.icpak";
+        var bridge = new FakeBrowserBridge { SupportRange = true };
+        bridge.HttpResponses["https://cdn.test/game/content/packs.json"] =
+            new BrowserFetchResult(200, "OK", "application/json",
+                Encoding.UTF8.GetBytes(ContentPack.FormatPackIndex(["base-500.icpak"])));
+        bridge.HttpResponses[packUrl] = new BrowserFetchResult(200, "OK", "application/octet-stream", validPack);
+
+        var baked = await BrowserContentAssets.LoadAsync(bridge, "https://cdn.test/game");
+        var source = baked.CreateSource("icicle.project", "assets/");
+
+        // Simulate server downgrading slice fetch to HTTP 200 OK with tampered header bytes (same total length).
+        var tampered = (byte[])validPack.Clone();
+        tampered[41] ^= 0xFF;
+        bridge.SupportRange = false;
+        bridge.HttpResponses[packUrl] = new BrowserFetchResult(200, "OK", "application/octet-stream", tampered);
+        await Assert.ThrowsAsync<InvalidDataException>(() => source.ReadAsync("a.txt"));
+
+        // Valid 200 OK fallback succeeds and caches full buffer so subsequent slice read makes zero requests.
+        bridge.HttpResponses[packUrl] = new BrowserFetchResult(200, "OK", "application/octet-stream", validPack);
+        Assert.Equal("alpha", Encoding.UTF8.GetString(await source.ReadAsync("a.txt")));
+        bridge.HttpResponses.Remove(packUrl);
+        Assert.Equal("bravo", Encoding.UTF8.GetString(await source.ReadAsync("b.txt")));
+    }
+
+    [Fact]
     public async Task BrowserTextBackendUnpacksProtocolTranslatesTrapsAndRebuilds()
     {
         var bridge = new FakeBrowserBridge();

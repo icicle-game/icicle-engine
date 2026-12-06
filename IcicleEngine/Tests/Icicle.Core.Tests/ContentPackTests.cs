@@ -377,4 +377,33 @@ public sealed class ContentPackTests
             readPackedManifest: () => throw new InvalidDataException("corrupt pack")));
         Assert.Contains("Project Manifest", manifestErr.Message, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task ContentPackLayerChecksSliceBoundsAndHostFilesListRejectsTraversal()
+    {
+        using var ms = new MemoryStream();
+        await ContentPack.WriteAsync(ms, new ContentPackWriteRequest
+        {
+            BuildTimestamp = 100L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["Assets/a.txt"] = "hello"u8.ToArray(),
+            },
+        });
+        var layer = ContentPack.ParseFromMemory(ms.ToArray());
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => layer.ReadSliceAsync(new ContentPackSlice(-1, 1)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => layer.ReadSliceAsync(new ContentPackSlice(0, -1)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => layer.ReadSliceAsync(new ContentPackSlice(long.MaxValue, 1)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => layer.ReadSliceAsync(new ContentPackSlice(3, 5)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => layer.ReadSliceAsync(new ContentPackSlice(6, 0)));
+
+        var hostFiles = new ContentPackHostFiles(ContentPackIndex.Build([layer]));
+        Assert.Equal(["Assets/a.txt"], await hostFiles.ListAsync(""));
+        Assert.Equal(["a.txt"], await hostFiles.ListAsync("Assets/"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => hostFiles.ListAsync("../escape"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => hostFiles.ListAsync("Assets/../secret"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => hostFiles.ListAsync("/etc"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => hostFiles.ListAsync(@"Assets\sub"));
+    }
 }

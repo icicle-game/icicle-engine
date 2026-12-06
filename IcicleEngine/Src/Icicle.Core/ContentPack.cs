@@ -696,7 +696,8 @@ public static partial class ContentPack
                 var start = checked((int)(payloadOffset + slice.Offset));
                 var len = checked((int)slice.Length);
                 return Task.FromResult(packBytes.Slice(start, len).ToArray());
-            });
+            },
+            header.PayloadLength);
     }
 
     /// <summary>Serializes a <c>content/packs.json</c> listing for static HTTP/Web hosts.</summary>
@@ -789,18 +790,37 @@ public sealed class ContentPackLayer
 
     public ContentPackLayer(
         ContentPackToc toc,
-        Func<ContentPackSlice, CancellationToken, Task<byte[]>> readSlice)
+        Func<ContentPackSlice, CancellationToken, Task<byte[]>> readSlice,
+        long? payloadLength = null)
     {
         Toc = toc ?? throw new ArgumentNullException(nameof(toc));
         _readSlice = readSlice ?? throw new ArgumentNullException(nameof(readSlice));
+        PayloadLength = payloadLength;
     }
 
     public ContentPackToc Toc { get; }
+    public long? PayloadLength { get; }
 
-    public Task<byte[]> ReadSliceAsync(ContentPackSlice slice, CancellationToken cancellationToken = default) =>
-        slice.Length == 0
+    /// <summary>Validates that <paramref name="slice"/> has non-negative bounds and fits within <paramref name="payloadLength"/> when known.</summary>
+    public static void ValidateSlice(ContentPackSlice slice, long? payloadLength)
+    {
+        if (slice.Offset < 0 || slice.Length < 0)
+            throw new InvalidDataException($"Invalid content pack slice ({slice.Offset}, {slice.Length}).");
+        long sliceEnd;
+        try { sliceEnd = checked(slice.Offset + slice.Length); }
+        catch (OverflowException ex) { throw new InvalidDataException("Content pack slice offset/length overflow.", ex); }
+        if (payloadLength is { } end && sliceEnd > end)
+            throw new InvalidDataException($"Content pack slice extends past payload length ({sliceEnd} > {end}).");
+    }
+
+    public Task<byte[]> ReadSliceAsync(ContentPackSlice slice, CancellationToken cancellationToken = default)
+    {
+        try { ValidateSlice(slice, PayloadLength); }
+        catch (InvalidDataException ex) { return Task.FromException<byte[]>(ex); }
+        return slice.Length == 0
             ? Task.FromResult(Array.Empty<byte>())
             : _readSlice(slice, cancellationToken);
+    }
 
     public Task<byte[]> ReadEntryAsync(string sha256, CancellationToken cancellationToken = default)
     {
@@ -1081,8 +1101,20 @@ public sealed class ContentPackHostFiles(ContentPackIndex index) : IHostFiles
     public Task<IReadOnlyList<string>> ListAsync(string directory, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(directory);
-        var trimmed = directory.Replace('\\', '/').Trim('/');
-        var prefix = trimmed.Length == 0 ? string.Empty : trimmed + "/";
+        string prefix;
+        if (directory.Length == 0)
+        {
+            prefix = string.Empty;
+        }
+        else
+        {
+            if (directory.StartsWith('/') || directory.Contains('\\', StringComparison.Ordinal))
+                throw new ArgumentOutOfRangeException(nameof(directory), $"\"{directory}\" is outside the content pack root.");
+            var trimmed = directory.TrimEnd('/');
+            if (trimmed.Length == 0 || !AssetPath.TryNormalize(trimmed, out var norm) || norm.Contains('#', StringComparison.Ordinal))
+                throw new ArgumentOutOfRangeException(nameof(directory), $"\"{directory}\" is outside the content pack root.");
+            prefix = norm + "/";
+        }
         var files = new List<string>();
         foreach (var key in _index.Assets.Keys)
         {
