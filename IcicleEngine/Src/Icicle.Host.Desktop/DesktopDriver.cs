@@ -407,7 +407,9 @@ public static class DesktopDriver
                 },
             }, thread, cancellationToken).ConfigureAwait(false);
 
-            if ((options.UpscaleQuality.HasValue || options.UpscaleSharpness.HasValue) &&
+            // "auto" is also the default when no upscaler is named, so it alone leaves upscaling off.
+            if ((options.UpscaleQuality.HasValue || options.UpscaleSharpness.HasValue ||
+                 !string.Equals(pref, "auto", StringComparison.OrdinalIgnoreCase)) &&
                 !string.Equals(pref, "none", StringComparison.OrdinalIgnoreCase) &&
                 running.AppHost.TryGetApp("main") is { } mainApp &&
                 mainApp.Registry.GetEntries(InspectionMethodDefinition.Kind)

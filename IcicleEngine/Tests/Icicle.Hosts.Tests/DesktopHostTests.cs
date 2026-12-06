@@ -866,6 +866,53 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
+    public async Task DesktopDriver_HeadlessRun_NamedUpscalerAloneEnablesUpscalingOnMain_AndAutoAloneLeavesItOff()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+
+        async Task<Icicle.Render.UpscalingSettings?> RunWith(string upscaler)
+        {
+            Icicle.Render.UpscalingSettings? seen = null;
+            var capture = new PluginDefinition(
+                "test.upscale.named",
+                build: (app, _) => app.AddSystems(
+                    CoreSchedules.Update,
+                    [
+                        SystemDefinition.Define(
+                            "test.upscale.named.read",
+                            ctx => seen = ctx.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(
+                                Icicle.Render.Extract.RenderViews.Resource)?.UpscalingSetting("main"),
+                            paramsMap: new() { ["world"] = SystemParam.World() }),
+                    ]));
+            var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+            {
+                Host = new DesktopAppHostOptions
+                {
+                    Addon = addon,
+                    App = new AppLaunchInputs
+                    {
+                        GamePlugin = capture,
+                        ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                        GpuAdapter = GpuAdapterPreference.Software,
+                    },
+                    Window = new DesktopWindowOptions { Title = "Named Upscaler Test", Width = 160, Height = 100, Headless = true },
+                    FixedDt = 1.0 / 60.0,
+                    Upscaler = upscaler,
+                    WatchCode = false,
+                },
+                MaxFrames = 1,
+            });
+            Assert.True(result.Ok);
+            return seen;
+        }
+
+        Assert.Equal("tsr", (await RunWith("tsr"))?.Backend);
+        Assert.Null(await RunWith("auto"));
+    }
+
+    [Fact]
     public async Task DesktopDriver_MinimizedWindow_WaitsOnWindowEventsInsteadOfSpinning()
     {
         var addon = new FakeDesktopAddon { Minimized = true };
