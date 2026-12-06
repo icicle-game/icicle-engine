@@ -621,6 +621,7 @@ public sealed class VfxGraphPanel : IEditorPanel
         VfxConnectProblem.Fixed => "problemFixed",
         VfxConnectProblem.Self => "problemSelf",
         VfxConnectProblem.Cycle => "problemCycle",
+        VfxConnectProblem.TooManySubEmitters => "problemTooManySubEmitters",
         _ => "problemType",
     };
 

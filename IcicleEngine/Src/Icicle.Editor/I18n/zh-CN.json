@@ -1049,6 +1049,7 @@
     "problemFixed": "粒子连线由发射器的阶段决定。",
     "problemSelf": "发射器不能触发自身。",
     "problemCycle": "这条连线会让子发射器循环触发。",
+    "problemTooManySubEmitters": "一个发射器最多触发 4 个子发射器。",
     "moveNodes": "移动节点",
     "key": "关键帧 {n}",
     "burst": "爆发 {n}"

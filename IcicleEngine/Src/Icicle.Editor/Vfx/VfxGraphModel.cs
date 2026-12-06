@@ -34,6 +34,7 @@ public enum VfxConnectProblem
     Fixed,
     Self,
     Cycle,
+    TooManySubEmitters,
 }
 
 public static class VfxNodeKindExtensions
@@ -251,6 +252,9 @@ public static class VfxGraphModel
         return new VfxGraph(nodes.ToImmutable(), wires.ToImmutable());
     }
 
+    /// <summary>Sub-emitters one source emitter may trigger; VFX asset loading rejects more.</summary>
+    public const int MaxSubEmittersPerSource = 4;
+
     /// <summary>Validates wiring <paramref name="a"/> and <paramref name="b"/> (in either order); returns null if valid.</summary>
     public static VfxConnectProblem? ConnectProblem(JsonObject doc, VfxPinInfo a, VfxPinInfo b)
     {
@@ -263,8 +267,15 @@ public static class VfxGraphModel
         var source = EmitterOf(output.Node);
         var target = EmitterOf(input.Node);
         if (source == target) return VfxConnectProblem.Self;
-        if (Reaches(EmittersOf(doc), target, source)) return VfxConnectProblem.Cycle;
-        return null;
+        var emitters = EmittersOf(doc);
+        if (Reaches(emitters, target, source)) return VfxConnectProblem.Cycle;
+        var others = 0;
+        for (var j = 0; j < emitters.Length; j++)
+        {
+            if (j != target && j != source && SubEmitterOf(emitters[j])?.Source == source)
+                others++;
+        }
+        return others >= MaxSubEmittersPerSource ? VfxConnectProblem.TooManySubEmitters : null;
     }
 
     /// <summary>Returns a new document with emitter <paramref name="emitterIndex"/>'s value at <paramref name="path"/> set.</summary>

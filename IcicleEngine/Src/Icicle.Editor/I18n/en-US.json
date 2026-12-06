@@ -1049,6 +1049,7 @@
     "problemFixed": "Particle wires follow the emitter's stages.",
     "problemSelf": "An emitter can't trigger itself.",
     "problemCycle": "That wire would make sub-emitters trigger each other in a loop.",
+    "problemTooManySubEmitters": "An emitter can trigger at most 4 sub-emitters.",
     "moveNodes": "Move Nodes",
     "key": "Key {n}",
     "burst": "Burst {n}"
