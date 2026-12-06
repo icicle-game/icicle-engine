@@ -267,6 +267,28 @@ public sealed class TomlTests
         Assert.NotNull(atLimit);
     }
 
+    [Theory]
+    [InlineData("x = { KEY = 1 }")]
+    [InlineData("KEY = 1")]
+    [InlineData("[KEY]")]
+    [InlineData("[[KEY]]")]
+    [InlineData("[t]\nKEY = 1")]
+    public void RejectsDottedKeysAndTableHeadersNestedDeeperThanSixtyFourLevels(string template)
+    {
+        var deep = template.Replace("KEY", string.Join('.', Enumerable.Repeat("a", 100)), StringComparison.Ordinal);
+        Assert.Contains("nested deeper than 64", Assert.Throws<TomlSyntaxError>(() => TomlParser.Parse(deep)).Message);
+
+        var atLimit = template.Replace("KEY", string.Join('.', Enumerable.Repeat("a", 60)), StringComparison.Ordinal);
+        Assert.NotNull(TomlParser.Parse(atLimit));
+    }
+
+    [Fact]
+    public void CountsTableHeaderDepthTowardKeysInsideTheTable()
+    {
+        var path = string.Join('.', Enumerable.Repeat("a", 40));
+        Assert.Contains("nested deeper than 64", Assert.Throws<TomlSyntaxError>(() => TomlParser.Parse($"[{path}]\n{path} = 1")).Message);
+    }
+
     [Fact]
     public void RejectsInvalidTomlSyntaxWithLineAndColumnAndInvalidEmitValuesWithPath()
     {

@@ -74,7 +74,8 @@ public static class TomlParser
         private int _pos;
         private int _line = 1;
         private int _col = 1;
-        // Arrays and inline tables recurse; a fixed cap keeps hostile input from overflowing the stack.
+        // Nesting depth below the root table of the container being filled. Consumers of the tree recurse,
+        // so a fixed cap on tables, dotted keys and arrays keeps hostile input from overflowing the stack.
         private const int MaxValueDepth = 64;
         private int _depth;
         private readonly Dictionary<JsonObject, TableState> _tableStates = new(ReferenceEqualityComparer.Instance);
@@ -279,8 +280,10 @@ public static class TomlParser
         private JsonObject OpenStandardTable(JsonObject root, List<string> path)
         {
             var cur = root;
+            _depth = 0;
             for (var i = 0; i < path.Count; i++)
             {
+                Nest(1);
                 var segment = path[i];
                 var isLast = i == path.Count - 1;
                 if (!cur.TryGetPropertyValue(segment, out var existing))
@@ -307,6 +310,7 @@ public static class TomlParser
                 }
                 else if (!isLast && existing is JsonArray arr && _arrayTables.Contains(arr) && arr.Count > 0 && arr[^1] is JsonObject lastObj)
                 {
+                    Nest(1);
                     cur = lastObj;
                 }
                 else
@@ -320,6 +324,8 @@ public static class TomlParser
         private JsonObject OpenArrayTable(JsonObject root, List<string> path)
         {
             var cur = root;
+            _depth = 0;
+            Nest(path.Count + 1);
             for (var i = 0; i < path.Count - 1; i++)
             {
                 var segment = path[i];
@@ -338,6 +344,7 @@ public static class TomlParser
                 }
                 else if (existing is JsonArray arr && _arrayTables.Contains(arr) && arr.Count > 0 && arr[^1] is JsonObject lastObj)
                 {
+                    Nest(1);
                     cur = lastObj;
                 }
                 else
@@ -374,7 +381,9 @@ public static class TomlParser
             if (Eof || Peek() != '=') throw Fail("expected '=' after key");
             Advance();
             SkipWs();
+            Nest(keyPath.Count - 1);
             var value = ParseValue();
+            _depth -= keyPath.Count - 1;
 
             var cur = table;
             for (var i = 0; i < keyPath.Count - 1; i++)
@@ -408,6 +417,12 @@ public static class TomlParser
             cur[last] = value;
         }
 
+        private void Nest(int levels)
+        {
+            _depth += levels;
+            if (_depth > MaxValueDepth) throw Fail($"value is nested deeper than {MaxValueDepth} tables or arrays");
+        }
+
         private JsonNode ParseValue()
         {
             if (Eof) throw Fail("expected value");
@@ -424,7 +439,7 @@ public static class TomlParser
             }
             if (c is '[' or '{')
             {
-                if (++_depth > MaxValueDepth) throw Fail($"value is nested deeper than {MaxValueDepth} arrays or inline tables");
+                Nest(1);
                 JsonNode nested = c == '[' ? ParseArray() : ParseInlineTable();
                 _depth--;
                 return nested;
