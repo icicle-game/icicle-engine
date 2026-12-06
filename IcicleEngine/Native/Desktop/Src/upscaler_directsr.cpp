@@ -53,42 +53,7 @@ std::string summarizeDirectSrHardware(const VulkanProbeReport& vk, bool& hardwar
 #endif
 }
 
-class DirectSrContext final : public INativeUpscalerContext {
- public:
-  DirectSrContext(DirectSrApi api, UpscalerCreateParams params)
-      : api_(std::move(api)), params_(std::move(params)) {}
-
-  ~DirectSrContext() override {
-    if (api_.lib) {
-      closeDynLib(api_.lib);
-      api_.lib = nullptr;
-    }
-  }
-
-  UpscalerEvaluateResult evaluate(const UpscalerEvaluateParams& params) override {
-    // DirectSR expects camera jitter (inverted sign from canonical geometry offset) and render-pixel MV scale (1, 1).
-    const float cameraJitterX = -params.jitterX;
-    const float cameraJitterY = -params.jitterY;
-    const float mvScaleX = params.motionScaleX;
-    const float mvScaleY = params.motionScaleY;
-    (void)cameraJitterX;
-    (void)cameraJitterY;
-    (void)mvScaleX;
-    (void)mvScaleY;
-    (void)params_;
-    return UpscalerEvaluateResult{
-        true,
-        false,
-        "DirectSR library loaded; awaiting native D3D12 shared-texture interop binding",
-    };
-  }
-
- private:
-  DirectSrApi api_;
-  UpscalerCreateParams params_;
-};
-
-// DirectSrContext::evaluate records no GPU work yet, so the backend never reports Ready.
+// No GPU work is recorded yet, so the backend never reports Ready.
 constexpr const char* kDirectSrDispatchMissing = "DirectSR dispatch is not implemented";
 
 class DirectSrBackend final : public INativeUpscalerBackend {

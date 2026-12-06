@@ -34,10 +34,6 @@ enum xess_quality_settings_t : int32_t {
   XESS_QUALITY_SETTING_AA = 106,
 };
 
-constexpr uint32_t XESS_INIT_FLAG_INVERTED_DEPTH = 1u << 1;
-constexpr uint32_t XESS_INIT_FLAG_LDR_INPUT_COLOR = 1u << 6;
-constexpr uint32_t XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE = 1u << 8;
-
 struct xess_context_handle_t;
 
 using PFN_xessGetVersion = xess_result_t (*)(xess_version_t*);
@@ -70,18 +66,6 @@ struct XeSSApi {
   PFN_xessSetVelocityScale setVelocityScale = nullptr;
   PFN_xessDestroyContext destroyContext = nullptr;
 };
-
-#ifdef _WIN32
-xess_quality_settings_t mapXeSSQuality(const std::string& q) {
-  if (q == "nativeAA") return XESS_QUALITY_SETTING_AA;
-  if (q == "ultraQuality") return XESS_QUALITY_SETTING_ULTRA_QUALITY;
-  if (q == "quality") return XESS_QUALITY_SETTING_QUALITY;
-  if (q == "balanced") return XESS_QUALITY_SETTING_BALANCED;
-  if (q == "performance") return XESS_QUALITY_SETTING_PERFORMANCE;
-  if (q == "ultraPerformance") return XESS_QUALITY_SETTING_ULTRA_PERFORMANCE;
-  return XESS_QUALITY_SETTING_QUALITY;
-}
-#endif
 
 bool tryLoadXeSS(XeSSApi& api, std::string& reasonOut) {
 #ifdef _WIN32
@@ -156,56 +140,7 @@ std::string summarizeIntelHardware(const VulkanProbeReport& vk, bool& hardwareMa
   return "No Intel XMX or DP4a hardware GPU detected";
 }
 
-class XeSSContext final : public INativeUpscalerContext {
- public:
-  XeSSContext(XeSSApi api, UpscalerCreateParams params)
-      : api_(std::move(api)), params_(std::move(params)) {
-    initFlags_ = 0;
-    if (params_.depthInverted) initFlags_ |= XESS_INIT_FLAG_INVERTED_DEPTH;
-    if (!params_.hdr) initFlags_ |= XESS_INIT_FLAG_LDR_INPUT_COLOR;
-    initFlags_ |= XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
-#ifdef _WIN32
-    qualitySetting_ = mapXeSSQuality(params_.quality);
-#endif
-  }
-
-  ~XeSSContext() override {
-    if (ctx_ && api_.destroyContext) {
-      api_.destroyContext(ctx_);
-      ctx_ = nullptr;
-    }
-    if (api_.lib) {
-      closeDynLib(api_.lib);
-      api_.lib = nullptr;
-    }
-  }
-
-  UpscalerEvaluateResult evaluate(const UpscalerEvaluateParams& params) override {
-    // Canonical jitter sign for XeSS is +1, MV scale is (1, 1) in render pixels.
-    // External Vulkan/D3D12 texture handles are attached when native WebGPU shared-texture interop is active.
-    if (!ctx_) {
-      (void)params;
-      (void)initFlags_;
-      return UpscalerEvaluateResult{
-          true,
-          false,
-          "XeSS library loaded; awaiting native Vulkan/D3D12 command buffer binding",
-      };
-    }
-    return UpscalerEvaluateResult{true, true, ""};
-  }
-
- private:
-  XeSSApi api_;
-  UpscalerCreateParams params_;
-  uint32_t initFlags_ = 0;
-#ifdef _WIN32
-  xess_quality_settings_t qualitySetting_ = XESS_QUALITY_SETTING_QUALITY;
-#endif
-  xess_context_handle_t* ctx_ = nullptr;
-};
-
-// XeSSContext never creates an xess context, so the backend never reports Ready.
+// No xess context is ever created, so the backend never reports Ready.
 constexpr const char* kXeSSDispatchMissing = "XeSS dispatch is not implemented";
 
 class XeSSBackend final : public INativeUpscalerBackend {

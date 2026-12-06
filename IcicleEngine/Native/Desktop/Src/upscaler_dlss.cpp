@@ -92,47 +92,7 @@ std::string summarizeNvidiaHardware(const VulkanProbeReport& vk, bool& hardwareM
   return "No NVIDIA RTX GPU detected";
 }
 
-class DlssContext final : public INativeUpscalerContext {
- public:
-  DlssContext(DlssApi api, UpscalerCreateParams params)
-      : api_(std::move(api)), params_(std::move(params)) {}
-
-  ~DlssContext() override {
-    if (api_.lib) {
-      closeDynLib(api_.lib);
-      api_.lib = nullptr;
-    }
-  }
-
-  UpscalerEvaluateResult evaluate(const UpscalerEvaluateParams& params) override {
-    // DLSS expects camera jitter (inverted sign from canonical geometry offset) and Streamline
-    // normalized motion vector scale (1/renderWidth, 1/renderHeight).
-    const float cameraJitterX = -params.jitterX;
-    const float cameraJitterY = -params.jitterY;
-    const float mvScaleX =
-        api_.isStreamline ? (1.0f / static_cast<float>(params.renderWidth > 0 ? params.renderWidth : 1))
-                          : 1.0f;
-    const float mvScaleY =
-        api_.isStreamline ? (1.0f / static_cast<float>(params.renderHeight > 0 ? params.renderHeight : 1))
-                          : 1.0f;
-    (void)cameraJitterX;
-    (void)cameraJitterY;
-    (void)mvScaleX;
-    (void)mvScaleY;
-    (void)params_;
-    return UpscalerEvaluateResult{
-        true,
-        false,
-        "DLSS library loaded; awaiting native Vulkan/D3D12 shared-texture interop binding",
-    };
-  }
-
- private:
-  DlssApi api_;
-  UpscalerCreateParams params_;
-};
-
-// DlssContext::evaluate records no GPU work yet, so the backend never reports Ready.
+// No GPU work is recorded yet, so the backend never reports Ready.
 constexpr const char* kDlssDispatchMissing = "DLSS dispatch is not implemented";
 
 class DlssBackend final : public INativeUpscalerBackend {
