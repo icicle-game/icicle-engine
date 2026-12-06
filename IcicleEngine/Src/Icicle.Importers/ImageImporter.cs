@@ -209,7 +209,7 @@ public static class ImageImporter
                 double rh = ReadNumber(rectArr[3]);
                 bool allInt = IsWhole(rx) && IsWhole(ry) && IsWhole(rw) && IsWhole(rh);
                 int x = (int)rx, y = (int)ry, w = (int)rw, h = (int)rh;
-                if (!allInt || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width || y + h > height)
+                if (!allInt || x < 0 || y < 0 || w <= 0 || h <= 0 || (long)x + w > width || (long)y + h > height)
                     throw Invalid($"{at}.rect must lie within the {width}x{height} image");
 
                 byte[] cropped = new byte[checked(w * h * 4)];
