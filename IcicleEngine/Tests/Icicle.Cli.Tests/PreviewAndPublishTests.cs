@@ -909,7 +909,8 @@ public sealed class PreviewAndPublishTests : IDisposable
 
         // Leftovers of an interrupted publish sit beside the release, inside the Project.
         var release = Path.GetFileName(second.OutputDir);
-        foreach (var leftover in new[] { $".{release}.previous-x", $".{release}.staging-y" })
+        var guid = Guid.NewGuid().ToString("N");
+        foreach (var leftover in new[] { $".{release}.previous-x", $".{release}.staging-y", $".Other-web.previous-{guid}", $".Game-desktop.staging-{guid}" })
         {
             Directory.CreateDirectory(Path.Combine(projDir, leftover));
             await File.WriteAllBytesAsync(Path.Combine(projDir, leftover, "junk.bin"), [1]);

@@ -61,7 +61,7 @@ public sealed class PublishStageContext(
 /// <summary>Validates a publish target, builds into a staging directory, and swaps it in only on success so a failed publish leaves any previous release untouched.</summary>
 public static class PublishStage
 {
-    private static readonly StringComparison PathCmp =
+    internal static readonly StringComparison PathCmp =
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     public static bool ContainsPath(string parent, string child)
