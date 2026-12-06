@@ -200,6 +200,24 @@ public readonly record struct QueryShape2D(
 
     public static QueryShape2D Polygon(Vector2[] vertices) =>
         new(ColliderShape2DKind.Polygon, Vertices: vertices);
+
+    /// <summary>True when <paramref name="points"/> do not all lie on one line; linear in the point count.</summary>
+    public static bool SpansArea(ReadOnlySpan<Vector2> points)
+    {
+        if (points.Length < 3) return false;
+        var p0 = points[0];
+        var axis = Vector2.Zero;
+        foreach (var p in points)
+        {
+            if ((p - p0).LengthSquared() > axis.LengthSquared()) axis = p - p0;
+        }
+        foreach (var p in points)
+        {
+            var d = p - p0;
+            if (MathF.Abs(axis.X * d.Y - axis.Y * d.X) > 1e-6f) return true;
+        }
+        return false;
+    }
 }
 
 /// <summary>Full descriptor passed to <see cref="IPhysicsWorld.CreateBody"/>.</summary>

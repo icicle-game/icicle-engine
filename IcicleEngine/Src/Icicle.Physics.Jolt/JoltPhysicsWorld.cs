@@ -966,22 +966,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         {
             if (!float.IsFinite(vertices[i].X) || !float.IsFinite(vertices[i].Y)) return false;
         }
-        var p0 = vertices[0];
-        var valid = false;
-        for (var i = 1; i < vertices.Length && !valid; i++)
-        {
-            var a = vertices[i] - p0;
-            for (var j = i + 1; j < vertices.Length; j++)
-            {
-                var b = vertices[j] - p0;
-                if (MathF.Abs(a.X * b.Y - a.Y * b.X) > 1e-6f)
-                {
-                    valid = true;
-                    break;
-                }
-            }
-        }
-        if (!valid) return false;
+        if (!QueryShape2D.SpansArea(vertices)) return false;
         floats = MemoryMarshal.Cast<Vector2, float>(vertices.AsSpan());
         count = (uint)vertices.Length;
         return true;

@@ -218,22 +218,7 @@ public static class PhysicsMethods
         {
             corners[i] = ReadVec2(arr[i], $"shape.vertices[{i}]");
         }
-        var p0 = corners[0];
-        var hasArea = false;
-        for (var i = 1; i < corners.Length && !hasArea; i++)
-        {
-            var ax = corners[i].X - p0.X;
-            var ay = corners[i].Y - p0.Y;
-            for (var j = i + 1; j < corners.Length; j++)
-            {
-                if (MathF.Abs(ax * (corners[j].Y - p0.Y) - ay * (corners[j].X - p0.X)) > 1e-6f)
-                {
-                    hasArea = true;
-                    break;
-                }
-            }
-        }
-        if (!hasArea) throw IcicleError.InvalidParams("shape.vertices", "must not all lie on one line");
+        if (!QueryShape2D.SpansArea(corners)) throw IcicleError.InvalidParams("shape.vertices", "must not all lie on one line");
         return corners;
     }
 

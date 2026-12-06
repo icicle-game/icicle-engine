@@ -395,4 +395,36 @@ public sealed class PhysicsRpcAndNavPluginTests
         Assert.Empty((JsonArray)ok["entities"]!);
         Assert.True(sw.ElapsedMilliseconds < 1000, $"Expected hull validation to stay linear, took {sw.ElapsedMilliseconds} ms.");
     }
+
+    [Fact]
+    public async Task PhysicsOverlap_LargePolygon2D_ValidatesInLinearTime()
+    {
+        var (app, client) = await StartRpcAppAsync();
+        await using var _ = app;
+        app.Step(1.0 / 60.0);
+
+        JsonObject Overlap(bool withApex)
+        {
+            var verts = new JsonArray();
+            for (var x = 0; x < 40000; x++) verts.Add((JsonNode)new JsonArray(x * 0.001, 0));
+            if (withApex) verts.Add((JsonNode)new JsonArray(30, 1));
+            return new JsonObject
+            {
+                ["dim"] = "2d",
+                ["shape"] = new JsonObject { ["shape"] = "polygon", ["vertices"] = verts },
+                ["pose"] = new JsonObject { ["translation"] = new JsonArray(0, 0) },
+            };
+        }
+
+        // Rejecting all-collinear vertices was the quadratic case.
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var err = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("physics.overlap", Overlap(withApex: false)));
+        sw.Stop();
+        Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
+        Assert.Equal("shape.vertices", err.Path);
+        Assert.True(sw.ElapsedMilliseconds < 5000, $"Expected polygon validation to stay linear, took {sw.ElapsedMilliseconds} ms.");
+
+        var ok = (JsonObject)(await client.CallAsync("physics.overlap", Overlap(withApex: true)))!;
+        Assert.Empty((JsonArray)ok["entities"]!);
+    }
 }
