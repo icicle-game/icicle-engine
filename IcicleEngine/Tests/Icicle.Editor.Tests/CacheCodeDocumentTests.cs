@@ -593,10 +593,10 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Theory]
-    [InlineData("The GPU device was lost; the render side is rebuilding on a new one.", 2)]
-    [InlineData("The GPU device was lost and rebuilding the render side failed: no adapter", 1)]
-    [InlineData("The App already has the most Windows it can draw.", 1)]
-    public async Task AppSessionSyncResendsAWindowAddedWhileTheRendererRebuildsItsLostDevice(string message, int expectedCalls)
+    [InlineData(IcicleErrorCodes.Busy, "The GPU device was lost; the render side is rebuilding on a new one.", 2)]
+    [InlineData(IcicleErrorCodes.BadState, "The GPU device was lost and rebuilding the render side failed: no adapter", 1)]
+    [InlineData(IcicleErrorCodes.BadState, "The App already has the most Windows it can draw.", 1)]
+    public async Task AppSessionSyncResendsAWindowAddedWhileTheRendererRebuildsItsLostDevice(string code, string message, int expectedCalls)
     {
         var calls = 0;
         var session = new AppSession(new AppSessionOptions(
@@ -605,7 +605,7 @@ public sealed class CacheCodeDocumentTests
             {
                 calls++;
                 await Task.Yield();
-                if (calls == 1) throw new IcicleError(IcicleErrorCodes.BadState, message);
+                if (calls == 1) throw new IcicleError(code, message);
                 return null;
             }),
             Selection: new SelectionModel(),

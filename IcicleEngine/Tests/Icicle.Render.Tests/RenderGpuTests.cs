@@ -81,6 +81,8 @@ public sealed class RenderGpuTests
             var deadline = DateTime.UtcNow.AddSeconds(30);
             while (!first.Rebuilding && DateTime.UtcNow < deadline) await Task.Delay(5);
             Assert.True(first.Rebuilding);
+            // A rebuild in progress is a transient state, so callers may retry what it rejected.
+            Assert.Equal(IcicleErrorCodes.Busy, Assert.Throws<IcicleError>(() => Renderer.LiveOf(app)).Code);
 
             // Every stage of the rebuild asks for the frame that takes the next one, so Stepping only on request finishes it.
             var steppingThreads = new HashSet<int>();

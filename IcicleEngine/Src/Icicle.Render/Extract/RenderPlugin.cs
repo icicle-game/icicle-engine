@@ -950,7 +950,7 @@ public static partial class RenderPlugin
                 var opts = new GpuSessionOptions
                 {
                     Generation = generation,
-                    LostError = static () => new IcicleError(IcicleErrorCodes.BadState, "The GPU device was lost; rebuilding."),
+                    LostError = static () => new IcicleError(IcicleErrorCodes.Busy, "The GPU device was lost; rebuilding."),
                 };
                 if (rh.SharedDeviceFactory is not null)
                 {

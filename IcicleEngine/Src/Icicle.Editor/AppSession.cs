@@ -232,8 +232,6 @@ public sealed class AppSession
     // Only a transient failure is worth resending; any other one would fail the same way on every frame.
     private static bool IsTransient(Exception ex) => ex switch
     {
-        // shortcut: the renderer reports its device-lost rebuild only as BadState with this text; match its code instead once it has its own.
-        IcicleError { Code: IcicleErrorCodes.BadState, Message: "The GPU device was lost; the render side is rebuilding on a new one." } => true,
         IcicleError err => err.Code is IcicleErrorCodes.Disconnected or IcicleErrorCodes.Timeout or IcicleErrorCodes.Busy,
         IOException or TimeoutException or OperationCanceledException => true,
         _ => false,
