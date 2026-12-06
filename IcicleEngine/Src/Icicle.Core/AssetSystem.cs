@@ -385,8 +385,7 @@ public sealed partial record AssetManifest(
     IReadOnlyDictionary<string, string>? Chunks = null,
     IReadOnlyDictionary<string, ContentAssemblyEntry>? Assemblies = null,
     ContentGameEntry? GameEntry = null,
-    IReadOnlyList<string>? Deleted = null,
-    IReadOnlyDictionary<string, string>? AssetHashes = null)
+    IReadOnlyList<string>? Deleted = null)
 {
     public const string CurrentFormat = "icicle.assetManifest@1";
     public const string ContentDirName = "content";
@@ -444,8 +443,7 @@ public sealed partial record AssetManifest(
                 throw new FormatException("Invalid \"deleted\" field in Asset Manifest (expected array).");
             deleted = ReadDeleted(delArr);
         }
-        var assetHashes = ReadOptionalObject(root, "assetHashes", ReadAssetHashes);
-        return new AssetManifest(format, assets, ids, game, chunks, assemblies, gameEntry, deleted, assetHashes);
+        return new AssetManifest(format, assets, ids, game, chunks, assemblies, gameEntry, deleted);
     }
 
     private static T? ReadOptionalObject<T>(JsonObject root, string field, Func<JsonObject, T> parse) where T : class
@@ -455,78 +453,6 @@ public sealed partial record AssetManifest(
         if (node is not JsonObject obj)
             throw new FormatException($"Invalid \"{field}\" field in Asset Manifest (expected object).");
         return parse(obj);
-    }
-
-    /// <summary>Merges a patch manifest over a base manifest, applying <see cref="Deleted"/> tombstones.</summary>
-    public static AssetManifest Merge(AssetManifest baseManifest, AssetManifest? patchManifest)
-    {
-        ArgumentNullException.ThrowIfNull(baseManifest);
-        if (patchManifest is null) return baseManifest;
-
-        var deleted = patchManifest.Deleted is { Count: > 0 }
-            ? new HashSet<string>(patchManifest.Deleted, StringComparer.Ordinal)
-            : null;
-
-        bool IsDeleted(string key) => IsDeletedKey(deleted, key);
-
-        var assets = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (k, v) in baseManifest.Assets)
-            if (!IsDeleted(k)) assets[k] = v;
-        foreach (var (k, v) in patchManifest.Assets)
-            assets[k] = v;
-
-        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (k, v) in baseManifest.Ids)
-            if (!IsDeleted(k)) ids[k] = v;
-        foreach (var (k, v) in patchManifest.Ids)
-            ids[k] = v;
-
-        Dictionary<string, string>? chunks = null;
-        if (baseManifest.Chunks is not null || patchManifest.Chunks is not null)
-        {
-            chunks = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (baseManifest.Chunks is not null)
-                foreach (var (k, v) in baseManifest.Chunks)
-                    if (!IsDeleted(k)) chunks[k] = v;
-            if (patchManifest.Chunks is not null)
-                foreach (var (k, v) in patchManifest.Chunks)
-                    chunks[k] = v;
-        }
-
-        Dictionary<string, ContentAssemblyEntry>? assemblies = null;
-        if (baseManifest.Assemblies is not null || patchManifest.Assemblies is not null)
-        {
-            assemblies = new Dictionary<string, ContentAssemblyEntry>(StringComparer.Ordinal);
-            if (baseManifest.Assemblies is not null)
-                foreach (var (k, v) in baseManifest.Assemblies)
-                    if (deleted is null || !deleted.Contains(k)) assemblies[k] = v;
-            if (patchManifest.Assemblies is not null)
-                foreach (var (k, v) in patchManifest.Assemblies)
-                    assemblies[k] = v;
-        }
-
-        Dictionary<string, string>? assetHashes = null;
-        if (baseManifest.AssetHashes is not null || patchManifest.AssetHashes is not null)
-        {
-            assetHashes = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (baseManifest.AssetHashes is not null)
-                foreach (var (k, v) in baseManifest.AssetHashes)
-                    assetHashes[k] = v;
-            if (patchManifest.AssetHashes is not null)
-                foreach (var (k, v) in patchManifest.AssetHashes)
-                    assetHashes[k] = v;
-        }
-
-        return new AssetManifest(
-            CurrentFormat,
-            assets,
-            ids,
-            patchManifest.Game ?? baseManifest.Game,
-            chunks is { Count: > 0 } ? chunks : null,
-            assemblies is { Count: > 0 } ? assemblies : null,
-            patchManifest.GameEntry ?? baseManifest.GameEntry,
-            Deleted: null,
-            AssetHashes: assetHashes is { Count: > 0 } ? assetHashes : null);
     }
 
     public JsonObject ToJson()
@@ -570,13 +496,6 @@ public sealed partial record AssetManifest(
         }
         if (Deleted is { Count: > 0 })
             obj["deleted"] = JsonUtil.StringArray(Deleted.OrderBy(static s => s, StringComparer.Ordinal));
-        if (AssetHashes is { Count: > 0 })
-        {
-            var hObj = new JsonObject();
-            foreach (var (k, v) in AssetHashes.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
-                hObj[k] = v.ToLowerInvariant();
-            obj["assetHashes"] = hObj;
-        }
         return obj;
     }
 
@@ -636,22 +555,6 @@ public sealed partial record AssetManifest(
         return [.. list];
     }
 
-    private static Dictionary<string, string> ReadAssetHashes(JsonObject obj)
-    {
-        var map = new Dictionary<string, string>(obj.Count, StringComparer.Ordinal);
-        foreach (var (k, v) in obj)
-        {
-            if (!IsSafeManifestPath(k, allowSubAsset: false) ||
-                !JsonSchemaValidator.TryGetString(v, out var sha) ||
-                !IsValidSha256Hex(sha))
-            {
-                throw new FormatException($"Invalid assetHashes entry \"{k}\" in Asset Manifest.");
-            }
-            map[k] = sha.ToLowerInvariant();
-        }
-        return map;
-    }
-
     private static Dictionary<string, string> ReadPathMap(JsonObject obj, bool validateValues)
     {
         var map = new Dictionary<string, string>(obj.Count, StringComparer.Ordinal);
@@ -678,169 +581,6 @@ public sealed partial record AssetManifest(
         var sep = key.IndexOf('#');
         return sep > 0 && deleted.Contains(key[..sep]);
     }
-}
-
-/// <summary>Single immutable layer of packaged content (<see cref="AssetManifest"/> + file reader).</summary>
-public sealed class ContentAssetLayer
-{
-    private readonly HashSet<string>? _deleted;
-
-    public ContentAssetLayer(AssetManifest manifest, Func<string, Task<byte[]>> readFile)
-    {
-        Manifest = manifest ?? throw new ArgumentNullException(nameof(manifest));
-        ReadFile = readFile ?? throw new ArgumentNullException(nameof(readFile));
-        if (manifest.Deleted is { Count: > 0 })
-            _deleted = new HashSet<string>(manifest.Deleted, StringComparer.Ordinal);
-    }
-
-    public AssetManifest Manifest { get; }
-    public Func<string, Task<byte[]>> ReadFile { get; }
-
-    public bool IsDeleted(string key) => AssetManifest.IsDeletedKey(_deleted, key);
-}
-
-/// <summary>Read-only packaged <see cref="IAssetSource"/> reading a patch layer over a base layer with tombstone deletion and atomic swap.</summary>
-public sealed class OverlayAssetSource : IAssetSource
-{
-    private readonly ContentAssetLayer _baseLayer;
-    private readonly ContentAssetLayer? _patchLayer;
-
-    public OverlayAssetSource(string id, string prefix, ContentAssetLayer baseLayer, ContentAssetLayer? patchLayer = null)
-    {
-        Id = id;
-        Prefix = prefix;
-        _baseLayer = baseLayer ?? throw new ArgumentNullException(nameof(baseLayer));
-        _patchLayer = patchLayer;
-    }
-
-    public string Id { get; }
-    public string Prefix { get; }
-    public bool IsBaked => true;
-
-    public Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
-    {
-        var key = Prefix + relativePath;
-        if (_patchLayer is not null)
-        {
-            if (_patchLayer.Manifest.Assets.TryGetValue(key, out var patchedFile))
-                return _patchLayer.ReadFile(patchedFile);
-            if (_patchLayer.IsDeleted(key))
-                return Task.FromException<byte[]>(new NotFoundError($"No packaged content for \"{key}\"."));
-        }
-        if (!_baseLayer.Manifest.Assets.TryGetValue(key, out var baseFile))
-            return Task.FromException<byte[]>(new NotFoundError($"No packaged content for \"{key}\"."));
-        return _baseLayer.ReadFile(baseFile);
-    }
-
-    public async Task<byte[]?> ReadChunkAsync(string relativePath, CancellationToken cancellationToken = default)
-    {
-        var key = Prefix + relativePath;
-        if (_patchLayer is not null)
-        {
-            if (_patchLayer.Manifest.Chunks is { } pc && pc.TryGetValue(key, out var patchedChunk))
-                return await _patchLayer.ReadFile(patchedChunk).ConfigureAwait(false);
-            if (_patchLayer.IsDeleted(key))
-                return null;
-        }
-        var chunks = _baseLayer.Manifest.Chunks;
-        if (chunks is null) return null;
-        return chunks.TryGetValue(key, out var hashed) ? await _baseLayer.ReadFile(hashed).ConfigureAwait(false) : null;
-    }
-
-    public Task<IReadOnlyList<string>> ListAsync(CancellationToken cancellationToken = default)
-    {
-        var set = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var key in _baseLayer.Manifest.Assets.Keys)
-        {
-            if (!key.StartsWith(Prefix, StringComparison.Ordinal) || key.Contains('#')) continue;
-            if (_patchLayer is not null && _patchLayer.IsDeleted(key)) continue;
-            set.Add(key[Prefix.Length..]);
-        }
-        if (_patchLayer is not null)
-        {
-            foreach (var key in _patchLayer.Manifest.Assets.Keys)
-            {
-                if (!key.StartsWith(Prefix, StringComparison.Ordinal) || key.Contains('#')) continue;
-                set.Add(key[Prefix.Length..]);
-            }
-        }
-        return Task.FromResult<IReadOnlyList<string>>(set.ToArray());
-    }
-
-    public IEnumerable<(string Path, string Id)> GetIds(IReadOnlyList<string> authoredEndings)
-    {
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (k, v) in _baseLayer.Manifest.Ids)
-        {
-            if (!k.StartsWith(Prefix, StringComparison.Ordinal)) continue;
-            if (_patchLayer is not null && _patchLayer.IsDeleted(k)) continue;
-            map[k[Prefix.Length..]] = v;
-        }
-        if (_patchLayer is not null)
-        {
-            foreach (var (k, v) in _patchLayer.Manifest.Ids)
-            {
-                if (!k.StartsWith(Prefix, StringComparison.Ordinal)) continue;
-                map[k[Prefix.Length..]] = v;
-            }
-        }
-        foreach (var (path, id) in map)
-            yield return (path, id);
-    }
-}
-
-/// <summary>Read-only packaged <see cref="IAssetSource"/> reading content-hashed <c>&lt;hash&gt;.bin</c> files listed in <see cref="AssetManifest"/>.</summary>
-public sealed class ContentAssetSource : IAssetSource
-{
-    private readonly Func<string, Task<byte[]>> _readFile;
-    private readonly Func<AssetManifest> _manifest;
-
-    public ContentAssetSource(
-        string id,
-        string prefix,
-        Func<string, Task<byte[]>> readFile,
-        Func<AssetManifest> manifest)
-    {
-        Id = id;
-        Prefix = prefix;
-        _readFile = readFile;
-        _manifest = manifest;
-    }
-
-    public string Id { get; }
-    public string Prefix { get; }
-    public bool IsBaked => true;
-
-    public Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
-    {
-        var key = Prefix + relativePath;
-        if (!_manifest().Assets.TryGetValue(key, out var hashed))
-            return Task.FromException<byte[]>(new NotFoundError($"No Baked Data for \"{key}\"."));
-        return _readFile(hashed);
-    }
-
-    public async Task<byte[]?> ReadChunkAsync(string relativePath, CancellationToken cancellationToken = default)
-    {
-        var chunks = _manifest().Chunks;
-        if (chunks is null) return null;
-        var key = Prefix + relativePath;
-        return chunks.TryGetValue(key, out var hashed) ? await _readFile(hashed).ConfigureAwait(false) : null;
-    }
-
-    public Task<IReadOnlyList<string>> ListAsync(CancellationToken cancellationToken = default)
-    {
-        var list = _manifest().Assets.Keys
-            .Where(p => p.StartsWith(Prefix, StringComparison.Ordinal) && !p.Contains('#'))
-            .Select(p => p[Prefix.Length..])
-            .OrderBy(static p => p, StringComparer.Ordinal)
-            .ToArray();
-        return Task.FromResult<IReadOnlyList<string>>(list);
-    }
-
-    public IEnumerable<(string Path, string Id)> GetIds(IReadOnlyList<string> authoredEndings) =>
-        _manifest().Ids
-            .Where(kv => kv.Key.StartsWith(Prefix, StringComparison.Ordinal))
-            .Select(kv => (kv.Key[Prefix.Length..], kv.Value));
 }
 
 /// <summary>Context passed into a <see cref="MaterialMapperDefinition"/> during import.</summary>

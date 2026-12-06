@@ -265,7 +265,8 @@ public static class ProjectManifestCodec
         string root,
         Func<string, Task<string>> read,
         bool baked = true,
-        Func<IReadOnlyList<string>, IReadOnlyList<string>, Task<IEnumerable<(string Path, string Id)>>>? ids = null)
+        Func<IReadOnlyList<string>, IReadOnlyList<string>, Task<IEnumerable<(string Path, string Id)>>>? ids = null,
+        AssetManifest? packedManifest = null)
     {
         IcicleError Bad(string what, string file, Exception e, string hint) =>
             new(IcicleErrorCodes.InvalidInput, $"Cannot read the {what} \"{root.TrimEnd('/')}/{file}\": {e.Message}", hint: hint);
@@ -275,18 +276,21 @@ public static class ProjectManifestCodec
         catch (Exception ex) { throw Bad("Project Manifest", FileName, ex, NoProjectManifestHint); }
 
         var manifest = FromToml(text);
-        AssetManifest? packed = null;
-        try
+        AssetManifest? packed = packedManifest;
+        if (packed is null)
         {
-            packed = AssetManifest.Parse(await read(AssetManifest.ManifestRelativePath).ConfigureAwait(false));
-        }
-        catch (NotFoundError)
-        {
-            // No packaged content output; run from source.
-        }
-        catch (Exception ex) when (baked)
-        {
-            throw Bad("Asset Manifest", AssetManifest.ManifestRelativePath, ex, "Run bake again to write it anew.");
+            try
+            {
+                packed = AssetManifest.Parse(await read(AssetManifest.ManifestRelativePath).ConfigureAwait(false));
+            }
+            catch (NotFoundError)
+            {
+                // No packaged content output; run from source.
+            }
+            catch (Exception ex) when (baked)
+            {
+                throw Bad("Asset Manifest", AssetManifest.ManifestRelativePath, ex, "Run bake again to write it anew.");
+            }
         }
 
         return new OpenedProject(root, manifest, packed, baked && packed is not null, read, ids);

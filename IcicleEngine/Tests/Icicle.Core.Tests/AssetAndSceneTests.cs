@@ -273,21 +273,6 @@ public sealed class AssetAndSceneTests
             Assert.True(src.TryGetText("assets/cube.glb.import", out var impText));
             Assert.Contains(newRef, impText, StringComparison.Ordinal);
         }
-
-        // ContentAssetSource reads manifest.json + <hash>.bin.
-        var payload = Encoding.UTF8.GetBytes("baked-mesh-bytes");
-        var hash = ImportPipeline.Sha256Hex(payload) + ".bin";
-        var manifest = AssetManifest.Parse(new AssetManifest(
-            AssetManifest.CurrentFormat,
-            new Dictionary<string, string> { ["assets/cube.glb#mesh/Box"] = hash },
-            new Dictionary<string, string> { ["assets/cube.glb"] = "qjpqr58zgk" }).ToJsonString());
-        var baked = new ContentAssetSource(
-            "game.baked",
-            "assets/",
-            f => f == hash ? Task.FromResult(payload) : Task.FromException<byte[]>(new NotFoundError(f)),
-            () => manifest);
-        var readBaked = await baked.ReadAsync("cube.glb#mesh/Box");
-        Assert.Equal(payload, readBaked);
     }
 
     [Fact]

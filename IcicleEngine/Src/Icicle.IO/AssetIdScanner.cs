@@ -93,11 +93,7 @@ public sealed partial class AssetIdScanner
                     var stamp = new FileStamp(entry.LastWriteTimeUtc.Ticks, entry.CreationTimeUtc.Ticks, entry.Length);
                     return new ScannedEntry(name, rel, IsDirectory: false, stamp);
                 },
-                EnumOptions)
-            {
-                ShouldIncludePredicate = static (ref FileSystemEntry entry) =>
-                    (entry.Attributes & FileAttributes.ReparsePoint) == 0,
-            };
+                EnumOptions);
 
             entries = [];
             foreach (var item in enumerable)

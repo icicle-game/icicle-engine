@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -19,11 +18,7 @@ public sealed record ContentPackHeader(
     long TocOffset,
     int TocLength,
     uint Flags,
-    byte[] TocSha256,
-    byte[] RawBytes)
-{
-    public string HeaderSha256Hex => Convert.ToHexStringLower(SHA256.HashData(RawBytes));
-}
+    byte[] TocSha256);
 
 /// <summary>Parsed self-describing table of contents (<c>icicle.contentPack@1</c>) at the end of an <c>.icpak</c> file.</summary>
 public sealed record ContentPackToc(
@@ -36,22 +31,9 @@ public sealed record ContentPackToc(
     IReadOnlyDictionary<string, string>? Chunks = null,
     IReadOnlyDictionary<string, string>? Assemblies = null,
     ContentGameEntry? GameEntry = null,
-    IReadOnlyList<string>? Deleted = null,
-    string? MinEngineVersion = null,
-    string? MaxEngineVersion = null)
+    IReadOnlyList<string>? Deleted = null)
 {
     public const string CurrentFormat = "icicle.contentPack@1";
-
-    public bool IsEngineCompatible(string engineVersion)
-    {
-        if (!PatchManifest.TryParseCoreSemVer(engineVersion, out var current))
-            return false;
-        if (MinEngineVersion is not null && (!PatchManifest.TryParseCoreSemVer(MinEngineVersion, out var min) || current.CompareTo(min) < 0))
-            return false;
-        if (MaxEngineVersion is not null && (!PatchManifest.TryParseCoreSemVer(MaxEngineVersion, out var max) || current.CompareTo(max) > 0))
-            return false;
-        return true;
-    }
 
     public static ContentPackToc Parse(string text, long? payloadEndOffset = null)
     {
@@ -124,26 +106,6 @@ public sealed record ContentPackToc(
             deleted = AssetManifest.ReadDeleted(delArr);
         }
 
-        string? minVer = null;
-        (int Major, int Minor, int Patch)? minParsed = null;
-        if (root["minEngineVersion"] is { } minNode)
-        {
-            if (!JsonSchemaValidator.TryGetString(minNode, out var mn) || !PatchManifest.TryParseCoreSemVer(mn, out var mp))
-                throw new FormatException("Invalid \"minEngineVersion\" field in content pack TOC.");
-            minVer = mn;
-            minParsed = mp;
-        }
-
-        string? maxVer = null;
-        if (root["maxEngineVersion"] is { } maxNode)
-        {
-            if (!JsonSchemaValidator.TryGetString(maxNode, out var mx) || !PatchManifest.TryParseCoreSemVer(mx, out var mxp))
-                throw new FormatException("Invalid \"maxEngineVersion\" field in content pack TOC.");
-            if (minParsed is { } mnVal && mnVal.CompareTo(mxp) > 0)
-                throw new FormatException($"minEngineVersion \"{minVer}\" must not be greater than maxEngineVersion \"{mx}\".");
-            maxVer = mx;
-        }
-
         return new ContentPackToc(
             format,
             buildTimestamp,
@@ -154,9 +116,7 @@ public sealed record ContentPackToc(
             chunks,
             assemblies,
             gameEntry,
-            deleted,
-            minVer,
-            maxVer);
+            deleted);
     }
 
     public JsonObject ToJson()
@@ -166,8 +126,6 @@ public sealed record ContentPackToc(
             ["format"] = Format,
             ["buildTimestamp"] = BuildTimestamp,
         };
-        if (MinEngineVersion is not null) obj["minEngineVersion"] = MinEngineVersion;
-        if (MaxEngineVersion is not null) obj["maxEngineVersion"] = MaxEngineVersion;
         if (Game is not null) obj["game"] = Game;
 
         var eObj = new JsonObject();
@@ -243,7 +201,6 @@ public sealed record ContentPackToc(
         var ids = new Dictionary<string, string>(StringComparer.Ordinal);
         var chunks = new Dictionary<string, string>(StringComparer.Ordinal);
         var assemblies = new Dictionary<string, ContentAssemblyEntry>(StringComparer.Ordinal);
-        var assetHashes = new Dictionary<string, string>(StringComparer.Ordinal);
         string? game = null;
         ContentGameEntry? gameEntry = null;
 
@@ -260,19 +217,13 @@ public sealed record ContentPackToc(
             }
 
             foreach (var (k, sha) in toc.Assets)
-            {
                 assets[k] = sha;
-                assetHashes[sha] = sha;
-            }
             foreach (var (k, id) in toc.Ids)
                 ids[k] = id;
             if (toc.Chunks is not null)
             {
                 foreach (var (k, sha) in toc.Chunks)
-                {
                     chunks[k] = sha;
-                    assetHashes[sha] = sha;
-                }
             }
             if (toc.Assemblies is not null)
             {
@@ -296,8 +247,7 @@ public sealed record ContentPackToc(
             chunks.Count > 0 ? chunks : null,
             assemblies.Count > 0 ? assemblies : null,
             gameEntry,
-            Deleted: null,
-            AssetHashes: assetHashes.Count > 0 ? assetHashes : null);
+            Deleted: null);
     }
 
     private static void RemoveDeleted(Dictionary<string, string> map, HashSet<string> deleted)
@@ -409,15 +359,12 @@ public sealed record ContentPackWriteRequest
     public string? Game { get; init; }
     public ContentGameEntry? GameEntry { get; init; }
     public IReadOnlyList<string>? Deleted { get; init; }
-    public string? MinEngineVersion { get; init; }
-    public string? MaxEngineVersion { get; init; }
 }
 
-/// <summary>Binary reader/writer and verification primitives for immutable <c>.icpak</c> content packs ordered by 64-bit build timestamp.</summary>
+/// <summary>Binary reader/writer for immutable <c>.icpak</c> content packs ordered by 64-bit build timestamp.</summary>
 public static partial class ContentPack
 {
     public const string FileExtension = ".icpak";
-    public const string SignatureExtension = ".sig";
     public const string IndexFileName = "packs.json";
     public const string IndexFormat = "icicle.packIndex@1";
     public const int HeaderSize = 64;
@@ -466,17 +413,6 @@ public static partial class ContentPack
 
         if (request.Game is not null && !AssetManifest.IsSafeManifestPath(request.Game, allowSubAsset: false))
             throw new FormatException($"Invalid game path \"{request.Game}\".");
-        if (request.MinEngineVersion is not null && !PatchManifest.TryParseCoreSemVer(request.MinEngineVersion, out _))
-            throw new FormatException($"Invalid minEngineVersion \"{request.MinEngineVersion}\".");
-        if (request.MaxEngineVersion is not null && !PatchManifest.TryParseCoreSemVer(request.MaxEngineVersion, out _))
-            throw new FormatException($"Invalid maxEngineVersion \"{request.MaxEngineVersion}\".");
-        if (request.MinEngineVersion is not null && request.MaxEngineVersion is not null &&
-            PatchManifest.TryParseCoreSemVer(request.MinEngineVersion, out var mn) &&
-            PatchManifest.TryParseCoreSemVer(request.MaxEngineVersion, out var mx) &&
-            mn.CompareTo(mx) > 0)
-        {
-            throw new FormatException($"minEngineVersion \"{request.MinEngineVersion}\" must not be greater than maxEngineVersion \"{request.MaxEngineVersion}\".");
-        }
 
         var blobsByHash = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
         string RegisterBlob(byte[] bytes)
@@ -566,9 +502,7 @@ public static partial class ContentPack
             chunks,
             assemblies,
             request.GameEntry,
-            deleted,
-            request.MinEngineVersion,
-            request.MaxEngineVersion);
+            deleted);
 
         var tocBytes = Utf8NoBom.GetBytes(toc.ToJsonString());
         if (tocBytes.Length == 0 || tocBytes.Length > MaxTocBytes)
@@ -590,7 +524,7 @@ public static partial class ContentPack
         output.Seek(startPos + cursor + tocBytes.Length, SeekOrigin.Begin);
         await output.FlushAsync(cancellationToken).ConfigureAwait(false);
 
-        return (new ContentPackHeader(request.BuildTimestamp, cursor, tocBytes.Length, 0u, tocSha, rawHeader), toc);
+        return (new ContentPackHeader(request.BuildTimestamp, cursor, tocBytes.Length, 0u, tocSha), toc);
     }
 
     /// <summary>Parses and strictly validates the 64-byte <c>.icpak</c> header.</summary>
@@ -622,11 +556,10 @@ public static partial class ContentPack
             throw new InvalidDataException($"Content pack size mismatch (header declares {expectedEnd} bytes, actual {len} bytes).");
 
         var tocSha = headerBytes.Slice(32, 32).ToArray();
-        var raw = headerBytes[..HeaderSize].ToArray();
-        return new ContentPackHeader(buildTimestamp, tocOffset, tocLength, flags, tocSha, raw);
+        return new ContentPackHeader(buildTimestamp, tocOffset, tocLength, flags, tocSha);
     }
 
-    /// <summary>Verifies the TOC SHA-256 in constant time against <paramref name="header"/> and parses the TOC with slice bounds and timestamp checks.</summary>
+    /// <summary>Verifies the TOC SHA-256 against <paramref name="header"/> and parses the TOC with slice bounds and timestamp checks.</summary>
     public static ContentPackToc VerifyAndParseToc(ContentPackHeader header, ReadOnlySpan<byte> tocBytes)
     {
         ArgumentNullException.ThrowIfNull(header);
@@ -634,7 +567,7 @@ public static partial class ContentPack
             throw new InvalidDataException("Content pack TOC length mismatch.");
         Span<byte> actual = stackalloc byte[32];
         SHA256.HashData(tocBytes, actual);
-        if (!CryptographicOperations.FixedTimeEquals(actual, header.TocSha256))
+        if (!actual.SequenceEqual(header.TocSha256))
             throw new InvalidDataException("Content pack TOC SHA-256 mismatch.");
 
         ContentPackToc toc;
@@ -651,44 +584,16 @@ public static partial class ContentPack
         return toc;
     }
 
-    /// <summary>Verifies <paramref name="payload"/> matches <paramref name="expectedSha256Hex"/> in constant time.</summary>
-    public static bool VerifyPayloadHash(ReadOnlySpan<byte> payload, string expectedSha256Hex)
-    {
-        Span<byte> actual = stackalloc byte[32];
-        SHA256.HashData(payload, actual);
-        Span<byte> expected = stackalloc byte[32];
-        if (Convert.FromHexString(expectedSha256Hex, expected, out _, out var written) != OperationStatus.Done || written != 32)
-            return false;
-        return CryptographicOperations.FixedTimeEquals(actual, expected);
-    }
-
-    /// <summary>Parses and verifies an in-memory <c>.icpak</c> buffer into a <see cref="ContentPackLayer"/> (used by Browser hosts and tests).</summary>
-    public static ContentPackLayer ParseFromMemory(
-        ReadOnlyMemory<byte> packBytes,
-        string? signatureBase64 = null,
-        string? publicKeyPem = null,
-        string? engineVersion = null)
+    /// <summary>Parses an in-memory <c>.icpak</c> buffer into a <see cref="ContentPackLayer"/> (used by Browser hosts and tests).</summary>
+    public static ContentPackLayer ParseFromMemory(ReadOnlyMemory<byte> packBytes)
     {
         var span = packBytes.Span;
         var header = ParseHeader(span, span.Length);
-        if (!string.IsNullOrWhiteSpace(publicKeyPem))
-        {
-            if (string.IsNullOrWhiteSpace(signatureBase64) || !PatchSignature.Verify(header.RawBytes, signatureBase64, publicKeyPem))
-                throw new InvalidDataException("Content pack signature verification failed.");
-        }
         var toc = VerifyAndParseToc(header, span.Slice((int)header.TocOffset, header.TocLength));
-        if (!string.IsNullOrWhiteSpace(engineVersion) && !toc.IsEngineCompatible(engineVersion))
-            throw new InvalidDataException($"Content pack (ts={toc.BuildTimestamp}) is incompatible with engine version \"{engineVersion}\".");
 
         return new ContentPackLayer(
             toc,
-            (slice, expectedSha, _) =>
-            {
-                var copy = packBytes.Slice(checked((int)slice.Offset), checked((int)slice.Length)).ToArray();
-                if (!VerifyPayloadHash(copy, expectedSha))
-                    return Task.FromException<byte[]>(new InvalidDataException($"Content pack payload SHA-256 mismatch for \"{expectedSha}\"."));
-                return Task.FromResult(copy);
-            });
+            (slice, _) => Task.FromResult(packBytes.Slice(checked((int)slice.Offset), checked((int)slice.Length)).ToArray()));
     }
 
     /// <summary>Serializes a <c>content/packs.json</c> listing for static HTTP/Web hosts.</summary>
@@ -746,15 +651,15 @@ public static partial class ContentPack
     }
 }
 
-/// <summary>Single immutable content pack layer (<see cref="ContentPackToc"/> + verified slice reader).</summary>
+/// <summary>Single immutable content pack layer (<see cref="ContentPackToc"/> + slice reader).</summary>
 public sealed class ContentPackLayer
 {
     private readonly HashSet<string>? _deleted;
-    private readonly Func<ContentPackSlice, string, CancellationToken, Task<byte[]>> _readSlice;
+    private readonly Func<ContentPackSlice, CancellationToken, Task<byte[]>> _readSlice;
 
     public ContentPackLayer(
         ContentPackToc toc,
-        Func<ContentPackSlice, string, CancellationToken, Task<byte[]>> readSlice)
+        Func<ContentPackSlice, CancellationToken, Task<byte[]>> readSlice)
     {
         Toc = toc ?? throw new ArgumentNullException(nameof(toc));
         _readSlice = readSlice ?? throw new ArgumentNullException(nameof(readSlice));
@@ -770,7 +675,7 @@ public sealed class ContentPackLayer
     {
         if (!Toc.Entries.TryGetValue(sha256, out var slice))
             return Task.FromException<byte[]>(new InvalidDataException($"Missing entry \"{sha256}\" in content pack (ts={Toc.BuildTimestamp})."));
-        return _readSlice(slice, sha256, cancellationToken);
+        return _readSlice(slice, cancellationToken);
     }
 }
 

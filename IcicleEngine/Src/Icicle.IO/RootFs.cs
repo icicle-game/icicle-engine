@@ -8,22 +8,15 @@ public sealed record RootFsOptions(
     Func<IReadOnlyList<string>>? PruneStop = null);
 
 /// <summary>
-/// Root-confined filesystem operations: rejects root itself, path traversal, and symlink escapes;
+/// Root-confined filesystem operations: rejects root itself and path traversal;
 /// writes atomically via <see cref="AtomicFile.WriteWholeAsync"/>; returns sorted forward-slash
 /// paths skipping hidden directories, <c>node_modules</c>, <c>bin</c>, and <c>obj</c>; and prunes
 /// empty parent directories on move and remove.
 /// </summary>
 public sealed class RootFs : IHostFiles
 {
-    private const int MaxSymlinkDepth = 40;
-
     private static readonly StringComparison PathComparison =
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-
-    private static readonly char[] PathSeparators =
-        Path.DirectorySeparatorChar == Path.AltDirectorySeparatorChar
-            ? [Path.DirectorySeparatorChar]
-            : [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar];
 
     private readonly string _top;
     private readonly string _label;
@@ -39,34 +32,13 @@ public sealed class RootFs : IHostFiles
 
     public string Root => _top;
 
-    /// <summary>
-    /// Resolves <paramref name="relativePath"/> under <see cref="Root"/> after verifying neither
-    /// the path nor any symbolic link along its existing prefix leaves the root.
-    /// </summary>
+    /// <summary>Resolves <paramref name="relativePath"/> under <see cref="Root"/> after verifying it does not leave the root.</summary>
     public string Inside(string relativePath)
     {
         ArgumentNullException.ThrowIfNull(relativePath);
         var target = NormalizeFullPath(string.IsNullOrEmpty(relativePath) ? _top : Path.GetFullPath(relativePath, _top));
         if (string.Equals(target, _top, PathComparison) || !IsWithin(_top, target))
             throw OutsideError(relativePath);
-
-        if (EntryExistsIncludingBrokenLink(_top))
-        {
-            var realRoot = TryRealPath(_top) ?? throw OutsideError(relativePath);
-            var existing = target;
-            while (!string.Equals(existing, _top, PathComparison) && !EntryExistsIncludingBrokenLink(existing))
-            {
-                var parent = Path.GetDirectoryName(existing);
-                if (string.IsNullOrEmpty(parent) || string.Equals(parent, existing, PathComparison))
-                    break;
-                existing = parent;
-            }
-
-            var real = TryRealPath(existing);
-            if (real is null || !IsWithin(realRoot, real))
-                throw OutsideError(relativePath);
-        }
-
         return target;
     }
 
@@ -95,23 +67,11 @@ public sealed class RootFs : IHostFiles
         if (!string.Equals(target, _top, PathComparison) && !IsWithin(_top, target))
             throw OutsideError(dir);
 
-        var real = TryRealPath(target);
-        if (real is null)
-        {
-            if (EntryExistsIncludingBrokenLink(target))
-                throw OutsideError(dir);
-            return Task.FromResult<IReadOnlyList<string>>([]);
-        }
-
-        var realRoot = TryRealPath(_top);
-        if (realRoot is null || (!string.Equals(real, realRoot, PathComparison) && !IsWithin(realRoot, real)))
-            throw OutsideError(dir);
-
-        if (!Directory.Exists(real))
+        if (!Directory.Exists(target))
             return Task.FromResult<IReadOnlyList<string>>([]);
 
         var found = new List<string>();
-        Walk(real, string.Empty, found, cancellationToken);
+        Walk(target, string.Empty, found, cancellationToken);
         found.Sort(StringComparer.Ordinal);
         return Task.FromResult<IReadOnlyList<string>>(found);
     }
@@ -123,9 +83,9 @@ public sealed class RootFs : IHostFiles
         var target = Inside(to);
 
         // shortcut: a concurrent create between this check and Move is caught by overwrite: false on files.
-        if (EntryExistsIncludingBrokenLink(target))
+        if (Path.Exists(target))
             throw new IOException($"\"{to}\" already exists.");
-        if (!EntryExistsIncludingBrokenLink(source))
+        if (!Path.Exists(source))
             throw new NotFoundError($"No file \"{from}\".");
 
         var parent = Path.GetDirectoryName(target);
@@ -134,7 +94,7 @@ public sealed class RootFs : IHostFiles
 
         try
         {
-            if (Directory.Exists(source) && !IsSymlink(source))
+            if (Directory.Exists(source))
                 Directory.Move(source, target);
             else
                 File.Move(source, target, overwrite: false);
@@ -152,12 +112,12 @@ public sealed class RootFs : IHostFiles
     {
         cancellationToken.ThrowIfCancellationRequested();
         var file = Inside(path);
-        if (!EntryExistsIncludingBrokenLink(file))
+        if (!Path.Exists(file))
             throw new NotFoundError($"No file \"{path}\".");
 
         try
         {
-            if (Directory.Exists(file) && (OperatingSystem.IsWindows() || !IsSymlink(file)))
+            if (Directory.Exists(file))
                 Directory.Delete(file, recursive: false);
             else
                 File.Delete(file);
@@ -191,105 +151,18 @@ public sealed class RootFs : IHostFiles
             !Path.IsPathRooted(rel);
     }
 
-    private static bool IsSymlink(string path)
+    private static void Walk(string rootDir, string under, List<string> found, CancellationToken cancellationToken)
     {
-        try
-        {
-            return new FileInfo(path).LinkTarget is not null;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool EntryExistsIncludingBrokenLink(string path) =>
-        File.Exists(path) || Directory.Exists(path) || IsSymlink(path);
-
-    /// <summary>
-    /// Expands symbolic links across every path segment using <see cref="FileSystemInfo.ResolveLinkTarget"/>,
-    /// returning <see langword="null"/> when the path does not exist, is a broken link, or exceeds hop limits.
-    /// </summary>
-    private static string? TryRealPath(string fullPath)
-    {
-        var normalized = NormalizeFullPath(fullPath);
-        var root = Path.GetPathRoot(normalized);
-        if (string.IsNullOrEmpty(root))
-            return null;
-
-        var pending = new Stack<string>();
-        PushSegments(pending, normalized[root.Length..]);
-        var resolved = root;
-        var hops = 0;
-
-        while (pending.Count > 0)
-        {
-            var segment = pending.Pop();
-            if (segment.Length == 0 || segment == ".")
-                continue;
-            if (segment == "..")
-            {
-                resolved = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(resolved)) ?? root;
-                continue;
-            }
-
-            var candidate = Path.Combine(resolved, segment);
-            FileSystemInfo? linkTarget;
-            try
-            {
-                FileSystemInfo info = Directory.Exists(candidate)
-                    ? new DirectoryInfo(candidate)
-                    : new FileInfo(candidate);
-                linkTarget = info.ResolveLinkTarget(returnFinalTarget: true);
-            }
-            catch
-            {
-                return null;
-            }
-
-            if (linkTarget is not null)
-            {
-                if (++hops > MaxSymlinkDepth)
-                    return null;
-                var targetFull = NormalizeFullPath(linkTarget.FullName);
-                var targetRoot = Path.GetPathRoot(targetFull);
-                if (string.IsNullOrEmpty(targetRoot))
-                    return null;
-                PushSegments(pending, targetFull[targetRoot.Length..]);
-                resolved = targetRoot;
-                continue;
-            }
-
-            resolved = candidate;
-        }
-
-        resolved = Path.TrimEndingDirectorySeparator(resolved);
-        return File.Exists(resolved) || Directory.Exists(resolved) ? resolved : null;
-    }
-
-    private static void PushSegments(Stack<string> pending, string relative)
-    {
-        if (relative.Length == 0)
-            return;
-        var parts = relative.Split(PathSeparators, StringSplitOptions.RemoveEmptyEntries);
-        for (var i = parts.Length - 1; i >= 0; i--)
-            pending.Push(parts[i]);
-    }
-
-    private static void Walk(string realRoot, string under, List<string> found, CancellationToken cancellationToken)
-    {
-        var dirInfo = new DirectoryInfo(string.IsNullOrEmpty(under) ? realRoot : Path.Combine(realRoot, under));
+        var dirInfo = new DirectoryInfo(string.IsNullOrEmpty(under) ? rootDir : Path.Combine(rootDir, under));
         foreach (var entry in dirInfo.EnumerateFileSystemInfos())
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
 
             var rel = $"{under}{entry.Name}";
             if (entry is DirectoryInfo)
             {
                 if (!IsPassedOverDirectory(entry.Name))
-                    Walk(realRoot, $"{rel}/", found, cancellationToken);
+                    Walk(rootDir, $"{rel}/", found, cancellationToken);
             }
             else
             {
