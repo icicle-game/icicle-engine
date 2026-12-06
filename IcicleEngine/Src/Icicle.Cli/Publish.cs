@@ -1991,14 +1991,8 @@ public static partial class Publish
 
     internal static void ValidateBundleName(string name)
     {
-        if (string.IsNullOrWhiteSpace(name) ||
-            name is "." or ".." ||
-            name.Contains('/', StringComparison.Ordinal) ||
-            name.Contains('\\', StringComparison.Ordinal) ||
-            name.Contains("..", StringComparison.Ordinal))
-        {
+        if (!ContentPackPatch.IsSafeBundleName(name))
             throw Launch.UsageError($"Invalid bundle name \"{name}\".");
-        }
     }
 
     private static void CopyUnbakedProject(string sourceRoot, string destRoot, CancellationToken ct)

@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Host.Native;
@@ -57,19 +56,6 @@ public static class Patch
     private static readonly StringComparison PathCmp =
         OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
-    private readonly record struct AssetSelector(string Raw, string Normalized, bool DirectoryOnly)
-    {
-        public bool MatchesKey(string key)
-        {
-            var hashIdx = key.IndexOf('#');
-            var file = hashIdx < 0 ? key : key[..hashIdx];
-            if (DirectoryOnly)
-                return file.StartsWith(Normalized + "/", StringComparison.Ordinal);
-            return string.Equals(file, Normalized, StringComparison.Ordinal) ||
-                   file.StartsWith(Normalized + "/", StringComparison.Ordinal);
-        }
-    }
-
     /// <summary>Builds a single immutable incremental or selective <c>.icpak</c> archive.</summary>
     public static async Task<BuildPatchResult> BuildPatchAsync(
         BuildPatchOptions options,
@@ -111,9 +97,9 @@ public static class Patch
             ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"\"{options.ProjectDir}\" is not a Project directory.");
         var codeDirRel = opened.Manifest.CodeDir.Replace('\\', '/').Trim('/');
 
-        var assetSelectors = ParseAssetSelectors(rawAssets, codeDirRel);
-        var selectedAssemblies = ParseAssemblySelectors(rawAssemblies);
-        var explicitDeletes = ParseDeleteSelectors(rawDeletes, codeDirRel);
+        var assetSelectors = ContentPackPatch.ParseAssetSelectors(rawAssets, codeDirRel);
+        var selectedAssemblies = ContentPackPatch.ParseAssemblySelectors(rawAssemblies);
+        var explicitDeletes = ContentPackPatch.ParseDeleteSelectors(rawDeletes, codeDirRel);
 
         AssetManifest? baseManifest = null;
         string[] basePackPaths = [];
@@ -148,7 +134,7 @@ public static class Patch
         var collectAssets = !hasExplicitSelection || assetSelectors.Length > 0;
         var buildAssemblies = !options.AssetsOnly && (!hasExplicitSelection || selectedAssemblies.Count > 0);
         Func<string, bool>? assetFilter = assetSelectors.Length > 0
-            ? key => MatchesAny(assetSelectors, key)
+            ? key => ContentPackPatch.MatchesAny(assetSelectors, key)
             : null;
 
         CollectedContent? collected = null;
@@ -226,263 +212,33 @@ public static class Patch
             }
         }
 
-        var patchAssets = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
-        var patchIds = new SortedDictionary<string, string>(StringComparer.Ordinal);
-        var patchChunks = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
-        var patchAssemblies = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
-        var deleted = new SortedSet<string>(explicitDeletes, StringComparer.Ordinal);
-
-        int addedAssets = 0, changedAssets = 0, updatedAssemblies = 0, unchangedSkipped = 0;
-
-        if (collected is not null)
+        var delta = ContentPackPatch.ComputeDelta(new ContentPackDeltaInput
         {
-            foreach (var (key, bytes) in collected.Assets)
-            {
-                if (explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key))
-                    continue;
-                var sha = Sha256Hex(bytes);
-                if (baseManifest is null || !baseManifest.Assets.TryGetValue(key, out var baseSha))
-                {
-                    addedAssets++;
-                    patchAssets[key] = bytes;
-                }
-                else if (!string.Equals(sha, baseSha, StringComparison.Ordinal))
-                {
-                    changedAssets++;
-                    patchAssets[key] = bytes;
-                }
-                else
-                {
-                    unchangedSkipped++;
-                }
-            }
-            if (baseManifest is not null)
-            {
-                foreach (var key in baseManifest.Assets.Keys)
-                {
-                    if ((assetFilter is null || assetFilter(key)) && !collected.Assets.ContainsKey(key))
-                        deleted.Add(key);
-                }
-            }
-
-            foreach (var (key, bytes) in collected.Chunks)
-            {
-                if (explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key))
-                    continue;
-                var sha = Sha256Hex(bytes);
-                if (baseManifest?.Chunks is null ||
-                    !baseManifest.Chunks.TryGetValue(key, out var baseSha) ||
-                    !string.Equals(sha, baseSha, StringComparison.Ordinal))
-                {
-                    patchChunks[key] = bytes;
-                }
-                else
-                {
-                    unchangedSkipped++;
-                }
-            }
-            if (baseManifest?.Chunks is not null)
-            {
-                foreach (var key in baseManifest.Chunks.Keys)
-                {
-                    if ((assetFilter is null || assetFilter(key)) && !collected.Chunks.ContainsKey(key) && !collected.Assets.ContainsKey(key))
-                        deleted.Add(key);
-                }
-            }
-
-            foreach (var (key, id) in collected.Ids)
-            {
-                if (explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key))
-                    continue;
-                if (baseManifest is null || !baseManifest.Ids.TryGetValue(key, out var baseId) || !string.Equals(id, baseId, StringComparison.Ordinal))
-                    patchIds[key] = id;
-            }
-            if (baseManifest is not null)
-            {
-                foreach (var key in baseManifest.Ids.Keys)
-                {
-                    if ((assetFilter is null || assetFilter(key)) && !collected.Ids.ContainsKey(key) && !collected.Assets.ContainsKey(key))
-                        deleted.Add(key);
-                }
-            }
-
-            // Preserve any surviving sub-key (`file#sub`) whose parent key was tombstoned in the same pack.
-            if (deleted.Count > 0)
-            {
-                foreach (var (key, bytes) in collected.Assets)
-                {
-                    if (!patchAssets.ContainsKey(key) &&
-                        !(explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key)) &&
-                        AssetManifest.IsDeletedKey(deleted, key))
-                    {
-                        patchAssets[key] = bytes;
-                    }
-                }
-                foreach (var (key, bytes) in collected.Chunks)
-                {
-                    if (!patchChunks.ContainsKey(key) &&
-                        !(explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key)) &&
-                        AssetManifest.IsDeletedKey(deleted, key))
-                    {
-                        patchChunks[key] = bytes;
-                    }
-                }
-                foreach (var (key, id) in collected.Ids)
-                {
-                    if (!patchIds.ContainsKey(key) &&
-                        !(explicitDeletes.Count > 0 && AssetManifest.IsDeletedKey(explicitDeletes, key)) &&
-                        AssetManifest.IsDeletedKey(deleted, key))
-                    {
-                        patchIds[key] = id;
-                    }
-                }
-            }
-        }
-
-        ContentGameEntry? patchGameEntry = null;
-        if (curAssemblies is not null)
-        {
-            foreach (var (asmName, bytes) in curAssemblies)
-            {
-                if (explicitDeletes.Contains(asmName))
-                    continue;
-                var sha = Sha256Hex(bytes);
-                if (baseManifest?.Assemblies is not null &&
-                    baseManifest.Assemblies.TryGetValue(asmName, out var baseEntry) &&
-                    string.Equals(sha, baseEntry.Sha256, StringComparison.OrdinalIgnoreCase) &&
-                    bytes.LongLength == baseEntry.Bytes)
-                {
-                    unchangedSkipped++;
-                }
-                else
-                {
-                    updatedAssemblies++;
-                    patchAssemblies[asmName] = bytes;
-                }
-            }
-            if (baseManifest?.Assemblies is not null && selectedAssemblies.Count == 0)
-            {
-                foreach (var asmName in baseManifest.Assemblies.Keys)
-                {
-                    if (!curAssemblies.ContainsKey(asmName))
-                        deleted.Add(asmName);
-                }
-            }
-            if (curGameEntry is not null &&
-                !explicitDeletes.Contains(curGameEntry.Assembly) &&
-                curGameEntry != baseManifest?.GameEntry)
-            {
-                patchGameEntry = curGameEntry;
-            }
-        }
+            BuildTimestamp = buildTimestamp,
+            BaseManifest = baseManifest,
+            CurrentAssets = collected?.Assets,
+            CurrentIds = collected?.Ids,
+            CurrentChunks = collected?.Chunks,
+            CurrentAssemblies = curAssemblies,
+            CurrentGameEntry = curGameEntry,
+            AssetFilter = assetFilter,
+            SelectiveAssemblies = selectedAssemblies.Count > 0,
+            ExplicitDeletes = explicitDeletes.Count > 0 ? explicitDeletes : null,
+        });
 
         _ = await ContentPackStore.WritePackAtomicAsync(
             outPackPath,
-            new ContentPackWriteRequest
-            {
-                BuildTimestamp = buildTimestamp,
-                Assets = patchAssets,
-                Ids = patchIds.Count > 0 ? patchIds : null,
-                Chunks = patchChunks.Count > 0 ? patchChunks : null,
-                Assemblies = patchAssemblies.Count > 0 ? patchAssemblies : null,
-                GameEntry = patchGameEntry,
-                Deleted = deleted.Count > 0 ? deleted.ToArray() : null,
-            },
+            delta.WriteRequest,
             cancellationToken).ConfigureAwait(false);
 
         return new BuildPatchResult(
             buildTimestamp,
             outPackPath,
-            addedAssets,
-            changedAssets,
-            deleted.Count,
-            updatedAssemblies,
-            unchangedSkipped);
-    }
-
-    private static AssetSelector[] ParseAssetSelectors(IReadOnlyList<string> raw, string codeDirRel)
-    {
-        if (raw.Count == 0) return [];
-        var result = new AssetSelector[raw.Count];
-        for (var i = 0; i < raw.Count; i++)
-        {
-            var item = raw[i];
-            var slashed = (item ?? string.Empty).Trim().Replace('\\', '/');
-            var dirOnly = slashed.EndsWith('/');
-            var trimmed = slashed.TrimEnd('/');
-            if (trimmed.Length == 0 || !AssetPath.TryNormalize(trimmed, out var norm) || norm.Contains('#', StringComparison.Ordinal))
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid --asset path \"{item}\".");
-            if (IsCodeSourcePath(norm, codeDirRel))
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.InvalidInput,
-                    $"Code cannot be packaged per source file (\"{item}\"); select compiled assemblies with --assembly <Name.dll> instead.");
-            }
-            result[i] = new AssetSelector(item!, norm, dirOnly);
-        }
-        return result;
-    }
-
-    private static SortedSet<string> ParseAssemblySelectors(IReadOnlyList<string> raw)
-    {
-        var set = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var item in raw)
-        {
-            var trimmed = (item ?? string.Empty).Trim();
-            if (trimmed.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new IcicleError(
-                    IcicleErrorCodes.InvalidInput,
-                    $"Code cannot be packaged per source file (\"{item}\"); pass a compiled assembly name ending in .dll.");
-            }
-            if (!AssetManifest.IsSafeAssemblyName(trimmed))
-                throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid --assembly name \"{item}\" (expected <Name>.dll).");
-            set.Add(trimmed);
-        }
-        return set;
-    }
-
-    private static SortedSet<string> ParseDeleteSelectors(IReadOnlyList<string> raw, string codeDirRel)
-    {
-        var set = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var item in raw)
-        {
-            var trimmed = (item ?? string.Empty).Trim().Replace('\\', '/');
-            if (AssetManifest.IsSafeAssemblyName(trimmed))
-            {
-                set.Add(trimmed);
-                continue;
-            }
-            if (AssetPath.TryNormalize(trimmed, out var norm))
-            {
-                if (IsCodeSourcePath(norm, codeDirRel))
-                {
-                    throw new IcicleError(
-                        IcicleErrorCodes.InvalidInput,
-                        $"Code cannot be tombstoned per source file (\"{item}\"); specify a compiled assembly name ending in .dll.");
-                }
-                set.Add(norm);
-                continue;
-            }
-            throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid --delete entry \"{item}\".");
-        }
-        return set;
-    }
-
-    private static bool IsCodeSourcePath(string normalizedPath, string codeDirRel) =>
-        normalizedPath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ||
-        (codeDirRel.Length > 0 &&
-         (string.Equals(normalizedPath, codeDirRel, StringComparison.Ordinal) ||
-          normalizedPath.StartsWith(codeDirRel + "/", StringComparison.Ordinal)));
-
-    private static bool MatchesAny(AssetSelector[] selectors, string key)
-    {
-        for (var i = 0; i < selectors.Length; i++)
-        {
-            if (selectors[i].MatchesKey(key))
-                return true;
-        }
-        return false;
+            delta.AddedAssets,
+            delta.ChangedAssets,
+            delta.DeletedEntries,
+            delta.UpdatedAssemblies,
+            delta.UnchangedSkipped);
     }
 
     private static string ResolveOutputPackPath(string rawOutPath, long buildTimestamp, string[] basePackPaths)
@@ -515,9 +271,6 @@ public static class Patch
 
         return outFile;
     }
-
-    private static string Sha256Hex(byte[] bytes) =>
-        Convert.ToHexStringLower(SHA256.HashData(bytes));
 
     private static string ResolveBundleName(string? explicitName, AssetManifest? baseManifest, string projectDir)
     {

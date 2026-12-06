@@ -78,7 +78,8 @@ public static class EditorPlugin
         ILayoutStore? Hierarchy,
         ILayoutStore? VfxGraph,
         ILayoutStore? Assets,
-        IRecoveryStore? Recovery);
+        IRecoveryStore? Recovery,
+        string? CodeDir = null);
 
     private sealed record NativeWindowState(bool Maximized, bool Fullscreen);
     private sealed record PressedAssetState(string? Active);
@@ -1473,7 +1474,7 @@ public static class EditorPlugin
 
             _opened = next is null
                 ? null
-                : new OpenedSlot(next.Path, next.Layout, next.Hierarchy, next.VfxGraph, next.Assets, next.Recovery);
+                : new OpenedSlot(next.Path, next.Layout, next.Hierarchy, next.VfxGraph, next.Assets, next.Recovery, next.CodeDir);
             _startedFrom = null;
             _menus.Close();
             _selection.Set(SelectionOps.Empty);
@@ -1875,6 +1876,7 @@ public static class EditorPlugin
             public IProjectSession Session => session;
             public IUserPreferenceStore? Preferences => owner._options.Preferences;
             public string? Current() => owner._opened?.Path;
+            public string? CodeDir() => owner._opened?.CodeDir;
             public Task MoveToAsync(Func<Task<OpenedProject?>> swap) => owner.MoveToAsync(swap);
             public Task<bool> GoOnAsync(CommandContext ctx) => owner._sceneSession.ConfirmAsync(ctx);
 

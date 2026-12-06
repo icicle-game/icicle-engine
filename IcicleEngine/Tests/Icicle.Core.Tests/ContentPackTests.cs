@@ -406,4 +406,62 @@ public sealed class ContentPackTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => hostFiles.ListAsync("/etc"));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => hostFiles.ListAsync(@"Assets\sub"));
     }
+
+    [Fact]
+    public async Task ContentPackPatchValidatesNamesSelectorsAndComputesSubAssetDeltaInProcess()
+    {
+        Assert.True(ContentPackPatch.IsSafeBundleName("MyGame-1.0"));
+        Assert.False(ContentPackPatch.IsSafeBundleName(""));
+        Assert.False(ContentPackPatch.IsSafeBundleName("."));
+        Assert.False(ContentPackPatch.IsSafeBundleName(".."));
+        Assert.False(ContentPackPatch.IsSafeBundleName("foo..bar"));
+        Assert.False(ContentPackPatch.IsSafeBundleName("a/b"));
+        Assert.False(ContentPackPatch.IsSafeBundleName("a:b"));
+        Assert.False(ContentPackPatch.IsSafeBundleName("a*b"));
+
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Src/Game.cs"], "Src"));
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Src/helper.txt"], "Src"));
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Src/"], "Src"));
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Assets/a.glb#mesh"], "Src"));
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssemblySelectors(["Game.cs"]));
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseDeleteSelectors(["Src/readme.md"], "Src"));
+
+        var subBytes = "mesh-payload"u8.ToArray();
+        var subSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(subBytes));
+        var baseManifest = new AssetManifest(
+            AssetManifest.CurrentFormat,
+            new Dictionary<string, string> { ["Assets/model.glb#mesh"] = subSha },
+            new Dictionary<string, string> { ["Assets/model.glb"] = "idmodel001" });
+
+        // Parent Asset Id removed while sub-asset remains unchanged: tombstone removes old id AND re-emits sub-asset so merged index keeps it without counting it skipped.
+        var delta = ContentPackPatch.ComputeDelta(new ContentPackDeltaInput
+        {
+            BuildTimestamp = 200L,
+            BaseManifest = baseManifest,
+            CurrentAssets = new Dictionary<string, byte[]> { ["Assets/model.glb#mesh"] = subBytes },
+            CurrentIds = new Dictionary<string, string>(),
+            CurrentChunks = new Dictionary<string, byte[]>(),
+        });
+
+        Assert.Contains("Assets/model.glb", delta.WriteRequest.Deleted!);
+        Assert.True(delta.WriteRequest.Assets.ContainsKey("Assets/model.glb#mesh"));
+        Assert.Equal(0, delta.UnchangedSkipped);
+
+        // Round-trip through ContentPackIndex confirms merged index keeps sub-asset and drops removed parent id.
+        using var baseMs = new MemoryStream();
+        await ContentPack.WriteAsync(baseMs, new ContentPackWriteRequest
+        {
+            BuildTimestamp = 100L,
+            Assets = new Dictionary<string, byte[]> { ["Assets/model.glb#mesh"] = subBytes },
+            Ids = new Dictionary<string, string> { ["Assets/model.glb"] = "idmodel001" },
+        });
+        using var patchMs = new MemoryStream();
+        await ContentPack.WriteAsync(patchMs, delta.WriteRequest);
+        var merged = ContentPackIndex.Build([
+            ContentPack.ParseFromMemory(baseMs.ToArray()),
+            ContentPack.ParseFromMemory(patchMs.ToArray()),
+        ]);
+        Assert.True(merged.ContainsAsset("Assets/model.glb#mesh"));
+        Assert.False(merged.Ids.ContainsKey("Assets/model.glb"));
+    }
 }

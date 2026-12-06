@@ -1129,3 +1129,378 @@ public sealed class ContentPackHostFiles(ContentPackIndex index) : IHostFiles
         return Task.FromResult<IReadOnlyList<string>>(files.ToArray());
     }
 }
+
+/// <summary>Normalized selective asset file or directory-prefix selector for <see cref="ContentPackPatch"/>.</summary>
+public readonly record struct ContentPackAssetSelector(string Raw, string Normalized, bool DirectoryOnly)
+{
+    public bool MatchesKey(string key)
+    {
+        var hashIdx = key.IndexOf('#');
+        var file = hashIdx < 0 ? key : key[..hashIdx];
+        if (DirectoryOnly)
+            return file.StartsWith(Normalized + "/", StringComparison.Ordinal);
+        return string.Equals(file, Normalized, StringComparison.Ordinal) ||
+               file.StartsWith(Normalized + "/", StringComparison.Ordinal);
+    }
+}
+
+/// <summary>Pure in-memory inputs for computing a deterministic incremental or selective <c>.icpak</c> delta.</summary>
+public sealed record ContentPackDeltaInput
+{
+    public required long BuildTimestamp { get; init; }
+    public AssetManifest? BaseManifest { get; init; }
+    public IReadOnlyDictionary<string, byte[]>? CurrentAssets { get; init; }
+    public IReadOnlyDictionary<string, string>? CurrentIds { get; init; }
+    public IReadOnlyDictionary<string, byte[]>? CurrentChunks { get; init; }
+    public IReadOnlyDictionary<string, byte[]>? CurrentAssemblies { get; init; }
+    public ContentGameEntry? CurrentGameEntry { get; init; }
+    public Func<string, bool>? AssetFilter { get; init; }
+    public bool SelectiveAssemblies { get; init; }
+    public IReadOnlySet<string>? ExplicitDeletes { get; init; }
+}
+
+/// <summary>Result of <see cref="ContentPackPatch.ComputeDelta"/> paired with change summary counts.</summary>
+public sealed record ContentPackDeltaResult(
+    ContentPackWriteRequest WriteRequest,
+    int AddedAssets,
+    int ChangedAssets,
+    int DeletedEntries,
+    int UpdatedAssemblies,
+    int UnchangedSkipped);
+
+/// <summary>Shared bundle-name validation, selective patch selector validation, and pure delta calculation co-located with <see cref="ContentPackIndex"/>.</summary>
+public static class ContentPackPatch
+{
+    private static readonly char[] InvalidBundleNameChars = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+
+    public static bool IsSafeBundleName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        name is not ("." or "..") &&
+        !name.Contains("..", StringComparison.Ordinal) &&
+        name.IndexOfAny(InvalidBundleNameChars) < 0;
+
+    public static bool IsCodeSourcePath(string normalizedPath, string? codeDirRel)
+    {
+        if (normalizedPath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.IsNullOrEmpty(codeDirRel))
+            return false;
+        var codeDir = codeDirRel.Replace('\\', '/').Trim('/');
+        return codeDir.Length > 0 &&
+               (string.Equals(normalizedPath, codeDir, StringComparison.Ordinal) ||
+                normalizedPath.StartsWith(codeDir + "/", StringComparison.Ordinal));
+    }
+
+    public static bool TryParseAssetSelector(
+        string? raw,
+        string? codeDirRel,
+        out ContentPackAssetSelector selector,
+        out string? error)
+    {
+        var slashed = (raw ?? string.Empty).Trim().Replace('\\', '/');
+        var dirOnly = slashed.EndsWith('/');
+        var trimmed = slashed.TrimEnd('/');
+        if (trimmed.Length == 0 || !AssetPath.TryNormalize(trimmed, out var norm) || norm.Contains('#', StringComparison.Ordinal))
+        {
+            selector = default;
+            error = $"Invalid asset path \"{raw}\".";
+            return false;
+        }
+        if (IsCodeSourcePath(norm, codeDirRel))
+        {
+            selector = default;
+            error = $"Code cannot be packaged per source file (\"{raw}\"); select compiled assemblies with --assembly <Name.dll> instead.";
+            return false;
+        }
+        selector = new ContentPackAssetSelector(raw!, norm, dirOnly);
+        error = null;
+        return true;
+    }
+
+    public static bool TryParseAssemblySelector(string? raw, out string name, out string? error)
+    {
+        var trimmed = (raw ?? string.Empty).Trim();
+        if (trimmed.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            name = string.Empty;
+            error = $"Code cannot be packaged per source file (\"{raw}\"); pass a compiled assembly name ending in .dll.";
+            return false;
+        }
+        if (!AssetManifest.IsSafeAssemblyName(trimmed))
+        {
+            name = string.Empty;
+            error = $"Invalid assembly name \"{raw}\" (expected <Name>.dll).";
+            return false;
+        }
+        name = trimmed;
+        error = null;
+        return true;
+    }
+
+    public static bool TryParseDeleteSelector(string? raw, string? codeDirRel, out string entry, out string? error)
+    {
+        var trimmed = (raw ?? string.Empty).Trim().Replace('\\', '/');
+        if (AssetManifest.IsSafeAssemblyName(trimmed))
+        {
+            entry = trimmed;
+            error = null;
+            return true;
+        }
+        if (AssetPath.TryNormalize(trimmed, out var norm))
+        {
+            if (IsCodeSourcePath(norm, codeDirRel))
+            {
+                entry = string.Empty;
+                error = $"Code cannot be tombstoned per source file (\"{raw}\"); specify a compiled assembly name ending in .dll.";
+                return false;
+            }
+            entry = norm;
+            error = null;
+            return true;
+        }
+        entry = string.Empty;
+        error = $"Invalid delete entry \"{raw}\".";
+        return false;
+    }
+
+    public static ContentPackAssetSelector[] ParseAssetSelectors(IReadOnlyList<string> raw, string? codeDirRel)
+    {
+        if (raw.Count == 0) return [];
+        var result = new ContentPackAssetSelector[raw.Count];
+        for (var i = 0; i < raw.Count; i++)
+        {
+            if (!TryParseAssetSelector(raw[i], codeDirRel, out result[i], out var err))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, err!);
+        }
+        return result;
+    }
+
+    public static SortedSet<string> ParseAssemblySelectors(IReadOnlyList<string> raw)
+    {
+        var set = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var item in raw)
+        {
+            if (!TryParseAssemblySelector(item, out var name, out var err))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, err!);
+            set.Add(name);
+        }
+        return set;
+    }
+
+    public static SortedSet<string> ParseDeleteSelectors(IReadOnlyList<string> raw, string? codeDirRel)
+    {
+        var set = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var item in raw)
+        {
+            if (!TryParseDeleteSelector(item, codeDirRel, out var entry, out var err))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, err!);
+            set.Add(entry);
+        }
+        return set;
+    }
+
+    public static bool MatchesAny(ReadOnlySpan<ContentPackAssetSelector> selectors, string key)
+    {
+        for (var i = 0; i < selectors.Length; i++)
+        {
+            if (selectors[i].MatchesKey(key))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Computes an incremental or selective <see cref="ContentPackWriteRequest"/> and preserves surviving <c>file#sub</c> entries when a parent key is tombstoned.</summary>
+    public static ContentPackDeltaResult ComputeDelta(ContentPackDeltaInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var baseManifest = input.BaseManifest;
+        var explicitDeletes = input.ExplicitDeletes;
+        var hasExplicitDeletes = explicitDeletes is { Count: > 0 };
+        var filter = input.AssetFilter;
+
+        var patchAssets = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var patchIds = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var patchChunks = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var patchAssemblies = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var deleted = explicitDeletes is null
+            ? new SortedSet<string>(StringComparer.Ordinal)
+            : new SortedSet<string>(explicitDeletes, StringComparer.Ordinal);
+
+        int addedAssets = 0, changedAssets = 0, updatedAssemblies = 0, unchangedSkipped = 0;
+
+        if (input.CurrentAssets is { } curAssets)
+        {
+            var curChunks = input.CurrentChunks;
+            var curIds = input.CurrentIds;
+
+            foreach (var (key, bytes) in curAssets)
+            {
+                if (hasExplicitDeletes && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                    continue;
+                var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                if (baseManifest is null || !baseManifest.Assets.TryGetValue(key, out var baseSha))
+                {
+                    addedAssets++;
+                    patchAssets[key] = bytes;
+                }
+                else if (!string.Equals(sha, baseSha, StringComparison.Ordinal))
+                {
+                    changedAssets++;
+                    patchAssets[key] = bytes;
+                }
+                else
+                {
+                    unchangedSkipped++;
+                }
+            }
+            if (baseManifest is not null)
+            {
+                foreach (var key in baseManifest.Assets.Keys)
+                {
+                    if ((filter is null || filter(key)) && !curAssets.ContainsKey(key))
+                        deleted.Add(key);
+                }
+            }
+
+            if (curChunks is not null)
+            {
+                foreach (var (key, bytes) in curChunks)
+                {
+                    if (hasExplicitDeletes && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                        continue;
+                    var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                    if (baseManifest?.Chunks is null ||
+                        !baseManifest.Chunks.TryGetValue(key, out var baseSha) ||
+                        !string.Equals(sha, baseSha, StringComparison.Ordinal))
+                    {
+                        patchChunks[key] = bytes;
+                    }
+                    else
+                    {
+                        unchangedSkipped++;
+                    }
+                }
+            }
+            if (baseManifest?.Chunks is not null)
+            {
+                foreach (var key in baseManifest.Chunks.Keys)
+                {
+                    if ((filter is null || filter(key)) &&
+                        (curChunks is null || !curChunks.ContainsKey(key)) &&
+                        !curAssets.ContainsKey(key))
+                    {
+                        deleted.Add(key);
+                    }
+                }
+            }
+
+            if (curIds is not null)
+            {
+                foreach (var (key, id) in curIds)
+                {
+                    if (hasExplicitDeletes && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                        continue;
+                    if (baseManifest is null || !baseManifest.Ids.TryGetValue(key, out var baseId) || !string.Equals(id, baseId, StringComparison.Ordinal))
+                        patchIds[key] = id;
+                }
+            }
+            if (baseManifest is not null)
+            {
+                foreach (var key in baseManifest.Ids.Keys)
+                {
+                    if ((filter is null || filter(key)) &&
+                        (curIds is null || !curIds.ContainsKey(key)) &&
+                        !curAssets.ContainsKey(key))
+                    {
+                        deleted.Add(key);
+                    }
+                }
+            }
+
+            // Preserve any surviving sub-key (`file#sub`) whose parent key was tombstoned in the same pack.
+            if (deleted.Count > 0)
+            {
+                unchangedSkipped -= PreserveSurvivingSubKeys(curAssets, patchAssets, deleted, explicitDeletes);
+                if (curChunks is not null)
+                    unchangedSkipped -= PreserveSurvivingSubKeys(curChunks, patchChunks, deleted, explicitDeletes);
+                if (curIds is not null)
+                    _ = PreserveSurvivingSubKeys(curIds, patchIds, deleted, explicitDeletes);
+            }
+        }
+
+        ContentGameEntry? patchGameEntry = null;
+        if (input.CurrentAssemblies is { } curAssemblies)
+        {
+            foreach (var (asmName, bytes) in curAssemblies)
+            {
+                if (hasExplicitDeletes && explicitDeletes!.Contains(asmName))
+                    continue;
+                var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                if (baseManifest?.Assemblies is not null &&
+                    baseManifest.Assemblies.TryGetValue(asmName, out var baseEntry) &&
+                    string.Equals(sha, baseEntry.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                    bytes.LongLength == baseEntry.Bytes)
+                {
+                    unchangedSkipped++;
+                }
+                else
+                {
+                    updatedAssemblies++;
+                    patchAssemblies[asmName] = bytes;
+                }
+            }
+            if (baseManifest?.Assemblies is not null && !input.SelectiveAssemblies)
+            {
+                foreach (var asmName in baseManifest.Assemblies.Keys)
+                {
+                    if (!curAssemblies.ContainsKey(asmName))
+                        deleted.Add(asmName);
+                }
+            }
+            if (input.CurrentGameEntry is { } curGameEntry &&
+                !(hasExplicitDeletes && explicitDeletes!.Contains(curGameEntry.Assembly)) &&
+                curGameEntry != baseManifest?.GameEntry)
+            {
+                patchGameEntry = curGameEntry;
+            }
+        }
+
+        var request = new ContentPackWriteRequest
+        {
+            BuildTimestamp = input.BuildTimestamp,
+            Assets = patchAssets,
+            Ids = patchIds.Count > 0 ? patchIds : null,
+            Chunks = patchChunks.Count > 0 ? patchChunks : null,
+            Assemblies = patchAssemblies.Count > 0 ? patchAssemblies : null,
+            GameEntry = patchGameEntry,
+            Deleted = deleted.Count > 0 ? [.. deleted] : null,
+        };
+        return new ContentPackDeltaResult(
+            request,
+            addedAssets,
+            changedAssets,
+            deleted.Count,
+            updatedAssemblies,
+            unchangedSkipped);
+    }
+
+    private static int PreserveSurvivingSubKeys<TValue>(
+        IReadOnlyDictionary<string, TValue> current,
+        SortedDictionary<string, TValue> patch,
+        SortedSet<string> deleted,
+        IReadOnlySet<string>? explicitDeletes)
+    {
+        var reEmitted = 0;
+        foreach (var (key, value) in current)
+        {
+            if (!patch.ContainsKey(key) &&
+                !(explicitDeletes is { Count: > 0 } && AssetManifest.IsDeletedKey(explicitDeletes, key)) &&
+                AssetManifest.IsDeletedKey(deleted, key))
+            {
+                patch[key] = value;
+                reEmitted++;
+            }
+        }
+        return reEmitted;
+    }
+}
