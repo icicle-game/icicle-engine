@@ -338,6 +338,32 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task SharedGpuDevice_RecreatesWhenAskedBeforeItsLostCallbackRan()
+    {
+        var lostSources = new List<TaskCompletionSource<GpuDeviceLostInfo>>();
+        Func<Task<IGpuDevice>>? getDevice = null;
+        Task<IGpuDevice>? askedOnLoss = null;
+        var gpu = new FakeGpu(() =>
+        {
+            var tcs = new TaskCompletionSource<GpuDeviceLostInfo>();
+            if (lostSources.Count == 0)
+                _ = tcs.Task.ContinueWith(_ => askedOnLoss = getDevice!(), TaskContinuationOptions.ExecuteSynchronously);
+            lostSources.Add(tcs);
+            return new FakeGpuDevice(tcs.Task);
+        });
+
+        getDevice = SharedGpuDevice.Create(gpu);
+        var d1 = await getDevice();
+
+        lostSources[0].SetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Unknown, "lost"));
+
+        Assert.NotNull(askedOnLoss);
+        Assert.NotSame(d1, await askedOnLoss);
+        Assert.Equal(2, lostSources.Count);
+        Assert.Same(await askedOnLoss, await getDevice());
+    }
+
+    [Fact]
     public async Task WindowTextures_ReusesLastFrameOnSameDeviceRebuild_AndClearsOnLost()
     {
         var lost = new TaskCompletionSource<GpuDeviceLostInfo>(TaskCreationOptions.RunContinuationsAsynchronously);

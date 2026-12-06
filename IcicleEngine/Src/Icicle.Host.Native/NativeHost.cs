@@ -178,7 +178,8 @@ public static class SharedGpuDevice
         {
             lock (gate)
             {
-                if (current is not null)
+                // The Lost continuation that forgets a device can run after a caller already saw the loss.
+                if (current is not null && !(current.IsCompletedSuccessfully && current.Result.Lost.IsCompleted))
                     return current;
                 var made = MakeAsync();
                 current = made;
