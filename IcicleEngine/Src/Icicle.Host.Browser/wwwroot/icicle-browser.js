@@ -1609,22 +1609,21 @@ export function inputAttach(windowId, selectorOrId) {
       });
     }
     const changed = gamepads.diff(windowId, snapshots);
-    if (changed.length > 0) {
-      if (pending.length === 0) onReady?.();
-      pending.push(...changed);
-    }
+    if (changed.length > 0) pending.push(...changed);
+    return changed.length > 0;
   };
 
   const ensureFlush = () => {
     if (disposed || flushScheduled) return;
     flushScheduled = true;
-    scheduleFlush(flush);
+    scheduleFlush(() => flushPending(true));
   };
 
-  const flush = () => {
+  // A drain takes the gamepad changes it polls itself; only a frame-driven poll wakes .NET.
+  const flushPending = (fromFrame) => {
     flushScheduled = false;
     if (disposed) return;
-    pollGamepads();
+    if (pollGamepads() && fromFrame) onReady?.();
     if (pending.length > 0) {
       readyInputEvents.push(...pending.splice(0, pending.length));
     }
@@ -1901,17 +1900,17 @@ export function inputAttach(windowId, selectorOrId) {
       send({ kind: "focus", window: windowId, focused: false });
     });
     listen(view, "gamepadconnected", () => {
-      pollGamepads();
+      if (pollGamepads()) onReady?.();
       if (pending.length > 0 || gamepads.hasConnected()) ensureFlush();
     });
     listen(view, "gamepaddisconnected", () => {
-      pollGamepads();
+      if (pollGamepads()) onReady?.();
       if (pending.length > 0) ensureFlush();
     });
   }
 
   inputWindows.set(windowId, {
-    flush,
+    flush: () => flushPending(false),
     applyImeState,
     dispatchForwarded(e) {
       switch (e.type) {

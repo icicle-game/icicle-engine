@@ -203,6 +203,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
         var target = entry.Host.AttachWindow(windowId, selectorOrId, attachInput, entry.Options.SyncDevicePixelRatio);
         if (!string.Equals(windowId, "main", StringComparison.Ordinal))
             entry.ExtraWindows[windowId] = selectorOrId;
+        RequestFrame(appId);
         return target;
     }
 

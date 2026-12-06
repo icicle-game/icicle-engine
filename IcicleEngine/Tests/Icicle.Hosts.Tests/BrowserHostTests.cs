@@ -1692,6 +1692,10 @@ public sealed class BrowserHostTests
         Pump(400);
         Assert.Equal(3, steps);
 
+        appHost.AddWindow("main", "aux", "#aux-canvas");
+        Pump(500);
+        Assert.Equal(4, steps);
+
         await appHost.RebuildAppAsync("main");
         Pump(600);
         var afterRebuild = steps;
