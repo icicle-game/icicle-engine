@@ -282,6 +282,18 @@ public sealed class TomlTests
         Assert.NotNull(TomlParser.Parse(atLimit));
     }
 
+    [Theory]
+    [InlineData("KEY = 1")]
+    [InlineData("[KEY]")]
+    [InlineData("[[KEY]]")]
+    public void RejectsAVeryLongDottedKeyQuickly(string template)
+    {
+        var deep = template.Replace("KEY", string.Join('.', Enumerable.Repeat("a", 400_000)), StringComparison.Ordinal);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Throws<TomlSyntaxError>(() => TomlParser.Parse(deep));
+        Assert.True(watch.ElapsedMilliseconds < 1000, $"rejected after {watch.ElapsedMilliseconds} ms");
+    }
+
     [Fact]
     public void CountsTableHeaderDepthTowardKeysInsideTheTable()
     {
