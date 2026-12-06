@@ -44,6 +44,24 @@ public sealed class RenderUnitTests
     }
 
     [Fact]
+    public void RangeAllocatorFreesManyInterleavedUnitsWithoutScanningTheFreeList()
+    {
+        const int n = 200_000;
+        var ranges = new RangeAllocator();
+        for (var i = 0; i < n; i++) ranges.Allocate(1);
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < n; i += 2) ranges.Free(i, 1);
+        clock.Stop();
+
+        Assert.True(clock.ElapsedMilliseconds < 500, $"freeing {n / 2} interleaved units took {clock.ElapsedMilliseconds} ms");
+        Assert.Equal(1, ranges.LargestFree());
+        for (var i = n - 1; i > 0; i -= 2) ranges.Free(i, 1);
+        Assert.Equal(0, ranges.Used);
+        Assert.Equal(n, ranges.LargestFree());
+    }
+
+    [Fact]
     public void InstancePoolReusesAdjacentFreedSlotsForLargerAllocation()
     {
         using var pool = new InstancePool();

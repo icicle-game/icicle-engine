@@ -101,15 +101,15 @@ public sealed class RangeAllocator
     {
         if (count <= 0) return;
 
-        var index = _free.Count;
-        for (var i = 0; i < _free.Count; i++)
+        // _free is sorted by At: binary search for the first run starting after at.
+        int lo = 0, hi = _free.Count;
+        while (lo < hi)
         {
-            if (_free[i].At > at)
-            {
-                index = i;
-                break;
-            }
+            var mid = (lo + hi) >>> 1;
+            if (_free[mid].At > at) hi = mid;
+            else lo = mid + 1;
         }
+        var index = lo;
 
         var end = at + count;
         var replaced = 0;
