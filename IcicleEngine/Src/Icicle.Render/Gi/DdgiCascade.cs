@@ -1210,6 +1210,19 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
 
     public void Record(IGraphBuilder graph, in GlobalSdfGraphHandles globalSdf)
     {
+        var relocateP = _relocatePipe.Pipeline;
+        var fbInitP = _fallbackInitPipe.Pipeline;
+        var fbStepP = _fallbackStepPipe.Pipeline;
+        var fbApplyP = _fallbackApplyPipe.Pipeline;
+        var traceP = _tracePipe.Pipeline;
+        var updIrradP = _updateIrradPipe.Pipeline;
+        var updDistP = _updateDistPipe.Pipeline;
+        // Until every pipeline exists nothing writes the probes, so publish nothing and let shading use its no-GI fallback.
+        if (!globalSdf.Compiled ||
+            relocateP is null || fbInitP is null || fbStepP is null ||
+            fbApplyP is null || traceP is null || updIrradP is null || updDistP is null)
+            return;
+
         var grids = ComputeCascadeGrids();
         var origins = new (int X, int Y, int Z)[4];
         for (var i = 0; i < 4; i++) origins[i] = grids[i].Origin;
@@ -1246,17 +1259,6 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
         var uniforms = graph.ImportBuffer(PublishedResources.DdgiUniforms, _uniformBuffer);
         var rays = graph.ImportBuffer("icicle.ddgiRays", _res.Rays);
 
-        var relocateP = _relocatePipe.Pipeline;
-        var fbInitP = _fallbackInitPipe.Pipeline;
-        var fbStepP = _fallbackStepPipe.Pipeline;
-        var fbApplyP = _fallbackApplyPipe.Pipeline;
-        var traceP = _tracePipe.Pipeline;
-        var updIrradP = _updateIrradPipe.Pipeline;
-        var updDistP = _updateDistPipe.Pipeline;
-        var allReady = globalSdf.Compiled &&
-                       relocateP is not null && fbInitP is not null && fbStepP is not null &&
-                       fbApplyP is not null && traceP is not null && updIrradP is not null && updDistP is not null;
-
         var probeGroups = (uint)((_res.TotalProbes + 63) / 64);
         var totalRays = _res.TotalProbes * _spec.RaysPerProbe;
         var rayGroups = (uint)((totalRays + 63) / 64);
@@ -1289,7 +1291,6 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
             },
             (pass, r) =>
             {
-                if (!allReady) return;
                 var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.gi.ddgiRelocate",
@@ -1318,7 +1319,6 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
             },
             (pass, r) =>
             {
-                if (!allReady) return;
                 var uBuf = r.Buffer(uniforms);
                 var pBuf = r.Buffer(probeHist.Current);
                 IGpuBindGroup MakeBg(int step, IGpuBuffer src, IGpuBuffer dst) =>
@@ -1378,7 +1378,6 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
             },
             (pass, r) =>
             {
-                if (!allReady) return;
                 var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.gi.ddgiTrace",
@@ -1425,7 +1424,6 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
             },
             (pass, r) =>
             {
-                if (!allReady) return;
                 var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
                     Label = "icicle.gi.ddgiUpdate",

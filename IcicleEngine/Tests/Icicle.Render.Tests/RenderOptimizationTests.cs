@@ -81,7 +81,11 @@ public sealed class RenderOptimizationTests
         public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => inner.CreateBindGroup(descriptor);
         public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => inner.CreateShaderModule(descriptor);
         public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipeline(descriptor);
-        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipelineAsync(descriptor);
+        public Task? ComputePipelineGate { get; set; }
+        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) =>
+            ComputePipelineGate is { } gate
+                ? gate.ContinueWith(_ => inner.CreateComputePipelineAsync(descriptor), TaskScheduler.Default).Unwrap()
+                : inner.CreateComputePipelineAsync(descriptor);
         public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipeline(descriptor);
         public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipelineAsync(descriptor);
         public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => inner.CreateCommandEncoder(descriptor);
@@ -395,6 +399,85 @@ public sealed class RenderOptimizationTests
         {
             await app.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task GiPublishesNothingUntilItsComputePipelinesAreReady()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var adapter = await gpu.RequestAdapterAsync() ?? throw new InvalidOperationException("No adapter");
+        using var rawDevice = await adapter.RequestDeviceAsync(new GpuDeviceDescriptor
+        {
+            RequiredFeatures = [.. adapter.Features],
+            RequiredLimits = GpuSession.BuildRequiredLimits(adapter),
+        });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recorder = new RecordingGpuDevice(rawDevice) { ComputePipelineGate = gate.Task };
+        using var session = GpuSession.CreateBorrowed(recorder);
+        using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1);
+        using var textures = new TextureTable(pages.White);
+        using var materials = new MaterialTable(BuiltInShadingModels.All, OpaqueGeometry.OpaqueGeometry.MaterialPasses, textures);
+        using var instances = new InstancePool(session);
+        using var meshSdf = new MeshSdfPool(session);
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new GpuExtent3D(4, 4),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        using var globalSdf = new GlobalSdf(new GlobalSdfOptions
+        {
+            Session = session,
+            Instances = instances,
+            MeshSdf = meshSdf,
+            Materials = materials,
+            Pages = pages,
+            Textures = textures,
+            Resolution = 16,
+        });
+        using var ddgi = new DdgiCascade(session, new StaticFrameInputs());
+
+        bool[] published = [];
+        using var graph = new RenderGraph(session, new RenderGraphOptions
+        {
+            Features =
+            [
+                new ActionViewFeature(
+                    "test.gi",
+                    (g, _) =>
+                    {
+                        var sdf = globalSdf.Record(g);
+                        ddgi.Record(g, in sdf);
+                    },
+                    [
+                        PublishedResources.GlobalSdf,
+                        PublishedResources.GlobalSurface,
+                        PublishedResources.GlobalSdfUniforms,
+                        PublishedResources.DdgiUniforms,
+                        PublishedResources.DdgiIrradiance,
+                        PublishedResources.DdgiDistance,
+                        PublishedResources.DdgiProbes,
+                    ]),
+                new ActionViewFeature(
+                    "test.consumer",
+                    (g, _) => published =
+                    [
+                        g.TryPublished(PublishedResources.GlobalSdf) is not null,
+                        g.TryPublished(PublishedResources.DdgiUniforms) is not null,
+                    ]),
+            ],
+        });
+        var view = new RenderView("v", new RenderPath("test", ["test.gi", "test.consumer"]), target);
+
+        graph.Render([view]);
+        Assert.Equal([false, false], published);
+
+        gate.SetResult();
+        await globalSdf.ReadyAsync();
+        await ddgi.ReadyAsync();
+        graph.Render([view]);
+        Assert.Equal([true, true], published);
     }
 
     [Fact]

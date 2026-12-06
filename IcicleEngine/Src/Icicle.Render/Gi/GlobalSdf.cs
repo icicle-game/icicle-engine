@@ -417,6 +417,8 @@ var<workgroup> batch_count: atomic<u32>;
 
     public GlobalSdfGraphHandles Record(IGraphBuilder graph, bool markOutputs = false)
     {
+        // Publishing an unwritten volume would make consumers sample garbage instead of treating GI as absent.
+        if (_injectPipe.Pipeline is null) return default;
         WriteUniforms();
         var uniforms = graph.ImportBuffer(PublishedResources.GlobalSdfUniforms, _uniformBuffer);
         var instBuf = graph.ImportBuffer("icicle.gi.instances", _instances.Upload(_session));
