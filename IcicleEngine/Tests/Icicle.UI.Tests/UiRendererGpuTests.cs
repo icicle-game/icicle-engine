@@ -1167,4 +1167,33 @@ public sealed class UiRendererGpuTests
             await app.DisposeAsync();
         }
     }
+
+    [Fact]
+    public void UiRuntimeScalesPointerLockDeltasByWindowScale()
+    {
+        var engine = TextEngine.Create(new NativeTextBackend());
+        using var atlas = new GlyphAtlas(engine);
+        var hostInput = new HostInputQueue();
+        using var runtime = new UiRuntime(new UiRuntimeOptions { Atlas = atlas, HostInput = hostInput });
+
+        (double Dx, double Dy)? received = null;
+        var tree = new UiTree(new UiNode
+        {
+            Key = "surface",
+            Style = new UiStyle { Width = 100.0, Height = 100.0 },
+            OnPointerDown = e => e.Capture(pointerLock: true),
+            OnDrag = e => received = (e.Dx, e.Dy),
+        }, 100, 100, scale: 2.0);
+        tree.Layout();
+        runtime.SetWindowUi("main", tree);
+
+        hostInput.Push(
+            new PointerInputEvent("main", PointerPhase.Down, 1, 80.0, 60.0, Button: 2, Buttons: 2),
+            new PointerInputEvent("main", PointerPhase.Move, 1, 80.0, 60.0, Button: -1, Buttons: 2, Dx: 40.0, Dy: -20.0));
+        runtime.DrainHostInput();
+
+        Assert.NotNull(received);
+        Assert.Equal(20.0, received!.Value.Dx, 6);
+        Assert.Equal(-10.0, received!.Value.Dy, 6);
+    }
 }

@@ -88,7 +88,7 @@ public sealed class ViewportPanel : IEditorPanel
     private static readonly UiColor GizmoCenterColor = new(0.95, 0.96, 0.98, 1.0);
 
     private const double TurnRadPerPx = 0.005;
-    private const double WheelDollyFactor = 0.0012;
+    private const double WheelDollyFactor = 0.15;
     private const double DragDollyFactor = 0.005;
     private const double DragThresholdPx = 4.0;
     private const double MinSpeed = 0.25;
@@ -222,8 +222,6 @@ public sealed class ViewportPanel : IEditorPanel
         public required int ClickCount { get; init; }
         public required double StartX { get; init; }
         public required double StartY { get; init; }
-        public double LastX { get; set; }
-        public double LastY { get; set; }
         public double CurrentX { get; set; }
         public double CurrentY { get; set; }
         public Vec3D? Pivot { get; set; }
@@ -602,6 +600,7 @@ public sealed class ViewportPanel : IEditorPanel
                 {
                     cell.Camera = CameraMath.Preset(mainCam, CellPresets[i - 1]);
                     cell.Stale = false;
+                    Bump();
                 }
             }
 
@@ -1221,6 +1220,7 @@ public sealed class ViewportPanel : IEditorPanel
                 },
                 OnPointerDown = e => OnPointerDown(index, e),
                 OnPointerMove = e => OnPointerMove(index, e),
+                OnDrag = e => OnPointerDrag(index, e),
                 OnPointerUp = e => OnPointerUp(index, e),
                 OnPointerCancel = OnPointerCancel,
                 OnPointerLeave = () =>
@@ -1852,36 +1852,45 @@ public sealed class ViewportPanel : IEditorPanel
         }
     }
 
+    private void OnPointerDrag(int cellIndex, UiDragEvent e)
+    {
+        var g = _gesture;
+        if (g is null || g.Cell != cellIndex) return;
+        var dx = e.Dx;
+        var dy = e.Dy;
+        if (dx == 0.0 && dy == 0.0) return;
+
+        var cam = _cells[cellIndex].Camera;
+        if (cam is null) return;
+        switch (g.Kind)
+        {
+            case GestureKind.Fly:
+                SetCamera(cellIndex, CameraMath.Look(cam, -dx * TurnRadPerPx, -dy * TurnRadPerPx));
+                break;
+            case GestureKind.Orbit:
+                SetCamera(cellIndex, CameraMath.Orbit(cam, -dx * TurnRadPerPx, -dy * TurnRadPerPx, g.Pivot));
+                break;
+            case GestureKind.Pan when PictureOf(cellIndex) is { } pic && pic.Height > 0:
+            {
+                var mpp = (2.0 * cam.Distance * Math.Tan(cam.FovY * 0.5)) / pic.Height;
+                SetCamera(cellIndex, CameraMath.Pan(cam, -dx * mpp, dy * mpp), rebuild: false);
+                break;
+            }
+            case GestureKind.Dolly:
+                SetCamera(cellIndex, CameraMath.Dolly(cam, (dx - dy) * cam.Distance * DragDollyFactor), rebuild: false);
+                break;
+        }
+    }
+
     private void OnPointerMove(int cellIndex, UiPointerEvent e)
     {
         var g = _gesture;
         if (g is not null && g.Cell == cellIndex)
         {
-            var dx = e.X - g.LastX;
-            var dy = e.Y - g.LastY;
-            g.LastX = e.X;
-            g.LastY = e.Y;
             g.CurrentX = e.X;
             g.CurrentY = e.Y;
-
-            var cam = _cells[cellIndex].Camera;
             switch (g.Kind)
             {
-                case GestureKind.Fly when cam is not null:
-                    SetCamera(cellIndex, CameraMath.Look(cam, -dx * TurnRadPerPx, -dy * TurnRadPerPx), rebuild: false);
-                    break;
-                case GestureKind.Orbit when cam is not null:
-                    SetCamera(cellIndex, CameraMath.Orbit(cam, -dx * TurnRadPerPx, -dy * TurnRadPerPx, g.Pivot), rebuild: false);
-                    break;
-                case GestureKind.Pan when cam is not null && PictureOf(cellIndex) is { } pic && pic.Height > 0:
-                {
-                    var mpp = (2.0 * cam.Distance * Math.Tan(cam.FovY * 0.5)) / pic.Height;
-                    SetCamera(cellIndex, CameraMath.Pan(cam, -dx * mpp, dy * mpp), rebuild: false);
-                    break;
-                }
-                case GestureKind.Dolly when cam is not null:
-                    SetCamera(cellIndex, CameraMath.Dolly(cam, (dx - dy) * cam.Distance * DragDollyFactor), rebuild: false);
-                    break;
                 case GestureKind.Select:
                     if (double.Hypot(e.X - g.StartX, e.Y - g.StartY) >= DragThresholdPx)
                     {
@@ -1967,17 +1976,17 @@ public sealed class ViewportPanel : IEditorPanel
     {
         e.Stop();
         var cam = _cells[cellIndex].Camera;
-        if (cam is null) return;
+        if (cam is null || e.Dy == 0.0) return;
 
         if (_gesture?.Kind == GestureKind.Fly && _gesture.Cell == cellIndex)
         {
-            var factor = Math.Pow(1.15, -Math.Sign(e.Dy));
+            var factor = Math.Pow(1.15, Math.Sign(e.Dy));
             _defaultSpeed = ClampSpeed(cam.Speed * factor);
             SetCamera(cellIndex, cam with { Speed = _defaultSpeed }, rebuild: false);
             return;
         }
 
-        var meters = -e.Dy * cam.Distance * WheelDollyFactor;
+        var meters = e.Dy * cam.Distance * WheelDollyFactor;
         if (PictureOf(cellIndex) is { } pic && pic.Width > 0 && pic.Height > 0)
         {
             var u = ((e.X - pic.X) / pic.Width) * 2.0 - 1.0;
@@ -1999,8 +2008,6 @@ public sealed class ViewportPanel : IEditorPanel
         ClickCount = e.ClickCount,
         StartX = e.X,
         StartY = e.Y,
-        LastX = e.X,
-        LastY = e.Y,
         CurrentX = e.X,
         CurrentY = e.Y,
     };
@@ -2624,19 +2631,29 @@ public sealed class ViewportPanel : IEditorPanel
             if (!ReferenceEquals(targetApp, _app)) return;
             if (res?["views"] is JsonArray views)
             {
+                JsonObject? fallback = null;
+                JsonObject? preferred = null;
                 foreach (var item in views)
                 {
                     if (item is not JsonObject vo) continue;
                     if (!JsonNodeHelpers.TryGetString(vo["window"], out var wn) || wn != win) continue;
-                    var viewMat = ReadDoubleList(vo["view"]);
-                    var projMat = ReadDoubleList(vo["projection"]);
-                    if (viewMat is { Length: >= 16 } && projMat is { Length: >= 16 })
+                    fallback ??= vo;
+                    if (!JsonNodeHelpers.TryGetString(vo["path"], out var path) || path != "icicle.2d")
                     {
-                        var cam = CameraMath.FromView(viewMat, projMat) with { Speed = _defaultSpeed };
+                        preferred = vo;
+                        break;
+                    }
+                }
+                if ((preferred ?? fallback) is { } chosen)
+                {
+                    var transformMat = ReadDoubleList(chosen["transform"]);
+                    var projMat = ReadDoubleList(chosen["projection"]);
+                    if (transformMat is { Length: >= 12 } && projMat is { Length: >= 16 })
+                    {
+                        var cam = CameraMath.FromTransform(transformMat, projMat) with { Speed = _defaultSpeed };
                         AdoptCamera(index, cam);
                         Bump();
                     }
-                    break;
                 }
             }
         }

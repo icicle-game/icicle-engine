@@ -596,7 +596,7 @@ public sealed class UiRuntime : IDisposable
 
     private static HostInputEvent ScaleEvent(HostInputEvent ev, double scale) => ev switch
     {
-        PointerInputEvent pe => pe with { X = pe.X / scale, Y = pe.Y / scale },
+        PointerInputEvent pe => pe with { X = pe.X / scale, Y = pe.Y / scale, Dx = pe.Dx / scale, Dy = pe.Dy / scale },
         WheelInputEvent we => we with { X = we.X / scale, Y = we.Y / scale },
         DropInputEvent de => de with { X = de.X / scale, Y = de.Y / scale },
         _ => ev,
