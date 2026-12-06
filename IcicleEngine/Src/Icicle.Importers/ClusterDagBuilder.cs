@@ -9,8 +9,7 @@ public sealed record MeshSourceSection(string Material, uint[] Indices);
 /// <summary>
 /// Input geometry for cluster DAG and mesh baking. <paramref name="Normals"/> (3 floats per vertex) and
 /// <paramref name="Colors"/> (RGBA8, red in the low byte) steer simplification away from collapses that bend shading.
-/// Vertices must already be welded: a collapse never moves a corner onto a vertex it shares no triangle with, so a
-/// mesh with a vertex per corner gets no coarser LODs.
+/// Weld vertices equal in every stream first: identical vertices left apart are simplified as attribute seams.
 /// </summary>
 public sealed record MeshSource(
     float[] Positions,

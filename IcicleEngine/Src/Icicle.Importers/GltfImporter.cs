@@ -13,7 +13,7 @@ using Icicle.Render.Textures;
 namespace Icicle.Importers;
 
 /// <summary>
-/// Pure managed glTF 2.0 / GLB / VRM importer (<c>icicle.gltf</c> v16) producing
+/// Pure managed glTF 2.0 / GLB / VRM importer (<c>icicle.gltf</c> v17) producing
 /// <c>icicle.mesh</c> (with optional cluster DAG streaming pages and mesh SDFs),
 /// <c>icicle.material</c>, <c>icicle.texture</c>, <c>icicle.scene</c>, <c>icicle.vrm</c>,
 /// and <c>icicle.animationClip</c> sub-assets.
@@ -21,7 +21,7 @@ namespace Icicle.Importers;
 public static partial class GltfImporter
 {
     public const string Id = "icicle.gltf";
-    public const int Version = 16;
+    public const int Version = 17;
     public const int MaxMorphTargets = 128;
 
     // Path ids grow with name length times depth; this bounds their memory and the Scene file they are written to.

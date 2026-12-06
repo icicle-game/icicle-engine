@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Icicle.Render.Pools;
@@ -348,6 +349,43 @@ public sealed class ClusterDagBuilderTests
         Assert.Equal(a.ClusterLod, b.ClusterLod);
         Assert.Equal(a.ClusterVertices, b.ClusterVertices);
         Assert.Equal(a.ClusterTriangles, b.ClusterTriangles);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Build_FlatShadedBumpyGridWithAVertexPerCorner_GetsCoarserLods(bool withNormals)
+    {
+        // Every triangle has its own three corners; with normals each carries its face's normal, as a flat-shaded import does.
+        const int n = 32;
+        static float Z(int x, int y) => MathF.Sin(x * 0.3f) * MathF.Cos(y * 0.3f);
+        var positions = new List<float>();
+        var normals = new List<float>();
+        for (int y = 0; y < n; y++)
+        {
+            for (int x = 0; x < n; x++)
+            {
+                int[][] tris = [[x, y, x + 1, y, x + 1, y + 1], [x, y, x + 1, y + 1, x, y + 1]];
+                foreach (int[] t in tris)
+                {
+                    var p = new Vector3[3];
+                    for (int k = 0; k < 3; k++)
+                        p[k] = new Vector3(t[k * 2], t[k * 2 + 1], Z(t[k * 2], t[k * 2 + 1]));
+                    Vector3 nrm = Vector3.Normalize(Vector3.Cross(p[1] - p[0], p[2] - p[0]));
+                    foreach (var c in p)
+                    {
+                        positions.AddRange([c.X, c.Y, c.Z]);
+                        normals.AddRange([nrm.X, nrm.Y, nrm.Z]);
+                    }
+                }
+            }
+        }
+        uint[] indices = [.. Enumerable.Range(0, positions.Count / 3).Select(static i => (uint)i)];
+
+        var dag = ClusterDagBuilder.Build(new MeshSource([.. positions], [new MeshSourceSection("m", indices)], Normals: withNormals ? [.. normals] : null));
+
+        var section = dag.Sections[0];
+        Assert.True(section.ClusterCount > section.LeafClusterCount, $"{section.ClusterCount} clusters, {section.LeafClusterCount} leaves");
     }
 
     [Fact]

@@ -46,11 +46,12 @@ public sealed class GltfImporterTests
     }
 
     [Theory]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    public async Task UnweldedGridStillGetsCoarserClusterLods(bool indexed, bool withNormal)
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    public async Task UnweldedGridStillGetsCoarserClusterLods(bool indexed, bool withNormal, bool bumpy)
     {
-        // Every triangle of a 32x32 grid has its own three corners; the indexed variant points at them in order.
+        // Every triangle of a 32x32 grid (flat or bumpy) has its own three corners; the indexed variant points at them in order.
         const int n = 32;
         var pos = new List<float>();
         var norm = new List<float>();
@@ -58,7 +59,8 @@ public sealed class GltfImporterTests
         {
             for (int x = 0; x < n; x++)
             {
-                float[] q = [x, y, 0, x + 1, y, 0, x + 1, y + 1, 0, x, y, 0, x + 1, y + 1, 0, x, y + 1, 0];
+                float Z(int a, int b) => bumpy ? MathF.Sin(a * 0.3f) * MathF.Cos(b * 0.3f) : 0f;
+                float[] q = [x, y, Z(x, y), x + 1, y, Z(x + 1, y), x + 1, y + 1, Z(x + 1, y + 1), x, y, Z(x, y), x + 1, y + 1, Z(x + 1, y + 1), x, y + 1, Z(x, y + 1)];
                 pos.AddRange(q);
                 for (int k = 0; k < 6; k++) norm.AddRange([0f, 0f, 1f]);
             }
@@ -82,7 +84,7 @@ public sealed class GltfImporterTests
             { "buffer": 0, "byteOffset": {{posBytes.Length + normBytes.Length}}, "byteLength": {{idxBytes.Length}} }
           ],
           "accessors": [
-            { "bufferView": 0, "componentType": 5126, "count": {{count}}, "type": "VEC3", "min": [0, 0, 0], "max": [{{n}}, {{n}}, 0] },
+            { "bufferView": 0, "componentType": 5126, "count": {{count}}, "type": "VEC3", "min": [0, 0, -1], "max": [{{n}}, {{n}}, 1] },
             { "bufferView": 1, "componentType": 5126, "count": {{count}}, "type": "VEC3" },
             { "bufferView": 2, "componentType": 5125, "count": {{count}}, "type": "SCALAR" }
           ],

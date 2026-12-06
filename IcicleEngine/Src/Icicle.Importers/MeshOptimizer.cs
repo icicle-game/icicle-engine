@@ -965,12 +965,18 @@ public static class MeshOptimizer
             heap.EnsureCapacity(triCount * 4);
 
             Dictionary<uint, uint> wedge = scratch.Wedge;
+            HashSet<uint> wedgesAtU = scratch.WedgesAtU;
 
             // One position may carry several vertices (a sharp edge or UV seam). Each vertex at u moves to the
             // vertex at v it shares an eliminated triangle with, so triangles never take the other side's attributes.
+            // One or two vertices (a seam) move only that way. Where more meet (a flat-shaded or multi-seam corner), as
+            // in meshoptimizer's complex vertices, the rest move to the collapse's own vertex at v, costed by their
+            // attribute error.
             bool MapWedges(uint u, uint v)
             {
                 wedge.Clear();
+                wedgesAtU.Clear();
+                uint target = uint.MaxValue;
                 List<int> listU = adj[(int)u];
                 for (int i = 0; i < listU.Count; i++)
                 {
@@ -986,7 +992,10 @@ public static class MeshOptimizer
                     if (wedge.TryGetValue(ou, out uint seen) && seen != ov)
                         return false;
                     wedge[ou] = ov;
+                    if (target == uint.MaxValue)
+                        target = ov;
                 }
+                bool unpaired = false;
                 for (int i = 0; i < listU.Count; i++)
                 {
                     int tb = listU[i] * 3;
@@ -994,10 +1003,19 @@ public static class MeshOptimizer
                         continue;
                     for (int k = 0; k < 3; k++)
                     {
-                        if (triCanon[tb + k] == u && !wedge.ContainsKey(triOrig[tb + k]))
-                            return false;
+                        if (triCanon[tb + k] == u)
+                        {
+                            wedgesAtU.Add(triOrig[tb + k]);
+                            unpaired |= !wedge.ContainsKey(triOrig[tb + k]);
+                        }
                     }
                 }
+                if (!unpaired)
+                    return true;
+                if (wedgesAtU.Count <= 2 || target == uint.MaxValue)
+                    return false;
+                foreach (uint ou in wedgesAtU)
+                    wedge.TryAdd(ou, target);
                 return true;
             }
 
@@ -1533,6 +1551,7 @@ public static class MeshOptimizer
         public readonly List<int> ElimTris = [];
         public readonly Dictionary<uint, int> LockedDec = [];
         public readonly Dictionary<uint, uint> Wedge = [];
+        public readonly HashSet<uint> WedgesAtU = [];
         public readonly HashSet<uint> UpdatedNeighbors = [];
         public readonly List<List<int>> Adj = [];
 
@@ -1548,6 +1567,7 @@ public static class MeshOptimizer
             ElimTris.Clear();
             LockedDec.Clear();
             Wedge.Clear();
+            WedgesAtU.Clear();
             UpdatedNeighbors.Clear();
             for (int i = 0; i < adjUsed; i++)
             {
