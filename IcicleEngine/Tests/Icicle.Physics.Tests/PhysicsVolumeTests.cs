@@ -110,4 +110,81 @@ public sealed class PhysicsVolumeTests
         var ballY = ((float[])w.Get(ball, CoreComponents.Transform)!["translation"]!)[1];
         Assert.InRange(ballY, 0.35f, 0.65f);
     }
+    [Fact]
+    public async Task PhysicsVolume_OverManyBodiesAndCharacters_StepsWithoutPerBodyAllocations()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+
+        w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(100f, 100f, 100f))),
+            PhysicsComponents.PhysicsVolume.Init(
+                ("gravityScale", 0.5f),
+                ("linearDrag", 1f),
+                ("buoyancy", 0.5f),
+                ("force", Vec3(1f, 0f, 0f)),
+                ("flags", (uint)(PhysicsVolumeFlags.Fluid | PhysicsVolumeFlags.AffectCharacters))));
+        for (var i = 0; i < 1000; i++)
+        {
+            w.Spawn(
+                CoreComponents.Transform.Init(("translation", Vec3((i % 32) * 2f - 32f, 10f + (i / 32) * 2f, 0f))),
+                PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
+                PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.4f)));
+        }
+        for (var i = 0; i < 20; i++)
+        {
+            w.Spawn(
+                CoreComponents.Transform.Init(("translation", Vec3(i * 2f - 20f, 5f, 10f))),
+                PhysicsComponents.CharacterController.Init(),
+                PhysicsComponents.CharacterMove.Init(("velocity", Vec3(1f, 0f, 0f))));
+        }
+
+        for (var i = 0; i < 10; i++) app.Step(1.0 / 60.0);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 10; i++) app.Step(1.0 / 60.0);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        // About 5 KB per step is fixed scheduler overhead; one 8-byte allocation per body would add 80 KB.
+        Assert.True(allocated < 64 * 1024, $"Expected no per-body allocations, got {allocated} bytes over 10 steps.");
+    }
+    [Fact]
+    public async Task PhysicsVolume_BuoysAndPushesCharacters_WithoutRewritingCharacterMove_AndStopsOnExit()
+    {
+        await using var app = await StartAppAsync();
+        var w = app.World;
+
+        var volume = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f))),
+            PhysicsComponents.PhysicsVolume.Init(
+                ("buoyancy", 2f),
+                ("force", Vec3(6f, 0f, 0f)),
+                ("flags", (uint)(PhysicsVolumeFlags.Fluid | PhysicsVolumeFlags.AffectCharacters))));
+        var hero = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 5f, 0f))),
+            PhysicsComponents.CharacterController.Init(),
+            PhysicsComponents.CharacterMove.Init(("velocity", Vec3(1f, 0f, 0f))));
+        var hero2d = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 5f, 0f))),
+            PhysicsComponents.CharacterController2D.Init(),
+            PhysicsComponents.CharacterMove2D.Init(("velocity", new[] { 1f, 0f })));
+
+        for (var i = 0; i < 30; i++) app.Step(1.0 / 60.0);
+
+        var vel = (float[])w.Get(hero, PhysicsComponents.CharacterState)!["velocity"]!;
+        var vel2d = (float[])w.Get(hero2d, PhysicsComponents.CharacterState2D)!["velocity"]!;
+        Assert.True(vel[1] > 0f, $"Expected buoyancy to lift the character, got vy={vel[1]}.");
+        Assert.True(vel2d[1] > 0f, $"Expected buoyancy to lift the 2D character, got vy={vel2d[1]}.");
+        Assert.True(vel[0] > 2f, $"Expected the volume force to push the character, got vx={vel[0]}.");
+        Assert.True(vel2d[0] > 2f, $"Expected the volume force to push the 2D character, got vx={vel2d[0]}.");
+        Assert.Equal(new[] { 1f, 0f, 0f }, (float[])w.Get(hero, PhysicsComponents.CharacterMove)!["velocity"]!);
+        Assert.Equal(new[] { 1f, 0f }, (float[])w.Get(hero2d, PhysicsComponents.CharacterMove2D)!["velocity"]!);
+
+        w.Insert(volume, VolumeComponents.Volume.Init(("shape", "box"), ("halfExtents", Vec3(50f, 50f, 50f)), ("flags", 0u)));
+        app.Step(1.0 / 60.0);
+
+        Assert.Equal(1f, ((float[])w.Get(hero, PhysicsComponents.CharacterState)!["velocity"]!)[0], 3);
+        Assert.Equal(1f, ((float[])w.Get(hero2d, PhysicsComponents.CharacterState2D)!["velocity"]!)[0], 3);
+    }
 }

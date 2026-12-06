@@ -27,6 +27,7 @@ public sealed class NavMeshStore
     internal readonly NavQueryScratch Scratch = new();
     internal readonly List<Entity> AgentEntities = [];
     internal readonly Dictionary<Entity, CachedAgentPath> PathCache = [];
+    internal int PathSearches;
     private NavMesh? _mesh;
 
     public NavMesh? Mesh
@@ -236,6 +237,8 @@ public static class NavPlugin
     private static readonly int TfTransOff = CoreComponents.Transform.Schema.GetField("translation").WordOffset;
     private static readonly int CmVelOff = PhysicsComponents.CharacterMove.Schema.GetField("velocity").WordOffset;
 
+    private static readonly Comparer<Entity> ByRaw = Comparer<Entity>.Create(static (a, b) => a.Raw.CompareTo(b.Raw));
+
     private static float Hypot2(float x, float z) => MathF.Sqrt(x * x + z * z);
 
     private static void WriteAgentState(Span<uint> words, int baseW, NavAgentStatus status, float remaining, float wx, float wy, float wz)
@@ -274,9 +277,13 @@ public static class NavPlugin
         run: static ctx =>
         {
             var agents = ctx.Query("agents");
-            if (!agents.Any()) return;
-
             var store = ctx.Resource<NavMeshStore>("store");
+            if (!agents.Any())
+            {
+                store.PathCache.Clear();
+                return;
+            }
+
             var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("fixed")[0]);
             var moves = ctx.Query("moves");
 
@@ -287,7 +294,7 @@ public static class NavPlugin
                 var ents = chunk.Entities;
                 for (var r = from; r < to; r++) entities.Add(ents[r]);
             });
-            if (entities.Count > 1) entities.Sort(static (a, b) => a.Raw.CompareTo(b.Raw));
+            if (entities.Count > 1) entities.Sort(ByRaw);
 
             var aLoc = new RowLocation();
             var mLoc = new RowLocation();
@@ -354,7 +361,7 @@ public static class NavPlugin
                 if (store.PathCache.TryGetValue(entity, out var cached) &&
                     ReferenceEquals(cached.Mesh, mesh) &&
                     cached.Target == target &&
-                    cached.Start == pos)
+                    Vector3.DistanceSquared(cached.Start, pos) <= speed * dt * speed * dt)
                 {
                     path = cached.Path;
                     wpIdx = cached.WaypointIndex;
@@ -362,6 +369,7 @@ public static class NavPlugin
                 else
                 {
                     path = mesh.FindPath(pos.X, pos.Y, pos.Z, target.X, target.Y, target.Z, 512, store.Scratch);
+                    store.PathSearches++;
                     wpIdx = 1;
                 }
 
@@ -398,6 +406,8 @@ public static class NavPlugin
                     var mb = mLoc.Row * moveCol.StrideWords + CmVelOff;
                     moveCol.Words[mb] = FieldSchema.FloatToCanonicalBits(vx);
                     moveCol.Words[mb + 2] = FieldSchema.FloatToCanonicalBits(vz);
+                    // The character moves after this system; expect it one step further along.
+                    nextStart = new Vector3(pos.X + vx * dt, pos.Y, pos.Z + vz * dt);
                 }
                 else
                 {
@@ -412,6 +422,11 @@ public static class NavPlugin
 
                 store.PathCache[entity] = new CachedAgentPath(mesh, nextStart, target, path, wpIdx);
                 WriteAgentState(stWords, stBase, NavAgentStatus.Moving, remaining, wp.X, wp.Y, wp.Z);
+            }
+
+            foreach (var key in store.PathCache.Keys)
+            {
+                if (entities.BinarySearch(key, ByRaw) < 0) store.PathCache.Remove(key);
             }
         });
 

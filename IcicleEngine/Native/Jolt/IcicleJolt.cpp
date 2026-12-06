@@ -89,9 +89,11 @@ static_assert(sizeof(IjCharacterDesc) == 56, "IjCharacterDesc size mismatch");
 static_assert(offsetof(IjCharacterDesc, radius) == 20, "IjCharacterDesc.radius");
 static_assert(offsetof(IjCharacterDesc, gravity_scale) == 48, "IjCharacterDesc.gravity_scale");
 
-static_assert(sizeof(IjCharacterInput) == 40, "IjCharacterInput size mismatch");
+static_assert(sizeof(IjCharacterInput) == 56, "IjCharacterInput size mismatch");
 static_assert(offsetof(IjCharacterInput, flags) == 24, "IjCharacterInput.flags");
 static_assert(offsetof(IjCharacterInput, gravity_scale) == 36, "IjCharacterInput.gravity_scale");
+static_assert(offsetof(IjCharacterInput, extra_accel) == 40, "IjCharacterInput.extra_accel");
+static_assert(offsetof(IjCharacterInput, drag) == 52, "IjCharacterInput.drag");
 
 static_assert(sizeof(IjCharacterResult) == 64, "IjCharacterResult size mismatch");
 static_assert(offsetof(IjCharacterResult, ground_state) == 12, "IjCharacterResult.ground_state");
@@ -594,6 +596,7 @@ struct CharacterRecord {
     float                 default_gravity_scale = 1.0f;
     bool                  has_input = false;
     IjCharacterInput      input{};
+    Vec3                  volume_vel = Vec3::sZero();  // horizontal velocity accumulated from extra_accel
     Ref<CharacterVirtual> character;
 };
 
@@ -2219,6 +2222,7 @@ IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
             if (use_in && (rec.input.flags & IJ_CHAR_FLAG_TELEPORT) != 0u && IsFinite3(rec.input.position)) {
                 ch->SetPosition(RVec3(rec.input.position[0], rec.input.position[1], rec.is_planar ? 0.0f : rec.input.position[2]));
                 ch->SetLinearVelocity(Vec3::sZero());
+                rec.volume_vel = Vec3::sZero();
                 ch->RefreshContacts(bp_filter, obj_filter, body_filter, shape_filter, *w->temp_alloc);
             }
 
@@ -2231,25 +2235,43 @@ IJ_API void ij_world_step(uint32_t world, float dt, int32_t collision_steps) {
                 desired = Vec3(rec.input.desired_vel[0], rec.input.desired_vel[1], rec.is_planar ? 0.0f : rec.input.desired_vel[2]);
             }
 
+            // Volume acceleration integrates like gravity: vertical into the character's own velocity,
+            // horizontal into volume_vel, which drag decays and which resets once no volume applies.
+            Vec3 extra = Vec3::sZero();
+            if (use_in && IsFinite3(rec.input.extra_accel)) {
+                extra = Vec3(rec.input.extra_accel[0], rec.input.extra_accel[1], rec.is_planar ? 0.0f : rec.input.extra_accel[2]);
+            }
+            const float drag = (use_in && std::isfinite(rec.input.drag)) ? std::max(0.0f, rec.input.drag) : 0.0f;
+            const float decay = std::exp(-drag * dt);
+            if (extra.IsNearZero(0.0f) && drag == 0.0f) {
+                rec.volume_vel = Vec3::sZero();
+            } else {
+                rec.volume_vel = (rec.volume_vel + Vec3(extra.GetX(), 0.0f, extra.GetZ()) * dt) * decay;
+            }
+            const float vertical_accel = eff_gravity.GetY() + extra.GetY();
+            const bool lifted = extra.GetY() != 0.0f && vertical_accel > 0.0f;
+
             const bool want_jump = use_in && ((rec.input.flags & IJ_CHAR_FLAG_JUMP) != 0u);
             const auto gs = ch->GetGroundState();
             const Vec3 cur_vel = ch->GetLinearVelocity();
             Vec3 new_vel = desired;
             if (want_jump) {
                 new_vel.SetY(desired.GetY());
-            } else if (gs == CharacterBase::EGroundState::OnGround) {
+            } else if (gs == CharacterBase::EGroundState::OnGround && !lifted) {
                 const Vec3 gvel = ch->GetGroundVelocity();
                 new_vel.SetX(desired.GetX() + gvel.GetX());
                 new_vel.SetZ(rec.is_planar ? 0.0f : (desired.GetZ() + gvel.GetZ()));
                 new_vel.SetY(gvel.GetY());
             } else {
-                new_vel.SetY(cur_vel.GetY() + eff_gravity.GetY() * dt);
+                new_vel.SetY((cur_vel.GetY() + vertical_accel * dt) * decay);
             }
+            new_vel.SetX(new_vel.GetX() + rec.volume_vel.GetX());
+            new_vel.SetZ(new_vel.GetZ() + rec.volume_vel.GetZ());
             if (rec.is_planar) new_vel.SetZ(0.0f);
             ch->SetLinearVelocity(new_vel);
 
             CharacterVirtual::ExtendedUpdateSettings ext{};
-            ext.mStickToFloorStepDown = want_jump ? Vec3::sZero() : Vec3(0.0f, -stick_down, 0.0f);
+            ext.mStickToFloorStepDown = (want_jump || lifted) ? Vec3::sZero() : Vec3(0.0f, -stick_down, 0.0f);
             ext.mWalkStairsStepUp = Vec3(0.0f, step_up, 0.0f);
             ch->ExtendedUpdate(dt, eff_gravity, ext, bp_filter, obj_filter, body_filter, shape_filter, *w->temp_alloc);
 

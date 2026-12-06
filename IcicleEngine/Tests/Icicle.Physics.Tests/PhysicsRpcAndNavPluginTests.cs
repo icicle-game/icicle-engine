@@ -303,4 +303,96 @@ public sealed class PhysicsRpcAndNavPluginTests
         var includedMesh = NavPlugin.BakeFromWorld(w, new NavBakeParams(CellSize: 0.5f, AgentRadius: 0.25f));
         Assert.NotEmpty(includedMesh.Polys);
     }
+    private static NavMeshStore BakeFloor(World w)
+    {
+        w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, -0.5f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "static")),
+            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(10f, 0.5f, 10f))));
+        NavPlugin.BakeFromWorld(w, new NavBakeParams(CellSize: 0.5f, AgentRadius: 0.25f));
+        return w.GetObjectResource<NavMeshStore>(NavResources.NavMeshResource)!;
+    }
+
+    [Fact]
+    public async Task CharacterNavAgent_TowardFixedTarget_SearchesPathOnce()
+    {
+        var (app, _) = await StartRpcAppAsync();
+        await using var _ = app;
+        var w = app.World;
+        var store = BakeFloor(w);
+
+        w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(-6f, 0.95f, 0f))),
+            PhysicsComponents.CharacterController.Init(("radius", 0.35f), ("halfHeight", 0.55f)),
+            PhysicsComponents.CharacterMove.Init(),
+            NavComponents.NavAgent.Init(
+                ("target", Vec3(6f, 0f, 0f)),
+                ("speed", 4f),
+                ("active", 1u)));
+
+        for (var i = 0; i < 30; i++) app.Step(1.0 / 60.0);
+
+        Assert.Equal(1, store.PathSearches);
+    }
+
+    [Fact]
+    public async Task DespawnedMovingNavAgents_LeaveNoCachedPaths()
+    {
+        var (app, _) = await StartRpcAppAsync();
+        await using var _ = app;
+        var w = app.World;
+        var store = BakeFloor(w);
+
+        var agents = new List<Entity>();
+        for (var i = 0; i < 50; i++)
+        {
+            agents.Add(w.Spawn(
+                CoreComponents.Transform.Init(("translation", Vec3(-6f, 0f, -5f + i * 0.2f))),
+                NavComponents.NavAgent.Init(("target", Vec3(6f, 0f, 0f)), ("active", 1u))));
+        }
+        var keeper = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(-6f, 0f, 5f))),
+            NavComponents.NavAgent.Init(("target", Vec3(6f, 0f, 5f)), ("active", 1u)));
+        app.Step(1.0 / 60.0);
+        Assert.Equal(51, store.PathCache.Count);
+
+        foreach (var e in agents) w.Despawn(e);
+        app.Step(1.0 / 60.0);
+        Assert.Equal([keeper], store.PathCache.Keys);
+
+        w.Despawn(keeper);
+        app.Step(1.0 / 60.0);
+        Assert.Empty(store.PathCache);
+    }
+    [Fact]
+    public async Task PhysicsOverlap_LargeConvexHull_ValidatesInLinearTime()
+    {
+        var (app, client) = await StartRpcAppAsync();
+        await using var _ = app;
+        app.Step(1.0 / 60.0);
+
+        JsonObject Overlap(bool withApex)
+        {
+            var verts = new JsonArray();
+            for (var x = 0; x < 45; x++)
+            {
+                for (var z = 0; z < 45; z++) verts.Add((JsonNode)new JsonArray(x * 0.1, 0, z * 0.1));
+            }
+            if (withApex) verts.Add((JsonNode)new JsonArray(2, 1, 2));
+            return new JsonObject
+            {
+                ["shape"] = new JsonObject { ["shape"] = "convexHull", ["vertices"] = verts },
+                ["pose"] = new JsonObject { ["translation"] = new JsonArray(0, 0, 0) },
+            };
+        }
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var err = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("physics.overlap", Overlap(withApex: false)));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
+        Assert.Equal("shape.vertices", err.Path);
+
+        var ok = (JsonObject)(await client.CallAsync("physics.overlap", Overlap(withApex: true)))!;
+        Assert.Empty((JsonArray)ok["entities"]!);
+        Assert.True(sw.ElapsedMilliseconds < 1000, $"Expected hull validation to stay linear, took {sw.ElapsedMilliseconds} ms.");
+    }
 }

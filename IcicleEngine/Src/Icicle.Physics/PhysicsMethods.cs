@@ -246,26 +246,7 @@ public static class PhysicsMethods
         {
             pts[i] = ReadVec3(arr[i], $"shape.vertices[{i}]");
         }
-        var p0 = pts[0];
-        var hasVol = false;
-        for (var i = 1; i < pts.Length && !hasVol; i++)
-        {
-            var a = pts[i] - p0;
-            for (var j = i + 1; j < pts.Length && !hasVol; j++)
-            {
-                var cross = Vector3.Cross(a, pts[j] - p0);
-                if (cross.LengthSquared() < 1e-10f) continue;
-                for (var k = j + 1; k < pts.Length; k++)
-                {
-                    if (MathF.Abs(Vector3.Dot(cross, pts[k] - p0)) > 1e-7f)
-                    {
-                        hasVol = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if (!hasVol) throw IcicleError.InvalidParams("shape.vertices", "must not all lie in one plane");
+        if (!QueryShape.SpansVolume(pts)) throw IcicleError.InvalidParams("shape.vertices", "must not all lie in one plane");
         return pts;
     }
 
