@@ -469,4 +469,17 @@ public sealed class AdvancedRenderUnitTests
         four = four[..four.LastIndexOf("[[emitters]]", StringComparison.Ordinal)];
         Assert.Equal(5, VfxAsset.ParseToml(four).Emitters.Count);
     }
+
+    [Fact]
+    public void Particle_sort_plan_keeps_every_dispatch_within_the_per_dimension_workgroup_limit()
+    {
+        var plan = ParticleBitonicSorter.Plan([new SortBatchSpec([new SortEmitterRef(0, 1 << 25)], "byDistance", 6, 1)]);
+
+        Assert.All(plan.Dispatches, static d =>
+        {
+            Assert.InRange(d.X, 1u, 65535u);
+            Assert.InRange(d.Y, 1u, 65535u);
+            Assert.True((ulong)d.X * d.Y >= (1u << 25) / 512u, "a dispatch must still cover every 512-entry block");
+        });
+    }
 }

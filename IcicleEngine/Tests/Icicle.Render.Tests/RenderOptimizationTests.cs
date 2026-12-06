@@ -10,6 +10,7 @@ using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
+using Icicle.Render.Particles;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 using Icicle.Render.VisibilityBuffer;
@@ -697,5 +698,83 @@ public sealed class RenderOptimizationTests
 
         var stats = await culler.ReadStatsAsync("v");
         Assert.Equal((uint)count, stats.CandidateClusters);
+    }
+
+    [Fact]
+    public async Task ParticleSortOrdersFewLiveParticlesInLargeCapacityBatchOldestFirst()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var sorter = new ParticleBitonicSorter(session);
+
+        const int cap = 4096; // padded past one 512-entry block, so global and merge steps run
+        const int alive = 600;
+        var particleWords = new float[cap * 16];
+        for (var i = 0; i < alive; i++) particleWords[i * 16 + 3] = (i * 37 % alive) / 10f; // distinct ages
+        var lists = new uint[3 * cap];
+        for (var i = 0; i < alive; i++) lists[cap + i] = (uint)i;
+        var config = new uint[640 / 4];
+        config[12] = 0u; // pool.x particle base
+        config[13] = cap; // pool.y capacity
+        var counters = new uint[16];
+        counters[0] = alive; // alive_in, ping_pong 0
+
+        IGpuBuffer Upload(string label, ReadOnlySpan<byte> bytes)
+        {
+            var b = session.CreateBuffer(new GpuBufferDescriptor { Label = label, Size = (ulong)bytes.Length, Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst });
+            session.Device.Queue.WriteBuffer(b, 0, bytes);
+            return b;
+        }
+        using var particlesBuf = Upload("particles", MemoryMarshal.AsBytes(particleWords.AsSpan()));
+        using var listsBuf = Upload("lists", MemoryMarshal.AsBytes(lists.AsSpan()));
+        using var configsBuf = Upload("configs", MemoryMarshal.AsBytes(config.AsSpan()));
+        using var countersBuf = Upload("counters", MemoryMarshal.AsBytes(counters.AsSpan()));
+        const int readBytes = (alive + 1) * ParticleBitonicSorter.SortEntryBytes;
+        using var readback = session.CreateBuffer(new GpuBufferDescriptor { Label = "sort-readback", Size = readBytes, Usage = GpuBufferUsage.CopyDst | GpuBufferUsage.MapRead });
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new GpuExtent3D(16, 16),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        var view = new RenderView("v", new RenderPath("test", ["test.sort"]), target);
+        using var graph = new RenderGraph(session, new RenderGraphOptions
+        {
+            Features =
+            [
+                new ActionViewFeature("test.sort", (g, _) =>
+                {
+                    var result = sorter.Encode(
+                        g,
+                        "test.sort.pass",
+                        [new SortBatchSpec([new SortEmitterRef(0, cap)], "byAge", 6, 1)],
+                        new SortCamera((0f, 0f, 0f), (0f, 0f, -1f), false),
+                        new SortGraphHandles(g.ImportBuffer("particles", particlesBuf), g.ImportBuffer("lists", listsBuf), g.ImportBuffer("configs", configsBuf), g.ImportBuffer("counters", countersBuf)))!;
+                    var dst = g.ImportBuffer("sort-rb", readback);
+                    g.CopyPass(
+                        "copy-sort",
+                        new PassDeclaration
+                        {
+                            Reads = [GraphAccess.Read(result.SortEntries, GraphBufferUsage.CopySrc)],
+                            Writes = [GraphAccess.Write(dst, GraphBufferUsage.CopyDst)],
+                        },
+                        (enc, r) => enc.CopyBufferToBuffer(r.Buffer(result.SortEntries), 0, r.Buffer(dst), 0, readBytes));
+                    g.Output(dst);
+                }),
+            ],
+        });
+
+        await sorter.ReadyAsync();
+        graph.Render([view]);
+
+        await readback.MapAsync(GpuMapMode.Read);
+        var entries = MemoryMarshal.Cast<byte, uint>(readback.GetMappedRange(0, readBytes)).ToArray();
+        readback.Unmap();
+        var expected = Enumerable.Range(0, alive).OrderByDescending(i => i * 37 % alive).Select(i => (uint)i).ToArray();
+        var slots = Enumerable.Range(0, alive).Select(i => entries[i * 4 + 1]).ToArray();
+        Assert.Equal(expected, slots);
+        Assert.Equal(0xffffffffu, entries[alive * 4]);
     }
 }
