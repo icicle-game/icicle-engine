@@ -10,7 +10,8 @@ public sealed record CopiedSnippet(
 
 public sealed record PastedSnippet(
     IReadOnlyList<string> Components,
-    IReadOnlyList<string> Unresolved);
+    IReadOnlyList<string> Unresolved,
+    JsonArray Inverse);
 
 /// <summary>Serializes and atomically pastes partial Entity Component snippets (<c>icicle.components@1</c>).</summary>
 public static class ComponentSnippet
@@ -256,6 +257,25 @@ public static class ComponentSnippet
                 vals[0] = full;
             }
 
+            // WorldOps that restore every target's prior values, in the same shape world.apply returns.
+            var inverse = new JsonArray();
+            foreach (var target in targets)
+            {
+                var (arch, _, _) = world.LocateOrThrow(target);
+                var present = new JsonObject();
+                var absent = new List<string>();
+                foreach (var (c, _) in prepared)
+                {
+                    if (!arch.Has(c)) absent.Add(c.Id);
+                    else if (ValueCodec.IsRestorable(c))
+                        present[c.Id] = ValueCodec.EncodeComponent(world, c, world.GetRaw(target, c), static e => ValueCodec.EncodeEntityId(e));
+                }
+                if (absent.Count > 0)
+                    inverse.Add((JsonNode?)new JsonObject { ["op"] = "remove", ["entity"] = ValueCodec.EncodeEntityId(target), ["components"] = JsonUtil.StringArray(absent) });
+                if (present.Count > 0)
+                    inverse.Add((JsonNode?)new JsonObject { ["op"] = "insert", ["entity"] = ValueCodec.EncodeEntityId(target), ["components"] = present, ["restore"] = true });
+            }
+
             for (var t = 0; t < targets.Count; t++)
             {
                 var target = targets[t];
@@ -267,7 +287,7 @@ public static class ComponentSnippet
                 if (toRoot) world.Remove(target, CoreComponents.ChildOf);
             }
 
-            return new PastedSnippet(ids, unresolved);
+            return new PastedSnippet(ids, unresolved, inverse);
         }
         catch (SceneError ex)
         {

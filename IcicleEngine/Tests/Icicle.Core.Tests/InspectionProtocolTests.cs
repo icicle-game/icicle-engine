@@ -454,6 +454,38 @@ public sealed class InspectionProtocolTests
     }
 
     [Fact]
+    public async Task ScenePasteComponentsReturnsInverseThatRestoresTargets()
+    {
+        await using var app = CreateApp(AppMode.Edit, new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>()));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var src = app.World.Spawn(CoreComponents.SceneId.Init("src"), CoreComponents.Transform.Init(("translation", new[] { 5f, 6f, 7f })));
+        var had = app.World.Spawn(CoreComponents.SceneId.Init("had"), CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 3f })));
+        var lacked = app.World.Spawn(CoreComponents.SceneId.Init("lacked"));
+        var before = (await client.WorldHashAsync())!["hash"]!.GetValue<string>();
+
+        var copied = (JsonObject)(await client.CallAsync("scene.copy_components", new JsonObject
+        {
+            ["entity"] = src.Raw,
+            ["components"] = new JsonArray("icicle.Transform"),
+        }))!;
+        var pasted = (JsonObject)(await client.CallAsync("scene.paste_components", new JsonObject
+        {
+            ["entities"] = new JsonArray(had.Raw, lacked.Raw),
+            ["text"] = copied["text"]!.GetValue<string>(),
+        }))!;
+        Assert.Equal([5f, 6f, 7f], (float[])app.World.Get(had, CoreComponents.Transform)!["translation"]!);
+        Assert.Equal([5f, 6f, 7f], (float[])app.World.Get(lacked, CoreComponents.Transform)!["translation"]!);
+
+        var inverse = Assert.IsType<JsonArray>(pasted["inverse"]);
+        await client.ApplyWorldOpsAsync(inverse.DeepClone().AsArray());
+        Assert.Equal(before, (await client.WorldHashAsync())!["hash"]!.GetValue<string>());
+        Assert.Equal([1f, 2f, 3f], (float[])app.World.Get(had, CoreComponents.Transform)!["translation"]!);
+        Assert.Null(app.World.Get(lacked, CoreComponents.Transform));
+    }
+
+    [Fact]
     public async Task CoreBuiltinRpcsSmokeCheckPasses()
     {
         var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>

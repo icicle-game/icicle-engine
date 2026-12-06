@@ -277,9 +277,20 @@ public sealed class InspectorPanelTests
                 {
                     var comp = p!["components"]!.AsArray()[0]!.GetValue<string>();
                     var text = p["text"]!.GetValue<string>();
+                    var inverse = new JsonArray();
                     foreach (var en in p["entities"]!.AsArray())
-                        entityComps[en!.GetValue<string>()][comp] = JsonNode.Parse(text);
-                    return Task.FromResult<JsonNode?>(new JsonObject());
+                    {
+                        var key = en!.GetValue<string>();
+                        inverse.Add((JsonNode?)new JsonObject
+                        {
+                            ["op"] = "insert",
+                            ["entity"] = key,
+                            ["components"] = new JsonObject { [comp] = entityComps[key][comp]!.DeepClone() },
+                            ["restore"] = true,
+                        });
+                        entityComps[key][comp] = JsonNode.Parse(text);
+                    }
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["inverse"] = inverse });
                 }
                 case "world.apply":
                 {
@@ -372,8 +383,15 @@ public sealed class InspectorPanelTests
 
         sel.Set(["e2"], "e2");
         await panel.RefreshAsync();
+        var beforePaste = main.Undo.Position;
         Assert.True((await registry.RunAsync("inspector.paste-component-values", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);
         Assert.Equal(10.0, entityComps["e2"]["icicle.PointLight"]!["intensity"]!.GetValue<double>());
+        // The paste is an undo step: the Undo Position moves (so the Scene reads dirty) and undo restores the old value.
+        Assert.NotEqual(beforePaste, main.Undo.Position);
+        Assert.NotNull(await main.Undo.UndoAsync());
+        Assert.Equal(20.0, entityComps["e2"]["icicle.PointLight"]!["intensity"]!.GetValue<double>());
+        Assert.Equal(beforePaste, main.Undo.Position);
+        Assert.True((await registry.RunAsync("inspector.paste-component-values", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);
 
         await panel.RefreshAsync();
         Assert.True((await registry.RunAsync("inspector.reset-component", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);

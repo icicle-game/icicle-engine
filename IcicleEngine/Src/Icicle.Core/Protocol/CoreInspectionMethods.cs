@@ -1728,7 +1728,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition ScenePasteComponents => InspectionMethodDefinition.DefineSync(
         "scene.paste_components",
-        "Atomically pastes a Component Snippet onto one or more target Entities.",
+        "Atomically pastes a Component Snippet onto one or more target Entities and returns inverse ops for undo/redo.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -1750,6 +1750,7 @@ public static class CoreInspectionMethods
             {
                 ["components"] = JsonUtil.StringArray(pasted.Components),
                 ["unresolved"] = JsonUtil.StringArray(pasted.Unresolved),
+                ["inverse"] = pasted.Inverse,
                 ["cursor"] = ChangeFeed.For(ctx.App.World).Cursor,
             };
         });
