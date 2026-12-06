@@ -309,6 +309,20 @@ public sealed class IoTests : IDisposable
         Assert.Equal([("a.scene", "aaaa1aaaaa"), ("c.scene", "cccc1aaaaa")], found);
     }
 
+    [Fact]
+    public async Task AssetIdScannerStaysLinearOnLongCrlfCommentHeadersWithoutId()
+    {
+        var dir = CreateTempDir("icicle-io-scan-crlf-");
+        var comments = string.Concat(Enumerable.Repeat("# c\r\n", 40));
+        var body = string.Concat(Enumerable.Repeat("a = 1\r\n", AssetId.HeadBytes / 7));
+        await File.WriteAllTextAsync(Path.Combine(dir, "a.scene"), $"{comments}[x]\r\n{body}");
+
+        var found = await Task.Run(() => new AssetIdScanner(dir).Scan([".scene"]))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(found);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 2000)
     {
         var deadline = Environment.TickCount64 + timeoutMs;

@@ -97,6 +97,19 @@ public sealed class AssetAndSceneTests
     }
 
     [Fact]
+    public async Task AssetIdHeaderParsingStaysLinearOnLongCrlfCommentHeaders()
+    {
+        var comments = string.Concat(Enumerable.Repeat("# c\r\n", 40));
+        var withoutId = comments + "[x]\r\na = 1\r\n";
+        var withId = comments + "id = \"hac6k7xyb3\"\r\n[x]\r\n";
+
+        var ids = await Task.Run(() => (AssetId.AssetIdOf(withoutId), AssetId.AssetIdOf(withId)))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal((null, "hac6k7xyb3"), ids);
+    }
+
+    [Fact]
     public void AssetPathAndReferenceCanonicalizeAndRewriteInPlacePreservingComments()
     {
         Assert.Equal("assets/hero.scene#root", AssetPath.Normalize("./assets//hero.scene#root"));

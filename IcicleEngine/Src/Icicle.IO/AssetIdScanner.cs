@@ -34,7 +34,7 @@ public sealed partial class AssetIdScanner
         _dirs = dirs ?? [string.Empty];
     }
 
-    [GeneratedRegex(@"^\uFEFF?(?:[ \t]*(?:#[^\n]*)?\r?\n)*[^\n]*$")]
+    [GeneratedRegex(@"^\uFEFF?(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*[^\n]*$")]
     private static partial Regex EndsInCommentOrPartialFirstLineRegex();
 
     /// <summary>
