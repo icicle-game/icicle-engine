@@ -339,14 +339,19 @@ void cbCursorPos(GLFWwindow* win, double xpos, double ypos) {
 enum class WindowDragMode { Move, NW, N, NE, E, SE, S, SW, W };
 
 #if defined(_WIN32)
-/** An edge resize under way: the window and cursor where it began, in physical pixels. */
-struct WindowResizeDrag {
+/** A non-modal move or edge resize under way: the window and cursor where it began, in physical pixels. */
+struct WindowDrag {
   std::string windowId;
   WindowDragMode mode;
   RECT start{};
   POINT cursor{};
 };
-std::optional<WindowResizeDrag> g_resizeDrag;
+std::optional<WindowDrag> g_windowDrag;
+
+bool isPrimaryMouseDown() {
+  const int vk = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+  return (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
 #endif
 
 void cbMouseButton(GLFWwindow* win, int button, int action, int mods) {
@@ -358,8 +363,8 @@ void cbMouseButton(GLFWwindow* win, int button, int action, int mods) {
       rec->buttonMask &= ~bit;
     }
 #if defined(_WIN32)
-    // The press that began the resize was cancelled, so its release says nothing either.
-    if (action == GLFW_RELEASE && button == GLFW_MOUSE_BUTTON_LEFT && g_resizeDrag) return;
+    // The press that began the drag was cancelled, so its release says nothing either.
+    if (action == GLFW_RELEASE && button == GLFW_MOUSE_BUTTON_LEFT && g_windowDrag) return;
 #endif
     HostInputEventData e{};
     e.kind = "pointer";
@@ -659,6 +664,11 @@ bool destroyDesktopWindow(const std::string& windowId) {
     it->second.xim = nullptr;
   }
 #endif
+#if defined(_WIN32)
+  if (g_windowDrag && g_windowDrag->windowId == windowId) {
+    g_windowDrag.reset();
+  }
+#endif
   if (it->second.handle) {
     glfwDestroyWindow(it->second.handle);
     it->second.handle = nullptr;
@@ -765,38 +775,48 @@ bool getDesktopWindowState(const std::string& windowId, WindowState& out) {
 }
 
 #if defined(_WIN32)
-/** Follows the cursor with the dragged edges, and ends once the button is released. */
-void updateResizeDrag() {
-  if (!g_resizeDrag) return;
-  const auto& d = *g_resizeDrag;
+/** Follows the cursor for non-modal frameless window move or edge resize until the primary button is released. */
+void updateWindowDrag() {
+  if (!g_windowDrag) return;
+  const auto& d = *g_windowDrag;
   auto it = g_windowsById.find(d.windowId);
   GLFWwindow* win = it != g_windowsById.end() ? it->second.handle : nullptr;
   POINT at{};
   if (!win || !GetCursorPos(&at)) {
-    g_resizeDrag.reset();
+    g_windowDrag.reset();
     return;
   }
-  float scale = 1.0f;
-  glfwGetWindowContentScale(win, &scale, nullptr);
-  const LONG minW = static_cast<LONG>(320 * scale);
-  const LONG minH = static_cast<LONG>(240 * scale);
   const LONG dx = at.x - d.cursor.x;
   const LONG dy = at.y - d.cursor.y;
+  HWND hwnd = glfwGetWin32Window(win);
   using M = WindowDragMode;
   const M m = d.mode;
-  RECT r = d.start;
-  if (m == M::W || m == M::NW || m == M::SW) r.left = std::min(r.left + dx, r.right - minW);
-  if (m == M::E || m == M::NE || m == M::SE) r.right = std::max(r.right + dx, r.left + minW);
-  if (m == M::N || m == M::NW || m == M::NE) r.top = std::min(r.top + dy, r.bottom - minH);
-  if (m == M::S || m == M::SW || m == M::SE) r.bottom = std::max(r.bottom + dy, r.top + minH);
-  HWND hwnd = glfwGetWin32Window(win);
-  RECT now{};
-  GetWindowRect(hwnd, &now);
-  if (!EqualRect(&now, &r)) {
-    SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+  if (m == M::Move) {
+    const LONG nx = d.start.left + dx;
+    const LONG ny = d.start.top + dy;
+    RECT now{};
+    GetWindowRect(hwnd, &now);
+    if (now.left != nx || now.top != ny) {
+      SetWindowPos(hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+  } else {
+    float scale = 1.0f;
+    glfwGetWindowContentScale(win, &scale, nullptr);
+    const LONG minW = static_cast<LONG>(320 * scale);
+    const LONG minH = static_cast<LONG>(240 * scale);
+    RECT r = d.start;
+    if (m == M::W || m == M::NW || m == M::SW) r.left = std::min(r.left + dx, r.right - minW);
+    if (m == M::E || m == M::NE || m == M::SE) r.right = std::max(r.right + dx, r.left + minW);
+    if (m == M::N || m == M::NW || m == M::NE) r.top = std::min(r.top + dy, r.bottom - minH);
+    if (m == M::S || m == M::SW || m == M::SE) r.bottom = std::max(r.bottom + dy, r.top + minH);
+    RECT now{};
+    GetWindowRect(hwnd, &now);
+    if (!EqualRect(&now, &r)) {
+      SetWindowPos(hwnd, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                   SWP_NOZORDER | SWP_NOACTIVATE);
+    }
   }
-  if (glfwGetMouseButton(win, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) g_resizeDrag.reset();
+  if (!isPrimaryMouseDown()) g_windowDrag.reset();
 }
 #endif
 
@@ -877,25 +897,33 @@ bool startDesktopWindowDrag(const std::string& windowId, const std::string& mode
   return false;
 #elif defined(_WIN32)
   HWND hwnd = glfwGetWin32Window(it->second.handle);
-  if (!hwnd) return false;
-  if (parsed != WindowDragMode::Move) {
-    // Windows refuses SC_SIZE for a window without WS_THICKFRAME, and its modal loop would stop
-    // rendering, so the poll resizes the window itself while the button is held.
-    if (IsZoomed(hwnd) || glfwGetMouseButton(it->second.handle, GLFW_MOUSE_BUTTON_LEFT) != GLFW_PRESS) {
-      return false;
-    }
-    WindowResizeDrag drag{windowId, parsed};
-    GetWindowRect(hwnd, &drag.start);
-    GetCursorPos(&drag.cursor);
-    emitPointerCancel();
-    g_resizeDrag = drag;
-    return true;
-  }
+  if (!hwnd || !isPrimaryMouseDown()) return false;
   POINT pt{};
-  GetCursorPos(&pt);
-  emitPointerCancel();
+  if (!GetCursorPos(&pt)) return false;
+  if (parsed != WindowDragMode::Move) {
+    if (IsZoomed(hwnd)) return false;
+  } else if (IsZoomed(hwnd)) {
+    RECT maxRect{};
+    GetWindowRect(hwnd, &maxRect);
+    const LONG maxW = std::max<LONG>(1, maxRect.right - maxRect.left);
+    const double ratio = std::clamp(static_cast<double>(pt.x - maxRect.left) / static_cast<double>(maxW), 0.0, 1.0);
+    glfwRestoreWindow(it->second.handle);
+    RECT restored{};
+    GetWindowRect(hwnd, &restored);
+    const LONG w = std::max<LONG>(1, restored.right - restored.left);
+    const LONG h = std::max<LONG>(1, restored.bottom - restored.top);
+    const LONG nx = pt.x - static_cast<LONG>(ratio * static_cast<double>(w));
+    const LONG ny = pt.y - std::clamp<LONG>(pt.y - maxRect.top, 0, h / 4);
+    SetWindowPos(hwnd, nullptr, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+  }
+  // Drive frameless move and resize non-modally from pollDesktopEvents() so Windows WS_POPUP
+  // windows drag reliably after async RPC dispatch without stalling the render loop.
+  WindowDrag drag{windowId, parsed};
+  GetWindowRect(hwnd, &drag.start);
+  drag.cursor = pt;
   ReleaseCapture();
-  SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, MAKELPARAM(pt.x, pt.y));
+  emitPointerCancel();
+  g_windowDrag = drag;
   return true;
 #else
   (void)parsed;
@@ -922,7 +950,7 @@ PollEventsResult pollDesktopEvents() {
   if (g_glfwInitialized) {
     glfwPollEvents();
 #if defined(_WIN32)
-    updateResizeDrag();
+    updateWindowDrag();
 #endif
   }
   PollEventsResult out = std::move(g_pendingPoll);

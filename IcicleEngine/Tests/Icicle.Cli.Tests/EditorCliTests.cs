@@ -200,6 +200,56 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
+    public async Task HostWindowAndWindowControlAcceptEditorPayloadsWithoutAppIdOrWindow()
+    {
+        var actions = new List<string>();
+        var nw = new NativeWindowBridge
+        {
+            Window = _ => ValueTask.FromResult<JsonNode?>(new JsonObject
+            {
+                ["width"] = 1280.0,
+                ["height"] = 720.0,
+                ["scaleFactor"] = 1.0,
+                ["maximized"] = false,
+                ["minimized"] = false,
+                ["fullscreen"] = false,
+                ["focused"] = true,
+            }),
+            WindowControl = p =>
+            {
+                actions.Add(p["action"]!.GetValue<string>());
+                return ValueTask.FromResult<JsonNode?>(new JsonObject { ["done"] = true });
+            },
+            SetInputFocus = _ => ValueTask.FromResult<JsonNode?>(null),
+        };
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Paused = true,
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            NativeWindow = nw,
+            Launch = new AppLaunchInputs { GamePath = null },
+        });
+
+        var client = new ProtocolClient(host.Connect("main"));
+        // Exact payloads sent by EditorPlugin.ReadWindowAsync, HandleWindowControl, app.quit, and GameViewPanel.
+        var win = (await client.CallAsync("host.window", new JsonObject()))!.AsObject();
+        Assert.False(win["maximized"]!.GetValue<bool>());
+
+        var moved = (await client.CallAsync("host.window_control", new JsonObject { ["action"] = "start_move" }))!.AsObject();
+        Assert.True(moved["done"]!.GetValue<bool>());
+
+        var resized = (await client.CallAsync("host.window_control", new JsonObject { ["action"] = "start_resize", ["edge"] = "se" }))!.AsObject();
+        Assert.True(resized["done"]!.GetValue<bool>());
+
+        // Explicit appId/window callers remain accepted; missing action still fails closed.
+        await client.CallAsync("host.window_control", new JsonObject { ["appId"] = "main", ["window"] = "main", ["action"] = "minimize" });
+        await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("host.window_control", new JsonObject()));
+        Assert.Equal(["start_move", "start_resize", "minimize"], actions);
+    }
+
+    [Fact]
     public async Task EditorServeExposesEditorAndMainRpcsWith201CommandsAndCleansEndpointOnClose()
     {
         var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");
