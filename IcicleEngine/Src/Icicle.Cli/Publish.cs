@@ -7,6 +7,7 @@ using System.Xml;
 using System.Xml.Linq;
 using Icicle.Core;
 using Icicle.Host.Native;
+using Icicle.Native;
 
 namespace Icicle.Cli;
 
@@ -218,7 +219,7 @@ public static partial class Publish
         string? nativeBuildDir = null,
         bool includePhysics = false)
     {
-        var specs = new List<(string BaseName, string? EnvVar)>(4)
+        var specs = new List<(string BaseName, string EnvVar)>(4)
         {
             ("wgpu_native", "ICICLE_WGPU_NATIVE_LIB"),
             ("icicle_desktop", "ICICLE_DESKTOP_ADDON"),
@@ -235,13 +236,10 @@ public static partial class Publish
         }
 
         AddDir(nativeBuildDir);
-        foreach (var (_, env) in specs)
-        {
-            if (env is null) continue;
-            var val = Environment.GetEnvironmentVariable(env);
-            if (!string.IsNullOrEmpty(val) && File.Exists(val))
-                AddDir(Path.GetDirectoryName(Path.GetFullPath(val)));
-        }
+        // A set override that names no file throws rather than letting another copy be packaged.
+        var envPaths = specs.Select(s => NativeLibSearch.EnvOverridePath(s.BaseName, s.EnvVar) is { } p ? Path.GetFullPath(p) : null).ToArray();
+        foreach (var envPath in envPaths)
+            AddDir(Path.GetDirectoryName(envPath));
         if (!string.IsNullOrEmpty(repoRoot))
         {
             AddDir(Path.Combine(repoRoot, "Native", "Build"));
@@ -251,16 +249,10 @@ public static partial class Publish
 
         var found = new List<NamedArtifact>(specs.Count);
         var missing = new List<string>();
-        foreach (var (baseName, envVar) in specs)
+        for (var i = 0; i < specs.Count; i++)
         {
-            var fileName = SharedLibFileName(baseName);
-            string? resolved = null;
-            if (envVar is not null)
-            {
-                var fromEnv = Environment.GetEnvironmentVariable(envVar);
-                if (!string.IsNullOrEmpty(fromEnv) && File.Exists(fromEnv))
-                    resolved = Path.GetFullPath(fromEnv);
-            }
+            var fileName = SharedLibFileName(specs[i].BaseName);
+            var resolved = envPaths[i];
             if (resolved is null)
             {
                 foreach (var dir in searchDirs)
