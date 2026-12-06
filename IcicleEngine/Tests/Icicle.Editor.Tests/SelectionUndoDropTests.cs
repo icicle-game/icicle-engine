@@ -339,6 +339,38 @@ public sealed class SelectionUndoDropTests
     }
 
     [Fact]
+    public void GestureEndedFromAHandlerWithoutAContextPushesInTheNextPumpDrain()
+    {
+        var pump = new EditorTaskPump();
+        var stack = new UndoStack(
+            static ops => Task.FromResult<IReadOnlyList<JsonObject>>(ops),
+            new SelectionModel(),
+            post: pump.Post);
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var prev = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try
+        {
+            var drag = stack.Begin(static _ => "Drag");
+            drag.Record(UndoWrite.FromInverse([new JsonObject { ["op"] = "despawn", ["entity"] = "dragged" }]));
+            drag.End(write.Task);
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(prev);
+        }
+
+        var completer = new Thread(() => write.SetResult());
+        completer.Start();
+        completer.Join();
+        Assert.True(SpinWait.SpinUntil(() => pump.PendingContinuations > 0 || stack.Depth > 0, 5000));
+        Assert.Equal(0, stack.Depth);
+
+        pump.Drain();
+        Assert.Equal(1, stack.Depth);
+    }
+
+    [Fact]
     public async Task RepeatedPreviewWritesWithoutExpectKeepOnlyTheOldestInverse()
     {
         var selection = new SelectionModel();

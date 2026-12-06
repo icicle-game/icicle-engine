@@ -1063,7 +1063,8 @@ public static class EditorPlugin
                     if (from is not null)
                         HandleAppRenamed(session!, s => SelectionOps.WithRenamed(s, eid => EntityIndex.IdIn(eid, from, to), StringComparer.Ordinal));
                     Rebuild();
-                }));
+                },
+                Post: _pump.Post));
             session.OnReplaced(() =>
             {
                 _pump.RunBackground(CancelGesturesAsync, "gestures.cancel");

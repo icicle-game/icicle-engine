@@ -152,15 +152,19 @@ public sealed partial class UndoStack
     private int _era;
     private Task _queue = Task.CompletedTask;
     private bool _stepping;
+    private readonly Action<Action>? _post;
 
+    /// <param name="post">Runs a callback on the frame thread; groups closed after an awaited write are pushed through it.</param>
     public UndoStack(
         Func<IReadOnlyList<JsonObject>, Task<IReadOnlyList<JsonObject>>> apply,
         ISelectionStore selection,
-        UndoStack? files = null)
+        UndoStack? files = null,
+        Action<Action>? post = null)
     {
         _apply = apply ?? throw new ArgumentNullException(nameof(apply));
         _selection = selection ?? throw new ArgumentNullException(nameof(selection));
         _files = files;
+        _post = post;
     }
 
     public bool CanUndo => _undos.Count > 0;
@@ -219,11 +223,10 @@ public sealed partial class UndoStack
             if (began != _era) return;
             if (_stepping)
             {
-                EditorAsync.Track(SerialAsync(() =>
+                EditorAsync.Track(SerialAsync(() => OnFrameThread(() =>
                 {
                     if (began == _era) Push(group);
-                    return Task.CompletedTask;
-                }), "undo.push_gesture");
+                })), "undo.push_gesture");
             }
             else
             {
@@ -257,11 +260,11 @@ public sealed partial class UndoStack
                     Close();
                     return;
                 }
-                // Queued so a step requested after End undoes this group; awaiting resumes on the frame thread.
+                // Queued so a step requested after End undoes this group; the group closes on the frame thread.
                 EditorAsync.Track(SerialAsync(async () =>
                 {
                     await last.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
-                    Close();
+                    await OnFrameThread(Close);
                 }), "undo.close_gesture");
             },
             cancel: async () =>
@@ -294,7 +297,10 @@ public sealed partial class UndoStack
                     catch (Exception ex)
                     {
                         EditorAsync.ReportIfUnexpected("undo.cancel_revert", ex);
-                        if (began == _era) Push(group);
+                        await OnFrameThread(() =>
+                        {
+                            if (began == _era) Push(group);
+                        });
                     }
                 });
             });
@@ -504,6 +510,30 @@ public sealed partial class UndoStack
     {
         if (!next.SequenceEquals(_selection.Current, StringComparer.Ordinal))
             _selection.Set(next);
+    }
+
+    // Completes once the action ran, so later queued steps stay behind it.
+    private Task OnFrameThread(Action action)
+    {
+        if (_post is null)
+        {
+            action();
+            return Task.CompletedTask;
+        }
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _post(() =>
+        {
+            try
+            {
+                action();
+                done.SetResult();
+            }
+            catch (Exception ex)
+            {
+                done.SetException(ex);
+            }
+        });
+        return done.Task;
     }
 
     private Task<T> SerialAsync<T>(Func<Task<T>> run)
