@@ -573,12 +573,7 @@ public sealed class AssetAndSceneTests
             for (var i = 0; i < 8; i++) app.Step(1.0 / 60.0);
             Assert.Equal(AssetState.Ready, app.Assets.GetState(new AssetHandle(prefab)));
 
-            long StepAlloc()
-            {
-                var before = GC.GetAllocatedBytesForCurrentThread();
-                app.Step(1.0 / 60.0);
-                return GC.GetAllocatedBytesForCurrentThread() - before;
-            }
+            long StepAlloc() => Allocations.Measure(() => app.Step(1.0 / 60.0));
 
             var withoutInstances = StepAlloc();
             for (var i = 0; i < 1000; i++)

@@ -657,13 +657,14 @@ public sealed class UiTreeTests
         Assert.Equal(2, builds);
 
         // Verify zero path-string allocations while structurally diffing equal trees.
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 20; i++)
+        var allocated = Allocations.Measure(() =>
         {
-            tree.Invalidate();
-            tree.Build();
-        }
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            for (var i = 0; i < 20; i++)
+            {
+                tree.Invalidate();
+                tree.Build();
+            }
+        });
         Assert.True(allocated < 4096, $"Expected minimal allocations for 20 equal boundary diffs, got {allocated} bytes.");
 
         // Stale nested property still reports the exact dotted path.
@@ -753,10 +754,13 @@ public sealed class UiTreeTests
         tree.Paint(list, new UiPaintTarget(400, 400, 1.0, atlas, Clear: new UiColor(0, 0, 0, 1)));
         Assert.True(list.Clips.Length > 0, "Expected single-line TextInput to register its own clip.");
 
-        // Repaint with a changed clear color so PaintInto runs without triggering layout.
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        tree.Paint(list, new UiPaintTarget(400, 400, 1.0, atlas, Clear: new UiColor(0.05, 0.05, 0.05, 1)));
-        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        // Repaint with a different clear color each run so PaintInto runs without triggering layout.
+        var repaint = 0;
+        var alloc = Allocations.Measure(() =>
+        {
+            var c = 0.05 + 0.01 * ++repaint;
+            tree.Paint(list, new UiPaintTarget(400, 400, 1.0, atlas, Clear: new UiColor(c, c, c, 1)));
+        });
         Assert.True(alloc < 8192, $"Expected low per-paint allocations without style clones/closures/gradient copies, got {alloc} bytes.");
     }
 

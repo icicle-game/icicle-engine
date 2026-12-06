@@ -440,13 +440,14 @@ public sealed class CommandsWhenKeymapTests
         Assert.True(WhenClause.Holds("focusedPanel == 'none' && playState == 'stopped' && viewportTool == 'move'", in defaults));
 
         // Zero heap allocations when evaluating cached compiled clauses over struct snapshot.
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 100; i++)
+        var allocated = Allocations.Measure(() =>
         {
-            foreach (var src in clauses)
-                _ = WhenClause.Holds(src, in snap);
-        }
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            for (var i = 0; i < 100; i++)
+            {
+                foreach (var src in clauses)
+                    _ = WhenClause.Holds(src, in snap);
+            }
+        });
         Assert.Equal(0L, allocated);
     }
 }

@@ -180,10 +180,12 @@ public sealed class RenderUnitTests
         BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)header.Length);
         header.CopyTo(bytes.AsSpan(4));
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var mesh = Record.Exception(() => BakedMeshCodec.Decode(bytes));
-        var page = Record.Exception(() => BakedMeshCodec.DecodePage(bytes));
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Exception? mesh = null, page = null;
+        var allocated = Allocations.Measure(() =>
+        {
+            mesh = Record.Exception(() => BakedMeshCodec.Decode(bytes));
+            page = Record.Exception(() => BakedMeshCodec.DecodePage(bytes));
+        });
 
         Assert.True(allocated < 1 << 20, $"allocated {allocated} bytes");
         Assert.IsType<InvalidDataException>(mesh);

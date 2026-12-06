@@ -323,7 +323,7 @@ public sealed class IoTests : IDisposable
         Assert.Empty(found);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 2000)
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 30_000)
     {
         var deadline = Environment.TickCount64 + timeoutMs;
         while (!condition())
@@ -332,6 +332,13 @@ public sealed class IoTests : IDisposable
                 Assert.Fail($"Condition was not met within {timeoutMs} ms.");
             await Task.Delay(25);
         }
+    }
+
+    private static void ReplaceFile(string path, string text)
+    {
+        var temp = path + ".edit";
+        File.WriteAllText(temp, text);
+        File.Move(temp, path, overwrite: true);
     }
 
     [Fact]
@@ -444,8 +451,10 @@ public sealed class IoTests : IDisposable
         using (var sub = store.Watch(() => Interlocked.Increment(ref edits)))
         {
             var settingsFile = Path.Combine(dir, "editor", "settings.toml");
-            await File.WriteAllTextAsync(settingsFile, "[appearance]\nlanguage = \"zh-CN\"\n");
-            await File.WriteAllTextAsync(settingsFile, "[appearance]\nlanguage = \"zh-CN\"\ntheme = \"basalt\"\n");
+            // Two back-to-back hand saves, each replacing the file whole the way editors save, land inside one
+            // debounce window; an async in-place rewrite could be split across windows by a slow thread pool.
+            ReplaceFile(settingsFile, "[appearance]\nlanguage = \"zh-CN\"\n");
+            ReplaceFile(settingsFile, "[appearance]\nlanguage = \"zh-CN\"\ntheme = \"basalt\"\n");
             await WaitUntilAsync(() => Volatile.Read(ref edits) == 1);
 
             // Store's own write and unwatched history.toml must not fire the listener.

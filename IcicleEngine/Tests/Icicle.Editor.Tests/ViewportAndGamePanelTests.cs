@@ -535,9 +535,10 @@ public sealed class ViewportAndGamePanelTests
             sel.Set(Enumerable.Range(1, selected).Select(static i => $"#{i}"), "#1");
             // Warm-up absorbs the one-time work a selection change triggers (gizmo target read, volume poll).
             for (var i = 0; i < 100; i++) panel.Frame(0.0, 100.0);
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            for (var i = 0; i < 100; i++) panel.Frame(0.0, 100.0);
-            return GC.GetAllocatedBytesForCurrentThread() - before;
+            return Allocations.Measure(() =>
+            {
+                for (var i = 0; i < 100; i++) panel.Frame(0.0, 100.0);
+            });
         }
 
         var one = AllocatedOver100Frames(1);

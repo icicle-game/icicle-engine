@@ -911,12 +911,13 @@ public sealed class UiRendererGpuTests
             graph.Render([rvB]);
 
             // 8 frames alternating clear rect (128 KB changed instance stream each => >1 MB if copied with ToArray()).
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            for (var f = 0; f < 8; f++)
+            var alloc = Allocations.Measure(() =>
             {
-                graph.Render([(f & 1) == 0 ? rvA : rvB]);
-            }
-            var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+                for (var f = 0; f < 8; f++)
+                {
+                    graph.Render([(f & 1) == 0 ? rvA : rvB]);
+                }
+            });
             Assert.True(alloc < 400_000, $"Expected reused upload backing arrays without per-frame LOH ToArray copies, got {alloc} bytes.");
 
             // Same-size content update (green -> red -> green) uploads updated instance data.

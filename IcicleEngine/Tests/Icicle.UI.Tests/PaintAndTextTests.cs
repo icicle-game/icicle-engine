@@ -333,11 +333,9 @@ public sealed class PaintAndTextTests
         Assert.Equal(textB, textA);
         Assert.Equal(textB.GetHashCode(), textA.GetHashCode());
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var hit = UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "en-US");
-        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        TextLayout? hit = null;
+        Assert.Equal(0, Allocations.Measure(() => hit = UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "en-US")));
         Assert.Same(first, hit);
-        Assert.Equal(0, alloc);
 
         // With-copy must never serve the source instance's cached layout.
         var copy = textA with { Text = "Different text" };
@@ -352,10 +350,9 @@ public sealed class PaintAndTextTests
         Assert.NotSame(zh, UiText.LayoutUiText(otherEngine, textA, maxWidth: 80, locale: "zh-CN"));
 
         var zero = UiText.LayoutUiText(engine, textA, maxWidth: 0.0, locale: "en-US");
-        var zeroBefore = GC.GetAllocatedBytesForCurrentThread();
-        var negZero = UiText.LayoutUiText(engine, textA, maxWidth: -0.0, locale: "en-US");
+        TextLayout? negZero = null;
+        Assert.Equal(0, Allocations.Measure(() => negZero = UiText.LayoutUiText(engine, textA, maxWidth: -0.0, locale: "en-US")));
         Assert.Same(zero, negZero);
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - zeroBefore);
 
         var beforeReg = UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "en-US");
         engine.RegisterFace(BundledFonts.ReadBytes("Inter.ttf"), "ui", Hinting.Light);

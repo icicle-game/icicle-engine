@@ -1312,10 +1312,11 @@ public sealed class BrowserHostTests
         };
         var compute = new GpuComputePassDescriptor { Label = "cull" };
         const int Passes = 100;
-        // A previous frame grows the pooled command stream so the measured frame never resizes it.
+        const int Runs = 5;
+        // A previous frame grows the pooled command stream so the warm-up and measured runs never resize it.
         using (var warm = device.CreateCommandEncoder())
         {
-            for (var i = 0; i < Passes; i++)
+            for (var i = 0; i < Passes * (Runs + 1); i++)
             {
                 warm.BeginRenderPass(descriptor).End();
                 warm.BeginComputePass(compute).End();
@@ -1324,13 +1325,14 @@ public sealed class BrowserHostTests
         }
 
         using var encoder = device.CreateCommandEncoder();
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < Passes; i++)
+        var perPassPair = Allocations.Measure(() =>
         {
-            encoder.BeginRenderPass(descriptor).End();
-            encoder.BeginComputePass(compute).End();
-        }
-        var perPassPair = (GC.GetAllocatedBytesForCurrentThread() - before) / Passes;
+            for (var i = 0; i < Passes; i++)
+            {
+                encoder.BeginRenderPass(descriptor).End();
+                encoder.BeginComputePass(compute).End();
+            }
+        }, Runs) / Passes;
 
         // Two small pass-encoder objects; descriptors go straight into the command stream.
         Assert.True(perPassPair < 200, $"Allocated {perPassPair} bytes per render+compute pass pair.");

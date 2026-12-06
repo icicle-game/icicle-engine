@@ -460,9 +460,10 @@ public sealed class DesktopHostTests
         Assert.Single(win.Input.Drain().OfType<GamepadInputEvent>());
         for (var i = 0; i < 10; i++) Assert.Empty(win.Input.Drain());
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++) win.Input.Drain();
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        var allocated = Allocations.Measure(() =>
+        {
+            for (var i = 0; i < 1000; i++) win.Input.Drain();
+        });
 
         Assert.True(allocated < 1024, $"1000 steady gamepad polls allocated {allocated} bytes.");
     }

@@ -439,9 +439,10 @@ public sealed class InspectorPanelTests
         await panel.RefreshAsync();
         for (var i = 0; i < 3; i++) panel.Frame();
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 100; i++) panel.Frame();
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        var allocated = Allocations.Measure(() =>
+        {
+            for (var i = 0; i < 100; i++) panel.Frame();
+        });
 
         Assert.True(allocated < 64 * 1024, $"100 frames allocated {allocated} bytes");
     }

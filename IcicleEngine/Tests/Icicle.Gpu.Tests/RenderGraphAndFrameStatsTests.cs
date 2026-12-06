@@ -199,10 +199,13 @@ public sealed class RenderGraphAndFrameStatsTests
         graph.Render([new RenderView("main", new RenderPath("default", ["draw"]), target)]);
 
         Assert.Equal(3, graph.Snapshot().Passes.Sum(p => p.Draws));
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var draws = graph.DrawCount;
-        var pending = session.Pipelines.HasPending;
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+        var draws = 0;
+        var pending = true;
+        Assert.Equal(0L, Allocations.Measure(() =>
+        {
+            draws = graph.DrawCount;
+            pending = session.Pipelines.HasPending;
+        }));
         Assert.Equal(3, draws);
         Assert.False(pending);
     }

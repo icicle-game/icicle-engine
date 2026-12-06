@@ -547,9 +547,9 @@ public sealed class LayoutTests
         _ = Layout.ComputeLayout(wrapRoot, 100, 1000);
         _ = Layout.ComputeLayout(wrapRoot, 100, 1001);
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        _ = Layout.ComputeLayout(wrapRoot, 100, 1002);
-        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        // A new viewport height each run defeats the layout cache so every run lays out again.
+        var height = 1001;
+        var alloc = Allocations.Measure(() => Layout.ComputeLayout(wrapRoot, 100, ++height));
         Assert.True(alloc < 6000, $"Expected pooled FlexItem/line slices with minimal allocation, got {alloc} bytes.");
     }
 }
