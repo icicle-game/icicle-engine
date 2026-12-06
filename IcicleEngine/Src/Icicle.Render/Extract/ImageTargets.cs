@@ -16,6 +16,7 @@ public static class ImageTargets
         public void Setup(IGraphBuilder graph, ViewContext view)
         {
             var pages = getPages();
+            pages.MarkRenderTargetsWritten();
             var into = graph.ImportTexture("pages", pages.RenderTargetTexture);
             var layer = view.Options.TryGetValue("layer", out var raw) && raw is int l ? (uint)l : 0u;
             graph.CopyPass(

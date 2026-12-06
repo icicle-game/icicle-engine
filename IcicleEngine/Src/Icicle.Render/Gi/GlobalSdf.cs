@@ -241,6 +241,9 @@ var<workgroup> batch_count: atomic<u32>;
     private (float X, float Y, float Z) _cameraPos;
     private (float X, float Y, float Z) _cameraForward;
     private float[] _cascadeRadii;
+    private readonly byte[] _uniforms = new byte[UniformBytes];
+    private readonly byte[] _builtUniforms = new byte[UniformBytes];
+    private (int, int, int, int, int, IGpuBuffer, IGpuBuffer, IGpuComputePipeline)? _builtInputs;
 
     public int CascadeCount { get; private set; }
     public int Resolution { get; private set; }
@@ -385,12 +388,13 @@ var<workgroup> batch_count: atomic<u32>;
             _instancesTexture.Destroy();
             _instancesTexture.Dispose();
             CreateVolumes();
+            _builtInputs = null;
         }
     }
 
     private void WriteUniforms()
     {
-        Span<byte> bytes = stackalloc byte[UniformBytes];
+        var bytes = _uniforms.AsSpan();
         var u32 = MemoryMarshal.Cast<byte, uint>(bytes);
         var f32 = MemoryMarshal.Cast<byte, float>(bytes);
         u32[0] = (uint)CascadeCount;
@@ -421,7 +425,8 @@ var<workgroup> batch_count: atomic<u32>;
         if (_injectPipe.Pipeline is null) return default;
         WriteUniforms();
         var uniforms = graph.ImportBuffer(PublishedResources.GlobalSdfUniforms, _uniformBuffer);
-        var instBuf = graph.ImportBuffer("icicle.gi.instances", _instances.Upload(_session));
+        var instGpu = _instances.Upload(_session);
+        var instBuf = graph.ImportBuffer("icicle.gi.instances", instGpu);
         var sdfPoolBuf = graph.ImportBuffer("icicle.gi.meshSdf", _meshSdf.Buffer);
         var giMatBuf = graph.ImportBuffer("icicle.gi.materials", _materials.GiMaterials.Upload(_session));
         var texTableBuf = graph.ImportBuffer("icicle.gi.texturePages", _textures.Upload(_session));
@@ -433,49 +438,57 @@ var<workgroup> batch_count: atomic<u32>;
         var gyz = (uint)((Resolution + 3) / 4);
         var device = _session.Device;
 
-        graph.ComputePass(
-            "gi.global_sdf",
-            new PassDeclaration
-            {
-                Reads =
-                [
-                    GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
-                    GraphAccess.Read(instBuf, GraphBufferUsage.Storage),
-                    GraphAccess.Read(sdfPoolBuf, GraphBufferUsage.Storage),
-                    GraphAccess.Read(giMatBuf, GraphBufferUsage.Storage),
-                    GraphAccess.Read(texTableBuf, GraphBufferUsage.Storage),
-                ],
-                Writes =
-                [
-                    GraphAccess.Write(sdfTex, GraphTextureUsage.Storage),
-                    GraphAccess.Write(surfTex, GraphTextureUsage.Storage),
-                    GraphAccess.Write(instTex, GraphTextureUsage.Storage),
-                ],
-            },
-            (pass, r) =>
-            {
-                var pipe = _injectPipe.Pipeline;
-                if (pipe is null) return;
-                var g0 = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
+        // The volumes depend only on these inputs; while none changed, last frame's voxels are still exact.
+        var inputs = (_instances.Revision, _meshSdf.Revision, _materials.GiMaterials.Revision, _textures.Revision, _pages.Revision,
+            instGpu, _meshSdf.Buffer, _injectPipe.Pipeline);
+        if (_builtInputs != inputs || !_uniforms.AsSpan().SequenceEqual(_builtUniforms))
+        {
+            graph.ComputePass(
+                "gi.global_sdf",
+                new PassDeclaration
                 {
-                    Label = "icicle.gi.globalSdf.g0",
-                    Layout = _group0Layout,
-                    Entries =
+                    Reads =
                     [
-                        GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniforms)),
-                        GpuBindGroupEntry.FromBuffer(1, r.Buffer(instBuf)),
-                        GpuBindGroupEntry.FromBuffer(2, r.Buffer(sdfPoolBuf)),
-                        GpuBindGroupEntry.FromBuffer(3, r.Buffer(giMatBuf)),
-                        GpuBindGroupEntry.FromTextureView(4, r.Texture(sdfTex).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(5, r.Texture(surfTex).CreateView()),
-                        GpuBindGroupEntry.FromTextureView(6, r.Texture(instTex).CreateView()),
+                        GraphAccess.Read(uniforms, GraphBufferUsage.Uniform),
+                        GraphAccess.Read(instBuf, GraphBufferUsage.Storage),
+                        GraphAccess.Read(sdfPoolBuf, GraphBufferUsage.Storage),
+                        GraphAccess.Read(giMatBuf, GraphBufferUsage.Storage),
+                        GraphAccess.Read(texTableBuf, GraphBufferUsage.Storage),
                     ],
-                }));
-                pass.SetPipeline(pipe);
-                pass.SetBindGroup(0, g0);
-                pass.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(texTableBuf)));
-                pass.DispatchWorkgroups(gx, gyz, gyz);
-            });
+                    Writes =
+                    [
+                        GraphAccess.Write(sdfTex, GraphTextureUsage.Storage),
+                        GraphAccess.Write(surfTex, GraphTextureUsage.Storage),
+                        GraphAccess.Write(instTex, GraphTextureUsage.Storage),
+                    ],
+                },
+                (pass, r) =>
+                {
+                    var pipe = _injectPipe.Pipeline;
+                    if (pipe is null) return;
+                    var g0 = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
+                    {
+                        Label = "icicle.gi.globalSdf.g0",
+                        Layout = _group0Layout,
+                        Entries =
+                        [
+                            GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniforms)),
+                            GpuBindGroupEntry.FromBuffer(1, r.Buffer(instBuf)),
+                            GpuBindGroupEntry.FromBuffer(2, r.Buffer(sdfPoolBuf)),
+                            GpuBindGroupEntry.FromBuffer(3, r.Buffer(giMatBuf)),
+                            GpuBindGroupEntry.FromTextureView(4, r.Texture(sdfTex).CreateView()),
+                            GpuBindGroupEntry.FromTextureView(5, r.Texture(surfTex).CreateView()),
+                            GpuBindGroupEntry.FromTextureView(6, r.Texture(instTex).CreateView()),
+                        ],
+                    }));
+                    pass.SetPipeline(pipe);
+                    pass.SetBindGroup(0, g0);
+                    pass.SetBindGroup(1, _pages.GetBindGroup(r.Buffer(texTableBuf)));
+                    pass.DispatchWorkgroups(gx, gyz, gyz);
+                    _builtInputs = inputs;
+                    _uniforms.CopyTo(_builtUniforms, 0);
+                });
+        }
 
         graph.Publish(PublishedResources.GlobalSdf, sdfTex);
         graph.Publish(PublishedResources.GlobalSurface, surfTex);

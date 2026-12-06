@@ -99,6 +99,9 @@ public sealed class TextureTable : ITextureHandleResolver, IDisposable
 
     public int Count => _handles.Count;
 
+    /// <summary>Monotonic counter incremented whenever the GPU table is rewritten.</summary>
+    public int Revision { get; private set; }
+
     /// <summary>Raw CPU table words (8 u32 per slot, including slot 0).</summary>
     public ReadOnlySpan<uint> Words => _words;
 
@@ -164,6 +167,7 @@ public sealed class TextureTable : ITextureHandleResolver, IDisposable
         {
             _buffer = StorageWords.Upload(session, "icicle.textures", _buffer, _words);
             _dirty = false;
+            Revision++;
         }
         return _buffer;
     }

@@ -660,6 +660,166 @@ public sealed class RenderOptimizationTests
     }
 
     [Fact]
+    public async Task GlobalSdfSkipsVoxelizationOnlyWhileEveryInputIsUnchangedAndMatchesAFreshRebuild()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1);
+        using var textures = new TextureTable(pages.White);
+        using var materials = new MaterialTable(BuiltInShadingModels.All, OpaqueGeometry.OpaqueGeometry.MaterialPasses, textures);
+        using var instances = new InstancePool(session);
+        using var meshSdf = new MeshSdfPool(session);
+        using var dummyTarget = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "dummy",
+            Size = new GpuExtent3D(4, 4),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        var matSlot = materials.Add(MaterialData.Create(BuiltInShadingModels.Pbr));
+        var boxSdf = meshSdf.Add(null, [-0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f]);
+        ulong nextEntity = 1;
+        int AddBox(Vector3 pos, uint sdfId)
+        {
+            var slot = instances.Allocate(nextEntity++, 1);
+            WriteBox(slot, pos, sdfId);
+            return slot;
+        }
+        void WriteBox(int slot, Vector3 pos, uint sdfId) => instances.Write(slot, new InstanceRecord
+        {
+            World = [1, 0, 0, pos.X, 0, 1, 0, pos.Y, 0, 0, 1, pos.Z],
+            Bounds = [0, 0, 0, MathF.Sqrt(0.75f)],
+            FirstCluster = 0,
+            ClusterCount = 1,
+            Material = (uint)matSlot,
+            SdfId = sdfId,
+        });
+        var moving = AddBox(new Vector3(1f, 0f, 0f), boxSdf);
+        AddBox(new Vector3(-1.5f, 0.5f, 0f), boxSdf);
+
+        float[] radii = [4f, 12f];
+        var resolution = 16;
+        var camera = (0f, 0f, 0f);
+        GlobalSdf Create() => new(new GlobalSdfOptions
+        {
+            Session = session,
+            Instances = instances,
+            MeshSdf = meshSdf,
+            Materials = materials,
+            Pages = pages,
+            Textures = textures,
+            CascadeCount = 2,
+            Resolution = resolution,
+            CascadeRadii = radii,
+        });
+
+        using var cached = Create();
+        await cached.ReadyAsync();
+
+        async Task<(bool Dispatched, byte[] Sdf, byte[] Surface)> RenderAsync(GlobalSdf sdf)
+        {
+            sdf.Update(camera, (0f, 0f, 1f));
+            using var graph = new RenderGraph(session, new RenderGraphOptions
+            {
+                Features =
+                [
+                    new ActionViewFeature(
+                        "test.gsdf",
+                        (g, _) => sdf.Record(g, markOutputs: true),
+                        [PublishedResources.GlobalSdf, PublishedResources.GlobalSurface, PublishedResources.GlobalSdfUniforms]),
+                ],
+            });
+            graph.Render([new RenderView("v", new RenderPath("test", ["test.gsdf"]), dummyTarget)]);
+            var dispatched = graph.Snapshot().Passes.Any(p => p.Id.EndsWith("gi.global_sdf", StringComparison.Ordinal) && p.Culled is null);
+            return (dispatched, await ReadVolumeAsync(sdf.SdfTexture, 8), await ReadVolumeAsync(sdf.SurfaceTexture, 4));
+        }
+
+        async Task<byte[]> ReadVolumeAsync(IGpuTexture tex, int texelBytes)
+        {
+            var bpr = (uint)((tex.Width * texelBytes + 255) / 256 * 256);
+            var total = (ulong)bpr * tex.Height * tex.DepthOrArrayLayers;
+            using var staging = session.CreateBuffer(new GpuBufferDescriptor
+            {
+                Label = "gsdf.readback",
+                Size = total,
+                Usage = GpuBufferUsage.CopyDst | GpuBufferUsage.MapRead,
+            });
+            using (var enc = session.Device.CreateCommandEncoder())
+            {
+                enc.CopyTextureToBuffer(
+                    new GpuTexelCopyTextureInfo { Texture = tex },
+                    new GpuTexelCopyBufferInfo { Buffer = staging, BytesPerRow = bpr, RowsPerImage = tex.Height },
+                    new GpuExtent3D(tex.Width, tex.Height, tex.DepthOrArrayLayers));
+                using var cmd = enc.Finish();
+                session.Device.Queue.Submit([cmd]);
+            }
+            await staging.MapAsync(GpuMapMode.Read);
+            var raw = staging.GetMappedRange(0, total).ToArray();
+            staging.Unmap();
+            return raw;
+        }
+
+        async Task StepAsync(string change, bool expectDispatch)
+        {
+            var (dispatched, sdf, surface) = await RenderAsync(cached);
+            using var fresh = Create();
+            var reference = await RenderAsync(fresh);
+            Assert.True(reference.Dispatched, $"A fresh Global SDF did not voxelize after: {change}");
+            Assert.True(dispatched == expectDispatch, $"Voxelization dispatched={dispatched}, expected {expectDispatch} after: {change}");
+            Assert.True(reference.Sdf.AsSpan().SequenceEqual(sdf), $"Global SDF volume differs from a fresh rebuild after: {change}");
+            Assert.True(reference.Surface.AsSpan().SequenceEqual(surface), $"Global Surface volume differs from a fresh rebuild after: {change}");
+        }
+
+        await StepAsync("first frame", true);
+        await StepAsync("no change", false);
+        await StepAsync("second unchanged frame", false);
+
+        WriteBox(moving, new Vector3(1.75f, 0f, 0f), boxSdf);
+        await StepAsync("instance move", true);
+        await StepAsync("no change after instance move", false);
+
+        materials.Set(matSlot, MaterialData.Create(BuiltInShadingModels.Pbr, new Dictionary<string, JsonNode?>
+        {
+            ["baseColorFactor"] = new JsonArray(0.2, 0.9, 0.3, 1.0),
+        }));
+        await StepAsync("material change", true);
+
+        pages.Add(new BakedTexture
+        {
+            ColorSpace = TextureColorSpace.Srgb,
+            Usage = TextureUsage.Atlas,
+            Sampler = SamplerKind.LinearClamp,
+            SourceSize = (4, 4),
+            Width = 4,
+            Height = 4,
+            Levels = [Enumerable.Repeat((byte)200, 4 * 4 * 4).ToArray()],
+        });
+        await StepAsync("texture page write", true);
+
+        var tallSdf = meshSdf.Add(null, [-0.25f, -1f, -0.25f, 0.25f, 1f, 0.25f]);
+        await StepAsync("mesh sdf add", true);
+        WriteBox(moving, new Vector3(1.75f, 0f, 0f), tallSdf);
+        await StepAsync("instance switches mesh sdf", true);
+
+        instances.MarkGpuWrite();
+        await StepAsync("gpu write to instance records", true);
+
+        pages.MarkRenderTargetsWritten();
+        await StepAsync("render target copy into texture pages", true);
+
+        camera = (0.05f, 0f, 0f);
+        await StepAsync("camera move inside one snap cell", false);
+        camera = (3f, 0f, 0f);
+        await StepAsync("camera move across the snap", true);
+
+        resolution = 12;
+        cached.Reconfigure(2, resolution, radii);
+        await StepAsync("reconfigure", true);
+        await StepAsync("no change after reconfigure", false);
+    }
+
+    [Fact]
     public async Task ClusterCullerFoldsIndirectDispatchInto2DAbove65535Chunks()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

@@ -177,6 +177,9 @@ fn sample_mesh_sdf(sdf_id: u32, local_p: vec3f) -> MeshSdfSample {
 
     public IGpuBuffer Buffer => _storage.Buffer;
 
+    /// <summary>Monotonic counter incremented whenever the pool buffer is written.</summary>
+    public int Revision { get; private set; }
+
     private static int VoxelBaseOf(int descriptors) => PoolHeaderWords + descriptors * DescriptorWords;
     private static ulong BytesOf(int descriptors, int voxels) => 4UL * (ulong)(VoxelBaseOf(descriptors) + voxels);
 
@@ -227,6 +230,7 @@ fn sample_mesh_sdf(sdf_id: u32, local_p: vec3f) -> MeshSdfSample {
         }
 
         _allocations[id] = new Allocation(voxelOffset, voxelCount);
+        Revision++;
         return id;
     }
 

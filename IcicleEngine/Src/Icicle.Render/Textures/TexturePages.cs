@@ -103,6 +103,12 @@ public sealed class TexturePages : IDisposable
     private readonly Dictionary<IGpuBuffer, BindGroupPair> _bindGroups = new(ReferenceEqualityComparer.Instance);
 
     public int RenderTargetGroup { get; }
+
+    /// <summary>Monotonic counter incremented whenever page pixels may have changed.</summary>
+    public int Revision { get; private set; }
+
+    /// <summary>Records that a GPU pass copied into <see cref="RenderTargetTexture"/> this frame.</summary>
+    public void MarkRenderTargetsWritten() => Revision++;
     public IGpuBindGroupLayout Layout { get; }
     public ShaderLibrary Library { get; }
     public IReadOnlyDictionary<string, ulong> Budgets { get; set; } = new Dictionary<string, ulong>(StringComparer.Ordinal);
@@ -228,6 +234,7 @@ public sealed class TexturePages : IDisposable
 
     private TextureTableEntry AddInternal(BakedTexture texture, bool budgeted)
     {
+        Revision++;
         var format = texture.ColorSpace == TextureColorSpace.Srgb
             ? GpuTextureFormat.Rgba8UnormSrgb
             : GpuTextureFormat.Rgba8Unorm;
@@ -260,6 +267,7 @@ public sealed class TexturePages : IDisposable
     public TextureTableEntry[] PlaceImages(IReadOnlyList<(uint Width, uint Height)> sizes)
     {
         if (sizes.Count == 0) return [];
+        Revision++;
         var old = _renderTargets;
         var max = _session.Device.Limits.MaxTextureDimension2D;
         uint maxDim = 1;
