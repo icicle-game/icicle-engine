@@ -1853,28 +1853,30 @@ public sealed partial class AssetStore : IDisposable
 
     private async Task LoadSlotAsync(AssetSlot slot, int generation)
     {
+        var kind = FindKind(slot.Kind);
+        if (kind is null)
+        {
+            EnqueueFailure(slot, generation, $"Unknown Asset Kind \"{slot.Kind}\".", []);
+            return;
+        }
+        if (slot.Path.StartsWith('#'))
+        {
+            EnqueueFailure(slot, generation, $"Anonymous Asset \"{slot.Ref}\" was not created before loading.", []);
+            return;
+        }
+
+        byte[] bytes;
+        string decodePath;
+        var warnings = new List<string>();
         try
         {
-            var kind = FindKind(slot.Kind);
-            if (kind is null)
-            {
-                EnqueueFailure(slot, generation, $"Unknown Asset Kind \"{slot.Kind}\".", []);
-                return;
-            }
-            if (slot.Path.StartsWith('#'))
-            {
-                EnqueueFailure(slot, generation, $"Anonymous Asset \"{slot.Ref}\" was not created before loading.", []);
-                return;
-            }
-
             var (target, subWithHash) = AssetReference.SplitName(slot.Path);
             var subName = subWithHash.Length > 0 ? subWithHash[1..] : string.Empty;
             var filePath = ResolveFilePath(target);
             var found = FindSource(filePath)
                 ?? throw new NotFoundError($"No Asset Source covers \"{filePath}\".");
 
-            byte[] bytes;
-            var warnings = new List<string>();
+            decodePath = filePath + subWithHash;
             var importer = !found.Source.IsBaked ? FindImporterForFile(filePath) : null;
             if (importer is not null && importer.Produces.Contains(slot.Kind, StringComparer.Ordinal))
             {
@@ -1915,14 +1917,16 @@ public sealed partial class AssetStore : IDisposable
                 var readPath = found.Source.IsBaked ? found.RelativePath + subWithHash : found.RelativePath;
                 bytes = await found.Source.ReadAsync(readPath).ConfigureAwait(false);
             }
-
-            await DecodeBytesIntoSlotAsync(slot, generation, kind, filePath + subWithHash, bytes, warnings, previewed: false)
-                .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             EnqueueFailure(slot, generation, ex.Message, []);
+            return;
         }
+
+        // Outside the try: a throwing wake hook must not rewrite the queued load result.
+        await DecodeBytesIntoSlotAsync(slot, generation, kind, decodePath, bytes, warnings, previewed: false)
+            .ConfigureAwait(false);
     }
 
     private async Task DecodeBytesIntoSlotAsync(
@@ -1972,12 +1976,13 @@ public sealed partial class AssetStore : IDisposable
                 slot.QueuedCommit = commit;
                 _commitQueue.Add(commit);
             }
-            _workQueued?.Invoke();
         }
         catch (Exception ex)
         {
             EnqueueFailure(slot, generation, ex.Message, warnings);
+            return;
         }
+        _workQueued?.Invoke();
     }
 
     private void EnqueueFailure(AssetSlot slot, int generation, string error, List<string> warnings)
