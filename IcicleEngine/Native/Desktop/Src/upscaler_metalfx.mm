@@ -86,6 +86,9 @@ class MetalFxContext final : public INativeUpscalerContext {
   id<MTLFXSpatialScaler> spatialScaler_ API_AVAILABLE(macos(13.0)) = nil;
 };
 
+// MetalFxContext::evaluate encodes no Metal work yet, so the backend never reports Ready.
+constexpr const char* kMetalFxDispatchMissing = "MetalFX dispatch is not implemented";
+
 class MetalFxBackend final : public INativeUpscalerBackend {
  public:
   std::string kind() const override { return "metalfx"; }
@@ -121,11 +124,10 @@ class MetalFxBackend final : public INativeUpscalerBackend {
         BOOL temporal = [MTLFXTemporalScalerDescriptor supportsDevice:device];
         BOOL spatial = [MTLFXSpatialScalerDescriptor supportsDevice:device];
         e.hardwareMatch = (temporal || spatial);
-        e.available = e.hardwareMatch;
+        e.available = false;
         e.temporal = temporal ? true : false;
-        e.reason = temporal ? "Ready (MTLFXTemporalScaler)"
-                            : (spatial ? "Ready (MTLFXSpatialScaler)"
-                                       : "Metal device does not support MetalFX");
+        e.reason = e.hardwareMatch ? std::string(kMetalFxDispatchMissing)
+                                   : std::string("Metal device does not support MetalFX");
       } else {
         e.available = false;
         e.hardwareMatch = false;
@@ -136,13 +138,9 @@ class MetalFxBackend final : public INativeUpscalerBackend {
   }
 
   std::unique_ptr<INativeUpscalerContext> createContext(
-      const UpscalerCreateParams& params, std::string& errorOut) const override {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (!device) {
-      errorOut = "No default Metal device available";
-      return nullptr;
-    }
-    return std::make_unique<MetalFxContext>(device, params);
+      const UpscalerCreateParams& /*params*/, std::string& errorOut) const override {
+    errorOut = kMetalFxDispatchMissing;
+    return nullptr;
   }
 };
 

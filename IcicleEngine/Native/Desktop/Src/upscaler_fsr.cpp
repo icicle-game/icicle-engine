@@ -233,6 +233,9 @@ class VulkanComputeFsrContext final : public INativeUpscalerContext {
   std::unique_ptr<VulkanComputeUpscaler> upscaler_;
 };
 
+// FsrContext::evaluate records no GPU work yet, so a pinned FidelityFX library never reports Ready.
+constexpr const char* kFfxDispatchMissing = "external FidelityFX dispatch is not implemented";
+
 class FsrBackend final : public INativeUpscalerBackend {
  public:
   explicit FsrBackend(bool fsr4) : fsr4_(fsr4) {}
@@ -265,10 +268,9 @@ class FsrBackend final : public INativeUpscalerBackend {
     std::string reason;
     if (tryLoadVerifiedFfx(fsr4_, api, reason)) {
       e.libraryPath = api.loadedPath;
-      e.available = e.hardwareMatch;
-      e.reason = e.available
-          ? "Ready (SHA-256 verified " + api.loadedPath + ")"
-          : "Verified FidelityFX loader present but hardware requirements not met";
+      e.available = false;
+      e.reason = "SHA-256 verified FidelityFX library found (" + api.loadedPath + ") but " +
+                 kFfxDispatchMissing;
       closeDynLib(api.lib);
     } else if (!fsr4_ && e.hardwareMatch && reason.rfind("Refused untrusted", 0) != 0) {
       e.libraryName = "builtin-vulkan-compute";
@@ -291,7 +293,9 @@ class FsrBackend final : public INativeUpscalerBackend {
     FfxApi api{};
     std::string ffxErr;
     if (tryLoadVerifiedFfx(fsr4_, api, ffxErr)) {
-      return std::make_unique<FsrContext>(std::move(api), params);
+      closeDynLib(api.lib);
+      errorOut = kFfxDispatchMissing;
+      return nullptr;
     }
     if (ffxErr.rfind("Refused untrusted", 0) == 0) {
       errorOut = ffxErr;

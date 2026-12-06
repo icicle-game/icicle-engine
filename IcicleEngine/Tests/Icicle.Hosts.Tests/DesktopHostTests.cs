@@ -551,6 +551,34 @@ public sealed class DesktopHostTests
         Assert.Equal(1, fakeAddon.DestroyedUpscalerContexts);
     }
 
+    [Fact]
+    public void NativeDlss_WithLoadableLibrary_IsUnavailableAndRefusesContextBecauseDispatchIsNotImplemented()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        var addon = DesktopNativeAddon.Load();
+        var saved = Environment.GetEnvironmentVariable("ICICLE_DLSS_SO");
+        try
+        {
+            // Any loadable shared library stands in for the NGX runtime.
+            Environment.SetEnvironmentVariable("ICICLE_DLSS_SO", "libc.so.6");
+            addon.SyncUpscalerEnv();
+
+            var dlss = Assert.Single(addon.ProbeUpscalers().Backends, b => b.Kind == UpscaleKind.Dlss);
+            Assert.False(dlss.Available);
+            Assert.Contains("not implemented", dlss.Reason, StringComparison.Ordinal);
+
+            var err = Assert.Throws<IcicleError>(() => addon.CreateUpscalerContext(
+                new UpscalerContextCreateRequest("dlss", 640, 360, 1280, 720, "quality", true, true)));
+            Assert.Contains("not implemented", err.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ICICLE_DLSS_SO", saved);
+            addon.SyncUpscalerEnv();
+        }
+    }
+
     private static byte[] MakeMinimalSfnt(ushort startCp, ushort endCp)
     {
         var buf = new byte[72];

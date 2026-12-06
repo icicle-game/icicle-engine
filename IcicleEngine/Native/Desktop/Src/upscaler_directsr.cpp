@@ -88,6 +88,9 @@ class DirectSrContext final : public INativeUpscalerContext {
   UpscalerCreateParams params_;
 };
 
+// DirectSrContext::evaluate records no GPU work yet, so the backend never reports Ready.
+constexpr const char* kDirectSrDispatchMissing = "DirectSR dispatch is not implemented";
+
 class DirectSrBackend final : public INativeUpscalerBackend {
  public:
   std::string kind() const override { return "directsr"; }
@@ -114,23 +117,18 @@ class DirectSrBackend final : public INativeUpscalerBackend {
     std::string reason;
     if (tryLoadDirectSr(api, reason)) {
       e.libraryPath = api.loadedPath;
-      e.available = e.hardwareMatch;
-      e.reason = e.available
-          ? "Ready (" + api.loadedPath + ")"
-          : "DirectSR.dll loaded but no compatible DX12 GPU was detected";
+      reason = "DirectSR runtime found (" + api.loadedPath + ") but " + kDirectSrDispatchMissing;
       closeDynLib(api.lib);
-    } else {
-      e.available = false;
-      e.reason = reason;
     }
+    e.available = false;
+    e.reason = reason;
     return e;
   }
 
   std::unique_ptr<INativeUpscalerContext> createContext(
-      const UpscalerCreateParams& params, std::string& errorOut) const override {
-    DirectSrApi api{};
-    if (!tryLoadDirectSr(api, errorOut)) return nullptr;
-    return std::make_unique<DirectSrContext>(std::move(api), params);
+      const UpscalerCreateParams& /*params*/, std::string& errorOut) const override {
+    errorOut = kDirectSrDispatchMissing;
+    return nullptr;
   }
 };
 

@@ -205,6 +205,9 @@ class XeSSContext final : public INativeUpscalerContext {
   xess_context_handle_t* ctx_ = nullptr;
 };
 
+// XeSSContext never creates an xess context, so the backend never reports Ready.
+constexpr const char* kXeSSDispatchMissing = "XeSS dispatch is not implemented";
+
 class XeSSBackend final : public INativeUpscalerBackend {
  public:
   std::string kind() const override { return "xess"; }
@@ -230,27 +233,21 @@ class XeSSBackend final : public INativeUpscalerBackend {
     XeSSApi api{};
     std::string reason;
     if (tryLoadXeSS(api, reason)) {
-      e.available = e.hardwareMatch;
       e.libraryPath = api.loadedPath;
-      if (!e.available) {
-        e.reason = "libxess.dll loaded but no compatible XMX/DP4a GPU was found";
-      } else {
-        e.reason = "Ready (XeSS " + std::to_string(api.version.major) + "." +
-                   std::to_string(api.version.minor) + "." + std::to_string(api.version.patch) + ")";
-      }
+      reason = "XeSS " + std::to_string(api.version.major) + "." +
+               std::to_string(api.version.minor) + "." + std::to_string(api.version.patch) +
+               " found but " + kXeSSDispatchMissing;
       closeDynLib(api.lib);
-    } else {
-      e.available = false;
-      e.reason = reason;
     }
+    e.available = false;
+    e.reason = reason;
     return e;
   }
 
   std::unique_ptr<INativeUpscalerContext> createContext(
-      const UpscalerCreateParams& params, std::string& errorOut) const override {
-    XeSSApi api{};
-    if (!tryLoadXeSS(api, errorOut)) return nullptr;
-    return std::make_unique<XeSSContext>(std::move(api), params);
+      const UpscalerCreateParams& /*params*/, std::string& errorOut) const override {
+    errorOut = kXeSSDispatchMissing;
+    return nullptr;
   }
 };
 

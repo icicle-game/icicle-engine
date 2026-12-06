@@ -4,6 +4,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+
+#include <filesystem>
 #else
 #include <dlfcn.h>
 #endif
@@ -18,7 +20,11 @@ using DynLibHandle = void*;
 
 inline DynLibHandle openDynLib(const char* name) {
 #ifdef _WIN32
-  return LoadLibraryA(name);
+  // Search only the executable's directory and System32 (never the current directory or PATH);
+  // an absolute path also resolves its own dependencies beside it.
+  DWORD flags = LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+  if (std::filesystem::path(name).is_absolute()) flags |= LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR;
+  return LoadLibraryExA(name, nullptr, flags);
 #else
   return dlopen(name, RTLD_NOW | RTLD_LOCAL);
 #endif

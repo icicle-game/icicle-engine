@@ -132,6 +132,9 @@ class DlssContext final : public INativeUpscalerContext {
   UpscalerCreateParams params_;
 };
 
+// DlssContext::evaluate records no GPU work yet, so the backend never reports Ready.
+constexpr const char* kDlssDispatchMissing = "DLSS dispatch is not implemented";
+
 class DlssBackend final : public INativeUpscalerBackend {
  public:
   std::string kind() const override { return "dlss"; }
@@ -162,23 +165,18 @@ class DlssBackend final : public INativeUpscalerBackend {
     std::string reason;
     if (tryLoadDlss(api, reason)) {
       e.libraryPath = api.loadedPath;
-      e.available = e.hardwareMatch;
-      e.reason = e.available
-          ? "Ready (" + api.loadedPath + ")"
-          : "DLSS runtime loaded but no NVIDIA RTX GPU with VK_NVX_binary_import was detected";
+      reason = "DLSS runtime found (" + api.loadedPath + ") but " + kDlssDispatchMissing;
       closeDynLib(api.lib);
-    } else {
-      e.available = false;
-      e.reason = e.hardwareMatch ? reason : (e.hardwareDetails + "; " + reason);
     }
+    e.available = false;
+    e.reason = e.hardwareMatch ? reason : (e.hardwareDetails + "; " + reason);
     return e;
   }
 
   std::unique_ptr<INativeUpscalerContext> createContext(
-      const UpscalerCreateParams& params, std::string& errorOut) const override {
-    DlssApi api{};
-    if (!tryLoadDlss(api, errorOut)) return nullptr;
-    return std::make_unique<DlssContext>(std::move(api), params);
+      const UpscalerCreateParams& /*params*/, std::string& errorOut) const override {
+    errorOut = kDlssDispatchMissing;
+    return nullptr;
   }
 };
 
