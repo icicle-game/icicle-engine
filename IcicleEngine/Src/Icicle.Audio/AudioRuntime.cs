@@ -164,10 +164,29 @@ public sealed class AudioRuntime : IDisposable
 
     private void UploadClip(uint handle, AudioClip clip, int generation)
     {
-        if (_uploadedClips.TryGetValue(handle, out var existing) && existing == generation)
+        var reupload = _uploadedClips.TryGetValue(handle, out var existing);
+        if (reupload && existing == generation)
             return;
         _backend.LoadClip(unchecked((int)handle), clip.Bytes, clip.Format);
         _uploadedClips[handle] = generation;
+        if (reupload) StopVoicesPlaying(handle);
+    }
+
+    // Backend voices keep the clip data they started with, so a re-uploaded clip stops them and the Step restarts them at their current time.
+    private void StopVoicesPlaying(uint handle)
+    {
+        foreach (var v in _entityVoices.Values)
+        {
+            if (!v.PlayingOnBackend || v.ClipHandle != handle) continue;
+            _backend.StopVoice(v.VoiceId);
+            v.PlayingOnBackend = false;
+        }
+        foreach (var v in _transientVoices.Values)
+        {
+            if (!v.StartedOnBackend || v.ClipHandle != handle) continue;
+            _backend.StopVoice(v.VoiceId);
+            v.StartedOnBackend = false;
+        }
     }
 
     private void UnloadClip(uint handle)
@@ -427,7 +446,7 @@ public sealed class AudioRuntime : IDisposable
                     {
                         if (rec.PlayingOnBackend) _backend.StopVoice(rec.VoiceId);
                         rec.ClipHandle = clipHandle;
-                        rec.PlayingOnBackend = true;
+                        rec.PlayingOnBackend = false;
                         var voiceParams = new AudioVoiceParams(
                             unchecked((int)clipHandle),
                             voiceGain,
@@ -440,6 +459,7 @@ public sealed class AudioRuntime : IDisposable
                             maxDist,
                             rolloff);
                         _backend.PlayVoice(rec.VoiceId, in voiceParams);
+                        rec.PlayingOnBackend = true;
                     }
                     else
                     {
@@ -482,13 +502,19 @@ public sealed class AudioRuntime : IDisposable
             var clip = store.GetData<AudioClip>(v.ClipHandle);
             var time = (double)v.Time + (double)dt * v.Pitch;
             v.Time = (float)time;
-            if (clip is null) continue;
+            if (clip is null)
+            {
+                var info = store.GetInfo(v.ClipHandle);
+                if (info?.State == AssetState.Loading) continue;
+                _transientVoices.Remove(id);
+                throw new IcicleError(IcicleErrorCodes.BadState,
+                    $"Transient audio voice {id} was removed: clip '{v.ClipRef}' is {info?.State.ToWireName() ?? "unknown"}{(info?.Error is { } err ? $" ({err})" : "")}.");
+            }
 
             UploadClip(v.ClipHandle, clip, GenerationOf(store, v.ClipHandle));
             var voiceGain = v.Gain * ComputeEffectiveBusGain(in mixer, in busMult, AudioBuses.Parse(v.Bus));
             if (!v.StartedOnBackend)
             {
-                v.StartedOnBackend = true;
                 var voiceParams = new AudioVoiceParams(
                     unchecked((int)v.ClipHandle),
                     voiceGain,
@@ -497,6 +523,7 @@ public sealed class AudioRuntime : IDisposable
                     MathF.Max(0f, (float)(time - (double)dt * v.Pitch)),
                     Spatial: false);
                 _backend.PlayVoice(id, in voiceParams);
+                v.StartedOnBackend = true;
             }
             else
             {
@@ -643,7 +670,7 @@ public sealed class AudioRuntime : IDisposable
             {
                 if (rec.PlayingOnBackend) _backend.StopVoice(rec.VoiceId);
                 rec.ClipHandle = src.Clip;
-                rec.PlayingOnBackend = true;
+                rec.PlayingOnBackend = false;
                 var voiceParams = new AudioVoiceParams(
                     unchecked((int)src.Clip),
                     voiceGain,
@@ -656,6 +683,7 @@ public sealed class AudioRuntime : IDisposable
                     src.MaxDistance,
                     src.Rolloff);
                 _backend.PlayVoice(rec.VoiceId, in voiceParams);
+                rec.PlayingOnBackend = true;
             }
             else
             {

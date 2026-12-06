@@ -365,6 +365,7 @@ public sealed class PreviewAndPublishTests : IDisposable
         Assert.False(File.Exists(Path.Combine(result.OutputDir, Publish.SharedLibFileName("icicle_jolt"))));
         Assert.True(Directory.Exists(Path.Combine(result.OutputDir, "LICENSES")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "GLFW-Zlib.txt")));
+        Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "stb_vorbis-MIT.txt")));
         Assert.True(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "FTL.txt")));
         Assert.False(File.Exists(Path.Combine(result.OutputDir, "LICENSES", "JoltPhysics-MIT.txt")));
         // PublishAot is scoped to the generated entry .csproj so NuGet restore does not propagate it to netstandard2.0 analyzers.

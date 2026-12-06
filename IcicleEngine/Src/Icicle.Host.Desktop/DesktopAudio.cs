@@ -65,8 +65,12 @@ public sealed class DesktopAudio : IHostAudio
         }
     }
 
-    public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format) =>
-        _ = TryLoadClip(clipId, bytes, format);
+    /// <summary>Decodes an audio clip; throws when miniaudio cannot decode it (a closed backend ignores the call).</summary>
+    public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format)
+    {
+        if (!TryLoadClip(clipId, bytes, format) && Volatile.Read(ref _handle) != 0UL)
+            throw new InvalidOperationException($"miniaudio could not decode audio clip {clipId} ({format}, {bytes.Length} bytes).");
+    }
 
     /// <summary>Loads an audio clip and returns whether miniaudio decoded it successfully.</summary>
     public bool TryLoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format)
@@ -93,8 +97,12 @@ public sealed class DesktopAudio : IHostAudio
         });
     }
 
-    public void PlayVoice(int voiceId, in AudioVoiceParams parameters) =>
-        _ = TryPlayVoice(voiceId, in parameters);
+    /// <summary>Starts a voice; throws when miniaudio cannot start it (a closed backend ignores the call).</summary>
+    public void PlayVoice(int voiceId, in AudioVoiceParams parameters)
+    {
+        if (!TryPlayVoice(voiceId, in parameters) && Volatile.Read(ref _handle) != 0UL)
+            throw new InvalidOperationException($"miniaudio could not start audio voice {voiceId}: clip {parameters.ClipId} is not loaded.");
+    }
 
     /// <summary>Starts a voice and returns whether playback succeeded (false if clip id is unknown).</summary>
     public bool TryPlayVoice(int voiceId, in AudioVoiceParams parameters)

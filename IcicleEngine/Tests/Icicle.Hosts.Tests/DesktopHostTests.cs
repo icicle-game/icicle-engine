@@ -293,6 +293,23 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
+    public void DesktopAudio_HeadlessNull_DecodesOggVorbisAndThrowsOnUndecodableClipOrUnknownVoiceClip()
+    {
+        var addon = DesktopNativeAddon.Load();
+        using var audio = DesktopAudio.Create(addon, headlessNull: true);
+        Assert.NotNull(audio);
+
+        var ogg = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Tone.ogg"));
+        audio.LoadClip(1, ogg, AudioFormat.Ogg);
+        audio.PlayVoice(10, new AudioVoiceParams(1, 1f, 1f, false, 0f, false));
+
+        var load = Assert.Throws<InvalidOperationException>(() => audio.LoadClip(2, [1, 2, 3, 4], AudioFormat.Ogg));
+        Assert.Contains("clip 2", load.Message, StringComparison.Ordinal);
+        var play = Assert.Throws<InvalidOperationException>(() => audio.PlayVoice(11, new AudioVoiceParams(2, 1f, 1f, false, 0f, false)));
+        Assert.Contains("voice 11", play.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task DesktopWindow_HeadlessNull_LifecycleMetricsStateControlsAndDispose()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
