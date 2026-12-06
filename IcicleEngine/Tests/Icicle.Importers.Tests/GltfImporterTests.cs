@@ -46,6 +46,52 @@ public sealed class GltfImporterTests
     }
 
     [Fact]
+    public void ImportsDeepNodeChainOnSmallStack()
+    {
+        const int depth = 2000;
+        // Each node turns by 90/depth degrees about Z, so the head's model rotation is 90 degrees about Z.
+        double half = Math.PI / 4 / depth;
+        string rotation = FormattableString.Invariant($"[0, 0, {Math.Sin(half):R}, {Math.Cos(half):R}]");
+        var nodes = Enumerable.Range(0, depth).Select(i => i < depth - 1
+            ? $"{{ \"name\": \"a\", \"rotation\": {rotation}, \"children\": [{i + 1}] }}"
+            : $"{{ \"name\": \"a\", \"rotation\": {rotation}, \"mesh\": 0 }}");
+        byte[] bin = FloatsToBytes(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f);
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": {{bin.Length}} }],
+          "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": {{bin.Length}} }],
+          "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+          "meshes": [{ "name": "Tip", "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+          "nodes": [{{string.Join(", ", nodes)}}],
+          "scenes": [{ "nodes": [0] }],
+          "scene": 0,
+          "extensions": { "VRM": { "specVersion": "0.0", "humanoid": { "humanBones": [{ "bone": "head", "node": {{depth - 1}} }] } } }
+        }
+        """;
+        byte[] glb = GltfDocumentTests.BuildGlb(json, bin);
+
+        ImportResult? res = null;
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try { res = ImportGlbAsync(glb, path: "deep.vrm", importToml: "sdfResolution = 0\n").GetAwaiter().GetResult(); }
+            catch (Exception e) { error = e; }
+        }, maxStackSize: 256 * 1024);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(error);
+        string scene = Encoding.UTF8.GetString(res!.Assets["scene"]);
+        Assert.Contains($"\"{string.Join('/', Enumerable.Repeat("a", depth))}\"", scene, StringComparison.Ordinal);
+        var head = JsonNode.Parse(res.Assets["vrm"])!["lookAtRest"]!["head"]!.AsArray();
+        Assert.Equal(0.0, head[0]!.GetValue<double>(), 3);
+        Assert.Equal(0.0, head[1]!.GetValue<double>(), 3);
+        Assert.Equal(Math.Sqrt(0.5), head[2]!.GetValue<double>(), 3);
+        Assert.Equal(Math.Sqrt(0.5), head[3]!.GetValue<double>(), 3);
+    }
+
+    [Fact]
     public async Task SuffixesDuplicateAndMissingMaterialNamesAvoidingTakenNames()
     {
         string json = """

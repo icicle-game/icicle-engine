@@ -636,8 +636,13 @@ public static partial class GltfImporter
         var ids = new Dictionary<int, string>();
         var taken = new HashSet<string>(StringComparer.Ordinal);
 
-        void Visit(int nodeIdx, string parentPrefix)
+        // Explicit pre-order stack: hierarchy depth comes from the file and must not grow the call stack.
+        var stack = new Stack<(int Node, string ParentPrefix)>();
+        for (int r = roots.Length - 1; r >= 0; r--)
+            stack.Push((roots[r], string.Empty));
+        while (stack.TryPop(out var top))
         {
+            var (nodeIdx, parentPrefix) = top;
             var node = doc.Nodes[nodeIdx];
             string rawName = node.Name ?? string.Empty;
             string segment = rawName.Length > 0
@@ -653,12 +658,9 @@ public static partial class GltfImporter
             ids[nodeIdx] = id;
             order.Add(nodeIdx);
             string childPrefix = $"{id}/";
-            foreach (int child in node.Children)
-                Visit(child, childPrefix);
+            for (int c = node.Children.Length - 1; c >= 0; c--)
+                stack.Push((node.Children[c], childPrefix));
         }
-
-        foreach (int r in roots)
-            Visit(r, string.Empty);
 
         return (order, ids);
     }
@@ -1322,11 +1324,10 @@ public static partial class GltfImporter
 
     private static Vector4 ModelRotation(GltfDocument doc, int? nodeIdx)
     {
-        if (nodeIdx is not int ni)
-            return new Vector4(0f, 0f, 0f, 1f);
-        var node = doc.Nodes[ni];
-        Vector4 parent = ModelRotation(doc, node.Parent);
-        return TransformMath.MultiplyRotations(in parent, node.Rotation);
+        var rotation = new Vector4(0f, 0f, 0f, 1f);
+        for (int? ni = nodeIdx; ni is int i; ni = doc.Nodes[i].Parent)
+            rotation = TransformMath.MultiplyRotations(doc.Nodes[i].Rotation, in rotation);
+        return rotation;
     }
 
     private static JsonObject? BuildEyeRest(GltfDocument doc, GltfVrmExtension vrm, Dictionary<int, string> ids, string bone)
