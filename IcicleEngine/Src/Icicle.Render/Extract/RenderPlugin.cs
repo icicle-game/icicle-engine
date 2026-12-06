@@ -30,7 +30,9 @@ public static partial class RenderPlugin
         public bool Disposed;
         public RendererState Current = null!;
         public ScreenText? ScreenText;
-        public Task RebuildChain = Task.CompletedTask;
+        public Task<GpuSession>? NextSession;
+        public Task? Replay;
+        public Action Advance = static () => { };
         public readonly List<SessionSetup> Setups = [];
 
         public void Dispose()
@@ -38,6 +40,7 @@ public static partial class RenderPlugin
             Disposed = true;
             ScreenText?.Dispose();
             Current?.Dispose();
+            _ = NextSession?.ContinueWith(static t => t.Result.Dispose(), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         }
     }
 
@@ -240,6 +243,7 @@ public static partial class RenderPlugin
         run: static ctx =>
         {
             var world = ctx.World;
+            if (Runtimes.TryGetValue(world, out var runtime)) runtime.Advance();
             var renderer = world.GetObjectResource<Renderer>(Renderer.Resource);
             var views = world.GetObjectResource<RenderViews>(RenderViews.Resource);
             if (renderer is null || views is null) return;
@@ -1015,48 +1019,75 @@ public static partial class RenderPlugin
                 });
                 state.Renderer = renderer;
 
-                _ = session.Device.Lost.ContinueWith(t =>
+                // Device.Lost completes on a pool thread, often mid-frame: only mark the state down and wake the App;
+                // Advance swaps the render side from the frame thread.
+                _ = session.Device.Lost.ContinueWith(_ =>
                 {
                     if (runtime.Disposed) return;
                     state.Rebuilding = true;
-                    var reason = t.IsCompletedSuccessfully ? t.Result.Reason.ToString() : "unknown";
-                    var message = t.IsCompletedSuccessfully ? t.Result.Message : "";
-                    state.Notices.Add((LogLevel.Warn, "The GPU device was lost; rebuilding the render side on a new one.", new JsonObject
-                    {
-                        ["reason"] = reason,
-                        ["message"] = message,
-                    }));
-                    runtime.RebuildChain = runtime.RebuildChain.ContinueWith(async _ =>
-                    {
-                        if (runtime.Disposed) return;
-                        try
-                        {
-                            var prevEnabled = runtime.Current.Enabled;
-                            var prevFrames = runtime.Current.Frames;
-                            state.Dispose();
-                            var next = await NewSessionAsync(session.Generation + 1).ConfigureAwait(false);
-                            if (runtime.Disposed) { next.Dispose(); return; }
-                            runtime.Current = Open(next);
-                            runtime.Current.Enabled = prevEnabled;
-                            runtime.Current.Frames = prevFrames;
-                            runtime.Current.Rebuilding = true;
-                            world.InsertObjectResource(Renderer.Resource, runtime.Current.Renderer);
-                            foreach (var s in runtime.Setups.ToArray())
-                                await s(runtime.Current.Renderer).ConfigureAwait(false);
-                            if (!next.Device.Lost.IsCompleted) runtime.Current.Rebuilding = false;
-                            runtime.Current.Notices.Add((LogLevel.Info, $"The render side was rebuilt on GPU Session generation {next.Generation}.", null));
-                        }
-                        catch (Exception ex)
-                        {
-                            runtime.Current.Rebuilding = false;
-                            runtime.Current.Failed = ex.Message;
-                            runtime.Current.Notices.Add((LogLevel.Error, $"Rebuilding the render side failed: {ex.Message}", null));
-                        }
-                    }, TaskScheduler.Default).Unwrap();
+                    RequestRedraw();
                 }, TaskScheduler.Default);
 
                 return state;
             }
+
+            void RequestRedraw() => world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+
+            async Task ReplayAsync(Renderer renderer)
+            {
+                foreach (var s in runtime.Setups.ToArray())
+                    await s(renderer).ConfigureAwait(false);
+            }
+
+            // Runs on the frame thread at the start of Extract, so no frame system sees a half-rebuilt render side.
+            runtime.Advance = () =>
+            {
+                var state = runtime.Current;
+                try
+                {
+                    if (runtime.Replay is { } replay)
+                    {
+                        if (!replay.IsCompleted) return;
+                        runtime.Replay = null;
+                        replay.GetAwaiter().GetResult();
+                        state.Rebuilding = false;
+                        state.Notices.Add((LogLevel.Info, $"The render side was rebuilt on GPU Session generation {state.Session.Generation}.", null));
+                    }
+                    if (runtime.NextSession is { } pending)
+                    {
+                        if (!pending.IsCompleted) return;
+                        runtime.NextSession = null;
+                        var next = Open(pending.GetAwaiter().GetResult());
+                        next.Enabled = state.Enabled;
+                        next.Frames = state.Frames;
+                        next.Rebuilding = true;
+                        runtime.Current = next;
+                        world.InsertObjectResource(Renderer.Resource, next.Renderer);
+                        runtime.Replay = ReplayAsync(next.Renderer);
+                        _ = runtime.Replay.ContinueWith(_ => RequestRedraw(), TaskScheduler.Default);
+                        runtime.Advance();
+                        return;
+                    }
+                    if (state.Failed is not null || !state.Session.Device.Lost.IsCompleted) return;
+                    var lost = state.Session.Device.Lost;
+                    state.Rebuilding = true;
+                    state.Notices.Add((LogLevel.Warn, "The GPU device was lost; rebuilding the render side on a new one.", new JsonObject
+                    {
+                        ["reason"] = lost.IsCompletedSuccessfully ? lost.Result.Reason.ToString() : "unknown",
+                        ["message"] = lost.IsCompletedSuccessfully ? lost.Result.Message : "",
+                    }));
+                    var generation = state.Session.Generation + 1;
+                    state.Dispose();
+                    runtime.NextSession = NewSessionAsync(generation);
+                    _ = runtime.NextSession.ContinueWith(_ => RequestRedraw(), TaskScheduler.Default);
+                }
+                catch (Exception ex)
+                {
+                    runtime.Current.Rebuilding = false;
+                    runtime.Current.Failed = ex.Message;
+                    runtime.Current.Notices.Add((LogLevel.Error, $"Rebuilding the render side failed: {ex.Message}", null));
+                }
+            };
 
             runtime.Current = Open(await NewSessionAsync(1).ConfigureAwait(false));
             var renderViews = new RenderViews

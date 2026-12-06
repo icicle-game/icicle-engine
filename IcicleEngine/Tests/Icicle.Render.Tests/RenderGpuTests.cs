@@ -62,6 +62,50 @@ public sealed class RenderGpuTests
     }
 
     [Fact]
+    public async Task DeviceLossRebuildsTheRenderSideInsideAStepOnTheSteppingThread()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var app = await StartRenderAppAsync(new TestGpuHost(gpu), 32, 32);
+        try
+        {
+            app.Step(1.0 / 60.0);
+            var first = Renderer.Of(app);
+            var replays = new List<(int Thread, bool Stepping)>();
+            await first.OnSession(_ => replays.Add((Environment.CurrentManagedThreadId, app.Stepping)));
+            replays.Clear();
+
+            first.Session.Device.Destroy();
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (!first.Rebuilding && DateTime.UtcNow < deadline) await Task.Delay(5);
+            Assert.True(first.Rebuilding);
+
+            var steppingThreads = new HashSet<int>();
+            while ((ReferenceEquals(Renderer.Of(app), first) || Renderer.Of(app).Rebuilding) && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(5);
+                steppingThreads.Add(Environment.CurrentManagedThreadId);
+                app.Step(1.0 / 60.0);
+            }
+
+            var rebuilt = Renderer.Of(app);
+            Assert.NotSame(first, rebuilt);
+            Assert.False(rebuilt.Rebuilding);
+            Assert.Equal(2, rebuilt.Session.Generation);
+            var replay = Assert.Single(replays);
+            Assert.True(replay.Stepping, "the session setup was replayed outside a Step");
+            Assert.Contains(replay.Thread, steppingThreads);
+
+            var frames = rebuilt.Frames;
+            app.Step(1.0 / 60.0);
+            Assert.Equal(frames + 1, Renderer.Of(app).Frames);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task AllBuiltInShadingModelsLinkAndCompileZeroErrorsOnNaga()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
