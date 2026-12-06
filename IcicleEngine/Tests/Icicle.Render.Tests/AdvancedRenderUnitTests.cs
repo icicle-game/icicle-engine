@@ -453,4 +453,20 @@ public sealed class AdvancedRenderUnitTests
         var ex = Assert.Throws<VfxException>(() => VfxAsset.ParseToml(cyclic));
         Assert.Contains(ex.Issues, static i => i.Message.Contains("cycle", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void Vfx_more_than_four_sub_emitters_on_one_source_are_rejected()
+    {
+        var toml = new System.Text.StringBuilder("format = \"icicle.vfx@1\"\n[[emitters]]\nname = \"root\"\ncapacity = 16\n");
+        for (var i = 1; i <= 5; i++)
+            toml.Append($"[[emitters]]\nname = \"child{i}\"\ncapacity = 16\n[emitters.spawn.subEmitter]\nsource = 0\n");
+
+        var ex = Assert.Throws<VfxException>(() => VfxAsset.ParseToml(toml.ToString()));
+        Assert.Contains(ex.Issues, static i => i.Path == "emitters[0]" && i.Message.Contains("at most 4 sub-emitters", StringComparison.Ordinal));
+
+        // Four children on one source still load.
+        var four = toml.ToString();
+        four = four[..four.LastIndexOf("[[emitters]]", StringComparison.Ordinal)];
+        Assert.Equal(5, VfxAsset.ParseToml(four).Emitters.Count);
+    }
 }

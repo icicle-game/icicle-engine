@@ -1866,7 +1866,7 @@ public sealed class ParticleSimulator : IDisposable
         outU32[o + 18] = p.StepCount;
         outU32[o + 19] = (uint)(handle.EmitterSlot * EventsPerEmitter);
 
-        for (var c = 0; c < 4; c++)
+        for (var c = 0; c < VfxAsset.MaxSubEmittersPerSource; c++)
         {
             if (p.Children is not null && c < p.Children.Count)
             {

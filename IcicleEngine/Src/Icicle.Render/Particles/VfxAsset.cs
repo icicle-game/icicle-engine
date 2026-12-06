@@ -141,6 +141,7 @@ public static class VfxAsset
     public const int MaxEmitters = 16;
     public const int MaxCapacity = 262_144;
     public const int MaxCurveStops = 8;
+    public const int MaxSubEmittersPerSource = 4;
 
     private const double TimeEps = 1e-9;
 
@@ -446,6 +447,11 @@ public static class VfxAsset
                 inDegree[i]++;
                 children[sub.Source].Add(i);
             }
+        }
+        for (var i = 0; i < n; i++)
+        {
+            if (children[i].Count > MaxSubEmittersPerSource)
+                issues.Add(new VfxIssue($"emitters[{i}]", $"at most {MaxSubEmittersPerSource} sub-emitters may use one source emitter, got {children[i].Count}"));
         }
         var queue = new List<int>(n);
         var depth = new int[n];
