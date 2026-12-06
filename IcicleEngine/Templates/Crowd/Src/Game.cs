@@ -184,6 +184,7 @@ public static class Game
         public readonly List<WorkAgent> AgentsScratch = new(128);
         public readonly List<(double X, double Z)> BeforeScratch = new(128);
         public readonly List<(double X, double Z, double Radius)> BlocksScratch = new(32);
+        public readonly HashSet<uint> ThereScratch = new(Most);
     }
 
     private static readonly ObjectResourceDefinition<StageState> Stage =
@@ -351,10 +352,12 @@ public static class Game
         {
             ["crowds"] = SystemParam.Query([QueryTerm.Read(Crowd)]),
             ["agents"] = SystemParam.Query([QueryTerm.Read(Agent)]),
+            ["stage"] = SystemParam.ResMut(Stage),
             ["commands"] = SystemParam.Commands(),
         },
         run: static ctx =>
         {
+            var there = ctx.Resource<StageState>("stage").ThereScratch;
             var agents = ctx.Query("agents");
             var cmd = ctx.Commands;
             ctx.Query("crowds").ForEach((_, crow) =>
@@ -362,7 +365,7 @@ public static class Game
                 var c = crow.Get(Crowd);
                 var count = c.Count;
                 var character = c.Character.Value;
-                var there = new HashSet<uint>();
+                there.Clear();
                 agents.ForEachChunk((chunk, from, to) =>
                 {
                     if (!chunk.TryGetColumn(Agent, out var aCol)) return;

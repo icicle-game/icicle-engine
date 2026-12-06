@@ -96,6 +96,7 @@ public static class Game
         public double Step;
         public double ShownAt;
         public string Shown = string.Empty;
+        public readonly HashSet<uint> ThereScratch = new(Most + 1);
     }
 
     private static readonly ObjectResourceDefinition<StageState> Stage =
@@ -339,10 +340,12 @@ public static class Game
             ["orreries"] = SystemParam.Query([QueryTerm.Read(Orrery)]),
             ["parts"] = SystemParam.Query([QueryTerm.Read(Parts)]),
             ["branches"] = SystemParam.Query([QueryTerm.Read(Branch)]),
+            ["stage"] = SystemParam.ResMut(Stage),
             ["commands"] = SystemParam.Commands(),
         },
         run: static ctx =>
         {
+            var there = ctx.Resource<StageState>("stage").ThereScratch;
             var parts = ctx.Query("parts");
             var branches = ctx.Query("branches");
             var cmd = ctx.Commands;
@@ -350,13 +353,14 @@ public static class Game
             ctx.Query("orreries").ForEach((e, orow) =>
             {
                 var planets = orow.Get(Orrery).Planets;
-                var there = new HashSet<uint>();
+                there.Clear();
                 branches.ForEach((branch, brow) =>
                 {
                     var planet = brow.Get(Branch).Planet;
                     if (planet < planets || planet == Sky) there.Add(planet);
                     else cmd.Despawn(branch);
                 });
+                if (there.Count == planets + 1) return; // the sky and every planet already have a branch
 
                 var p = new PartsData();
                 var prow = parts.Get(e);
