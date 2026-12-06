@@ -187,6 +187,7 @@ public sealed class ProjectController
     private string? _hovered;
     private bool _publishing;
     private string? _lastPublishedDir;
+    private bool _recentUnreadable;
 
     public ProjectController(IProjectsHost host)
     {
@@ -197,10 +198,14 @@ public sealed class ProjectController
     public bool IsPublishing => _publishing;
     public string? LastPublishedDir => _lastPublishedDir;
 
-    /// <summary>Loads <c>recent.toml</c>, records any currently open project first, and probes path existence.</summary>
+    /// <summary>
+    /// Loads <c>recent.toml</c>, records any currently open project first, and probes path existence.
+    /// An unreadable file is reported and never written over; the list then lives in memory only.
+    /// </summary>
     public async Task LoadAsync()
     {
         JsonObject doc;
+        _recentUnreadable = false;
         try
         {
             doc = _host.Preferences is not null
@@ -209,7 +214,8 @@ public sealed class ProjectController
         }
         catch (Exception ex)
         {
-            EditorAsync.ReportIfUnexpectedParseOrIo("projects.load_recent", ex);
+            _recentUnreadable = true;
+            EditorAsync.ReportIfUnexpected("projects.load_recent", ex);
             doc = new JsonObject();
         }
 
@@ -846,7 +852,7 @@ public sealed class ProjectController
 
     private void Save()
     {
-        if (_host.Preferences is null) return;
+        if (_host.Preferences is null || _recentUnreadable) return;
         var arr = new JsonArray();
         foreach (var p in _recent)
         {

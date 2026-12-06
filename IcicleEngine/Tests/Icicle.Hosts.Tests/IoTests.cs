@@ -415,10 +415,10 @@ public sealed class IoTests : IDisposable
         Assert.True(await store.WriteSettingsAsync(new JsonObject { ["projects"] = new JsonArray() }, PreferenceFile.Recent));
         Assert.Empty((JsonArray) (await store.ReadSettingsAsync(PreferenceFile.Recent))["projects"]!);
 
-        // Corrupt TOML reads as empty and WriteSettingAsync returns false without overwriting hand edits.
+        // Corrupt TOML fails the read and WriteSettingAsync returns false without overwriting hand edits.
         const string broken = "[appearance\ntheme = \"basalt\"\n";
         await File.WriteAllTextAsync(file, broken);
-        Assert.Empty(await store.ReadSettingsAsync());
+        await Assert.ThrowsAsync<TomlSyntaxError>(() => store.ReadSettingsAsync());
         Assert.False(await store.WriteSettingAsync("appearance", "theme", JsonValue.Create("glacier-light")));
         Assert.Equal(broken, await File.ReadAllTextAsync(file));
     }

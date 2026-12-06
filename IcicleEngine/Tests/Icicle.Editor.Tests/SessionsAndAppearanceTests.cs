@@ -98,12 +98,15 @@ public sealed class SessionsAndAppearanceTests
     private sealed class MemoryPreferences : IUserPreferenceStore
     {
         public Dictionary<PreferenceFile, JsonObject> Files { get; } = [];
+        public Dictionary<PreferenceFile, Exception> Unreadable { get; } = [];
         public List<UserThemeFile> Themes { get; } = [];
         public Dictionary<string, string> WrittenThemes { get; } = new(StringComparer.Ordinal);
         public List<string> DeletedThemes { get; } = [];
 
         public Task<JsonObject> ReadSettingsAsync(PreferenceFile file = PreferenceFile.Settings) =>
-            Task.FromResult(Files.TryGetValue(file, out var doc) ? (JsonObject)doc.DeepClone() : new JsonObject());
+            Unreadable.TryGetValue(file, out var error)
+                ? Task.FromException<JsonObject>(error)
+                : Task.FromResult(Files.TryGetValue(file, out var doc) ? (JsonObject)doc.DeepClone() : new JsonObject());
 
         public Task<bool> WriteSettingAsync(string table, string key, JsonNode? value, PreferenceFile file = PreferenceFile.Settings)
         {
@@ -400,6 +403,34 @@ public sealed class SessionsAndAppearanceTests
         // Scene new clears path
         Assert.True((await registry.RunAsync("scene.new")).Ok);
         Assert.Null(session.State().Scene?.Path);
+    }
+
+    [Fact]
+    public async Task ProjectControllerKeepsUnparseableRecentFileUntouchedAndReportsTheParseError()
+    {
+        var prefs = new MemoryPreferences();
+        prefs.Unreadable[PreferenceFile.Recent] = new TomlSyntaxError(3, 9, "unterminated string");
+        var host = new StubProjectsHost(new StubProjectSession(), prefs) { CurrentPath = "/home/dev/alpha" };
+        var controller = new ProjectController(host);
+        var reported = new List<EditorAsyncFailure>();
+        var pump = new EditorTaskPump(reported.Add);
+
+        Task loading = Task.CompletedTask;
+        pump.RunScoped(() => loading = controller.LoadAsync());
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (!loading.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            pump.Drain();
+            await Task.Delay(5);
+        }
+        await loading;
+        pump.Drain();
+
+        Assert.False(prefs.Files.ContainsKey(PreferenceFile.Recent));
+        Assert.Equal("/home/dev/alpha", Assert.Single(controller.State()).Path);
+        var failure = Assert.Single(reported);
+        Assert.Equal("projects.load_recent", failure.Context);
+        Assert.IsType<TomlSyntaxError>(failure.Exception);
     }
 
     [Fact]

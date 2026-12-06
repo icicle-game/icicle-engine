@@ -153,11 +153,22 @@ public sealed class UserPreferenceStore
     public string EditorDir { get; }
     public string ThemesDir { get; }
 
-    /// <summary>Reads <paramref name="file"/>; returns an empty object when missing or malformed TOML.</summary>
+    /// <summary>Reads <paramref name="file"/>; returns an empty object when missing and throws <see cref="TomlSyntaxError"/> when malformed.</summary>
     public async Task<JsonObject> ReadSettingsAsync(
         PreferenceFile file = PreferenceFile.Settings,
-        CancellationToken cancellationToken = default) =>
-        await TryReadAsync(file, cancellationToken).ConfigureAwait(false) ?? new JsonObject();
+        CancellationToken cancellationToken = default)
+    {
+        string text;
+        try
+        {
+            text = await File.ReadAllTextAsync(PathOf(file), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new JsonObject();
+        }
+        return TomlParser.Parse(text);
+    }
 
     /// <summary>
     /// Serializes a read-modify-write updating <c>[table].key</c> (or removing it when
@@ -322,19 +333,9 @@ public sealed class UserPreferenceStore
 
     private async Task<JsonObject?> TryReadAsync(PreferenceFile file, CancellationToken cancellationToken)
     {
-        string text;
         try
         {
-            text = await File.ReadAllTextAsync(PathOf(file), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return new JsonObject();
-        }
-
-        try
-        {
-            return TomlParser.Parse(text);
+            return await ReadSettingsAsync(file, cancellationToken).ConfigureAwait(false);
         }
         catch (TomlSyntaxError)
         {
