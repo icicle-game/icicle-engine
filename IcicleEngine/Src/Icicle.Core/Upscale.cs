@@ -146,16 +146,19 @@ public static class UpscaleMath
         return (Halton(sample, 2) - 0.5, Halton(sample, 3) - 0.5);
     }
 
-    /// <summary>Applies top-left pixel jitter to a column-major right-handed perspective projection matrix.</summary>
+    /// <summary>Applies top-left pixel jitter to any column-major 4x4 projection matrix (perspective, orthographic or custom).</summary>
     public static float[] ApplyProjectionJitter(ReadOnlySpan<float> projection, (double X, double Y) jitterPx, (int Width, int Height) renderSize)
     {
         var output = projection.ToArray();
-        if (renderSize.Width <= 0 || renderSize.Height <= 0 || (jitterPx.X == 0.0 && jitterPx.Y == 0.0))
+        if (renderSize.Width <= 0 || renderSize.Height <= 0 || (jitterPx.X == 0.0 && jitterPx.Y == 0.0) || output.Length < 16)
             return output;
-        if (output.Length >= 12 && output[11] == -1f)
+        // Adds the NDC offset times clip w to clip x/y, so every projection moves by exactly jitterPx.
+        var dx = 2.0 * jitterPx.X / renderSize.Width;
+        var dy = -2.0 * jitterPx.Y / renderSize.Height;
+        for (var c = 0; c < 4; c++)
         {
-            output[8] = (float)(output[8] - (2.0 * jitterPx.X) / renderSize.Width);
-            output[9] = (float)(output[9] + (2.0 * jitterPx.Y) / renderSize.Height);
+            output[c * 4] = (float)(output[c * 4] + dx * output[c * 4 + 3]);
+            output[c * 4 + 1] = (float)(output[c * 4 + 1] + dy * output[c * 4 + 3]);
         }
         return output;
     }

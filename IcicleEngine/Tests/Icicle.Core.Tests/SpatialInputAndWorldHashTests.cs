@@ -359,6 +359,32 @@ public sealed class SpatialInputAndWorldHashTests
         Assert.InRange(Math.Abs(jy - (1.0 / 3.0 - 0.5)), 0, 1e-9);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProjectionJitterMovesProjectedPointsByTheReportedPixels(bool orthographic)
+    {
+        // Column-major reversed-Z matrices as produced for a 100x100 view (near 0.1, far 100).
+        float[] proj = orthographic
+            ? [0.2f, 0, 0, 0, 0, 0.2f, 0, 0, 0, 0, 1f / 99.9f, 0, 0, 0, 100f / 99.9f, 1f]
+            : [1.5f, 0, 0, 0, 0, 1.5f, 0, 0, 0, 0, 0.1f / 99.9f, -1f, 0, 0, 10f / 99.9f, 0];
+        var point = new Vector4(1.3f, -0.7f, -4f, 1f);
+
+        static Vector2 Pixel(float[] m, Vector4 p)
+        {
+            var x = m[0] * p.X + m[4] * p.Y + m[8] * p.Z + m[12] * p.W;
+            var y = m[1] * p.X + m[5] * p.Y + m[9] * p.Z + m[13] * p.W;
+            var w = m[3] * p.X + m[7] * p.Y + m[11] * p.Z + m[15] * p.W;
+            return new Vector2((x / w + 1f) * 0.5f * 100f, (1f - y / w) * 0.5f * 100f);
+        }
+
+        var jittered = UpscaleMath.ApplyProjectionJitter(proj, (0.25, -0.125), (100, 100));
+        var delta = Pixel(jittered, point) - Pixel(proj, point);
+
+        Assert.InRange(delta.X, 0.25f - 1e-4f, 0.25f + 1e-4f);
+        Assert.InRange(delta.Y, -0.125f - 1e-4f, -0.125f + 1e-4f);
+    }
+
     [Fact]
     public async Task SaveStoreRoundTripsAndMigratesOldVersions()
     {
