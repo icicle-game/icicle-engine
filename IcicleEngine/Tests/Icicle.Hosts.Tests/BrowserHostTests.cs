@@ -1593,6 +1593,54 @@ public sealed class BrowserHostTests
         Assert.Equal(["aux", "main"], newHost.PresentationTargets.Keys.Order(StringComparer.Ordinal));
     }
 
+    [Fact]
+    public async Task RebuildAppSuspendsTheOldFrameLoopAndRestoresItsCanvasConfigurationWhenTheRebuildFails()
+    {
+        var bridge = new FakeBrowserBridge();
+        var failBuild = false;
+        App? oldApp = null;
+        var oldFramesDuringBuild = new List<uint>();
+        uint FrameOf(App app) => app.World.GetResourceWords(CoreResources.Time)[2];
+        await using var appHost = new BrowserAppHost(bridge);
+        await appHost.MountAsync(new BrowserAppMountOptions(
+            "main",
+            (host, mode, exec) =>
+            {
+                var app = App.Create(new AppOptions([TransformPlugin.Instance], Host: host, Mode: mode, ExecutorMode: exec));
+                var adapter = host.Gpu!.RequestAdapterAsync().GetAwaiter().GetResult()!;
+                host.PresentationTargets["main"].Configure(adapter.RequestDeviceAsync().GetAwaiter().GetResult());
+                if (oldApp is not null)
+                {
+                    var before = FrameOf(oldApp);
+                    bridge.PumpOneFrame(200);
+                    bridge.PumpOneFrame(216);
+                    oldFramesDuringBuild.Add(FrameOf(oldApp) - before);
+                }
+                return failBuild ? throw new InvalidOperationException("simulated late start failure") : app;
+            },
+            CanvasSelector: "#main-canvas",
+            Paused: false));
+        oldApp = appHost.TryGetApp("main")!;
+        Assert.Single(bridge.ConfiguredCanvasDevices);
+
+        failBuild = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => appHost.RebuildAppAsync("main"));
+        Assert.Equal([0u], oldFramesDuringBuild);
+        var devices = bridge.ConfiguredCanvasDevices;
+        Assert.Equal(3, devices.Count);
+        Assert.NotEqual(devices[0], devices[1]);
+        Assert.Equal(devices[0], devices[2]);
+        var frame = FrameOf(oldApp);
+        for (var i = 0; i < 4; i++) bridge.PumpOneFrame(300 + i * 16);
+        Assert.True(FrameOf(oldApp) > frame, "the old App's frame loop resumes after a failed rebuild");
+
+        failBuild = false;
+        await appHost.RebuildAppAsync("main");
+        Assert.Equal([0u, 0u], oldFramesDuringBuild);
+        Assert.Equal(4, devices.Count);
+        Assert.NotEqual(devices[0], devices[3]);
+    }
+
     private sealed class TogglePacing : IFramePacing
     {
         public bool IsReady { get; set; }
@@ -1859,7 +1907,9 @@ public sealed class BrowserHostTests
         }
         public List<int> PresentedContexts { get; } = [];
         public Action? OnRequestFrame { get; set; }
-        public void GpuCanvasConfigure(int contextHandle, string descriptorJson) { }
+        public List<int> ConfiguredCanvasDevices { get; } = [];
+        public void GpuCanvasConfigure(int contextHandle, string descriptorJson) =>
+            ConfiguredCanvasDevices.Add(JsonNode.Parse(descriptorJson)!["device"]!.GetValue<int>());
         public void GpuCanvasUnconfigure(int contextHandle) { }
         public void GpuCanvasPresent(int contextHandle) => PresentedContexts.Add(contextHandle);
         public string GpuCanvasGetCurrentTexture(int contextHandle) =>

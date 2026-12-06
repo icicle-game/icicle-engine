@@ -150,7 +150,8 @@ public sealed class BrowserAppHost : IAsyncDisposable
 
     /// <summary>
     /// Rebuilds a mounted App in place: captures its Scene snapshot when <paramref name="keepWorld"/> is true,
-    /// preserves paused state and extra windows, and keeps the previous App running if the rebuild fails.
+    /// preserves paused state and extra windows, and stops the previous App's frame loop while the new App starts.
+    /// If the rebuild fails, the previous App gets its canvas configurations and frame loop back.
     /// </summary>
     public async Task<HostAppInfo> RebuildAppAsync(string appId, bool keepWorld = true)
     {
@@ -160,25 +161,37 @@ public sealed class BrowserAppHost : IAsyncDisposable
             throw new IcicleError(IcicleErrorCodes.BadState, "The Editor App cannot be rebuilt.");
 
         SavedScene? snapshot = keepWorld ? SceneCodec.SaveScene(old.App.World) : null;
+        // The new App shares these canvases and may configure them for its own device before failing.
+        var canvases = old.Host.PresentationTargets.Values
+            .Select(static t => (Target: t, Config: t.CanvasContext?.GetConfiguration()))
+            .ToArray();
+        old.Driver.Stop();
+        AppEntry next;
         try
         {
-            var (_, _, _, next) = await StartEntryAsync(
+            (_, _, _, next) = await StartEntryAsync(
                 old.Options,
                 old.Generation + 1,
                 old.Paused,
                 old,
                 snapshot).ConfigureAwait(false);
-            _apps[appId] = next;
-            await TearDownEntryAsync(old).ConfigureAwait(false);
-            NotifyTableChanged();
-            return ToInfo(next);
         }
         catch (Exception ex)
         {
+            foreach (var (target, config) in canvases)
+            {
+                if (config is null) target.Unconfigure();
+                else target.Configure(config.Device, config.Usage);
+            }
+            old.Driver = StartDriver(old.App, old.Options, old.Paused, () => old);
             old.LastError = ex.Message;
             NotifyTableChanged();
             throw;
         }
+        _apps[appId] = next;
+        await TearDownEntryAsync(old).ConfigureAwait(false);
+        NotifyTableChanged();
+        return ToInfo(next);
     }
 
     public BrowserPresentationTarget AddWindow(string appId, string windowId, string selectorOrId, bool attachInput = true)
@@ -277,24 +290,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
                 SceneCodec.LoadScene(app.World, savedScene.Scene, SceneLoadMode.Replace);
 
             AppEntry? entryRef = null;
-            var driver = AppDriver.Start(
-                app,
-                cb => _ = _bridge.RequestAnimationFrame(cb),
-                new DriveOptions(
-                    Paused: paused,
-                    FixedDt: options.FixedDt,
-                    OnPausedChange: (isPaused, reason) =>
-                    {
-                        if (entryRef is null) return;
-                        entryRef.Paused = isPaused;
-                        if (reason is not null)
-                        {
-                            entryRef.LastError = reason;
-                            if (OperatingSystem.IsBrowser())
-                                Console.Error.WriteLine($"[icicle] app '{options.AppId}' paused: {reason}");
-                        }
-                        NotifyTableChanged();
-                    }));
+            var driver = StartDriver(app, options, paused, () => entryRef);
 
             entryRef = new AppEntry
             {
@@ -323,6 +319,26 @@ public sealed class BrowserAppHost : IAsyncDisposable
             throw;
         }
     }
+
+    private AppDriver StartDriver(App app, BrowserAppMountOptions options, bool paused, Func<AppEntry?> entry) =>
+        AppDriver.Start(
+            app,
+            cb => _ = _bridge.RequestAnimationFrame(cb),
+            new DriveOptions(
+                Paused: paused,
+                FixedDt: options.FixedDt,
+                OnPausedChange: (isPaused, reason) =>
+                {
+                    if (entry() is not { } e) return;
+                    e.Paused = isPaused;
+                    if (reason is not null)
+                    {
+                        e.LastError = reason;
+                        if (OperatingSystem.IsBrowser())
+                            Console.Error.WriteLine($"[icicle] app '{options.AppId}' paused: {reason}");
+                    }
+                    NotifyTableChanged();
+                }));
 
     private static async Task TearDownEntryAsync(AppEntry entry)
     {
