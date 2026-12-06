@@ -43,6 +43,8 @@ internal sealed class PhysicsSyncState
     public Dictionary<Entity, string> RefusedCharacters { get; } = [];
     public HashSet<Entity> PendingJoints { get; } = [];
     public HashSet<Entity> Teleported { get; } = [];
+    // Teleports the current step applied; Record restarts interpolation for them.
+    public HashSet<Entity> StepTeleported { get; } = [];
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
     public bool HadVolumeOverrides { get; set; }
     public Dictionary<Entity, (Vector3 Acceleration, float Drag)> CharacterVolumeForces { get; } = [];
@@ -1006,6 +1008,11 @@ public static class PhysicsStep
 
             chars3d.ForEachChunk((chunk, from, to) => PrepareCharacters(ctx.Logger, s, pw, chunk, from, to, false));
             chars2d.ForEachChunk((chunk, from, to) => PrepareCharacters(ctx.Logger, s, pw, chunk, from, to, true));
+
+            // Hand this step's teleports to Record here, so they are consumed even when Record is disabled.
+            s.StepTeleported.Clear();
+            s.StepTeleported.UnionWith(s.Teleported);
+            s.Teleported.Clear();
         });
 
     private static void PrepareCharacters(ISystemLogger log, PhysicsSyncState s, IPhysicsWorld pw, Chunk chunk, int from, int to, bool planar)
@@ -1374,7 +1381,7 @@ public static class PhysicsStep
                         if (atRest && atStep) continue;
 
                         // A teleport starts interpolation at the new pose instead of sweeping from the old one.
-                        var restart = (pRot.X == 0f && pRot.Y == 0f && pRot.Z == 0f && pRot.W == 0f) || s.Teleported.Contains(entities[row]);
+                        var restart = (pRot.X == 0f && pRot.Y == 0f && pRot.Z == 0f && pRot.W == 0f) || s.StepTeleported.Contains(entities[row]);
                         var nextPrevTr = restart ? tTr : pTr;
                         var nextPrevRot = restart ? tRot : pRot;
 
@@ -1395,7 +1402,6 @@ public static class PhysicsStep
             Remember(ctx.Query("bodies2d"), PhysicsComponents.RigidBody2D);
             Remember(ctx.Query("chars"), null);
             Remember(ctx.Query("chars2d"), null);
-            s.Teleported.Clear();
         });
 
     /// <summary>

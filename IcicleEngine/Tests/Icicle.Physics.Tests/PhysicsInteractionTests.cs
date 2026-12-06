@@ -243,6 +243,72 @@ public sealed class PhysicsInteractionTests
     }
 
     [Fact]
+    public async Task Teleport_KinematicBodyFromAFixedSystemAfterPhysics_JumpsOnTheNextStep()
+    {
+        Entity platform = default;
+        var teleportNow = false;
+        var game = new PluginDefinition(
+            "test.teleporter",
+            build: (b, _) => b.AddSystems(CoreSchedules.FixedUpdate, [SystemDefinition.Define(
+                "test.teleporter.run",
+                ctx =>
+                {
+                    if (!teleportNow) return;
+                    teleportNow = false;
+                    PhysicsStep.Teleport(ctx.World, platform, new Vector3(10f, 0f, 0f));
+                },
+                paramsMap: new() { ["world"] = SystemParam.World() },
+                on: CoreSchedules.FixedUpdate,
+                after: [PhysicsPlugin.PhysicsSetId])]));
+        await using var app = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, JoltPhysicsPlugin.Instance, game],
+            ExecutorMode: ExecutorMode.Single));
+        await app.StartAsync();
+        var w = app.World;
+        w.InsertResource(PhysicsResources.Gravity, ("value", Vec3(0f, 0f, 0f)));
+        platform = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "kinematic")),
+            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.5f, 0.5f, 0.5f))));
+        var crate = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(5f, 0f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "dynamic"), ("linearDamping", 0f)),
+            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.5f, 0.5f, 0.5f))));
+        app.Step(1.0 / 60.0);
+
+        teleportNow = true;
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+
+        var queries = w.GetObjectResource<IPhysicsQueries>(PhysicsResources.Queries)!;
+        Assert.Equal(10f, queries.GetBody(platform)!.Value.Translation.X, precision: 4);
+        var platformV = (float[])w.Get(platform, PhysicsComponents.Velocity)!["linear"]!;
+        Assert.InRange(platformV[0], -0.01f, 0.01f);
+        Assert.Equal(5f, ((float[])w.Get(crate, CoreComponents.Transform)!["translation"]!)[0], precision: 4);
+    }
+
+    [Fact]
+    public async Task Teleport_KinematicBodyWithoutInterpolation_MovesKinematicallyAgainAfterTheJump()
+    {
+        await using var app = await StartAppAsync(interpolate: false);
+        var w = app.World;
+        w.InsertResource(PhysicsResources.Gravity, ("value", Vec3(0f, 0f, 0f)));
+        var platform = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 0f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "kinematic")),
+            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.5f, 0.5f, 0.5f))));
+        app.Step(1.0 / 60.0);
+
+        PhysicsStep.Teleport(w, platform, new Vector3(10f, 0f, 0f));
+        app.Step(1.0 / 60.0);
+        w.Insert(platform, CoreComponents.Transform.Init(("translation", Vec3(11f, 0f, 0f))));
+        app.Step(1.0 / 60.0);
+
+        var platformV = (float[])w.Get(platform, PhysicsComponents.Velocity)!["linear"]!;
+        Assert.Equal(60f, platformV[0], precision: 1);
+    }
+
+    [Fact]
     public async Task Teleport_InterpolatedGlobalTransform_StartsAtTheNewPose()
     {
         await using var app = await StartAppAsync(interpolate: true);
