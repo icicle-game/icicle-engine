@@ -732,7 +732,6 @@ public static class MeshOptimizer
         int[] posRows = ArrayPool<int>.Shared.Rent(rowLen);
         uint[] vToCanon = ArrayPool<uint>.Shared.Rent(vertexCount);
         uint[] canonFirst = ArrayPool<uint>.Shared.Rent(vertexCount);
-        uint[]? canonRep = null;
         bool[]? locked = null;
         double[]? cPos = null;
         uint[]? triOrig = null;
@@ -765,8 +764,6 @@ public static class MeshOptimizer
                 return (indices.ToArray(), 0f);
             double invScale = 1.0 / scale;
 
-            canonRep = ArrayPool<uint>.Shared.Rent(canonCount);
-            canonFirst.AsSpan(0, canonCount).CopyTo(canonRep);
             locked = ArrayPool<bool>.Shared.Rent(canonCount);
             Array.Clear(locked, 0, canonCount);
             bool hasLocks = !vertexLock.IsEmpty;
@@ -775,12 +772,7 @@ public static class MeshOptimizer
                 for (int v = 0; v < vertexCount; v++)
                 {
                     if (vertexLock[v] != 0)
-                    {
-                        uint c = vToCanon[v];
-                        if (!locked[c])
-                            canonRep[c] = (uint)v;
-                        locked[c] = true;
-                    }
+                        locked[vToCanon[v]] = true;
                 }
             }
 
@@ -960,6 +952,7 @@ public static class MeshOptimizer
             List<int> uTris = scratch.UTris;
             List<int> elimTris = scratch.ElimTris;
             Dictionary<uint, int> lockedDec = scratch.LockedDec;
+            Dictionary<uint, uint> wedge = scratch.Wedge;
             HashSet<uint> updatedNeighbors = scratch.UpdatedNeighbors;
 
             int targetTriangles = targetIndexCount / 3;
@@ -1028,6 +1021,35 @@ public static class MeshOptimizer
                 if (!linkOk)
                     continue;
 
+                // One position may carry several vertices (a sharp edge or UV seam). Each vertex at u moves to the
+                // vertex at v it shares an eliminated triangle with, so triangles never take the other side's attributes.
+                wedge.Clear();
+                bool seamSafe = true;
+                for (int i = 0; i < elimTris.Count && seamSafe; i++)
+                {
+                    int tb = elimTris[i] * 3;
+                    uint ou = 0, ov = 0;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        if (triCanon[tb + k] == u) ou = triOrig[tb + k];
+                        else if (triCanon[tb + k] == v) ov = triOrig[tb + k];
+                    }
+                    if (wedge.TryGetValue(ou, out uint seen) && seen != ov)
+                        seamSafe = false;
+                    wedge[ou] = ov;
+                }
+                for (int i = 0; i < uTris.Count && seamSafe; i++)
+                {
+                    int tb = uTris[i] * 3;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        if (triCanon[tb + k] == u && !wedge.ContainsKey(triOrig[tb + k]))
+                            seamSafe = false;
+                    }
+                }
+                if (!seamSafe)
+                    continue;
+
                 // Keep every locked canonical vertex referenced.
                 int survivingU = uTris.Count - elimTris.Count;
                 if (locked[v] && (vAliveCount - elimTris.Count + survivingU) <= 0)
@@ -1089,7 +1111,18 @@ public static class MeshOptimizer
                     }
                     foreach (var (ov, dec) in lockedDec)
                     {
-                        int gain = (ov == canonRep[v] && vertexLock[(int)ov] != 0) ? survivingU : 0;
+                        int gain = 0;
+                        for (int i = 0; i < uTris.Count; i++)
+                        {
+                            int tb = uTris[i] * 3;
+                            if (triCanon[tb] == v || triCanon[tb + 1] == v || triCanon[tb + 2] == v)
+                                continue;
+                            for (int k = 0; k < 3; k++)
+                            {
+                                if (triCanon[tb + k] == u && wedge.TryGetValue(triOrig[tb + k], out uint to) && to == ov)
+                                    gain++;
+                            }
+                        }
                         if (origLockedUses![ov] - dec + gain <= 0)
                         {
                             topologySafe = false;
@@ -1135,7 +1168,6 @@ public static class MeshOptimizer
                 version[u]++;
                 version[v]++;
 
-                uint repV = canonRep[v];
                 for (int i = 0; i < uTris.Count; i++)
                 {
                     int t = uTris[i];
@@ -1160,10 +1192,11 @@ public static class MeshOptimizer
                         {
                             if (triCanon[tb + k] == u)
                             {
+                                uint to = wedge[triOrig[tb + k]];
                                 triCanon[tb + k] = v;
-                                triOrig[tb + k] = repV;
-                                if (hasLocks && vertexLock[(int)repV] != 0)
-                                    origLockedUses![repV]++;
+                                triOrig[tb + k] = to;
+                                if (hasLocks && vertexLock[(int)to] != 0)
+                                    origLockedUses![to]++;
                             }
                         }
                         listV.Add(t);
@@ -1221,7 +1254,6 @@ public static class MeshOptimizer
             ArrayPool<int>.Shared.Return(posRows);
             ArrayPool<uint>.Shared.Return(vToCanon);
             ArrayPool<uint>.Shared.Return(canonFirst);
-            if (canonRep is not null) ArrayPool<uint>.Shared.Return(canonRep);
             if (locked is not null) ArrayPool<bool>.Shared.Return(locked);
             if (cPos is not null) ArrayPool<double>.Shared.Return(cPos);
             if (triOrig is not null) ArrayPool<uint>.Shared.Return(triOrig);
@@ -1365,6 +1397,7 @@ public static class MeshOptimizer
         public readonly List<int> UTris = [];
         public readonly List<int> ElimTris = [];
         public readonly Dictionary<uint, int> LockedDec = [];
+        public readonly Dictionary<uint, uint> Wedge = [];
         public readonly HashSet<uint> UpdatedNeighbors = [];
         public readonly List<List<int>> Adj = [];
 
@@ -1379,6 +1412,7 @@ public static class MeshOptimizer
             UTris.Clear();
             ElimTris.Clear();
             LockedDec.Clear();
+            Wedge.Clear();
             UpdatedNeighbors.Clear();
             for (int i = 0; i < adjUsed; i++)
             {

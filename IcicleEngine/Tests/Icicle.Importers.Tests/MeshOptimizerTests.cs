@@ -371,6 +371,59 @@ public sealed class MeshOptimizerTests
     }
 
     [Fact]
+    public void SimplifyingACappedCylinderKeepsTheCapAndWallVerticesOnTheirOwnTriangles()
+    {
+        // A flat top cap and a side wall meet at a sharp rim: each rim position has one vertex per side, with its own normal.
+        const int segments = 48;
+        var pos = new List<float>();
+        var nrm = new List<float>();
+        var idx = new List<uint>();
+        void Vertex(float x, float y, float z, float nx, float ny, float nz)
+        {
+            pos.AddRange([x, y, z]);
+            nrm.AddRange([nx, ny, nz]);
+        }
+        for (int s = 0; s <= segments; s++)
+        {
+            float a = 2f * MathF.PI * s / segments;
+            float c = MathF.Cos(a), n = -MathF.Sin(a);
+            Vertex(c * 15f, 0f, n * 15f, c, 0f, n);
+            Vertex(c * 15f, -1f, n * 15f, c, 0f, n);
+        }
+        for (uint s = 0; s < segments; s++)
+            idx.AddRange([2 * s, 2 * s + 1, 2 * s + 2, 2 * s + 2, 2 * s + 1, 2 * s + 3]);
+        uint center = (uint)(pos.Count / 3);
+        Vertex(0f, 0f, 0f, 0f, 1f, 0f);
+        for (int s = 0; s <= segments; s++)
+        {
+            float a = 2f * MathF.PI * s / segments;
+            Vertex(MathF.Cos(a) * 15f, 0f, -MathF.Sin(a) * 15f, 0f, 1f, 0f);
+        }
+        for (uint s = 0; s < segments; s++)
+            idx.AddRange([center, center + 1 + s, center + 2 + s]);
+
+        float[] positions = [.. pos];
+        (uint[] simp, _) = MeshOptimizer.SimplifyWithAttributes(
+            [.. idx], positions, positions.Length / 3, [], idx.Count / 2, 1e30f,
+            errorAbsolute: true, lockBorder: true, regularize: true);
+
+        Assert.True(simp.Length < idx.Count, "Expected the cylinder to simplify.");
+        for (int t = 0; t < simp.Length; t += 3)
+        {
+            var p = new Vector3[3];
+            for (int k = 0; k < 3; k++)
+                p[k] = new Vector3(positions[simp[t + k] * 3], positions[simp[t + k] * 3 + 1], positions[simp[t + k] * 3 + 2]);
+            var face = Vector3.Normalize(Vector3.Cross(p[1] - p[0], p[2] - p[0]));
+            for (int k = 0; k < 3; k++)
+            {
+                uint v = simp[t + k];
+                var vn = new Vector3(nrm[(int)v * 3], nrm[(int)v * 3 + 1], nrm[(int)v * 3 + 2]);
+                Assert.True(Vector3.Dot(face, vn) > 0.5f, $"Triangle {t / 3} facing {face} uses vertex {v} whose normal {vn} belongs to the other side of the rim.");
+            }
+        }
+    }
+
+    [Fact]
     public void SimplifyWithAttributes_AlternatingLockBorderParallelAndDegenerate_AreBitExact()
     {
         (float[] pos, uint[] idx) = BuildGrid(12, 12, bumpAmp: 0.35f);

@@ -392,7 +392,7 @@ public sealed class ClusterDagBuilderTests
         var gridDag = ClusterDagBuilder.Build(
             new MeshSource(gPos, [new MeshSourceSection("l", [.. left]), new MeshSourceSection("r", [.. right])]));
 
-        Assert.Equal("548D9640B4452A8F46A691047651B358D3F2A8150D96AF5B9CB8D1E2581122D9", Digest(sphereDag));
+        Assert.Equal("4F111A80908D701BC297ECCEEFD592643D899898E904C666EDEF0D928D79CE84", Digest(sphereDag));
         Assert.Equal("6839943F43D4B031D86663C8491C06EC1C9993446CD076D031BB4D17D51F4083", Digest(gridDag));
     }
 }
