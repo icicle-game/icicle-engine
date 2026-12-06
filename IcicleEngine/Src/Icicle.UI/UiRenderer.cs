@@ -591,7 +591,7 @@ fn tap(uv: vec2f) -> vec4f {
 
         public void Dispose()
         {
-            group.Dispose();
+            Group.Dispose();
             glyphView.Dispose();
         }
     }
