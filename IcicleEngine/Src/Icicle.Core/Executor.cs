@@ -771,13 +771,17 @@ public sealed class ScheduleRuns
         {
             foreach (var r in All)
             {
-                for (var i = 0; i < r.PendingCommands.Count; i++)
+                // Clear even when a replay throws, so Abort never returns an already-pooled buffer a second time.
+                try
                 {
-                    var buf = r.PendingCommands[i];
-                    try { buf.Replay(World); }
-                    finally { ExecutorPools.ReturnCommands(buf); }
+                    for (var i = 0; i < r.PendingCommands.Count; i++)
+                    {
+                        var buf = r.PendingCommands[i];
+                        try { buf.Replay(World); }
+                        finally { ExecutorPools.ReturnCommands(buf); }
+                    }
                 }
-                r.PendingCommands.Clear();
+                finally { r.PendingCommands.Clear(); }
             }
         }
 
