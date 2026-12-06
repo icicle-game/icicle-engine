@@ -207,6 +207,94 @@ public sealed class UiSurfaceTests
         Assert.Equal(["press0", "up2", "right2"], log);
     }
 
+    [Fact]
+    public void TabVisitsEachCompositeOnceAtItsRememberedSelectedOrFirstItemInPaintOrder()
+    {
+        static UiNode Item(string key, UiRole role, bool selected = false, bool disabled = false) => new()
+        {
+            Key = key,
+            Role = role,
+            States = new UiStates { Selected = selected, Disabled = disabled },
+            Style = new UiStyle { Width = 30, Height = 20 },
+        };
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { FlexDirection = FlexDirection.Column, Width = 300, Height = 400 },
+            Children =
+            [
+                Item("b0", UiRole.Button),
+                new UiNode
+                {
+                    Key = "bar",
+                    Role = UiRole.Toolbar,
+                    Style = new UiStyle { FlexDirection = FlexDirection.Row },
+                    Children = [Item("t0", UiRole.Button, disabled: true), Item("t1", UiRole.Button), Item("t2", UiRole.Button)],
+                },
+                Item("b1", UiRole.Button),
+                new UiNode
+                {
+                    Key = "list",
+                    Role = UiRole.List,
+                    Style = new UiStyle { FlexDirection = FlexDirection.Column },
+                    Children =
+                    [
+                        Item("a", UiRole.ListItem),
+                        Item("b", UiRole.ListItem, selected: true),
+                        new UiNode
+                        {
+                            Key = "row",
+                            Role = UiRole.ListItem,
+                            Style = new UiStyle { FlexDirection = FlexDirection.Row, Height = 20 },
+                            Children =
+                            [
+                                new UiNode
+                                {
+                                    Key = "tools",
+                                    Role = UiRole.Toolbar,
+                                    Style = new UiStyle { FlexDirection = FlexDirection.Row },
+                                    Children = [Item("x", UiRole.Button), Item("y", UiRole.Button)],
+                                },
+                            ],
+                        },
+                    ],
+                },
+                Item("b2", UiRole.Button),
+            ],
+        }, 300, 400);
+        tree.Layout();
+        var surface = new UiSurface(tree);
+
+        List<string?> Walk(bool back, int count)
+        {
+            var seen = new List<string?>();
+            for (var i = 0; i < count; i++)
+            {
+                surface.Dispatch(Key(KeyPhase.Down, "Tab", "Tab", back ? InputModifier.Shift : InputModifier.None));
+                seen.Add(surface.State.FocusedId);
+            }
+            return seen;
+        }
+
+        Assert.Equal(
+            ["root/b0", "root/bar/t1", "root/b1", "root/list/b", "root/list/row/tools/x", "root/b2", "root/b0"],
+            Walk(back: false, 7));
+        Assert.Equal(
+            ["root/b2", "root/list/row/tools/x", "root/list/b", "root/b1", "root/bar/t1", "root/b0", "root/b2"],
+            Walk(back: true, 7));
+
+        // Arrow keys move the roving item; Tab returns to it.
+        surface.Focus("root/bar/t1", UiInputModality.Keyboard);
+        surface.Dispatch(Key(KeyPhase.Down, "ArrowRight", "ArrowRight"));
+        surface.Focus("root/list/a", UiInputModality.Keyboard);
+        surface.Dispatch(Key(KeyPhase.Down, "ArrowDown", "ArrowDown"));
+        surface.Dispatch(Key(KeyPhase.Down, "ArrowDown", "ArrowDown"));
+        Assert.Equal("root/list/row", surface.State.FocusedId);
+        Assert.Equal(
+            ["root/list/row/tools/x", "root/b2", "root/b0", "root/bar/t2", "root/b1", "root/list/row", "root/list/row/tools/x"],
+            Walk(back: false, 7));
+    }
+
     // --- HoverIntent & SafeTriangle ---
 
     [Fact]
