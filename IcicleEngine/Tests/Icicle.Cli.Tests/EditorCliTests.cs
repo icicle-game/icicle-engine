@@ -172,6 +172,84 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
+    public async Task DefaultTemplateRootsDiscoversBundledTemplatesOutsideRepoAndCreatesProject()
+    {
+        var fakeBundle = Path.Combine(_tempRoot, "standalone-bundle");
+        var bundledTpl = Path.Combine(fakeBundle, "Templates");
+        var templateDir = Path.Combine(bundledTpl, "3d");
+        Directory.CreateDirectory(templateDir);
+        await File.WriteAllTextAsync(Path.Combine(templateDir, "project.icicle"), "format = \"icicle.project@1\"\nname = \"Template3D\"\n");
+
+        var roots = CliProjectSession.DefaultTemplateRoots(repoRootOverride: null, baseDirectory: fakeBundle, probeRepoRoot: false);
+        Assert.Equal([bundledTpl], roots);
+        Assert.Equal(["3d"], CliProjectSession.StartTemplates(roots));
+        Assert.Empty(CliProjectSession.DefaultTemplateRoots(repoRootOverride: null, baseDirectory: Path.Combine(_tempRoot, "no-tpl"), probeRepoRoot: false));
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Paused = true,
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs { GamePath = null },
+        });
+        var session = new CliProjectSession(host, roots, CliProjectSession.StartTemplates(roots), home: _tempRoot, allowReveal: false);
+        var outParent = Path.Combine(_tempRoot, "created");
+        var created = await session.CreateAsync(new NewProject("3d", "my-game", outParent));
+        Assert.Equal(Path.Combine(outParent, "my-game"), created);
+        Assert.True(File.Exists(Path.Combine(outParent, "my-game", "project.icicle")));
+    }
+
+    [Fact]
+    public async Task HostWindowAndWindowControlAcceptEditorPayloadsWithoutAppIdOrWindow()
+    {
+        var actions = new List<string>();
+        var nw = new NativeWindowBridge
+        {
+            Window = _ => ValueTask.FromResult<JsonNode?>(new JsonObject
+            {
+                ["width"] = 1280.0,
+                ["height"] = 720.0,
+                ["scaleFactor"] = 1.0,
+                ["maximized"] = false,
+                ["minimized"] = false,
+                ["fullscreen"] = false,
+                ["focused"] = true,
+            }),
+            WindowControl = p =>
+            {
+                actions.Add(p["action"]!.GetValue<string>());
+                return ValueTask.FromResult<JsonNode?>(new JsonObject { ["done"] = true });
+            },
+            SetInputFocus = _ => ValueTask.FromResult<JsonNode?>(null),
+        };
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Paused = true,
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            NativeWindow = nw,
+            Launch = new AppLaunchInputs { GamePath = null },
+        });
+
+        var client = new ProtocolClient(host.Connect("main"));
+        // Exact payloads sent by EditorPlugin.ReadWindowAsync, HandleWindowControl, app.quit, and GameViewPanel.
+        var win = (await client.CallAsync("host.window", new JsonObject()))!.AsObject();
+        Assert.False(win["maximized"]!.GetValue<bool>());
+
+        var moved = (await client.CallAsync("host.window_control", new JsonObject { ["action"] = "start_move" }))!.AsObject();
+        Assert.True(moved["done"]!.GetValue<bool>());
+
+        var resized = (await client.CallAsync("host.window_control", new JsonObject { ["action"] = "start_resize", ["edge"] = "se" }))!.AsObject();
+        Assert.True(resized["done"]!.GetValue<bool>());
+
+        // Explicit appId/window callers remain accepted; missing action still fails closed.
+        await client.CallAsync("host.window_control", new JsonObject { ["appId"] = "main", ["window"] = "main", ["action"] = "minimize" });
+        await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("host.window_control", new JsonObject()));
+        Assert.Equal(["start_move", "start_resize", "minimize"], actions);
+    }
+
+    [Fact]
     public async Task EditorServeExposesEditorAndMainRpcsWith201CommandsAndCleansEndpointOnClose()
     {
         var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");

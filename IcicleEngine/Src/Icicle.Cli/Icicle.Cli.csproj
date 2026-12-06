@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>WinExe</OutputType>
     <AssemblyName>icicle</AssemblyName>
     <RootNamespace>Icicle.Cli</RootNamespace>
   </PropertyGroup>
@@ -18,5 +18,6 @@
     <ProjectReference Include="../Icicle.IO/Icicle.IO.csproj" />
     <ProjectReference Include="../Icicle.Host.Native/Icicle.Host.Native.csproj" />
     <ProjectReference Include="../Icicle.Host.Desktop/Icicle.Host.Desktop.csproj" />
+    <ProjectReference Include="../Icicle.Mcp/Icicle.Mcp.csproj" />
   </ItemGroup>
 </Project>

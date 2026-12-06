@@ -1,13 +1,12 @@
-using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Host.Native;
 
 namespace Icicle.Mcp;
 
-/// <summary>CLI entry point for <c>icicle-mcp</c>.</summary>
-public static class Program
+/// <summary>Subcommand entry point for <c>icicle mcp</c>.</summary>
+public static class McpCli
 {
-    private static readonly FlagSpec[] Flags =
+    public static IReadOnlyList<FlagSpec> Flags { get; } =
     [
         new("url", "A running App's endpoint; auto or auto/<appId> reads it from the Project's .icicle/endpoint.json", "<endpoint>"),
         new("read-only", "Refuses write and control methods", IsBoolean: true),
@@ -27,53 +26,12 @@ public static class Program
         ["mode", "without", "config", "scene", "assets", "seed", "executor", "threads", "adapter"];
 
     public static string Usage { get; } =
-        "Usage: icicle-mcp <projectDir | Game.cs> [flags]\n" +
-        "       icicle-mcp --url <endpoint> [projectDir | Game.cs] [flags]\n" +
+        "Usage: icicle mcp <projectDir | Game.cs> [flags]\n" +
+        "       icicle mcp --url <endpoint> [projectDir | Game.cs] [flags]\n" +
         CliFlagParser.FormatUsage(Flags) + "\n";
 
-    public static async Task<int> Main(string[] args)
-    {
-        using var cts = new CancellationTokenSource();
-        var signaled = 0;
-
-        bool TryGracefulStop()
-        {
-            if (Interlocked.Exchange(ref signaled, 1) != 0)
-                return false;
-            try { cts.Cancel(); } catch { /* Already disposed. */ }
-            return true;
-        }
-
-        ConsoleCancelEventHandler onCancel = (_, e) =>
-        {
-            if (TryGracefulStop())
-                e.Cancel = true;
-        };
-        Console.CancelKeyPress += onCancel;
-
-        PosixSignalRegistration? sigTerm = null;
-        if (!OperatingSystem.IsWindows())
-        {
-            sigTerm = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx =>
-            {
-                if (TryGracefulStop())
-                    ctx.Cancel = true;
-            });
-        }
-
-        try
-        {
-            return await RunAsync(args, Console.In, Console.Out, Console.Error, cts.Token).ConfigureAwait(false);
-        }
-        finally
-        {
-            Console.CancelKeyPress -= onCancel;
-            sigTerm?.Dispose();
-        }
-    }
-
     public static async Task<int> RunAsync(
-        string[] args,
+        IReadOnlyList<string> args,
         TextReader input,
         TextWriter output,
         TextWriter error,
@@ -84,7 +42,7 @@ public static class Program
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(error);
 
-        if (CliFlagParser.HasHelpFlag(args, allowShort: false))
+        if (CliFlagParser.HasHelpFlag(args))
         {
             await output.WriteAsync(Usage).ConfigureAwait(false);
             await output.FlushAsync(cancellationToken).ConfigureAwait(false);

@@ -72,7 +72,7 @@ public sealed class CliCommandsTests : IDisposable
         string[] allCommands =
         [
             "run", "serve", "rpc", "schema", "diff", "bake", "publish",
-            "preview", "ids", "new", "desktop", "editor", "editor-shot", "theme", "bench",
+            "preview", "ids", "new", "desktop", "editor", "editor-shot", "theme", "bench", "mcp",
         ];
         foreach (var cmd in allCommands)
         {
@@ -80,6 +80,33 @@ public sealed class CliCommandsTests : IDisposable
             Assert.Equal(0, c);
             Assert.StartsWith($"Usage: icicle {cmd} ", o, StringComparison.Ordinal);
         }
+
+        var (mcpHelpCode, mcpHelpOut, _) = await ExecAsync(["mcp", "-h"]);
+        Assert.Equal(0, mcpHelpCode);
+        Assert.Contains("--url <endpoint>", mcpHelpOut, StringComparison.Ordinal);
+
+        var (mcpBadCode, mcpBadOut, mcpBadErr) = await ExecAsync(["mcp"]);
+        Assert.Equal(2, mcpBadCode);
+        Assert.Equal(string.Empty, mcpBadOut);
+        Assert.Contains("Usage: icicle mcp", mcpBadErr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EmptyArgsOpensEditorStartScreenAndExplicitEmptyStringStillFails()
+    {
+        var stub = new StubEditorRunner();
+        var opts = new CliAppOptions { EditorRunner = stub, ConfigDir = _tempRoot };
+        var (code, stdout, stderr) = await ExecAsync([], options: opts);
+        Assert.Equal(0, code);
+        Assert.Equal(string.Empty, stdout);
+        Assert.Equal(string.Empty, stderr);
+        Assert.NotNull(stub.LastEditor);
+        Assert.Null(stub.LastEditor!.App.GamePath);
+        Assert.NotNull(stub.LastEditor.Window);
+
+        var (emptyCode, emptyOut, _) = await ExecAsync([""], options: opts);
+        Assert.Equal(2, emptyCode);
+        Assert.False(JsonNode.Parse(emptyOut)!["ok"]!.GetValue<bool>());
     }
 
     [Fact]

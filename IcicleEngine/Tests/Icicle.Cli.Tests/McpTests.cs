@@ -988,12 +988,12 @@ public sealed class McpTests : IDisposable
     {
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        var code = await Icicle.Mcp.Program.RunAsync(["--help"], TextReader.Null, stdout, stderr);
+        var code = await McpCli.RunAsync(["--help"], TextReader.Null, stdout, stderr);
 
         Assert.Equal(0, code);
         Assert.Equal(string.Empty, stderr.ToString());
         var text = stdout.ToString();
-        Assert.Contains("Usage: icicle-mcp <projectDir | Game.cs> [flags]", text, StringComparison.Ordinal);
+        Assert.Contains("Usage: icicle mcp <projectDir | Game.cs> [flags]", text, StringComparison.Ordinal);
         foreach (var flag in new[] { "--url", "--read-only", "--timeout", "--mode", "--without", "--config", "--scene", "--assets", "--seed", "--executor", "--threads", "--adapter" })
             Assert.Contains(flag, text, StringComparison.Ordinal);
     }
@@ -1001,7 +1001,7 @@ public sealed class McpTests : IDisposable
     [Fact]
     public void Cli_ParseArgs_ParsesAllFlagsAndRepeatableOptions()
     {
-        var opts = Icicle.Mcp.Program.ParseArgs(
+        var opts = McpCli.ParseArgs(
         [
             "my-proj",
             "--url=auto/editor",
@@ -1037,14 +1037,14 @@ public sealed class McpTests : IDisposable
         Assert.Equal(GpuAdapterPreference.Hardware, opts.App.GpuAdapter);
 
         // threads > 1 picks Parallel when --executor is omitted.
-        var threaded = Icicle.Mcp.Program.ParseArgs(["my-proj", "--threads", "2"]);
+        var threaded = McpCli.ParseArgs(["my-proj", "--threads", "2"]);
         Assert.Equal(ExecutorMode.Parallel, threaded.App!.ExecutorMode);
 
         // Legacy <module>#<export> executor syntax is rejected.
-        Assert.Throws<IcicleError>(() => Icicle.Mcp.Program.ParseArgs(["my-proj", "--executor", "./exec.dll#Create"]));
+        Assert.Throws<IcicleError>(() => McpCli.ParseArgs(["my-proj", "--executor", "./exec.dll#Create"]));
 
         // --url alone without project or startFlags is valid.
-        var urlOnly = Icicle.Mcp.Program.ParseArgs(["--url", "http://127.0.0.1:15710/__icicle/rpc", "--read-only"]);
+        var urlOnly = McpCli.ParseArgs(["--url", "http://127.0.0.1:15710/__icicle/rpc", "--read-only"]);
         Assert.Null(urlOnly.Project);
         Assert.True(urlOnly.ReadOnly);
     }
@@ -1074,13 +1074,13 @@ public sealed class McpTests : IDisposable
     {
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        var code = await Icicle.Mcp.Program.RunAsync(args, TextReader.Null, stdout, stderr);
+        var code = await McpCli.RunAsync(args, TextReader.Null, stdout, stderr);
 
         Assert.Equal(2, code);
         Assert.Equal(string.Empty, stdout.ToString());
         var err = stderr.ToString();
         Assert.Contains(expectedFragment, err, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Usage: icicle-mcp", err, StringComparison.Ordinal);
+        Assert.Contains("Usage: icicle mcp", err, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1110,7 +1110,7 @@ public sealed class McpTests : IDisposable
         ]);
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        var code = await Icicle.Mcp.Program.RunAsync(
+        var code = await McpCli.RunAsync(
             [projDir, "--mode", "edit", "--seed", "9", "--scene", "assets/probe.scene"],
             new StringReader(ndjson),
             stdout,
@@ -1135,7 +1135,7 @@ public sealed class McpTests : IDisposable
         Assert.True(runSc["ok"]!.GetValue<bool>());
         Assert.Equal(9u, runSc["seed"]!.GetValue<uint>());
 
-        // --url auto --read-only over HTTP via Program.RunAsync.
+        // --url auto --read-only over HTTP via `icicle mcp` through CliApp.
         await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
         {
             Launch = new AppLaunchInputs { GamePath = projDir },
@@ -1152,11 +1152,11 @@ public sealed class McpTests : IDisposable
         ]);
         var roOut = new StringWriter();
         var roErr = new StringWriter();
-        var roCode = await Icicle.Mcp.Program.RunAsync(
-            ["--url", "auto", projDir, "--read-only"],
-            new StringReader(roNdjson),
+        var roCode = await Icicle.Cli.CliApp.RunAsync(
+            ["mcp", "--url", "auto", projDir, "--read-only"],
             roOut,
-            roErr);
+            roErr,
+            new StringReader(roNdjson));
 
         Assert.Equal(0, roCode);
         Assert.Equal(string.Empty, roErr.ToString());

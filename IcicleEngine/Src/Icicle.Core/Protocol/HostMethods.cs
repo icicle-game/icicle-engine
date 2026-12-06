@@ -191,10 +191,11 @@ public static class HostMethods
             list.Add(new("host.remove_window", "Closes and removes a window from an App.",
                 InspectionEffect.Control, appWinParams, nullRes, h.RemoveWindow));
         }
+        var optAppWinParams = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["appId"] = str, ["window"] = str });
         if (h.Window is not null)
         {
             list.Add(new("host.window", "Reads window state and dimensions.",
-                InspectionEffect.Read, appWinParams, open, h.Window));
+                InspectionEffect.Read, optAppWinParams, open, h.Window));
         }
         if (h.WindowControl is not null)
         {
@@ -208,7 +209,7 @@ public static class HostMethods
                     ["width"] = JsonSchemaValidator.IntegerSchema(1),
                     ["height"] = JsonSchemaValidator.IntegerSchema(1),
                     ["edge"] = str,
-                }, ["appId", "window", "action"]),
+                }, ["action"]),
                 open, h.WindowControl));
         }
         if (h.SetInputFocus is not null)

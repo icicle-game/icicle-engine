@@ -34,6 +34,7 @@ public sealed class PackageGraphTests
             "Icicle.Core", "Icicle.Gpu", "Icicle.Render", "Icicle.Audio",
             "Icicle.Physics", "Icicle.Physics.Jolt", "Icicle.Importers", "Icicle.Text",
             "Icicle.UI", "Icicle.Editor", "Icicle.IO", "Icicle.Host.Native", "Icicle.Host.Desktop",
+            "Icicle.Mcp",
         ],
         ["Icicle.WebRunner"] =
         [
@@ -298,6 +299,23 @@ public sealed class PackageGraphTests
         var dirs = Directory.GetDirectories(nativeDir).Select(Path.GetFileName).Where(n => n is not null);
         var unexpected = dirs.Where(d => !allowed.Contains(d!)).ToArray();
         Assert.Empty(unexpected);
+    }
+
+    [Fact]
+    public void SolutionHasOnlyOneDesktopExecutableAsWinExe()
+    {
+        var srcDir = Path.Combine(FindRepoRoot(), "Src");
+        var executables = new List<(string Project, string OutputType)>();
+        foreach (var project in AllowedEdges.Keys.OrderBy(static k => k, StringComparer.Ordinal))
+        {
+            if (project == "Icicle.WebRunner") continue;
+            var doc = XDocument.Load(Path.Combine(srcDir, project, $"{project}.csproj"));
+            var outputType = doc.Descendants("OutputType").Select(static e => e.Value.Trim()).FirstOrDefault();
+            if (!string.IsNullOrEmpty(outputType) && !string.Equals(outputType, "Library", StringComparison.OrdinalIgnoreCase))
+                executables.Add((project, outputType));
+        }
+
+        Assert.Equal([("Icicle.Cli", "WinExe")], executables);
     }
 
     [Fact]

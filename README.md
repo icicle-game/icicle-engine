@@ -75,11 +75,11 @@ dotnet run --project IcicleEngine/Src/Icicle.Cli -- preview my-game/release/my-g
 ### Connect an AI Agent via MCP
 
 ```bash
-# Launch a project directly under MCP (stdio)
-dotnet run --project IcicleEngine/Src/Icicle.Mcp -- my-game
+# Launch a project directly under MCP (stdio, attached service on the single `icicle` executable)
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp my-game
 
 # Or attach to a running Editor / Desktop App
-dotnet run --project IcicleEngine/Src/Icicle.Mcp -- --url auto my-game
+dotnet run --project IcicleEngine/Src/Icicle.Cli -- mcp --url auto my-game
 ```
 
 ---
@@ -105,8 +105,8 @@ dotnet run --project IcicleEngine/Src/Icicle.Mcp -- --url auto my-game
 | `Icicle.Host.Native` | Headless `AppHost`, `HeadlessRunner`, HTTP/stdio RPC, offline `ProjectBaker` (`content/*.icpak`), `ContentPackStore` (header-only mount with CRC-32, unified `ContentPackIndex`, on-demand slice reads), `SplitGameLoader`, `ProjectIds`, Roslyn `.cs` hot-reload (excluded under `PublishAot=true`) |
 | `Icicle.Host.Desktop` | GLFW window, `miniaudio` audio, Vulkan upscaler probe/adapter, input focus router (`Shift+F1`), system font fallback |
 | `Icicle.Host.Browser` | `.NET 11 browser-wasm` host (including `--threads` Dedicated Worker + `OffscreenCanvas`) + zero-dep `icicle-browser.js` WebGPU/Audio/Input/Storage/Text/Jolt WASM bridge |
-| `Icicle.Cli` | `icicle` CLI (`run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `theme`, `bench`, `publish`, `patch`, `preview`) |
-| `Icicle.Mcp` | Zero-dependency AOT-safe Model Context Protocol stdio server |
+| `Icicle.Cli` | Single `WinExe` desktop executable `icicle` (bare launch opens Editor; subcommands: `run`, `serve`, `rpc`, `schema`, `diff`, `bake`, `ids`, `new`, `desktop`, `editor`, `editor-shot`, `theme`, `bench`, `publish`, `patch`, `preview`, `mcp`) |
+| `Icicle.Mcp` | Zero-dependency AOT-safe Model Context Protocol stdio service library backing `icicle mcp` |
 | `Icicle.WebRunner` | Standalone `Microsoft.NET.Sdk.WebAssembly` browser smoke/runner app (default Mono runtime) |
 
 See [GLOSSARY.md](GLOSSARY.md) for canonical engine terminology, [docs/conventions.md](docs/conventions.md) for coding conventions, [docs/adr/0076-dotnet11-dual-target-migration.md](docs/adr/0076-dotnet11-dual-target-migration.md), [docs/adr/0077-idiomatic-dotnet11-modernization.md](docs/adr/0077-idiomatic-dotnet11-modernization.md), and [docs/adr/0078-jolt-physics-dual-target-backend.md](docs/adr/0078-jolt-physics-dual-target-backend.md) for architecture decisions.
