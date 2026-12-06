@@ -943,7 +943,6 @@ public sealed class NativeHostTests : IDisposable
         var packPath = Path.Combine(bakedDir, $"base-{bakeTs}.icpak");
         Assert.Equal(packPath, bake.PackPath);
         Assert.True(File.Exists(packPath));
-        Assert.True(AssetManifest.IsValidSha256Hex(bake.HeaderSha256));
         Assert.False(File.Exists(Path.Combine(bakedDir, "manifest.json")));
         Assert.Empty(Directory.GetFiles(bakedDir, "*.bin"));
 
@@ -963,7 +962,7 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal(1, rebake.Assets);
         Assert.False(File.Exists(packPath));
         Assert.Single(Directory.GetFiles(bakedDir, "base-*.icpak"));
-        using (var afterRebake = ContentPackSet.OpenFromDirectories([bakedDir]))
+        using (var afterRebake = ContentPackSet.OpenDirectory(bakedDir))
             Assert.False(afterRebake.MergedManifest.Assets.ContainsKey("assets/data.bin"));
 
         // Bundled project entry reads manifest cleanly without Roslyn.

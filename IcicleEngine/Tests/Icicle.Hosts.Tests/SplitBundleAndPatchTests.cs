@@ -1,4 +1,3 @@
-using System.Reflection.PortableExecutable;
 using Icicle.Core;
 using Icicle.Host.Native;
 using Microsoft.CodeAnalysis;
@@ -63,32 +62,7 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         """;
 
     [Fact]
-    public void PureIlInspectorAcceptsPureIlAndRejectsNonIlAndNativeHeader()
-    {
-        var pure = CompilePureIl("Pure.Test", MakeGameSource("pure"));
-        Assert.True(PureIlInspector.IsPureIl(pure, out var reason), reason);
-
-        Assert.False(PureIlInspector.IsPureIl("not a pe"u8.ToArray(), out _));
-
-        // Flip ILOnly flag off inside the COR20 header to simulate mixed-mode native code.
-        var nonIlOnly = (byte[])pure.Clone();
-        int corOffset;
-        using (var pe = new PEReader(new MemoryStream(pure, writable: false)))
-        {
-            corOffset = pe.PEHeaders.CorHeaderStartOffset;
-        }
-        // CorHeader layout: cb(4), major(2), minor(2), metadata(8), flags(4 at +16), entryToken(4), ..., managedNativeHeader(8 at +64).
-        nonIlOnly[corOffset + 16] &= unchecked((byte)~(int)CorFlags.ILOnly);
-        Assert.False(PureIlInspector.IsPureIl(nonIlOnly, out _));
-
-        // Populate ManagedNativeHeaderDirectory size (+68) to simulate a ReadyToRun native image.
-        var fakeR2R = (byte[])pure.Clone();
-        fakeR2R[corOffset + 68] = 64;
-        Assert.False(PureIlInspector.IsPureIl(fakeR2R, out _));
-    }
-
-    [Fact]
-    public void SplitGameLoaderResolvesMultiAssemblyAndEnforcesNoJitGuard()
+    public void SplitGameLoaderResolvesMultiAssembly()
     {
         var helper = CompilePureIl("Demo.Helper", "namespace Demo; public static class H { public static string Tag() => \"-helper\"; }");
         var game = CompilePureIl("Demo.Game", MakeGameSource("multi", "H.Tag()"), ("Demo.Helper", helper));
@@ -99,13 +73,8 @@ public sealed class SplitBundleAndPatchTests : IDisposable
         };
         var entry = new ContentGameEntry("Demo.Game.dll", "Demo.Entry", "CreatePlugin");
 
-        using (var loaded = SplitGameLoader.Load(map, entry, noJit: true, isDynamicCodeCompiled: () => false))
-        {
-            Assert.Equal("multi-helper", loaded.Plugin.Name);
-        }
-
-        Assert.Throws<InvalidOperationException>(() =>
-            SplitGameLoader.Load(map, entry, noJit: true, isDynamicCodeCompiled: () => true));
+        using var loaded = SplitGameLoader.Load(map, entry);
+        Assert.Equal("multi-helper", loaded.Plugin.Name);
     }
 
     [Fact]

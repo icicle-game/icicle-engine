@@ -340,9 +340,7 @@ public sealed class CodeWatcher : IDisposable
                     (ref FileSystemEntry entry) =>
                     {
                         var fullPath = lookup[entry.FileName];
-                        var stamp = (entry.Attributes & FileAttributes.ReparsePoint) != 0
-                            ? FileStamp.Of(fullPath)
-                            : new FileStamp(entry.Length, entry.LastWriteTimeUtc.Ticks);
+                        var stamp = new FileStamp(entry.Length, entry.LastWriteTimeUtc.Ticks);
                         return (fullPath, stamp);
                     },
                     new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true })

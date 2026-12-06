@@ -1,57 +1,9 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
-using System.Reflection.PortableExecutable;
-using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Icicle.Core;
 
 namespace Icicle.Host.Native;
-
-/// <summary>Inspects PE/CLI headers to verify customer assemblies are strictly pure IL with no embedded native code or ReadyToRun images.</summary>
-public static class PureIlInspector
-{
-    public static bool IsPureIl(byte[] peBytes, out string? reason)
-    {
-        if (peBytes is null || peBytes.Length < 64)
-        {
-            reason = "Assembly payload is empty or too small to be a valid PE image.";
-            return false;
-        }
-
-        try
-        {
-            using var stream = new MemoryStream(peBytes, writable: false);
-            using var reader = new PEReader(stream);
-            if (!reader.HasMetadata || reader.PEHeaders.CorHeader is not { } cor)
-            {
-                reason = "Assembly does not contain a valid CLI metadata header.";
-                return false;
-            }
-            if ((cor.Flags & CorFlags.ILOnly) == 0)
-            {
-                reason = "Assembly is not IL-only (contains native or mixed-mode code).";
-                return false;
-            }
-            if (cor.ManagedNativeHeaderDirectory.Size != 0)
-            {
-                reason = "Assembly contains a ReadyToRun/precompiled native header; split patches require pure IL.";
-                return false;
-            }
-            if (!reader.PEHeaders.IsDll)
-            {
-                reason = "Assembly image must be a class library DLL.";
-                return false;
-            }
-            reason = null;
-            return true;
-        }
-        catch (BadImageFormatException ex)
-        {
-            reason = $"Invalid PE/CLI image: {ex.Message}";
-            return false;
-        }
-    }
-}
 
 /// <summary>A live split-mode game plugin loaded inside a collectible <see cref="AssemblyLoadContext"/>.</summary>
 public sealed class LoadedSplitGame(IPlugin plugin, AssemblyLoadContext context, string entryAssembly) : IDisposable
@@ -88,35 +40,16 @@ public static class SplitGameLoader
         }
     }
 
-    /// <summary>Returns whether the current OS or host configuration forbids runtime JIT compilation.</summary>
-    public static bool IsNoJitPlatform() =>
-        OperatingSystem.IsIOS() || OperatingSystem.IsTvOS() || OperatingSystem.IsMacCatalyst();
-
-    /// <summary>
-    /// Validates every supplied assembly is strictly pure IL, enforces the no-JIT runtime guard when requested
-    /// (or on iOS/tvOS/MacCatalyst), loads assemblies solely from memory into a collectible context, and instantiates <paramref name="entry"/>.
-    /// </summary>
-    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Split-mode hosts disable trimming and retain engine APIs for verified pure-IL customer assemblies.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Customer entry types are preserved inside unstripped pure-IL split assemblies.")]
-    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Split-mode loader is invoked only by CoreCLR R2R/interpreter hosts, never NativeAOT single binaries.")]
+    /// <summary>Loads customer assemblies from memory into a collectible context and instantiates <paramref name="entry"/>.</summary>
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Split-mode hosts disable trimming and retain engine APIs for customer assemblies.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Customer entry types are preserved inside unstripped split assemblies.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Split-mode loader is invoked only by CoreCLR R2R hosts, never NativeAOT single binaries.")]
     public static LoadedSplitGame Load(
         IReadOnlyDictionary<string, byte[]> assemblies,
-        ContentGameEntry entry,
-        bool noJit = false,
-        Func<bool>? isDynamicCodeCompiled = null)
+        ContentGameEntry entry)
     {
         ArgumentNullException.ThrowIfNull(assemblies);
         ArgumentNullException.ThrowIfNull(entry);
-
-        if (noJit || IsNoJitPlatform())
-        {
-            var checkCompiled = isDynamicCodeCompiled ?? IsDynamicCodeCompiledEffective;
-            if (checkCompiled())
-            {
-                throw new InvalidOperationException(
-                    "Split bundle requires no-JIT execution, but runtime dynamic code compilation is still enabled.");
-            }
-        }
 
         if (!AssetManifest.IsSafeAssemblyName(entry.Assembly))
             throw new InvalidDataException($"Invalid split game entry assembly \"{entry.Assembly}\".");
@@ -128,8 +61,6 @@ public static class SplitGameLoader
         {
             if (!AssetManifest.IsSafeAssemblyName(fileName))
                 throw new InvalidDataException($"Invalid split assembly name \"{fileName}\".");
-            if (!PureIlInspector.IsPureIl(bytes, out var reason))
-                throw new InvalidDataException($"Rejected assembly \"{fileName}\": {reason}");
             var simple = Path.GetFileNameWithoutExtension(fileName);
             if (!bySimpleName.TryAdd(simple, bytes))
                 throw new InvalidDataException($"Duplicate split assembly simple name \"{simple}\".");
@@ -152,9 +83,6 @@ public static class SplitGameLoader
             throw;
         }
     }
-
-    private static bool IsDynamicCodeCompiledEffective() =>
-        RuntimeFeature.IsDynamicCodeCompiled;
 
     private static bool IsSameAssemblyAccessible(MethodBase method) =>
         method.IsPublic || method.IsAssembly || method.IsFamilyOrAssembly;

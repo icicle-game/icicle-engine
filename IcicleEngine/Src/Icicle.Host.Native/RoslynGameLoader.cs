@@ -66,28 +66,33 @@ public static class GameLoader
 
         var root = Path.GetFullPath(dir);
         var contentDir = Path.Combine(root, AssetManifest.ContentDirName);
-        Task<string> ReadAsync(string relative)
+        AssetManifest? packedManifest = null;
+        if (baked && ContentPackStore.HasPacks(contentDir))
         {
-            if (string.Equals(relative, AssetManifest.ManifestRelativePath, StringComparison.Ordinal))
+            try
             {
-                if (!baked)
-                    return Task.FromException<string>(new NotFoundError($"No packaged content at \"{contentDir}\"."));
-                var dirInfo = new DirectoryInfo(contentDir);
-                ContentPackStore.RejectDirectorySymlink(dirInfo, contentDir);
-                if (!dirInfo.Exists || !dirInfo.EnumerateFiles($"*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly).Any())
-                    return Task.FromException<string>(new NotFoundError($"No \"{ContentPack.FileExtension}\" content packs found in \"{contentDir}\"."));
-                using var packSet = ContentPackSet.OpenFromDirectories([contentDir]);
-                return Task.FromResult(packSet.MergedManifest.ToJsonString());
+                using var packSet = ContentPackSet.OpenDirectory(contentDir);
+                packedManifest = packSet.MergedManifest;
             }
-            return ReadProjectTextAsync(root, relative, cancellationToken);
+            catch (Exception ex)
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.InvalidInput,
+                    $"Cannot read the Asset Manifest \"{root.TrimEnd('/')}/{AssetManifest.ManifestRelativePath}\": {ex.Message}",
+                    hint: "Run bake again to write it anew.");
+            }
         }
+        Task<string> ReadAsync(string relative) =>
+            string.Equals(relative, AssetManifest.ManifestRelativePath, StringComparison.Ordinal)
+                ? Task.FromException<string>(new NotFoundError($"No \"{ContentPack.FileExtension}\" content packs found in \"{contentDir}\"."))
+                : ReadProjectTextAsync(root, relative, cancellationToken);
         Task<IEnumerable<(string Path, string Id)>> IdsAsync(IReadOnlyList<string> dirs, IReadOnlyList<string> authored)
         {
             var scanner = new AssetIdScanner(root, dirs);
             return Task.FromResult<IEnumerable<(string Path, string Id)>>(scanner.Scan(authored));
         }
 
-        return await ProjectManifestCodec.OpenProjectAsync(root, ReadAsync, baked, IdsAsync).ConfigureAwait(false);
+        return await ProjectManifestCodec.OpenProjectAsync(root, ReadAsync, baked, IdsAsync, packedManifest).ConfigureAwait(false);
     }
 
     /// <summary>Resolves a Scene path (absolute or Project-relative) to its source or baked file path.</summary>
@@ -174,8 +179,6 @@ public static class GameLoader
         Array.Sort(entries, static (a, b) => string.CompareOrdinal(a.Name, b.Name));
         foreach (var entry in entries)
         {
-            if (entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                continue;
             if (entry is DirectoryInfo sub)
             {
                 if (!AssetId.IsPassedOver(sub.Name) &&

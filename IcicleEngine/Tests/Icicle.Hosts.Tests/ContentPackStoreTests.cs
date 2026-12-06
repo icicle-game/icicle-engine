@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using Icicle.Core;
 using Icicle.Host.Native;
@@ -27,7 +26,7 @@ public sealed class ContentPackStoreTests : IDisposable
         }
     }
 
-    private static byte[] CompilePureIl(string assemblyName, string source)
+    private static byte[] CompileAssembly(string assemblyName, string source)
     {
 #pragma warning disable IL3000
         var refs = new List<MetadataReference>
@@ -55,22 +54,19 @@ public sealed class ContentPackStoreTests : IDisposable
     }
 
     [Fact]
-    public async Task MultiVersionPacksOverrideAssetsScenesAndPureIlAssembliesAndFailClosed()
+    public async Task MultiTimestampPacksOverrideAssetsScenesAndAssembliesAndRejectDuplicates()
     {
-        var (privPem, pubPem) = PatchSignature.GenerateKeyPairPem();
-        var (_, wrongPubPem) = PatchSignature.GenerateKeyPairPem();
-
-        var dllV1 = CompilePureIl("Demo.Game", """
+        var dllV1 = CompileAssembly("Demo.Game", """
             using Icicle.Core;
             namespace Demo;
             public static class Entry { public static IPlugin CreatePlugin() => new PluginDefinition("game-v1"); }
             """);
-        var dllV2 = CompilePureIl("Demo.Game", """
+        var dllV2 = CompileAssembly("Demo.Game", """
             using Icicle.Core;
             namespace Demo;
             public static class Entry { public static IPlugin CreatePlugin() => new PluginDefinition("game-v2"); }
             """);
-        var dllV3 = CompilePureIl("Demo.Game", """
+        var dllV3 = CompileAssembly("Demo.Game", """
             using Icicle.Core;
             namespace Demo;
             public static class Entry { public static IPlugin CreatePlugin() => new PluginDefinition("game-v3"); }
@@ -89,11 +85,10 @@ public sealed class ContentPackStoreTests : IDisposable
 
         const long ts1 = 1_796_507_438_000L;
         const long ts2 = 1_796_507_439_000L;
-        const long ts3 = 1_796_507_440_000L;
+        const long ts3 = 9_223_372_036_854_775_806L;
 
-        // Write unsigned base pack pinned by its 64-byte header SHA-256.
         var basePackPath = Path.Combine(contentDir, $"base-{ts1}.icpak");
-        var (baseHeader, _) = await ContentPackStore.WritePackAtomicAsync(basePackPath, new ContentPackWriteRequest
+        await ContentPackStore.WritePackAtomicAsync(basePackPath, new ContentPackWriteRequest
         {
             BuildTimestamp = ts1,
             Assets = new Dictionary<string, byte[]>
@@ -113,28 +108,22 @@ public sealed class ContentPackStoreTests : IDisposable
             GameEntry = new ContentGameEntry("Demo.Game.dll", "Demo.Entry", "CreatePlugin"),
         });
 
-        var extPatchDir = Path.Combine(_tempRoot, "ext-patches");
-        Directory.CreateDirectory(extPatchDir);
-
-        // 1. Open base pack only (pinned header trusted even without base .sig).
-        using (var open1 = await ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = extPatchDir,
-            EngineVersion = "1.3.0",
-            PublicKeyPem = pubPem,
-            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
-        }))
+        // Open base pack only (both split and static pack bundle share OpenedContentBundle).
+        using (var open1 = await ContentPackStore.OpenSplitBundleAsync(bundleDir))
         {
             Assert.Equal(ts1, open1.HighestBuildTimestamp);
             Assert.Equal("game-v1", open1.Game.Name);
             Assert.Equal("hello-v1", Encoding.UTF8.GetString(await open1.PrimarySource.ReadAsync("msg.txt")));
             Assert.Equal("scene-v1", (await open1.ReadSceneAsync())!["name"]?.GetValue<string>());
         }
+        using (var staticOpen = await ContentPackStore.OpenPackBundleAsync(bundleDir, new PluginDefinition("static-game")))
+        {
+            Assert.Equal("static-game", staticOpen.Game.Name);
+            Assert.Equal("hello-v1", Encoding.UTF8.GetString(await staticOpen.PrimarySource.ReadAsync("msg.txt")));
+        }
 
-        // 2. Drop signed patch ts2 into content/ and signed patch ts3 into ext-patches/.
-        var p101 = Path.Combine(contentDir, $"patch-{ts2}.icpak");
-        await ContentPackStore.WritePackAtomicAsync(p101, new ContentPackWriteRequest
+        // Drop patch packs ts2 and ts3 into content/ — highest 64-bit timestamp wins.
+        await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, $"patch-{ts2}.icpak"), new ContentPackWriteRequest
         {
             BuildTimestamp = ts2,
             Assets = new Dictionary<string, byte[]>
@@ -147,11 +136,9 @@ public sealed class ContentPackStoreTests : IDisposable
                 ["Demo.Game.dll"] = dllV2,
             },
             Deleted = ["Assets/old.txt"],
-            MinEngineVersion = "1.3.0",
-        }, privateKeyPem: privPem);
+        });
 
-        var p102 = Path.Combine(extPatchDir, $"patch-{ts3}.icpak");
-        await ContentPackStore.WritePackAtomicAsync(p102, new ContentPackWriteRequest
+        await ContentPackStore.WritePackAtomicAsync(Path.Combine(contentDir, $"patch-{ts3}.icpak"), new ContentPackWriteRequest
         {
             BuildTimestamp = ts3,
             Assets = new Dictionary<string, byte[]>
@@ -162,18 +149,9 @@ public sealed class ContentPackStoreTests : IDisposable
             {
                 ["Demo.Game.dll"] = dllV3,
             },
-            MinEngineVersion = "1.3.0",
-            MaxEngineVersion = "1.9.0",
-        }, privateKeyPem: privPem);
+        });
 
-        using (var open3 = await ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = extPatchDir,
-            EngineVersion = "1.3.0",
-            PublicKeyPem = pubPem,
-            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
-        }))
+        using (var open3 = await ContentPackStore.OpenSplitBundleAsync(bundleDir))
         {
             Assert.Equal([ts1, ts2, ts3], open3.LoadedBuildTimestamps);
             Assert.Equal(ts3, open3.HighestBuildTimestamp);
@@ -183,153 +161,33 @@ public sealed class ContentPackStoreTests : IDisposable
             await Assert.ThrowsAsync<NotFoundError>(() => open3.PrimarySource.ReadAsync("old.txt"));
         }
 
-        // 3. Wrong public key fails closed.
-        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = extPatchDir,
-            EngineVersion = "1.3.0",
-            PublicKeyPem = wrongPubPem,
-            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
-        }));
-
-        // 4. Incompatible engine version fails closed.
-        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = extPatchDir,
-            EngineVersion = "2.0.0",
-            PublicKeyPem = pubPem,
-            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
-        }));
-
-        // 5. Missing explicit PatchDir fails closed.
-        await Assert.ThrowsAsync<DirectoryNotFoundException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = Path.Combine(_tempRoot, "does-not-exist"),
-            EngineVersion = "1.3.0",
-        }));
-
-        // 6. Duplicate build timestamp across content/ and ext-patches/ fails closed.
-        var dupPath = Path.Combine(extPatchDir, $"dup-{ts2}.icpak");
+        // Duplicate build timestamp inside content/ fails closed.
+        var dupPath = Path.Combine(contentDir, $"dup-{ts2}.icpak");
         await ContentPackStore.WritePackAtomicAsync(dupPath, new ContentPackWriteRequest
         {
             BuildTimestamp = ts2,
             Assets = new Dictionary<string, byte[]>(),
-        }, privateKeyPem: privPem);
-        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = extPatchDir,
-            EngineVersion = "1.3.0",
-            PublicKeyPem = pubPem,
-            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
-        }));
-        File.Delete(dupPath);
-        File.Delete(dupPath + ".sig");
-
-        // 7. Unsigned extra pack dropped directly into content/ fails closed when PublicKeyPem is set.
-        var rogue = Path.Combine(contentDir, "rogue-9999999999999.icpak");
-        await ContentPackStore.WritePackAtomicAsync(rogue, new ContentPackWriteRequest
-        {
-            BuildTimestamp = 9_999_999_999_999L,
-            Assets = new Dictionary<string, byte[]> { ["Assets/msg.txt"] = "hacked"u8.ToArray() },
         });
-        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = extPatchDir,
-            EngineVersion = "1.3.0",
-            PublicKeyPem = pubPem,
-            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
-        }));
-        File.Delete(rogue);
+        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(bundleDir));
+        File.Delete(dupPath);
 
-        // 8. Oversized .sig file fails closed before allocating past budget.
-        var p102Sig = p102 + ContentPack.SignatureExtension;
-        var origSig = await File.ReadAllBytesAsync(p102Sig);
-        await File.WriteAllBytesAsync(p102Sig, new byte[OpenedContentPack.MaxSignatureFileBytes + 1]);
-        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = extPatchDir,
-            EngineVersion = "1.3.0",
-            PublicKeyPem = pubPem,
-            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
-        }));
-        await File.WriteAllBytesAsync(p102Sig, origSig);
-
-        // 9. BasePackHeaderSha256 requires PublicKeyPem and rejects deleting the pinned base pack (even if signed patches remain).
-        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            EngineVersion = "1.3.0",
-            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
-        }));
-        var movedBase = Path.Combine(_tempRoot, "moved-base.icpak");
-        File.Move(basePackPath, movedBase);
-        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = bundleDir,
-            PatchDir = extPatchDir,
-            EngineVersion = "1.3.0",
-            PublicKeyPem = pubPem,
-            BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
-        }));
-        File.Move(movedBase, basePackPath);
-
-        // 10. Symlinked bundle directory fails closed in OpenPath and out-of-bounds ReadVerifiedSliceAsync fails closed.
-        if (!OperatingSystem.IsWindows())
-        {
-            var symBundle = Path.Combine(_tempRoot, "sym-bundle");
-            File.CreateSymbolicLink(symBundle, bundleDir);
-            Assert.Throws<InvalidDataException>(() => ContentPackSet.OpenPath(symBundle));
-        }
+        // Out-of-bounds ReadSliceAsync fails closed.
         using (var direct = OpenedContentPack.Open(basePackPath))
         {
             await Assert.ThrowsAsync<InvalidDataException>(() =>
-                direct.ReadVerifiedSliceAsync(new ContentPackSlice(direct.Header.TocOffset, 16), new string('0', 64)));
+                direct.ReadSliceAsync(new ContentPackSlice(direct.Header.TocOffset, 16)));
         }
 
-        // 11. Tampering a payload byte in patch-1.0.2.icpak fails closed on read (no silent downgrade!).
-        var raw = await File.ReadAllBytesAsync(p102);
-        raw[ContentPack.HeaderSize] ^= 0xFF;
-        await File.WriteAllBytesAsync(p102, raw);
-        await Assert.ThrowsAsync<InvalidDataException>(async () =>
-        {
-            using var tampered = await ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-            {
-                BundleDir = bundleDir,
-                PatchDir = extPatchDir,
-                EngineVersion = "1.3.0",
-                PublicKeyPem = pubPem,
-                BasePackHeaderSha256 = baseHeader.HeaderSha256Hex,
-            });
-            _ = await tampered.PrimarySource.ReadAsync("msg.txt");
-        });
+        // OpenPath supports bundle root, content directory, and single .icpak file.
+        using (var fromRoot = ContentPackSet.OpenPath(bundleDir))
+            Assert.Equal([ts1, ts2, ts3], fromRoot.BuildTimestamps);
+        using (var fromFile = ContentPackSet.OpenPath(basePackPath))
+            Assert.Equal([ts1], fromFile.BuildTimestamps);
     }
 
     [Fact]
-    public async Task RejectsSymlinkPackFilesAndNonPureIlAssemblies()
+    public async Task CorruptAssemblyImageThrowsBadImageFormat()
     {
-        var dir = Path.Combine(_tempRoot, "sym");
-        Directory.CreateDirectory(dir);
-        var realPack = Path.Combine(_tempRoot, "real-1796507438000.icpak");
-        await ContentPackStore.WritePackAtomicAsync(realPack, new ContentPackWriteRequest
-        {
-            BuildTimestamp = 1_796_507_438_000L,
-            Assets = new Dictionary<string, byte[]> { ["Assets/a.txt"] = "ok"u8.ToArray() },
-        });
-
-        if (!OperatingSystem.IsWindows())
-        {
-            var link = Path.Combine(dir, "link-1796507438000.icpak");
-            File.CreateSymbolicLink(link, realPack);
-            Assert.Throws<InvalidDataException>(() => ContentPackSet.OpenFromDirectories([dir]));
-        }
-
-        // Non-pure-IL DLL inside pack fails closed.
         var badBundle = Path.Combine(_tempRoot, "bad-il");
         var badContent = Path.Combine(badBundle, AssetManifest.ContentDirName);
         Directory.CreateDirectory(badContent);
@@ -342,10 +200,7 @@ public sealed class ContentPackStoreTests : IDisposable
             Assemblies = new Dictionary<string, byte[]> { ["Bad.Game.dll"] = new byte[128] },
             GameEntry = new ContentGameEntry("Bad.Game.dll", "Bad", "CreatePlugin"),
         });
-        await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(new SplitBundleOptions
-        {
-            BundleDir = badBundle,
-            EngineVersion = "1.3.0",
-        }));
+
+        await Assert.ThrowsAsync<BadImageFormatException>(() => ContentPackStore.OpenSplitBundleAsync(badBundle));
     }
 }

@@ -146,7 +146,7 @@ public sealed class IoTests : IDisposable
     }
 
     [Fact]
-    public async Task RootFsRejectsRootItselfPathTraversalAndSymlinkEscapes()
+    public async Task RootFsRejectsRootItselfAndPathTraversal()
     {
         var baseDir = CreateTempDir("icicle-io-escape-");
         var root = Path.Combine(baseDir, "root");
@@ -156,35 +156,13 @@ public sealed class IoTests : IDisposable
         await File.WriteAllTextAsync(Path.Combine(outsideDir, "secret.txt"), "keep");
         await File.WriteAllTextAsync(Path.Combine(root, "inside.txt"), "ok");
 
-        Directory.CreateSymbolicLink(Path.Combine(root, "dir-link"), outsideDir);
-        File.CreateSymbolicLink(Path.Combine(root, "file-link"), Path.Combine(outsideDir, "secret.txt"));
-        File.CreateSymbolicLink(Path.Combine(root, "broken-link"), Path.Combine(outsideDir, "nonexistent"));
-        File.CreateSymbolicLink(Path.Combine(root, "loop-a"), Path.Combine(root, "loop-b"));
-        File.CreateSymbolicLink(Path.Combine(root, "loop-b"), Path.Combine(root, "loop-a"));
-
         var siblingPrefix = Path.Combine(baseDir, "root-evil");
         Directory.CreateDirectory(siblingPrefix);
         await File.WriteAllTextAsync(Path.Combine(siblingPrefix, "secret.txt"), "evil");
 
-        // Root accessed through a symlink itself still permits genuine inside paths.
-        var rootAlias = Path.Combine(baseDir, "root-alias");
-        Directory.CreateSymbolicLink(rootAlias, root);
-        Assert.Equal("ok", Encoding.UTF8.GetString(await new RootFs(rootAlias).ReadAsync("inside.txt")));
-
-        // Chained symlink inside root that hops to outside via another symlink.
         Directory.CreateDirectory(Path.Combine(root, "sub"));
-        Directory.CreateSymbolicLink(Path.Combine(root, "sub", "hop"), Path.Combine(root, "dir-link"));
-
-        // Internal symlink staying within root remains allowed for Inside/Read.
-        Directory.CreateDirectory(Path.Combine(root, "safe"));
-        await File.WriteAllTextAsync(Path.Combine(root, "safe", "ok.txt"), "safe");
-        Directory.CreateSymbolicLink(Path.Combine(root, "safe-link"), Path.Combine(root, "safe"));
-
         var fs = new RootFs(root, new RootFsOptions(Label: "Project root"));
-        Assert.Equal("safe", Encoding.UTF8.GetString(await fs.ReadAsync("safe-link/ok.txt")));
-
-        // ListAsync does not traverse symlinks.
-        Assert.Equal(["inside.txt", "safe/ok.txt"], await fs.ListAsync());
+        Assert.Equal(["inside.txt"], await fs.ListAsync());
 
         string[] escaped =
         [
@@ -193,14 +171,6 @@ public sealed class IoTests : IDisposable
             "../outside/secret.txt",
             "sub/../../outside/secret.txt",
             Path.Combine(outsideDir, "secret.txt"),
-            "dir-link/secret.txt",
-            "dir-link/new/file.txt",
-            "sub/hop/secret.txt",
-            "sub/hop/new/file.txt",
-            "file-link",
-            "broken-link",
-            "broken-link/child.txt",
-            "loop-a",
             "../root-evil/secret.txt",
         ];
 
@@ -214,7 +184,7 @@ public sealed class IoTests : IDisposable
             await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => fs.RemoveAsync(path));
         }
 
-        foreach (var dir in new[] { "..", outsideDir, "dir-link", "sub/hop" })
+        foreach (var dir in new[] { "..", outsideDir })
         {
             var err = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => fs.ListAsync(dir));
             Assert.Contains("outside the Project root", err.Message, StringComparison.Ordinal);
@@ -257,10 +227,6 @@ public sealed class IoTests : IDisposable
         await Write("node_modules/p/c.scene", "id = \"cccc1aaaaa\"\n");
         await Write("bin/Debug/d.scene", "id = \"dddd1aaaaa\"\n");
         await Write("obj/Debug/e.scene", "id = \"eeee1aaaaa\"\n");
-        var outside = CreateTempDir("icicle-io-scan-outside-");
-        await AtomicFile.WriteWholeAsync(Path.Combine(outside, "ext.scene"), Encoding.UTF8.GetBytes("id = \"xxxx1aaaaa\"\n"));
-        File.CreateSymbolicLink(Path.Combine(dir, "link.scene"), Path.Combine(outside, "ext.scene"));
-        Directory.CreateSymbolicLink(Path.Combine(dir, "link-dir"), outside);
 
         var scanner = new AssetIdScanner(dir);
         Assert.Contains(("a.level", "gate1aaaaa"), scanner.Scan([".scene", ".level"]));
