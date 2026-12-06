@@ -189,6 +189,14 @@ public sealed class AudioRuntime : IDisposable
         }
     }
 
+    // A clip with no data that is not still loading failed or was released, so a voice on it can never play.
+    private static string? UnplayableClip(AssetStore store, uint handle, string? clipRef = null)
+    {
+        var info = store.GetInfo(handle);
+        if (info?.State == AssetState.Loading) return null;
+        return $"clip '{clipRef ?? info?.Ref}' is {info?.State.ToWireName() ?? "unknown"}{(info?.Error is { } err ? $" ({err})" : "")}";
+    }
+
     private void UnloadClip(uint handle)
     {
         if (!_uploadedClips.Remove(handle)) return;
@@ -355,6 +363,7 @@ public sealed class AudioRuntime : IDisposable
 
         var mixerCopy = mixer;
         var hasNewlyAdded = newlyAdded.Count > 0;
+        string? unplayable = null;
         if (sources.Any())
         {
             sources.ForEachChunk((chunk, from, to) =>
@@ -397,6 +406,18 @@ public sealed class AudioRuntime : IDisposable
                     }
 
                     var clip = store.GetData<AudioClip>(clipHandle);
+                    if (clip is null && UnplayableClip(store, clipHandle) is { } reason)
+                    {
+                        sWords[sb + SrcStateOff] = (uint)AudioPlayState.Stopped;
+                        sWords[sb + SrcTimeOff] = 0u;
+                        if (voice is { PlayingOnBackend: true })
+                        {
+                            _backend.StopVoice(voice.VoiceId);
+                            voice.PlayingOnBackend = false;
+                        }
+                        unplayable ??= $"AudioSource on entity {e} was stopped: {reason}.";
+                        continue;
+                    }
                     var rawPitch = BitConverter.UInt32BitsToSingle(sWords[sb + SrcPitchOff] ^ SrcPitchMask);
                     var pitch = MathF.Max(0.01f, rawPitch);
                     var loop = (flags & (uint)AudioSourceFlags.Loop) != 0u;
@@ -478,6 +499,7 @@ public sealed class AudioRuntime : IDisposable
             });
         }
 
+        if (unplayable is not null) throw new IcicleError(IcicleErrorCodes.BadState, unplayable);
         StepTransients(dt, in mixerCopy, in busMult, store);
     }
 
@@ -504,11 +526,9 @@ public sealed class AudioRuntime : IDisposable
             v.Time = (float)time;
             if (clip is null)
             {
-                var info = store.GetInfo(v.ClipHandle);
-                if (info?.State == AssetState.Loading) continue;
+                if (UnplayableClip(store, v.ClipHandle, v.ClipRef) is not { } reason) continue;
                 _transientVoices.Remove(id);
-                throw new IcicleError(IcicleErrorCodes.BadState,
-                    $"Transient audio voice {id} was removed: clip '{v.ClipRef}' is {info?.State.ToWireName() ?? "unknown"}{(info?.Error is { } err ? $" ({err})" : "")}.");
+                throw new IcicleError(IcicleErrorCodes.BadState, $"Transient audio voice {id} was removed: {reason}.");
             }
 
             UploadClip(v.ClipHandle, clip, GenerationOf(store, v.ClipHandle));
@@ -607,6 +627,7 @@ public sealed class AudioRuntime : IDisposable
             return (float)(baseGain * factor);
         }
 
+        string? unplayable = null;
         inputs.ForEachSource((in src, worldPos, e, setState, setTime) =>
         {
             var state = src.State;
@@ -632,6 +653,18 @@ public sealed class AudioRuntime : IDisposable
             }
 
             var clip = store.GetData<AudioClip>(src.Clip);
+            if (clip is null && UnplayableClip(store, src.Clip) is { } reason)
+            {
+                setState("stopped");
+                setTime(0f);
+                if (voice is { PlayingOnBackend: true })
+                {
+                    _backend.StopVoice(voice.VoiceId);
+                    voice.PlayingOnBackend = false;
+                }
+                unplayable ??= $"AudioSource on entity {e} was stopped: {reason}.";
+                return;
+            }
             var pitch = MathF.Max(0.01f, src.Pitch);
             var loop = (src.Flags & (uint)AudioSourceFlags.Loop) != 0u;
             var spatial = (src.Flags & (uint)AudioSourceFlags.Spatial) != 0u;
@@ -700,6 +733,7 @@ public sealed class AudioRuntime : IDisposable
             }
         });
 
+        if (unplayable is not null) throw new IcicleError(IcicleErrorCodes.BadState, unplayable);
         StepTransients(dt, in mixer, in busMult, store);
     }
 

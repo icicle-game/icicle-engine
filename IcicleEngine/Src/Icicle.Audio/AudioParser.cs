@@ -50,7 +50,7 @@ public static class AudioWireNames
     };
 }
 
-/// <summary>Pure-C# deterministic header validator and parser for WAV, OGG (Vorbis/Opus), and MP3.</summary>
+/// <summary>Pure-C# deterministic header validator and parser for WAV, Ogg Vorbis, and MP3.</summary>
 public static class AudioParser
 {
     private static ReadOnlySpan<int> Mpeg1L3Bitrates => [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
@@ -59,7 +59,7 @@ public static class AudioParser
     private static ReadOnlySpan<int> Mpeg2Rates => [22_050, 24_000, 16_000, 0];
     private static ReadOnlySpan<int> Mpeg25Rates => [11_025, 12_000, 8_000, 0];
 
-    /// <summary>Detects format by magic bytes (WAV, OGG Vorbis/Opus, MP3) and parses deterministic metadata.</summary>
+    /// <summary>Detects format by magic bytes (WAV, Ogg Vorbis, MP3) and parses deterministic metadata.</summary>
     public static AudioClipHeader ParseHeader(ReadOnlySpan<byte> bytes)
     {
         if (bytes.Length >= 12 &&
@@ -154,25 +154,14 @@ public static class AudioParser
         if (payload + 16 > bytes.Length)
             throw new FormatException("Truncated OGG identification header.");
 
-        int channels;
-        uint sampleRateRaw;
-        var preSkip = 0;
+        // The Desktop decoder has no Opus support, so Opus is rejected on every target.
+        if (bytes.Slice(payload, 8).SequenceEqual("OpusHead"u8))
+            throw new FormatException("Ogg Opus audio is not supported: re-encode it as Ogg Vorbis, WAV, or MP3.");
+        if (bytes[payload] != 1 || !bytes.Slice(payload + 1, 6).SequenceEqual("vorbis"u8))
+            throw new FormatException("Unsupported OGG stream: expected Vorbis.");
 
-        if (payload + 19 <= bytes.Length && bytes.Slice(payload, 8).SequenceEqual("OpusHead"u8))
-        {
-            channels = bytes[payload + 9];
-            preSkip = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(payload + 10, 2));
-            sampleRateRaw = 48_000u;
-        }
-        else if (bytes[payload] == 1 && bytes.Slice(payload + 1, 6).SequenceEqual("vorbis"u8))
-        {
-            channels = bytes[payload + 11];
-            sampleRateRaw = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(payload + 12, 4));
-        }
-        else
-        {
-            throw new FormatException("Unsupported OGG stream: expected Vorbis or Opus.");
-        }
+        int channels = bytes[payload + 11];
+        var sampleRateRaw = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(payload + 12, 4));
 
         if (channels <= 0 || sampleRateRaw == 0 || sampleRateRaw > int.MaxValue)
             throw new FormatException("Invalid OGG audio parameters.");
@@ -198,7 +187,7 @@ public static class AudioParser
         }
 
         var sampleRate = (int)sampleRateRaw;
-        var duration = Math.Max(0.0, granule - (double)preSkip) / sampleRate;
+        var duration = (double)granule / sampleRate;
         return new AudioClipHeader(AudioFormat.Ogg, sampleRate, channels, duration, bytes.Length);
     }
 

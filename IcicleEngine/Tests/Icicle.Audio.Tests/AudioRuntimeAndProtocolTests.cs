@@ -556,6 +556,45 @@ public sealed class AudioRuntimeAndProtocolTests
     }
 
     [Fact]
+    public async Task EntityAudioSourceOnAClipThatFailedOrWasReleasedStopsAndIsReported()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["bad.wav"] = [1, 2, 3, 4],
+            ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000),
+        });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
+        var bad = app.Assets.Load("icicle.audio:bad.wav");
+        var good = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+
+        var failed = app.World.Spawn(AudioComponents.AudioSource.Init(("clip", bad), ("state", "playing"), ("flags", (uint)AudioSourceFlags.Loop)));
+        var error = Assert.ThrowsAny<Exception>(() => app.Step(0.1));
+        Assert.Contains("bad.wav", error.ToString(), StringComparison.Ordinal);
+        var failedSrc = AudioSourceData.FromRecord(app.World.Get(failed, AudioComponents.AudioSource)!);
+        Assert.Equal("stopped", failedSrc.State);
+        Assert.Equal(0f, failedSrc.Time);
+        app.Step(0.1);
+        Assert.Empty((await client.CallAsync("audio.status"))!["activeVoices"]!.AsArray());
+
+        var released = app.World.Spawn(AudioComponents.AudioSource.Init(("clip", good), ("state", "playing"), ("flags", (uint)AudioSourceFlags.Loop)));
+        app.Step(0.1);
+        var voice = Assert.Single(fake.Played).VoiceId;
+        app.Assets.Release("icicle.audio:a.wav");
+        error = Assert.ThrowsAny<Exception>(() => app.Step(0.1));
+        Assert.Contains("a.wav", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains(voice, fake.Stopped);
+        Assert.Equal("stopped", AudioSourceData.FromRecord(app.World.Get(released, AudioComponents.AudioSource)!).State);
+        app.Step(0.1);
+        Assert.Empty((await client.CallAsync("audio.status"))!["activeVoices"]!.AsArray());
+    }
+
+    [Fact]
     public async Task NullAudioBackendRecordsBoundedLiveStateAndEditModeSkipsAudioStep()
     {
         var nullBackend = new NullAudioBackend();

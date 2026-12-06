@@ -53,44 +53,22 @@ public static class AudioTestFixtures
         return buf;
     }
 
-    /// <summary>Builds a minimal Ogg Opus container with optional trailing -1 granule page.</summary>
-    public static byte[] MakeOggOpus(int channels, ushort preSkip, long totalGranule, bool appendContinuedPage = false)
+    /// <summary>Builds a minimal Ogg Opus identification page.</summary>
+    public static byte[] MakeOggOpus(int channels)
     {
-        var page1 = new byte[27 + 1 + 19];
-        Encoding.ASCII.GetBytes("OggS", page1.AsSpan(0, 4));
-        page1[4] = 0;
-        page1[5] = 2;
-        page1[26] = 1;
-        page1[27] = 19;
-        Encoding.ASCII.GetBytes("OpusHead", page1.AsSpan(28, 8));
-        page1[28 + 8] = 1;
-        page1[28 + 9] = (byte)channels;
-        BinaryPrimitives.WriteUInt16LittleEndian(page1.AsSpan(28 + 10, 2), preSkip);
-
-        var page2 = new byte[27 + 1 + 4];
-        Encoding.ASCII.GetBytes("OggS", page2.AsSpan(0, 4));
-        page2[4] = 0;
-        page2[5] = 4;
-        BinaryPrimitives.WriteUInt32LittleEndian(page2.AsSpan(6, 4), unchecked((uint)totalGranule));
-        BinaryPrimitives.WriteInt32LittleEndian(page2.AsSpan(10, 4), (int)(totalGranule >> 32));
-        page2[26] = 1;
-        page2[27] = 4;
-
-        if (!appendContinuedPage)
-            return [.. page1, .. page2];
-
-        var page3 = new byte[27 + 1 + 4];
-        Encoding.ASCII.GetBytes("OggS", page3.AsSpan(0, 4));
-        page3[4] = 0;
-        page3[5] = 1;
-        BinaryPrimitives.WriteInt64LittleEndian(page3.AsSpan(6, 8), -1L);
-        page3[26] = 1;
-        page3[27] = 4;
-        return [.. page1, .. page2, .. page3];
+        var page = new byte[27 + 1 + 19];
+        Encoding.ASCII.GetBytes("OggS", page.AsSpan(0, 4));
+        page[5] = 2;
+        page[26] = 1;
+        page[27] = 19;
+        Encoding.ASCII.GetBytes("OpusHead", page.AsSpan(28, 8));
+        page[28 + 8] = 1;
+        page[28 + 9] = (byte)channels;
+        return page;
     }
 
-    /// <summary>Builds a minimal Ogg Vorbis container with a final page granule position.</summary>
-    public static byte[] MakeOggVorbis(int channels, int sampleRate, long totalGranule)
+    /// <summary>Builds a minimal Ogg Vorbis container with a final page granule position and an optional trailing -1 granule page.</summary>
+    public static byte[] MakeOggVorbis(int channels, int sampleRate, long totalGranule, bool appendContinuedPage = false)
     {
         var page1 = new byte[27 + 1 + 30];
         Encoding.ASCII.GetBytes("OggS", page1.AsSpan(0, 4));
@@ -110,7 +88,18 @@ public static class AudioTestFixtures
         BinaryPrimitives.WriteInt64LittleEndian(page2.AsSpan(6, 8), totalGranule);
         page2[26] = 1;
         page2[27] = 4;
-        return [.. page1, .. page2];
+
+        if (!appendContinuedPage)
+            return [.. page1, .. page2];
+
+        var page3 = new byte[27 + 1 + 4];
+        Encoding.ASCII.GetBytes("OggS", page3.AsSpan(0, 4));
+        page3[4] = 0;
+        page3[5] = 1;
+        BinaryPrimitives.WriteInt64LittleEndian(page3.AsSpan(6, 8), -1L);
+        page3[26] = 1;
+        page3[27] = 4;
+        return [.. page1, .. page2, .. page3];
     }
 
     /// <summary>Builds a minimal CBR MPEG-1 Layer III (128 kbps, 44.1 kHz stereo) stream.</summary>
@@ -163,7 +152,7 @@ public static class AudioTestFixtures
 public sealed class AudioParserAndAssetsTests
 {
     [Fact]
-    public void ParseHeaderParsesWavOggOpusAndMp3CbrDeterministically()
+    public void ParseHeaderParsesWavOggVorbisAndMp3CbrDeterministically()
     {
         var wav = AudioParser.ParseHeader(AudioTestFixtures.MakeWav(48_000, 2, 24_000));
         Assert.Equal(AudioFormat.Wav, wav.Format);
@@ -172,7 +161,7 @@ public sealed class AudioParserAndAssetsTests
         Assert.Equal(0.5, wav.Duration, 6);
         Assert.Equal(44 + 24_000 * 4, wav.ByteLength);
 
-        var ogg = AudioParser.ParseHeader(AudioTestFixtures.MakeOggOpus(2, 312, 48_312));
+        var ogg = AudioParser.ParseHeader(AudioTestFixtures.MakeOggVorbis(2, 48_000, 48_000));
         Assert.Equal(AudioFormat.Ogg, ogg.Format);
         Assert.Equal(48_000, ogg.SampleRate);
         Assert.Equal(2, ogg.Channels);
@@ -225,13 +214,23 @@ public sealed class AudioParserAndAssetsTests
         Assert.Equal(2.0, vorbis.Duration, 6);
 
         // Trailing page with granule == -1 must be skipped in favor of earlier valid page.
-        var opusWithNeg = AudioParser.ParseHeader(AudioTestFixtures.MakeOggOpus(1, 100, 24_100, appendContinuedPage: true));
-        Assert.Equal(0.5, opusWithNeg.Duration, 6);
+        var withNeg = AudioParser.ParseHeader(AudioTestFixtures.MakeOggVorbis(1, 48_000, 24_000, appendContinuedPage: true));
+        Assert.Equal(0.5, withNeg.Duration, 6);
 
         // Large 64-bit granule exceeding 2^32.
         const long bigGranule = (1L << 33) + 48_000L;
-        var big = AudioParser.ParseHeader(AudioTestFixtures.MakeOggOpus(2, 0, bigGranule));
+        var big = AudioParser.ParseHeader(AudioTestFixtures.MakeOggVorbis(2, 48_000, bigGranule));
         Assert.Equal(bigGranule / 48_000.0, big.Duration, 4);
+    }
+
+    [Fact]
+    public void ParseHeaderRejectsOggOpusAndNamesTheSupportedFormats()
+    {
+        var error = Assert.Throws<FormatException>(() => AudioParser.ParseHeader(AudioTestFixtures.MakeOggOpus(2)));
+        Assert.Contains("Opus", error.Message, StringComparison.Ordinal);
+        Assert.Contains("Vorbis", error.Message, StringComparison.Ordinal);
+        Assert.Contains("WAV", error.Message, StringComparison.Ordinal);
+        Assert.Contains("MP3", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
