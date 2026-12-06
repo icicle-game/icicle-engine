@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -9,18 +10,23 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
-/// <summary>Byte slice of a deduplicated content payload inside an <c>.icpak</c> file.</summary>
+/// <summary>Byte slice of a deduplicated content payload inside an <c>.icpak</c> file (<see cref="Offset"/> is 0-based relative to <see cref="ContentPackHeader.PayloadOffset"/>).</summary>
 public readonly record struct ContentPackSlice(long Offset, long Length);
 
-/// <summary>Parsed 64-byte fixed little-endian <c>.icpak</c> header.</summary>
+/// <summary>Parsed 40-byte fixed little-endian <c>.icpak</c> header.</summary>
 public sealed record ContentPackHeader(
     long BuildTimestamp,
-    long TocOffset,
+    long PayloadLength,
     int TocLength,
     uint Flags,
-    byte[] TocSha256);
+    uint HeaderCrc32,
+    uint FileCrc32)
+{
+    public long PayloadOffset => checked((long)ContentPack.HeaderSize + TocLength);
+    public long TotalLength => checked(PayloadOffset + PayloadLength);
+}
 
-/// <summary>Parsed self-describing table of contents (<c>icicle.contentPack@1</c>) at the end of an <c>.icpak</c> file.</summary>
+/// <summary>Parsed self-describing asset table (<c>icicle.contentPack@2</c>) stored immediately after the 40-byte <c>.icpak</c> header.</summary>
 public sealed record ContentPackToc(
     string Format,
     long BuildTimestamp,
@@ -33,9 +39,9 @@ public sealed record ContentPackToc(
     ContentGameEntry? GameEntry = null,
     IReadOnlyList<string>? Deleted = null)
 {
-    public const string CurrentFormat = "icicle.contentPack@1";
+    public const string CurrentFormat = "icicle.contentPack@2";
 
-    public static ContentPackToc Parse(string text, long? payloadEndOffset = null)
+    public static ContentPackToc Parse(string text, long? payloadLength = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         JsonObject root;
@@ -62,7 +68,7 @@ public sealed record ContentPackToc(
             throw new FormatException($"Content pack TOC is not a valid \"{CurrentFormat}\".");
         }
 
-        var entries = ReadEntries(entriesObj, payloadEndOffset);
+        var entries = ReadEntries(entriesObj, payloadLength);
         var assets = ReadHashMap(assetsObj, entries, allowSubAsset: true, label: "assets");
         var ids = ReadIdsMap(idsObj);
 
@@ -187,85 +193,13 @@ public sealed record ContentPackToc(
     public static AssetManifest MergeToManifest(IReadOnlyList<ContentPackToc> packs)
     {
         ArgumentNullException.ThrowIfNull(packs);
-        if (packs.Count == 0)
-            throw new InvalidDataException("At least one content pack is required.");
-
-        var ordered = packs.OrderBy(static p => p.BuildTimestamp).ToArray();
-        for (var i = 1; i < ordered.Length; i++)
-        {
-            if (ordered[i].BuildTimestamp == ordered[i - 1].BuildTimestamp)
-                throw new InvalidDataException($"Duplicate content pack build timestamp {ordered[i].BuildTimestamp}.");
-        }
-
-        var assets = new Dictionary<string, string>(StringComparer.Ordinal);
-        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
-        var chunks = new Dictionary<string, string>(StringComparer.Ordinal);
-        var assemblies = new Dictionary<string, ContentAssemblyEntry>(StringComparer.Ordinal);
-        string? game = null;
-        ContentGameEntry? gameEntry = null;
-
-        foreach (var toc in ordered)
-        {
-            if (toc.Deleted is { Count: > 0 })
-            {
-                var delSet = new HashSet<string>(toc.Deleted, StringComparer.Ordinal);
-                RemoveDeleted(assets, delSet);
-                RemoveDeleted(ids, delSet);
-                RemoveDeleted(chunks, delSet);
-                foreach (var d in delSet)
-                    assemblies.Remove(d);
-            }
-
-            foreach (var (k, sha) in toc.Assets)
-                assets[k] = sha;
-            foreach (var (k, id) in toc.Ids)
-                ids[k] = id;
-            if (toc.Chunks is not null)
-            {
-                foreach (var (k, sha) in toc.Chunks)
-                    chunks[k] = sha;
-            }
-            if (toc.Assemblies is not null)
-            {
-                foreach (var (asmName, sha) in toc.Assemblies)
-                {
-                    var slice = toc.Entries[sha];
-                    assemblies[asmName] = new ContentAssemblyEntry(sha, sha, slice.Length);
-                }
-            }
-            if (toc.Game is not null)
-                game = toc.Game;
-            if (toc.GameEntry is not null)
-                gameEntry = toc.GameEntry;
-        }
-
-        return new AssetManifest(
-            AssetManifest.CurrentFormat,
-            assets,
-            ids,
-            game,
-            chunks.Count > 0 ? chunks : null,
-            assemblies.Count > 0 ? assemblies : null,
-            gameEntry,
-            Deleted: null);
+        var layers = new ContentPackLayer[packs.Count];
+        for (var i = 0; i < packs.Count; i++)
+            layers[i] = new ContentPackLayer(packs[i], static (_, _) => throw new NotSupportedException("TOC-only layer cannot read payloads."));
+        return ContentPackIndex.Build(layers).MergedManifest;
     }
 
-    private static void RemoveDeleted(Dictionary<string, string> map, HashSet<string> deleted)
-    {
-        List<string>? toRemove = null;
-        foreach (var key in map.Keys)
-        {
-            if (AssetManifest.IsDeletedKey(deleted, key))
-                (toRemove ??= []).Add(key);
-        }
-        if (toRemove is not null)
-        {
-            foreach (var k in toRemove)
-                map.Remove(k);
-        }
-    }
-
-    private static Dictionary<string, ContentPackSlice> ReadEntries(JsonObject obj, long? payloadEndOffset)
+    private static Dictionary<string, ContentPackSlice> ReadEntries(JsonObject obj, long? payloadLength)
     {
         var map = new Dictionary<string, ContentPackSlice>(obj.Count, StringComparer.Ordinal);
         foreach (var (k, v) in obj)
@@ -276,7 +210,7 @@ public sealed record ContentPackToc(
             if (v is not JsonObject item ||
                 item["offset"] is not JsonValue ov || !ov.TryGetValue<long>(out var offset) ||
                 item["length"] is not JsonValue lv || !lv.TryGetValue<long>(out var length) ||
-                offset < ContentPack.HeaderSize ||
+                offset < 0 ||
                 length < 0)
             {
                 throw new FormatException($"Invalid slice entry \"{k}\" in content pack TOC.");
@@ -284,8 +218,8 @@ public sealed record ContentPackToc(
             long sliceEnd;
             try { sliceEnd = checked(offset + length); }
             catch (OverflowException ex) { throw new FormatException($"Slice overflow for entry \"{k}\".", ex); }
-            if (payloadEndOffset is { } end && sliceEnd > end)
-                throw new FormatException($"Slice for entry \"{k}\" extends past payload end ({sliceEnd} > {end}).");
+            if (payloadLength is { } end && sliceEnd > end)
+                throw new FormatException($"Slice for entry \"{k}\" extends past payload length ({sliceEnd} > {end}).");
             if (!map.TryAdd(lower, new ContentPackSlice(offset, length)))
                 throw new FormatException($"Duplicate entry key \"{lower}\" in content pack TOC.");
         }
@@ -361,16 +295,18 @@ public sealed record ContentPackWriteRequest
     public IReadOnlyList<string>? Deleted { get; init; }
 }
 
-/// <summary>Binary reader/writer for immutable <c>.icpak</c> content packs ordered by 64-bit build timestamp.</summary>
+/// <summary>Binary reader/writer and CRC-32 verifier for immutable <c>.icpak</c> content packs with front-loaded asset lists.</summary>
 public static partial class ContentPack
 {
     public const string FileExtension = ".icpak";
     public const string IndexFileName = "packs.json";
     public const string IndexFormat = "icicle.packIndex@1";
-    public const int HeaderSize = 64;
+    public const int HeaderSize = 40;
     public const int MaxTocBytes = 64 * 1024 * 1024;
 
-    private static ReadOnlySpan<byte> Magic => "ICPAK\0\0\x01"u8;
+    private const int FixedPrefixSize = 32;
+    private const int FileCrcOffset = 36;
+    private static ReadOnlySpan<byte> Magic => "ICPAK\0\0\x02"u8;
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
 
     /// <summary>Returns the current UTC Unix epoch timestamp in milliseconds as a positive 64-bit integer.</summary>
@@ -398,7 +334,7 @@ public static partial class ContentPack
         !name.Contains("..", StringComparison.Ordinal) &&
         SafePackFileNameRegex().IsMatch(name);
 
-    /// <summary>Writes a deterministic <c>.icpak</c> archive (64B header + deduplicated payloads + tail UTF-8 TOC) to a seekable stream.</summary>
+    /// <summary>Writes a deterministic <c>.icpak</c> archive (40B header + front-loaded UTF-8 TOC + deduplicated payloads) in a single sequential pass.</summary>
     public static async Task<(ContentPackHeader Header, ContentPackToc Toc)> WriteAsync(
         Stream output,
         ContentPackWriteRequest request,
@@ -406,11 +342,10 @@ public static partial class ContentPack
     {
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(request);
-        if (!output.CanWrite || !output.CanSeek)
-            throw new ArgumentException("Content pack output stream must be writable and seekable.", nameof(output));
+        if (!output.CanWrite)
+            throw new ArgumentException("Content pack output stream must be writable.", nameof(output));
         if (request.BuildTimestamp <= 0)
             throw new FormatException($"Invalid 64-bit build timestamp {request.BuildTimestamp} (must be positive).");
-
         if (request.Game is not null && !AssetManifest.IsSafeManifestPath(request.Game, allowSubAsset: false))
             throw new FormatException($"Invalid game path \"{request.Game}\".");
 
@@ -478,18 +413,12 @@ public static partial class ContentPack
             deleted = set.ToArray();
         }
 
-        var startPos = output.Position;
-        var placeholder = new byte[HeaderSize];
-        await output.WriteAsync(placeholder, cancellationToken).ConfigureAwait(false);
-
-        long cursor = HeaderSize;
+        long payloadLength = 0;
         var entries = new Dictionary<string, ContentPackSlice>(blobsByHash.Count, StringComparer.Ordinal);
         foreach (var (sha, bytes) in blobsByHash)
         {
-            if (bytes.Length > 0)
-                await output.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-            entries[sha] = new ContentPackSlice(cursor, bytes.LongLength);
-            cursor = checked(cursor + bytes.LongLength);
+            entries[sha] = new ContentPackSlice(payloadLength, bytes.LongLength);
+            payloadLength = checked(payloadLength + bytes.LongLength);
         }
 
         var toc = new ContentPackToc(
@@ -508,26 +437,34 @@ public static partial class ContentPack
         if (tocBytes.Length == 0 || tocBytes.Length > MaxTocBytes)
             throw new InvalidDataException($"Content pack TOC size ({tocBytes.Length} bytes) exceeds limit ({MaxTocBytes} bytes).");
 
-        await output.WriteAsync(tocBytes, cancellationToken).ConfigureAwait(false);
-        var tocSha = SHA256.HashData(tocBytes);
-
         var rawHeader = new byte[HeaderSize];
-        Magic.CopyTo(rawHeader);
-        BinaryPrimitives.WriteInt64LittleEndian(rawHeader.AsSpan(8, 8), request.BuildTimestamp);
-        BinaryPrimitives.WriteInt64LittleEndian(rawHeader.AsSpan(16, 8), cursor);
-        BinaryPrimitives.WriteInt32LittleEndian(rawHeader.AsSpan(24, 4), tocBytes.Length);
-        BinaryPrimitives.WriteUInt32LittleEndian(rawHeader.AsSpan(28, 4), 0u);
-        tocSha.CopyTo(rawHeader.AsSpan(32, 32));
+        WriteFixedPrefix(rawHeader, request.BuildTimestamp, payloadLength, tocBytes.Length, 0u);
+        var headerCrc = ComputeHeaderCrc32(rawHeader.AsSpan(0, FixedPrefixSize), tocBytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(rawHeader.AsSpan(FixedPrefixSize, 4), headerCrc);
 
-        output.Seek(startPos, SeekOrigin.Begin);
+        uint fileCrc = PngCodec.UpdateCrc32(0xffffffffu, rawHeader.AsSpan(0, FileCrcOffset));
+        fileCrc = PngCodec.UpdateCrc32(fileCrc, tocBytes);
+        foreach (var bytes in blobsByHash.Values)
+        {
+            if (bytes.Length > 0)
+                fileCrc = PngCodec.UpdateCrc32(fileCrc, bytes);
+        }
+        fileCrc = ~fileCrc;
+        BinaryPrimitives.WriteUInt32LittleEndian(rawHeader.AsSpan(FileCrcOffset, 4), fileCrc);
+
         await output.WriteAsync(rawHeader, cancellationToken).ConfigureAwait(false);
-        output.Seek(startPos + cursor + tocBytes.Length, SeekOrigin.Begin);
+        await output.WriteAsync(tocBytes, cancellationToken).ConfigureAwait(false);
+        foreach (var bytes in blobsByHash.Values)
+        {
+            if (bytes.Length > 0)
+                await output.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        }
         await output.FlushAsync(cancellationToken).ConfigureAwait(false);
 
-        return (new ContentPackHeader(request.BuildTimestamp, cursor, tocBytes.Length, 0u, tocSha), toc);
+        return (new ContentPackHeader(request.BuildTimestamp, payloadLength, tocBytes.Length, 0u, headerCrc, fileCrc), toc);
     }
 
-    /// <summary>Parses and strictly validates the 64-byte <c>.icpak</c> header.</summary>
+    /// <summary>Parses and strictly validates the 40-byte <c>.icpak</c> fixed header.</summary>
     public static ContentPackHeader ParseHeader(ReadOnlySpan<byte> headerBytes, long? fileLength = null)
     {
         if (headerBytes.Length < HeaderSize)
@@ -536,44 +473,48 @@ public static partial class ContentPack
             throw new InvalidDataException("Invalid content pack magic header.");
 
         var buildTimestamp = BinaryPrimitives.ReadInt64LittleEndian(headerBytes.Slice(8, 8));
-        var tocOffset = BinaryPrimitives.ReadInt64LittleEndian(headerBytes.Slice(16, 8));
+        var payloadLength = BinaryPrimitives.ReadInt64LittleEndian(headerBytes.Slice(16, 8));
         var tocLength = BinaryPrimitives.ReadInt32LittleEndian(headerBytes.Slice(24, 4));
         var flags = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes.Slice(28, 4));
+        var headerCrc = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes.Slice(FixedPrefixSize, 4));
+        var fileCrc = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes.Slice(FileCrcOffset, 4));
+
         if (buildTimestamp <= 0)
             throw new InvalidDataException($"Invalid content pack build timestamp: {buildTimestamp}.");
+        if (payloadLength < 0)
+            throw new InvalidDataException($"Invalid content pack payload length: {payloadLength}.");
         if (flags != 0u)
             throw new InvalidDataException($"Unsupported content pack flags: 0x{flags:X8}.");
-        if (tocOffset < HeaderSize)
-            throw new InvalidDataException($"Invalid content pack TOC offset: {tocOffset}.");
         if (tocLength <= 0 || tocLength > MaxTocBytes)
             throw new InvalidDataException($"Invalid content pack TOC length: {tocLength}.");
 
         long expectedEnd;
-        try { expectedEnd = checked(tocOffset + tocLength); }
-        catch (OverflowException ex) { throw new InvalidDataException("Content pack TOC offset/length overflow.", ex); }
+        try { expectedEnd = checked((long)HeaderSize + tocLength + payloadLength); }
+        catch (OverflowException ex) { throw new InvalidDataException("Content pack header length overflow.", ex); }
 
         if (fileLength is { } len && expectedEnd != len)
             throw new InvalidDataException($"Content pack size mismatch (header declares {expectedEnd} bytes, actual {len} bytes).");
 
-        var tocSha = headerBytes.Slice(32, 32).ToArray();
-        return new ContentPackHeader(buildTimestamp, tocOffset, tocLength, flags, tocSha);
+        return new ContentPackHeader(buildTimestamp, payloadLength, tocLength, flags, headerCrc, fileCrc);
     }
 
-    /// <summary>Verifies the TOC SHA-256 against <paramref name="header"/> and parses the TOC with slice bounds and timestamp checks.</summary>
+    /// <summary>Verifies the header + front-loaded TOC CRC-32 against <paramref name="header"/> and parses the TOC without touching payloads.</summary>
     public static ContentPackToc VerifyAndParseToc(ContentPackHeader header, ReadOnlySpan<byte> tocBytes)
     {
         ArgumentNullException.ThrowIfNull(header);
         if (tocBytes.Length != header.TocLength)
             throw new InvalidDataException("Content pack TOC length mismatch.");
-        Span<byte> actual = stackalloc byte[32];
-        SHA256.HashData(tocBytes, actual);
-        if (!actual.SequenceEqual(header.TocSha256))
-            throw new InvalidDataException("Content pack TOC SHA-256 mismatch.");
+
+        Span<byte> prefix = stackalloc byte[FixedPrefixSize];
+        WriteFixedPrefix(prefix, header.BuildTimestamp, header.PayloadLength, header.TocLength, header.Flags);
+        var actualCrc = ComputeHeaderCrc32(prefix, tocBytes);
+        if (actualCrc != header.HeaderCrc32)
+            throw new InvalidDataException($"Content pack header CRC-32 mismatch (expected 0x{header.HeaderCrc32:X8}, actual 0x{actualCrc:X8}).");
 
         ContentPackToc toc;
         try
         {
-            toc = ContentPackToc.Parse(Encoding.UTF8.GetString(tocBytes), header.TocOffset);
+            toc = ContentPackToc.Parse(Encoding.UTF8.GetString(tocBytes), header.PayloadLength);
         }
         catch (FormatException ex)
         {
@@ -584,16 +525,62 @@ public static partial class ContentPack
         return toc;
     }
 
-    /// <summary>Parses an in-memory <c>.icpak</c> buffer into a <see cref="ContentPackLayer"/> (used by Browser hosts and tests).</summary>
+    /// <summary>Streams an <c>.icpak</c> from the current position and verifies its whole-file IEEE 802.3 CRC-32 without buffering the pack in RAM.</summary>
+    public static async Task<ContentPackHeader> VerifyFileCrc32Async(Stream stream, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        if (!stream.CanRead)
+            throw new ArgumentException("Content pack stream must be readable.", nameof(stream));
+
+        long? knownLength = stream.CanSeek ? stream.Length - stream.Position : null;
+        var headerBuf = new byte[HeaderSize];
+        await ReadExactAsync(stream, headerBuf, cancellationToken).ConfigureAwait(false);
+        var header = ParseHeader(headerBuf, knownLength);
+
+        uint crc = PngCodec.UpdateCrc32(0xffffffffu, headerBuf.AsSpan(0, FileCrcOffset));
+        var remaining = checked((long)header.TocLength + header.PayloadLength);
+        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            while (remaining > 0)
+            {
+                var toRead = (int)Math.Min(buffer.Length, remaining);
+                var n = await stream.ReadAsync(buffer.AsMemory(0, toRead), cancellationToken).ConfigureAwait(false);
+                if (n == 0)
+                    throw new InvalidDataException("Unexpected end of content pack during CRC-32 verification.");
+                crc = PngCodec.UpdateCrc32(crc, buffer.AsSpan(0, n));
+                remaining -= n;
+            }
+            if (await stream.ReadAsync(buffer.AsMemory(0, 1), cancellationToken).ConfigureAwait(false) != 0)
+                throw new InvalidDataException("Content pack contains unexpected trailing bytes.");
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+
+        var actual = ~crc;
+        if (actual != header.FileCrc32)
+            throw new InvalidDataException($"Content pack file CRC-32 mismatch (expected 0x{header.FileCrc32:X8}, actual 0x{actual:X8}).");
+        return header;
+    }
+
+    /// <summary>Parses an in-memory <c>.icpak</c> buffer into a lazy <see cref="ContentPackLayer"/> (reads only header + TOC immediately).</summary>
     public static ContentPackLayer ParseFromMemory(ReadOnlyMemory<byte> packBytes)
     {
         var span = packBytes.Span;
         var header = ParseHeader(span, span.Length);
-        var toc = VerifyAndParseToc(header, span.Slice((int)header.TocOffset, header.TocLength));
+        var toc = VerifyAndParseToc(header, span.Slice(HeaderSize, header.TocLength));
+        var payloadOffset = header.PayloadOffset;
 
         return new ContentPackLayer(
             toc,
-            (slice, _) => Task.FromResult(packBytes.Slice(checked((int)slice.Offset), checked((int)slice.Length)).ToArray()));
+            (slice, _) =>
+            {
+                var start = checked((int)(payloadOffset + slice.Offset));
+                var len = checked((int)slice.Length);
+                return Task.FromResult(packBytes.Slice(start, len).ToArray());
+            });
     }
 
     /// <summary>Serializes a <c>content/packs.json</c> listing for static HTTP/Web hosts.</summary>
@@ -649,12 +636,39 @@ public static partial class ContentPack
             throw new FormatException("Pack index must list at least one content pack.");
         return result;
     }
+
+    private static void WriteFixedPrefix(Span<byte> dest, long buildTimestamp, long payloadLength, int tocLength, uint flags)
+    {
+        Magic.CopyTo(dest);
+        BinaryPrimitives.WriteInt64LittleEndian(dest.Slice(8, 8), buildTimestamp);
+        BinaryPrimitives.WriteInt64LittleEndian(dest.Slice(16, 8), payloadLength);
+        BinaryPrimitives.WriteInt32LittleEndian(dest.Slice(24, 4), tocLength);
+        BinaryPrimitives.WriteUInt32LittleEndian(dest.Slice(28, 4), flags);
+    }
+
+    private static uint ComputeHeaderCrc32(ReadOnlySpan<byte> fixedPrefix, ReadOnlySpan<byte> tocBytes)
+    {
+        uint crc = PngCodec.UpdateCrc32(0xffffffffu, fixedPrefix);
+        crc = PngCodec.UpdateCrc32(crc, tocBytes);
+        return ~crc;
+    }
+
+    private static async Task ReadExactAsync(Stream stream, Memory<byte> dest, CancellationToken ct)
+    {
+        var total = 0;
+        while (total < dest.Length)
+        {
+            var n = await stream.ReadAsync(dest[total..], ct).ConfigureAwait(false);
+            if (n == 0)
+                throw new InvalidDataException("Content pack header is truncated.");
+            total += n;
+        }
+    }
 }
 
-/// <summary>Single immutable content pack layer (<see cref="ContentPackToc"/> + slice reader).</summary>
+/// <summary>Single immutable content pack layer (<see cref="ContentPackToc"/> + lazy slice reader).</summary>
 public sealed class ContentPackLayer
 {
-    private readonly HashSet<string>? _deleted;
     private readonly Func<ContentPackSlice, CancellationToken, Task<byte[]>> _readSlice;
 
     public ContentPackLayer(
@@ -663,129 +677,305 @@ public sealed class ContentPackLayer
     {
         Toc = toc ?? throw new ArgumentNullException(nameof(toc));
         _readSlice = readSlice ?? throw new ArgumentNullException(nameof(readSlice));
-        if (toc.Deleted is { Count: > 0 })
-            _deleted = new HashSet<string>(toc.Deleted, StringComparer.Ordinal);
     }
 
     public ContentPackToc Toc { get; }
 
-    public bool IsDeleted(string key) => AssetManifest.IsDeletedKey(_deleted, key);
+    public Task<byte[]> ReadSliceAsync(ContentPackSlice slice, CancellationToken cancellationToken = default) =>
+        slice.Length == 0
+            ? Task.FromResult(Array.Empty<byte>())
+            : _readSlice(slice, cancellationToken);
 
     public Task<byte[]> ReadEntryAsync(string sha256, CancellationToken cancellationToken = default)
     {
         if (!Toc.Entries.TryGetValue(sha256, out var slice))
             return Task.FromException<byte[]>(new InvalidDataException($"Missing entry \"{sha256}\" in content pack (ts={Toc.BuildTimestamp})."));
-        return _readSlice(slice, cancellationToken);
+        return ReadSliceAsync(slice, cancellationToken);
     }
 }
 
-/// <summary>
-/// Read-only <see cref="IAssetSource"/> mounting multiple <see cref="ContentPackLayer"/> archives ordered by 64-bit build timestamp.
-/// Newer <see cref="ContentPackToc.BuildTimestamp"/> entries override older ones; duplicate timestamps fail closed.
-/// </summary>
-public sealed class LayeredPackAssetSource : IAssetSource
-{
-    private readonly ContentPackLayer[] _ascending;
-    private readonly ContentPackLayer[] _descending;
+/// <summary>Winning resolved content pack entry after merging all mounted pack headers by 64-bit build timestamp.</summary>
+public readonly record struct ResolvedPackEntry(ContentPackLayer Layer, string Sha256, ContentPackSlice Slice);
 
-    public LayeredPackAssetSource(string id, string prefix, IReadOnlyList<ContentPackLayer> layers)
+/// <summary>
+/// Unified, immutable asset mapping table aggregated from all mounted <see cref="ContentPackLayer"/> headers
+/// (newer 64-bit build timestamps override older ones; <c>deleted</c> tombstones remove prior entries;
+/// duplicate timestamps fail closed). No payload bytes are read while building this table.
+/// </summary>
+public sealed class ContentPackIndex
+{
+    private readonly Dictionary<string, ResolvedPackEntry> _assets;
+    private readonly Dictionary<string, ResolvedPackEntry> _chunks;
+    private readonly Dictionary<string, ResolvedPackEntry> _assemblies;
+    private readonly Dictionary<string, string> _ids;
+
+    private ContentPackIndex(
+        long[] buildTimestamps,
+        Dictionary<string, ResolvedPackEntry> assets,
+        Dictionary<string, ResolvedPackEntry> chunks,
+        Dictionary<string, ResolvedPackEntry> assemblies,
+        Dictionary<string, string> ids,
+        string? game,
+        ContentGameEntry? gameEntry,
+        AssetManifest mergedManifest)
     {
-        ArgumentException.ThrowIfNullOrEmpty(id);
-        ArgumentNullException.ThrowIfNull(prefix);
+        BuildTimestamps = buildTimestamps;
+        HighestBuildTimestamp = buildTimestamps[^1];
+        _assets = assets;
+        _chunks = chunks;
+        _assemblies = assemblies;
+        _ids = ids;
+        Game = game;
+        GameEntry = gameEntry;
+        MergedManifest = mergedManifest;
+    }
+
+    public IReadOnlyList<long> BuildTimestamps { get; }
+    public long HighestBuildTimestamp { get; }
+    public IReadOnlyDictionary<string, ResolvedPackEntry> Assets => _assets;
+    public IReadOnlyDictionary<string, ResolvedPackEntry> Chunks => _chunks;
+    public IReadOnlyDictionary<string, ResolvedPackEntry> Assemblies => _assemblies;
+    public IReadOnlyDictionary<string, string> Ids => _ids;
+    public string? Game { get; }
+    public ContentGameEntry? GameEntry { get; }
+    public AssetManifest MergedManifest { get; }
+
+    public static ContentPackIndex Build(IReadOnlyList<ContentPackLayer> layers)
+    {
         ArgumentNullException.ThrowIfNull(layers);
         if (layers.Count == 0)
             throw new InvalidDataException("At least one content pack layer is required.");
 
-        var asc = layers.OrderBy(static l => l.Toc.BuildTimestamp).ToArray();
-        for (var i = 1; i < asc.Length; i++)
+        var ordered = layers.OrderBy(static l => l.Toc.BuildTimestamp).ToArray();
+        var timestamps = new long[ordered.Length];
+        for (var i = 0; i < ordered.Length; i++)
         {
-            if (asc[i].Toc.BuildTimestamp == asc[i - 1].Toc.BuildTimestamp)
-                throw new InvalidDataException($"Duplicate content pack build timestamp {asc[i].Toc.BuildTimestamp}.");
+            timestamps[i] = ordered[i].Toc.BuildTimestamp;
+            if (i > 0 && timestamps[i] == timestamps[i - 1])
+                throw new InvalidDataException($"Duplicate content pack build timestamp {timestamps[i]}.");
         }
 
+        var assets = new Dictionary<string, ResolvedPackEntry>(StringComparer.Ordinal);
+        var chunks = new Dictionary<string, ResolvedPackEntry>(StringComparer.Ordinal);
+        var assemblies = new Dictionary<string, ResolvedPackEntry>(StringComparer.Ordinal);
+        var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? game = null;
+        ContentGameEntry? gameEntry = null;
+
+        foreach (var layer in ordered)
+        {
+            var toc = layer.Toc;
+            if (toc.Deleted is { Count: > 0 })
+            {
+                var delSet = new HashSet<string>(toc.Deleted, StringComparer.Ordinal);
+                RemoveDeleted(assets, delSet);
+                RemoveDeleted(ids, delSet);
+                RemoveDeleted(chunks, delSet);
+                foreach (var d in delSet)
+                    assemblies.Remove(d);
+            }
+
+            foreach (var (k, sha) in toc.Assets)
+                assets[k] = new ResolvedPackEntry(layer, sha, toc.Entries[sha]);
+            foreach (var (k, id) in toc.Ids)
+                ids[k] = id;
+            if (toc.Chunks is not null)
+            {
+                foreach (var (k, sha) in toc.Chunks)
+                    chunks[k] = new ResolvedPackEntry(layer, sha, toc.Entries[sha]);
+            }
+            if (toc.Assemblies is not null)
+            {
+                foreach (var (asmName, sha) in toc.Assemblies)
+                    assemblies[asmName] = new ResolvedPackEntry(layer, sha, toc.Entries[sha]);
+            }
+            if (toc.Game is not null)
+                game = toc.Game;
+            if (toc.GameEntry is not null)
+                gameEntry = toc.GameEntry;
+        }
+
+        var manifestAssets = new Dictionary<string, string>(assets.Count, StringComparer.Ordinal);
+        foreach (var (k, e) in assets)
+            manifestAssets[k] = e.Sha256;
+
+        Dictionary<string, string>? manifestChunks = null;
+        if (chunks.Count > 0)
+        {
+            manifestChunks = new Dictionary<string, string>(chunks.Count, StringComparer.Ordinal);
+            foreach (var (k, e) in chunks)
+                manifestChunks[k] = e.Sha256;
+        }
+
+        Dictionary<string, ContentAssemblyEntry>? manifestAsms = null;
+        if (assemblies.Count > 0)
+        {
+            manifestAsms = new Dictionary<string, ContentAssemblyEntry>(assemblies.Count, StringComparer.Ordinal);
+            foreach (var (k, e) in assemblies)
+                manifestAsms[k] = new ContentAssemblyEntry(e.Sha256, e.Sha256, e.Slice.Length);
+        }
+
+        var mergedManifest = new AssetManifest(
+            AssetManifest.CurrentFormat,
+            manifestAssets,
+            ids,
+            game,
+            manifestChunks,
+            manifestAsms,
+            gameEntry,
+            Deleted: null);
+
+        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry, mergedManifest);
+    }
+
+    public bool ContainsAsset(string assetPath) => _assets.ContainsKey(assetPath);
+
+    public bool TryGetAsset(string assetPath, out ResolvedPackEntry entry) =>
+        _assets.TryGetValue(assetPath, out entry);
+
+    public Task<byte[]> ReadAssetAsync(string assetPath, CancellationToken cancellationToken = default) =>
+        _assets.TryGetValue(assetPath, out var entry)
+            ? entry.Layer.ReadSliceAsync(entry.Slice, cancellationToken)
+            : Task.FromException<byte[]>(new NotFoundError($"No packaged content for \"{assetPath}\"."));
+
+    public async Task<byte[]?> ReadChunkAsync(string chunkPath, CancellationToken cancellationToken = default) =>
+        _chunks.TryGetValue(chunkPath, out var entry)
+            ? await entry.Layer.ReadSliceAsync(entry.Slice, cancellationToken).ConfigureAwait(false)
+            : null;
+
+    public async Task<byte[]> ReadAssemblyAsync(string assemblyName, CancellationToken cancellationToken = default)
+    {
+        if (!_assemblies.TryGetValue(assemblyName, out var entry))
+            throw new InvalidDataException($"Assembly \"{assemblyName}\" was not found in any mounted content pack.");
+        var bytes = await entry.Layer.ReadSliceAsync(entry.Slice, cancellationToken).ConfigureAwait(false);
+        if (bytes.LongLength != entry.Slice.Length)
+            throw new InvalidDataException($"Assembly \"{assemblyName}\" size mismatch.");
+        return bytes;
+    }
+
+    public async Task<Dictionary<string, byte[]>> ReadAllAssembliesAsync(CancellationToken cancellationToken = default)
+    {
+        if (_assemblies.Count == 0)
+            throw new InvalidDataException("Mounted content packs contain no customer assemblies.");
+        var result = new Dictionary<string, byte[]>(_assemblies.Count, StringComparer.Ordinal);
+        foreach (var (asmName, entry) in _assemblies)
+        {
+            var bytes = await entry.Layer.ReadSliceAsync(entry.Slice, cancellationToken).ConfigureAwait(false);
+            if (bytes.LongLength != entry.Slice.Length)
+                throw new InvalidDataException($"Assembly \"{asmName}\" size mismatch.");
+            result[asmName] = bytes;
+        }
+        return result;
+    }
+
+    private static void RemoveDeleted<TValue>(Dictionary<string, TValue> map, HashSet<string> deleted)
+    {
+        List<string>? toRemove = null;
+        foreach (var key in map.Keys)
+        {
+            if (AssetManifest.IsDeletedKey(deleted, key))
+                (toRemove ??= []).Add(key);
+        }
+        if (toRemove is not null)
+        {
+            foreach (var k in toRemove)
+                map.Remove(k);
+        }
+    }
+}
+
+/// <summary>
+/// Read-only <see cref="IAssetSource"/> backed by a single pre-merged <see cref="ContentPackIndex"/>.
+/// Reads payload bytes strictly on demand via O(1) lookup against the winning pack entry.
+/// </summary>
+public sealed class LayeredPackAssetSource : IAssetSource
+{
+    private readonly ContentPackIndex _index;
+    private readonly string[] _listedFiles;
+    private readonly (string Path, string Id)[] _ids;
+
+    public LayeredPackAssetSource(string id, string prefix, ContentPackIndex index)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        ArgumentNullException.ThrowIfNull(prefix);
+        _index = index ?? throw new ArgumentNullException(nameof(index));
         Id = id;
         Prefix = prefix;
-        _ascending = asc;
-        _descending = new ContentPackLayer[asc.Length];
-        for (var i = 0; i < asc.Length; i++)
-            _descending[i] = asc[asc.Length - 1 - i];
+
+        var files = new List<string>();
+        foreach (var key in index.Assets.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.Ordinal) && !key.Contains('#'))
+                files.Add(key[prefix.Length..]);
+        }
+        files.Sort(StringComparer.Ordinal);
+        _listedFiles = files.ToArray();
+
+        var idList = new List<(string Path, string Id)>();
+        foreach (var (k, v) in index.Ids)
+        {
+            if (k.StartsWith(prefix, StringComparison.Ordinal))
+                idList.Add((k[prefix.Length..], v));
+        }
+        _ids = idList.ToArray();
+    }
+
+    public LayeredPackAssetSource(string id, string prefix, IReadOnlyList<ContentPackLayer> layers)
+        : this(id, prefix, ContentPackIndex.Build(layers))
+    {
     }
 
     public string Id { get; }
     public string Prefix { get; }
     public bool IsBaked => true;
-    public long HighestBuildTimestamp => _descending[0].Toc.BuildTimestamp;
+    public ContentPackIndex Index => _index;
+    public long HighestBuildTimestamp => _index.HighestBuildTimestamp;
 
-    public Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default)
+    public Task<byte[]> ReadAsync(string relativePath, CancellationToken cancellationToken = default) =>
+        _index.ReadAssetAsync(Prefix + relativePath, cancellationToken);
+
+    public Task<byte[]?> ReadChunkAsync(string relativePath, CancellationToken cancellationToken = default) =>
+        _index.ReadChunkAsync(Prefix + relativePath, cancellationToken);
+
+    public Task<IReadOnlyList<string>> ListAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<string>>(_listedFiles);
+
+    public IEnumerable<(string Path, string Id)> GetIds(IReadOnlyList<string> authoredEndings) => _ids;
+}
+
+/// <summary>Read-only <see cref="IHostFiles"/> backed directly by a merged <see cref="ContentPackIndex"/> with lazy on-demand reads.</summary>
+public sealed class ContentPackHostFiles(ContentPackIndex index) : IHostFiles
+{
+    private readonly ContentPackIndex _index = index ?? throw new ArgumentNullException(nameof(index));
+
+    public ContentPackIndex Index => _index;
+
+    public Task<byte[]> ReadAsync(string path, CancellationToken cancellationToken = default)
     {
-        var key = Prefix + relativePath;
-        foreach (var layer in _descending)
-        {
-            if (layer.Toc.Assets.TryGetValue(key, out var sha))
-                return layer.ReadEntryAsync(sha, cancellationToken);
-            if (layer.IsDeleted(key))
-                return Task.FromException<byte[]>(new NotFoundError($"No packaged content for \"{key}\"."));
-        }
-        return Task.FromException<byte[]>(new NotFoundError($"No packaged content for \"{key}\"."));
+        if (!AssetPath.TryNormalize(path, out var norm))
+            return Task.FromException<byte[]>(new NotFoundError($"No packaged content for \"{path}\"."));
+        return _index.ReadAssetAsync(norm, cancellationToken);
     }
 
-    public async Task<byte[]?> ReadChunkAsync(string relativePath, CancellationToken cancellationToken = default)
-    {
-        var key = Prefix + relativePath;
-        foreach (var layer in _descending)
-        {
-            if (layer.Toc.Chunks is { } chunks && chunks.TryGetValue(key, out var sha))
-                return await layer.ReadEntryAsync(sha, cancellationToken).ConfigureAwait(false);
-            if (layer.IsDeleted(key))
-                return null;
-        }
-        return null;
-    }
+    public Task WriteAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("Packaged content is read-only.");
 
-    public Task<IReadOnlyList<string>> ListAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<string>> ListAsync(string directory, CancellationToken cancellationToken = default)
     {
-        var set = new SortedSet<string>(StringComparer.Ordinal);
-        foreach (var layer in _ascending)
+        ArgumentNullException.ThrowIfNull(directory);
+        var trimmed = directory.Replace('\\', '/').Trim('/');
+        var prefix = trimmed.Length == 0 ? string.Empty : trimmed + "/";
+        var files = new List<string>();
+        foreach (var key in _index.Assets.Keys)
         {
-            if (layer.Toc.Deleted is { Count: > 0 })
-                set.RemoveWhere(rel => layer.IsDeleted(Prefix + rel));
-            foreach (var key in layer.Toc.Assets.Keys)
-            {
-                if (!key.StartsWith(Prefix, StringComparison.Ordinal) || key.Contains('#'))
-                    continue;
-                set.Add(key[Prefix.Length..]);
-            }
+            if (key.Contains('#'))
+                continue;
+            if (prefix.Length == 0)
+                files.Add(key);
+            else if (key.StartsWith(prefix, StringComparison.Ordinal))
+                files.Add(key[prefix.Length..]);
         }
-        return Task.FromResult<IReadOnlyList<string>>(set.ToArray());
-    }
-
-    public IEnumerable<(string Path, string Id)> GetIds(IReadOnlyList<string> authoredEndings)
-    {
-        var map = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var layer in _ascending)
-        {
-            if (layer.Toc.Deleted is { Count: > 0 })
-            {
-                List<string>? drop = null;
-                foreach (var rel in map.Keys)
-                {
-                    if (layer.IsDeleted(Prefix + rel))
-                        (drop ??= []).Add(rel);
-                }
-                if (drop is not null)
-                {
-                    foreach (var d in drop)
-                        map.Remove(d);
-                }
-            }
-            foreach (var (k, v) in layer.Toc.Ids)
-            {
-                if (!k.StartsWith(Prefix, StringComparison.Ordinal))
-                    continue;
-                map[k[Prefix.Length..]] = v;
-            }
-        }
-        foreach (var (path, id) in map)
-            yield return (path, id);
+        files.Sort(StringComparer.Ordinal);
+        return Task.FromResult<IReadOnlyList<string>>(files.ToArray());
     }
 }
