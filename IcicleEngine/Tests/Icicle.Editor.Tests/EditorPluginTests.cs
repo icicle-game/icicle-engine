@@ -537,6 +537,31 @@ public sealed partial class EditorPluginTests
     }
 
     [Fact]
+    public async Task ARebuildFailedToastIsGoneWhenALaterRebuildSucceedsBeforeTheNextStep()
+    {
+        var mainHost = new FakeMainHost { RebuildError = "Game.cs(3,1): error CS1002: ; expected" };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
+        await using (app)
+        {
+            StepAndLayout(app, 3);
+            // Both rebuilds finish off the frame thread, so their toast and dismiss reach the shell together on the next Step.
+            await Task.Run(async () =>
+            {
+                try { await RunCmdAsync(send, "project.rebuild"); }
+                catch (IcicleError) { }
+            });
+            Assert.Contains(mainHost.MainCalls, static c => c["method"]!.GetValue<string>() == "host.rebuild_app");
+            mainHost.RebuildError = string.Empty;
+            await Task.Run(() => RunCmdAsync(send, "project.rebuild"));
+            StepAndLayout(app, 1);
+
+            var state = (await RpcAsync(send, EditorRpcMethods.State))!;
+            Assert.Equal("Rebuilt the Game with its changed code", state["status"]?.GetValue<string>());
+            Assert.Empty(state["toasts"]!.AsArray());
+        }
+    }
+
+    [Fact]
     public async Task AStatusWrittenOffTheFrameThreadIsAppliedByTheNextStep()
     {
         var mainHost = new FakeMainHost { SaveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
@@ -735,6 +760,9 @@ public sealed partial class EditorPluginTests
         /// <summary>When set, the host offers host.pick_files, which answers with this folder once it completes.</summary>
         public TaskCompletionSource<string>? PickGate { get; set; }
 
+        /// <summary>When set, host.apps lists main with this build error and host.rebuild_app fails; an empty one rebuilds fine.</summary>
+        public string? RebuildError { get; set; }
+
         public async Task<string?> Send(string raw, CancellationToken ct = default)
         {
             var call = JsonNode.Parse(raw)!.AsObject();
@@ -746,6 +774,13 @@ public sealed partial class EditorPluginTests
             {
                 var folder = await pick.Task;
                 return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["result"] = new JsonObject { ["paths"] = new JsonArray(folder) } }.ToJsonString();
+            }
+            if (RebuildError is { } buildError && method is "host.apps" or "host.rebuild_app")
+            {
+                if (method == "host.rebuild_app" && buildError.Length > 0)
+                    return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["error"] = new JsonObject { ["code"] = -32004, ["message"] = "The build failed.", ["data"] = new JsonObject { ["kind"] = IcicleErrorCodes.BadState } } }.ToJsonString();
+                JsonNode apps = new JsonArray(new JsonObject { ["appId"] = "main", ["lastError"] = buildError.Length > 0 ? buildError : null });
+                return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["result"] = method == "host.apps" ? apps : new JsonObject() }.ToJsonString();
             }
             if (PickGate is not null && method == "rpc.discover")
             {

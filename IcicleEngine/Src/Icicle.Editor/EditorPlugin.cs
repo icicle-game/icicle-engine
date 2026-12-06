@@ -270,7 +270,7 @@ public static class EditorPlugin
                 CancelGestures: CancelGesturesAsync,
                 Status: SetStatus,
                 Toast: AddToast,
-                Dismiss: key => _feedback.DismissByKey(key)));
+                Dismiss: key => OnPump(() => _feedback.DismissByKey(key))));
             _code.Register(_registry);
 
             _play = new PlaySession(new PlaySessionOptions(

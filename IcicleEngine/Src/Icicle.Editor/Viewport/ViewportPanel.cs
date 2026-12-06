@@ -2712,9 +2712,12 @@ public sealed class ViewportPanel : IEditorPanel
                         if (rank == 2) break;
                     }
                 }
-                if (bestTransform is not null && bestProjection is not null)
+                // A hidden Game panel turns main off during Play, so fall back to the cell's Edit camera.
+                var cam = bestTransform is not null && bestProjection is not null
+                    ? CameraMath.FromTransform(bestTransform, bestProjection) with { Speed = _defaultSpeed }
+                    : IsPlaying ? _savedEditCameras[index] : null;
+                if (cam is not null)
                 {
-                    var cam = CameraMath.FromTransform(bestTransform, bestProjection) with { Speed = _defaultSpeed };
                     AdoptCamera(index, cam);
                     Bump();
                 }

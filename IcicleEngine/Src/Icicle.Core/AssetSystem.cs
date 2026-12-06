@@ -1066,7 +1066,7 @@ public sealed partial class AssetStore : IDisposable
                 {
                     foreach (var fp in full) FileChanges.Push(fp);
                 }
-                _workQueued?.Invoke();
+                Wake();
             });
             if (sub is not null) _watchSubs.Add(sub);
         }
@@ -1982,7 +1982,14 @@ public sealed partial class AssetStore : IDisposable
             EnqueueFailure(slot, generation, ex.Message, warnings);
             return;
         }
-        _workQueued?.Invoke();
+        Wake();
+    }
+
+    // The hook runs inside load tasks and watcher callbacks, where a throw would go unobserved.
+    private void Wake()
+    {
+        try { _workQueued?.Invoke(); }
+        catch (Exception ex) { _warn($"The asset wake hook failed: {ex.Message}"); }
     }
 
     private void EnqueueFailure(AssetSlot slot, int generation, string error, List<string> warnings)
@@ -1995,7 +2002,7 @@ public sealed partial class AssetStore : IDisposable
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
         }
-        _workQueued?.Invoke();
+        Wake();
     }
 
     public void Dispose()

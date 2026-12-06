@@ -420,7 +420,8 @@ public sealed class CoreHotPathTests
     {
         var kind = AssetKindDefinition.DefineSync("test.blob", static (bytes, _) => Encoding.UTF8.GetString(bytes), extensions: [".blob"]);
         var mem = MemoryAssetSource.FromText("test.mem", new Dictionary<string, string> { ["a.blob"] = "v1" });
-        using var store = new AssetStore(BuildRegistry(kind, mem), workQueued: static () => throw new InvalidOperationException("wake"));
+        var warnings = new List<string>();
+        using var store = new AssetStore(BuildRegistry(kind, mem), warn: warnings.Add, workQueued: static () => throw new InvalidOperationException("wake"));
 
         var h = store.Load("test.blob:a.blob");
         await store.SettledAsync();
@@ -428,6 +429,27 @@ public sealed class CoreHotPathTests
 
         Assert.Equal(AssetState.Ready, store.GetState(new AssetHandle(h)));
         Assert.Equal("v1", store.GetData<string>(h));
+        Assert.Contains("wake", Assert.Single(warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ThrowingWakeHookAfterAnAsyncLoadIsReportedAndDoesNotFailSettlement()
+    {
+        var kind = AssetKindDefinition.DefineAsync("test.blob", static async (bytes, _) =>
+        {
+            await Task.Yield();
+            return Encoding.UTF8.GetString(bytes);
+        }, extensions: [".blob"]);
+        var mem = MemoryAssetSource.FromText("test.mem", new Dictionary<string, string> { ["a.blob"] = "v1" });
+        var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var store = new AssetStore(BuildRegistry(kind, mem), warn: warnings.Enqueue, workQueued: static () => throw new InvalidOperationException("wake"));
+
+        var h = store.Load("test.blob:a.blob");
+        await store.SettledAsync();
+        store.ApplyPending();
+
+        Assert.Equal("v1", store.GetData<string>(h));
+        Assert.Contains("wake", Assert.Single(warnings), StringComparison.Ordinal);
     }
 
     [Fact]

@@ -592,6 +592,34 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(2, calls);
     }
 
+    [Theory]
+    [InlineData("The GPU device was lost; the render side is rebuilding on a new one.", 2)]
+    [InlineData("The GPU device was lost and rebuilding the render side failed: no adapter", 1)]
+    [InlineData("The App already has the most Windows it can draw.", 1)]
+    public async Task AppSessionSyncResendsAWindowAddedWhileTheRendererRebuildsItsLostDevice(string message, int expectedCalls)
+    {
+        var calls = 0;
+        var session = new AppSession(new AppSessionOptions(
+            Id: "play",
+            Connect: _ => FakeTransport(async (_, _) =>
+            {
+                calls++;
+                await Task.Yield();
+                if (calls == 1) throw new IcicleError(IcicleErrorCodes.BadState, message);
+                return null;
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
+        var add = new WindowSizeKey("viewport-2", 1, 1);
+        for (var i = 0; i < 10; i++)
+        {
+            session.Sync("add:viewport-2", "render.add_window", in add, Build);
+            await Task.Delay(10);
+        }
+        Assert.Equal(expectedCalls, calls);
+    }
+
     [Fact]
     public async Task AppSessionSyncDoesNotResendStateWhoseCallWasRejectedAsInvalid()
     {

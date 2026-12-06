@@ -1013,12 +1013,20 @@ public sealed class ViewportAndGamePanelTests
         var worldMat = MakeWorldTransform(new Vector3(0, 2, 10));
         var projMat = MakeReversedDepthPerspective(Math.PI / 3.0, 16.0 / 9.0, 0.1, 500.0);
         var rpc = new CorePanelTestHarness.RecordingRpc();
-        rpc.Handler = (_, method, _) => Task.FromResult<JsonNode?>(method switch
+        var mainDisabled = new HashSet<string>(StringComparer.Ordinal);
+        rpc.Handler = (app, method, p) =>
         {
-            // Like the real renderer: only main has a camera view until another Window gets a View Override.
+            if (method == "render.set_enabled" && p!["window"]!.GetValue<string>() == "main")
+            {
+                if (p["enabled"]!.GetValue<bool>()) mainDisabled.Remove(app);
+                else mainDisabled.Add(app);
+            }
+            return Task.FromResult<JsonNode?>(method switch
+        {
+            // Like the real renderer: only an enabled main has a camera view until another Window gets a View Override.
             "render.view_info" => new JsonObject
             {
-                ["views"] = new JsonArray(new JsonObject
+                ["views"] = mainDisabled.Contains(app) ? new JsonArray() : new JsonArray(new JsonObject
                 {
                     ["window"] = "main",
                     ["path"] = "icicle.forwardPlus",
@@ -1037,6 +1045,7 @@ public sealed class ViewportAndGamePanelTests
             "render.pick" => new JsonObject { ["stale"] = false },
             _ => new JsonObject(),
         });
+        };
         return rpc;
     }
 
@@ -1125,6 +1134,18 @@ public sealed class ViewportAndGamePanelTests
         }
         Assert.Contains(rpc.Calls, static c => c.App == "play" && c.Method == "render.add_window");
         Assert.Contains(rpc.Calls, static c => c.App == "play" && c.Method == "render.set_view_override" && c.Params!["window"]!.GetValue<string>() == "viewport");
+        Assert.Single(rpc.Calls, static c => c.App == "play" && c.Method == "render.view_info");
+
+        // A hidden Game panel turns main off, so a re-read Play world must not leave the viewport without a camera.
+        await game.CallAsync("render.set_enabled", new JsonObject { ["window"] = "main", ["enabled"] = false });
+        rpc.Calls.Clear();
+        panel.MarkStale();
+        for (var i = 0; i < 3; i++)
+        {
+            panel.Frame(0.016, 8000.0 + i * 100.0);
+            await Task.Delay(20);
+        }
+        Assert.NotNull(panel.State().Viewports.Single().Camera);
         Assert.Single(rpc.Calls, static c => c.App == "play" && c.Method == "render.view_info");
 
         play = PlayState.Stopped;
