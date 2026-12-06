@@ -23,9 +23,12 @@ public sealed class ScreenText : IDisposable
     private readonly Dictionary<(int Inst, uint Glyph, uint Size, uint Bin), RasterizedGlyph> _glyphs = [];
     private Task? _loading;
     private Action? _unsubscribe;
+    private int _facesChanged;
     private bool _disposed;
 
     public TextEngine? Engine { get; private set; }
+
+    internal int CachedGlyphs => _glyphs.Count;
 
     public ScreenText(World world, IHost host, Action<string> onFailed)
     {
@@ -36,6 +39,8 @@ public sealed class ScreenText : IDisposable
 
     public RasterizedGlyph Rasterize(int instance, uint glyphId, uint size26_6, uint bin)
     {
+        // Faces change on any thread; the glyphs they invalidate are dropped here, on the frame thread.
+        if (Interlocked.Exchange(ref _facesChanged, 0) != 0) _glyphs.Clear();
         var key = (instance, glyphId, size26_6, bin);
         if (_glyphs.TryGetValue(key, out var cached)) return cached;
         if (_glyphs.Count >= MaxGlyphs) _glyphs.Clear();
@@ -58,7 +63,7 @@ public sealed class ScreenText : IDisposable
             }
             _unsubscribe = engine.OnFacesChanged(() =>
             {
-                _glyphs.Clear();
+                Volatile.Write(ref _facesChanged, 1);
                 _world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
             });
             Engine = engine;

@@ -133,6 +133,34 @@ public sealed class RenderGpuTests
     }
 
     [Fact]
+    public async Task ScreenTextClearsItsGlyphCacheForAFacesChangeOnAWorkerOnlyAtTheNextRasterize()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = await StartRenderAppAsync(host, 32, 32);
+        try
+        {
+            using var text = new ScreenText(app.World, host, static _ => { });
+            await text.LoadAsync();
+            var engine = text.Engine!;
+            var g = engine.Layout("A", new Icicle.Text.TextStyle("ui", 13f, 18f)).Glyphs[0];
+            text.Rasterize(g.Instance, (uint)g.Glyph, 13 * 64, 0);
+            text.Rasterize(g.Instance, (uint)g.Glyph, 13 * 64, 1);
+            Assert.Equal(2, text.CachedGlyphs);
+
+            await Task.Run(() => engine.RegisterFace(Icicle.Text.BundledFonts.ReadBytes("Inter.ttf"), "screen-text-faces-changed"));
+
+            Assert.Equal(2, text.CachedGlyphs);
+            text.Rasterize(g.Instance, (uint)g.Glyph, 13 * 64, 0);
+            Assert.Equal(1, text.CachedGlyphs);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task AllBuiltInShadingModelsLinkAndCompileZeroErrorsOnNaga()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
