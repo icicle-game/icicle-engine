@@ -30,7 +30,7 @@ public sealed partial record AssetManifest(
     public const string CurrentFormat = "icicle.assetManifest@1";
     public const string ContentDirName = "content";
 
-    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.dll$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.dll\z", RegexOptions.CultureInvariant)]
     private static partial Regex AssemblyFileRegex();
 
     public static bool IsSafeAssemblyName(string? name) =>

@@ -236,7 +236,7 @@ public sealed class WindowTextureTarget : IPresentationTarget
     public void RequestResize(uint width, uint height)
     {
         if (width == 0u || height == 0u) return;
-        Resize(width, height, _scaleFactor > 0f ? _scaleFactor : 1f);
+        Resize(width, height, scaleFactor: 0f);
     }
 
     public void Resize(uint width, uint height, float scaleFactor = 1f)

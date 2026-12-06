@@ -531,5 +531,40 @@ public sealed class ContentPackStoreTests : IDisposable
 
         // 6. AssetMounts.CreateNativeFiles returns RootFs directly (no shallow pass-through).
         Assert.IsType<Icicle.IO.RootFs>(AssetMounts.CreateNativeFiles(bakedProj));
+
+        // 7. NativeAppHost honors explicit Baked = true even when AssetsDir is also passed (consistent with HeadlessRunner).
+        await using (var bakedOverrideHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs
+            {
+                GamePath = bakedProj,
+                GamePlugin = new PluginDefinition("test.noop"),
+                AssetsDir = Path.Combine(bakedProj, "Assets"),
+                Baked = true,
+            },
+        }))
+        {
+            Assert.True(bakedOverrideHost.Project!.Baked);
+        }
+
+        // 8. StartHeadlessAppAsync still destroys borrowed IGpuDevice and preserves original abort error when app.DisposeAsync throws.
+        var abortDestroyed = 0;
+        var abortGpu = new NativeHostTests.FakeGpu(() => new NativeHostTests.FakeGpuDevice(lostTcs.Task, () => Interlocked.Increment(ref abortDestroyed)));
+        var badDisposePlugin = new PluginDefinition(
+            "test.bad.dispose",
+            start: async (ctx, _, _) => { _ = await ((Icicle.Render.IRenderHost)ctx.Host).SharedDeviceFactory!(); },
+            dispose: static (_, _) => ValueTask.FromException(new InvalidOperationException("secondary dispose boom")));
+        var abortErr = await Assert.ThrowsAsync<IcicleError>(() => HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        {
+            GamePath = bakedProj,
+            GamePlugin = badDisposePlugin,
+            Baked = true,
+            ScenePath = "Assets/missing.scene",
+            Gpu = abortGpu,
+        }, CancellationToken.None));
+        Assert.NotEqual("secondary dispose boom", abortErr.Message);
+        Assert.Equal(1, Volatile.Read(ref abortDestroyed));
     }
 }

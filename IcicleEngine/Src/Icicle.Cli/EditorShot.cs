@@ -207,7 +207,8 @@ public static class EditorShot
                                 Locale: locale,
                                 Project: projectRoot,
                                 Hierarchy: CliProjectSession.ReadOnlyHierarchyStore(projectRoot),
-                                Projects: new CliProjectSession(host, templateRoots, templates, allowReveal: false, cliOptions: cliOpts))),
+                                Projects: new CliProjectSession(host, templateRoots, templates, allowReveal: false, cliOptions: cliOpts),
+                                CodeDir: host.Project?.Manifest.CodeDir)),
                         NativeWindow = new NativeWindowBridge
                         {
                             Window = _ => ValueTask.FromResult<JsonNode?>(new JsonObject

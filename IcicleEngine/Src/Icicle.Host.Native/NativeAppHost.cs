@@ -475,7 +475,7 @@ public sealed class NativeAppHost : IAsyncDisposable
                 var serveOpts = new InspectionServeOptions(readOnly, notify, serverCt);
                 var server = a.Inspection ?? new InspectionServer(a);
                 var handler = server.CreateHandler(serveOpts);
-                var direct = handler.Target as IVersionedRpcTransport ?? server.CreateDirectTransport(serveOpts);
+                var direct = server.CreateDirectTransport(serveOpts);
                 var raw = HostMethods.ServeHost(host._methods, handler, readOnly, serverCt);
                 return new AppRoute(raw, new ProtocolClient(raw), direct);
             });
@@ -1293,7 +1293,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         {
             var opened = await NativeProjectLaunch.OpenAsync(
                 inputs.GamePath,
-                useBaked: inputs.AssetsDir is null,
+                useBaked: inputs.Baked || inputs.AssetsDir is null,
                 requireBaked: inputs.Baked,
                 inputs.AssetsDir,
                 inputs.Mounts,

@@ -81,6 +81,12 @@ public static class PublishStage
             ?? throw new IcicleError(IcicleErrorCodes.InvalidInput, $"\"{projectDir}\" is not a Project.");
 
         var name = string.IsNullOrEmpty(options.Name) ? Path.GetFileName(projectDir) : options.Name;
+        if (!ContentPackPatch.IsSafeBundleName(name))
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.InvalidInput,
+                $"Invalid bundle name \"{name}\": use a single filename segment without path separators, \"..\", or invalid characters.");
+        }
         var outRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.OutDir));
         var outputDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(outRoot, $"{name}-{options.Suffix}")));
 
@@ -92,6 +98,7 @@ public static class PublishStage
         }
 
         var hadOutRoot = Directory.Exists(outRoot);
+        var hadOutputDir = Directory.Exists(outputDir);
         var stage = new PublishStageContext(
             projectDir, opened, name, outRoot, outputDir, options.Bake, options.GamePlugin, options.ExtraPlugins);
 
@@ -101,14 +108,17 @@ public static class PublishStage
         }
         catch
         {
-            try
+            if (!hadOutputDir)
             {
-                if (Directory.Exists(outputDir))
-                    Directory.Delete(outputDir, recursive: true);
-            }
-            catch
-            {
-                // Preserve original publish error during rollback.
+                try
+                {
+                    if (Directory.Exists(outputDir))
+                        Directory.Delete(outputDir, recursive: true);
+                }
+                catch
+                {
+                    // Preserve original publish error during rollback.
+                }
             }
             if (!hadOutRoot)
             {

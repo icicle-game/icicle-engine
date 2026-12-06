@@ -88,7 +88,8 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 NotAProject: target.NotAProject,
                 VfxGraph: target.Files?.VfxGraph,
                 Assets: target.Files?.Assets,
-                ThumbnailTexture: reference => ResolveThumbnailTexture(host, PanelCatalog.EditedApp, reference)));
+                ThumbnailTexture: reference => ResolveThumbnailTexture(host, PanelCatalog.EditedApp, reference),
+                CodeDir: host.Project?.Manifest.CodeDir));
 
         var initialW = launch.Window?.Width ?? DefaultServeWidth;
         var initialH = launch.Window?.Height ?? DefaultServeHeight;
@@ -122,10 +123,10 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
 
             try
             {
-                // Step main once, then drain the single channel-queued initial Editor frame before exposing RPCs.
-                if (appHost.Apps().Any(static a => string.Equals(a.AppId, PanelCatalog.EditedApp, StringComparison.Ordinal)))
+                // Step main once via its direct InspectionServer (even under --read-only), then drain the initial Editor frame before exposing RPCs.
+                if (appHost.TryGetApp(PanelCatalog.EditedApp)?.Inspection is { } mainInspection)
                 {
-                    var mainClient = new ProtocolClient(appHost.Connect(PanelCatalog.EditedApp));
+                    var mainClient = new ProtocolClient(mainInspection.CreateHandler());
                     await mainClient.CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
                 }
                 if (frameQueue.Reader.TryRead(out var initialFrame))

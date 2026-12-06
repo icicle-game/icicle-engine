@@ -48,7 +48,8 @@ public sealed record EditorPluginOptions(
     string? NotAProject = null,
     ILayoutStore? VfxGraph = null,
     ILayoutStore? Assets = null,
-    Func<string, IGpuTexture?>? ThumbnailTexture = null);
+    Func<string, IGpuTexture?>? ThumbnailTexture = null,
+    string? CodeDir = null);
 
 /// <summary>
 /// The Plugin of the Editor App: assembles all 11 panels, shell chrome, menus, palette,
@@ -177,7 +178,8 @@ public static class EditorPlugin
                     options.Hierarchy,
                     options.VfxGraph,
                     options.Assets,
-                    options.Recovery);
+                    options.Recovery,
+                    options.CodeDir);
 
             var projectLayout = new DelegatingLayoutStore(() => _opened?.Layout);
             var projectHierarchy = new DelegatingLayoutStore(() => _opened?.Hierarchy);

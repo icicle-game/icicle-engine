@@ -1001,11 +1001,19 @@ public static class HeadlessRunner
         finally
         {
             if (app is not null)
-                await app.DisposeAsync().ConfigureAwait(false);
-            packSet?.Dispose();
-            rev?.Unload();
+            {
+                try { await app.DisposeAsync().ConfigureAwait(false); }
+                catch { /* Preserve original startup error and finish releasing resources below. */ }
+            }
+            try { packSet?.Dispose(); }
+            catch { /* Best-effort abort cleanup. */ }
+            try { rev?.Unload(); }
+            catch { /* Best-effort abort cleanup. */ }
             if (takeLentOnAbort)
-                await NativeProjectLaunch.DestroyLentDeviceAsync(TakeLentDevice()).ConfigureAwait(false);
+            {
+                try { await NativeProjectLaunch.DestroyLentDeviceAsync(TakeLentDevice()).ConfigureAwait(false); }
+                catch { /* Best-effort abort cleanup. */ }
+            }
         }
     }
 }

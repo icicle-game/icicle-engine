@@ -422,5 +422,23 @@ public sealed class SplitPublishTests : IDisposable
                     throw new InvalidOperationException("stage failed");
                 }));
         Assert.False(Directory.Exists(freshOutRoot));
+
+        // Rejects unsafe bundle name before computing outputDir and preserves pre-existing outputDir on failure.
+        var badName = await Assert.ThrowsAsync<IcicleError>(() =>
+            Icicle.Cli.PublishStage.WithPublishTargetAsync(
+                new Icicle.Cli.PublishStageOptions(proj, _tempRoot, "linux-x64", Name: "../escape", Bake: false),
+                _ => Task.FromResult(0)));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, badName.Code);
+
+        var existingRoot = Path.Combine(_tempRoot, "existing-stage-root");
+        var existingOut = Path.Combine(existingRoot, "keep-linux-x64");
+        Directory.CreateDirectory(existingOut);
+        var sentinel = Path.Combine(existingOut, "keep.txt");
+        File.WriteAllText(sentinel, "safe");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Icicle.Cli.PublishStage.WithPublishTargetAsync<int>(
+                new Icicle.Cli.PublishStageOptions(proj, existingRoot, "linux-x64", Name: "keep", Bake: false),
+                _ => throw new InvalidOperationException("preflight failed")));
+        Assert.True(File.Exists(sentinel));
     }
 }

@@ -424,6 +424,7 @@ public sealed class ContentPackTests
         Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Src/"], "Src"));
         Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Assets/a.glb#mesh"], "Src"));
         Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssemblySelectors(["Game.cs"]));
+        Assert.False(AssetManifest.IsSafeAssemblyName("Game.dll\n"));
         Assert.Throws<IcicleError>(() => ContentPackPatch.ParseDeleteSelectors(["Src/readme.md"], "Src"));
 
         var subBytes = "mesh-payload"u8.ToArray();

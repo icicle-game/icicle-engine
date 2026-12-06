@@ -789,6 +789,7 @@ public sealed class NativeHostTests : IDisposable
 
             await rwHost.RebuildAsync("main");
             Assert.True(rwTransport.ChangeVersion > v0);
+            Assert.False(new ProtocolClient(rwHost.TryGetApp("main")!.Inspection!.CreateHandler()).IsDirectInProcess);
         }
     }
 
