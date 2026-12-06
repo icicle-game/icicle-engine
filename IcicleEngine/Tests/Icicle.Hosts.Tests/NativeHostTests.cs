@@ -1149,6 +1149,21 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task FileImporter_UnreadableSource_ReportsOneFailureAndLeavesNoFile()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var proj = CreateCsProject("import-unreadable", "public sealed class Game {}\n");
+
+        // /proc/self/mem exists and opens for reading, but reading offset 0 fails with EIO.
+        var result = await FileImporter.ImportAsync(proj, ["assets"], ["/proc/self/mem"], "assets")
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(result.Imported);
+        Assert.Equal("/proc/self/mem", Assert.Single(result.Failed).Source);
+        Assert.Empty(Directory.GetFiles(Path.Combine(proj, "assets")));
+    }
+
+    [Fact]
     public async Task Connect_ForwardsRpcSubscribeNotifications_AndPreservesExtraWindowsOnRebuild()
     {
         var addedWindows = new List<string>();
