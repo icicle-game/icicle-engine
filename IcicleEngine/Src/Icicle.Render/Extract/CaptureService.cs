@@ -182,7 +182,8 @@ fn picked(position: vec4f) -> u32 {
 
         try
         {
-            await RenderSettledAsync(state.Session, () =>
+            // Inspection calls can run off the stepping thread, and the draw shares the Render Graph and pools with Steps.
+            await RenderSettledAsync(state.Session, () => app.BetweenSteps(() =>
             {
                 texture?.Destroy();
                 texture?.Dispose();
@@ -230,7 +231,7 @@ fn picked(position: vec4f) -> u32 {
                 state.Graph.Render(toRender, new RenderFrameOptions { Advances = false });
                 if (messages)
                     state.ScreenOverlay?.Draw([(window, copy, rendered)]);
-            }).ConfigureAwait(false);
+            })).ConfigureAwait(false);
 
             return await read(texture!).ConfigureAwait(false);
         }

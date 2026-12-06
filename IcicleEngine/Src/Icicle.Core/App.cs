@@ -115,6 +115,7 @@ public sealed class App : IAsyncDisposable
     private Task? _startingTask;
     private Task? _disposingTask;
     private bool _stepping;
+    private readonly Lock _stepGate = new();
     private bool _ranStartup;
     private Dictionary<string, double> _scheduleMs = new(StringComparer.Ordinal);
     private Dictionary<string, double> _scheduleMsScratch = new(StringComparer.Ordinal);
@@ -182,6 +183,13 @@ public sealed class App : IAsyncDisposable
 
     public RegistryReport GetRegistryReport() => _registryReport;
     public ScheduleReport GetScheduleReport() => _scheduleReport;
+
+    /// <summary>Runs <paramref name="action"/> on the calling thread while no Step or Redraw of this App runs.</summary>
+    public void BetweenSteps(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_stepGate) action();
+    }
 
     public void OnStep(Action listener)
     {
@@ -457,6 +465,7 @@ public sealed class App : IAsyncDisposable
         var stepStartMs = _collectProfile ? (Host.Now() ?? 0.0) : 0.0;
         StepProfileEntry? profileEntry = null;
 
+        _stepGate.Enter();
         try
         {
             _screen.Step(isEdit ? 0.0 : dt);
@@ -549,6 +558,7 @@ public sealed class App : IAsyncDisposable
             if (profileEntry is not null) Profiles.Push(profileEntry);
             else Profiles.PushGap();
             _stepping = false;
+            _stepGate.Exit();
         }
 
         foreach (var listener in _stepListeners) listener();
@@ -564,6 +574,7 @@ public sealed class App : IAsyncDisposable
         var savedSystemMs = _systemMs;
         _systemMs = _systemMsScratch;
         _systemMs.Clear();
+        _stepGate.Enter();
         try
         {
             foreach (var sched in _schedules)
@@ -579,6 +590,7 @@ public sealed class App : IAsyncDisposable
         {
             _systemMs = savedSystemMs;
             _stepping = false;
+            _stepGate.Exit();
         }
 
         foreach (var listener in _stepListeners) listener();
