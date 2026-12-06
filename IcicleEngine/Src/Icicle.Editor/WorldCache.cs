@@ -14,7 +14,6 @@ public delegate Task<JsonNode?> AppCall(string method, JsonObject? parameters = 
 /// </summary>
 public sealed class WorldCache
 {
-    public const int TouchedCapacity = 64;
     // shortcut: keeps the newest 10k to 20k records; page older ones in if a panel needs the whole log.
     public const int LogCapacity = 10_000;
 
@@ -26,11 +25,10 @@ public sealed class WorldCache
     private string? _instance;
     private string? _cursor;
     private ImmutableArray<ulong> _hierarchy = [];
+    private JsonObject? _hierarchyRead;
     private bool _hasHierarchy;
     private long? _pulledVersion;
     private int _structure;
-    private int _wholeAt;
-    private readonly List<(int Structure, ulong[] Entities)> _touched = [];
     private readonly List<LogRecord> _log = [];
     private long _logStart;
     private Task? _pulling;
@@ -51,29 +49,12 @@ public sealed class WorldCache
     public string? Instance => _instance;
     public ImmutableArray<ulong> Hierarchy => _hierarchy;
     public bool HasHierarchy => _hasHierarchy;
+    /// <summary>The last <c>world.hierarchy</c> reply that <see cref="Hierarchy"/> was read from.</summary>
+    internal JsonObject? HierarchyRead => _hierarchyRead;
     internal Task? ActivePull => _pulling is { IsCompleted: false } p ? p : null;
     public int Structure => _structure;
     public IReadOnlyList<LogRecord> Log => _log;
     public long LogStart => _logStart;
-
-    /// <summary>
-    /// Entities spawned, despawned, reparented, renamed, or altered since <paramref name="since"/>,
-    /// or <see langword="null"/> when a full reread occurred or the history ring overflowed.
-    /// </summary>
-    public IReadOnlySet<ulong>? TouchedSince(int since)
-    {
-        if (since < _wholeAt || since > _structure) return null;
-        if (since < _structure && (_touched.Count == 0 || _touched[0].Structure > since + 1))
-            return null;
-
-        var set = new HashSet<ulong>();
-        foreach (var (s, entities) in _touched)
-        {
-            if (s <= since) continue;
-            foreach (var e in entities) set.Add(e);
-        }
-        return set;
-    }
 
     /// <summary>Pulls deltas since the last cursor, or reads the full world when uninitialized; joins an active pull.</summary>
     public Task PullAsync() => PullAsync(force: false);
@@ -115,11 +96,10 @@ public sealed class WorldCache
         _instance = null;
         _cursor = null;
         _hierarchy = [];
+        _hierarchyRead = null;
         _hasHierarchy = false;
         _pulledVersion = null;
         _structure++;
-        _touched.Clear();
-        _wholeAt = _structure;
         _log.Clear();
         _logStart = 0;
     }
@@ -143,11 +123,10 @@ public sealed class WorldCache
         _instance = nextInstance;
         _cursor = ReadString(changes?["cursor"]);
         _hierarchy = ReadHierarchyOrder(order);
+        _hierarchyRead = order;
         _hasHierarchy = true;
         _pulledVersion = versionBefore;
         _structure++;
-        _touched.Clear();
-        _wholeAt = _structure;
         _log.Clear();
         _logStart = 0;
         AppendLogs(logRead);
@@ -178,7 +157,6 @@ public sealed class WorldCache
 
         var gone = new HashSet<string>(StringComparer.Ordinal);
         var components = new HashSet<string>(StringComparer.Ordinal);
-        var touchedEntities = new List<ulong>();
 
         foreach (var item in structural)
         {
@@ -189,7 +167,6 @@ public sealed class WorldCache
             var id = SelectionIds.ForEntity(entity, sceneId);
             if (kind == "despawn") gone.Add(id);
             else if (kind == "spawn") gone.Remove(id);
-            touchedEntities.Add(entity);
             CollectStrings(so["components"], components);
         }
 
@@ -197,7 +174,6 @@ public sealed class WorldCache
         foreach (var item in changed)
         {
             if (item is not JsonObject co) continue;
-            var isHierarchyField = false;
             if (co["components"] is JsonArray ca)
             {
                 foreach (var cNode in ca)
@@ -205,13 +181,8 @@ public sealed class WorldCache
                     if (!JsonNodeHelpers.TryGetString(cNode, out var name)) continue;
                     components.Add(name);
                     if (name is "icicle.SceneId" or "icicle.ChildOf")
-                        isHierarchyField = true;
+                        moved = true;
                 }
-            }
-            if (isHierarchyField)
-            {
-                moved = true;
-                touchedEntities.Add(ReadEntity(co["entity"]));
             }
         }
 
@@ -220,11 +191,9 @@ public sealed class WorldCache
             var orderObj = await _call("world.hierarchy", null) as JsonObject;
             if (at != _era) return;
             _hierarchy = ReadHierarchyOrder(orderObj);
+            _hierarchyRead = orderObj;
             _hasHierarchy = true;
             _structure++;
-            _touched.Add((_structure, [.. touchedEntities]));
-            if (_touched.Count > TouchedCapacity)
-                _touched.RemoveAt(0);
         }
 
         _pulledVersion = versionBefore;

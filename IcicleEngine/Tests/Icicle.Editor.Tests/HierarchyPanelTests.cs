@@ -165,31 +165,20 @@ public sealed class HierarchyPanelTests
                         ["structure"] = 1,
                     });
                 case "world.hierarchy":
-                    return Task.FromResult<JsonNode?>(new JsonObject
-                    {
-                        ["order"] = new JsonArray(entities.Select(e => (JsonNode?)JsonValue.Create(e.Id)).ToArray()),
-                    });
-                case "world.query":
                 {
                     var rows = new JsonArray();
                     foreach (var e in entities)
                     {
-                        var comps = new JsonObject();
-                        if (e.Parent.HasValue)
-                            comps["icicle.ChildOf"] = new JsonObject { ["parent"] = e.Parent.Value };
                         rows.Add((JsonNode)new JsonObject
                         {
                             ["entity"] = e.Id,
+                            ["parent"] = e.Parent,
                             ["sceneId"] = e.SceneId,
-                            ["components"] = comps,
-                            ["names"] = new JsonArray(e.Comps.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
+                            ["sceneInstance"] = e.Comps.Contains("icicle.SceneInstance"),
+                            ["components"] = new JsonArray(e.Comps.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
                         });
                     }
-                    return Task.FromResult<JsonNode?>(new JsonObject
-                    {
-                        ["entities"] = rows,
-                        ["cursor"] = null,
-                    });
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["entities"] = rows });
                 }
                 case "world.get_components":
                 {
