@@ -140,7 +140,7 @@ public static class CliApp
         ArgumentNullException.ThrowIfNull(args);
         ArgumentNullException.ThrowIfNull(io);
         var opts = options ?? new CliAppOptions();
-        var name = args.Count > 0 ? args[0] : string.Empty;
+        var name = args.Count > 0 ? args[0] : "editor";
         var rest = args.Count > 1 ? args.Skip(1).ToArray() : Array.Empty<string>();
 
         try

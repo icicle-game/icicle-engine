@@ -88,6 +88,24 @@ public sealed class CliCommandsTests : IDisposable
     }
 
     [Fact]
+    public async Task EmptyArgsOpensEditorStartScreenAndExplicitEmptyStringStillFails()
+    {
+        var stub = new StubEditorRunner();
+        var opts = new CliAppOptions { EditorRunner = stub, ConfigDir = _tempRoot };
+        var (code, stdout, stderr) = await ExecAsync([], options: opts);
+        Assert.Equal(0, code);
+        Assert.Equal(string.Empty, stdout);
+        Assert.Equal(string.Empty, stderr);
+        Assert.NotNull(stub.LastEditor);
+        Assert.Null(stub.LastEditor!.App.GamePath);
+        Assert.NotNull(stub.LastEditor.Window);
+
+        var (emptyCode, emptyOut, _) = await ExecAsync([""], options: opts);
+        Assert.Equal(2, emptyCode);
+        Assert.False(JsonNode.Parse(emptyOut)!["ok"]!.GetValue<bool>());
+    }
+
+    [Fact]
     public async Task RunCommandPreservesExitCodes01234AndWritesReportAndLog()
     {
         var gameFile = WriteCounterGame("CounterGame.cs");

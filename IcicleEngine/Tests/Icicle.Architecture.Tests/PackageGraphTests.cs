@@ -302,6 +302,23 @@ public sealed class PackageGraphTests
     }
 
     [Fact]
+    public void SolutionHasOnlyOneDesktopExecutableAsWinExe()
+    {
+        var srcDir = Path.Combine(FindRepoRoot(), "Src");
+        var executables = new List<(string Project, string OutputType)>();
+        foreach (var project in AllowedEdges.Keys.OrderBy(static k => k, StringComparer.Ordinal))
+        {
+            if (project == "Icicle.WebRunner") continue;
+            var doc = XDocument.Load(Path.Combine(srcDir, project, $"{project}.csproj"));
+            var outputType = doc.Descendants("OutputType").Select(static e => e.Value.Trim()).FirstOrDefault();
+            if (!string.IsNullOrEmpty(outputType) && !string.Equals(outputType, "Library", StringComparison.OrdinalIgnoreCase))
+                executables.Add((project, outputType));
+        }
+
+        Assert.Equal([("Icicle.Cli", "WinExe")], executables);
+    }
+
+    [Fact]
     public void SolutionContainsAllLibraryAndExeProjectsExceptWasmRunner()
     {
         var slnx = File.ReadAllText(Path.Combine(FindRepoRoot(), "IcicleEngine.slnx"));
