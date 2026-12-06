@@ -6,8 +6,16 @@ namespace Icicle.Importers;
 /// <summary>One material section's triangle list referencing shared mesh vertex streams.</summary>
 public sealed record MeshSourceSection(string Material, uint[] Indices);
 
-/// <summary>Input geometry for cluster DAG and mesh baking.</summary>
-public sealed record MeshSource(float[] Positions, IReadOnlyList<MeshSourceSection> Sections, float[]? Uvs = null);
+/// <summary>
+/// Input geometry for cluster DAG and mesh baking. <paramref name="Normals"/> (3 floats per vertex) and
+/// <paramref name="Colors"/> (RGBA8, red in the low byte) steer simplification away from collapses that bend shading.
+/// </summary>
+public sealed record MeshSource(
+    float[] Positions,
+    IReadOnlyList<MeshSourceSection> Sections,
+    float[]? Uvs = null,
+    float[]? Normals = null,
+    uint[]? Colors = null);
 
 /// <summary>Streaming partition controls for <see cref="ClusterDagBuilder.Build"/>.</summary>
 public sealed record ClusterDagOptions(
@@ -112,9 +120,11 @@ public static class ClusterDagBuilder
         public int ChildPageId = PageChildNone;
     }
 
-    private sealed class DagVertices(float[] positions, uint[] posRemap, byte[] crossSectionPos)
+    private sealed class DagVertices(float[] positions, uint[] posRemap, byte[] crossSectionPos, float[] attributes, float[] attributeWeights)
     {
         public readonly float[] Positions = positions;
+        public readonly float[] Attributes = attributes;
+        public readonly float[] AttributeWeights = attributeWeights;
         public readonly uint[] PosRemap = posRemap;
         public readonly byte[] CrossSectionPos = crossSectionPos;
         public readonly int[] PosGroupCount = new int[posRemap.Length];
@@ -163,7 +173,8 @@ public static class ClusterDagBuilder
             }
         }
 
-        var mesh = new DagVertices(source.Positions, posRemap, crossSectionPos);
+        var (attributes, attributeWeights) = SimplifyAttributes(source, vertexCount);
+        var mesh = new DagVertices(source.Positions, posRemap, crossSectionPos, attributes, attributeWeights);
         var built = new BuiltSection[source.Sections.Count];
         int totalClusters = 0;
         int totalVertices = 0;
@@ -412,6 +423,39 @@ public static class ClusterDagBuilder
         Sphere GroupSphere,
         float GroupError,
         List<DagCluster> Parents);
+
+    // Normals at weight 0.5 and alpha-premultiplied colors at 1.0, the weights meshoptimizer's gltfpack simplifies with.
+    private static (float[] Values, float[] Weights) SimplifyAttributes(MeshSource source, int vertexCount)
+    {
+        if (source.Normals is not null && source.Normals.Length != vertexCount * 3)
+            throw new ArgumentException($"normals length ({source.Normals.Length}) is not {vertexCount * 3}.", nameof(source));
+        if (source.Colors is not null && source.Colors.Length != vertexCount)
+            throw new ArgumentException($"colors length ({source.Colors.Length}) is not {vertexCount}.", nameof(source));
+
+        int count = (source.Normals is null ? 0 : 3) + (source.Colors is null ? 0 : 3);
+        float[] weights = new float[count];
+        float[] values = new float[vertexCount * count];
+        int at = 0;
+        if (source.Normals is { } normals)
+        {
+            weights.AsSpan(at, 3).Fill(0.5f);
+            for (int v = 0; v < vertexCount; v++)
+                normals.AsSpan(v * 3, 3).CopyTo(values.AsSpan(v * count + at, 3));
+            at += 3;
+        }
+        if (source.Colors is { } colors)
+        {
+            weights.AsSpan(at, 3).Fill(1f);
+            for (int v = 0; v < vertexCount; v++)
+            {
+                uint c = colors[v];
+                float alpha = (c >> 24) / 255f;
+                for (int k = 0; k < 3; k++)
+                    values[v * count + at + k] = ((c >> (8 * k)) & 0xffu) / 255f * alpha;
+            }
+        }
+        return (values, weights);
+    }
 
     private static (uint[] Indices, float[] Positions, uint[] Vertices) CompactTriangles(
         ReadOnlySpan<uint> meshIndices,
@@ -1001,11 +1045,18 @@ public static class ClusterDagBuilder
                         locked[i] = 1;
                 }
 
+                int attributeCount = mesh.AttributeWeights.Length;
+                float[] compAttributes = new float[compVertices.Length * attributeCount];
+                for (int i = 0; i < compVertices.Length; i++)
+                    Array.Copy(mesh.Attributes, compVertices[i] * attributeCount, compAttributes, i * attributeCount, attributeCount);
+
                 int targetIndices = Math.Max(3, (int)Math.Floor((totalIdx / 3.0) * SimplifyRatio) * 3);
                 var (simplified, rawError) = MeshOptimizer.SimplifyWithAttributes(
                     compIndices,
                     compPositions,
                     compVertices.Length,
+                    compAttributes,
+                    mesh.AttributeWeights,
                     locked,
                     targetIndices,
                     1e30f,

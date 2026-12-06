@@ -351,6 +351,26 @@ public sealed class ClusterDagBuilderTests
     }
 
     [Fact]
+    public void Build_WithNormals_KeepsTheRoundedTableTopShadedStraightUpAtEveryLod()
+    {
+        var (positions, normals, indices) = MeshOptimizerTests.BuildRoundedTable();
+
+        var dag = ClusterDagBuilder.Build(new MeshSource(positions, [new MeshSourceSection("table", indices)], Normals: normals));
+
+        int clusterCount = dag.Clusters.Length / 4;
+        Assert.True(clusterCount > dag.Sections[0].LeafClusterCount, "Expected coarser LODs above the leaves.");
+        for (int c = 0; c < clusterCount; c++)
+        {
+            uint vOff = dag.Clusters[c * 4], tOff = dag.Clusters[c * 4 + 1], triCount = dag.Clusters[c * 4 + 3];
+            for (uint t = 0; t < triCount; t++)
+            {
+                uint V(uint k) => dag.ClusterVertices[vOff + dag.ClusterTriangles[tOff + t * 3 + k]];
+                MeshOptimizerTests.AssertFlatTableFacesShadeStraight(positions, normals, V(0), V(1), V(2));
+            }
+        }
+    }
+
+    [Fact]
     public void Build_StreamingSphereAndMultiSectionGrid_MatchGoldenBitExactDigest()
     {
         static string Digest(ClusterDagResult dag)
@@ -392,7 +412,12 @@ public sealed class ClusterDagBuilderTests
         var gridDag = ClusterDagBuilder.Build(
             new MeshSource(gPos, [new MeshSourceSection("l", [.. left]), new MeshSourceSection("r", [.. right])]));
 
-        Assert.Equal("4F111A80908D701BC297ECCEEFD592643D899898E904C666EDEF0D928D79CE84", Digest(sphereDag));
-        Assert.Equal("6839943F43D4B031D86663C8491C06EC1C9993446CD076D031BB4D17D51F4083", Digest(gridDag));
+        TestHelpers.AssertBakedDigests(
+            [
+                (14, ["4F111A80908D701BC297ECCEEFD592643D899898E904C666EDEF0D928D79CE84", "6839943F43D4B031D86663C8491C06EC1C9993446CD076D031BB4D17D51F4083"]),
+                (15, ["9E53508D269CFF0093377AC0A3246B515E07BA1A630C9F25E60425056273C2DC", "ACD7046A09D607F35168EBCDFB4A23C01EDF7456239C4733A22F6219C4C74E2D"]),
+            ],
+            Digest(sphereDag),
+            Digest(gridDag));
     }
 }

@@ -311,7 +311,7 @@ public sealed class MeshOptimizerTests
 
         int targetIndices = idx.Length / 2;
         (uint[] simp, float err) = MeshOptimizer.SimplifyWithAttributes(
-            idx, pos, vCount, vertexLock, targetIndices, 1e30f,
+            idx, pos, vCount, [], [], vertexLock, targetIndices, 1e30f,
             errorAbsolute: true, lockBorder: true, regularize: true);
 
         Assert.True(simp.Length % 3 == 0);
@@ -320,7 +320,7 @@ public sealed class MeshOptimizerTests
 
         // Deterministic output.
         (uint[] simp2, float err2) = MeshOptimizer.SimplifyWithAttributes(
-            idx, pos, vCount, vertexLock, targetIndices, 1e30f,
+            idx, pos, vCount, [], [], vertexLock, targetIndices, 1e30f,
             errorAbsolute: true, lockBorder: true, regularize: true);
         Assert.Equal(simp, simp2);
         Assert.Equal(err, err2);
@@ -350,7 +350,7 @@ public sealed class MeshOptimizerTests
     {
         (float[] flatPos, uint[] flatIdx) = BuildGrid(12, 12, bumpAmp: 0f);
         (uint[] flatSimp, float flatErr) = MeshOptimizer.SimplifyWithAttributes(
-            flatIdx, flatPos, flatPos.Length / 3, [], flatIdx.Length / 2, 1e-4f,
+            flatIdx, flatPos, flatPos.Length / 3, [], [], [], flatIdx.Length / 2, 1e-4f,
             errorAbsolute: true, lockBorder: true, regularize: true);
         Assert.True(flatSimp.Length <= flatIdx.Length / 2 + 3);
         Assert.True(flatErr < 1e-5f);
@@ -358,13 +358,13 @@ public sealed class MeshOptimizerTests
         // Closed UV sphere simplification with tight relative error stops early.
         (float[] sPos, uint[] sIdx) = BuildSphere(16, 24);
         (uint[] tight, float tightErr) = MeshOptimizer.SimplifyWithAttributes(
-            sIdx, sPos, sPos.Length / 3, [], sIdx.Length / 4, 0.005f,
+            sIdx, sPos, sPos.Length / 3, [], [], [], sIdx.Length / 4, 0.005f,
             errorAbsolute: false, lockBorder: true, regularize: false);
         Assert.True(tightErr <= 0.005f + 1e-6f);
         Assert.True(tight.Length <= sIdx.Length);
 
         (uint[] loose, float looseErr) = MeshOptimizer.SimplifyWithAttributes(
-            sIdx, sPos, sPos.Length / 3, [], sIdx.Length / 2, 1e30f,
+            sIdx, sPos, sPos.Length / 3, [], [], [], sIdx.Length / 2, 1e30f,
             errorAbsolute: true, lockBorder: true, regularize: true);
         Assert.True(loose.Length < sIdx.Length * 0.65);
         Assert.True(float.IsFinite(looseErr) && looseErr > 0f);
@@ -404,7 +404,7 @@ public sealed class MeshOptimizerTests
 
         float[] positions = [.. pos];
         (uint[] simp, _) = MeshOptimizer.SimplifyWithAttributes(
-            [.. idx], positions, positions.Length / 3, [], idx.Count / 2, 1e30f,
+            [.. idx], positions, positions.Length / 3, [], [], [], idx.Count / 2, 1e30f,
             errorAbsolute: true, lockBorder: true, regularize: true);
 
         Assert.True(simp.Length < idx.Count, "Expected the cylinder to simplify.");
@@ -424,6 +424,108 @@ public sealed class MeshOptimizerTests
     }
 
     [Fact]
+    public void CollapsingAPyramidApexOntoItsBaseReportsTheApexHeight()
+    {
+        // Open square pyramid, apex 1 above the base: the locked border leaves only the apex free to collapse,
+        // and the flat square that remains lies exactly 1 below where the apex was.
+        float[] positions = [1, 1, 0, -1, 1, 0, -1, -1, 0, 1, -1, 0, 0, 0, 1];
+        uint[] indices = [0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4];
+
+        (uint[] simp, float err) = MeshOptimizer.SimplifyWithAttributes(
+            indices, positions, 5, [], [], [], 6, 1e30f,
+            errorAbsolute: true, lockBorder: true, regularize: false);
+
+        Assert.Equal(6, simp.Length);
+        Assert.DoesNotContain(4u, simp);
+        Assert.Equal(1f, err, 1e-5f);
+    }
+
+    // A 15-unit disc 0.5 thick: flat top and bottom fans, joined by a smooth quarter-round lip of radius 0.25 at
+    // each edge. The first lip ring sits only 0.034 below the top, so position error alone lets the top's edge
+    // vertices fold onto it, and the long fan triangles then interpolate the lip's tilted normal across the top.
+    internal static (float[] Positions, float[] Normals, uint[] Indices) BuildRoundedTable()
+    {
+        const int segments = 96;
+        const int rings = 7;
+        var pos = new List<float>();
+        var nrm = new List<float>();
+        void Vertex(Vector3 p, Vector3 n)
+        {
+            pos.AddRange([p.X, p.Y, p.Z]);
+            nrm.AddRange([n.X, n.Y, n.Z]);
+        }
+        Vertex(Vector3.Zero, Vector3.UnitY);
+        for (int k = 0; k < rings; k++)
+        {
+            float t = MathF.PI * k / (rings - 1);
+            for (int s = 0; s < segments; s++)
+            {
+                float a = 2f * MathF.PI * s / segments;
+                var radial = new Vector3(MathF.Cos(a), 0f, MathF.Sin(a));
+                Vertex(radial * (14.75f + 0.25f * MathF.Sin(t)) + new Vector3(0f, -0.25f + 0.25f * MathF.Cos(t), 0f),
+                    radial * MathF.Sin(t) + Vector3.UnitY * MathF.Cos(t));
+            }
+        }
+        uint bottom = (uint)(pos.Count / 3);
+        Vertex(new Vector3(0f, -0.5f, 0f), -Vector3.UnitY);
+        float[] positions = [.. pos];
+        float[] normals = [.. nrm];
+
+        var idx = new List<uint>();
+        void Tri(uint a, uint b, uint c)
+        {
+            if (Vector3.Dot(FaceNormal(positions, a, b, c), Normal(normals, a) + Normal(normals, b) + Normal(normals, c)) < 0f) (b, c) = (c, b);
+            idx.AddRange([a, b, c]);
+        }
+        uint Ring(int k, int s) => (uint)(1 + k * segments + (s % segments));
+        for (int s = 0; s < segments; s++)
+        {
+            Tri(0, Ring(0, s), Ring(0, s + 1));
+            Tri(bottom, Ring(rings - 1, s), Ring(rings - 1, s + 1));
+            for (int k = 0; k < rings - 1; k++)
+            {
+                Tri(Ring(k, s), Ring(k, s + 1), Ring(k + 1, s + 1));
+                Tri(Ring(k, s), Ring(k + 1, s + 1), Ring(k + 1, s));
+            }
+        }
+        return (positions, normals, [.. idx]);
+    }
+
+    internal static Vector3 Normal(float[] normals, uint v) => new(normals[v * 3], normals[v * 3 + 1], normals[v * 3 + 2]);
+
+    internal static Vector3 FaceNormal(float[] positions, uint a, uint b, uint c)
+    {
+        Vector3 P(uint v) => new(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]);
+        return Vector3.Normalize(Vector3.Cross(P(b) - P(a), P(c) - P(a)));
+    }
+
+    /// <summary>Asserts every triangle over the table's flat top or bottom (away from the lip) shades with that face's normal only.</summary>
+    internal static void AssertFlatTableFacesShadeStraight(float[] positions, float[] normals, uint a, uint b, uint c)
+    {
+        float cx = (positions[a * 3] + positions[b * 3] + positions[c * 3]) / 3f;
+        float cz = (positions[a * 3 + 2] + positions[b * 3 + 2] + positions[c * 3 + 2]) / 3f;
+        if (MathF.Sqrt(cx * cx + cz * cz) >= 14f)
+            return;
+        Vector3 face = FaceNormal(positions, a, b, c);
+        foreach (uint v in (uint[])[a, b, c])
+            Assert.True(Vector3.Dot(face, Normal(normals, v)) > 0.99f, $"Flat triangle ({a}, {b}, {c}) facing {face} shades vertex {v} with the lip normal {Normal(normals, v)}.");
+    }
+
+    [Fact]
+    public void SimplifyingARoundedTableKeepsTheFlatTopShadedStraightUp()
+    {
+        var (positions, normals, indices) = BuildRoundedTable();
+
+        (uint[] simp, _) = MeshOptimizer.SimplifyWithAttributes(
+            indices, positions, positions.Length / 3, normals, [0.5f, 0.5f, 0.5f], [], indices.Length / 2, 1e30f,
+            errorAbsolute: true, lockBorder: true, regularize: true);
+
+        Assert.True(simp.Length <= indices.Length / 2, "Expected the table to simplify to half.");
+        for (int t = 0; t < simp.Length; t += 3)
+            AssertFlatTableFacesShadeStraight(positions, normals, simp[t], simp[t + 1], simp[t + 2]);
+    }
+
+    [Fact]
     public void SimplifyWithAttributes_AlternatingLockBorderParallelAndDegenerate_AreBitExact()
     {
         (float[] pos, uint[] idx) = BuildGrid(12, 12, bumpAmp: 0.35f);
@@ -433,10 +535,10 @@ public sealed class MeshOptimizerTests
             locks[y * 13 + 6] = 1;
 
         var (openBase, openErr) = MeshOptimizer.SimplifyWithAttributes(
-            idx, pos, vCount, [], idx.Length / 2, 1e30f,
+            idx, pos, vCount, [], [], [], idx.Length / 2, 1e30f,
             errorAbsolute: true, lockBorder: false, regularize: true);
         var (lockedBase, lockedErr) = MeshOptimizer.SimplifyWithAttributes(
-            idx, pos, vCount, locks, idx.Length / 2, 1e30f,
+            idx, pos, vCount, [], [], locks, idx.Length / 2, 1e30f,
             errorAbsolute: true, lockBorder: true, regularize: true);
 
         Assert.True(openBase.Length < idx.Length);
@@ -445,7 +547,7 @@ public sealed class MeshOptimizerTests
         // Zero-scale early return must leave thread-local scratch clean for subsequent calls.
         float[] collapsedPos = new float[9];
         var (collapsed, collapsedErr) = MeshOptimizer.SimplifyWithAttributes(
-            [0, 1, 2, 0, 2, 1], collapsedPos, 3, [], 3, 1e30f,
+            [0, 1, 2, 0, 2, 1], collapsedPos, 3, [], [], [], 3, 1e30f,
             errorAbsolute: true, lockBorder: true, regularize: true);
         Assert.Equal(6, collapsed.Length);
         Assert.Equal(0f, collapsedErr);
@@ -455,7 +557,7 @@ public sealed class MeshOptimizerTests
             if ((i & 1) == 0)
             {
                 var (o, oe) = MeshOptimizer.SimplifyWithAttributes(
-                    idx, pos, vCount, [], idx.Length / 2, 1e30f,
+                    idx, pos, vCount, [], [], [], idx.Length / 2, 1e30f,
                     errorAbsolute: true, lockBorder: false, regularize: true);
                 Assert.Equal(openBase, o);
                 Assert.Equal(BitConverter.SingleToInt32Bits(openErr), BitConverter.SingleToInt32Bits(oe));
@@ -463,7 +565,7 @@ public sealed class MeshOptimizerTests
             else
             {
                 var (l, le) = MeshOptimizer.SimplifyWithAttributes(
-                    idx, pos, vCount, locks, idx.Length / 2, 1e30f,
+                    idx, pos, vCount, [], [], locks, idx.Length / 2, 1e30f,
                     errorAbsolute: true, lockBorder: true, regularize: true);
                 Assert.Equal(lockedBase, l);
                 Assert.Equal(BitConverter.SingleToInt32Bits(lockedErr), BitConverter.SingleToInt32Bits(le));

@@ -21,7 +21,7 @@ namespace Icicle.Importers;
 public static partial class GltfImporter
 {
     public const string Id = "icicle.gltf";
-    public const int Version = 14;
+    public const int Version = 15;
     public const int MaxMorphTargets = 128;
 
     private const int ModeTriangles = 4;
@@ -365,6 +365,7 @@ public static partial class GltfImporter
             var sourceSections = new List<MeshSourceSection>(validPrimitives.Count);
             int vertexCount = 0;
             bool hasUv1 = false;
+            bool hasColor = false;
             bool isSkinned = false;
 
             foreach (var (prim, origIndex) in validPrimitives)
@@ -393,6 +394,7 @@ public static partial class GltfImporter
                 }
 
                 if (prim.Attributes.ContainsKey("TEXCOORD_1")) hasUv1 = true;
+                if (prim.Attributes.ContainsKey("COLOR_0")) hasColor = true;
                 if (prim.Attributes.ContainsKey("JOINTS_0")) isSkinned = true;
 
                 partStreams.Add(pStreams);
@@ -423,7 +425,7 @@ public static partial class GltfImporter
 
             bool canStream = !isSkinned && targetCount == 0 && distinctSkins.Count == 0 && !primarySkin.HasValue;
             ClusteredMesh clustered = ClusterDagBuilder.BakeMesh(
-                new MeshSource(streams.Positions, sourceSections, streams.Uvs),
+                new MeshSource(streams.Positions, sourceSections, streams.Uvs, NormalsOnly(streams.Normals), hasColor ? streams.Colors : null),
                 new MeshBakeOptions(
                     Streaming: canStream,
                     OutlineNormals: bakeOutlineNormals,
@@ -1292,6 +1294,14 @@ public static partial class GltfImporter
         if (arr.Length < vertexCount * stride)
             throw new InvalidDataException($"{what}: {semantic} accessor has fewer elements than POSITION ({vertexCount}).");
         return arr;
+    }
+
+    private static float[] NormalsOnly(float[] normalTangents)
+    {
+        float[] normals = new float[normalTangents.Length / 7 * 3];
+        for (int v = 0; v < normals.Length / 3; v++)
+            normalTangents.AsSpan(v * 7, 3).CopyTo(normals.AsSpan(v * 3, 3));
+        return normals;
     }
 
     private static VertexStreams ConcatStreams(List<VertexStreams> parts)

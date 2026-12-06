@@ -293,11 +293,14 @@ public sealed class MeshSdfBakerTests
             }), "5a70179b5c6d6aa9"),
         };
 
+        var all = new List<byte[]>();
         foreach (var (name, mesh, expected) in cases)
         {
             MeshSdfResult? sdf = MeshSdfBaker.Bake(mesh.Positions, mesh.Indices, mesh.Uvs ?? ReadOnlySpan<float>.Empty, mesh.Resolution);
             Assert.Equal((name, expected), (name, SdfDigest(sdf)));
+            all.Add(Encoding.UTF8.GetBytes(expected));
         }
+        TestHelpers.AssertBakedDigests([(15, ["6d59790160a0c55d"])], TestHelpers.Sha256Prefix([.. all]));
     }
 
     [Fact]
