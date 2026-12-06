@@ -392,6 +392,7 @@ public static class EditorShot
                     var pw = Dbl(pic["width"]);
                     return nodes.LastOrDefault(n =>
                         StrEq(n["role"], "button") &&
+                        !(TryStr(n["id"], out var id) && id.Contains("/top-left/", StringComparison.Ordinal)) &&
                         n["tooltip"] is JsonObject tip &&
                         tip["shortcut"] is not null &&
                         n["rect"] is JsonObject r &&
@@ -655,6 +656,11 @@ public static class EditorShot
             {
                 await SelectLastEntityAsync(editor, main, play, ct).ConfigureAwait(false);
                 await OpenFirstAssetFolderAsync(editor, main, play, ct).ConfigureAwait(false);
+                var (scale, flat) = await ReadUiTreeAsync(editor, ct).ConfigureAwait(false);
+                var pic = flat.FirstOrDefault(n => StrEq(n["role"], "image") && EndsWithId(n, "/viewport-picture-0"))?["rect"] as JsonObject
+                    ?? throw new IcicleError(IcicleErrorCodes.NotFound, "No UI node of role \"image\" ending with \"/viewport-picture-0\" in the Editor.");
+                await SendInputAsync(editor, [Pointer("move", (Dbl(pic["x"]) + 16.0) * scale, (Dbl(pic["y"]) + 4.0) * scale)], ct).ConfigureAwait(false);
+                await editor.CallAsync("app.step", new JsonObject { ["frames"] = 24, ["dt"] = 1.0 / 60.0 }, ct).ConfigureAwait(false);
                 var (x, y) = await CenterOfAsync(editor, "button", nodes =>
                     nodes.FirstOrDefault(n => StrEq(n["role"], "button") && EndsWithId(n, "/tool-move")), ct).ConfigureAwait(false);
                 await SendInputAsync(editor, [Pointer("move", x, y)], ct).ConfigureAwait(false);
