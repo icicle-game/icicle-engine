@@ -6,7 +6,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Icicle.Host.Native;
 
-/// <summary>An opened, header- and TOC-verified immutable <c>.icpak</c> content pack backed by <see cref="RandomAccess"/>.</summary>
+/// <summary>An opened, header-CRC-verified immutable <c>.icpak</c> content pack backed by <see cref="RandomAccess"/> (zero payload bytes read on open).</summary>
 public sealed class OpenedContentPack : IDisposable
 {
     private readonly SafeFileHandle _handle;
@@ -26,7 +26,7 @@ public sealed class OpenedContentPack : IDisposable
     public ContentPackToc Toc { get; }
     public ContentPackLayer Layer { get; }
 
-    /// <summary>Opens an <c>.icpak</c> file, validating its 64-byte header, TOC SHA-256, slice bounds, and build timestamp consistency.</summary>
+    /// <summary>Opens an <c>.icpak</c> file, reading ONLY its 40-byte fixed header and front-loaded asset table (verifying <see cref="ContentPackHeader.HeaderCrc32"/>).</summary>
     public static OpenedContentPack Open(string filePath)
     {
         ArgumentException.ThrowIfNullOrEmpty(filePath);
@@ -46,7 +46,7 @@ public sealed class OpenedContentPack : IDisposable
             var header = ContentPack.ParseHeader(headerBuf, fileLength);
 
             var tocBytes = new byte[header.TocLength];
-            ReadExactSync(handle, header.TocOffset, tocBytes);
+            ReadExactSync(handle, ContentPack.HeaderSize, tocBytes);
             var toc = ContentPack.VerifyAndParseToc(header, tocBytes);
 
             return new OpenedContentPack(full, handle, header, toc);
@@ -58,33 +58,48 @@ public sealed class OpenedContentPack : IDisposable
         }
     }
 
-    /// <summary>Reads a single bounds-checked payload slice via thread-safe <see cref="RandomAccess.ReadAsync"/>.</summary>
+    /// <summary>Reads a single bounds-checked payload slice via thread-safe <see cref="RandomAccess.ReadAsync"/> on demand.</summary>
     public async Task<byte[]> ReadSliceAsync(ContentPackSlice slice, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (slice.Offset < ContentPack.HeaderSize || slice.Length < 0)
+        if (slice.Offset < 0 || slice.Length < 0)
             throw new InvalidDataException($"Invalid content pack slice ({slice.Offset}, {slice.Length}).");
         long sliceEnd;
         try { sliceEnd = checked(slice.Offset + slice.Length); }
         catch (OverflowException ex) { throw new InvalidDataException("Content pack slice offset/length overflow.", ex); }
-        if (sliceEnd > Header.TocOffset)
-            throw new InvalidDataException($"Content pack slice extends past payload end ({sliceEnd} > {Header.TocOffset}).");
+        if (sliceEnd > Header.PayloadLength)
+            throw new InvalidDataException($"Content pack slice extends past payload length ({sliceEnd} > {Header.PayloadLength}).");
 
         if (slice.Length == 0)
             return [];
 
+        var fileOffset = checked(Header.PayloadOffset + slice.Offset);
         var len = checked((int)slice.Length);
         var buffer = new byte[len];
         var total = 0;
         while (total < len)
         {
-            var n = await RandomAccess.ReadAsync(_handle, buffer.AsMemory(total), slice.Offset + total, cancellationToken).ConfigureAwait(false);
+            var n = await RandomAccess.ReadAsync(_handle, buffer.AsMemory(total), fileOffset + total, cancellationToken).ConfigureAwait(false);
             if (n == 0)
                 throw new InvalidDataException($"Unexpected end of content pack \"{Path.GetFileName(FilePath)}\".");
             total += n;
         }
 
         return buffer;
+    }
+
+    /// <summary>Streams the full <c>.icpak</c> file and verifies its whole-file IEEE 802.3 CRC-32 without buffering the archive in RAM.</summary>
+    public async Task VerifyFileCrc32Async(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        await using var fs = new FileStream(
+            FilePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            bufferSize: 65536,
+            FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await ContentPack.VerifyFileCrc32Async(fs, cancellationToken).ConfigureAwait(false);
     }
 
     private static void ReadExactSync(SafeFileHandle handle, long offset, Span<byte> dest)
@@ -107,36 +122,32 @@ public sealed class OpenedContentPack : IDisposable
 }
 
 /// <summary>
-/// A validated collection of mounted <see cref="OpenedContentPack"/> archives ordered by 64-bit build timestamp.
-/// Newer packs override older packs; duplicate timestamps fail closed.
+/// A validated collection of mounted <see cref="OpenedContentPack"/> archives exposing one pre-merged <see cref="ContentPackIndex"/>.
+/// Opening only reads pack headers and front-loaded asset lists; payloads are read strictly on demand.
 /// </summary>
 public sealed class ContentPackSet : IDisposable
 {
     private readonly OpenedContentPack[] _ascending;
     private readonly OpenedContentPack[] _descending;
-    private readonly ContentPackLayer[] _layersAscending;
     private int _disposed;
 
-    private ContentPackSet(OpenedContentPack[] ascending, AssetManifest mergedManifest)
+    private ContentPackSet(OpenedContentPack[] ascending, ContentPackIndex index)
     {
         _ascending = ascending;
         _descending = new OpenedContentPack[ascending.Length];
-        _layersAscending = new ContentPackLayer[ascending.Length];
         for (var i = 0; i < ascending.Length; i++)
-        {
             _descending[i] = ascending[ascending.Length - 1 - i];
-            _layersAscending[i] = ascending[i].Layer;
-        }
-        MergedManifest = mergedManifest;
+        Index = index;
     }
 
     public IReadOnlyList<OpenedContentPack> PacksAscending => _ascending;
     public IReadOnlyList<OpenedContentPack> PacksDescending => _descending;
-    public long HighestBuildTimestamp => _descending[0].Toc.BuildTimestamp;
-    public IReadOnlyList<long> BuildTimestamps => _ascending.Select(static p => p.Toc.BuildTimestamp).ToArray();
-    public AssetManifest MergedManifest { get; }
+    public ContentPackIndex Index { get; }
+    public long HighestBuildTimestamp => Index.HighestBuildTimestamp;
+    public IReadOnlyList<long> BuildTimestamps => Index.BuildTimestamps;
+    public AssetManifest MergedManifest => Index.MergedManifest;
 
-    /// <summary>Opens all top-level <c>*.icpak</c> files inside <paramref name="directory"/> (rejecting duplicate build timestamps).</summary>
+    /// <summary>Opens all top-level <c>*.icpak</c> headers inside <paramref name="directory"/> and builds the unified <see cref="Index"/>.</summary>
     public static ContentPackSet OpenDirectory(string directory)
     {
         if (string.IsNullOrWhiteSpace(directory))
@@ -190,46 +201,37 @@ public sealed class ContentPackSet : IDisposable
         throw new FileNotFoundException($"Content pack path \"{path}\" does not exist.", full);
     }
 
-    /// <summary>Creates immutable <see cref="LayeredPackAssetSource"/> mounts backed by this pack set.</summary>
+    /// <summary>Creates immutable <see cref="LayeredPackAssetSource"/> mounts sharing this pack set's single <see cref="Index"/>.</summary>
     public LayeredPackAssetSource[] CreateSources(IReadOnlyList<AssetMount> mounts)
     {
         ArgumentNullException.ThrowIfNull(mounts);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var sources = new LayeredPackAssetSource[mounts.Count];
         for (var i = 0; i < mounts.Count; i++)
-            sources[i] = new LayeredPackAssetSource(mounts[i].Id, mounts[i].Prefix, _layersAscending);
+            sources[i] = new LayeredPackAssetSource(mounts[i].Id, mounts[i].Prefix, Index);
         return sources;
     }
 
-    /// <summary>Reads the active version of every non-deleted customer assembly across mounted packs.</summary>
-    public async Task<Dictionary<string, byte[]>> ReadMergedAssembliesAsync(CancellationToken cancellationToken = default)
+    /// <summary>Creates a read-only <see cref="IHostFiles"/> backed directly by this pack set's merged <see cref="Index"/>.</summary>
+    public ContentPackHostFiles CreateHostFiles()
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        var merged = MergedManifest.Assemblies;
-        if (merged is null || merged.Count == 0)
-            throw new InvalidDataException("Mounted content packs contain no customer assemblies.");
+        return new ContentPackHostFiles(Index);
+    }
 
-        var result = new Dictionary<string, byte[]>(merged.Count, StringComparer.Ordinal);
-        foreach (var (asmName, entry) in merged)
-        {
-            OpenedContentPack? owner = null;
-            foreach (var pack in _descending)
-            {
-                if (pack.Toc.Assemblies is { } asms && asms.TryGetValue(asmName, out var sha) &&
-                    string.Equals(sha, entry.Sha256, StringComparison.Ordinal))
-                {
-                    owner = pack;
-                    break;
-                }
-            }
-            if (owner is null)
-                throw new InvalidDataException($"Assembly \"{asmName}\" was not found in any mounted content pack.");
-            var bytes = await owner.Layer.ReadEntryAsync(entry.Sha256, cancellationToken).ConfigureAwait(false);
-            if (bytes.LongLength != entry.Bytes)
-                throw new InvalidDataException($"Assembly \"{asmName}\" size mismatch.");
-            result[asmName] = bytes;
-        }
-        return result;
+    /// <summary>Reads the winning version of every non-deleted customer assembly directly via <see cref="Index"/>.</summary>
+    public Task<Dictionary<string, byte[]>> ReadMergedAssembliesAsync(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        return Index.ReadAllAssembliesAsync(cancellationToken);
+    }
+
+    /// <summary>Verifies whole-file CRC-32 for every mounted pack in ascending timestamp order.</summary>
+    public async Task VerifyAllFilesCrc32Async(CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        foreach (var pack in _ascending)
+            await pack.VerifyFileCrc32Async(cancellationToken).ConfigureAwait(false);
     }
 
     private static ContentPackSet BuildValidated(List<OpenedContentPack> opened)
@@ -238,12 +240,12 @@ public sealed class ContentPackSet : IDisposable
             throw new InvalidDataException($"No \"{ContentPack.FileExtension}\" content packs found.");
 
         var ordered = opened.OrderBy(static p => p.Toc.BuildTimestamp).ToArray();
-        var tocs = new ContentPackToc[ordered.Length];
+        var layers = new ContentPackLayer[ordered.Length];
         for (var i = 0; i < ordered.Length; i++)
-            tocs[i] = ordered[i].Toc;
+            layers[i] = ordered[i].Layer;
 
-        var merged = ContentPackToc.MergeToManifest(tocs);
-        return new ContentPackSet(ordered, merged);
+        var index = ContentPackIndex.Build(layers);
+        return new ContentPackSet(ordered, index);
     }
 
     public void Dispose()
@@ -270,6 +272,7 @@ public sealed class OpenedContentBundle : IDisposable
         LoadedSplitGame? loadedGame,
         LayeredPackAssetSource primarySource,
         IReadOnlyList<LayeredPackAssetSource> sources,
+        ContentPackHostFiles hostFiles,
         string? startSceneAssetPath)
     {
         Project = project;
@@ -278,12 +281,15 @@ public sealed class OpenedContentBundle : IDisposable
         _loadedGame = loadedGame;
         PrimarySource = primarySource;
         Sources = sources;
+        HostFiles = hostFiles;
         AssetPlugin = new PluginDefinition(ContentDirectoryPlugin.PluginName, register: [.. sources]);
         StartSceneAssetPath = startSceneAssetPath;
     }
 
     public OpenedProject Project { get; }
     public IPlugin Game { get; }
+    public ContentPackIndex Index => _packSet.Index;
+    public ContentPackHostFiles HostFiles { get; }
     public LayeredPackAssetSource PrimarySource { get; }
     public IReadOnlyList<LayeredPackAssetSource> Sources { get; }
     public IPlugin AssetPlugin { get; }
@@ -291,9 +297,13 @@ public sealed class OpenedContentBundle : IDisposable
     public IReadOnlyList<long> LoadedBuildTimestamps => _packSet.BuildTimestamps;
     public long HighestBuildTimestamp => _packSet.HighestBuildTimestamp;
 
-    /// <summary>Reads and parses a Scene document directly from the newest pack containing it.</summary>
+    /// <summary>Reads and parses a Scene document directly from the winning pack via <see cref="Index"/>.</summary>
     public Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default) =>
         ContentPackStore.ReadSceneFromSourcesAsync(Sources, string.IsNullOrEmpty(sceneAssetPath) ? StartSceneAssetPath : sceneAssetPath, cancellationToken);
+
+    /// <summary>Streams and verifies the whole-file CRC-32 of every mounted pack.</summary>
+    public Task VerifyAllFilesCrc32Async(CancellationToken cancellationToken = default) =>
+        _packSet.VerifyAllFilesCrc32Async(cancellationToken);
 
     public void Dispose()
     {
@@ -305,7 +315,7 @@ public sealed class OpenedContentBundle : IDisposable
     }
 }
 
-/// <summary>Atomic writer and fail-closed loader for immutable <c>.icpak</c> content packs.</summary>
+/// <summary>Atomic writer and fail-closed lazy loader for immutable <c>.icpak</c> content packs.</summary>
 public static class ContentPackStore
 {
     public static bool HasPacks(string directory) =>
@@ -336,7 +346,7 @@ public static class ContentPackStore
         {
             ContentPackHeader header;
             ContentPackToc toc;
-            await using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, bufferSize: 65536, useAsync: true))
+            await using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 65536, useAsync: true))
             {
                 (header, toc) = await ContentPack.WriteAsync(fs, request, cancellationToken).ConfigureAwait(false);
                 fs.Flush(flushToDisk: true);
@@ -370,7 +380,7 @@ public static class ContentPackStore
         return OpenBundleCoreAsync(bundleDir, (_, _) => Task.FromResult<(IPlugin, LoadedSplitGame?)>((game, null)), cancellationToken);
     }
 
-    /// <summary>Opens a desktop split-mode bundle, mounting <c>content/*.icpak</c> and loading customer assemblies from memory.</summary>
+    /// <summary>Opens a desktop split-mode bundle, merging all <c>content/*.icpak</c> headers first and then loading winning customer assemblies.</summary>
     public static Task<OpenedContentBundle> OpenSplitBundleAsync(
         string bundleDir,
         CancellationToken cancellationToken = default) =>
@@ -378,7 +388,7 @@ public static class ContentPackStore
             bundleDir,
             async (packSet, ct) =>
             {
-                var entry = packSet.MergedManifest.GameEntry
+                var entry = packSet.Index.GameEntry
                     ?? throw new InvalidDataException("Mounted content packs are missing gameEntry.");
                 var asmBytes = await packSet.ReadMergedAssembliesAsync(ct).ConfigureAwait(false);
                 var loaded = SplitGameLoader.Load(asmBytes, entry);
@@ -407,13 +417,16 @@ public static class ContentPackStore
             var mounts = AssetMounts.ContentMounts(fullBundle, projectManifest);
             var sources = packSet.CreateSources(mounts);
             var primarySource = sources.FirstOrDefault(static s => s.Id == ContentDirectoryPlugin.PluginName) ?? sources[0];
+            var hostFiles = packSet.CreateHostFiles();
             var opened = await ProjectManifestCodec.OpenProjectAsync(
                 fullBundle,
-                async path => Encoding.UTF8.GetString(await bundleFs.ReadAsync(path, cancellationToken).ConfigureAwait(false)),
+                async path => string.Equals(path, ProjectManifestCodec.FileName, StringComparison.Ordinal)
+                    ? projectText
+                    : Encoding.UTF8.GetString(await bundleFs.ReadAsync(path, cancellationToken).ConfigureAwait(false)),
                 baked: true,
                 readPackedManifest: () => Task.FromResult<AssetManifest?>(packSet.MergedManifest)).ConfigureAwait(false);
             var startScene = await opened.GetStartScenePathAsync().ConfigureAwait(false);
-            return new OpenedContentBundle(opened, packSet, game, loadedGame, primarySource, sources, startScene);
+            return new OpenedContentBundle(opened, packSet, game, loadedGame, primarySource, sources, hostFiles, startScene);
         }
         catch
         {

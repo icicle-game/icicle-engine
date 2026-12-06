@@ -134,10 +134,21 @@ public static class AssetDirectoryPlugin
     }
 }
 
-/// <summary>Plugin (<c>icicle.content</c>) mounting all versioned <c>*.icpak</c> packs under each mount root with highest-version override.</summary>
+/// <summary>Plugin (<c>icicle.content</c>) mounting all <c>*.icpak</c> packs under each mount root via a single merged <see cref="ContentPackIndex"/>.</summary>
 public static class ContentDirectoryPlugin
 {
     public const string PluginName = "icicle.content";
+
+    public static PluginDefinition Create(ContentPackSet packSet, IReadOnlyList<AssetMount> mounts, bool ownsPackSet = true)
+    {
+        ArgumentNullException.ThrowIfNull(packSet);
+        ArgumentNullException.ThrowIfNull(mounts);
+        var sources = packSet.CreateSources(mounts).Select(static s => (IRegistrable)s).ToArray();
+        return new PluginDefinition(
+            PluginName,
+            register: sources,
+            disposeSync: ownsPackSet ? (_, _) => packSet.Dispose() : null);
+    }
 
     public static PluginDefinition Create(IReadOnlyList<AssetMount> mounts)
     {

@@ -157,8 +157,13 @@ public sealed class ContentPackStoreTests : IDisposable
             Assert.Equal(ts3, open3.HighestBuildTimestamp);
             Assert.Equal("game-v3", open3.Game.Name);
             Assert.Equal("hello-v3", Encoding.UTF8.GetString(await open3.PrimarySource.ReadAsync("msg.txt")));
+            Assert.Equal("hello-v3", Encoding.UTF8.GetString(await open3.HostFiles.ReadAsync("Assets/msg.txt")));
+            Assert.Equal(["Scenes/main.scene", "msg.txt"], await open3.HostFiles.ListAsync("Assets"));
             Assert.Equal("scene-v2", (await open3.ReadSceneAsync())!["name"]?.GetValue<string>());
             await Assert.ThrowsAsync<NotFoundError>(() => open3.PrimarySource.ReadAsync("old.txt"));
+            await Assert.ThrowsAsync<NotFoundError>(() => open3.HostFiles.ReadAsync("Assets/old.txt"));
+            await Assert.ThrowsAsync<NotSupportedException>(() => open3.HostFiles.WriteAsync("Assets/new.txt", new byte[1]));
+            await open3.VerifyAllFilesCrc32Async();
         }
 
         // Duplicate build timestamp inside content/ fails closed.
@@ -171,11 +176,14 @@ public sealed class ContentPackStoreTests : IDisposable
         await Assert.ThrowsAsync<InvalidDataException>(() => ContentPackStore.OpenSplitBundleAsync(bundleDir));
         File.Delete(dupPath);
 
-        // Out-of-bounds ReadSliceAsync fails closed.
+        // Out-of-bounds ReadSliceAsync fails closed (0-based relative to PayloadOffset).
         using (var direct = OpenedContentPack.Open(basePackPath))
         {
+            await direct.VerifyFileCrc32Async();
             await Assert.ThrowsAsync<InvalidDataException>(() =>
-                direct.ReadSliceAsync(new ContentPackSlice(direct.Header.TocOffset, 16)));
+                direct.ReadSliceAsync(new ContentPackSlice(direct.Header.PayloadLength, 16)));
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                direct.ReadSliceAsync(new ContentPackSlice(-1, 4)));
         }
 
         // OpenPath supports bundle root, content directory, and single .icpak file.
@@ -183,6 +191,27 @@ public sealed class ContentPackStoreTests : IDisposable
             Assert.Equal([ts1, ts2, ts3], fromRoot.BuildTimestamps);
         using (var fromFile = ContentPackSet.OpenPath(basePackPath))
             Assert.Equal([ts1], fromFile.BuildTimestamps);
+
+        // NativeHost.WriteImageAsync still writes PNG output when Host.Files is read-only ContentPackHostFiles.
+        using (var packSet = ContentPackSet.OpenDirectory(contentDir))
+        {
+            var host = new NativeHost(new NativeHostOptions { Root = bundleDir, Files = packSet.CreateHostFiles() });
+            var shot = Path.Combine(_tempRoot, "shot.png");
+            await host.WriteImageAsync(shot, new RgbaImage(1, 1, [255, 0, 0, 255]));
+            Assert.True(File.Exists(shot));
+        }
+
+        // Flipping a payload byte in an overridden base pack leaves lazy header mount and winning read unaffected,
+        // while streaming VerifyAllFilesCrc32Async fails closed.
+        var baseBytes = await File.ReadAllBytesAsync(basePackPath);
+        using (var before = OpenedContentPack.Open(basePackPath))
+            baseBytes[before.Header.PayloadOffset] ^= 0xFF;
+        await File.WriteAllBytesAsync(basePackPath, baseBytes);
+        using (var afterCorrupt = await ContentPackStore.OpenSplitBundleAsync(bundleDir))
+        {
+            Assert.Equal("hello-v3", Encoding.UTF8.GetString(await afterCorrupt.HostFiles.ReadAsync("Assets/msg.txt")));
+            await Assert.ThrowsAsync<InvalidDataException>(() => afterCorrupt.VerifyAllFilesCrc32Async());
+        }
     }
 
     [Fact]
