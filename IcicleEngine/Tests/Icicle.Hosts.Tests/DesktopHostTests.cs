@@ -92,6 +92,23 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
+    public void NativeAddon_WindowDamage_ReportsAResizeWithCurrentMetrics()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        using var win = DesktopWindow.Create(addon, new DesktopWindowOptions { Width = 64, Height = 64, Headless = true });
+        _ = addon.PollEvents();
+
+        // GLFW's null platform damages the window only together with a size change, which reports its own resize.
+        Assert.True(addon.SetWindowSize("main", 80, 72));
+        var resized = addon.PollEvents().Resized.Where(static r => r.Window == "main").ToArray();
+
+        Assert.Equal(2, resized.Length);
+        Assert.All(resized, r => Assert.Equal((80, 72), (r.PixelWidth, r.PixelHeight)));
+    }
+
+    [Fact]
     public void NativeAddon_ExportsAll38Symbols_VersionVulkanAndUpscalers()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");

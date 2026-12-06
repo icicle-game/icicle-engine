@@ -293,6 +293,12 @@ void cbFramebufferSize(GLFWwindow* win, int /*fbW*/, int /*fbH*/) {
   }
 }
 
+/** Expose/damage: an on-demand presenter repaints only when asked, so report it as a resize to the current size. */
+void cbRefresh(GLFWwindow* win) {
+  if (glfwGetWindowAttrib(win, GLFW_ICONIFIED) == GLFW_TRUE) return;
+  cbFramebufferSize(win, 0, 0);
+}
+
 void cbIconify(GLFWwindow* win, int iconified) {
   if (auto* rec = recordFrom(win)) {
     WindowMetrics m = queryMetricsFor(win);
@@ -588,6 +594,7 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   glfwSetWindowUserPointer(win, stored);
   glfwSetWindowCloseCallback(win, cbClose);
   glfwSetFramebufferSizeCallback(win, cbFramebufferSize);
+  glfwSetWindowRefreshCallback(win, cbRefresh);
   glfwSetWindowIconifyCallback(win, cbIconify);
   glfwSetWindowContentScaleCallback(win, cbContentScale);
   glfwSetWindowFocusCallback(win, cbFocus);
