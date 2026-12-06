@@ -77,6 +77,34 @@ public sealed class IoTests : IDisposable
     }
 
     [Fact]
+    public async Task WriteStreamAsyncCommitsAndCleansTempFileOnFailure()
+    {
+        var dir = CreateTempDir("icicle-io-stream-");
+        var target = Path.Combine(dir, "sub", "out.bin");
+
+        var written = await AtomicFile.WriteStreamAsync(
+            target,
+            async (fs, ct) =>
+            {
+                await fs.WriteAsync("streamed"u8.ToArray(), ct);
+                return 8;
+            },
+            flushToDisk: true);
+        Assert.Equal(8, written);
+        Assert.Equal("streamed", await File.ReadAllTextAsync(target));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => AtomicFile.WriteStreamAsync<int>(
+            target,
+            async (fs, ct) =>
+            {
+                await fs.WriteAsync("partial"u8.ToArray(), ct);
+                throw new InvalidOperationException("abort");
+            }));
+        Assert.Equal("streamed", await File.ReadAllTextAsync(target));
+        Assert.Equal(["out.bin"], new DirectoryInfo(Path.Combine(dir, "sub")).GetFiles().Select(static f => f.Name).ToArray());
+    }
+
+    [Fact]
     public async Task ProjectEditorFileReadsWritesAndRemovesIdempotently()
     {
         var project = CreateTempDir("icicle-io-editor-");

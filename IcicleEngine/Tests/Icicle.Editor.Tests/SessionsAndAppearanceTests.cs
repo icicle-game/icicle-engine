@@ -544,7 +544,12 @@ public sealed class SessionsAndAppearanceTests
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assetsOnly"] = true, ["assemblies"] = new JsonArray("Demo.Game.dll") })).Ok);
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["basePath"] = "/tmp/base", ["outPath"] = "/tmp/p", ["timestamp"] = 0 })).Ok);
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["basePath"] = "/tmp/base", ["outPath"] = "/tmp/p", ["name"] = "a/b" })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["basePath"] = "/tmp/base", ["outPath"] = "/tmp/p", ["name"] = "." })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["basePath"] = "/tmp/base", ["outPath"] = "/tmp/p", ["name"] = ".." })).Ok);
+        Assert.False((await registry.RunAsync("project.publish", new JsonObject { ["target"] = "desktop", ["name"] = ".." })).Ok);
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assets"] = new JsonArray("Src/Game.cs") })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assets"] = new JsonArray("../escape.png") })).Ok);
+        Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assets"] = new JsonArray("Assets/model.glb#mesh") })).Ok);
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assemblies"] = new JsonArray("Game.cs") })).Ok);
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["assemblies"] = new JsonArray("not-a-dll") })).Ok);
         Assert.False((await registry.RunAsync("project.patch", new JsonObject { ["outPath"] = "/tmp/p", ["delete"] = new JsonArray("Src/Game.cs") })).Ok);

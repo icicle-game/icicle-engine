@@ -366,4 +366,79 @@ public sealed class SplitPublishTests : IDisposable
             """);
         return root;
     }
+
+    [Fact]
+    public async Task PreparedProjectBuildFiltersAllEngineAssembliesAndPublishStageRollsBackInCli()
+    {
+        var proj = CreateMinimalProject("prep-check");
+        var repoRoot = Publish.FindRepoRoot()!;
+        var opened = (await GameLoader.OpenProjectAsync(proj, baked: false))!;
+
+        var prepared = await PreparedProjectBuild.PrepareAsync(
+            proj,
+            opened,
+            repoRoot,
+            includeImporters: false,
+            includeFonts: false,
+            CancellationToken.None);
+        Assert.Single(prepared.Sources);
+
+        // Every engine DLL (including icicle-mcp.dll, Icicle.Mcp.dll, Icicle.WebRunner.dll) must be excluded from customer split packs.
+        var (assemblies, entry) = await prepared.BuildCustomerAssembliesAsync(
+            "PrepCheck",
+            (_, args, _, _) =>
+            {
+                var outIdx = args.ToList().IndexOf("-o");
+                var outDir = args[outIdx + 1];
+                Directory.CreateDirectory(outDir);
+                File.WriteAllBytes(Path.Combine(outDir, "PrepCheck.Game.dll"), [1, 2, 3]);
+                File.WriteAllBytes(Path.Combine(outDir, "Icicle.Core.dll"), [9]);
+                File.WriteAllBytes(Path.Combine(outDir, "Icicle.Mcp.dll"), [9]);
+                File.WriteAllBytes(Path.Combine(outDir, "icicle-mcp.dll"), [9]);
+                File.WriteAllBytes(Path.Combine(outDir, "Icicle.WebRunner.dll"), [9]);
+                File.WriteAllBytes(Path.Combine(outDir, "User.Helper.dll"), [4, 5]);
+                return Task.FromResult(new PublishProcessResult(0, "", ""));
+            },
+            CancellationToken.None);
+        Assert.Equal("PrepCheck.Game.dll", entry.Assembly);
+        Assert.Equal(["PrepCheck.Game.dll", "User.Helper.dll"], assemblies.Keys.OrderBy(static k => k, StringComparer.Ordinal).ToArray());
+
+        // PublishStage lives in Icicle.Cli, rejects outputDir containing projectDir, and rolls back newly created outRoot.
+        var nestedProj = CreateMinimalProject(Path.Combine("app-web", "sub"));
+        var badStage = await Assert.ThrowsAsync<IcicleError>(() =>
+            Icicle.Cli.PublishStage.WithPublishTargetAsync(
+                new Icicle.Cli.PublishStageOptions(nestedProj, _tempRoot, "web", Name: "app"),
+                _ => Task.FromResult(0)));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, badStage.Code);
+
+        var freshOutRoot = Path.Combine(_tempRoot, "fresh-cli-stage");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Icicle.Cli.PublishStage.WithPublishTargetAsync<int>(
+                new Icicle.Cli.PublishStageOptions(proj, freshOutRoot, "linux-x64", Name: "demo", Bake: false),
+                stage =>
+                {
+                    Directory.CreateDirectory(stage.OutputDir);
+                    File.WriteAllText(Path.Combine(stage.OutputDir, "partial.bin"), "x");
+                    throw new InvalidOperationException("stage failed");
+                }));
+        Assert.False(Directory.Exists(freshOutRoot));
+
+        // Rejects unsafe bundle name before computing outputDir and preserves pre-existing outputDir on failure.
+        var badName = await Assert.ThrowsAsync<IcicleError>(() =>
+            Icicle.Cli.PublishStage.WithPublishTargetAsync(
+                new Icicle.Cli.PublishStageOptions(proj, _tempRoot, "linux-x64", Name: "../escape", Bake: false),
+                _ => Task.FromResult(0)));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, badName.Code);
+
+        var existingRoot = Path.Combine(_tempRoot, "existing-stage-root");
+        var existingOut = Path.Combine(existingRoot, "keep-linux-x64");
+        Directory.CreateDirectory(existingOut);
+        var sentinel = Path.Combine(existingOut, "keep.txt");
+        File.WriteAllText(sentinel, "safe");
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Icicle.Cli.PublishStage.WithPublishTargetAsync<int>(
+                new Icicle.Cli.PublishStageOptions(proj, existingRoot, "linux-x64", Name: "keep", Bake: false),
+                _ => throw new InvalidOperationException("preflight failed")));
+        Assert.True(File.Exists(sentinel));
+    }
 }

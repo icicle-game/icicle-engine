@@ -135,4 +135,104 @@ public sealed class SplitBundleAndPatchTests : IDisposable
             new Dictionary<string, byte[]> { ["Method.Game.dll"] = dllMethod },
             new ContentGameEntry("Method.Game.dll", "InternalGame", "Secret")));
     }
+
+    [Fact]
+    public void EntryDiscoveryAndLoadersAgreeOnStaticDefaultFieldPropertyAndVisibility()
+    {
+        var dir = Path.Combine(_tempRoot, "entry-parity");
+        Directory.CreateDirectory(dir);
+
+        // 1) public static readonly IPlugin Default field works across syntax, Roslyn, and Split loaders.
+        var fieldDir = Path.Combine(dir, "field");
+        Directory.CreateDirectory(fieldDir);
+        var fieldFile = Path.Combine(fieldDir, "Game.cs");
+        const string fieldSrc = """
+            using Icicle.Core;
+            namespace Demo;
+            public static class Game
+            {
+                public static readonly IPlugin Default = new PluginDefinition("static-field");
+            }
+            """;
+        File.WriteAllText(fieldFile, fieldSrc);
+        var fTarget = RoslynGameLoader.DiscoverEntryTarget([fieldFile], fieldFile);
+        Assert.Equal("Demo.Game", fTarget.ReflectionType);
+        Assert.Equal("Default", fTarget.Member);
+        var fRev = GameLoader.LoadFromSource(fieldDir, fieldFile);
+        try { Assert.Equal("static-field", fRev.Plugin.Name); }
+        finally { fRev.Unload(); }
+        var fDll = CompileAssembly("Field.Game", fieldSrc);
+        using (var fSplit = SplitGameLoader.Load(
+            new Dictionary<string, byte[]> { ["Field.Game.dll"] = fDll },
+            new ContentGameEntry("Field.Game.dll", fTarget.ReflectionType, fTarget.Member)))
+        {
+            Assert.Equal("static-field", fSplit.Plugin.Name);
+        }
+
+        // 2) internal static IPlugin Default property works across all three.
+        var propSrc = """
+            using Icicle.Core;
+            namespace Demo;
+            internal static class PropGame
+            {
+                internal static IPlugin Default => new PluginDefinition("static-prop");
+            }
+            """;
+        var pDll = CompileAssembly("Prop.Game", propSrc);
+        using (var pSplit = SplitGameLoader.Load(
+            new Dictionary<string, byte[]> { ["Prop.Game.dll"] = pDll },
+            new ContentGameEntry("Prop.Game.dll", "Demo.PropGame", "Default")))
+        {
+            Assert.Equal("static-prop", pSplit.Plugin.Name);
+        }
+
+        // 3) private protected member is rejected by syntax, Roslyn, and Split loaders.
+        var ppDir = Path.Combine(dir, "privprot");
+        Directory.CreateDirectory(ppDir);
+        var ppFile = Path.Combine(ppDir, "Game.cs");
+        const string ppSrc = """
+            using Icicle.Core;
+            namespace Demo;
+            public class BaseGame
+            {
+                private protected static IPlugin CreatePlugin() => new PluginDefinition("nope");
+            }
+            """;
+        File.WriteAllText(ppFile, ppSrc);
+        Assert.Throws<IcicleError>(() => RoslynGameLoader.DiscoverEntryTarget([ppFile], ppFile));
+        Assert.Throws<IcicleError>(() => GameLoader.LoadFromSource(ppDir, ppFile));
+        var ppDll = CompileAssembly("PrivProt.Game", ppSrc);
+        Assert.Throws<InvalidDataException>(() => SplitGameLoader.Load(
+            new Dictionary<string, byte[]> { ["PrivProt.Game.dll"] = ppDll },
+            new ContentGameEntry("PrivProt.Game.dll", "Demo.BaseGame", "CreatePlugin")));
+
+        // 4) private static method and public class inside private outer class are rejected by Roslyn loader.
+        var privDir = Path.Combine(dir, "priv");
+        Directory.CreateDirectory(privDir);
+        var privFile = Path.Combine(privDir, "Game.cs");
+        File.WriteAllText(privFile, """
+            using Icicle.Core;
+            namespace Demo;
+            public static class Hidden
+            {
+                private static IPlugin CreatePlugin() => new PluginDefinition("hidden");
+                private static class PrivateOuter
+                {
+                    public static IPlugin CreatePlugin() => new PluginDefinition("nested-hidden");
+                }
+            }
+            """);
+        Assert.Throws<IcicleError>(() => GameLoader.LoadFromSource(privDir, privFile));
+
+        // 5) GameLoader.CollectCSharpSources skips bin/obj/dot directories and returns sorted paths.
+        Directory.CreateDirectory(Path.Combine(fieldDir, "bin"));
+        Directory.CreateDirectory(Path.Combine(fieldDir, "obj"));
+        Directory.CreateDirectory(Path.Combine(fieldDir, ".hidden"));
+        File.WriteAllText(Path.Combine(fieldDir, "bin", "Skip.cs"), "");
+        File.WriteAllText(Path.Combine(fieldDir, "obj", "Skip.cs"), "");
+        File.WriteAllText(Path.Combine(fieldDir, ".hidden", "Skip.cs"), "");
+        var sub = Path.Combine(fieldDir, "A.cs");
+        File.WriteAllText(sub, "");
+        Assert.Equal([sub, fieldFile], GameLoader.CollectCSharpSources(fieldDir));
+    }
 }

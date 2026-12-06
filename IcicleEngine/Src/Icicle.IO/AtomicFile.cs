@@ -20,12 +20,32 @@ public static partial class AtomicFile
     /// Writes <paramref name="bytes"/> to <paramref name="file"/> whole or not at all, creating missing
     /// parent directories first and atomically replacing the target via a sibling temporary file.
     /// </summary>
-    public static async Task WriteWholeAsync(
+    public static Task WriteWholeAsync(
         string file,
         ReadOnlyMemory<byte> bytes,
+        CancellationToken cancellationToken = default) =>
+        WriteStreamAsync(
+            file,
+            async (fs, ct) =>
+            {
+                await fs.WriteAsync(bytes, ct).ConfigureAwait(false);
+                return 0;
+            },
+            flushToDisk: false,
+            cancellationToken);
+
+    /// <summary>
+    /// Streams content into a sibling temporary file, optionally flushes it to disk, and atomically
+    /// replaces <paramref name="file"/> (cleaning up the temporary file on any failure).
+    /// </summary>
+    public static async Task<T> WriteStreamAsync<T>(
+        string file,
+        Func<FileStream, CancellationToken, Task<T>> write,
+        bool flushToDisk = false,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(file);
+        ArgumentNullException.ThrowIfNull(write);
         var parent = Path.GetDirectoryName(file);
         if (!string.IsNullOrEmpty(parent))
             Directory.CreateDirectory(parent);
@@ -33,8 +53,15 @@ public static partial class AtomicFile
         var temp = $"{file}.{Guid.NewGuid():D}.tmp";
         try
         {
-            await File.WriteAllBytesAsync(temp, bytes, cancellationToken).ConfigureAwait(false);
+            T result;
+            await using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 65536, useAsync: true))
+            {
+                result = await write(fs, cancellationToken).ConfigureAwait(false);
+                if (flushToDisk)
+                    fs.Flush(flushToDisk: true);
+            }
             File.Move(temp, file, overwrite: true);
+            return result;
         }
         catch
         {

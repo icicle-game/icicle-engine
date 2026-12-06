@@ -388,7 +388,9 @@ public static partial class RenderPlugin
             var w = RenderJson.OptInt(args, "width") ?? throw IcicleError.InvalidParams("width", "must be an integer");
             var h = RenderJson.OptInt(args, "height") ?? throw IcicleError.InvalidParams("height", "must be an integer");
             var size = CheckSize(state, w, h);
-            state.Windows.GetOrThrow(RenderJson.OptString(args, "window") ?? "main").PendingResize = size;
+            var win = state.Windows.GetOrThrow(RenderJson.OptString(args, "window") ?? "main");
+            win.PendingResize = size;
+            win.Presented?.RequestResize((uint)size.Width, (uint)size.Height);
             return new JsonObject();
         });
 
@@ -460,6 +462,7 @@ public static partial class RenderPlugin
                 state,
                 RenderJson.OptInt(args, "width") ?? fallback.Width,
                 RenderJson.OptInt(args, "height") ?? fallback.Height);
+            presented?.RequestResize((uint)size.Width, (uint)size.Height);
             ConfigurePresentation(presented, state.Session);
             state.Windows.Add(id, size, presented);
             return new JsonObject();

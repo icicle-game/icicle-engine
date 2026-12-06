@@ -37,6 +37,7 @@ public sealed class RenderWindow
         {
             Size = r;
             PendingResize = null;
+            Presented?.RequestResize((uint)Math.Max(1, r.Width), (uint)Math.Max(1, r.Height));
         }
         if (Presented is not null)
         {

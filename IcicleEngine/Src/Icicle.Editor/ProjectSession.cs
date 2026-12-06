@@ -2,7 +2,6 @@ using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Editor.Commands;
@@ -22,7 +21,8 @@ public sealed record OpenedProject(
     ILayoutStore? Hierarchy = null,
     ILayoutStore? VfxGraph = null,
     ILayoutStore? Assets = null,
-    IRecoveryStore? Recovery = null);
+    IRecoveryStore? Recovery = null,
+    string? CodeDir = null);
 
 /// <summary>Parameters for creating a new project from <see cref="Template"/> at <c>&lt;Location&gt;/&lt;Name&gt;</c>.</summary>
 public sealed record NewProject(string Template, string Name, string Location);
@@ -132,6 +132,7 @@ public interface IProjectsHost
     IProjectSession Session { get; }
     IUserPreferenceStore? Preferences { get; }
     string? Current();
+    string? CodeDir() => null;
     Task MoveToAsync(Func<Task<OpenedProject?>> swap);
     Task<bool> GoOnAsync(CommandContext ctx);
     string? Keys(string commandId);
@@ -145,14 +146,11 @@ public interface IProjectsHost
 /// Manages recent projects persisted in <c>recent.toml</c> (capped at 12), the no-project Start Screen state,
 /// and all nine <c>project.*</c> Editor commands.
 /// </summary>
-public sealed partial class ProjectController
+public sealed class ProjectController
 {
     public const int MaxRecent = 12;
     public const string DefaultProjectName = "my-game";
     private const string NotAName = "must be a folder name, without slashes or other reserved characters";
-
-    [GeneratedRegex(@"^[^\\/:*?""<>|]+$", RegexOptions.CultureInvariant)]
-    private static partial Regex ProjectNameRegex();
 
     private static readonly FrozenDictionary<string, (string NameKey, string HintKey)> ShippedTemplates =
         new Dictionary<string, (string, string)>(StringComparer.Ordinal)
@@ -317,7 +315,7 @@ public sealed partial class ProjectController
             Measure: measure));
     }
 
-    /// <summary>Registers all eight <c>project.*</c> commands into <paramref name="registry"/>.</summary>
+    /// <summary>Registers all nine <c>project.*</c> commands into <paramref name="registry"/>.</summary>
     public void Register(EditorCommandRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(registry);
@@ -410,7 +408,7 @@ public sealed partial class ProjectController
             {
                 if (args is JsonObject obj &&
                     JsonNodeHelpers.TryGetString(obj["name"], out var name) &&
-                    !ProjectNameRegex().IsMatch(name))
+                    !ContentPackPatch.IsSafeBundleName(name))
                 {
                     return new SchemaMismatch("$.name", NotAName);
                 }
@@ -430,7 +428,7 @@ public sealed partial class ProjectController
                 var name = await ctx.InputBoxAsync(new InputBoxSpec(
                     Placeholder: static m => m.Get(I18nKeys.CommandsProjectName),
                     Value: _folder,
-                    Validate: text => ProjectNameRegex().IsMatch(text)
+                    Validate: text => ContentPackPatch.IsSafeBundleName(text)
                         ? null
                         : static m => m.Get(I18nKeys.CommandsProjectNameInvalid)));
                 if (name is null) return (false, null);
@@ -552,7 +550,7 @@ public sealed partial class ProjectController
                 {
                     if (obj["name"] is not null &&
                         JsonNodeHelpers.TryGetString(obj["name"], out var name) &&
-                        !ProjectNameRegex().IsMatch(name))
+                        !ContentPackPatch.IsSafeBundleName(name))
                     {
                         return new SchemaMismatch("$.name", NotAName);
                     }
@@ -597,7 +595,7 @@ public sealed partial class ProjectController
                 var name = await ctx.InputBoxAsync(new InputBoxSpec(
                     Placeholder: static m => m.Get(I18nKeys.CommandsPublishName),
                     Value: defaultName,
-                    Validate: text => ProjectNameRegex().IsMatch(text)
+                    Validate: text => ContentPackPatch.IsSafeBundleName(text)
                         ? null
                         : static m => m.Get(I18nKeys.CommandsProjectNameInvalid)));
                 if (name is null) return (false, null);
@@ -707,7 +705,7 @@ public sealed partial class ProjectController
                 },
                 ["additionalProperties"] = false,
             },
-            CustomArgsValidator = ValidatePatchArgs,
+            CustomArgsValidator = args => ValidatePatchArgs(args, _host.CodeDir()),
             Ask = async ctx =>
             {
                 var openPath = _host.Current();
@@ -746,14 +744,14 @@ public sealed partial class ProjectController
                 {
                     var rawAssets = await ctx.InputBoxAsync(new InputBoxSpec(
                         Placeholder: static m => m.Get(I18nKeys.CommandsPatchAssetsInput),
-                        Validate: text => SplitCsv(text).Any(static s => s.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+                        Validate: text => SplitCsv(text).Any(s => !ContentPackPatch.TryParseAssetSelector(s, _host.CodeDir(), out _, out _))
                             ? static m => m.Get(I18nKeys.CommandsPatchCodeMustBeDll)
                             : null));
                     if (rawAssets is null) return (false, null);
 
                     var rawAssemblies = await ctx.InputBoxAsync(new InputBoxSpec(
                         Placeholder: static m => m.Get(I18nKeys.CommandsPatchAssembliesInput),
-                        Validate: text => SplitCsv(text).Any(static s => !AssetManifest.IsSafeAssemblyName(s))
+                        Validate: text => SplitCsv(text).Any(static s => !ContentPackPatch.TryParseAssemblySelector(s, out _, out _))
                             ? static m => m.Get(I18nKeys.CommandsPatchCodeMustBeDll)
                             : null));
                     if (rawAssemblies is null) return (false, null);
@@ -987,7 +985,7 @@ public sealed partial class ProjectController
     private static string[] SplitCsv(string text) =>
         text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    private static SchemaMismatch? ValidatePatchArgs(JsonNode? args)
+    private static SchemaMismatch? ValidatePatchArgs(JsonNode? args, string? codeDir)
     {
         if (args is not JsonObject obj)
             return new SchemaMismatch("$", "Provide basePath or at least one entry in assets, assemblies, or delete.");
@@ -999,7 +997,7 @@ public sealed partial class ProjectController
         }
         if (obj["name"] is not null &&
             JsonNodeHelpers.TryGetString(obj["name"], out var name) &&
-            !ProjectNameRegex().IsMatch(name))
+            !ContentPackPatch.IsSafeBundleName(name))
         {
             return new SchemaMismatch("$.name", NotAName);
         }
@@ -1023,30 +1021,24 @@ public sealed partial class ProjectController
         {
             for (var i = 0; i < assets.Length; i++)
             {
-                if (assets[i].Length == 0)
-                    return new SchemaMismatch($"$.assets[{i}]", "must be a non-empty asset path");
-                if (assets[i].EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-                    return new SchemaMismatch($"$.assets[{i}]", "Code cannot be packaged per .cs source file; select compiled .dll assemblies via assemblies.");
+                if (!ContentPackPatch.TryParseAssetSelector(assets[i], codeDir, out _, out var err))
+                    return new SchemaMismatch($"$.assets[{i}]", err!);
             }
         }
         if (assemblies is not null)
         {
             for (var i = 0; i < assemblies.Length; i++)
             {
-                if (assemblies[i].EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-                    return new SchemaMismatch($"$.assemblies[{i}]", "Code cannot be packaged per .cs source file; pass a compiled assembly name ending in .dll.");
-                if (!AssetManifest.IsSafeAssemblyName(assemblies[i]))
-                    return new SchemaMismatch($"$.assemblies[{i}]", "must be a compiled assembly file name ending in .dll");
+                if (!ContentPackPatch.TryParseAssemblySelector(assemblies[i], out _, out var err))
+                    return new SchemaMismatch($"$.assemblies[{i}]", err!);
             }
         }
         if (delete is not null)
         {
             for (var i = 0; i < delete.Length; i++)
             {
-                if (delete[i].Length == 0)
-                    return new SchemaMismatch($"$.delete[{i}]", "must be a non-empty path or assembly name");
-                if (delete[i].EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-                    return new SchemaMismatch($"$.delete[{i}]", "Code cannot be tombstoned per .cs source file; specify a compiled assembly name ending in .dll.");
+                if (!ContentPackPatch.TryParseDeleteSelector(delete[i], codeDir, out _, out var err))
+                    return new SchemaMismatch($"$.delete[{i}]", err!);
             }
         }
         return null;

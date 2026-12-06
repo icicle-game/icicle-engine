@@ -10,15 +10,8 @@ using Icicle.IO;
 
 namespace Icicle.Host.Native;
 
-public interface IServing : IAsyncDisposable
-{
-    string? Url { get; }
-    Task Closed { get; }
-    Task CloseAsync();
-}
-
 /// <summary>Direct in-process JSON-RPC handle over a paused <see cref="NativeAppHost"/>.</summary>
-public sealed class InProcessServing : IServing
+public sealed class InProcessServing : IAsyncDisposable
 {
     private readonly NativeAppHost _appHost;
     private readonly bool _readOnly;
@@ -87,7 +80,7 @@ public sealed record HttpServeOptions(
     bool ReadOnly = false);
 
 /// <summary>Local loopback HTTP server (<c>127.0.0.1</c>) exposing <c>GET /__icicle/apps</c> and <c>POST /__icicle/rpc[/&lt;appId&gt;]</c>.</summary>
-public sealed class HttpServing : IServing
+public sealed class HttpServing : IAsyncDisposable
 {
     private readonly NativeAppHost _appHost;
     private readonly HttpListener _listener;
@@ -116,7 +109,6 @@ public sealed class HttpServing : IServing
     }
 
     public string Url { get; }
-    string? IServing.Url => Url;
     public Task Closed { get; }
 
     /// <summary>Updates (or switches/removes) the Project's <c>.icicle/endpoint.json</c> when hosted Apps change.</summary>

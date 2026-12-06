@@ -658,6 +658,142 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeAppHost_OpenProjectRollsBackOnCompileFailureAndAbortedBuildLeavesNoPendingFrame()
+    {
+        var goodDir = Path.Combine(_tempRoot, "open-good");
+        Directory.CreateDirectory(Path.Combine(goodDir, "Assets"));
+        Directory.CreateDirectory(Path.Combine(goodDir, "Src"));
+        await File.WriteAllTextAsync(Path.Combine(goodDir, "project.icicle"), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+            """);
+        await File.WriteAllTextAsync(Path.Combine(goodDir, "Src", "Game.cs"), """
+            using Icicle.Core;
+            public static class Game { public static IPlugin CreatePlugin() => new PluginDefinition("good.game"); }
+            """);
+
+        var brokenDir = Path.Combine(_tempRoot, "open-broken");
+        Directory.CreateDirectory(Path.Combine(brokenDir, "Assets"));
+        Directory.CreateDirectory(Path.Combine(brokenDir, "Src"));
+        await File.WriteAllTextAsync(Path.Combine(brokenDir, "project.icicle"), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+            """);
+        await File.WriteAllTextAsync(Path.Combine(brokenDir, "Src", "Game.cs"), "public static class Broken { syntax error");
+
+        var scheduled = 0;
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePath = goodDir },
+            Paused = true,
+            RequestFrame = _ => Interlocked.Increment(ref scheduled),
+            WatchCode = false,
+        });
+
+        // 1) Direct C# OpenProjectAsync rolls back when Game.cs fails to compile.
+        await Assert.ThrowsAsync<IcicleError>(() => host.OpenProjectAsync(brokenDir));
+        Assert.Equal(Path.GetFullPath(goodDir), host.Project?.Root);
+        Assert.NotNull(host.TryGetApp("main"));
+
+        // 2) host.open_project RPC shares the exact same transactional rollback.
+        var client = new ProtocolClient(host.Connect("main"));
+        await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("host.open_project", new JsonObject { ["path"] = brokenDir }));
+        Assert.Equal(Path.GetFullPath(goodDir), host.Project?.Root);
+        Assert.NotNull(host.TryGetApp("main"));
+
+        // 3) Aborted unpaused BuildAndStartAppAsync (checkBeforeCommit throws) must not schedule a frame for the disposed App.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var startCalls = 0;
+        var slowPlugin = new PluginDefinition(
+            "slow.abort",
+            start: async (_, _, _) =>
+            {
+                if (Interlocked.Increment(ref startCalls) == 2)
+                {
+                    entered.TrySetResult();
+                    await release.Task.ConfigureAwait(false);
+                }
+            });
+
+        var slowScheduled = 0;
+        await using var raceHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = slowPlugin },
+            Paused = true,
+            RequestFrame = _ => Interlocked.Increment(ref slowScheduled),
+            WatchCode = false,
+        });
+        var createTask = raceHost.CreateAsync(new CreateAppRequest { AppId = "race", Mode = AppMode.Play, Paused = false });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var closeTask = raceHost.CloseProjectAsync();
+        release.TrySetResult();
+        await Assert.ThrowsAnyAsync<Exception>(() => createTask);
+        await closeTask;
+        Assert.Equal(0, Volatile.Read(ref slowScheduled));
+        raceHost.Tick(100.0);
+    }
+
+    [Fact]
+    public async Task NativeAppHost_ConnectIsVersionedHonorsReadOnlyAndResizesWindowTexturesWithoutCliSniffing()
+    {
+        // 1) ReadOnly host enforces read-only through direct IVersionedRpcTransport.CallNodeAsync.
+        await using (var roHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            ReadOnly = true,
+            Paused = true,
+            RequestFrame = static _ => { },
+            WatchCode = false,
+            Launch = new AppLaunchInputs { GamePlugin = new PluginDefinition("test.ro") },
+        }))
+        {
+            var send = roHost.Connect("main");
+            var transport = Assert.IsAssignableFrom<IVersionedRpcTransport>(send.Target);
+            var err = await Assert.ThrowsAsync<IcicleError>(() => transport.CallNodeAsync(
+                "world.apply",
+                new JsonObject { ["ops"] = new JsonArray() }));
+            Assert.Equal(IcicleErrorCodes.Forbidden, err.Code);
+        }
+
+        // 2) WindowTextureTarget honors IPresentationTarget.RequestResize from both render.set_window_size and render.add_window via raw RPC.
+        var rwHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Paused = true,
+            RequestFrame = static _ => { },
+            WatchCode = false,
+            Launch = new AppLaunchInputs
+            {
+                GamePlugin = new PluginDefinition("test.win"),
+                ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+            },
+        });
+        await using (rwHost)
+        {
+            var rwSend = rwHost.Connect("main");
+            var rwTransport = Assert.IsAssignableFrom<IVersionedRpcTransport>(rwSend.Target);
+            var v0 = rwTransport.ChangeVersion;
+            var rawClient = new ProtocolClient(rwSend);
+            await rawClient.CallAsync("render.set_window_size", new JsonObject { ["width"] = 640, ["height"] = 360 });
+            var mainTarget = rwHost.WindowTextures.PresentationTargets("main").GetOrCreate("main");
+            Assert.Equal(640u, mainTarget.Width);
+            Assert.Equal(360u, mainTarget.Height);
+
+            await rawClient.CallAsync("render.add_window", new JsonObject { ["window"] = "aux", ["width"] = 320, ["height"] = 240 });
+            var auxTarget = rwHost.WindowTextures.PresentationTargets("main").GetOrCreate("aux");
+            Assert.Equal(320u, auxTarget.Width);
+            Assert.Equal(240u, auxTarget.Height);
+
+            await rwHost.RebuildAsync("main");
+            Assert.True(rwTransport.ChangeVersion > v0);
+            Assert.False(new ProtocolClient(rwHost.TryGetApp("main")!.Inspection!.CreateHandler()).IsDirectInProcess);
+        }
+    }
+
+    [Fact]
     public async Task HttpTransport_ServesAppsAndRpc_WritesEndpointFile_AndPinDetectsRebuildAndDispose()
     {
         const string gameSrc = """
@@ -983,7 +1119,7 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
-    public async Task FileImporter_PublishStage_AndSystemFiles_HandleEdgeCases()
+    public async Task FileImporter_AndSystemFiles_HandleEdgeCases()
     {
         var proj = CreateCsProject("import-proj", "public sealed class Game {}\n");
         var ext = Path.Combine(MakeDir("external"), "tex.png");
@@ -992,27 +1128,6 @@ public sealed class NativeHostTests : IDisposable
         var r1 = await FileImporter.ImportAsync(proj, ["assets", "src"], [ext, ext, "relative.png"], "assets");
         Assert.Equal(["assets/tex.png", "assets/tex-2.png"], r1.Imported.Select(i => i.Path).ToArray());
         Assert.Single(r1.Failed);
-
-        // PublishStage rejects outputDir containing projectDir.
-        var nestedProj = CreateCsProject(Path.Combine("app-web", "sub"), "public sealed class Game {}\n");
-        var badStage = await Assert.ThrowsAsync<IcicleError>(() =>
-            PublishStage.WithPublishTargetAsync(
-                new PublishStageOptions(nestedProj, _tempRoot, "web", Name: "app"),
-                _ => Task.FromResult(0)));
-        Assert.Equal(IcicleErrorCodes.InvalidInput, badStage.Code);
-
-        // PublishStage rolls back outputDir and newly created empty outRoot on exception.
-        var freshOutRoot = Path.Combine(_tempRoot, "fresh-publish-root");
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            PublishStage.WithPublishTargetAsync<int>(
-                new PublishStageOptions(proj, freshOutRoot, "linux-x64", Name: "demo", Bake: false),
-                stage =>
-                {
-                    Directory.CreateDirectory(stage.OutputDir);
-                    File.WriteAllText(Path.Combine(stage.OutputDir, "partial.bin"), "x");
-                    throw new InvalidOperationException("stage failed");
-                }));
-        Assert.False(Directory.Exists(freshOutRoot));
 
         // SystemFiles invokes expected commands cleanly.
         var calls = new List<(string Cmd, IReadOnlyList<string> Args, bool Stay)>();
@@ -1078,7 +1193,7 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal(["inspector"], addedWindows);
     }
 
-    private sealed class FakeGpu(Func<IGpuDevice> makeDevice) : IGpu
+    internal sealed class FakeGpu(Func<IGpuDevice> makeDevice) : IGpu
     {
         public Task<IGpuAdapter?> RequestAdapterAsync(GpuRequestAdapterOptions? options = null) =>
             Task.FromResult<IGpuAdapter?>(new FakeGpuAdapter(makeDevice));
@@ -1096,7 +1211,7 @@ public sealed class NativeHostTests : IDisposable
         public void Dispose() { }
     }
 
-    private sealed class FakeGpuDevice(Task<GpuDeviceLostInfo> lost, Action? onDestroy = null) : IGpuDevice
+    internal sealed class FakeGpuDevice(Task<GpuDeviceLostInfo> lost, Action? onDestroy = null) : IGpuDevice
     {
         public string Label { get; set; } = string.Empty;
         public IReadOnlySet<string> Features { get; } = new HashSet<string>(["indirect-first-instance"]);

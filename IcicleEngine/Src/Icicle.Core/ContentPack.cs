@@ -10,6 +10,135 @@ using Icicle.Core.Protocol;
 
 namespace Icicle.Core;
 
+/// <summary>Metadata for a customer assembly packaged inside an <c>.icpak</c> content pack.</summary>
+public sealed record ContentAssemblyEntry(string Sha256, long Bytes);
+
+/// <summary>Entry point inside a split-mode customer assembly implementing <see cref="IPlugin"/>.</summary>
+public sealed record ContentGameEntry(string Assembly, string Type, string Member);
+
+/// <summary>Merged in-memory/JSON index view projected from mounted <c>.icpak</c> content pack TOCs (<c>format = "icicle.assetManifest@1"</c>).</summary>
+public sealed partial record AssetManifest(
+    string Format,
+    IReadOnlyDictionary<string, string> Assets,
+    IReadOnlyDictionary<string, string> Ids,
+    string? Game = null,
+    IReadOnlyDictionary<string, string>? Chunks = null,
+    IReadOnlyDictionary<string, ContentAssemblyEntry>? Assemblies = null,
+    ContentGameEntry? GameEntry = null,
+    IReadOnlyList<string>? Deleted = null)
+{
+    public const string CurrentFormat = "icicle.assetManifest@1";
+    public const string ContentDirName = "content";
+
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.dll\z", RegexOptions.CultureInvariant)]
+    private static partial Regex AssemblyFileRegex();
+
+    public static bool IsSafeAssemblyName(string? name) =>
+        !string.IsNullOrEmpty(name) &&
+        !name.Contains("..", StringComparison.Ordinal) &&
+        AssemblyFileRegex().IsMatch(name);
+
+    public static bool IsValidSha256Hex(string? value)
+    {
+        if (value is null || value.Length != 64) return false;
+        for (var i = 0; i < 64; i++)
+        {
+            var c = value[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                return false;
+        }
+        return true;
+    }
+
+    public JsonObject ToJson()
+    {
+        var obj = new JsonObject { ["format"] = Format };
+        if (Game is not null) obj["game"] = Game;
+        var aObj = new JsonObject();
+        foreach (var (k, v) in Assets.OrderBy(static kv => kv.Key, StringComparer.Ordinal)) aObj[k] = v;
+        obj["assets"] = aObj;
+        var iObj = new JsonObject();
+        foreach (var (k, v) in Ids.OrderBy(static kv => kv.Key, StringComparer.Ordinal)) iObj[k] = v;
+        obj["ids"] = iObj;
+        if (Chunks is { Count: > 0 })
+        {
+            var cObj = new JsonObject();
+            foreach (var (k, v) in Chunks.OrderBy(static kv => kv.Key, StringComparer.Ordinal)) cObj[k] = v;
+            obj["chunks"] = cObj;
+        }
+        if (Assemblies is { Count: > 0 })
+        {
+            var mObj = new JsonObject();
+            foreach (var (k, v) in Assemblies.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            {
+                mObj[k] = new JsonObject
+                {
+                    ["sha256"] = v.Sha256.ToLowerInvariant(),
+                    ["bytes"] = v.Bytes,
+                };
+            }
+            obj["assemblies"] = mObj;
+        }
+        if (GameEntry is not null)
+        {
+            obj["gameEntry"] = new JsonObject
+            {
+                ["assembly"] = GameEntry.Assembly,
+                ["type"] = GameEntry.Type,
+                ["member"] = GameEntry.Member,
+            };
+        }
+        if (Deleted is { Count: > 0 })
+            obj["deleted"] = JsonUtil.StringArray(Deleted.OrderBy(static s => s, StringComparer.Ordinal));
+        return obj;
+    }
+
+    public string ToJsonString() => JsonUtil.ToCompactJson(ToJson());
+
+    internal static ContentGameEntry ReadGameEntry(JsonObject obj)
+    {
+        if (!JsonSchemaValidator.TryGetString(obj["assembly"], out var asm) ||
+            !IsSafeAssemblyName(asm) ||
+            !JsonSchemaValidator.TryGetString(obj["type"], out var typeName) ||
+            string.IsNullOrWhiteSpace(typeName) ||
+            typeName.Any(char.IsWhiteSpace) ||
+            !JsonSchemaValidator.TryGetString(obj["member"], out var member) ||
+            string.IsNullOrWhiteSpace(member) ||
+            member.Any(char.IsWhiteSpace))
+        {
+            throw new FormatException("Invalid gameEntry in content pack TOC.");
+        }
+        return new ContentGameEntry(asm, typeName, member);
+    }
+
+    internal static string[] ReadDeleted(JsonArray arr)
+    {
+        var list = new List<string>(arr.Count);
+        foreach (var node in arr)
+        {
+            if (!JsonSchemaValidator.TryGetString(node, out var item) ||
+                (!IsSafeAssemblyName(item) && !IsSafeManifestPath(item, allowSubAsset: true)))
+            {
+                throw new FormatException("Invalid deleted entry in content pack TOC.");
+            }
+            list.Add(item);
+        }
+        return [.. list];
+    }
+
+    internal static bool IsSafeManifestPath(string path, bool allowSubAsset) =>
+        AssetPath.TryNormalize(path, out var canonical) &&
+        (allowSubAsset || !canonical.Contains('#', StringComparison.Ordinal));
+
+    public static bool IsDeletedKey(IReadOnlySet<string>? deleted, string key)
+    {
+        if (deleted is null) return false;
+        if (deleted.Contains(key)) return true;
+        var sep = key.IndexOf('#');
+        return sep > 0 && deleted.Contains(key[..sep]);
+    }
+}
+
 /// <summary>Byte slice of a deduplicated content payload inside an <c>.icpak</c> file (<see cref="Offset"/> is 0-based relative to <see cref="ContentPackHeader.PayloadOffset"/>).</summary>
 public readonly record struct ContentPackSlice(long Offset, long Length);
 
@@ -185,19 +314,6 @@ public sealed record ContentPackToc(
     }
 
     public string ToJsonString() => JsonUtil.ToCompactJson(ToJson());
-
-    /// <summary>
-    /// Merges one or more pack TOCs strictly from lowest to highest 64-bit <see cref="BuildTimestamp"/>.
-    /// Newer packs override older packs; duplicate timestamps fail closed with <see cref="InvalidDataException"/>.
-    /// </summary>
-    public static AssetManifest MergeToManifest(IReadOnlyList<ContentPackToc> packs)
-    {
-        ArgumentNullException.ThrowIfNull(packs);
-        var layers = new ContentPackLayer[packs.Count];
-        for (var i = 0; i < packs.Count; i++)
-            layers[i] = new ContentPackLayer(packs[i], static (_, _) => throw new NotSupportedException("TOC-only layer cannot read payloads."));
-        return ContentPackIndex.Build(layers).MergedManifest;
-    }
 
     private static Dictionary<string, ContentPackSlice> ReadEntries(JsonObject obj, long? payloadLength)
     {
@@ -580,7 +696,8 @@ public static partial class ContentPack
                 var start = checked((int)(payloadOffset + slice.Offset));
                 var len = checked((int)slice.Length);
                 return Task.FromResult(packBytes.Slice(start, len).ToArray());
-            });
+            },
+            header.PayloadLength);
     }
 
     /// <summary>Serializes a <c>content/packs.json</c> listing for static HTTP/Web hosts.</summary>
@@ -673,18 +790,37 @@ public sealed class ContentPackLayer
 
     public ContentPackLayer(
         ContentPackToc toc,
-        Func<ContentPackSlice, CancellationToken, Task<byte[]>> readSlice)
+        Func<ContentPackSlice, CancellationToken, Task<byte[]>> readSlice,
+        long? payloadLength = null)
     {
         Toc = toc ?? throw new ArgumentNullException(nameof(toc));
         _readSlice = readSlice ?? throw new ArgumentNullException(nameof(readSlice));
+        PayloadLength = payloadLength;
     }
 
     public ContentPackToc Toc { get; }
+    public long? PayloadLength { get; }
 
-    public Task<byte[]> ReadSliceAsync(ContentPackSlice slice, CancellationToken cancellationToken = default) =>
-        slice.Length == 0
+    /// <summary>Validates that <paramref name="slice"/> has non-negative bounds and fits within <paramref name="payloadLength"/> when known.</summary>
+    public static void ValidateSlice(ContentPackSlice slice, long? payloadLength)
+    {
+        if (slice.Offset < 0 || slice.Length < 0)
+            throw new InvalidDataException($"Invalid content pack slice ({slice.Offset}, {slice.Length}).");
+        long sliceEnd;
+        try { sliceEnd = checked(slice.Offset + slice.Length); }
+        catch (OverflowException ex) { throw new InvalidDataException("Content pack slice offset/length overflow.", ex); }
+        if (payloadLength is { } end && sliceEnd > end)
+            throw new InvalidDataException($"Content pack slice extends past payload length ({sliceEnd} > {end}).");
+    }
+
+    public Task<byte[]> ReadSliceAsync(ContentPackSlice slice, CancellationToken cancellationToken = default)
+    {
+        try { ValidateSlice(slice, PayloadLength); }
+        catch (InvalidDataException ex) { return Task.FromException<byte[]>(ex); }
+        return slice.Length == 0
             ? Task.FromResult(Array.Empty<byte>())
             : _readSlice(slice, cancellationToken);
+    }
 
     public Task<byte[]> ReadEntryAsync(string sha256, CancellationToken cancellationToken = default)
     {
@@ -708,6 +844,7 @@ public sealed class ContentPackIndex
     private readonly Dictionary<string, ResolvedPackEntry> _chunks;
     private readonly Dictionary<string, ResolvedPackEntry> _assemblies;
     private readonly Dictionary<string, string> _ids;
+    private AssetManifest? _mergedManifest;
 
     private ContentPackIndex(
         long[] buildTimestamps,
@@ -716,8 +853,7 @@ public sealed class ContentPackIndex
         Dictionary<string, ResolvedPackEntry> assemblies,
         Dictionary<string, string> ids,
         string? game,
-        ContentGameEntry? gameEntry,
-        AssetManifest mergedManifest)
+        ContentGameEntry? gameEntry)
     {
         BuildTimestamps = buildTimestamps;
         HighestBuildTimestamp = buildTimestamps[^1];
@@ -727,7 +863,6 @@ public sealed class ContentPackIndex
         _ids = ids;
         Game = game;
         GameEntry = gameEntry;
-        MergedManifest = mergedManifest;
     }
 
     public IReadOnlyList<long> BuildTimestamps { get; }
@@ -738,7 +873,40 @@ public sealed class ContentPackIndex
     public IReadOnlyDictionary<string, string> Ids => _ids;
     public string? Game { get; }
     public ContentGameEntry? GameEntry { get; }
-    public AssetManifest MergedManifest { get; }
+    public AssetManifest MergedManifest => _mergedManifest ??= BuildMergedManifest();
+
+    private AssetManifest BuildMergedManifest()
+    {
+        var manifestAssets = new Dictionary<string, string>(_assets.Count, StringComparer.Ordinal);
+        foreach (var (k, e) in _assets)
+            manifestAssets[k] = e.Sha256;
+
+        Dictionary<string, string>? manifestChunks = null;
+        if (_chunks.Count > 0)
+        {
+            manifestChunks = new Dictionary<string, string>(_chunks.Count, StringComparer.Ordinal);
+            foreach (var (k, e) in _chunks)
+                manifestChunks[k] = e.Sha256;
+        }
+
+        Dictionary<string, ContentAssemblyEntry>? manifestAsms = null;
+        if (_assemblies.Count > 0)
+        {
+            manifestAsms = new Dictionary<string, ContentAssemblyEntry>(_assemblies.Count, StringComparer.Ordinal);
+            foreach (var (k, e) in _assemblies)
+                manifestAsms[k] = new ContentAssemblyEntry(e.Sha256, e.Slice.Length);
+        }
+
+        return new AssetManifest(
+            AssetManifest.CurrentFormat,
+            manifestAssets,
+            _ids,
+            Game,
+            manifestChunks,
+            manifestAsms,
+            GameEntry,
+            Deleted: null);
+    }
 
     public static ContentPackIndex Build(IReadOnlyList<ContentPackLayer> layers)
     {
@@ -795,37 +963,7 @@ public sealed class ContentPackIndex
                 gameEntry = toc.GameEntry;
         }
 
-        var manifestAssets = new Dictionary<string, string>(assets.Count, StringComparer.Ordinal);
-        foreach (var (k, e) in assets)
-            manifestAssets[k] = e.Sha256;
-
-        Dictionary<string, string>? manifestChunks = null;
-        if (chunks.Count > 0)
-        {
-            manifestChunks = new Dictionary<string, string>(chunks.Count, StringComparer.Ordinal);
-            foreach (var (k, e) in chunks)
-                manifestChunks[k] = e.Sha256;
-        }
-
-        Dictionary<string, ContentAssemblyEntry>? manifestAsms = null;
-        if (assemblies.Count > 0)
-        {
-            manifestAsms = new Dictionary<string, ContentAssemblyEntry>(assemblies.Count, StringComparer.Ordinal);
-            foreach (var (k, e) in assemblies)
-                manifestAsms[k] = new ContentAssemblyEntry(e.Sha256, e.Sha256, e.Slice.Length);
-        }
-
-        var mergedManifest = new AssetManifest(
-            AssetManifest.CurrentFormat,
-            manifestAssets,
-            ids,
-            game,
-            manifestChunks,
-            manifestAsms,
-            gameEntry,
-            Deleted: null);
-
-        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry, mergedManifest);
+        return new ContentPackIndex(timestamps, assets, chunks, assemblies, ids, game, gameEntry);
     }
 
     public bool ContainsAsset(string assetPath) => _assets.ContainsKey(assetPath);
@@ -963,8 +1101,20 @@ public sealed class ContentPackHostFiles(ContentPackIndex index) : IHostFiles
     public Task<IReadOnlyList<string>> ListAsync(string directory, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(directory);
-        var trimmed = directory.Replace('\\', '/').Trim('/');
-        var prefix = trimmed.Length == 0 ? string.Empty : trimmed + "/";
+        string prefix;
+        if (directory.Length == 0)
+        {
+            prefix = string.Empty;
+        }
+        else
+        {
+            if (directory.StartsWith('/') || directory.Contains('\\', StringComparison.Ordinal))
+                throw new ArgumentOutOfRangeException(nameof(directory), $"\"{directory}\" is outside the content pack root.");
+            var trimmed = directory.TrimEnd('/');
+            if (trimmed.Length == 0 || !AssetPath.TryNormalize(trimmed, out var norm) || norm.Contains('#', StringComparison.Ordinal))
+                throw new ArgumentOutOfRangeException(nameof(directory), $"\"{directory}\" is outside the content pack root.");
+            prefix = norm + "/";
+        }
         var files = new List<string>();
         foreach (var key in _index.Assets.Keys)
         {
@@ -977,5 +1127,380 @@ public sealed class ContentPackHostFiles(ContentPackIndex index) : IHostFiles
         }
         files.Sort(StringComparer.Ordinal);
         return Task.FromResult<IReadOnlyList<string>>(files.ToArray());
+    }
+}
+
+/// <summary>Normalized selective asset file or directory-prefix selector for <see cref="ContentPackPatch"/>.</summary>
+public readonly record struct ContentPackAssetSelector(string Raw, string Normalized, bool DirectoryOnly)
+{
+    public bool MatchesKey(string key)
+    {
+        var hashIdx = key.IndexOf('#');
+        var file = hashIdx < 0 ? key : key[..hashIdx];
+        if (DirectoryOnly)
+            return file.StartsWith(Normalized + "/", StringComparison.Ordinal);
+        return string.Equals(file, Normalized, StringComparison.Ordinal) ||
+               file.StartsWith(Normalized + "/", StringComparison.Ordinal);
+    }
+}
+
+/// <summary>Pure in-memory inputs for computing a deterministic incremental or selective <c>.icpak</c> delta.</summary>
+public sealed record ContentPackDeltaInput
+{
+    public required long BuildTimestamp { get; init; }
+    public AssetManifest? BaseManifest { get; init; }
+    public IReadOnlyDictionary<string, byte[]>? CurrentAssets { get; init; }
+    public IReadOnlyDictionary<string, string>? CurrentIds { get; init; }
+    public IReadOnlyDictionary<string, byte[]>? CurrentChunks { get; init; }
+    public IReadOnlyDictionary<string, byte[]>? CurrentAssemblies { get; init; }
+    public ContentGameEntry? CurrentGameEntry { get; init; }
+    public Func<string, bool>? AssetFilter { get; init; }
+    public bool SelectiveAssemblies { get; init; }
+    public IReadOnlySet<string>? ExplicitDeletes { get; init; }
+}
+
+/// <summary>Result of <see cref="ContentPackPatch.ComputeDelta"/> paired with change summary counts.</summary>
+public sealed record ContentPackDeltaResult(
+    ContentPackWriteRequest WriteRequest,
+    int AddedAssets,
+    int ChangedAssets,
+    int DeletedEntries,
+    int UpdatedAssemblies,
+    int UnchangedSkipped);
+
+/// <summary>Shared bundle-name validation, selective patch selector validation, and pure delta calculation co-located with <see cref="ContentPackIndex"/>.</summary>
+public static class ContentPackPatch
+{
+    private static readonly char[] InvalidBundleNameChars = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+
+    public static bool IsSafeBundleName(string? name) =>
+        !string.IsNullOrWhiteSpace(name) &&
+        name is not ("." or "..") &&
+        !name.Contains("..", StringComparison.Ordinal) &&
+        name.IndexOfAny(InvalidBundleNameChars) < 0;
+
+    public static bool IsCodeSourcePath(string normalizedPath, string? codeDirRel)
+    {
+        if (normalizedPath.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.IsNullOrEmpty(codeDirRel))
+            return false;
+        var codeDir = codeDirRel.Replace('\\', '/').Trim('/');
+        return codeDir.Length > 0 &&
+               (string.Equals(normalizedPath, codeDir, StringComparison.Ordinal) ||
+                normalizedPath.StartsWith(codeDir + "/", StringComparison.Ordinal));
+    }
+
+    public static bool TryParseAssetSelector(
+        string? raw,
+        string? codeDirRel,
+        out ContentPackAssetSelector selector,
+        out string? error)
+    {
+        var slashed = (raw ?? string.Empty).Trim().Replace('\\', '/');
+        var dirOnly = slashed.EndsWith('/');
+        var trimmed = slashed.TrimEnd('/');
+        if (trimmed.Length == 0 || !AssetPath.TryNormalize(trimmed, out var norm) || norm.Contains('#', StringComparison.Ordinal))
+        {
+            selector = default;
+            error = $"Invalid asset path \"{raw}\".";
+            return false;
+        }
+        if (IsCodeSourcePath(norm, codeDirRel))
+        {
+            selector = default;
+            error = $"Code cannot be packaged per source file (\"{raw}\"); select compiled assemblies with --assembly <Name.dll> instead.";
+            return false;
+        }
+        selector = new ContentPackAssetSelector(raw!, norm, dirOnly);
+        error = null;
+        return true;
+    }
+
+    public static bool TryParseAssemblySelector(string? raw, out string name, out string? error)
+    {
+        var trimmed = (raw ?? string.Empty).Trim();
+        if (trimmed.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            name = string.Empty;
+            error = $"Code cannot be packaged per source file (\"{raw}\"); pass a compiled assembly name ending in .dll.";
+            return false;
+        }
+        if (!AssetManifest.IsSafeAssemblyName(trimmed))
+        {
+            name = string.Empty;
+            error = $"Invalid assembly name \"{raw}\" (expected <Name>.dll).";
+            return false;
+        }
+        name = trimmed;
+        error = null;
+        return true;
+    }
+
+    public static bool TryParseDeleteSelector(string? raw, string? codeDirRel, out string entry, out string? error)
+    {
+        var trimmed = (raw ?? string.Empty).Trim().Replace('\\', '/');
+        if (AssetManifest.IsSafeAssemblyName(trimmed))
+        {
+            entry = trimmed;
+            error = null;
+            return true;
+        }
+        if (AssetPath.TryNormalize(trimmed, out var norm))
+        {
+            if (IsCodeSourcePath(norm, codeDirRel))
+            {
+                entry = string.Empty;
+                error = $"Code cannot be tombstoned per source file (\"{raw}\"); specify a compiled assembly name ending in .dll.";
+                return false;
+            }
+            entry = norm;
+            error = null;
+            return true;
+        }
+        entry = string.Empty;
+        error = $"Invalid delete entry \"{raw}\".";
+        return false;
+    }
+
+    public static ContentPackAssetSelector[] ParseAssetSelectors(IReadOnlyList<string> raw, string? codeDirRel)
+    {
+        if (raw.Count == 0) return [];
+        var result = new ContentPackAssetSelector[raw.Count];
+        for (var i = 0; i < raw.Count; i++)
+        {
+            if (!TryParseAssetSelector(raw[i], codeDirRel, out result[i], out var err))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, err!);
+        }
+        return result;
+    }
+
+    public static SortedSet<string> ParseAssemblySelectors(IReadOnlyList<string> raw)
+    {
+        var set = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var item in raw)
+        {
+            if (!TryParseAssemblySelector(item, out var name, out var err))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, err!);
+            set.Add(name);
+        }
+        return set;
+    }
+
+    public static SortedSet<string> ParseDeleteSelectors(IReadOnlyList<string> raw, string? codeDirRel)
+    {
+        var set = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var item in raw)
+        {
+            if (!TryParseDeleteSelector(item, codeDirRel, out var entry, out var err))
+                throw new IcicleError(IcicleErrorCodes.InvalidInput, err!);
+            set.Add(entry);
+        }
+        return set;
+    }
+
+    public static bool MatchesAny(ReadOnlySpan<ContentPackAssetSelector> selectors, string key)
+    {
+        for (var i = 0; i < selectors.Length; i++)
+        {
+            if (selectors[i].MatchesKey(key))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Computes an incremental or selective <see cref="ContentPackWriteRequest"/> and preserves surviving <c>file#sub</c> entries when a parent key is tombstoned.</summary>
+    public static ContentPackDeltaResult ComputeDelta(ContentPackDeltaInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        var baseManifest = input.BaseManifest;
+        var explicitDeletes = input.ExplicitDeletes;
+        var hasExplicitDeletes = explicitDeletes is { Count: > 0 };
+        var filter = input.AssetFilter;
+
+        var patchAssets = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var patchIds = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        var patchChunks = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var patchAssemblies = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var deleted = explicitDeletes is null
+            ? new SortedSet<string>(StringComparer.Ordinal)
+            : new SortedSet<string>(explicitDeletes, StringComparer.Ordinal);
+
+        int addedAssets = 0, changedAssets = 0, updatedAssemblies = 0, unchangedSkipped = 0;
+
+        if (input.CurrentAssets is { } curAssets)
+        {
+            var curChunks = input.CurrentChunks;
+            var curIds = input.CurrentIds;
+
+            foreach (var (key, bytes) in curAssets)
+            {
+                if (hasExplicitDeletes && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                    continue;
+                var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                if (baseManifest is null || !baseManifest.Assets.TryGetValue(key, out var baseSha))
+                {
+                    addedAssets++;
+                    patchAssets[key] = bytes;
+                }
+                else if (!string.Equals(sha, baseSha, StringComparison.Ordinal))
+                {
+                    changedAssets++;
+                    patchAssets[key] = bytes;
+                }
+                else
+                {
+                    unchangedSkipped++;
+                }
+            }
+            if (baseManifest is not null)
+            {
+                foreach (var key in baseManifest.Assets.Keys)
+                {
+                    if ((filter is null || filter(key)) && !curAssets.ContainsKey(key))
+                        deleted.Add(key);
+                }
+            }
+
+            if (curChunks is not null)
+            {
+                foreach (var (key, bytes) in curChunks)
+                {
+                    if (hasExplicitDeletes && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                        continue;
+                    var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                    if (baseManifest?.Chunks is null ||
+                        !baseManifest.Chunks.TryGetValue(key, out var baseSha) ||
+                        !string.Equals(sha, baseSha, StringComparison.Ordinal))
+                    {
+                        patchChunks[key] = bytes;
+                    }
+                    else
+                    {
+                        unchangedSkipped++;
+                    }
+                }
+            }
+            if (baseManifest?.Chunks is not null)
+            {
+                foreach (var key in baseManifest.Chunks.Keys)
+                {
+                    if ((filter is null || filter(key)) &&
+                        (curChunks is null || !curChunks.ContainsKey(key)) &&
+                        !curAssets.ContainsKey(key))
+                    {
+                        deleted.Add(key);
+                    }
+                }
+            }
+
+            if (curIds is not null)
+            {
+                foreach (var (key, id) in curIds)
+                {
+                    if (hasExplicitDeletes && AssetManifest.IsDeletedKey(explicitDeletes, key))
+                        continue;
+                    if (baseManifest is null || !baseManifest.Ids.TryGetValue(key, out var baseId) || !string.Equals(id, baseId, StringComparison.Ordinal))
+                        patchIds[key] = id;
+                }
+            }
+            if (baseManifest is not null)
+            {
+                foreach (var key in baseManifest.Ids.Keys)
+                {
+                    if ((filter is null || filter(key)) &&
+                        (curIds is null || !curIds.ContainsKey(key)) &&
+                        !curAssets.ContainsKey(key))
+                    {
+                        deleted.Add(key);
+                    }
+                }
+            }
+
+            // Preserve any surviving sub-key (`file#sub`) whose parent key was tombstoned in the same pack.
+            if (deleted.Count > 0)
+            {
+                unchangedSkipped -= PreserveSurvivingSubKeys(curAssets, patchAssets, deleted, explicitDeletes);
+                if (curChunks is not null)
+                    unchangedSkipped -= PreserveSurvivingSubKeys(curChunks, patchChunks, deleted, explicitDeletes);
+                if (curIds is not null)
+                    _ = PreserveSurvivingSubKeys(curIds, patchIds, deleted, explicitDeletes);
+            }
+        }
+
+        ContentGameEntry? patchGameEntry = null;
+        if (input.CurrentAssemblies is { } curAssemblies)
+        {
+            foreach (var (asmName, bytes) in curAssemblies)
+            {
+                if (hasExplicitDeletes && explicitDeletes!.Contains(asmName))
+                    continue;
+                var sha = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                if (baseManifest?.Assemblies is not null &&
+                    baseManifest.Assemblies.TryGetValue(asmName, out var baseEntry) &&
+                    string.Equals(sha, baseEntry.Sha256, StringComparison.OrdinalIgnoreCase) &&
+                    bytes.LongLength == baseEntry.Bytes)
+                {
+                    unchangedSkipped++;
+                }
+                else
+                {
+                    updatedAssemblies++;
+                    patchAssemblies[asmName] = bytes;
+                }
+            }
+            if (baseManifest?.Assemblies is not null && !input.SelectiveAssemblies)
+            {
+                foreach (var asmName in baseManifest.Assemblies.Keys)
+                {
+                    if (!curAssemblies.ContainsKey(asmName))
+                        deleted.Add(asmName);
+                }
+            }
+            if (input.CurrentGameEntry is { } curGameEntry &&
+                !(hasExplicitDeletes && explicitDeletes!.Contains(curGameEntry.Assembly)) &&
+                curGameEntry != baseManifest?.GameEntry)
+            {
+                patchGameEntry = curGameEntry;
+            }
+        }
+
+        var request = new ContentPackWriteRequest
+        {
+            BuildTimestamp = input.BuildTimestamp,
+            Assets = patchAssets,
+            Ids = patchIds.Count > 0 ? patchIds : null,
+            Chunks = patchChunks.Count > 0 ? patchChunks : null,
+            Assemblies = patchAssemblies.Count > 0 ? patchAssemblies : null,
+            GameEntry = patchGameEntry,
+            Deleted = deleted.Count > 0 ? [.. deleted] : null,
+        };
+        return new ContentPackDeltaResult(
+            request,
+            addedAssets,
+            changedAssets,
+            deleted.Count,
+            updatedAssemblies,
+            unchangedSkipped);
+    }
+
+    private static int PreserveSurvivingSubKeys<TValue>(
+        IReadOnlyDictionary<string, TValue> current,
+        SortedDictionary<string, TValue> patch,
+        SortedSet<string> deleted,
+        IReadOnlySet<string>? explicitDeletes)
+    {
+        var reEmitted = 0;
+        foreach (var (key, value) in current)
+        {
+            if (!patch.ContainsKey(key) &&
+                !(explicitDeletes is { Count: > 0 } && AssetManifest.IsDeletedKey(explicitDeletes, key)) &&
+                AssetManifest.IsDeletedKey(deleted, key))
+            {
+                patch[key] = value;
+                reEmitted++;
+            }
+        }
+        return reEmitted;
     }
 }

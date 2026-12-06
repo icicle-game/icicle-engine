@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Icicle.Core;
@@ -25,6 +24,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
     private const int DefaultServeWidth = 1600;
     private const int DefaultServeHeight = 900;
 
+    private static readonly CliAppOptions DefaultOptions = new();
     private readonly CliAppOptions _options;
 
     /// <summary>Shared default runner using standard CLI options.</summary>
@@ -32,30 +32,11 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
 
     public DefaultEditorCommandRunner(CliAppOptions? options = null)
     {
-        _options = options ?? new CliAppOptions();
+        _options = options ?? DefaultOptions;
     }
 
-    internal static IEditorCommandRunner ForOptions(CliAppOptions opts)
-    {
-        if (opts.EditorRunner is not null)
-            return opts.EditorRunner;
-        if (opts.TemplateRoots is null &&
-            opts.OfferedTemplates is null &&
-            opts.ConfigDir is null &&
-            opts.RepoRoot is null &&
-            opts.NativeBuildDir is null &&
-            opts.ProcessRunner is null &&
-            opts.HttpClient is null &&
-            opts.DesktopAddon is null &&
-            opts.Gpu is null &&
-            opts.RuntimePlugins is null &&
-            opts.OfflineAssetPlugins is null &&
-            opts.WrapHost is null)
-        {
-            return Instance;
-        }
-        return new DefaultEditorCommandRunner(opts);
-    }
+    internal static IEditorCommandRunner ForOptions(CliAppOptions opts) =>
+        opts.EditorRunner ?? (opts == DefaultOptions ? Instance : new DefaultEditorCommandRunner(opts));
 
     public async Task<int> RunEditorAsync(
         EditorLaunch launch,
@@ -89,7 +70,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
         IPlugin BuildEditorPlugin(NativeAppHost host) => CreateBridgedEditorPlugin(
             host,
             new EditorPluginOptions(
-                Connect: WrapConnect(host),
+                Connect: appId => host.Connect(appId),
                 Preferences: CliProjectSession.CreatePreferenceStore(configDir, allowWatch: true),
                 Theme: launch.Studio.Theme,
                 Density: density,
@@ -107,16 +88,16 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 NotAProject: target.NotAProject,
                 VfxGraph: target.Files?.VfxGraph,
                 Assets: target.Files?.Assets,
-                ThumbnailTexture: reference => ResolveThumbnailTexture(host, PanelCatalog.EditedApp, reference)));
+                ThumbnailTexture: reference => ResolveThumbnailTexture(host, PanelCatalog.EditedApp, reference),
+                CodeDir: host.Project?.Manifest.CodeDir));
 
         var initialW = launch.Window?.Width ?? DefaultServeWidth;
         var initialH = launch.Window?.Height ?? DefaultServeHeight;
-        var baseWrap = _options.WrapHost ?? NativeRenderHostAdapter.Wrap;
         var appLaunch = launch.App with
         {
             GamePath = target.GamePath,
             ExtraPlugins = _options.RuntimePlugins ?? CliEnginePlugins.Default,
-            WrapHost = CreateSizingHostWrapper(baseWrap, initialW, initialH),
+            WrapHost = CreateSizingHostWrapper(_options.WrapHost, initialW, initialH),
             Gpu = _options.Gpu,
         };
 
@@ -142,10 +123,10 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
 
             try
             {
-                // Step main once, then drain the single channel-queued initial Editor frame before exposing RPCs.
-                if (appHost.Apps().Any(static a => string.Equals(a.AppId, PanelCatalog.EditedApp, StringComparison.Ordinal)))
+                // Step main once via its direct InspectionServer (even under --read-only), then drain the initial Editor frame before exposing RPCs.
+                if (appHost.TryGetApp(PanelCatalog.EditedApp)?.Inspection is { } mainInspection)
                 {
-                    var mainClient = new ProtocolClient(appHost.Connect(PanelCatalog.EditedApp));
+                    var mainClient = new ProtocolClient(mainInspection.CreateHandler());
                     await mainClient.CallAsync("app.step", new JsonObject(), cancellationToken).ConfigureAwait(false);
                 }
                 if (frameQueue.Reader.TryRead(out var initialFrame))
@@ -156,8 +137,8 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                     httpServer = await InspectionTransport.ServeHttpAsync(appHost, launch.Http, cancellationToken).ConfigureAwait(false);
                     try
                     {
-                        await WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
-                        await WaitForCancellationOrCloseAsync(httpServer.Closed, cancellationToken).ConfigureAwait(false);
+                        await CliApp.WriteServingInfoAsync(io.Stderr, "Serving at", httpServer.Url).ConfigureAwait(false);
+                        await CliApp.WaitForCancellationOrCloseAsync(httpServer.Closed, cancellationToken).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -190,7 +171,7 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
             UpscaleQuality = win.UpscaleQuality,
             UpscaleSharpness = win.UpscaleSharpness,
             Http = launch.Http,
-            OnListening = url => _ = WriteServingInfoAsync(io.Stderr, "Desktop inspection at", url),
+            OnListening = url => _ = CliApp.WriteServingInfoAsync(io.Stderr, "Desktop inspection at", url),
             Host = new DesktopAppHostOptions
             {
                 App = appLaunch,
@@ -250,74 +231,11 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 : null);
 
     /// <summary>
-    /// Creates an in-process <see cref="IVersionedRpcTransport"/>-backed <see cref="ProtocolSend"/> bound to
-    /// <paramref name="host"/> that dispatches App RPCs directly without JSON string serialization round-trips
-    /// and resizes offscreen <see cref="WindowTextureTarget"/> instances on window size/create calls.
-    /// </summary>
-    internal static Func<string, ProtocolSend> WrapConnect(NativeAppHost host) =>
-        appId => new DirectHostAppTransport(host, appId).SendRawAsync;
-
-    private sealed class DirectHostAppTransport(NativeAppHost host, string appId) : IVersionedRpcTransport
-    {
-        private readonly ProtocolSend _fallback = host.Connect(appId);
-        private readonly ConditionalWeakTable<App, IVersionedRpcTransport> _appTransports = new();
-        private readonly Lock _versionGate = new();
-        private ProtocolClient? _fallbackClient;
-        private App? _lastApp;
-        private long _lastAppVersion;
-        private long _monotonic = 1;
-
-        public long ChangeVersion
-        {
-            get
-            {
-                var app = host.TryGetApp(appId);
-                var appVer = app is null ? 0L : GetTransport(app).ChangeVersion;
-                lock (_versionGate)
-                {
-                    if (!ReferenceEquals(app, _lastApp) || appVer != _lastAppVersion)
-                    {
-                        _lastApp = app;
-                        _lastAppVersion = appVer;
-                        _monotonic++;
-                    }
-                    return _monotonic;
-                }
-            }
-        }
-
-        public Task<JsonNode?> CallNodeAsync(string method, JsonNode? parameters = null, CancellationToken cancellationToken = default)
-        {
-            if (parameters is JsonObject po)
-                SyncWindowSize(host, appId, method, po);
-
-            if (method != "rpc.discover" && !method.StartsWith("host.", StringComparison.Ordinal))
-            {
-                var app = host.TryGetApp(appId);
-                if (app is not null)
-                    return GetTransport(app).CallNodeAsync(method, parameters, cancellationToken);
-            }
-
-            _fallbackClient ??= new ProtocolClient(_fallback);
-            return _fallbackClient.CallNodeAsync(method, parameters, cancellationToken);
-        }
-
-        public Task<string?> SendRawAsync(string message, CancellationToken cancellationToken = default)
-        {
-            SyncWindowSizeFromRaw(host, appId, message);
-            return _fallback(message, cancellationToken);
-        }
-
-        private IVersionedRpcTransport GetTransport(App app) =>
-            _appTransports.GetValue(app, static a => (a.Inspection ?? new InspectionServer(a)).CreateDirectTransport());
-    }
-
-    /// <summary>
     /// Ensures every headless <see cref="OnDemandTargets"/> <c>main</c> presentation target starts with a
     /// non-zero pixel size before <c>RenderPlugin</c> initializes.
     /// </summary>
     internal static Func<NativeHost, IHost> CreateSizingHostWrapper(
-        Func<NativeHost, IHost> inner,
+        Func<NativeHost, IHost>? inner,
         int width,
         int height)
     {
@@ -331,57 +249,8 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 if (mainTarget.Width == 0u || mainTarget.Height == 0u)
                     mainTarget.Resize(w, h, scaleFactor: 1f);
             }
-            return inner(nativeHost);
+            return inner?.Invoke(nativeHost) ?? nativeHost;
         };
-    }
-
-    private static void SyncWindowSize(NativeAppHost host, string appId, string method, JsonObject p)
-    {
-        if (method == "render.set_window_size")
-        {
-            var win = p["window"] is JsonValue wv && wv.TryGetValue<string>(out var ws) && ws.Length > 0 ? ws : "main";
-            if (TryGetPositiveUint(p["width"], out var w) && TryGetPositiveUint(p["height"], out var h))
-                host.WindowTextures.PresentationTargets(appId).GetOrCreate(win).Resize(w, h, scaleFactor: 1f);
-        }
-        else if (method == "render.create_window")
-        {
-            if (p["id"] is JsonValue idv && idv.TryGetValue<string>(out var id) && id.Length > 0 &&
-                TryGetPositiveUint(p["width"], out var w) && TryGetPositiveUint(p["height"], out var h))
-            {
-                host.WindowTextures.PresentationTargets(appId).GetOrCreate(id).Resize(w, h, scaleFactor: 1f);
-            }
-        }
-    }
-
-    private static void SyncWindowSizeFromRaw(NativeAppHost host, string appId, string rawMessage)
-    {
-        if (!rawMessage.Contains("render.set_window_size", StringComparison.Ordinal) &&
-            !rawMessage.Contains("render.create_window", StringComparison.Ordinal))
-        {
-            return;
-        }
-        try
-        {
-            if (JsonNode.Parse(rawMessage) is not JsonObject req) return;
-            if (req["method"] is not JsonValue mv || !mv.TryGetValue<string>(out var method)) return;
-            if (req["params"] is JsonObject p)
-                SyncWindowSize(host, appId, method, p);
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            // Invalid JSON-RPC messages are validated by the target App's InspectionServer.
-        }
-    }
-
-    private static bool TryGetPositiveUint(JsonNode? node, out uint value)
-    {
-        if (node is JsonValue jv && jv.TryGetValue<double>(out var d) && double.IsFinite(d) && d >= 1.0)
-        {
-            value = (uint)Math.Clamp(Math.Round(d), 1.0, 16384.0);
-            return true;
-        }
-        value = 0u;
-        return false;
     }
 
     private sealed record ResolvedEditorTarget(
@@ -406,30 +275,5 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
 
         var root = Path.GetFullPath(given);
         return new ResolvedEditorTarget(root, CliProjectSession.ProjectFiles(root), NotAProject: null, UseSession: true);
-    }
-
-    private static async Task WriteServingInfoAsync(TextWriter stderr, string message, string url)
-    {
-        var record = new JsonObject
-        {
-            ["level"] = "info",
-            ["source"] = "cli",
-            ["msg"] = $"{message} {url}",
-            ["url"] = url,
-        };
-        await stderr.WriteLineAsync(JsonUtil.ToCompactJson(record)).ConfigureAwait(false);
-        await stderr.FlushAsync().ConfigureAwait(false);
-    }
-
-    private static async Task WaitForCancellationOrCloseAsync(Task closed, CancellationToken ct)
-    {
-        if (!ct.CanBeCanceled)
-        {
-            await closed.ConfigureAwait(false);
-            return;
-        }
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var reg = ct.Register(static s => ((TaskCompletionSource)s!).TrySetResult(), tcs);
-        await Task.WhenAny(closed, tcs.Task).ConfigureAwait(false);
     }
 }

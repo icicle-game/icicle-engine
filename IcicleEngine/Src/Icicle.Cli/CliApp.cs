@@ -41,7 +41,7 @@ public sealed record CliAppOptions
     public IReadOnlyList<PluginRef>? RuntimePlugins { get; init; }
     /// <summary>Override offline asset plugins injected into <c>bake</c>, <c>ids</c>, and <c>publish</c>.</summary>
     public IReadOnlyList<PluginRef>? OfflineAssetPlugins { get; init; }
-    /// <summary>Override host wrapper (defaults to <see cref="NativeRenderHostAdapter.Wrap"/>).</summary>
+    /// <summary>Optional override host wrapper; defaults to passing <see cref="NativeHost"/> directly.</summary>
     public Func<NativeHost, IHost>? WrapHost { get; init; }
 }
 
@@ -209,7 +209,7 @@ public static class CliApp
             var runOpts = parsed.Options with
             {
                 ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-                WrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap,
+                WrapHost = opts.WrapHost,
                 Gpu = opts.Gpu,
                 Log = logWriter ?? io.Stderr,
             };
@@ -244,7 +244,7 @@ public static class CliApp
         var launch = parsed.App with
         {
             ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-            WrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap,
+            WrapHost = opts.WrapHost,
             Gpu = opts.Gpu,
         };
 
@@ -255,12 +255,6 @@ public static class CliApp
             Paused = true,
             OnAppsChanged = () => httpServer?.AppsChanged(),
         }, ct).ConfigureAwait(false);
-
-        if (parsed.App.Baked && appHost.Project is { Baked: false })
-        {
-            throw Launch.UsageError(
-                $"Project \"{appHost.Project.Root}\" has no packaged content (missing {AssetManifest.ManifestRelativePath}).");
-        }
 
         if (parsed.Http is not null)
         {
@@ -439,7 +433,7 @@ public static class CliApp
         var a = bag.Positionals[0];
         var b = bag.Positionals[1];
         var extraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default;
-        var wrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap;
+        var wrapHost = opts.WrapHost;
 
         if (Directory.Exists(a) && Directory.Exists(b))
             return await DiffDirectoriesAsync(a, b, extraPlugins, wrapHost, io, ct).ConfigureAwait(false);
@@ -461,7 +455,7 @@ public static class CliApp
         string dirA,
         string dirB,
         IReadOnlyList<PluginRef> extraPlugins,
-        Func<NativeHost, IHost> wrapHost,
+        Func<NativeHost, IHost>? wrapHost,
         CliIo io,
         CancellationToken ct)
     {
@@ -742,7 +736,7 @@ public static class CliApp
             throw Launch.UsageError("Name the new Project's directory, as in `icicle new my-game`.");
 
         var template = bag.GetString("template", "3d")!;
-        var roots = opts.TemplateRoots ?? DefaultTemplateRoots(opts.RepoRoot);
+        var roots = opts.TemplateRoots ?? CliProjectSession.DefaultTemplateRoots(opts.RepoRoot);
         var offered = opts.OfferedTemplates ?? Launch.ProjectTemplates;
 
         var discovered = ProjectTemplateCopier.ListProjectTemplates(roots);
@@ -783,7 +777,7 @@ public static class CliApp
         var launch = parsed.App with
         {
             ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-            WrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap,
+            WrapHost = opts.WrapHost,
             Gpu = opts.Gpu,
         };
 
@@ -859,17 +853,7 @@ public static class CliApp
         return ts;
     }
 
-    private static IReadOnlyList<string> DefaultTemplateRoots(string? repoRootOverride)
-    {
-        var root = repoRootOverride ?? Publish.FindRepoRoot();
-        if (root is null) return [];
-        return
-        [
-            Path.Combine(root, "Templates"),
-        ];
-    }
-
-    private static async Task WriteServingInfoAsync(TextWriter stderr, string message, string url)
+    internal static async Task WriteServingInfoAsync(TextWriter stderr, string message, string url)
     {
         var record = new JsonObject
         {
@@ -882,7 +866,7 @@ public static class CliApp
         await stderr.FlushAsync().ConfigureAwait(false);
     }
 
-    private static async Task WaitForCancellationOrCloseAsync(Task closed, CancellationToken ct)
+    internal static async Task WaitForCancellationOrCloseAsync(Task closed, CancellationToken ct)
     {
         if (!ct.CanBeCanceled)
         {

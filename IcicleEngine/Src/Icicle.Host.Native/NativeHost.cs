@@ -30,24 +30,18 @@ public sealed record NativeHostOptions
     public double? TimeOrigin { get; init; }
     public Func<Task<IGpuDevice>>? GpuDevice { get; init; }
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; init; }
-    public IWindowTextures? WindowTextures { get; init; }
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; init; }
     public INativeUpscaler? Upscaler { get; init; }
 }
 
-/// <summary>Read-only lookup for offscreen Window Textures shared across Apps on one GPU device.</summary>
-public interface IWindowTextures
-{
-    IGpuTexture? Get(string appId, string window);
-}
-
-/// <summary>Native .NET <see cref="IHost"/> backed by Vulkan WebGPU and shared-memory threads.</summary>
-public sealed class NativeHost : IHost
+/// <summary>Native .NET <see cref="IRenderHost"/> backed by Vulkan WebGPU and shared-memory threads.</summary>
+public sealed class NativeHost : IRenderHost
 {
     private readonly long _startTicks = Stopwatch.GetTimestamp();
     private readonly Func<double>? _clock;
     private readonly string? _root;
     private readonly bool _customFiles;
+    private readonly Func<string, Icicle.Render.Extract.RgbaImage, Task>? _renderWriteImageAsync;
 
     public NativeHost(NativeHostOptions? options = null)
     {
@@ -69,9 +63,16 @@ public sealed class NativeHost : IHost
         TimeOrigin = opts.TimeOrigin;
         GpuDevice = opts.GpuDevice;
         PresentationTargets = opts.PresentationTargets;
-        WindowTextures = opts.WindowTextures;
         FontFallback = opts.FontFallback;
         Upscaler = opts.Upscaler;
+        _renderWriteImageAsync = Files is null
+            ? null
+            : (path, image) => WriteImageAsync(path, new RgbaImage(image.Width, image.Height, image.Pixels));
+        FallbackFontAsync = FontFallback is null
+            ? null
+            : text => !string.IsNullOrEmpty(text) && Rune.DecodeFromUtf16(text, out var rune, out _) == System.Buffers.OperationStatus.Done
+                ? FontFallback((uint)rune.Value)
+                : Task.FromResult<HostFontFile?>(null);
     }
 
     public string Name { get; }
@@ -87,10 +88,12 @@ public sealed class NativeHost : IHost
     public IHostAudio? Audio { get; }
     public IHostStorage? Storage { get; }
     public Func<Task<IGpuDevice>>? GpuDevice { get; }
+    public Func<Task<IGpuDevice>>? SharedDeviceFactory => GpuDevice;
     public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets { get; }
-    public IWindowTextures? WindowTextures { get; }
     public Func<uint, Task<HostFontFile?>>? FontFallback { get; }
+    public Func<string, Task<HostFontFile?>>? FallbackFontAsync { get; }
     public INativeUpscaler? Upscaler { get; }
+    Func<string, Icicle.Render.Extract.RgbaImage, Task>? IRenderHost.WriteImageAsync => _renderWriteImageAsync;
 
     public double? Now() =>
         _clock is not null
@@ -109,47 +112,6 @@ public sealed class NativeHost : IHost
             throw new IcicleError(IcicleErrorCodes.BadState, "The Native Host has no Files root configured.");
         return Files.WriteAsync(path, NativePng.Encode(image), cancellationToken);
     }
-}
-
-/// <summary>Shared <see cref="IRenderHost"/> adapter wrapping a <see cref="NativeHost"/> with cached image/font callbacks and native upscaler forwarding.</summary>
-public sealed class NativeRenderHostAdapter : IRenderHost
-{
-    private readonly NativeHost _inner;
-
-    public NativeRenderHostAdapter(NativeHost inner)
-    {
-        ArgumentNullException.ThrowIfNull(inner);
-        _inner = inner;
-        WriteImageAsync = inner.Files is null
-            ? null
-            : (path, image) => inner.WriteImageAsync(path, new RgbaImage(image.Width, image.Height, image.Pixels));
-        FallbackFontAsync = inner.FontFallback is null
-            ? null
-            : text => !string.IsNullOrEmpty(text) && Rune.DecodeFromUtf16(text, out var rune, out _) == System.Buffers.OperationStatus.Done
-                ? inner.FontFallback((uint)rune.Value)
-                : Task.FromResult<HostFontFile?>(null);
-    }
-
-    public static IHost Wrap(NativeHost host) => new NativeRenderHostAdapter(host);
-
-    public string? Name => _inner.Name;
-    public bool SharedMemory => _inner.SharedMemory;
-    public bool Threads => _inner.Threads;
-    public bool CanBlock => _inner.CanBlock;
-    public int CoreBudget => _inner.CoreBudget;
-    public double? Now() => _inner.Now();
-    public double? TimeOrigin => _inner.TimeOrigin;
-    public IHostFiles? Files => _inner.Files;
-    public bool AssignIds => _inner.AssignIds;
-    public IHostInput? Input => _inner.Input;
-    public IHostAudio? Audio => _inner.Audio;
-    public IHostStorage? Storage => _inner.Storage;
-    public Func<Task<IGpuDevice>>? SharedDeviceFactory => _inner.GpuDevice;
-    public string GpuBackend => _inner.GpuBackend;
-    public IReadOnlyDictionary<string, IPresentationTarget>? PresentationTargets => _inner.PresentationTargets;
-    public Func<string, Icicle.Render.Extract.RgbaImage, Task>? WriteImageAsync { get; }
-    public Func<string, Task<HostFontFile?>>? FallbackFontAsync { get; }
-    public INativeUpscaler? Upscaler => _inner.Upscaler;
 }
 
 /// <summary>Process-wide cache for native Vulkan <see cref="INativeGpu"/> instances by adapter preference.</summary>
@@ -243,8 +205,6 @@ public static class SharedGpuDevice
             }
         };
     }
-
-    public static Func<Task<IGpuDevice>> CreateSharedGpuDevice(IGpu gpu) => Create(gpu);
 }
 
 /// <summary>Offscreen <see cref="IPresentationTarget"/> holding a shared <c>rgba8unorm</c> texture.</summary>
@@ -271,6 +231,12 @@ public sealed class WindowTextureTarget : IPresentationTarget
         {
             lock (_gate) return _texture;
         }
+    }
+
+    public void RequestResize(uint width, uint height)
+    {
+        if (width == 0u || height == 0u) return;
+        Resize(width, height, scaleFactor: 0f);
     }
 
     public void Resize(uint width, uint height, float scaleFactor = 1f)
@@ -418,7 +384,7 @@ public sealed class OnDemandTargets : IReadOnlyDictionary<string, IPresentationT
 }
 
 /// <summary>Manages shared offscreen Window Textures across hosted Apps on one GPU device.</summary>
-public sealed class WindowTextures : IWindowTextures
+public sealed class WindowTextures
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<string, OnDemandTargets> _apps = new(StringComparer.Ordinal);

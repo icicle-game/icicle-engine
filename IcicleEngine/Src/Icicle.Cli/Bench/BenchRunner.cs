@@ -818,10 +818,10 @@ public static class BenchRunner
             return await WriteListAsync(io, opts, ct).ConfigureAwait(false);
 
         var tier = BenchTierExtensions.Parse(bag.GetString("tier"));
-        var warmup = ParseOptionalNonNegative("warmup", bag.GetString("warmup"));
-        var iterations = ParseOptionalPositive("iterations", bag.GetString("iterations"));
-        var frames = ParseOptionalPositive("frames", bag.GetString("frames"));
-        var dt = ParseOptionalPositiveDouble("dt", bag.GetString("dt")) ?? (1.0 / 60.0);
+        var warmup = Launch.WholeInt32("warmup", bag.GetString("warmup"));
+        var iterations = ParsePositiveInt32("iterations", bag.GetString("iterations"));
+        var frames = ParsePositiveInt32("frames", bag.GetString("frames"));
+        var dt = Launch.PositiveSeconds("dt", bag.GetString("dt")) ?? (1.0 / 60.0);
         var passTiming = bag.GetBool("pass-timing");
         var gpuSync = bag.GetBool("gpu-sync");
         var outPath = bag.GetString("out");
@@ -838,32 +838,12 @@ public static class BenchRunner
                 "Specify a Project/Game path, --suite <name|all>, --templates <slug|all>, or --list.");
         }
 
-        var adapterRaw = bag.GetString("adapter");
-        var adapter = adapterRaw?.ToLowerInvariant() switch
-        {
-            null or "" or "software" => GpuAdapterPreference.Software,
-            "hardware" => GpuAdapterPreference.Hardware,
-            _ => throw Launch.UsageError($"Invalid --adapter \"{adapterRaw}\": expected software or hardware."),
-        };
-
-        var threads = ParseOptionalPositive("threads", bag.GetString("threads"));
-        var execRaw = bag.GetString("executor");
-        var execMode = execRaw?.ToLowerInvariant() switch
-        {
-            null or "" or "auto" => threads is > 1 ? ExecutorMode.Parallel : ExecutorMode.Auto,
-            "single" => ExecutorMode.Single,
-            "parallel" => ExecutorMode.Parallel,
-            _ => throw Launch.UsageError($"Invalid --executor \"{execRaw}\": expected auto, single or parallel."),
-        };
-
-        var seed = ParseOptionalUInt("seed", bag.GetString("seed")) ?? 0u;
-        var modeRaw = bag.GetString("mode");
-        var appMode = modeRaw?.ToLowerInvariant() switch
-        {
-            null or "" or "play" => AppMode.Play,
-            "edit" => AppMode.Edit,
-            _ => throw Launch.UsageError($"Invalid --mode \"{modeRaw}\": expected edit or play."),
-        };
+        var appFlags = Launch.ParseAppFlags(bag);
+        var adapter = appFlags.Adapter ?? GpuAdapterPreference.Software;
+        var threads = appFlags.Threads;
+        var execMode = appFlags.ExecutorMode ?? ExecutorMode.Auto;
+        var seed = appFlags.Seed ?? 0u;
+        var appMode = appFlags.Mode ?? AppMode.Play;
 
         var results = new List<BenchCaseResult>();
         string? gpuVendor = null;
@@ -919,19 +899,19 @@ public static class BenchRunner
             var runOpts = new RunOptions
             {
                 GamePath = path,
-                ScenePath = bag.GetString("scene"),
-                AssetsDir = bag.GetString("assets"),
+                ScenePath = appFlags.ScenePath,
+                AssetsDir = appFlags.AssetsDir,
                 Mode = appMode,
-                Without = bag.GetList("without"),
-                Configure = ParseConfigure(bag.GetList("config")),
+                Without = appFlags.Without,
+                Configure = appFlags.Configure,
                 ExecutorMode = execMode,
                 Threads = threads,
                 Seed = seed,
                 GpuAdapter = adapter,
-                Baked = bag.GetBool("baked") ? true : null,
+                Baked = appFlags.Baked ? true : null,
                 Dt = dt,
                 ExtraPlugins = opts.RuntimePlugins ?? CliEnginePlugins.Default,
-                WrapHost = opts.WrapHost ?? NativeRenderHostAdapter.Wrap,
+                WrapHost = opts.WrapHost,
                 Gpu = opts.Gpu,
             };
 
@@ -1079,8 +1059,8 @@ public static class BenchRunner
         bool gpuSync,
         CancellationToken ct)
     {
-        var (app, rev, _) = await HeadlessRunner.StartHeadlessAppAsync(runOpts, ct).ConfigureAwait(false);
-        try
+        await using var started = await HeadlessRunner.StartHeadlessAppAsync(runOpts, ct).ConfigureAwait(false);
+        var app = started.App;
         {
             var client = new ProtocolClient(
                 (app.Inspection ?? new InspectionServer(app)).CreateHandler(new InspectionServeOptions(ReadOnly: false)));
@@ -1177,11 +1157,6 @@ public static class BenchRunner
                 Notes: appliedTierNote);
 
             return (result, devInfo);
-        }
-        finally
-        {
-            await app.DisposeAsync().ConfigureAwait(false);
-            rev?.Unload();
         }
     }
 
@@ -1378,69 +1353,11 @@ public static class BenchRunner
         }
     }
 
-    private static int? ParseOptionalNonNegative(string name, string? raw)
+    private static int? ParsePositiveInt32(string name, string? raw)
     {
-        if (string.IsNullOrEmpty(raw)) return null;
-        if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) || v < 0)
-            throw Launch.UsageError($"--{name} must be a non-negative integer.");
-        return v;
-    }
-
-    private static int? ParseOptionalPositive(string name, string? raw)
-    {
-        if (string.IsNullOrEmpty(raw)) return null;
-        if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) || v <= 0)
-            throw Launch.UsageError($"--{name} must be a positive integer.");
-        return v;
-    }
-
-    private static uint? ParseOptionalUInt(string name, string? raw)
-    {
-        if (string.IsNullOrEmpty(raw)) return null;
-        if (!uint.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v))
-            throw Launch.UsageError($"--{name} must be a non-negative 32-bit integer.");
-        return v;
-    }
-
-    private static double? ParseOptionalPositiveDouble(string name, string? raw)
-    {
-        if (string.IsNullOrEmpty(raw)) return null;
-        var slash = raw.IndexOf('/');
-        if (slash > 0 &&
-            double.TryParse(raw[..slash], NumberStyles.Float, CultureInfo.InvariantCulture, out var num) &&
-            double.TryParse(raw[(slash + 1)..], NumberStyles.Float, CultureInfo.InvariantCulture, out var den) &&
-            den > 0.0 && num > 0.0 && double.IsFinite(num / den))
-        {
-            return num / den;
-        }
-        if (!double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) || v <= 0.0 || !double.IsFinite(v))
-            throw Launch.UsageError($"--{name} must be a positive number or fraction.");
-        return v;
-    }
-
-    private static IReadOnlyDictionary<string, JsonObject>? ParseConfigure(IReadOnlyList<string>? items)
-    {
-        if (items is not { Count: > 0 }) return null;
-        var map = new Dictionary<string, JsonObject>(StringComparer.Ordinal);
-        foreach (var item in items)
-        {
-            var eq = item.IndexOf('=');
-            if (eq <= 0)
-                throw Launch.UsageError($"Invalid --config \"{item}\": expected <plugin>=<JSON object>.");
-            var plugin = item[..eq].Trim();
-            JsonNode? parsedNode;
-            try
-            {
-                parsedNode = JsonNode.Parse(item[(eq + 1)..]);
-            }
-            catch (JsonException ex)
-            {
-                throw Launch.UsageError($"Invalid --config \"{item}\": {ex.Message}");
-            }
-            var parsed = parsedNode as JsonObject
-                ?? throw Launch.UsageError($"Invalid --config \"{item}\": value must be a JSON object.");
-            map[plugin] = parsed;
-        }
-        return map;
+        var value = Launch.WholeInt32(name, raw);
+        if (value == 0)
+            throw Launch.UsageError($"--{name} must be at least 1.");
+        return value;
     }
 }

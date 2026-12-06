@@ -105,14 +105,12 @@ public static class GameLoader
         }
     }
 
-    /// <summary>Resolves a Scene path (absolute or Project-relative) to its source or baked file path.</summary>
+    /// <summary>Resolves a source Scene path (absolute or Project-relative) under the Project root.</summary>
     public static string SceneFileOf(OpenedProject project, string path)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentException.ThrowIfNullOrEmpty(path);
-        var resolved = Path.GetFullPath(path, project.Root);
-        var rel = Path.GetRelativePath(project.Root, resolved).Replace('\\', '/');
-        return Path.GetFullPath(project.SceneFile(rel), project.Root);
+        return Path.GetFullPath(path, project.Root);
     }
 
     /// <summary>
@@ -181,6 +179,18 @@ public static class GameLoader
             files.TryAdd(entryFull, CodeRevisionTracker.StampOf(entryFull));
         }
         return files;
+    }
+
+    /// <summary>Collects sorted <c>.cs</c> source files under <paramref name="codeDir"/>, skipping hidden, <c>bin</c>, and <c>obj</c> directories.</summary>
+    public static IReadOnlyList<string> CollectCSharpSources(string codeDir)
+    {
+        if (string.IsNullOrEmpty(codeDir) || !Directory.Exists(codeDir))
+            return [];
+        var files = new Dictionary<string, string>(StringComparer.Ordinal);
+        WalkCsFiles(codeDir, files);
+        var list = files.Keys.ToList();
+        list.Sort(StringComparer.Ordinal);
+        return list;
     }
 
     private static void WalkCsFiles(string dir, Dictionary<string, string> files)
@@ -362,7 +372,8 @@ public static class RoslynGameLoader
     }
 
     private static bool IsAccessibleMember(SyntaxTokenList mods) =>
-        HasModifier(mods, SyntaxKind.PublicKeyword) || HasModifier(mods, SyntaxKind.InternalKeyword);
+        !HasModifier(mods, SyntaxKind.PrivateKeyword) &&
+        (HasModifier(mods, SyntaxKind.PublicKeyword) || HasModifier(mods, SyntaxKind.InternalKeyword));
 
     private static bool HasModifier(SyntaxTokenList mods, SyntaxKind kind)
     {
@@ -669,7 +680,7 @@ public static class RoslynGameLoader
 
         foreach (var type in assembly.GetTypes())
         {
-            if (type.IsGenericTypeDefinition || type.IsNestedPrivate)
+            if (type.IsGenericTypeDefinition || !SplitGameLoader.IsSameAssemblyAccessibleType(type))
                 continue;
 
             var nameMatch = !string.IsNullOrEmpty(entryStem) &&
@@ -678,7 +689,9 @@ public static class RoslynGameLoader
             var basePrio = nameMatch ? 0 : 10;
 
             var createMethod = type.GetMethod("CreatePlugin", staticFlags, binder: null, Type.EmptyTypes, null);
-            if (createMethod is not null && typeof(IPlugin).IsAssignableFrom(createMethod.ReturnType))
+            if (createMethod is not null &&
+                SplitGameLoader.IsSameAssemblyAccessible(createMethod) &&
+                typeof(IPlugin).IsAssignableFrom(createMethod.ReturnType))
             {
                 candidates.Add((type, basePrio + 0, () =>
                     (IPlugin)(createMethod.Invoke(null, null)
@@ -687,7 +700,9 @@ public static class RoslynGameLoader
             }
 
             var defaultProp = type.GetProperty("Default", staticFlags);
-            if (defaultProp is not null && defaultProp.GetMethod is not null &&
+            if (defaultProp is { GetMethod: { } getter } &&
+                SplitGameLoader.IsSameAssemblyAccessible(getter) &&
+                getter.GetParameters().Length == 0 &&
                 typeof(IPlugin).IsAssignableFrom(defaultProp.PropertyType))
             {
                 candidates.Add((type, basePrio + 1, () =>
@@ -697,7 +712,9 @@ public static class RoslynGameLoader
             }
 
             var defaultField = type.GetField("Default", staticFlags);
-            if (defaultField is not null && typeof(IPlugin).IsAssignableFrom(defaultField.FieldType))
+            if (defaultField is not null &&
+                SplitGameLoader.IsSameAssemblyAccessible(defaultField) &&
+                typeof(IPlugin).IsAssignableFrom(defaultField.FieldType))
             {
                 candidates.Add((type, basePrio + 1, () =>
                     (IPlugin)(defaultField.GetValue(null)
@@ -712,7 +729,7 @@ public static class RoslynGameLoader
                     binder: null,
                     Type.EmptyTypes,
                     null);
-                if (ctor is not null)
+                if (ctor is not null && SplitGameLoader.IsSameAssemblyAccessible(ctor))
                 {
                     candidates.Add((type, basePrio + 2, () => (IPlugin)ctor.Invoke(null)));
                 }

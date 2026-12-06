@@ -280,5 +280,7 @@ public interface IPresentationTarget
     void Unconfigure();
     IGpuTexture GetCurrentTexture();
     IGpuTexture? TryGetCurrentTexture() => Width == 0u || Height == 0u ? null : GetCurrentTexture();
+    /// <summary>Resizes offscreen presentation targets when a Window changes size; swapchain targets leave sizing to the OS window.</summary>
+    void RequestResize(uint width, uint height) { }
     void Present();
 }

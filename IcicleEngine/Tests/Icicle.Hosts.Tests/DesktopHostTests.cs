@@ -668,6 +668,110 @@ public sealed class DesktopHostTests
         Assert.Equal(["game", "editor", "game", "editor", "game", "editor"], order);
     }
 
+    [Fact]
+    public async Task DesktopDriver_HeadlessRun_AppliesUpscaleQualityAndSharpnessWhenEnabled()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+
+        var ran = 0;
+        var hadRv = false;
+        Icicle.Render.UpscalingSettings? seen = null;
+        var capture = new PluginDefinition(
+            "test.upscale.capture",
+            build: (app, _) => app.AddSystems(
+                CoreSchedules.Update,
+                [
+                    SystemDefinition.Define(
+                        "test.upscale.read",
+                        ctx =>
+                        {
+                            ran++;
+                            var rv = ctx.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(
+                                Icicle.Render.Extract.RenderViews.Resource);
+                            hadRv = rv is not null;
+                            seen = rv?.UpscalingSetting("main");
+                        },
+                        paramsMap: new() { ["world"] = SystemParam.World() }),
+                ]));
+
+        var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs
+                {
+                    GamePlugin = capture,
+                    ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                    GpuAdapter = GpuAdapterPreference.Software,
+                },
+                Window = new DesktopWindowOptions { Title = "Upscale Test", Width = 160, Height = 100, Headless = true },
+                FixedDt = 1.0 / 60.0,
+                Upscaler = "wgsl-fsr",
+                WatchCode = false,
+            },
+            UpscaleQuality = UpscaleQuality.Balanced,
+            UpscaleSharpness = 0.25,
+            MaxFrames = 1,
+        });
+
+        Assert.True(result.Ok);
+        Assert.True(ran > 0, $"Expected Update to run, ran={ran}");
+        Assert.True(hadRv, "Expected RenderViews resource");
+        Assert.NotNull(seen);
+        Assert.Equal("wgsl-fsr", seen!.Backend);
+        Assert.Equal(UpscaleQuality.Balanced, seen.Quality);
+        Assert.Equal(0.25f, seen.Sharpness, precision: 3);
+
+        seen = new Icicle.Render.UpscalingSettings("sentinel", UpscaleQuality.Quality, 0.5f);
+        await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs
+                {
+                    GamePlugin = capture,
+                    ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                    GpuAdapter = GpuAdapterPreference.Software,
+                },
+                Window = new DesktopWindowOptions { Title = "Upscale Off Test", Width = 160, Height = 100, Headless = true },
+                FixedDt = 1.0 / 60.0,
+                Upscaler = "none",
+                WatchCode = false,
+            },
+            UpscaleQuality = UpscaleQuality.Performance,
+            UpscaleSharpness = 0.9,
+            MaxFrames = 1,
+        });
+
+        Assert.Null(seen);
+
+        // Skipping RenderPlugin with UpscaleQuality/UpscaleSharpness set must not throw.
+        var noRenderResult = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs
+                {
+                    GamePlugin = new PluginDefinition("test.upscale.norender"),
+                    GpuAdapter = GpuAdapterPreference.Software,
+                },
+                Window = new DesktopWindowOptions { Title = "No Render Test", Width = 160, Height = 100, Headless = true },
+                FixedDt = 1.0 / 60.0,
+                Upscaler = "wgsl-fsr",
+                WatchCode = false,
+            },
+            UpscaleQuality = UpscaleQuality.Balanced,
+            UpscaleSharpness = 0.25,
+            MaxFrames = 1,
+        });
+        Assert.True(noRenderResult.Ok);
+    }
+
     private sealed class FakeDesktopAddon : IDesktopNativeAddon
     {
         public PollEventsResult NextPoll { get; set; } = new([], [], [], []);

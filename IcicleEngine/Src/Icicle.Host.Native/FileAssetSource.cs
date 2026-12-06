@@ -10,8 +10,6 @@ public sealed record AssetMount(string Id, string Prefix, string Root);
 /// <summary>Helpers for constructing Project and Baked asset source mounts.</summary>
 public static class AssetMounts
 {
-    public static AssetMount RootMount(string root) => new("icicle.files", string.Empty, root);
-
     public static IReadOnlyList<string> ProjectDirs(ProjectManifest manifest)
     {
         ArgumentNullException.ThrowIfNull(manifest);
@@ -55,21 +53,8 @@ public static class AssetMounts
     }
 
     /// <summary>Root-confined read/write/list <see cref="IHostFiles"/> over <paramref name="root"/>.</summary>
-    public static IHostFiles CreateNativeFiles(string root) => new ReadWriteListHostFiles(root);
-
-    private sealed class ReadWriteListHostFiles(string root) : IHostFiles
-    {
-        private readonly RootFs _fs = new(root, new RootFsOptions(Label: "Project root"));
-
-        public Task<byte[]> ReadAsync(string path, CancellationToken cancellationToken = default) =>
-            _fs.ReadAsync(path, cancellationToken);
-
-        public Task WriteAsync(string path, ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken = default) =>
-            _fs.WriteAsync(path, bytes, cancellationToken);
-
-        public Task<IReadOnlyList<string>> ListAsync(string directory, CancellationToken cancellationToken = default) =>
-            _fs.ListAsync(directory, cancellationToken);
-    }
+    public static IHostFiles CreateNativeFiles(string root) =>
+        new RootFs(root, new RootFsOptions(Label: "Project root"));
 }
 
 /// <summary>Sandboxed filesystem <see cref="IAssetSource"/> backed by <see cref="RootFs"/> and <see cref="AssetIdScanner"/>.</summary>

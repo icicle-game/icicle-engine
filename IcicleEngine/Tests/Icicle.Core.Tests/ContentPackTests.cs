@@ -289,7 +289,9 @@ public sealed class ContentPackTests
             Assets = new Dictionary<string, byte[]>(),
         });
         Assert.Throws<InvalidDataException>(() => ContentPackIndex.Build([p1, p2, dup]));
-        Assert.Throws<InvalidDataException>(() => ContentPackToc.MergeToManifest([p2.Toc, dup.Toc]));
+        Assert.Same(index.MergedManifest, index.MergedManifest);
+        Assert.Equal(3L, index.MergedManifest.Assemblies!["Game.dll"].Bytes);
+        Assert.Null(index.MergedManifest.ToJson()["assemblies"]!["Game.dll"]!["file"]);
     }
 
     [Fact]
@@ -311,7 +313,7 @@ public sealed class ContentPackTests
     }
 
     [Fact]
-    public async Task OpenProjectAsyncUsesPrebuiltManifestWithoutReadingManifestJson()
+    public async Task OpenProjectAsyncUsesPrebuiltManifestAndRejectsLegacyLooseFallback()
     {
         var hashA = new string('a', 64);
         var manifest = new AssetManifest(
@@ -320,37 +322,147 @@ public sealed class ContentPackTests
             new Dictionary<string, string> { ["Assets/hero.png"] = "abcd123456" },
             Assemblies: new Dictionary<string, ContentAssemblyEntry>
             {
-                ["MyGame.Game.dll"] = new(hashA, hashA, 4096),
+                ["MyGame.Game.dll"] = new(hashA, 4096),
             },
             GameEntry: new ContentGameEntry("MyGame.Game.dll", "MyGame.Entry", "CreatePlugin"));
 
-        var parsed = AssetManifest.Parse(manifest.ToJsonString());
-        Assert.Equal("MyGame.Game.dll", parsed.GameEntry!.Assembly);
-        Assert.Equal(4096, parsed.Assemblies!["MyGame.Game.dll"].Bytes);
+        var asmJson = manifest.ToJson()["assemblies"]!["MyGame.Game.dll"]!.AsObject();
+        Assert.Null(asmJson["file"]);
+        Assert.Equal(hashA, asmJson["sha256"]!.GetValue<string>());
+        Assert.Equal(4096L, asmJson["bytes"]!.GetValue<long>());
 
-        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"assemblies":123}"""));
-        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"deleted":"not-array"}"""));
-        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"game":42}"""));
-        Assert.Throws<FormatException>(() => AssetManifest.Parse($"{{\"format\":\"icicle.assetManifest@1\",\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"../evil.dll\":{{\"file\":\"a.bin\",\"sha256\":\"{hashA}\",\"bytes\":10}}}}}}"));
-        Assert.Throws<FormatException>(() => AssetManifest.Parse("""{"format":"icicle.assetManifest@1","assets":{},"ids":{},"assemblies":{"Game.dll":{"file":"a.bin","sha256":"not-hex","bytes":10}}}"""));
-        Assert.Throws<FormatException>(() => AssetManifest.Parse($"{{\"format\":\"icicle.assetManifest@1\",\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"Game.dll\":{{\"file\":\"a.bin\",\"sha256\":\"{hashA}\",\"bytes\":0}}}}}}"));
+        // ContentPackToc.Parse is the single fail-closed parser (rejects non-strings & bad entries).
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{"Assets/a.txt":123},"ids":{}}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"assemblies":123}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"deleted":"not-array"}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"game":42}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse($"{{\"format\":\"icicle.contentPack@2\",\"buildTimestamp\":1,\"entries\":{{\"{hashA}\":{{\"offset\":0,\"length\":10}}}},\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"../evil.dll\":\"{hashA}\"}}}}"));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse("""{"format":"icicle.contentPack@2","buildTimestamp":1,"entries":{},"assets":{},"ids":{},"assemblies":{"Game.dll":"not-hex"}}"""));
+        Assert.Throws<FormatException>(() => ContentPackToc.Parse($"{{\"format\":\"icicle.contentPack@2\",\"buildTimestamp\":1,\"entries\":{{\"{hashA}\":{{\"offset\":0,\"length\":0}}}},\"assets\":{{}},\"ids\":{{}},\"assemblies\":{{\"Game.dll\":\"{hashA}\"}}}}"));
 
+        const string projToml = "format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nstartScene = \"icicle.scene:abcd123456\"\nassets = \"Assets\"\ncode = \"Src\"\n";
         var opened = await ProjectManifestCodec.OpenProjectAsync(
             "/proj",
             path => path == ProjectManifestCodec.FileName
-                ? Task.FromResult("format = \"icicle.project@2\"\ngame = \"icicle.script:Src/Game.cs\"\nstartScene = \"icicle.scene:abcd123456\"\nassets = \"Assets\"\ncode = \"Src\"\n")
+                ? Task.FromResult(projToml)
                 : throw new InvalidOperationException($"Unexpected read: {path}"),
             baked: true,
             readPackedManifest: () => Task.FromResult<AssetManifest?>(manifest));
         Assert.True(opened.Baked);
         Assert.Equal("Assets/hero.png", await opened.GetStartScenePathAsync());
 
-        // Project Manifest errors take precedence over Asset Manifest loading.
+        // Without readPackedManifest, OpenProjectAsync never tries to read loose content/manifest.json.
+        var unbaked = await ProjectManifestCodec.OpenProjectAsync(
+            "/proj",
+            path => path == ProjectManifestCodec.FileName
+                ? Task.FromResult(projToml)
+                : throw new InvalidOperationException($"Unexpected read: {path}"),
+            baked: true);
+        Assert.False(unbaked.Baked);
+
+        // Corrupt pack errors point at content packs (.icpak), not legacy manifest.json.
+        var packErr = await Assert.ThrowsAsync<IcicleError>(() => ProjectManifestCodec.OpenProjectAsync(
+            "/proj",
+            _ => Task.FromResult(projToml),
+            baked: true,
+            readPackedManifest: () => throw new InvalidDataException("corrupt pack")));
+        Assert.DoesNotContain("manifest.json", packErr.Message, StringComparison.Ordinal);
+        Assert.Contains(".icpak", packErr.Message, StringComparison.Ordinal);
+
+        // Project Manifest errors take precedence over pack loading.
         var manifestErr = await Assert.ThrowsAsync<IcicleError>(() => ProjectManifestCodec.OpenProjectAsync(
             "/proj",
             _ => throw new FileNotFoundException("missing project.icicle"),
             baked: true,
             readPackedManifest: () => throw new InvalidDataException("corrupt pack")));
         Assert.Contains("Project Manifest", manifestErr.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ContentPackLayerChecksSliceBoundsAndHostFilesListRejectsTraversal()
+    {
+        using var ms = new MemoryStream();
+        await ContentPack.WriteAsync(ms, new ContentPackWriteRequest
+        {
+            BuildTimestamp = 100L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["Assets/a.txt"] = "hello"u8.ToArray(),
+            },
+        });
+        var layer = ContentPack.ParseFromMemory(ms.ToArray());
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => layer.ReadSliceAsync(new ContentPackSlice(-1, 1)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => layer.ReadSliceAsync(new ContentPackSlice(0, -1)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => layer.ReadSliceAsync(new ContentPackSlice(long.MaxValue, 1)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => layer.ReadSliceAsync(new ContentPackSlice(3, 5)));
+        await Assert.ThrowsAsync<InvalidDataException>(() => layer.ReadSliceAsync(new ContentPackSlice(6, 0)));
+
+        var hostFiles = new ContentPackHostFiles(ContentPackIndex.Build([layer]));
+        Assert.Equal(["Assets/a.txt"], await hostFiles.ListAsync(""));
+        Assert.Equal(["a.txt"], await hostFiles.ListAsync("Assets/"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => hostFiles.ListAsync("../escape"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => hostFiles.ListAsync("Assets/../secret"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => hostFiles.ListAsync("/etc"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => hostFiles.ListAsync(@"Assets\sub"));
+    }
+
+    [Fact]
+    public async Task ContentPackPatchValidatesNamesSelectorsAndComputesSubAssetDeltaInProcess()
+    {
+        Assert.True(ContentPackPatch.IsSafeBundleName("MyGame-1.0"));
+        Assert.False(ContentPackPatch.IsSafeBundleName(""));
+        Assert.False(ContentPackPatch.IsSafeBundleName("."));
+        Assert.False(ContentPackPatch.IsSafeBundleName(".."));
+        Assert.False(ContentPackPatch.IsSafeBundleName("foo..bar"));
+        Assert.False(ContentPackPatch.IsSafeBundleName("a/b"));
+        Assert.False(ContentPackPatch.IsSafeBundleName("a:b"));
+        Assert.False(ContentPackPatch.IsSafeBundleName("a*b"));
+
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Src/Game.cs"], "Src"));
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Src/helper.txt"], "Src"));
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Src/"], "Src"));
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssetSelectors(["Assets/a.glb#mesh"], "Src"));
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseAssemblySelectors(["Game.cs"]));
+        Assert.False(AssetManifest.IsSafeAssemblyName("Game.dll\n"));
+        Assert.Throws<IcicleError>(() => ContentPackPatch.ParseDeleteSelectors(["Src/readme.md"], "Src"));
+
+        var subBytes = "mesh-payload"u8.ToArray();
+        var subSha = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(subBytes));
+        var baseManifest = new AssetManifest(
+            AssetManifest.CurrentFormat,
+            new Dictionary<string, string> { ["Assets/model.glb#mesh"] = subSha },
+            new Dictionary<string, string> { ["Assets/model.glb"] = "idmodel001" });
+
+        // Parent Asset Id removed while sub-asset remains unchanged: tombstone removes old id AND re-emits sub-asset so merged index keeps it without counting it skipped.
+        var delta = ContentPackPatch.ComputeDelta(new ContentPackDeltaInput
+        {
+            BuildTimestamp = 200L,
+            BaseManifest = baseManifest,
+            CurrentAssets = new Dictionary<string, byte[]> { ["Assets/model.glb#mesh"] = subBytes },
+            CurrentIds = new Dictionary<string, string>(),
+            CurrentChunks = new Dictionary<string, byte[]>(),
+        });
+
+        Assert.Contains("Assets/model.glb", delta.WriteRequest.Deleted!);
+        Assert.True(delta.WriteRequest.Assets.ContainsKey("Assets/model.glb#mesh"));
+        Assert.Equal(0, delta.UnchangedSkipped);
+
+        // Round-trip through ContentPackIndex confirms merged index keeps sub-asset and drops removed parent id.
+        using var baseMs = new MemoryStream();
+        await ContentPack.WriteAsync(baseMs, new ContentPackWriteRequest
+        {
+            BuildTimestamp = 100L,
+            Assets = new Dictionary<string, byte[]> { ["Assets/model.glb#mesh"] = subBytes },
+            Ids = new Dictionary<string, string> { ["Assets/model.glb"] = "idmodel001" },
+        });
+        using var patchMs = new MemoryStream();
+        await ContentPack.WriteAsync(patchMs, delta.WriteRequest);
+        var merged = ContentPackIndex.Build([
+            ContentPack.ParseFromMemory(baseMs.ToArray()),
+            ContentPack.ParseFromMemory(patchMs.ToArray()),
+        ]);
+        Assert.True(merged.ContainsAsset("Assets/model.glb#mesh"));
+        Assert.False(merged.Ids.ContainsKey("Assets/model.glb"));
     }
 }

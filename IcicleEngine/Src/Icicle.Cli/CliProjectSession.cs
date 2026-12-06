@@ -77,7 +77,7 @@ public sealed class CliProjectSession : IProjectSession
     }
 
     /// <summary>Binds a project's per-project Editor files under <c>&lt;root&gt;/.icicle/editor/</c>.</summary>
-    public static EditorOpenedProject ProjectFiles(string root)
+    public static EditorOpenedProject ProjectFiles(string root, string? codeDir = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(root);
         return new EditorOpenedProject(
@@ -86,7 +86,8 @@ public sealed class CliProjectSession : IProjectSession
             Hierarchy: new ProjectFileLayoutStore(new ProjectEditorFile(root, "hierarchy.toml")),
             VfxGraph: new ProjectFileLayoutStore(new ProjectEditorFile(root, "vfx-graph.toml")),
             Assets: new ProjectFileLayoutStore(new ProjectEditorFile(root, "assets.toml")),
-            Recovery: new ProjectFileRecoveryStore(new ProjectEditorFile(root, "recovery.json")));
+            Recovery: new ProjectFileRecoveryStore(new ProjectEditorFile(root, "recovery.json")),
+            CodeDir: codeDir);
     }
 
     /// <summary>Returns a read-only <c>hierarchy.toml</c> store so headless shots never write into a Project.</summary>
@@ -122,31 +123,8 @@ public sealed class CliProjectSession : IProjectSession
     {
         ArgumentException.ThrowIfNullOrEmpty(dir);
         var root = Path.GetFullPath(Expand(dir));
-        var before = _host.Project?.Root;
-        try
-        {
-            await _host.OpenProjectAsync(root).ConfigureAwait(false);
-        }
-        catch
-        {
-            if (!string.Equals(_host.Project?.Root, before, StringComparison.Ordinal))
-            {
-                try
-                {
-                    if (before is not null)
-                        await _host.OpenProjectAsync(before).ConfigureAwait(false);
-                    else
-                        await _host.CloseProjectAsync().ConfigureAwait(false);
-                }
-                catch
-                {
-                    try { await _host.CloseProjectAsync().ConfigureAwait(false); }
-                    catch { /* Best-effort rollback on failed open. */ }
-                }
-            }
-            throw;
-        }
-        return ProjectFiles(root);
+        await _host.OpenProjectAsync(root).ConfigureAwait(false);
+        return ProjectFiles(root, _host.Project?.Manifest.CodeDir);
     }
 
     public async Task<string?> CreateAsync(NewProject project)

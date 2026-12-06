@@ -279,24 +279,16 @@ public sealed class ContentPackStoreTests : IDisposable
                 await Assert.ThrowsAsync<NotFoundError>(() => ctx.Host.Files!.ReadAsync("Assets/gone.txt", ct));
             });
 
-        var (app, rev, _) = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        await using var started = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
         {
             GamePath = projDir,
             GamePlugin = game,
             Baked = true,
         }, CancellationToken.None);
-        try
-        {
-            Assert.True(isPackHostFiles);
-            Assert.Equal(["data.txt"], listed);
-            Assert.Equal("new-value", fromHostFiles);
-            Assert.Equal("new-value", fromAssets);
-        }
-        finally
-        {
-            await app.DisposeAsync();
-            rev?.Unload();
-        }
+        Assert.True(isPackHostFiles);
+        Assert.Equal(["data.txt"], listed);
+        Assert.Equal("new-value", fromHostFiles);
+        Assert.Equal("new-value", fromAssets);
     }
 
     [Fact]
@@ -335,19 +327,29 @@ public sealed class ContentPackStoreTests : IDisposable
         Assert.IsType<ContentPackHostFiles>(canceledFiles);
         await Assert.ThrowsAsync<ObjectDisposedException>(() => canceledFiles!.ReadAsync("Assets/data.txt"));
 
-        // 2. Excluding icicle.content via Without must not attach or leak ContentPackHostFiles.
+        // 2. Excluding icicle.content via Without must not attach or leak ContentPackHostFiles or OS file handles.
         IHostFiles? excludedFiles = null;
-        var (excludedApp, excludedRev, _) = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        await using (var excluded = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
         {
             GamePath = projDir,
             GamePlugin = new PluginDefinition("test.noop"),
             Baked = true,
             Without = [ContentDirectoryPlugin.PluginName],
             WrapHost = h => { excludedFiles = h.Files; return h; },
-        }, CancellationToken.None);
-        await excludedApp.DisposeAsync();
-        excludedRev?.Unload();
-        Assert.IsNotType<ContentPackHostFiles>(excludedFiles);
+        }, CancellationToken.None))
+        {
+            Assert.IsNotType<ContentPackHostFiles>(excludedFiles);
+        }
+        if (OperatingSystem.IsLinux() && Directory.Exists("/proc/self/fd"))
+        {
+            var packFile = Path.GetFullPath(Path.Combine(contentDir, "base-1000.icpak"));
+            var leaked = Directory.EnumerateFileSystemEntries("/proc/self/fd").Any(fd =>
+            {
+                try { return string.Equals(File.ResolveLinkTarget(fd, false)?.FullName, packFile, StringComparison.Ordinal); }
+                catch { return false; }
+            });
+            Assert.False(leaked, "SafeFileHandle for base-1000.icpak leaked when icicle.content was excluded.");
+        }
 
         // 3. NativeAppHost switching projects must not carry over an initial custom Files instance.
         var looseProj = Path.Combine(_tempRoot, "lifecycle-loose");
@@ -379,5 +381,190 @@ public sealed class ContentPackStoreTests : IDisposable
         await appHost.OpenProjectAsync(looseProj);
         Assert.NotNull(latestFiles);
         Assert.NotSame(initialFiles, latestFiles);
+    }
+
+    [Fact]
+    public async Task UnifiedNativeLaunchEnforcesBakedWithoutPackagedScenesAndDestroysBorrowedGpu()
+    {
+        // 1. NativeAppHost with Baked = true rejects unbaked source-only Project before loading Game.
+        var looseProj = Path.Combine(_tempRoot, "require-baked-loose");
+        Directory.CreateDirectory(Path.Combine(looseProj, "Assets"));
+        Directory.CreateDirectory(Path.Combine(looseProj, "Src"));
+        await File.WriteAllTextAsync(Path.Combine(looseProj, ProjectManifestCodec.FileName), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            assets = "Assets"
+            code = "Src"
+            """);
+        var bakedErr = await Assert.ThrowsAsync<IcicleError>(() => NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs
+            {
+                GamePath = looseProj,
+                GamePlugin = new PluginDefinition("test.noop"),
+                Baked = true,
+            },
+        }));
+        Assert.Equal(IcicleErrorCodes.InvalidInput, bakedErr.Code);
+        Assert.Contains(".icpak", bakedErr.Message, StringComparison.Ordinal);
+
+        // 2. Baked Project with a packaged Scene only inside .icpak (not on disk).
+        var bakedProj = Path.Combine(_tempRoot, "unified-baked");
+        var contentDir = Path.Combine(bakedProj, AssetManifest.ContentDirName);
+        Directory.CreateDirectory(contentDir);
+        await File.WriteAllTextAsync(Path.Combine(bakedProj, ProjectManifestCodec.FileName), """
+            format = "icicle.project@2"
+            game = "icicle.script:Src/Game.cs"
+            startScene = "icicle.scene:abcd123456"
+            assets = "Assets"
+            code = "Src"
+            """);
+        const string sceneToml = "format = \"icicle.scene@1\"\nentities = []\n";
+        var packPath = Path.Combine(contentDir, "base-2000.icpak");
+        await ContentPackStore.WritePackAtomicAsync(packPath, new ContentPackWriteRequest
+        {
+            BuildTimestamp = 2000L,
+            Assets = new Dictionary<string, byte[]>
+            {
+                ["Assets/main.scene"] = Encoding.UTF8.GetBytes(sceneToml),
+                ["Assets/extra.scene"] = Encoding.UTF8.GetBytes(sceneToml),
+            },
+            Ids = new Dictionary<string, string>
+            {
+                ["Assets/main.scene"] = "abcd123456",
+                ["Assets/extra.scene"] = "abcd234567",
+            },
+        });
+
+        // 3. NativeAppHost respects Without: ["icicle.content"] for Host.Files.
+        IHostFiles? excludedAppHostFiles = null;
+        await using (var excludedHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs
+            {
+                GamePath = bakedProj,
+                GamePlugin = new PluginDefinition("test.noop"),
+                SceneDocument = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["format"] = "icicle.scene@1",
+                    ["entities"] = new System.Text.Json.Nodes.JsonArray(),
+                },
+                Baked = true,
+                Without = [ContentDirectoryPlugin.PluginName],
+                WrapHost = h => { excludedAppHostFiles = h.Files; return h; },
+            },
+        }))
+        {
+            Assert.IsNotType<ContentPackHostFiles>(excludedAppHostFiles);
+        }
+
+        // 4. NativeAppHost host.create_app resolves baked Scene from ContentPackIndex and rejects unknown Scene.
+        await using (var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs
+            {
+                GamePath = bakedProj,
+                GamePlugin = new PluginDefinition("test.noop"),
+                Baked = true,
+            },
+        }))
+        {
+            var client = new Icicle.Core.Protocol.ProtocolClient(host.Connect("main"));
+            var created = await client.CallAsync("host.create_app", new System.Text.Json.Nodes.JsonObject
+            {
+                ["appId"] = "extra",
+                ["mode"] = "play",
+                ["scene"] = "Assets/extra.scene",
+                ["paused"] = true,
+            });
+            Assert.Equal("extra", created?["appId"]?.GetValue<string>());
+
+            await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("host.create_app", new System.Text.Json.Nodes.JsonObject
+            {
+                ["appId"] = "missing",
+                ["mode"] = "play",
+                ["scene"] = "Assets/nope.scene",
+                ["paused"] = true,
+            }));
+
+            // host.project reuses cached baked project without reopening disk .icpak headers.
+            var origPackBytes = await File.ReadAllBytesAsync(packPath);
+            File.Delete(packPath);
+            try
+            {
+                var projInfo = await client.CallAsync("host.project");
+                Assert.True(projInfo?["baked"]?.GetValue<bool>());
+                Assert.Equal("Assets/main.scene", projInfo?["startScene"]?.GetValue<string>());
+            }
+            finally
+            {
+                await File.WriteAllBytesAsync(packPath, origPackBytes);
+            }
+        }
+
+        // 5. HeadlessRunner loads baked Scene given as absolute path (DiffRunsAsync replay shape) AND destroys borrowed IGpuDevice on disposal.
+        var destroyed = 0;
+        var lostTcs = new TaskCompletionSource<Icicle.Gpu.GpuDeviceLostInfo>();
+        var fakeGpu = new NativeHostTests.FakeGpu(() => new NativeHostTests.FakeGpuDevice(lostTcs.Task, () => Interlocked.Increment(ref destroyed)));
+        Func<Task<Icicle.Gpu.IGpuDevice>>? capturedFactory = null;
+        await using (var started = await HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        {
+            GamePath = bakedProj,
+            GamePlugin = new PluginDefinition("test.noop"),
+            Baked = true,
+            ScenePath = Path.Combine(bakedProj, "Assets", "extra.scene"),
+            Gpu = fakeGpu,
+            WrapHost = h => { capturedFactory = h.GpuDevice; return h; },
+        }, CancellationToken.None))
+        {
+            Assert.NotNull(capturedFactory);
+            _ = await capturedFactory!();
+            Assert.Equal(0, Volatile.Read(ref destroyed));
+        }
+        Assert.Equal(1, Volatile.Read(ref destroyed));
+
+        // 6. AssetMounts.CreateNativeFiles returns RootFs directly (no shallow pass-through).
+        Assert.IsType<Icicle.IO.RootFs>(AssetMounts.CreateNativeFiles(bakedProj));
+
+        // 7. NativeAppHost honors explicit Baked = true even when AssetsDir is also passed (consistent with HeadlessRunner).
+        await using (var bakedOverrideHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            WatchCode = false,
+            RequestFrame = static _ => { },
+            Launch = new AppLaunchInputs
+            {
+                GamePath = bakedProj,
+                GamePlugin = new PluginDefinition("test.noop"),
+                AssetsDir = Path.Combine(bakedProj, "Assets"),
+                Baked = true,
+            },
+        }))
+        {
+            Assert.True(bakedOverrideHost.Project!.Baked);
+        }
+
+        // 8. StartHeadlessAppAsync still destroys borrowed IGpuDevice and preserves original abort error when app.DisposeAsync throws.
+        var abortDestroyed = 0;
+        var abortGpu = new NativeHostTests.FakeGpu(() => new NativeHostTests.FakeGpuDevice(lostTcs.Task, () => Interlocked.Increment(ref abortDestroyed)));
+        var badDisposePlugin = new PluginDefinition(
+            "test.bad.dispose",
+            start: async (ctx, _, _) => { _ = await ((Icicle.Render.IRenderHost)ctx.Host).SharedDeviceFactory!(); },
+            dispose: static (_, _) => ValueTask.FromException(new InvalidOperationException("secondary dispose boom")));
+        var abortErr = await Assert.ThrowsAsync<IcicleError>(() => HeadlessRunner.StartHeadlessAppAsync(new RunOptions
+        {
+            GamePath = bakedProj,
+            GamePlugin = badDisposePlugin,
+            Baked = true,
+            ScenePath = "Assets/missing.scene",
+            Gpu = abortGpu,
+        }, CancellationToken.None));
+        Assert.NotEqual("secondary dispose boom", abortErr.Message);
+        Assert.Equal(1, Volatile.Read(ref abortDestroyed));
     }
 }

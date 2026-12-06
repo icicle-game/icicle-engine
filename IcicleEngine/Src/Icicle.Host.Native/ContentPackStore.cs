@@ -18,7 +18,7 @@ public sealed class OpenedContentPack : IDisposable
         _handle = handle;
         Header = header;
         Toc = toc;
-        Layer = new ContentPackLayer(toc, ReadSliceAsync);
+        Layer = new ContentPackLayer(toc, ReadSliceAsync, header.PayloadLength);
     }
 
     public string FilePath { get; }
@@ -62,13 +62,7 @@ public sealed class OpenedContentPack : IDisposable
     public async Task<byte[]> ReadSliceAsync(ContentPackSlice slice, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        if (slice.Offset < 0 || slice.Length < 0)
-            throw new InvalidDataException($"Invalid content pack slice ({slice.Offset}, {slice.Length}).");
-        long sliceEnd;
-        try { sliceEnd = checked(slice.Offset + slice.Length); }
-        catch (OverflowException ex) { throw new InvalidDataException("Content pack slice offset/length overflow.", ex); }
-        if (sliceEnd > Header.PayloadLength)
-            throw new InvalidDataException($"Content pack slice extends past payload length ({sliceEnd} > {Header.PayloadLength}).");
+        ContentPackLayer.ValidateSlice(slice, Header.PayloadLength);
 
         if (slice.Length == 0)
             return [];
@@ -298,8 +292,18 @@ public sealed class OpenedContentBundle : IDisposable
     public long HighestBuildTimestamp => _packSet.HighestBuildTimestamp;
 
     /// <summary>Reads and parses a Scene document directly from the winning pack via <see cref="Index"/>.</summary>
-    public Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default) =>
-        ContentPackStore.ReadSceneFromSourcesAsync(Sources, string.IsNullOrEmpty(sceneAssetPath) ? StartSceneAssetPath : sceneAssetPath, cancellationToken);
+    public async Task<JsonObject?> ReadSceneAsync(string? sceneAssetPath = null, CancellationToken cancellationToken = default)
+    {
+        var path = string.IsNullOrEmpty(sceneAssetPath) ? StartSceneAssetPath : sceneAssetPath;
+        if (string.IsNullOrEmpty(path))
+            return null;
+        var norm = AssetPath.Normalize(path);
+        if (!Sources.Any(s => norm.StartsWith(s.Prefix, StringComparison.Ordinal)))
+            throw new NotFoundError($"No scene \"{path}\".");
+        return await ProjectManifestCodec.ReadSceneRawAsync(
+            norm,
+            async () => Encoding.UTF8.GetString(await Index.ReadAssetAsync(norm, cancellationToken).ConfigureAwait(false))).ConfigureAwait(false);
+    }
 
     /// <summary>Streams and verifies the whole-file CRC-32 of every mounted pack.</summary>
     public Task VerifyAllFilesCrc32Async(CancellationToken cancellationToken = default) =>
@@ -324,7 +328,7 @@ public static class ContentPackStore
         new DirectoryInfo(directory).EnumerateFiles($"*{ContentPack.FileExtension}", SearchOption.TopDirectoryOnly).Any();
 
     /// <summary>Atomically writes an <c>.icpak</c> archive.</summary>
-    public static async Task<(ContentPackHeader Header, ContentPackToc Toc)> WritePackAtomicAsync(
+    public static Task<(ContentPackHeader Header, ContentPackToc Toc)> WritePackAtomicAsync(
         string destFilePath,
         ContentPackWriteRequest request,
         CancellationToken cancellationToken = default)
@@ -337,37 +341,11 @@ public static class ContentPackStore
         if (!ContentPack.IsSafePackFileName(fileName))
             throw new InvalidDataException($"Invalid content pack file name \"{fileName}\".");
 
-        var parent = Path.GetDirectoryName(full);
-        if (!string.IsNullOrEmpty(parent))
-            Directory.CreateDirectory(parent);
-
-        var temp = $"{full}.{Guid.NewGuid():D}.tmp";
-        try
-        {
-            ContentPackHeader header;
-            ContentPackToc toc;
-            await using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 65536, useAsync: true))
-            {
-                (header, toc) = await ContentPack.WriteAsync(fs, request, cancellationToken).ConfigureAwait(false);
-                fs.Flush(flushToDisk: true);
-            }
-
-            File.Move(temp, full, overwrite: true);
-            return (header, toc);
-        }
-        catch
-        {
-            try
-            {
-                if (File.Exists(temp))
-                    File.Delete(temp);
-            }
-            catch
-            {
-                // Preserve original failure.
-            }
-            throw;
-        }
+        return AtomicFile.WriteStreamAsync(
+            full,
+            (fs, ct) => ContentPack.WriteAsync(fs, request, ct),
+            flushToDisk: true,
+            cancellationToken);
     }
 
     /// <summary>Opens a static/AOT published bundle backed by <c>.icpak</c> packs in <c>content/</c>.</summary>
@@ -418,13 +396,12 @@ public static class ContentPackStore
             var sources = packSet.CreateSources(mounts);
             var primarySource = sources.FirstOrDefault(static s => s.Id == ContentDirectoryPlugin.PluginName) ?? sources[0];
             var hostFiles = packSet.CreateHostFiles();
-            var opened = await ProjectManifestCodec.OpenProjectAsync(
+            var opened = ProjectManifestCodec.FromManifest(
                 fullBundle,
-                async path => string.Equals(path, ProjectManifestCodec.FileName, StringComparison.Ordinal)
-                    ? projectText
-                    : Encoding.UTF8.GetString(await bundleFs.ReadAsync(path, cancellationToken).ConfigureAwait(false)),
+                projectManifest,
+                packSet.MergedManifest,
                 baked: true,
-                readPackedManifest: () => Task.FromResult<AssetManifest?>(packSet.MergedManifest)).ConfigureAwait(false);
+                async path => Encoding.UTF8.GetString(await bundleFs.ReadAsync(path, cancellationToken).ConfigureAwait(false)));
             var startScene = await opened.GetStartScenePathAsync().ConfigureAwait(false);
             return new OpenedContentBundle(opened, packSet, game, loadedGame, primarySource, sources, hostFiles, startScene);
         }
@@ -434,30 +411,5 @@ public static class ContentPackStore
             packSet.Dispose();
             throw;
         }
-    }
-
-    internal static async Task<JsonObject?> ReadSceneFromSourcesAsync(
-        IReadOnlyList<LayeredPackAssetSource> sources,
-        string? sceneAssetPath,
-        CancellationToken cancellationToken)
-    {
-        if (string.IsNullOrEmpty(sceneAssetPath))
-            return null;
-        var norm = AssetPath.Normalize(sceneAssetPath);
-        LayeredPackAssetSource? matched = null;
-        foreach (var src in sources)
-        {
-            if (norm.StartsWith(src.Prefix, StringComparison.Ordinal) &&
-                (matched is null || src.Prefix.Length > matched.Prefix.Length))
-            {
-                matched = src;
-            }
-        }
-        if (matched is null)
-            throw new NotFoundError($"No scene \"{sceneAssetPath}\".");
-        var rel = norm[matched.Prefix.Length..];
-        return await ProjectManifestCodec.ReadSceneRawAsync(
-            norm,
-            async () => Encoding.UTF8.GetString(await matched.ReadAsync(rel, cancellationToken).ConfigureAwait(false))).ConfigureAwait(false);
     }
 }
