@@ -101,7 +101,7 @@ public sealed class TexturePages : IDisposable
     private TextureTableEntry? _magenta;
     private int _pagesVersion;
     private int _bindGroupsVersion = -1;
-    private ConditionalWeakTable<IGpuBuffer, BindGroupPair> _bindGroups = new();
+    private readonly ConditionalWeakTable<IGpuBuffer, BindGroupPair> _bindGroups = new();
 
     public int RenderTargetGroup { get; }
     public IGpuBindGroupLayout Layout { get; }
@@ -356,7 +356,7 @@ public sealed class TexturePages : IDisposable
     {
         if (_bindGroupsVersion != _pagesVersion)
         {
-            _bindGroups = new ConditionalWeakTable<IGpuBuffer, BindGroupPair>();
+            DisposeBindGroups();
             _bindGroupsVersion = _pagesVersion;
         }
         var pair = _bindGroups.GetOrCreateValue(table);
@@ -717,8 +717,19 @@ public sealed class TexturePages : IDisposable
             new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = sb.ToString() });
     }
 
+    private void DisposeBindGroups()
+    {
+        foreach (var (_, pair) in _bindGroups)
+        {
+            pair.WithRenderTargets?.Dispose();
+            pair.WithoutRenderTargets?.Dispose();
+        }
+        _bindGroups.Clear();
+    }
+
     public void Dispose()
     {
+        DisposeBindGroups();
         foreach (var p in _pages)
         {
             if (p.Texture is { } pt)

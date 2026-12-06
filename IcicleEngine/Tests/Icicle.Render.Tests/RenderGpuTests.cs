@@ -630,3 +630,140 @@ public sealed class RenderGpuTests
         Assert.True(bounds[3] > 0.6f);
     }
 }
+
+[Collection("RenderLlvmpipeGpu")]
+public sealed class GpuCacheLifetimeTests
+{
+    private sealed class CountingBindGroup(IGpuBindGroup inner, CountingDevice device) : IGpuBindGroup, IGpuUnwrappable
+    {
+        private bool _disposed;
+        public object Inner => inner;
+        public string Label { get => inner.Label; set => inner.Label = value; }
+
+        public void Dispose()
+        {
+            if (!_disposed) device.LiveBindGroups--;
+            _disposed = true;
+            inner.Dispose();
+        }
+    }
+
+    private sealed class CountingDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrappable
+    {
+        public int LiveBindGroups;
+        public object Inner => inner;
+        public string Label { get => inner.Label; set => inner.Label = value; }
+        public IReadOnlySet<string> Features => inner.Features;
+        public GpuLimits Limits => inner.Limits;
+        public GpuAdapterInfo AdapterInfo => inner.AdapterInfo;
+        public IGpuQueue Queue => inner.Queue;
+        public Task<GpuDeviceLostInfo> Lost => inner.Lost;
+        public event Action<GpuError>? UncapturedError
+        {
+            add => inner.UncapturedError += value;
+            remove => inner.UncapturedError -= value;
+        }
+
+        public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => inner.CreateBuffer(descriptor);
+        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => inner.CreateTexture(descriptor);
+        public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => inner.CreateSampler(descriptor);
+        public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => inner.CreateBindGroupLayout(descriptor);
+        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => inner.CreatePipelineLayout(descriptor);
+
+        public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor)
+        {
+            LiveBindGroups++;
+            return new CountingBindGroup(inner.CreateBindGroup(descriptor), this);
+        }
+
+        public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => inner.CreateShaderModule(descriptor);
+        public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipeline(descriptor);
+        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipelineAsync(descriptor);
+        public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipeline(descriptor);
+        public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipelineAsync(descriptor);
+        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => inner.CreateCommandEncoder(descriptor);
+        public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => inner.CreateRenderBundleEncoder(descriptor);
+        public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) => inner.CreateQuerySet(descriptor);
+        public void PushErrorScope(GpuErrorFilter filter) => inner.PushErrorScope(filter);
+        public Task<GpuError?> PopErrorScopeAsync() => inner.PopErrorScopeAsync();
+        public void Destroy() => inner.Destroy();
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task HzbBuilderDisposesBindGroupsOfDestroyedPyramidTextures()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var device = new CountingDevice(native.Device);
+        using var session = GpuSession.CreateBorrowed(device);
+        var hzb = new Icicle.Render.Cull.HzbBuilder(session);
+        await hzb.ReadyAsync();
+
+        var dims = Icicle.Render.Cull.HzbBuilder.ComputeDimensions(64, 64);
+        var depth = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "depth",
+            Size = new GpuExtent3D(64, 64, 1),
+            Format = GpuTextureFormat.Depth32Float,
+            Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.RenderAttachment,
+        });
+        IGpuTexture? previous = null;
+        var liveAfterFirst = 0;
+        for (var frame = 0; frame < 10; frame++)
+        {
+            var dst = session.CreateTexture(new GpuTextureDescriptor
+            {
+                Label = "hzb",
+                Size = new GpuExtent3D(dims.Width, dims.Height, 1),
+                MipLevelCount = dims.MipLevelCount,
+                Format = GpuTextureFormat.R32Float,
+                Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.StorageBinding,
+            });
+            if (previous is not null)
+            {
+                previous.Destroy();
+                previous.Dispose();
+            }
+            previous = dst;
+
+            using var encoder = session.Device.CreateCommandEncoder();
+            using (var pass = encoder.BeginComputePass())
+            {
+                hzb.Encode(pass, depth, dst);
+                pass.End();
+            }
+            using var cmd = encoder.Finish();
+            session.Device.Queue.Submit([cmd]);
+            if (frame == 0) liveAfterFirst = device.LiveBindGroups;
+        }
+
+        Assert.Equal((int)dims.MipLevelCount, liveAfterFirst);
+        Assert.InRange(device.LiveBindGroups, liveAfterFirst, 2 * liveAfterFirst);
+        hzb.Dispose();
+        Assert.Equal(0, device.LiveBindGroups);
+    }
+
+    [Fact]
+    public async Task TexturePagesDisposesBindGroupsReplacedByPageGrowth()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var device = new CountingDevice(native.Device);
+        using var session = GpuSession.CreateBorrowed(device);
+        var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+        using var textures = new TextureTable(pages.White);
+        var table = textures.Upload(session);
+
+        for (var images = 1; images <= 16; images *= 2)
+        {
+            pages.PlaceImages(Enumerable.Repeat((4u, 4u), images).ToArray());
+            pages.GetBindGroup(table);
+            pages.GetBindGroup(table, sampleRenderTargets: false);
+        }
+
+        Assert.Equal(2, device.LiveBindGroups);
+        pages.Dispose();
+        Assert.Equal(0, device.LiveBindGroups);
+    }
+}
