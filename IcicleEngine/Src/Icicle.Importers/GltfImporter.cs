@@ -1297,7 +1297,9 @@ public static partial class GltfImporter
 
         int width = joints.Length * 4;
         foreach (var (_, stride) in floats) width += stride;
-        int[] rows = new int[checked(candidates.Count * width)];
+        if ((long)candidates.Count * width > Array.MaxLength)
+            throw new InvalidDataException($"A primitive is too large to weld: {candidates.Count} vertices share positions across {width} values each.");
+        int[] rows = new int[candidates.Count * width];
         int at = 0;
         foreach (int v in candidates)
         {
