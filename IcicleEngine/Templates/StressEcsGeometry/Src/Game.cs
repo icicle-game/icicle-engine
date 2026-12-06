@@ -73,7 +73,6 @@ public static class Game
 
     private sealed class StressState
     {
-        public required IHostInput? Input { get; init; }
         public required Func<RenderViews?> Views { get; init; }
         public required Func<double?> Now { get; init; }
         public int BuiltTier = -1;
@@ -147,9 +146,11 @@ public static class Game
     private static readonly SystemDefinition InputSystem = SystemDefinition.Define(
         "stress.input",
         on: CoreSchedules.First,
+        after: [HostInputPlugin.DrainSystemId, HostInputPlugin.ConsumeSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
+            ["input"] = SystemParam.Res(HostInputPlugin.InputFrame),
             ["state"] = SystemParam.Res(StateRes),
             ["configs"] = SystemParam.Query([QueryTerm.Write(Config)]),
             ["cameras"] = SystemParam.Query([QueryTerm.Write(CameraComponents.Camera)]),
@@ -165,11 +166,12 @@ public static class Game
                 state.Last = state.Began = now.Value;
             }
 
-            var events = state.Input?.Drain();
-            if (events is null) return;
+            var input = ctx.Resource<InputFrameStore>("input");
+            var events = input.Events;
 
             for (var i = 0; i < events.Count; i++)
             {
+                if (input.IsConsumed(i)) continue;
                 if (events[i] is not KeyInputEvent { Phase: KeyPhase.Down } ke) continue;
                 if (ke.Code is "ArrowUp" or "ArrowDown")
                 {
@@ -512,7 +514,7 @@ public static class Game
     /// </summary>
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "stress.ecsGeometry",
-        requires: [RenderPlugins.Default],
+        requires: [RenderPlugins.Default, HostInputPlugin.Instance],
         register:
         [
             Config, Spin, OrbitCamera, Spawned, Assets, StateRes,
@@ -530,7 +532,6 @@ public static class Game
 
             var state = new StressState
             {
-                Input = ctx.Host.Input,
                 Views = () => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource),
                 Now = () => ctx.Host.Now(),
             };

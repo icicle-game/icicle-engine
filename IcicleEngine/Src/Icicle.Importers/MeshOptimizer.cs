@@ -29,6 +29,7 @@ public static class MeshOptimizer
     private const int MaxRetainedSimplifyTriangles = 32768;
     private const int MaxRetainedSimplifyVertices = 16384;
     private const int MaxRetainedAdjCapacity = 256;
+    private const int MaxSimplifyAttributes = 32;
 
     [ThreadStatic]
     private static SimplifyScratch? t_simplifyScratch;
@@ -696,11 +697,15 @@ public static class MeshOptimizer
     /// <summary>
     /// Deterministic Garland-Heckbert QEM half-edge simplification preserving vertex positions,
     /// all locked vertices, and (when <paramref name="lockBorder"/> is true) all open border edges.
+    /// <paramref name="vertexAttributes"/> holds <c>attributeWeights.Length</c> floats per vertex; a change of
+    /// <c>1 / weight</c> in an attribute across a distance <c>d</c> costs about as much as moving a vertex by <c>d</c>.
     /// </summary>
     public static (uint[] Indices, float ResultError) SimplifyWithAttributes(
         ReadOnlySpan<uint> indices,
         ReadOnlySpan<float> positions,
         int vertexCount,
+        ReadOnlySpan<float> vertexAttributes,
+        ReadOnlySpan<float> attributeWeights,
         ReadOnlySpan<byte> vertexLock,
         int targetIndexCount,
         float targetError,
@@ -716,10 +721,28 @@ public static class MeshOptimizer
         if (!vertexLock.IsEmpty && vertexLock.Length < vertexCount)
             throw new ArgumentException($"vertexLock length ({vertexLock.Length}) is shorter than {vertexCount}.", nameof(vertexLock));
         ArgumentOutOfRangeException.ThrowIfNegative(targetIndexCount);
+        int attributeCount = attributeWeights.Length;
+        if (attributeCount > MaxSimplifyAttributes)
+            throw new ArgumentException($"{attributeCount} attributes is more than {MaxSimplifyAttributes}.", nameof(attributeWeights));
+        if (vertexAttributes.Length < (long)vertexCount * attributeCount)
+            throw new ArgumentException($"vertexAttributes length ({vertexAttributes.Length}) is shorter than {(long)vertexCount * attributeCount}.", nameof(vertexAttributes));
+        foreach (float weight in attributeWeights)
+        {
+            if (!float.IsFinite(weight) || weight < 0f)
+                throw new ArgumentException($"attribute weight {weight} is not a finite non-negative number.", nameof(attributeWeights));
+        }
         if (indices.Length == 0)
             return ([], 0f);
 
         ValidateMeshIndicesAndPositions(indices, positions, vertexCount);
+        foreach (uint idx in indices)
+        {
+            foreach (float a in vertexAttributes.Slice((int)idx * attributeCount, attributeCount))
+            {
+                if (!float.IsFinite(a))
+                    throw new InvalidDataException($"attribute of vertex {idx} is not finite");
+            }
+        }
 
         if (indices.Length <= targetIndexCount)
             return (indices.ToArray(), 0f);
@@ -732,7 +755,6 @@ public static class MeshOptimizer
         int[] posRows = ArrayPool<int>.Shared.Rent(rowLen);
         uint[] vToCanon = ArrayPool<uint>.Shared.Rent(vertexCount);
         uint[] canonFirst = ArrayPool<uint>.Shared.Rent(vertexCount);
-        uint[]? canonRep = null;
         bool[]? locked = null;
         double[]? cPos = null;
         uint[]? triOrig = null;
@@ -740,6 +762,9 @@ public static class MeshOptimizer
         bool[]? triAlive = null;
         int[]? origLockedUses = null;
         Quadric[]? quadrics = null;
+        double[]? attrs = null;
+        Quadric[]? attrQuadrics = null;
+        double[]? attrGrads = null;
         bool[]? alive = null;
         int[]? version = null;
         SimplifyScratch? scratch = null;
@@ -765,8 +790,6 @@ public static class MeshOptimizer
                 return (indices.ToArray(), 0f);
             double invScale = 1.0 / scale;
 
-            canonRep = ArrayPool<uint>.Shared.Rent(canonCount);
-            canonFirst.AsSpan(0, canonCount).CopyTo(canonRep);
             locked = ArrayPool<bool>.Shared.Rent(canonCount);
             Array.Clear(locked, 0, canonCount);
             bool hasLocks = !vertexLock.IsEmpty;
@@ -775,12 +798,7 @@ public static class MeshOptimizer
                 for (int v = 0; v < vertexCount; v++)
                 {
                     if (vertexLock[v] != 0)
-                    {
-                        uint c = vToCanon[v];
-                        if (!locked[c])
-                            canonRep[c] = (uint)v;
-                        locked[c] = true;
-                    }
+                        locked[vToCanon[v]] = true;
                 }
             }
 
@@ -884,6 +902,23 @@ public static class MeshOptimizer
                 quadrics[c].Add(in q);
             }
 
+            // Attribute quadrics belong to each original vertex, so the two sides of a seam keep their own.
+            if (attributeCount > 0)
+            {
+                attrs = ArrayPool<double>.Shared.Rent(vertexCount * attributeCount);
+                for (int i = 0; i < vertexCount * attributeCount; i++)
+                    attrs[i] = (double)vertexAttributes[i] * attributeWeights[i % attributeCount];
+                attrQuadrics = ArrayPool<Quadric>.Shared.Rent(vertexCount);
+                Array.Clear(attrQuadrics, 0, vertexCount);
+                attrGrads = ArrayPool<double>.Shared.Rent(vertexCount * attributeCount * 4);
+                Array.Clear(attrGrads, 0, vertexCount * attributeCount * 4);
+                for (int t = 0; t < triCount; t++)
+                {
+                    if (triAlive[t])
+                        AddAttributeQuadric(attrQuadrics, attrGrads, attrs, attributeCount, cPos, triCanon, triOrig, t);
+                }
+            }
+
             if (borderEdgeTri is not null)
             {
                 foreach (var (key, count) in edgeCounts)
@@ -929,11 +964,80 @@ public static class MeshOptimizer
             heap.Clear();
             heap.EnsureCapacity(triCount * 4);
 
+            Dictionary<uint, uint> wedge = scratch.Wedge;
+            HashSet<uint> wedgesAtU = scratch.WedgesAtU;
+
+            // One position may carry several vertices (a sharp edge or UV seam). Each vertex at u moves to the
+            // vertex at v it shares an eliminated triangle with, so triangles never take the other side's attributes.
+            // One or two vertices (a seam) move only that way. Where more meet (a flat-shaded or multi-seam corner), as
+            // in meshoptimizer's complex vertices, the rest move to the collapse's own vertex at v, costed by their
+            // attribute error.
+            bool MapWedges(uint u, uint v)
+            {
+                wedge.Clear();
+                wedgesAtU.Clear();
+                uint target = uint.MaxValue;
+                List<int> listU = adj[(int)u];
+                for (int i = 0; i < listU.Count; i++)
+                {
+                    int tb = listU[i] * 3;
+                    if (!triAlive[listU[i]] || (triCanon[tb] != v && triCanon[tb + 1] != v && triCanon[tb + 2] != v))
+                        continue;
+                    uint ou = 0, ov = 0;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        if (triCanon[tb + k] == u) ou = triOrig[tb + k];
+                        else if (triCanon[tb + k] == v) ov = triOrig[tb + k];
+                    }
+                    if (wedge.TryGetValue(ou, out uint seen) && seen != ov)
+                        return false;
+                    wedge[ou] = ov;
+                    if (target == uint.MaxValue)
+                        target = ov;
+                }
+                bool unpaired = false;
+                for (int i = 0; i < listU.Count; i++)
+                {
+                    int tb = listU[i] * 3;
+                    if (!triAlive[listU[i]])
+                        continue;
+                    for (int k = 0; k < 3; k++)
+                    {
+                        if (triCanon[tb + k] == u)
+                        {
+                            wedgesAtU.Add(triOrig[tb + k]);
+                            unpaired |= !wedge.ContainsKey(triOrig[tb + k]);
+                        }
+                    }
+                }
+                if (!unpaired)
+                    return true;
+                if (wedgesAtU.Count <= 2 || target == uint.MaxValue)
+                    return false;
+                foreach (uint ou in wedgesAtU)
+                    wedge.TryAdd(ou, target);
+                return true;
+            }
+
+            // Squared position error plus, per vertex moved, its attribute error at the vertex it lands on; needs MapWedges(from, to).
+            double CollapseError(uint from, uint to)
+            {
+                double e = PositionErrorSq(in quadrics[from], cPos, to);
+                if (attributeCount > 0)
+                {
+                    foreach (var (ou, ov) in wedge)
+                        e += AttributeError(in attrQuadrics![ou], attrGrads!, attrs!, attributeCount, cPos, ou, to, ov);
+                }
+                return Math.Sqrt(e);
+            }
+
             void PushCandidate(uint from, uint to)
             {
                 if (locked[from] || from == to || !alive[from] || !alive[to])
                     return;
-                double err = EvalCollapseError(in quadrics[from], in quadrics[to], cPos, to);
+                if (attributeCount > 0 && !MapWedges(from, to))
+                    return;
+                double err = CollapseError(from, to);
                 if (err > errorLimit)
                     return;
                 double priority = err;
@@ -972,10 +1076,6 @@ public static class MeshOptimizer
 
                 uint u = cand.From, v = cand.To;
                 if (!alive[u] || !alive[v] || locked[u] || cand.VerFrom != version[u] || cand.VerTo != version[v])
-                    continue;
-
-                double edgeError = EvalCollapseError(in quadrics[u], in quadrics[v], cPos, v);
-                if (edgeError > errorLimit)
                     continue;
 
                 uTris.Clear();
@@ -1026,6 +1126,12 @@ public static class MeshOptimizer
                     if (c != u && c != v && neighborsU.Contains(c) && !opposite.Contains(c)) { linkOk = false; break; }
                 }
                 if (!linkOk)
+                    continue;
+
+                if (!MapWedges(u, v))
+                    continue;
+                double edgeError = CollapseError(u, v);
+                if (edgeError > errorLimit)
                     continue;
 
                 // Keep every locked canonical vertex referenced.
@@ -1089,7 +1195,18 @@ public static class MeshOptimizer
                     }
                     foreach (var (ov, dec) in lockedDec)
                     {
-                        int gain = (ov == canonRep[v] && vertexLock[(int)ov] != 0) ? survivingU : 0;
+                        int gain = 0;
+                        for (int i = 0; i < uTris.Count; i++)
+                        {
+                            int tb = uTris[i] * 3;
+                            if (triCanon[tb] == v || triCanon[tb + 1] == v || triCanon[tb + 2] == v)
+                                continue;
+                            for (int k = 0; k < 3; k++)
+                            {
+                                if (triCanon[tb + k] == u && wedge.TryGetValue(triOrig[tb + k], out uint to) && to == ov)
+                                    gain++;
+                            }
+                        }
                         if (origLockedUses![ov] - dec + gain <= 0)
                         {
                             topologySafe = false;
@@ -1131,11 +1248,20 @@ public static class MeshOptimizer
                 if (edgeError > maxError)
                     maxError = edgeError;
                 quadrics[v].Add(in quadrics[u]);
+                if (attributeCount > 0)
+                {
+                    foreach (var (ou, ov) in wedge)
+                    {
+                        attrQuadrics![ov].Add(in attrQuadrics[ou]);
+                        int go = (int)ou * attributeCount * 4, gv = (int)ov * attributeCount * 4;
+                        for (int k = 0; k < attributeCount * 4; k++)
+                            attrGrads![gv + k] += attrGrads[go + k];
+                    }
+                }
                 alive[u] = false;
                 version[u]++;
                 version[v]++;
 
-                uint repV = canonRep[v];
                 for (int i = 0; i < uTris.Count; i++)
                 {
                     int t = uTris[i];
@@ -1160,10 +1286,11 @@ public static class MeshOptimizer
                         {
                             if (triCanon[tb + k] == u)
                             {
+                                uint to = wedge[triOrig[tb + k]];
                                 triCanon[tb + k] = v;
-                                triOrig[tb + k] = repV;
-                                if (hasLocks && vertexLock[(int)repV] != 0)
-                                    origLockedUses![repV]++;
+                                triOrig[tb + k] = to;
+                                if (hasLocks && vertexLock[(int)to] != 0)
+                                    origLockedUses![to]++;
                             }
                         }
                         listV.Add(t);
@@ -1221,7 +1348,6 @@ public static class MeshOptimizer
             ArrayPool<int>.Shared.Return(posRows);
             ArrayPool<uint>.Shared.Return(vToCanon);
             ArrayPool<uint>.Shared.Return(canonFirst);
-            if (canonRep is not null) ArrayPool<uint>.Shared.Return(canonRep);
             if (locked is not null) ArrayPool<bool>.Shared.Return(locked);
             if (cPos is not null) ArrayPool<double>.Shared.Return(cPos);
             if (triOrig is not null) ArrayPool<uint>.Shared.Return(triOrig);
@@ -1229,6 +1355,9 @@ public static class MeshOptimizer
             if (triAlive is not null) ArrayPool<bool>.Shared.Return(triAlive);
             if (origLockedUses is not null) ArrayPool<int>.Shared.Return(origLockedUses);
             if (quadrics is not null) ArrayPool<Quadric>.Shared.Return(quadrics);
+            if (attrs is not null) ArrayPool<double>.Shared.Return(attrs);
+            if (attrQuadrics is not null) ArrayPool<Quadric>.Shared.Return(attrQuadrics);
+            if (attrGrads is not null) ArrayPool<double>.Shared.Return(attrGrads);
             if (alive is not null) ArrayPool<bool>.Shared.Return(alive);
             if (version is not null) ArrayPool<int>.Shared.Return(version);
         }
@@ -1288,21 +1417,77 @@ public static class MeshOptimizer
         len = Math.Sqrt(nx * nx + ny * ny + nz * nz);
     }
 
-    private static double EvalCollapseError(in Quadric qu, in Quadric qv, double[] cPos, uint target)
+    private static double EvalQuadric(in Quadric q, double x, double y, double z) =>
+        q.A00 * x * x + 2.0 * q.A01 * x * y + 2.0 * q.A02 * x * z
+        + q.A11 * y * y + 2.0 * q.A12 * y * z + q.A22 * z * z
+        + 2.0 * (q.B0 * x + q.B1 * y + q.B2 * z)
+        + q.C;
+
+    // Only the source quadric is evaluated: the target stays where it is, and its own error was paid when it was formed.
+    private static double PositionErrorSq(in Quadric q, double[] cPos, uint target)
     {
-        double w = qu.W + qv.W;
-        if (w <= 0.0)
+        if (q.W <= 0.0)
             return 0.0;
+        double r = EvalQuadric(in q, cPos[target * 3], cPos[target * 3 + 1], cPos[target * 3 + 2]);
+        return r > 0.0 ? r / q.W : 0.0;
+    }
+
+    // Area-weighted squared difference between the attributes interpolated over the source's triangles at the
+    // target position and the target vertex's own attributes. Not divided by the weight, so it adds to squared distance.
+    private static double AttributeError(in Quadric q, double[] grads, double[] attrs, int count, double[] cPos, uint source, uint target, uint targetVertex)
+    {
         double x = cPos[target * 3], y = cPos[target * 3 + 1], z = cPos[target * 3 + 2];
-        double r = (qu.A00 + qv.A00) * x * x
-                 + 2.0 * (qu.A01 + qv.A01) * x * y
-                 + 2.0 * (qu.A02 + qv.A02) * x * z
-                 + (qu.A11 + qv.A11) * y * y
-                 + 2.0 * (qu.A12 + qv.A12) * y * z
-                 + (qu.A22 + qv.A22) * z * z
-                 + 2.0 * ((qu.B0 + qv.B0) * x + (qu.B1 + qv.B1) * y + (qu.B2 + qv.B2) * z)
-                 + (qu.C + qv.C);
-        return r > 0.0 ? Math.Sqrt(r / w) : 0.0;
+        double r = EvalQuadric(in q, x, y, z);
+        int g = (int)source * count * 4, a0 = (int)targetVertex * count;
+        for (int k = 0; k < count; k++, g += 4)
+        {
+            double a = attrs[a0 + k];
+            r += a * (a * q.W - 2.0 * (x * grads[g] + y * grads[g + 1] + z * grads[g + 2] + grads[g + 3]));
+        }
+        return Math.Abs(r);
+    }
+
+    // Encodes (interpolated attribute at a position - attribute)^2 for one triangle, weighted by its area.
+    private static void AddAttributeQuadric(Quadric[] quadrics, double[] grads, double[] attrs, int count, double[] cPos, uint[] triCanon, uint[] triOrig, int t)
+    {
+        int i0 = (int)triCanon[t * 3] * 3, i1 = (int)triCanon[t * 3 + 1] * 3, i2 = (int)triCanon[t * 3 + 2] * 3;
+        double p0x = cPos[i0], p0y = cPos[i0 + 1], p0z = cPos[i0 + 2];
+        double v0x = cPos[i1] - p0x, v0y = cPos[i1 + 1] - p0y, v0z = cPos[i1 + 2] - p0z;
+        double v1x = cPos[i2] - p0x, v1y = cPos[i2 + 1] - p0y, v1z = cPos[i2 + 2] - p0z;
+        double nx = v0y * v1z - v0z * v1y, ny = v0z * v1x - v0x * v1z, nz = v0x * v1y - v0y * v1x;
+        double w = Math.Sqrt(nx * nx + ny * ny + nz * nz) * 0.5;
+
+        double d00 = v0x * v0x + v0y * v0y + v0z * v0z;
+        double d01 = v0x * v1x + v0y * v1y + v0z * v1z;
+        double d11 = v1x * v1x + v1y * v1y + v1z * v1z;
+        double denom = d00 * d11 - d01 * d01;
+        double denomr = denom == 0.0 ? 0.0 : 1.0 / denom;
+        double gx1 = (d11 * v0x - d01 * v1x) * denomr, gx2 = (d00 * v1x - d01 * v0x) * denomr;
+        double gy1 = (d11 * v0y - d01 * v1y) * denomr, gy2 = (d00 * v1y - d01 * v0y) * denomr;
+        double gz1 = (d11 * v0z - d01 * v1z) * denomr, gz2 = (d00 * v1z - d01 * v0z) * denomr;
+
+        uint o0 = triOrig[t * 3], o1 = triOrig[t * 3 + 1], o2 = triOrig[t * 3 + 2];
+        var q = new Quadric { W = w };
+        for (int k = 0; k < count; k++)
+        {
+            double a0 = attrs[o0 * count + k], a1 = attrs[o1 * count + k], a2 = attrs[o2 * count + k];
+            double gx = gx1 * (a1 - a0) + gx2 * (a2 - a0);
+            double gy = gy1 * (a1 - a0) + gy2 * (a2 - a0);
+            double gz = gz1 * (a1 - a0) + gz2 * (a2 - a0);
+            double gw = a0 - p0x * gx - p0y * gy - p0z * gz;
+            q.A00 += w * gx * gx; q.A11 += w * gy * gy; q.A22 += w * gz * gz;
+            q.A01 += w * gx * gy; q.A02 += w * gx * gz; q.A12 += w * gy * gz;
+            q.B0 += w * gx * gw; q.B1 += w * gy * gw; q.B2 += w * gz * gw;
+            q.C += w * gw * gw;
+            foreach (uint o in (ReadOnlySpan<uint>)[o0, o1, o2])
+            {
+                int g = ((int)o * count + k) * 4;
+                grads[g] += w * gx; grads[g + 1] += w * gy; grads[g + 2] += w * gz; grads[g + 3] += w * gw;
+            }
+        }
+        quadrics[o0].Add(in q);
+        quadrics[o1].Add(in q);
+        quadrics[o2].Add(in q);
     }
 
     private static uint ExpandBits10(uint v)
@@ -1365,6 +1550,8 @@ public static class MeshOptimizer
         public readonly List<int> UTris = [];
         public readonly List<int> ElimTris = [];
         public readonly Dictionary<uint, int> LockedDec = [];
+        public readonly Dictionary<uint, uint> Wedge = [];
+        public readonly HashSet<uint> WedgesAtU = [];
         public readonly HashSet<uint> UpdatedNeighbors = [];
         public readonly List<List<int>> Adj = [];
 
@@ -1379,6 +1566,8 @@ public static class MeshOptimizer
             UTris.Clear();
             ElimTris.Clear();
             LockedDec.Clear();
+            Wedge.Clear();
+            WedgesAtU.Clear();
             UpdatedNeighbors.Clear();
             for (int i = 0; i < adjUsed; i++)
             {

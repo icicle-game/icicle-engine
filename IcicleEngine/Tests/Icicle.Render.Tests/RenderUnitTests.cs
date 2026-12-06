@@ -19,9 +19,9 @@ namespace Icicle.Render.Tests;
 public sealed class RenderUnitTests
 {
     [Fact]
-    public void RangeAllocatorMergeAndNoMergeSplitAndCoalesce()
+    public void RangeAllocatorSplitsAndCoalescesFreedRuns()
     {
-        var merged = new RangeAllocator(merge: true);
+        var merged = new RangeAllocator();
         var a = merged.Allocate(10);
         var b = merged.Allocate(20);
         var c = merged.Allocate(10);
@@ -39,17 +39,39 @@ public sealed class RenderUnitTests
         Assert.Equal(5, merged.LargestFree());
         Assert.Equal(40, merged.End);
 
-        // Non-merging allocator keeps freed spans separated.
-        var separate = new RangeAllocator(merge: false);
-        var s0 = separate.Allocate(8);
-        var s1 = separate.Allocate(8);
-        separate.Free(s0, 8);
-        separate.Free(s1, 8);
-        Assert.Equal(8, separate.LargestFree());
-        Assert.Null(separate.Fit(16));
-        Assert.Equal(24, separate.EndToFit(16));
-        separate.ExtendTo(64);
-        Assert.Equal(64, separate.End);
+        merged.ExtendTo(64);
+        Assert.Equal(64, merged.End);
+    }
+
+    [Fact]
+    public void RangeAllocatorFreesManyInterleavedUnitsWithoutScanningTheFreeList()
+    {
+        const int n = 200_000;
+        var ranges = new RangeAllocator();
+        for (var i = 0; i < n; i++) ranges.Allocate(1);
+
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < n; i += 2) ranges.Free(i, 1);
+        clock.Stop();
+
+        Assert.True(clock.ElapsedMilliseconds < 500, $"freeing {n / 2} interleaved units took {clock.ElapsedMilliseconds} ms");
+        Assert.Equal(1, ranges.LargestFree());
+        for (var i = n - 1; i > 0; i -= 2) ranges.Free(i, 1);
+        Assert.Equal(0, ranges.Used);
+        Assert.Equal(n, ranges.LargestFree());
+    }
+
+    [Fact]
+    public void InstancePoolReusesAdjacentFreedSlotsForLargerAllocation()
+    {
+        using var pool = new InstancePool();
+        pool.Allocate(1, 1);
+        pool.Allocate(2, 1);
+        pool.Free(1);
+        pool.Free(2);
+
+        Assert.Equal(0, pool.Allocate(3, 2));
+        Assert.Equal(2, pool.Length);
     }
 
     [Fact]
@@ -147,6 +169,78 @@ public sealed class RenderUnitTests
         Assert.Equal("icicle.material:mat/box.mat", decoded.BakedSections[0].Material);
         for (var i = 0; i < baked.Positions.Length; i++)
             Assert.Equal(baked.Positions[i], decoded.Positions[i]);
+    }
+
+    [Theory]
+    [InlineData(new[] { 1 })]
+    [InlineData(new[] { 2 })]
+    [InlineData(new[] { -1 })]
+    public void BakedMeshCodecRejectsStreamingPageDependingOnItselfOrALaterPage(int[] page1Deps)
+    {
+        var header = System.Text.Encoding.UTF8.GetBytes(
+            $$$"""{"streaming":{"pages":[{"deps":[]},{"deps":[{{{string.Join(",", page1Deps)}}}]},{"deps":[0,1]}]}}""");
+        var bytes = new byte[header.Length + 8];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)header.Length);
+        header.CopyTo(bytes.AsSpan(4));
+
+        var ex = Assert.Throws<InvalidDataException>(() => BakedMeshCodec.Decode(bytes));
+        Assert.Contains("page 1", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(new[] { 1 })]
+    [InlineData(new[] { 2 })]
+    [InlineData(new[] { -1 })]
+    public void BakedMeshStreamingRejectsPageDependingOnItselfOrALaterPage(int[] page1Deps)
+    {
+        static BakedMeshPageMeta Page(int clusterOffset, int[] deps) => new()
+        {
+            Section = 0, ClusterOffset = clusterOffset, ClusterCount = 1, VertexCount = 3, Deps = deps, ChunkId = $"p{clusterOffset}",
+        };
+        BakedMeshPageMeta[] pages = [Page(0, []), Page(1, page1Deps), Page(2, [0, 1])];
+        BakedMeshPageMeta[] valid = [Page(0, []), Page(1, [0]), Page(2, [0, 1])];
+
+        var ex = Assert.Throws<ArgumentException>(() => new BakedMeshStreaming(pages));
+        Assert.Contains("page 1", ex.Message, StringComparison.Ordinal);
+        Assert.Throws<ArgumentException>(() => new BakedMeshStreaming(valid) with { Pages = pages });
+    }
+
+    [Fact]
+    public void BakedMeshCodecRejectsStreamLongerThanPayloadBeforeAllocatingIt()
+    {
+        var header = """{"positions":{"$stream":"Float32Array","length":100000000}}"""u8;
+        var bytes = new byte[64];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)header.Length);
+        header.CopyTo(bytes.AsSpan(4));
+
+        Exception? mesh = null, page = null;
+        var allocated = Allocations.Measure(() =>
+        {
+            mesh = Record.Exception(() => BakedMeshCodec.Decode(bytes));
+            page = Record.Exception(() => BakedMeshCodec.DecodePage(bytes));
+        });
+
+        Assert.True(allocated < 1 << 20, $"allocated {allocated} bytes");
+        Assert.IsType<InvalidDataException>(mesh);
+        Assert.IsType<InvalidDataException>(page);
+    }
+
+    [Theory]
+    [InlineData(600000000)]
+    [InlineData(100000)]
+    [InlineData(-8)]
+    public void BakedMeshCodecRejectsSkippedStreamOutsideThePayload(int length)
+    {
+        var header = System.Text.Encoding.UTF8.GetBytes(
+            $$$"""{"unknown":{"$stream":"Float32Array","length":{{{length}}}},"positions":{"$stream":"Float32Array","length":0}}""");
+        var bytes = new byte[256];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)header.Length);
+        header.CopyTo(bytes.AsSpan(4));
+
+        var mesh = Assert.IsType<InvalidDataException>(Record.Exception(() => BakedMeshCodec.Decode(bytes)));
+        var page = Assert.IsType<InvalidDataException>(Record.Exception(() => BakedMeshCodec.DecodePage(bytes)));
+        Assert.Contains("runs past the end of the payload", mesh.Message, StringComparison.Ordinal);
+        Assert.Contains("runs past the end of the payload", page.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -586,9 +680,11 @@ public sealed class RenderUnitTests
                     ClusterOffset = 0,
                     ClusterCount = 1,
                     VertexCount = vCount,
-                    Deps = [0, 2],
+                    Deps = [],
                     ChunkId = "chunk-a",
                 },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 0, ClusterCount = 1, VertexCount = vCount, Deps = [0], ChunkId = "chunk-b" },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 0, ClusterCount = 1, VertexCount = vCount, Deps = [0, 1], ChunkId = "chunk-c" },
             ]),
             Sdfs =
             [
@@ -634,7 +730,7 @@ public sealed class RenderUnitTests
         Assert.Equal(full.Deform, decoded.Deform);
         Assert.NotNull(decoded.Streaming);
         Assert.Equal("chunk-a", decoded.Streaming!.Pages[0].ChunkId);
-        Assert.Equal([0, 2], decoded.Streaming.Pages[0].Deps);
+        Assert.Equal([0, 1], decoded.Streaming.Pages[2].Deps);
         Assert.NotNull(decoded.Sdfs);
         Assert.Null(decoded.Sdfs![0]);
         Assert.Equal(full.Sdfs[1]!.Voxels, decoded.Sdfs[1]!.Voxels);
@@ -854,6 +950,39 @@ public sealed class RenderUnitTests
         var second = LightingComponents.ExtractFromWorld(world, first);
         Assert.Same(first.Lights, second.Lights);
         Assert.Equal(1, second.LightCount);
+    }
+
+    [Fact]
+    public void ImageCopyViewsWriteTheLayerOfTheirImageInAscendingIdOrder()
+    {
+        // The Texture Table places icicle.image:<id> at layer = rank of id in ascending order.
+        var five = new StubTexture();
+        var two = new StubTexture();
+        var images = new Dictionary<int, Gpu.IGpuTexture> { [5] = five, [2] = two };
+        var path = new Gpu.RenderPath("p", []);
+
+        var views = ImageTargets.WithImageCopies([new Gpu.RenderView("a", path, five), new Gpu.RenderView("b", path, two)], images);
+
+        var layers = views.Where(v => v.Id.StartsWith("image-", StringComparison.Ordinal))
+            .ToDictionary(v => v.Id, v => v.Path.Options!["layer"]);
+        Assert.Equal(1, layers["image-5"]);
+        Assert.Equal(0, layers["image-2"]);
+    }
+
+    private sealed class StubTexture : Gpu.IGpuTexture
+    {
+        public string Label { get; set; } = "";
+        public uint Width => 1;
+        public uint Height => 1;
+        public uint DepthOrArrayLayers => 1;
+        public uint MipLevelCount => 1;
+        public uint SampleCount => 1;
+        public Gpu.GpuTextureDimension Dimension => Gpu.GpuTextureDimension.D2;
+        public Gpu.GpuTextureFormat Format => Gpu.GpuTextureFormat.Rgba8UnormSrgb;
+        public Gpu.GpuTextureUsage Usage => Gpu.GpuTextureUsage.CopySrc;
+        public Gpu.IGpuTextureView CreateView(Gpu.GpuTextureViewDescriptor? descriptor = null) => throw new NotSupportedException();
+        public void Destroy() { }
+        public void Dispose() { }
     }
 
     private sealed class MinimalCpuHost : IHost

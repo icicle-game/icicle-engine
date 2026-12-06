@@ -33,7 +33,7 @@ public static partial class AssetId
     [GeneratedRegex(@"^[abcdefghjkmnpqrstvwxyz](?=.*[0-9])[0-9abcdefghjkmnpqrstvwxyz]{9}$")]
     public static partial Regex IdRegex();
 
-    [GeneratedRegex(@"^(\uFEFF?(?:[ \t]*(?:#[^\n]*)?\r?\n)*)[ \t]*id[ \t]*=[ \t]*(?:""([^""\n]*)""|'([^'\n]*)')[ \t]*(?:#[^\r\n]*)?(?=\r?\n|$)")]
+    [GeneratedRegex(@"^(\uFEFF?(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*)[ \t]*id[ \t]*=[ \t]*(?:""([^""\n]*)""|'([^'\n]*)')[ \t]*(?:#[^\r\n]*)?(?=\r?\n|$)")]
     private static partial Regex IdLineRegex();
 
     [GeneratedRegex(@"^\uFEFF?(?:[ \t]*(?:#[^\r\n]*)?(?:\r?\n|$))*$")]

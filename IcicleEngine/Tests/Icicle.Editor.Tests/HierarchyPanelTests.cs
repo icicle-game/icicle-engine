@@ -139,6 +139,75 @@ public sealed class HierarchyPanelTests
     }
 
     [Fact]
+    public async Task HierarchyFrameWithUnchangedLargeSelectionAndHiddenSetDoesNotAllocatePerEntity()
+    {
+        const int count = 2_000;
+        var hiddenSends = 0;
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, _) =>
+        {
+            switch (method)
+            {
+                case "world.changes":
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 1, ["structure"] = 1 });
+                case "world.query":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["entities"] = new JsonArray([.. Enumerable.Range(1, count).Select(static i => (JsonNode)new JsonObject
+                        {
+                            ["entity"] = i,
+                            ["sceneId"] = $"e{i}",
+                            ["components"] = new JsonObject(),
+                            ["names"] = new JsonArray("icicle.Transform"),
+                        })]),
+                        ["cursor"] = null,
+                    });
+                case "render.set_hidden":
+                    hiddenSends++;
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                default:
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+            }
+        };
+
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var panel = new HierarchyPanel(new HierarchyPanelOptions(
+            Selection: sel,
+            Main: main,
+            Game: main,
+            World: () => main,
+            Surface: () => null,
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            AddPoint: () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))),
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Store: new CorePanelTestHarness.MemoryLayoutStore()));
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+        await panel.OpenedAsync();
+        await main.CurrentAsync();
+
+        var ids = Enumerable.Range(1, count).Select(static i => $"e{i}").ToArray();
+        sel.Set(ids, "e1");
+        Assert.True((await registry.RunAsync("hierarchy.toggle-hidden", new JsonObject
+        {
+            ["entities"] = new JsonArray([.. ids.Select(static id => (JsonNode?)JsonValue.Create(id))]),
+        }, CommandSource.Protocol)).Ok);
+        for (var i = 0; i < 3; i++) panel.Frame();
+        Assert.Equal(1, hiddenSends);
+
+        var allocated = Allocations.Measure(() =>
+        {
+            for (var i = 0; i < 100; i++) panel.Frame();
+        });
+
+        Assert.True(allocated < 64 * 1024, $"100 frames allocated {allocated} bytes");
+        Assert.Equal(1, hiddenSends);
+    }
+
+    [Fact]
     public async Task HierarchyPanelCommandsProtectDerivedReorderRootsSyncHiddenAndCheckMemo()
     {
         var appliedOps = new List<JsonObject>();
@@ -165,31 +234,20 @@ public sealed class HierarchyPanelTests
                         ["structure"] = 1,
                     });
                 case "world.hierarchy":
-                    return Task.FromResult<JsonNode?>(new JsonObject
-                    {
-                        ["order"] = new JsonArray(entities.Select(e => (JsonNode?)JsonValue.Create(e.Id)).ToArray()),
-                    });
-                case "world.query":
                 {
                     var rows = new JsonArray();
                     foreach (var e in entities)
                     {
-                        var comps = new JsonObject();
-                        if (e.Parent.HasValue)
-                            comps["icicle.ChildOf"] = new JsonObject { ["parent"] = e.Parent.Value };
                         rows.Add((JsonNode)new JsonObject
                         {
                             ["entity"] = e.Id,
+                            ["parent"] = e.Parent,
                             ["sceneId"] = e.SceneId,
-                            ["components"] = comps,
-                            ["names"] = new JsonArray(e.Comps.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
+                            ["sceneInstance"] = e.Comps.Contains("icicle.SceneInstance"),
+                            ["components"] = new JsonArray(e.Comps.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()),
                         });
                     }
-                    return Task.FromResult<JsonNode?>(new JsonObject
-                    {
-                        ["entities"] = rows,
-                        ["cursor"] = null,
-                    });
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["entities"] = rows });
                 }
                 case "world.get_components":
                 {

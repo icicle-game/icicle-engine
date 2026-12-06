@@ -94,7 +94,7 @@ public sealed class ConsoleAndProfilerTests
                 ["structural"] = new JsonArray(),
                 ["changed"] = new JsonArray(),
             }),
-            "world.hierarchy" => Task.FromResult<JsonNode?>(new JsonObject { ["order"] = new JsonArray() }),
+            "world.hierarchy" => Task.FromResult<JsonNode?>(new JsonObject { ["entities"] = new JsonArray() }),
             "log.read" => Task.FromResult<JsonNode?>(BuildLogResponse(log, p)),
             _ => Task.FromResult<JsonNode?>(new JsonObject()),
         });

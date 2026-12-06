@@ -7,84 +7,8 @@
 namespace icicle::desktop {
 namespace {
 
-class MetalFxContext final : public INativeUpscalerContext {
- public:
-  MetalFxContext(id<MTLDevice> device, const UpscalerCreateParams& params) : device_(device) {
-    if (@available(macOS 13.0, *)) {
-      if ([MTLFXTemporalScalerDescriptor supportsDevice:device_]) {
-        MTLFXTemporalScalerDescriptor* desc = [[MTLFXTemporalScalerDescriptor alloc] init];
-        desc.inputWidth = params.renderWidth;
-        desc.inputHeight = params.renderHeight;
-        desc.outputWidth = params.displayWidth;
-        desc.outputHeight = params.displayHeight;
-        desc.colorTextureFormat = MTLPixelFormatRGBA16Float;
-        desc.depthTextureFormat = MTLPixelFormatDepth32Float;
-        desc.motionTextureFormat = MTLPixelFormatRG16Float;
-        desc.outputTextureFormat = MTLPixelFormatRGBA16Float;
-        desc.autoExposureEnabled = YES;
-        desc.inputContentPropertiesEnabled = YES;
-        if (@available(macOS 14.0, *)) {
-          desc.reactiveMaskTextureEnabled = YES;
-          desc.reactiveMaskTextureFormat = MTLPixelFormatR8Unorm;
-        }
-        temporalScaler_ = [desc newTemporalScalerWithDevice:device_];
-      } else if ([MTLFXSpatialScalerDescriptor supportsDevice:device_]) {
-        MTLFXSpatialScalerDescriptor* desc = [[MTLFXSpatialScalerDescriptor alloc] init];
-        desc.inputWidth = params.renderWidth;
-        desc.inputHeight = params.renderHeight;
-        desc.outputWidth = params.displayWidth;
-        desc.outputHeight = params.displayHeight;
-        desc.colorTextureFormat = MTLPixelFormatRGBA16Float;
-        desc.outputTextureFormat = MTLPixelFormatRGBA16Float;
-        desc.colorProcessingMode =
-            params.hdr ? MTLFXSpatialScalerColorProcessingModeHDR
-                       : MTLFXSpatialScalerColorProcessingModePerceptual;
-        spatialScaler_ = [desc newSpatialScalerWithDevice:device_];
-      }
-    }
-  }
-
-  ~MetalFxContext() override {
-    temporalScaler_ = nil;
-    spatialScaler_ = nil;
-    device_ = nil;
-  }
-
-  UpscalerEvaluateResult evaluate(const UpscalerEvaluateParams& params) override {
-    if (@available(macOS 13.0, *)) {
-      if (temporalScaler_) {
-        temporalScaler_.depthReversed = YES;
-        temporalScaler_.jitterOffsetX = params.jitterX;
-        temporalScaler_.jitterOffsetY = params.jitterY;
-        temporalScaler_.motionVectorScaleX = params.motionScaleX;
-        temporalScaler_.motionVectorScaleY = params.motionScaleY;
-        temporalScaler_.preExposure = params.preExposure;
-        temporalScaler_.reset = params.resetHistory ? YES : NO;
-        temporalScaler_.inputContentWidth = params.renderWidth;
-        temporalScaler_.inputContentHeight = params.renderHeight;
-        // Encodes onto active MTLCommandBuffer when IOSurface/Metal texture handles are bound.
-        return UpscalerEvaluateResult{
-            true,
-            false,
-            "MetalFX temporal scaler configured; awaiting MTLCommandBuffer texture binding",
-        };
-      }
-      if (spatialScaler_) {
-        return UpscalerEvaluateResult{
-            true,
-            false,
-            "MetalFX spatial scaler configured; awaiting MTLCommandBuffer texture binding",
-        };
-      }
-    }
-    return UpscalerEvaluateResult{false, false, "MetalFX scaler unavailable on this macOS device"};
-  }
-
- private:
-  id<MTLDevice> device_ = nil;
-  id<MTLFXTemporalScaler> temporalScaler_ API_AVAILABLE(macos(13.0)) = nil;
-  id<MTLFXSpatialScaler> spatialScaler_ API_AVAILABLE(macos(13.0)) = nil;
-};
+// No Metal work is encoded yet, so the backend never reports Ready.
+constexpr const char* kMetalFxDispatchMissing = "MetalFX dispatch is not implemented";
 
 class MetalFxBackend final : public INativeUpscalerBackend {
  public:
@@ -121,11 +45,10 @@ class MetalFxBackend final : public INativeUpscalerBackend {
         BOOL temporal = [MTLFXTemporalScalerDescriptor supportsDevice:device];
         BOOL spatial = [MTLFXSpatialScalerDescriptor supportsDevice:device];
         e.hardwareMatch = (temporal || spatial);
-        e.available = e.hardwareMatch;
+        e.available = false;
         e.temporal = temporal ? true : false;
-        e.reason = temporal ? "Ready (MTLFXTemporalScaler)"
-                            : (spatial ? "Ready (MTLFXSpatialScaler)"
-                                       : "Metal device does not support MetalFX");
+        e.reason = e.hardwareMatch ? std::string(kMetalFxDispatchMissing)
+                                   : std::string("Metal device does not support MetalFX");
       } else {
         e.available = false;
         e.hardwareMatch = false;
@@ -136,13 +59,9 @@ class MetalFxBackend final : public INativeUpscalerBackend {
   }
 
   std::unique_ptr<INativeUpscalerContext> createContext(
-      const UpscalerCreateParams& params, std::string& errorOut) const override {
-    id<MTLDevice> device = MTLCreateSystemDefaultDevice();
-    if (!device) {
-      errorOut = "No default Metal device available";
-      return nullptr;
-    }
-    return std::make_unique<MetalFxContext>(device, params);
+      const UpscalerCreateParams& /*params*/, std::string& errorOut) const override {
+    errorOut = kMetalFxDispatchMissing;
+    return nullptr;
   }
 };
 

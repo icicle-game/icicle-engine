@@ -277,9 +277,20 @@ public sealed class InspectorPanelTests
                 {
                     var comp = p!["components"]!.AsArray()[0]!.GetValue<string>();
                     var text = p["text"]!.GetValue<string>();
+                    var inverse = new JsonArray();
                     foreach (var en in p["entities"]!.AsArray())
-                        entityComps[en!.GetValue<string>()][comp] = JsonNode.Parse(text);
-                    return Task.FromResult<JsonNode?>(new JsonObject());
+                    {
+                        var key = en!.GetValue<string>();
+                        inverse.Add((JsonNode?)new JsonObject
+                        {
+                            ["op"] = "insert",
+                            ["entity"] = key,
+                            ["components"] = new JsonObject { [comp] = entityComps[key][comp]!.DeepClone() },
+                            ["restore"] = true,
+                        });
+                        entityComps[key][comp] = JsonNode.Parse(text);
+                    }
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["inverse"] = inverse });
                 }
                 case "world.apply":
                 {
@@ -372,8 +383,15 @@ public sealed class InspectorPanelTests
 
         sel.Set(["e2"], "e2");
         await panel.RefreshAsync();
+        var beforePaste = main.Undo.Position;
         Assert.True((await registry.RunAsync("inspector.paste-component-values", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);
         Assert.Equal(10.0, entityComps["e2"]["icicle.PointLight"]!["intensity"]!.GetValue<double>());
+        // The paste is an undo step: the Undo Position moves (so the Scene reads dirty) and undo restores the old value.
+        Assert.NotEqual(beforePaste, main.Undo.Position);
+        Assert.NotNull(await main.Undo.UndoAsync());
+        Assert.Equal(20.0, entityComps["e2"]["icicle.PointLight"]!["intensity"]!.GetValue<double>());
+        Assert.Equal(beforePaste, main.Undo.Position);
+        Assert.True((await registry.RunAsync("inspector.paste-component-values", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);
 
         await panel.RefreshAsync();
         Assert.True((await registry.RunAsync("inspector.reset-component", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);
@@ -395,6 +413,38 @@ public sealed class InspectorPanelTests
         selectedAsset = "assets/tex.png";
         await panel.RefreshAsync();
         CorePanelTestHarness.BuildTwoFrames(tree);
+    }
+
+    [Fact]
+    public async Task InspectorFrameWithAnUnchangedLargeSelectionDoesNotAllocatePerSelectedId()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var panel = new InspectorPanel(new InspectorPanelOptions(
+            Main: main,
+            Assets: new AssetCatalogue(main),
+            World: () => main,
+            Selection: () => sel.Current,
+            Asset: () => null,
+            Fields: new EditorFields(new FieldsOptions(() => { }, () => null)),
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            Surface: () => null,
+            Rebuild: () => { },
+            Now: () => 0.0,
+            Preferences: new CorePanelTestHarness.MemoryPreferences(),
+            SceneName: _ => "main.scene"));
+
+        sel.Set(Enumerable.Range(0, 10_000).Select(static i => $"#{i}"), "#0");
+        await panel.RefreshAsync();
+        for (var i = 0; i < 3; i++) panel.Frame();
+
+        var allocated = Allocations.Measure(() =>
+        {
+            for (var i = 0; i < 100; i++) panel.Frame();
+        });
+
+        Assert.True(allocated < 64 * 1024, $"100 frames allocated {allocated} bytes");
     }
 
     [Fact]

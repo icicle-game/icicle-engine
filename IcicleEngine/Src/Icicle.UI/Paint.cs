@@ -443,6 +443,7 @@ public sealed class UiInstanceList
     public const int MaxStops = UiPaint.MaxStops;
 
     private readonly List<UiBatch> _batches = [];
+    private readonly HashSet<int> _glyphPages = [];
     private float[] _instances = new float[FloatsPerInstance * 64];
     private float[] _stops = new float[FloatsPerStop * 16];
 
@@ -452,6 +453,9 @@ public sealed class UiInstanceList
     public int StopCount { get; private set; }
     public IReadOnlyList<UiBatch> Batches => _batches;
     public UiBackdropArea? BackdropArea { get; private set; }
+
+    /// <summary>Glyph atlas pages sampled by the glyph instances in this list.</summary>
+    internal HashSet<int> GlyphPages => _glyphPages;
 
     public ReadOnlySpan<float> Instances => _instances.AsSpan(0, Count * FloatsPerInstance);
     public ReadOnlySpan<byte> InstanceBytesSpan => MemoryMarshal.AsBytes(Instances);
@@ -466,6 +470,7 @@ public sealed class UiInstanceList
         ClipList.Reset();
         StopCount = 0;
         _batches.Clear();
+        _glyphPages.Clear();
     }
 
     public int Clip(UiClip clip) => ClipList.Add(clip);
@@ -513,6 +518,7 @@ public sealed class UiInstanceList
         SetColor(i, 2, color);
         SetUInt(i, 22, (uint)page);
         SetSlot(i, 6, uv.Top, uv.Right, uv.Bottom, uv.Left);
+        _glyphPages.Add(page);
     }
 
     public void Image(DeviceRect box, IGpuTexture texture, UiImageInstance options = default)

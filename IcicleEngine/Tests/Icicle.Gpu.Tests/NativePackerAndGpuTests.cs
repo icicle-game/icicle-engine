@@ -276,6 +276,24 @@ public sealed class WgpuAbiLayoutTests
     }
 
     [Fact]
+    public void EnvOverrideNamingMissingWgpuNativeThrowsInsteadOfFallingBack()
+    {
+        const string envVar = "ICICLE_TEST_MISSING_WGPU_NATIVE_LIB";
+        var missing = Path.Combine(Path.GetTempPath(), "icicle-missing-native", "libwgpu_native.so");
+        Environment.SetEnvironmentVariable(envVar, missing);
+        try
+        {
+            var ex = Assert.Throws<DllNotFoundException>(() => NativeBindings.TryLoadFromEnv(envVar));
+            Assert.Contains(envVar, ex.Message, StringComparison.Ordinal);
+            Assert.Contains(missing, ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(envVar, null);
+        }
+    }
+
+    [Fact]
     public void ParseNagaMessagesMapsLineAndColumnToUtf16Offset()
     {
         var code = "fn ok() {}\nlet x = broken;";

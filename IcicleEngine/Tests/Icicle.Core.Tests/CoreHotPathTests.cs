@@ -40,19 +40,22 @@ public sealed class CoreHotPathTests
             if (kind == StructuralChangeKind.Despawn) observed++;
         };
 
-        var beforeLeaf = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 64; i++)
+        const int Runs = 5;
+        var leafAlloc = Allocations.Measure(() =>
         {
-            var e = world.Spawn(leafInits);
-            world.Despawn(e);
-        }
-        var leafAlloc = GC.GetAllocatedBytesForCurrentThread() - beforeLeaf;
+            for (var i = 0; i < 64; i++)
+            {
+                var e = world.Spawn(leafInits);
+                world.Despawn(e);
+            }
+        }, Runs);
         Assert.Equal(0L, leafAlloc);
-        Assert.Equal(64, observed);
+        // One warm-up run plus the measured runs, 64 despawns each.
+        Assert.Equal(64 * (Runs + 1), observed);
         Assert.Equal(0, world.AliveEntityCount);
 
         var (rf, re) = world.Messages.Live(removedMsg);
-        Assert.Equal(64L, re - rf);
+        Assert.Equal(64L * (Runs + 1), re - rf);
 
         // SceneId cleanup via cached SceneIdSlot on leaf Despawn.
         var tagged = world.Spawn(pos.Init(), CoreComponents.SceneId.Init("hero"));
@@ -90,20 +93,59 @@ public sealed class CoreHotPathTests
         world.Spawn(pos.Init(), CoreComponents.ChildOf.Init(("parent", pWarm)));
         world.Despawn(pWarm);
 
-        var parents = new Entity[16];
-        for (var i = 0; i < parents.Length; i++)
+        // One batch of 16 two-child subtrees per warm-up and measured run, spawned before measuring.
+        var batches = new Entity[Runs + 1][];
+        for (var b = 0; b < batches.Length; b++)
         {
-            var p = world.Spawn(pos.Init());
-            world.Spawn(pos.Init(), CoreComponents.ChildOf.Init(("parent", p)));
-            world.Spawn(pos.Init(), CoreComponents.ChildOf.Init(("parent", p)));
-            parents[i] = p;
+            batches[b] = new Entity[16];
+            for (var i = 0; i < batches[b].Length; i++)
+            {
+                var p = world.Spawn(pos.Init());
+                world.Spawn(pos.Init(), CoreComponents.ChildOf.Init(("parent", p)));
+                world.Spawn(pos.Init(), CoreComponents.ChildOf.Init(("parent", p)));
+                batches[b][i] = p;
+            }
         }
-        var beforeSubtree = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < parents.Length; i++)
-            world.Despawn(parents[i]);
-        var subtreeAlloc = GC.GetAllocatedBytesForCurrentThread() - beforeSubtree;
+        var batch = 0;
+        var subtreeAlloc = Allocations.Measure(() =>
+        {
+            var parents = batches[batch++];
+            for (var i = 0; i < parents.Length; i++)
+                world.Despawn(parents[i]);
+        }, Runs);
         Assert.Equal(0L, subtreeAlloc);
         Assert.Equal(0, world.AliveEntityCount);
+    }
+
+    [Fact]
+    public void ChangeFeedRecordsStructuralChangesWithoutAllocating()
+    {
+        var pos = ComponentDefinition.Define("test.Pos", ComponentSchema.Create(("x", FieldSchema.F32), ("y", FieldSchema.F32)));
+        var reg = BuildRegistry(pos);
+        using var world = new World(reg);
+        var inits = new[] { pos.Init(), CoreComponents.SceneId.Init("hero") };
+
+        void Churn(int pairs)
+        {
+            for (var i = 0; i < pairs; i++) world.Despawn(world.Spawn(inits));
+        }
+
+        long ChurnAlloc()
+        {
+            Churn(Icicle.Core.Protocol.ChangeFeed.Capacity);
+            return Allocations.Measure(() => Churn(10_000));
+        }
+
+        var withoutFeed = ChurnAlloc();
+        var feed = Icicle.Core.Protocol.ChangeFeed.For(world);
+        Assert.Equal(withoutFeed, ChurnAlloc());
+
+        var cursor = feed.Cursor;
+        Churn(1);
+        var records = feed.Read(cursor).Structural;
+        Assert.Equal(["spawn", "despawn"], records.Select(r => r.Kind));
+        Assert.All(records, r => Assert.Equal("hero", r.SceneId));
+        Assert.All(records, r => Assert.Equal(["icicle.SceneId", "test.Pos"], r.Components.Order(StringComparer.Ordinal)));
     }
 
     [Fact]
@@ -177,11 +219,7 @@ public sealed class CoreHotPathTests
         }
 
         // Warm up slabs, record list, archetypes, transitions, and chunks.
-        RunBatch();
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        RunBatch();
-        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
-        Assert.Equal(0L, alloc);
+        Assert.Equal(0L, Allocations.Measure(RunBatch));
         Assert.Equal(0, world.AliveEntityCount);
 
         // Caller array mutation after Spawn must not alter recorded command.
@@ -291,14 +329,18 @@ public sealed class CoreHotPathTests
         Assert.Throws<InvalidOperationException>(() => reader.Read<int>());
         Assert.False(reader.WasIterated);
 
-        var typedEnum = reader.Read<TelemetryPod>();
+        _ = reader.Read<TelemetryPod>();
         Assert.True(reader.WasIterated);
         var sum1 = 0UL;
-        var beforeAlloc = GC.GetAllocatedBytesForCurrentThread();
-        foreach (var item in typedEnum) sum1 += item.Seq;
         var sum2 = 0UL;
-        foreach (var item in typedEnum) sum2 += item.Seq;
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - beforeAlloc);
+        Assert.Equal(0L, Allocations.Measure(() =>
+        {
+            var typedEnum = reader.Read<TelemetryPod>();
+            sum1 = 0UL;
+            foreach (var item in typedEnum) sum1 += item.Seq;
+            sum2 = 0UL;
+            foreach (var item in typedEnum) sum2 += item.Seq;
+        }));
         Assert.Equal((ulong)(count - 1) * count / 2UL, sum1);
         Assert.Equal(sum1, sum2);
 
@@ -320,13 +362,17 @@ public sealed class CoreHotPathTests
         countReader.BeginWindow();
         var seen = 0;
         var mismatches = 0;
-        var beforeEnt = GC.GetAllocatedBytesForCurrentThread();
-        foreach (var e in entReader.ReadEntities())
+        var drained = 0L;
+        Assert.Equal(0L, Allocations.Measure(() =>
         {
-            if (e != spawned[seen++]) mismatches++;
-        }
-        var drained = countReader.DrainCount();
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - beforeEnt);
+            seen = 0;
+            mismatches = 0;
+            foreach (var e in entReader.ReadEntities())
+            {
+                if (e != spawned[seen++]) mismatches++;
+            }
+            drained = countReader.DrainCount();
+        }));
         Assert.Equal(0, mismatches);
         Assert.Equal(spawned.Length, seen);
         Assert.Equal(spawned.Length, drained);
@@ -370,6 +416,43 @@ public sealed class CoreHotPathTests
     }
 
     [Fact]
+    public async Task ThrowingWakeHookDoesNotTurnASuccessfulLoadIntoAFailure()
+    {
+        var kind = AssetKindDefinition.DefineSync("test.blob", static (bytes, _) => Encoding.UTF8.GetString(bytes), extensions: [".blob"]);
+        var mem = MemoryAssetSource.FromText("test.mem", new Dictionary<string, string> { ["a.blob"] = "v1" });
+        var warnings = new List<string>();
+        using var store = new AssetStore(BuildRegistry(kind, mem), warn: warnings.Add, workQueued: static () => throw new InvalidOperationException("wake"));
+
+        var h = store.Load("test.blob:a.blob");
+        await store.SettledAsync();
+        store.ApplyPending();
+
+        Assert.Equal(AssetState.Ready, store.GetState(new AssetHandle(h)));
+        Assert.Equal("v1", store.GetData<string>(h));
+        Assert.Contains("wake", Assert.Single(warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ThrowingWakeHookAfterAnAsyncLoadIsReportedAndDoesNotFailSettlement()
+    {
+        var kind = AssetKindDefinition.DefineAsync("test.blob", static async (bytes, _) =>
+        {
+            await Task.Yield();
+            return Encoding.UTF8.GetString(bytes);
+        }, extensions: [".blob"]);
+        var mem = MemoryAssetSource.FromText("test.mem", new Dictionary<string, string> { ["a.blob"] = "v1" });
+        var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var store = new AssetStore(BuildRegistry(kind, mem), warn: warnings.Enqueue, workQueued: static () => throw new InvalidOperationException("wake"));
+
+        var h = store.Load("test.blob:a.blob");
+        await store.SettledAsync();
+        store.ApplyPending();
+
+        Assert.Equal("v1", store.GetData<string>(h));
+        Assert.Contains("wake", Assert.Single(warnings), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task AssetStoreLockFreeGetDataHandlesLifecycleReloadAndConcurrency()
     {
         var kind = AssetKindDefinition.DefineSync(
@@ -400,12 +483,13 @@ public sealed class CoreHotPathTests
         Assert.Null(store.GetData(missing)); // Failed returns null.
 
         // Zero-allocation read in steady state.
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 256; i++)
+        Assert.Equal(0L, Allocations.Measure(() =>
         {
-            if (store.GetData<string>(h) is null) throw new InvalidOperationException();
-        }
-        Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before);
+            for (var i = 0; i < 256; i++)
+            {
+                if (store.GetData<string>(h) is null) throw new InvalidOperationException();
+            }
+        }));
 
         // Concurrent readers during repeated reload + ApplyPending observe only complete values.
         using var cts = new CancellationTokenSource();

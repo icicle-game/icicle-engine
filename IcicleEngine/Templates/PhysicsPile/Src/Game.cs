@@ -74,7 +74,6 @@ public static class Game
 
     private sealed class ConsoleState
     {
-        public required IHostInput? Input { get; init; }
         public required Func<RenderViews?> Views { get; init; }
         public required Func<double?> Now { get; init; }
         public double? Began;
@@ -211,9 +210,11 @@ public static class Game
     private static readonly SystemDefinition InputSystem = SystemDefinition.Define(
         "pile.input",
         on: CoreSchedules.First,
+        after: [HostInputPlugin.DrainSystemId, HostInputPlugin.ConsumeSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
+            ["input"] = SystemParam.Res(HostInputPlugin.InputFrame),
             ["console"] = SystemParam.Res(ConsoleRes),
             ["piles"] = SystemParam.Query([QueryTerm.Write(Pile)]),
             ["launch"] = SystemParam.WriteMessages(Launch),
@@ -229,14 +230,15 @@ public static class Game
                     console.FrameMs = Smooth(console.FrameMs, now.Value - console.Last.Value);
                 console.Last = console.Began = now.Value;
             }
-            var events = console.Input?.Drain();
-            if (events is null) return;
+            var input = ctx.Resource<InputFrameStore>("input");
+            var events = input.Events;
             var piles = ctx.Query("piles");
             var launchWriter = ctx.MessagesWriter("launch");
             var resetWriter = ctx.MessagesWriter("reset");
 
             for (var i = 0; i < events.Count; i++)
             {
+                if (input.IsConsumed(i)) continue;
                 var ev = events[i];
                 if (ev is KeyInputEvent { Phase: KeyPhase.Down, Repeat: false } ke)
                 {
@@ -483,7 +485,7 @@ public static class Game
     /// </summary>
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "pile",
-        requires: [RenderPlugins.Default, PhysicsPlugin.Instance, JoltPhysicsPlugin.Instance],
+        requires: [RenderPlugins.Default, PhysicsPlugin.Instance, JoltPhysicsPlugin.Instance, HostInputPlugin.Instance],
         register:
         [
             Pile, Block, Ball, Launch, Reset, Built, ConsoleRes,
@@ -500,7 +502,6 @@ public static class Game
                     [0.3f, 0.25f, 0.2f]));
             var console = new ConsoleState
             {
-                Input = ctx.Host.Input,
                 Views = () => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource),
                 Now = () => ctx.Host.Now(),
             };

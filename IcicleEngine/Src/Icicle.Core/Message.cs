@@ -276,7 +276,8 @@ public sealed unsafe class MessageStore : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var log = LogOf(m);
-        var span = EnsureSlot(log, out var at);
+        var span = EnsureSlot(log, out var at, clearSlot: false);
+        m.Schema.ClearRecord(span.Slice(at, log.StrideWords));
         m.Schema.WriteRecord(span, at, value);
         log.End++;
     }

@@ -10,6 +10,7 @@ using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.OpaqueGeometry;
+using Icicle.Render.Particles;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 using Icicle.Render.VisibilityBuffer;
@@ -80,7 +81,11 @@ public sealed class RenderOptimizationTests
         public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => inner.CreateBindGroup(descriptor);
         public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => inner.CreateShaderModule(descriptor);
         public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipeline(descriptor);
-        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipelineAsync(descriptor);
+        public Task? ComputePipelineGate { get; set; }
+        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) =>
+            ComputePipelineGate is { } gate
+                ? gate.ContinueWith(_ => inner.CreateComputePipelineAsync(descriptor), TaskScheduler.Default).Unwrap()
+                : inner.CreateComputePipelineAsync(descriptor);
         public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipeline(descriptor);
         public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipelineAsync(descriptor);
         public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => inner.CreateCommandEncoder(descriptor);
@@ -397,6 +402,85 @@ public sealed class RenderOptimizationTests
     }
 
     [Fact]
+    public async Task GiPublishesNothingUntilItsComputePipelinesAreReady()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var adapter = await gpu.RequestAdapterAsync() ?? throw new InvalidOperationException("No adapter");
+        using var rawDevice = await adapter.RequestDeviceAsync(new GpuDeviceDescriptor
+        {
+            RequiredFeatures = [.. adapter.Features],
+            RequiredLimits = GpuSession.BuildRequiredLimits(adapter),
+        });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var recorder = new RecordingGpuDevice(rawDevice) { ComputePipelineGate = gate.Task };
+        using var session = GpuSession.CreateBorrowed(recorder);
+        using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1);
+        using var textures = new TextureTable(pages.White);
+        using var materials = new MaterialTable(BuiltInShadingModels.All, OpaqueGeometry.OpaqueGeometry.MaterialPasses, textures);
+        using var instances = new InstancePool(session);
+        using var meshSdf = new MeshSdfPool(session);
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new GpuExtent3D(4, 4),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        using var globalSdf = new GlobalSdf(new GlobalSdfOptions
+        {
+            Session = session,
+            Instances = instances,
+            MeshSdf = meshSdf,
+            Materials = materials,
+            Pages = pages,
+            Textures = textures,
+            Resolution = 16,
+        });
+        using var ddgi = new DdgiCascade(session, new StaticFrameInputs());
+
+        bool[] published = [];
+        using var graph = new RenderGraph(session, new RenderGraphOptions
+        {
+            Features =
+            [
+                new ActionViewFeature(
+                    "test.gi",
+                    (g, _) =>
+                    {
+                        var sdf = globalSdf.Record(g);
+                        ddgi.Record(g, in sdf);
+                    },
+                    [
+                        PublishedResources.GlobalSdf,
+                        PublishedResources.GlobalSurface,
+                        PublishedResources.GlobalSdfUniforms,
+                        PublishedResources.DdgiUniforms,
+                        PublishedResources.DdgiIrradiance,
+                        PublishedResources.DdgiDistance,
+                        PublishedResources.DdgiProbes,
+                    ]),
+                new ActionViewFeature(
+                    "test.consumer",
+                    (g, _) => published =
+                    [
+                        g.TryPublished(PublishedResources.GlobalSdf) is not null,
+                        g.TryPublished(PublishedResources.DdgiUniforms) is not null,
+                    ]),
+            ],
+        });
+        var view = new RenderView("v", new RenderPath("test", ["test.gi", "test.consumer"]), target);
+
+        graph.Render([view]);
+        Assert.Equal([false, false], published);
+
+        gate.SetResult();
+        await globalSdf.ReadyAsync();
+        await ddgi.ReadyAsync();
+        graph.Render([view]);
+        Assert.Equal([true, true], published);
+    }
+
+    [Fact]
     public async Task GlobalSdfBrickCullingMatchesAnalyticExactSdfAcrossBatchesAndDegenerateInstances()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
@@ -576,6 +660,166 @@ public sealed class RenderOptimizationTests
     }
 
     [Fact]
+    public async Task GlobalSdfSkipsVoxelizationOnlyWhileEveryInputIsUnchangedAndMatchesAFreshRebuild()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1);
+        using var textures = new TextureTable(pages.White);
+        using var materials = new MaterialTable(BuiltInShadingModels.All, OpaqueGeometry.OpaqueGeometry.MaterialPasses, textures);
+        using var instances = new InstancePool(session);
+        using var meshSdf = new MeshSdfPool(session);
+        using var dummyTarget = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "dummy",
+            Size = new GpuExtent3D(4, 4),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        var matSlot = materials.Add(MaterialData.Create(BuiltInShadingModels.Pbr));
+        var boxSdf = meshSdf.Add(null, [-0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f]);
+        ulong nextEntity = 1;
+        int AddBox(Vector3 pos, uint sdfId)
+        {
+            var slot = instances.Allocate(nextEntity++, 1);
+            WriteBox(slot, pos, sdfId);
+            return slot;
+        }
+        void WriteBox(int slot, Vector3 pos, uint sdfId) => instances.Write(slot, new InstanceRecord
+        {
+            World = [1, 0, 0, pos.X, 0, 1, 0, pos.Y, 0, 0, 1, pos.Z],
+            Bounds = [0, 0, 0, MathF.Sqrt(0.75f)],
+            FirstCluster = 0,
+            ClusterCount = 1,
+            Material = (uint)matSlot,
+            SdfId = sdfId,
+        });
+        var moving = AddBox(new Vector3(1f, 0f, 0f), boxSdf);
+        AddBox(new Vector3(-1.5f, 0.5f, 0f), boxSdf);
+
+        float[] radii = [4f, 12f];
+        var resolution = 16;
+        var camera = (0f, 0f, 0f);
+        GlobalSdf Create() => new(new GlobalSdfOptions
+        {
+            Session = session,
+            Instances = instances,
+            MeshSdf = meshSdf,
+            Materials = materials,
+            Pages = pages,
+            Textures = textures,
+            CascadeCount = 2,
+            Resolution = resolution,
+            CascadeRadii = radii,
+        });
+
+        using var cached = Create();
+        await cached.ReadyAsync();
+
+        async Task<(bool Dispatched, byte[] Sdf, byte[] Surface)> RenderAsync(GlobalSdf sdf)
+        {
+            sdf.Update(camera, (0f, 0f, 1f));
+            using var graph = new RenderGraph(session, new RenderGraphOptions
+            {
+                Features =
+                [
+                    new ActionViewFeature(
+                        "test.gsdf",
+                        (g, _) => sdf.Record(g, markOutputs: true),
+                        [PublishedResources.GlobalSdf, PublishedResources.GlobalSurface, PublishedResources.GlobalSdfUniforms]),
+                ],
+            });
+            graph.Render([new RenderView("v", new RenderPath("test", ["test.gsdf"]), dummyTarget)]);
+            var dispatched = graph.Snapshot().Passes.Any(p => p.Id.EndsWith("gi.global_sdf", StringComparison.Ordinal) && p.Culled is null);
+            return (dispatched, await ReadVolumeAsync(sdf.SdfTexture, 8), await ReadVolumeAsync(sdf.SurfaceTexture, 4));
+        }
+
+        async Task<byte[]> ReadVolumeAsync(IGpuTexture tex, int texelBytes)
+        {
+            var bpr = (uint)((tex.Width * texelBytes + 255) / 256 * 256);
+            var total = (ulong)bpr * tex.Height * tex.DepthOrArrayLayers;
+            using var staging = session.CreateBuffer(new GpuBufferDescriptor
+            {
+                Label = "gsdf.readback",
+                Size = total,
+                Usage = GpuBufferUsage.CopyDst | GpuBufferUsage.MapRead,
+            });
+            using (var enc = session.Device.CreateCommandEncoder())
+            {
+                enc.CopyTextureToBuffer(
+                    new GpuTexelCopyTextureInfo { Texture = tex },
+                    new GpuTexelCopyBufferInfo { Buffer = staging, BytesPerRow = bpr, RowsPerImage = tex.Height },
+                    new GpuExtent3D(tex.Width, tex.Height, tex.DepthOrArrayLayers));
+                using var cmd = enc.Finish();
+                session.Device.Queue.Submit([cmd]);
+            }
+            await staging.MapAsync(GpuMapMode.Read);
+            var raw = staging.GetMappedRange(0, total).ToArray();
+            staging.Unmap();
+            return raw;
+        }
+
+        async Task StepAsync(string change, bool expectDispatch)
+        {
+            var (dispatched, sdf, surface) = await RenderAsync(cached);
+            using var fresh = Create();
+            var reference = await RenderAsync(fresh);
+            Assert.True(reference.Dispatched, $"A fresh Global SDF did not voxelize after: {change}");
+            Assert.True(dispatched == expectDispatch, $"Voxelization dispatched={dispatched}, expected {expectDispatch} after: {change}");
+            Assert.True(reference.Sdf.AsSpan().SequenceEqual(sdf), $"Global SDF volume differs from a fresh rebuild after: {change}");
+            Assert.True(reference.Surface.AsSpan().SequenceEqual(surface), $"Global Surface volume differs from a fresh rebuild after: {change}");
+        }
+
+        await StepAsync("first frame", true);
+        await StepAsync("no change", false);
+        await StepAsync("second unchanged frame", false);
+
+        WriteBox(moving, new Vector3(1.75f, 0f, 0f), boxSdf);
+        await StepAsync("instance move", true);
+        await StepAsync("no change after instance move", false);
+
+        materials.Set(matSlot, MaterialData.Create(BuiltInShadingModels.Pbr, new Dictionary<string, JsonNode?>
+        {
+            ["baseColorFactor"] = new JsonArray(0.2, 0.9, 0.3, 1.0),
+        }));
+        await StepAsync("material change", true);
+
+        pages.Add(new BakedTexture
+        {
+            ColorSpace = TextureColorSpace.Srgb,
+            Usage = TextureUsage.Atlas,
+            Sampler = SamplerKind.LinearClamp,
+            SourceSize = (4, 4),
+            Width = 4,
+            Height = 4,
+            Levels = [Enumerable.Repeat((byte)200, 4 * 4 * 4).ToArray()],
+        });
+        await StepAsync("texture page write", true);
+
+        var tallSdf = meshSdf.Add(null, [-0.25f, -1f, -0.25f, 0.25f, 1f, 0.25f]);
+        await StepAsync("mesh sdf add", true);
+        WriteBox(moving, new Vector3(1.75f, 0f, 0f), tallSdf);
+        await StepAsync("instance switches mesh sdf", true);
+
+        instances.MarkGpuWrite();
+        await StepAsync("gpu write to instance records", true);
+
+        pages.MarkRenderTargetsWritten();
+        await StepAsync("render target copy into texture pages", true);
+
+        camera = (0.05f, 0f, 0f);
+        await StepAsync("camera move inside one snap cell", false);
+        camera = (3f, 0f, 0f);
+        await StepAsync("camera move across the snap", true);
+
+        resolution = 12;
+        cached.Reconfigure(2, resolution, radii);
+        await StepAsync("reconfigure", true);
+        await StepAsync("no change after reconfigure", false);
+    }
+
+    [Fact]
     public async Task ClusterCullerFoldsIndirectDispatchInto2DAbove65535Chunks()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
@@ -697,5 +941,83 @@ public sealed class RenderOptimizationTests
 
         var stats = await culler.ReadStatsAsync("v");
         Assert.Equal((uint)count, stats.CandidateClusters);
+    }
+
+    [Fact]
+    public async Task ParticleSortOrdersFewLiveParticlesInLargeCapacityBatchOldestFirst()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var sorter = new ParticleBitonicSorter(session);
+
+        const int cap = 4096; // padded past one 512-entry block, so global and merge steps run
+        const int alive = 600;
+        var particleWords = new float[cap * 16];
+        for (var i = 0; i < alive; i++) particleWords[i * 16 + 3] = (i * 37 % alive) / 10f; // distinct ages
+        var lists = new uint[3 * cap];
+        for (var i = 0; i < alive; i++) lists[cap + i] = (uint)i;
+        var config = new uint[640 / 4];
+        config[12] = 0u; // pool.x particle base
+        config[13] = cap; // pool.y capacity
+        var counters = new uint[16];
+        counters[0] = alive; // alive_in, ping_pong 0
+
+        IGpuBuffer Upload(string label, ReadOnlySpan<byte> bytes)
+        {
+            var b = session.CreateBuffer(new GpuBufferDescriptor { Label = label, Size = (ulong)bytes.Length, Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst });
+            session.Device.Queue.WriteBuffer(b, 0, bytes);
+            return b;
+        }
+        using var particlesBuf = Upload("particles", MemoryMarshal.AsBytes(particleWords.AsSpan()));
+        using var listsBuf = Upload("lists", MemoryMarshal.AsBytes(lists.AsSpan()));
+        using var configsBuf = Upload("configs", MemoryMarshal.AsBytes(config.AsSpan()));
+        using var countersBuf = Upload("counters", MemoryMarshal.AsBytes(counters.AsSpan()));
+        const int readBytes = (alive + 1) * ParticleBitonicSorter.SortEntryBytes;
+        using var readback = session.CreateBuffer(new GpuBufferDescriptor { Label = "sort-readback", Size = readBytes, Usage = GpuBufferUsage.CopyDst | GpuBufferUsage.MapRead });
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new GpuExtent3D(16, 16),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        var view = new RenderView("v", new RenderPath("test", ["test.sort"]), target);
+        using var graph = new RenderGraph(session, new RenderGraphOptions
+        {
+            Features =
+            [
+                new ActionViewFeature("test.sort", (g, _) =>
+                {
+                    var result = sorter.Encode(
+                        g,
+                        "test.sort.pass",
+                        [new SortBatchSpec([new SortEmitterRef(0, cap)], "byAge", 6, 1)],
+                        new SortCamera((0f, 0f, 0f), (0f, 0f, -1f), false),
+                        new SortGraphHandles(g.ImportBuffer("particles", particlesBuf), g.ImportBuffer("lists", listsBuf), g.ImportBuffer("configs", configsBuf), g.ImportBuffer("counters", countersBuf)))!;
+                    var dst = g.ImportBuffer("sort-rb", readback);
+                    g.CopyPass(
+                        "copy-sort",
+                        new PassDeclaration
+                        {
+                            Reads = [GraphAccess.Read(result.SortEntries, GraphBufferUsage.CopySrc)],
+                            Writes = [GraphAccess.Write(dst, GraphBufferUsage.CopyDst)],
+                        },
+                        (enc, r) => enc.CopyBufferToBuffer(r.Buffer(result.SortEntries), 0, r.Buffer(dst), 0, readBytes));
+                    g.Output(dst);
+                }),
+            ],
+        });
+
+        await sorter.ReadyAsync();
+        graph.Render([view]);
+
+        await readback.MapAsync(GpuMapMode.Read);
+        var entries = MemoryMarshal.Cast<byte, uint>(readback.GetMappedRange(0, readBytes)).ToArray();
+        readback.Unmap();
+        var expected = Enumerable.Range(0, alive).OrderByDescending(i => i * 37 % alive).Select(i => (uint)i).ToArray();
+        var slots = Enumerable.Range(0, alive).Select(i => entries[i * 4 + 1]).ToArray();
+        Assert.Equal(expected, slots);
+        Assert.Equal(0xffffffffu, entries[alive * 4]);
     }
 }

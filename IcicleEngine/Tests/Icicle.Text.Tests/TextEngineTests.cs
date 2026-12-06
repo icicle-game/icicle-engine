@@ -292,9 +292,11 @@ public sealed class TextEngineTests
 
         var asked = new List<uint>();
         var file = new HostFontFile(monoBytes, 0, "JetBrains Mono", "/sys/mono.ttf");
+        // Lookups run on the thread pool; hold them until the missing code point has been observed.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         engine.UseFallback(async cp =>
         {
-            await Task.Yield();
+            await release.Task;
             asked.Add(cp);
             return cp == shade ? file : null;
         });
@@ -306,6 +308,7 @@ public sealed class TextEngineTests
         Assert.Equal(0, engine.Layout(char.ConvertFromUtf32((int)shade), uiStyle).Glyphs[0].Glyph);
         Assert.Contains(shade, engine.Missing);
         _ = engine.Layout(char.ConvertFromUtf32((int)uncovered), uiStyle);
+        release.SetResult();
         await engine.SettledAsync();
 
         Assert.Equal([shade, uncovered], asked);
@@ -518,22 +521,15 @@ public sealed class TextEngineTests
         var spans = new[] { new TextSpan("Span 123", new TextStyleOverride(Weight: 600, Features: ["-tnum"]), TextDecoration.Underline) };
         var cachedSpans = engine.Layout(spans, Body);
 
-        var mBefore = GC.GetAllocatedBytesForCurrentThread();
-        _ = engine.Metrics(inst);
-        var mAlloc = GC.GetAllocatedBytesForCurrentThread() - mBefore;
-        Assert.Equal(0, mAlloc);
+        Assert.Equal(0, Allocations.Measure(() => engine.Metrics(inst)));
 
-        var lBefore = GC.GetAllocatedBytesForCurrentThread();
-        var hitText = engine.Layout("Cached line", style);
-        var lAlloc = GC.GetAllocatedBytesForCurrentThread() - lBefore;
+        TextLayout? hitText = null;
+        Assert.Equal(0, Allocations.Measure(() => hitText = engine.Layout("Cached line", style)));
         Assert.Same(cachedText, hitText);
-        Assert.Equal(0, lAlloc);
 
-        var sBefore = GC.GetAllocatedBytesForCurrentThread();
-        var hitSpans = engine.Layout(spans, Body);
-        var sAlloc = GC.GetAllocatedBytesForCurrentThread() - sBefore;
+        TextLayout? hitSpans = null;
+        Assert.Equal(0, Allocations.Measure(() => hitSpans = engine.Layout(spans, Body)));
         Assert.Same(cachedSpans, hitSpans);
-        Assert.Equal(0, sAlloc);
 
         // Mutating caller's feature list after caching must not corrupt the stored key.
         features[0] = "tnum";
@@ -558,10 +554,12 @@ public sealed class TextEngineTests
         var payload = new byte[4 * 1024 * 1024];
         new Random(7).NextBytes(payload);
         var payloadSha = Convert.ToHexStringLower(SHA256.HashData(payload));
-        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 8; i++)
-            engine.RegisterFace(payload, $"big-{i}", Hinting.Light);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+        var families = 0;
+        var allocated = Allocations.Measure(() =>
+        {
+            for (var i = 0; i < 8; i++)
+                engine.RegisterFace(payload, $"big-{families++}", Hinting.Light);
+        });
 
         Assert.Equal(payloadSha, engine.Report().Faces[^1].Sha256);
         // Retaining 8 copies of a 4 MiB font allocates >= 32 MiB; dropping bytes allocates < 1 MiB.
@@ -584,11 +582,9 @@ public sealed class TextEngineTests
         Assert.Same(first, engine.Layout("item-0", Body));
 
         var withWidth = engine.Layout("item-0", Body, new TextLayoutOptions(MaxWidth: 80));
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var hit = engine.Layout("item-0", Body, new TextLayoutOptions(MaxWidth: 80));
-        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        TextLayout? hit = null;
+        Assert.Equal(0, Allocations.Measure(() => hit = engine.Layout("item-0", Body, new TextLayoutOptions(MaxWidth: 80))));
         Assert.Same(withWidth, hit);
-        Assert.Equal(0, alloc);
 
         var revBefore = engine.Revision;
         engine.RegisterFace(BundledFonts.ReadBytes("Inter.ttf"), "ui", Hinting.Light);

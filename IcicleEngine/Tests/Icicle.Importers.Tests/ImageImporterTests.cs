@@ -178,4 +178,17 @@ public sealed class ImageImporterTests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             ImportPipeline.ImportAssetAsync(ImageImporter.Definition, "a.png", p => badPpu.ReadAsync(p)));
     }
+
+    [Fact]
+    public async Task RejectsSliceRectWhoseEndOverflowsInt()
+    {
+        var source = new MemoryAssetSource("a", new Dictionary<string, byte[]>
+        {
+            ["a.png"] = MakeSolidPng(4, 4, 1, 2, 3),
+            ["a.png.import"] = Encoding.UTF8.GetBytes("slices = [{ name = \"a\", rect = [2147483000, 0, 1000, 1] }]\n"),
+        });
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ImportPipeline.ImportAssetAsync(ImageImporter.Definition, "a.png", p => source.ReadAsync(p)));
+        Assert.Contains("slices[0].rect must lie within the 4x4 image", ex.Message, StringComparison.Ordinal);
+    }
 }

@@ -365,6 +365,61 @@ public sealed class EcsTests
     }
 
     [Fact]
+    public void ChildOfWithoutParentValueIsRejectedInsteadOfParentingToFirstEntity()
+    {
+        var label = ComponentDefinition.DefineObject<string>("game.Name");
+        var reg = BuildRegistry(CoreComponents.ChildOf, label);
+        using var world = new World(reg);
+        var a = world.Spawn(label.Init("a"));
+        var b = world.Spawn(label.Init("b"));
+
+        Assert.Throws<InvalidOperationException>(() => world.Insert(b, CoreComponents.ChildOf));
+        Assert.Throws<InvalidOperationException>(() => world.Insert(b, CoreComponents.ChildOf.Init(("parent", null))));
+        Assert.Null(world.Get(b, CoreComponents.ChildOf));
+        Assert.Empty(world.Children(a));
+
+        Assert.Throws<InvalidOperationException>(() => world.Spawn(label.Init("c"), CoreComponents.ChildOf.Init()));
+        Assert.Empty(world.Children(a));
+        Assert.Equal(2, world.AliveEntityCount);
+
+        world.Despawn(a);
+        Assert.Throws<InvalidOperationException>(() => world.Insert(b, CoreComponents.ChildOf.Init()));
+        Assert.True(world.Alive(b));
+    }
+
+    [Fact]
+    public void MissingEntityRefFieldReadsAsNoneWhileWrittenValuesKeepTheirMeaning()
+    {
+        var link = ComponentDefinition.Define("game.Link", ComponentSchema.Create(("n", FieldSchema.I32), ("to", FieldSchema.EntityRef)));
+        var focus = ResourceDefinition.Define("game.Focus", ComponentSchema.Create(("to", FieldSchema.EntityRef)));
+        var ping = MessageDefinition.Define("game.Ping", ComponentSchema.Create(("to", FieldSchema.EntityRef)));
+        var reg = BuildRegistry(link, focus, ping);
+        using var world = new World(reg);
+        var first = world.Spawn(link.Init(("to", Entity.None)));
+        Assert.Equal(0u, first.Index);
+
+        var spawned = world.Spawn(link.Init());
+        Assert.Equal(Entity.None, world.Get(spawned, link)!["to"]);
+        var partial = world.Spawn(link.Init(("n", 3), ("to", null)));
+        Assert.Equal(Entity.None, world.Get(partial, link)!["to"]);
+        var inserted = world.Spawn();
+        world.Insert(inserted, link);
+        Assert.Equal(Entity.None, world.Get(inserted, link)!["to"]);
+
+        var explicitFirst = world.Spawn(link.Init(("to", first)));
+        Assert.Equal(first, world.Get(explicitFirst, link)!["to"]);
+        world.Insert(explicitFirst, link.Init(("n", 4)));
+        Assert.Equal(first, world.Get(explicitFirst, link)!["to"]);
+
+        world.InsertResource(focus);
+        Assert.Equal(Entity.None, world.GetResource(focus)["to"]);
+
+        world.Messages.Write(ping, new Dictionary<string, object?>());
+        var (from, end) = world.Messages.Live(ping);
+        Assert.Equal(Entity.None, Assert.Single(world.Messages.Read(ping, from, end))["to"]);
+    }
+
+    [Fact]
     public void QueryFiltersChangedTickWithWrapAroundAndSlicesDeterministically()
     {
         var pos = ComponentDefinition.Define("game.Pos", ComponentSchema.Create(("x", FieldSchema.F32)));
@@ -428,6 +483,30 @@ public sealed class EcsTests
         var covered = slices.Sum(s => s.To - s.From);
         Assert.Equal(world.AliveEntityCount, covered);
         Assert.True(slices.Count > 1);
+    }
+
+    [Fact]
+    public void SlicesCoverRowsAddedOrRemovedWithinExistingChunks()
+    {
+        var pos = ComponentDefinition.Define("game.Pos", ComponentSchema.Create(("x", FieldSchema.F32)));
+        var tag = ComponentDefinition.DefineTag("game.Tag");
+        using var world = new World(BuildRegistry(pos, tag));
+        var a = world.Spawn(pos.Init(("x", 1f)));
+        world.Spawn(pos.Init(("x", 2f)));
+        var tagged = world.Spawn(pos.Init(("x", 3f)), tag.Init());
+        var q = world.Query(new QuerySpec([QueryTerm.Read(pos)]));
+        Assert.Equal(3, q.Slices().Sum(s => s.To - s.From));
+
+        world.Spawn(pos.Init(("x", 4f)));
+        Assert.Equal(4, q.Slices().Sum(s => s.To - s.From));
+
+        world.Despawn(a);
+        Assert.Equal(3, q.Slices().Sum(s => s.To - s.From));
+
+        world.Remove(tagged, tag);
+        var rows = q.Slices().SelectMany(s => s.Chunk.Entities[s.From..s.To].ToArray()).ToList();
+        Assert.Equal(3, rows.Distinct().Count());
+        Assert.Contains(tagged, rows);
     }
 
     [Fact]

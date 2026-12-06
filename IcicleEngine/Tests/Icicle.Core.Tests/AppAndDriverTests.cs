@@ -492,6 +492,162 @@ public sealed class AppAndDriverTests
     }
 
     [Fact]
+    public async Task AFrameOrRedrawQueuedBeforeItsAppWasDisposedDoesNotThrow()
+    {
+        var running = App.Create(new AppOptions(Plugins: []));
+        await running.StartAsync();
+        var frames = new Queue<Action<double>>();
+        AppDriver.Start(running, cb => frames.Enqueue(cb));
+        frames.Dequeue()(100.0);
+        await running.DisposeAsync();
+        frames.Dequeue()(116.0);
+
+        var paused = App.Create(new AppOptions(Plugins: []));
+        await paused.StartAsync();
+        var redraws = new Queue<Action<double>>();
+        var drv = AppDriver.Start(paused, cb => redraws.Enqueue(cb), new DriveOptions(Paused: true));
+        drv.ManualStep();
+        drv.Request();
+        await paused.DisposeAsync();
+        redraws.Dequeue()(116.0);
+    }
+
+    [Fact]
+    public async Task OnDemandDriverStepsOnlyWhenRequestedAndStartsWithZeroDtAfterIdle()
+    {
+        var dts = new List<float>();
+        var keepGoing = 0;
+        App? app = null;
+        var plugin = new PluginDefinition(
+            "game.demand",
+            register:
+            [
+                SystemDefinition.Define(
+                    "game.track",
+                    on: CoreSchedules.Update,
+                    paramsMap: new() { ["t"] = SystemParam.Res(CoreResources.Time) },
+                    run: ctx =>
+                    {
+                        dts.Add((float)ctx.ReadResource("t")["dt"]!);
+                        if (keepGoing-- > 0)
+                            app!.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!.Request();
+                    }),
+            ]);
+        app = App.Create(new AppOptions(Plugins: [plugin]));
+        await using (app)
+        {
+            await app.StartAsync();
+            var frames = new Queue<Action<double>>();
+            var drv = AppDriver.Start(app, cb => frames.Enqueue(cb), new DriveOptions(OnDemand: true));
+
+            frames.Dequeue()(100.0);
+            Assert.Single(dts);
+            Assert.Empty(frames);
+
+            var req = app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!;
+            req.Request();
+            req.Request();
+            Assert.Single(frames);
+
+            // A request made during a Step chains the next frame with real dt; idle frames start from 0.
+            keepGoing = 1;
+            frames.Dequeue()(5000.0);
+            Assert.Equal(0f, dts[^1]);
+            frames.Dequeue()(5050.0);
+            Assert.InRange(MathF.Abs(dts[^1] - 0.05f), 0f, 1e-6f);
+            Assert.Empty(frames);
+
+            req.Request();
+            frames.Dequeue()(9000.0);
+            Assert.Equal(0f, dts[^1]);
+            Assert.Equal(4, dts.Count);
+            Assert.False(drv.Paused);
+            drv.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task IdleOnDemandEditAppGetsAFrameWhenAnAssetLoadFinishesAndWhenAWatchedFileChanges()
+    {
+        var kind = AssetKindDefinition.DefineSync("game.text", static (bytes, _) => System.Text.Encoding.UTF8.GetString(bytes), extensions: [".txt"]);
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string> { ["assets/a.txt"] = "hello" });
+        var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game.assets", register: [kind, src])], Mode: AppMode.Edit));
+        await using (app)
+        {
+            await app.StartAsync();
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var drv = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+            Assert.True(frames.TryDequeue(out var first));
+            first(100.0);
+            Assert.Empty(frames);
+
+            app.Assets.Load("game.text:assets/a.txt");
+            await app.Assets.SettledAsync();
+            Assert.True(frames.TryDequeue(out var loaded));
+            loaded(200.0);
+            Assert.Equal(AssetState.Ready, app.Assets.GetState(app.Assets.Lookup("game.text:assets/a.txt")!.Value));
+            Assert.Empty(frames);
+
+            src.NotifyChanged("assets/b.txt");
+            Assert.Single(frames);
+            drv.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task OnDemandEditAppSpawnsNestedSceneInstanceWhoseSceneIsAlreadyLoaded()
+    {
+        var leaf = ComponentDefinition.DefineTag("game.Leaf");
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/inner.scene"] = """
+                id = "inner12345"
+                format = "icicle.scene@1"
+
+                [components]
+                "game.Leaf" = 1
+
+                [[entities]]
+                id = "leaf"
+
+                [entities.components."game.Leaf"]
+                """,
+            ["assets/outer.scene"] = """
+                id = "outer12345"
+                format = "icicle.scene@1"
+
+                [components]
+                "icicle.SceneInstance" = 1
+
+                [[entities]]
+                id = "nested"
+
+                [entities.components."icicle.SceneInstance"]
+                scene = "icicle.scene:assets/inner.scene"
+                """,
+        });
+        var app = App.Create(new AppOptions(Plugins: [new PluginDefinition("game.nested", register: [leaf, src])], Mode: AppMode.Edit));
+        await using (app)
+        {
+            await app.StartAsync();
+            var outer = app.Assets.Load("icicle.scene:assets/outer.scene");
+            app.Assets.Load("icicle.scene:assets/inner.scene");
+            await app.Assets.SettledAsync();
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var drv = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+            var now = 100.0;
+            while (frames.TryDequeue(out var f)) f(now += 16.0);
+
+            app.World.Spawn(SceneComponents.SceneInstance.Init(("scene", outer)));
+            app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!.Request();
+            while (frames.TryDequeue(out var f)) f(now += 16.0);
+
+            Assert.Equal(1, app.World.Archetypes.Where(a => a.Has(leaf)).Sum(a => a.Chunks.Sum(c => c.Length)));
+            drv.Stop();
+        }
+    }
+
+    [Fact]
     public async Task AppStepReusesTimingDictionariesAndRollsBackOnFailure()
     {
         var shouldThrow = false;

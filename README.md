@@ -13,7 +13,7 @@ All other CPU algorithms live in memory-safe, pure managed `.NET 11` C# with **z
 | Subsystem | Desktop (`IcicleEngine/Native/Build/`) | Web (`browser-wasm`) |
 | --- | --- | --- |
 | **WebGPU** | `libwgpu_native` (direct `wgpu-native` C ABI via `[LibraryImport]`) | Browser `navigator.gpu` via `icicle-browser.js` (`[JSImport]`) |
-| **Window / Audio / Upscaler SDK** | `libicicle_desktop` (GLFW 3.4 + miniaudio 0.11.26 + Vulkan upscaler probe) | DOM / Web Audio API / WGSL TSR & FSR |
+| **Window / Audio / Upscaler SDK** | `libicicle_desktop` (GLFW 3.4 + miniaudio 0.11.26 with its bundled stb_vorbis 1.22 Ogg Vorbis decoder + Vulkan upscaler probe) | DOM / Web Audio API / WGSL TSR & FSR |
 | **Text Shaping & Rasterization** | `libicicle_text` (FreeType 2.15.0 + HarfBuzz 15.1.0, `itx_*` exports) | On-demand `IcicleEngine/Native/Wasm/icicle-text.wasm` (`14` `itx_*` exports) |
 | **Rigid-Body & Character Physics** | On-demand `libicicle_jolt` (`JoltPhysics v5.7.0`, MIT, `CROSS_PLATFORM_DETERMINISTIC`, `32` `ij_*` exports) | On-demand `IcicleEngine/Native/Wasm/icicle-jolt.wasm` (SIMD128, `~133 KiB` `.br`, bit-exact with Native) |
 

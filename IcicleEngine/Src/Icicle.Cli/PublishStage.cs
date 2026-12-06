@@ -18,6 +18,7 @@ public sealed class PublishStageContext(
     string name,
     string outRoot,
     string outputDir,
+    string stagingDir,
     bool shouldBake,
     IPlugin? gamePlugin,
     IReadOnlyList<PluginRef>? extraPlugins)
@@ -26,7 +27,10 @@ public sealed class PublishStageContext(
     public OpenedProject Opened { get; } = opened;
     public string Name { get; } = name;
     public string OutRoot { get; } = outRoot;
+    /// <summary>Final release directory; replaced by <see cref="StagingDir"/> only after the publish succeeds.</summary>
     public string OutputDir { get; } = outputDir;
+    /// <summary>Empty sibling directory of <see cref="OutputDir"/> that the publish writes into.</summary>
+    public string StagingDir { get; } = stagingDir;
     public bool ShouldBake { get; } = shouldBake;
 
     public async Task<BakeResult> BakeIntoAsync(
@@ -54,10 +58,10 @@ public sealed class PublishStageContext(
     }
 }
 
-/// <summary>Validates a publish staging target and rolls back partial outputs on failure.</summary>
+/// <summary>Validates a publish target, builds into a staging directory, and swaps it in only on success so a failed publish leaves any previous release untouched.</summary>
 public static class PublishStage
 {
-    private static readonly StringComparison PathCmp =
+    internal static readonly StringComparison PathCmp =
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     public static bool ContainsPath(string parent, string child)
@@ -98,27 +102,27 @@ public static class PublishStage
         }
 
         var hadOutRoot = Directory.Exists(outRoot);
-        var hadOutputDir = Directory.Exists(outputDir);
+        var stagingDir = Path.Combine(outRoot, $".{name}-{options.Suffix}.staging-{Guid.NewGuid():N}");
         var stage = new PublishStageContext(
-            projectDir, opened, name, outRoot, outputDir, options.Bake, options.GamePlugin, options.ExtraPlugins);
+            projectDir, opened, name, outRoot, outputDir, stagingDir, options.Bake, options.GamePlugin, options.ExtraPlugins);
 
         try
         {
-            return await run(stage).ConfigureAwait(false);
+            Directory.CreateDirectory(stagingDir);
+            var result = await run(stage).ConfigureAwait(false);
+            SwapIntoPlace(stagingDir, outputDir);
+            return result;
         }
         catch
         {
-            if (!hadOutputDir)
+            try
             {
-                try
-                {
-                    if (Directory.Exists(outputDir))
-                        Directory.Delete(outputDir, recursive: true);
-                }
-                catch
-                {
-                    // Preserve original publish error during rollback.
-                }
+                if (Directory.Exists(stagingDir))
+                    Directory.Delete(stagingDir, recursive: true);
+            }
+            catch
+            {
+                // Preserve original publish error during rollback.
             }
             if (!hadOutRoot)
             {
@@ -133,6 +137,37 @@ public static class PublishStage
                 }
             }
             throw;
+        }
+    }
+
+    private static void SwapIntoPlace(string stagingDir, string outputDir)
+    {
+        if (!Directory.Exists(outputDir))
+        {
+            Directory.Move(stagingDir, outputDir);
+            return;
+        }
+        var previousDir = Path.Combine(
+            Path.GetDirectoryName(outputDir)!, $".{Path.GetFileName(outputDir)}.previous-{Guid.NewGuid():N}");
+        Directory.Move(outputDir, previousDir);
+        try
+        {
+            Directory.Move(stagingDir, outputDir);
+        }
+        catch
+        {
+            Directory.Move(previousDir, outputDir);
+            throw;
+        }
+        try
+        {
+            Directory.Delete(previousDir, recursive: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            throw new IcicleError(
+                IcicleErrorCodes.BadState,
+                $"The new release is in \"{outputDir}\", but the previous release moved to \"{previousDir}\" could not be deleted: {e.Message}");
         }
     }
 }

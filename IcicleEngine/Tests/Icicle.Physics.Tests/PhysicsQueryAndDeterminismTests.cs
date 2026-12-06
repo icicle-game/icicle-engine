@@ -272,12 +272,11 @@ public sealed class PhysicsQueryAndDeterminismTests
         Assert.Throws<ArgumentNullException>(() => q.OverlapShape(in box, in pose, (List<Entity>)null!));
 
         // Zero managed allocations on steady-state calls.
-        _ = q.OverlapShape(in box, in pose, dest);
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 64; i++)
-            _ = q.OverlapShape(in box, in pose, dest);
-        var after = GC.GetAllocatedBytesForCurrentThread();
-        Assert.Equal(0L, after - before);
+        Assert.Equal(0L, Allocations.Measure(() =>
+        {
+            for (var i = 0; i < 64; i++)
+                _ = q.OverlapShape(in box, in pose, dest);
+        }));
     }
 
     [Fact]

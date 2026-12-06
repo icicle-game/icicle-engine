@@ -399,7 +399,12 @@ public static class ParticlePlugin
                         preview.PendingReset = false;
                         preview.LastSimulatedTime = 0;
                     }
-                    if (preview.Playing) preview.Time += 1.0 / 60.0;
+                    if (preview.Playing)
+                    {
+                        preview.Time += 1.0 / 60.0;
+                        // The preview advances one frame per frame, so a playing preview asks for the next one.
+                        world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                    }
                     prevTime = preview.LastSimulatedTime;
                     nextTime = preview.Time;
                     dt = (float)Math.Max(0.0, nextTime - prevTime);

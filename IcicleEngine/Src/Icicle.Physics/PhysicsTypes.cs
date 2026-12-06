@@ -149,6 +149,30 @@ public readonly record struct QueryShape(
 
     public static QueryShape ConvexHull(Vector3[] vertices) =>
         new(ColliderShapeKind.ConvexHull, Vertices: vertices);
+
+    /// <summary>True when <paramref name="points"/> do not all lie in one plane; linear in the point count.</summary>
+    public static bool SpansVolume(ReadOnlySpan<Vector3> points)
+    {
+        if (points.Length < 4) return false;
+        var p0 = points[0];
+        var axis = Vector3.Zero;
+        foreach (var p in points)
+        {
+            if ((p - p0).LengthSquared() > axis.LengthSquared()) axis = p - p0;
+        }
+        var normal = Vector3.Zero;
+        foreach (var p in points)
+        {
+            var c = Vector3.Cross(axis, p - p0);
+            if (c.LengthSquared() > normal.LengthSquared()) normal = c;
+        }
+        if (normal.LengthSquared() < 1e-10f) return false;
+        foreach (var p in points)
+        {
+            if (MathF.Abs(Vector3.Dot(normal, p - p0)) > 1e-7f) return true;
+        }
+        return false;
+    }
 }
 
 /// <summary>2D convex shape descriptor in the XY plane used for 2D bodies and queries.</summary>
@@ -176,6 +200,24 @@ public readonly record struct QueryShape2D(
 
     public static QueryShape2D Polygon(Vector2[] vertices) =>
         new(ColliderShape2DKind.Polygon, Vertices: vertices);
+
+    /// <summary>True when <paramref name="points"/> do not all lie on one line; linear in the point count.</summary>
+    public static bool SpansArea(ReadOnlySpan<Vector2> points)
+    {
+        if (points.Length < 3) return false;
+        var p0 = points[0];
+        var axis = Vector2.Zero;
+        foreach (var p in points)
+        {
+            if ((p - p0).LengthSquared() > axis.LengthSquared()) axis = p - p0;
+        }
+        foreach (var p in points)
+        {
+            var d = p - p0;
+            if (MathF.Abs(axis.X * d.Y - axis.Y * d.X) > 1e-6f) return true;
+        }
+        return false;
+    }
 }
 
 /// <summary>Full descriptor passed to <see cref="IPhysicsWorld.CreateBody"/>.</summary>
@@ -352,7 +394,9 @@ public readonly record struct CharacterStepInput(
     CharacterMoveFlags Flags,
     float StepUpHeight,
     float StickToFloorDistance,
-    float GravityScale);
+    float GravityScale,
+    Vector3 ExtraAcceleration = default,
+    float Drag = 0f);
 
 /// <summary>Post-step output written back to ECS for a character controller.</summary>
 public readonly record struct CharacterStepResult(

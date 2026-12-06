@@ -153,11 +153,22 @@ public sealed class UserPreferenceStore
     public string EditorDir { get; }
     public string ThemesDir { get; }
 
-    /// <summary>Reads <paramref name="file"/>; returns an empty object when missing or malformed TOML.</summary>
+    /// <summary>Reads <paramref name="file"/>; returns an empty object when missing and throws <see cref="TomlSyntaxError"/> when malformed.</summary>
     public async Task<JsonObject> ReadSettingsAsync(
         PreferenceFile file = PreferenceFile.Settings,
-        CancellationToken cancellationToken = default) =>
-        await TryReadAsync(file, cancellationToken).ConfigureAwait(false) ?? new JsonObject();
+        CancellationToken cancellationToken = default)
+    {
+        string text;
+        try
+        {
+            text = await File.ReadAllTextAsync(PathOf(file), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new JsonObject();
+        }
+        return TomlParser.Parse(text);
+    }
 
     /// <summary>
     /// Serializes a read-modify-write updating <c>[table].key</c> (or removing it when
@@ -297,7 +308,8 @@ public sealed class UserPreferenceStore
     /// Creates <see cref="ThemesDir"/> if needed, then invokes <paramref name="listener"/> 100 ms after
     /// the last external change to <c>settings.toml</c>, <c>keymap.toml</c>, <c>layouts.toml</c>, or
     /// any <c>themes/*.toml</c> file, suppressing echoes of the store's own preference writes.
-    /// Watcher creation failures (such as exhausted OS inotify instances) are swallowed per directory.
+    /// Throws an <see cref="IOException"/> wrapping the watcher creation failure (such as exhausted OS inotify
+    /// instances or an unreadable folder) instead of leaving a folder unwatched.
     /// </summary>
     public IDisposable Watch(Action listener)
     {
@@ -322,19 +334,9 @@ public sealed class UserPreferenceStore
 
     private async Task<JsonObject?> TryReadAsync(PreferenceFile file, CancellationToken cancellationToken)
     {
-        string text;
         try
         {
-            text = await File.ReadAllTextAsync(PathOf(file), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return new JsonObject();
-        }
-
-        try
-        {
-            return TomlParser.Parse(text);
+            return await ReadSettingsAsync(file, cancellationToken).ConfigureAwait(false);
         }
         catch (TomlSyntaxError)
         {
@@ -386,33 +388,40 @@ public sealed class UserPreferenceStore
             _listener = listener;
             _timer = new Timer(OnTimer, null, Timeout.Infinite, Timeout.Infinite);
 
-            TryWatch(store.EditorDir, IsWatchedPreferenceName, isTheme: false);
-            TryWatch(store.ThemesDir, IsWatchedThemeName, isTheme: true);
-        }
-
-        private void TryWatch(string dir, Func<string?, bool> filter, bool isTheme)
-        {
-            FileSystemWatcher? watcher = null;
             try
             {
-                watcher = new FileSystemWatcher(dir)
-                {
-                    IncludeSubdirectories = false,
-                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime,
-                };
-                watcher.Changed += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
-                watcher.Created += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
-                watcher.Deleted += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
-                watcher.Renamed += (_, e) => { if (filter(e.Name) || filter(e.OldName)) Schedule(isTheme); };
-                watcher.Error += static (_, _) => { };
-                watcher.EnableRaisingEvents = true;
-                _watchers.Add(watcher);
+                AddWatcher(store.EditorDir, IsWatchedPreferenceName, isTheme: false);
+                AddWatcher(store.ThemesDir, IsWatchedThemeName, isTheme: true);
             }
             catch
             {
-                // System watcher limit (e.g. inotify exhaustion) or unreadable folder: leave it unwatched.
-                watcher?.Dispose();
+                Dispose();
+                throw;
             }
+        }
+
+        private void AddWatcher(string dir, Func<string?, bool> filter, bool isTheme)
+        {
+            var watcher = new FileSystemWatcher(dir)
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime,
+            };
+            _watchers.Add(watcher);
+            watcher.Changed += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
+            watcher.Created += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
+            watcher.Deleted += (_, e) => { if (filter(e.Name)) Schedule(isTheme); };
+            watcher.Renamed += (_, e) => { if (filter(e.Name) || filter(e.OldName)) Schedule(isTheme); };
+
+            // A folder that cannot be watched is reported through Error while EnableRaisingEvents runs, not thrown.
+            Exception? failure = null;
+            ErrorEventHandler capture = (_, e) => failure ??= e.GetException();
+            watcher.Error += capture;
+            watcher.EnableRaisingEvents = true;
+            watcher.Error -= capture;
+            // Error reports any exception type (Win32Exception, InternalBufferOverflowException); callers catch one.
+            if (failure is not null)
+                throw new IOException($"Cannot watch folder \"{dir}\": {failure.Message}", failure);
         }
 
         private void Schedule(bool isTheme)
@@ -437,14 +446,8 @@ public sealed class UserPreferenceStore
                 _themesDirty = false;
             }
 
-            foreach (var file in WatchedFiles)
-            {
-                var text = ReadTextOrEmpty(_store.PathOf(file));
-                var previous = _store._known.GetValueOrDefault(file, string.Empty);
-                if (!string.Equals(text, previous, StringComparison.Ordinal))
-                    edited = true;
-                _store._known[file] = text;
-            }
+            // Runs in the write queue so a store write cannot land between reading a file and recording it as known.
+            edited |= _store.EnqueueAsync(() => Task.Run(ReadChangedFiles)).GetAwaiter().GetResult();
 
             bool shouldNotify;
             lock (_sync)
@@ -454,6 +457,20 @@ public sealed class UserPreferenceStore
 
             if (shouldNotify)
                 _listener();
+        }
+
+        private bool ReadChangedFiles()
+        {
+            var changed = false;
+            foreach (var file in WatchedFiles)
+            {
+                var text = ReadTextOrEmpty(_store.PathOf(file));
+                var previous = _store._known.GetValueOrDefault(file, string.Empty);
+                if (!string.Equals(text, previous, StringComparison.Ordinal))
+                    changed = true;
+                _store._known[file] = text;
+            }
+            return changed;
         }
 
         private static string ReadTextOrEmpty(string path)

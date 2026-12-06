@@ -1011,6 +1011,7 @@ public sealed partial class AssetStore : IDisposable
     private readonly IRegistry _registry;
     private readonly IHostFiles? _hostFiles;
     private readonly Action<string> _warn;
+    private readonly Action? _workQueued;
     private readonly Dictionary<string, AssetKindDefinition> _kinds = new(StringComparer.Ordinal);
     private readonly List<AssetKindDefinition> _kindList = [];
     private readonly List<ImporterDefinition> _importers = [];
@@ -1031,12 +1032,14 @@ public sealed partial class AssetStore : IDisposable
     private int _jobsFailed;
     private bool _disposed;
 
-    public AssetStore(IRegistry registry, IHostFiles? hostFiles = null, Action<string>? warn = null)
+    /// <param name="workQueued">Called from any thread when a finished load or a watched file change waits for the next Step.</param>
+    public AssetStore(IRegistry registry, IHostFiles? hostFiles = null, Action<string>? warn = null, Action? workQueued = null)
     {
         ArgumentNullException.ThrowIfNull(registry);
         _registry = registry;
         _hostFiles = hostFiles;
         _warn = warn ?? (static _ => { });
+        _workQueued = workQueued;
         Index = new AssetIndex();
         Changes = new RingFeed<AssetChange>(ChangesKept);
         FileChanges = new RingFeed<string>(ChangesKept);
@@ -1063,6 +1066,7 @@ public sealed partial class AssetStore : IDisposable
                 {
                     foreach (var fp in full) FileChanges.Push(fp);
                 }
+                Wake();
             });
             if (sub is not null) _watchSubs.Add(sub);
         }
@@ -1849,28 +1853,30 @@ public sealed partial class AssetStore : IDisposable
 
     private async Task LoadSlotAsync(AssetSlot slot, int generation)
     {
+        var kind = FindKind(slot.Kind);
+        if (kind is null)
+        {
+            EnqueueFailure(slot, generation, $"Unknown Asset Kind \"{slot.Kind}\".", []);
+            return;
+        }
+        if (slot.Path.StartsWith('#'))
+        {
+            EnqueueFailure(slot, generation, $"Anonymous Asset \"{slot.Ref}\" was not created before loading.", []);
+            return;
+        }
+
+        byte[] bytes;
+        string decodePath;
+        var warnings = new List<string>();
         try
         {
-            var kind = FindKind(slot.Kind);
-            if (kind is null)
-            {
-                EnqueueFailure(slot, generation, $"Unknown Asset Kind \"{slot.Kind}\".", []);
-                return;
-            }
-            if (slot.Path.StartsWith('#'))
-            {
-                EnqueueFailure(slot, generation, $"Anonymous Asset \"{slot.Ref}\" was not created before loading.", []);
-                return;
-            }
-
             var (target, subWithHash) = AssetReference.SplitName(slot.Path);
             var subName = subWithHash.Length > 0 ? subWithHash[1..] : string.Empty;
             var filePath = ResolveFilePath(target);
             var found = FindSource(filePath)
                 ?? throw new NotFoundError($"No Asset Source covers \"{filePath}\".");
 
-            byte[] bytes;
-            var warnings = new List<string>();
+            decodePath = filePath + subWithHash;
             var importer = !found.Source.IsBaked ? FindImporterForFile(filePath) : null;
             if (importer is not null && importer.Produces.Contains(slot.Kind, StringComparer.Ordinal))
             {
@@ -1911,14 +1917,16 @@ public sealed partial class AssetStore : IDisposable
                 var readPath = found.Source.IsBaked ? found.RelativePath + subWithHash : found.RelativePath;
                 bytes = await found.Source.ReadAsync(readPath).ConfigureAwait(false);
             }
-
-            await DecodeBytesIntoSlotAsync(slot, generation, kind, filePath + subWithHash, bytes, warnings, previewed: false)
-                .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             EnqueueFailure(slot, generation, ex.Message, []);
+            return;
         }
+
+        // Outside the try: a throwing wake hook must not rewrite the queued load result.
+        await DecodeBytesIntoSlotAsync(slot, generation, kind, decodePath, bytes, warnings, previewed: false)
+            .ConfigureAwait(false);
     }
 
     private async Task DecodeBytesIntoSlotAsync(
@@ -1972,7 +1980,16 @@ public sealed partial class AssetStore : IDisposable
         catch (Exception ex)
         {
             EnqueueFailure(slot, generation, ex.Message, warnings);
+            return;
         }
+        Wake();
+    }
+
+    // The hook runs inside load tasks and watcher callbacks, where a throw would go unobserved.
+    private void Wake()
+    {
+        try { _workQueued?.Invoke(); }
+        catch (Exception ex) { _warn($"The asset wake hook failed: {ex.Message}"); }
     }
 
     private void EnqueueFailure(AssetSlot slot, int generation, string error, List<string> warnings)
@@ -1985,6 +2002,7 @@ public sealed partial class AssetStore : IDisposable
             slot.QueuedCommit = commit;
             _commitQueue.Add(commit);
         }
+        Wake();
     }
 
     public void Dispose()

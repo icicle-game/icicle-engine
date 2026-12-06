@@ -559,28 +559,56 @@ public static class FileImporter
                 continue;
             }
 
-            Directory.CreateDirectory(destDir);
-            var (stem, ext) = SplitEnding(Path.GetFileName(source), claimedEndings);
-            for (var n = 1; ; n++)
+            // Open the source first so only a CreateNew name collision picks the next free name.
+            FileStream src;
+            try
             {
-                var fileName = n == 1 ? $"{stem}{ext}" : $"{stem}-{n}{ext}";
-                var targetPath = Path.Combine(destDir, fileName);
+                src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            }
+            catch (Exception ex)
+            {
+                failed.Add(new FailedImport(source, ex.Message));
+                continue;
+            }
+            await using (src)
+            {
+                var (stem, ext) = SplitEnding(Path.GetFileName(source), claimedEndings);
+                FileStream dst;
+                string fileName, targetPath;
                 try
                 {
-                    await using var dst = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    await using var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                    await src.CopyToAsync(dst, cancellationToken).ConfigureAwait(false);
-                    imported.Add(new ImportedFile(source, $"{normalized}/{fileName}"));
-                    break;
-                }
-                catch (IOException) when (File.Exists(targetPath))
-                {
-                    continue;
+                    Directory.CreateDirectory(destDir);
+                    for (var n = 1; ; n++)
+                    {
+                        fileName = n == 1 ? $"{stem}{ext}" : $"{stem}-{n}{ext}";
+                        targetPath = Path.Combine(destDir, fileName);
+                        try
+                        {
+                            dst = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                            break;
+                        }
+                        catch (IOException) when (File.Exists(targetPath))
+                        {
+                        }
+                    }
                 }
                 catch (Exception ex)
                 {
                     failed.Add(new FailedImport(source, ex.Message));
-                    break;
+                    continue;
+                }
+
+                try
+                {
+                    await using (dst)
+                        await src.CopyToAsync(dst, cancellationToken).ConfigureAwait(false);
+                    imported.Add(new ImportedFile(source, $"{normalized}/{fileName}"));
+                }
+                catch (Exception ex)
+                {
+                    File.Delete(targetPath);
+                    if (ex is OperationCanceledException) throw;
+                    failed.Add(new FailedImport(source, ex.Message));
                 }
             }
         }

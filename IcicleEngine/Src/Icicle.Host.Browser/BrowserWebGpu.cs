@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Icicle.Gpu;
 
 namespace Icicle.Host.Browser;
@@ -106,7 +107,48 @@ internal abstract class BrowserGpuObject(IBrowserBridge bridge, int handle, stri
     public virtual void Dispose()
     {
         var h = Interlocked.Exchange(ref _handle, 0);
-        if (h > 0) Bridge.GpuRelease(h);
+        if (h > 0) BrowserGpuReleases.Of(Bridge).Release(h);
+    }
+}
+
+/// <summary>Holds JS handle releases while any command stream records, because recorded commands carry bare handles until replay.</summary>
+internal sealed class BrowserGpuReleases(IBrowserBridge bridge)
+{
+    // The JS handle table is per bridge, so the deferral is too.
+    private static readonly ConditionalWeakTable<IBrowserBridge, BrowserGpuReleases> PerBridge = new();
+    private readonly List<int> _pending = [];
+    private int _openStreams;
+
+    internal static BrowserGpuReleases Of(IBrowserBridge bridge) => PerBridge.GetValue(bridge, static b => new BrowserGpuReleases(b));
+
+    internal void OpenStream()
+    {
+        lock (_pending) _openStreams++;
+    }
+
+    internal void CloseStream()
+    {
+        int[] ready;
+        lock (_pending)
+        {
+            if (--_openStreams > 0 || _pending.Count == 0) return;
+            ready = [.. _pending];
+            _pending.Clear();
+        }
+        foreach (var h in ready) bridge.GpuRelease(h);
+    }
+
+    internal void Release(int handle)
+    {
+        lock (_pending)
+        {
+            if (_openStreams > 0)
+            {
+                _pending.Add(handle);
+                return;
+            }
+        }
+        bridge.GpuRelease(handle);
     }
 }
 
@@ -327,13 +369,17 @@ public sealed class BrowserGpuDevice : IGpuDevice
         }
     }
 
-    internal BrowserCommandStream RentCommandStream() =>
-        Interlocked.Exchange(ref _reusableStream, null) ?? new BrowserCommandStream();
+    internal BrowserCommandStream RentCommandStream()
+    {
+        BrowserGpuReleases.Of(_bridge).OpenStream();
+        return Interlocked.Exchange(ref _reusableStream, null) ?? new BrowserCommandStream();
+    }
 
     internal void ReturnCommandStream(BrowserCommandStream stream)
     {
         stream.Reset();
         Interlocked.Exchange(ref _reusableStream, stream);
+        BrowserGpuReleases.Of(_bridge).CloseStream();
     }
 
     public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null)
@@ -778,11 +824,11 @@ internal sealed class BrowserGpuCommandEncoder(
         ArgumentNullException.ThrowIfNull(descriptor);
         var h = RequireHandle();
         var s = RequireStream();
-        var json = BrowserGpuJson.WriteRenderPassDescriptor(
+        var slot = s.WriteBeginRenderPass(
+            h,
             descriptor,
             static v => GpuUnwrap.Unwrap<BrowserGpuTextureView>(v).Handle,
             static q => GpuUnwrap.Unwrap<BrowserGpuQuerySet>(q).Handle);
-        var slot = s.WriteBeginRenderPass(h, json);
         return new BrowserGpuRenderPassEncoder(Bridge, s, slot, descriptor.Label);
     }
 
@@ -790,10 +836,7 @@ internal sealed class BrowserGpuCommandEncoder(
     {
         var h = RequireHandle();
         var s = RequireStream();
-        var json = BrowserGpuJson.WriteComputePassDescriptor(
-            descriptor,
-            static q => GpuUnwrap.Unwrap<BrowserGpuQuerySet>(q).Handle);
-        var slot = s.WriteBeginComputePass(h, json);
+        var slot = s.WriteBeginComputePass(h, descriptor, static q => GpuUnwrap.Unwrap<BrowserGpuQuerySet>(q).Handle);
         return new BrowserGpuComputePassEncoder(Bridge, s, slot, descriptor?.Label ?? string.Empty);
     }
 
@@ -1039,6 +1082,7 @@ public sealed class BrowserGpuCanvasContext : IGpuCanvasContext
     private readonly bool _ownsHandle;
     private int _handle;
     private GpuCanvasConfiguration? _configuration;
+    private BrowserGpuTexture? _current;
 
     public BrowserGpuCanvasContext(IBrowserBridge bridge, int contextHandle, bool ownsHandle = true)
     {
@@ -1053,33 +1097,41 @@ public sealed class BrowserGpuCanvasContext : IGpuCanvasContext
         ArgumentNullException.ThrowIfNull(configuration);
         ObjectDisposedException.ThrowIf(_handle == 0, this);
         var devHandle = GpuUnwrap.Unwrap<BrowserGpuDevice>(configuration.Device).Handle;
+        ReleaseCurrentTexture();
         _bridge.GpuCanvasConfigure(_handle, BrowserGpuJson.WriteCanvasConfiguration(devHandle, configuration));
         _configuration = configuration;
     }
 
     public void Unconfigure()
     {
+        ReleaseCurrentTexture();
         if (_handle != 0) _bridge.GpuCanvasUnconfigure(_handle);
         _configuration = null;
     }
 
     public GpuCanvasConfiguration? GetConfiguration() => _configuration;
 
+    /// <summary>Acquires from the browser on every call (a main-thread canvas texture expires with its frame) and releases the previous texture and its views; <see cref="Present"/> releases it too.</summary>
     public IGpuTexture GetCurrentTexture()
     {
         ObjectDisposedException.ThrowIf(_handle == 0, this);
+        ReleaseCurrentTexture();
         var (texHandle, w, h, fmt, usage) = BrowserGpuJson.ParseCanvasTexture(_bridge.GpuCanvasGetCurrentTexture(_handle));
-        return new BrowserGpuTexture(_bridge, texHandle, w, h, fmt, usage);
+        return _current = new BrowserGpuTexture(_bridge, texHandle, w, h, fmt, usage);
     }
 
     /// <summary>Main-thread canvases swap automatically; <c>OffscreenCanvas</c> workers copy and submit to the live swapchain texture in one JS turn.</summary>
     public void Present()
     {
         if (_handle != 0) _bridge.GpuCanvasPresent(_handle);
+        ReleaseCurrentTexture();
     }
+
+    private void ReleaseCurrentTexture() => Interlocked.Exchange(ref _current, null)?.Dispose();
 
     public void Dispose()
     {
+        ReleaseCurrentTexture();
         var h = Interlocked.Exchange(ref _handle, 0);
         _configuration = null;
         if (h != 0 && _ownsHandle) _bridge.GpuRelease(h);
@@ -1116,10 +1168,14 @@ public sealed class BrowserPresentationTarget : IPresentationTarget, IDisposable
     public float ScaleFactor => _metrics.ScaleFactor;
     public GpuTextureFormat Format { get; }
 
+    /// <summary>Called after the canvas resizes or its device pixel ratio changes.</summary>
+    internal Action? Resized { get; set; }
+
     private void UpdateCachedMetrics(BrowserCanvasMetrics metrics)
     {
-        if (!_disposed)
-            _metrics = metrics;
+        if (_disposed) return;
+        _metrics = metrics;
+        Resized?.Invoke();
     }
 
     public static float ComputeScaleFactor(uint canvasWidth, double shownWidth, double devicePixelRatio = 1.0)

@@ -18,14 +18,17 @@ public sealed class BrowserInput : IHostInput, IDisposable
     private static readonly int[] ButtonBits = [1, 4, 2];
 
     private readonly IBrowserBridge _bridge;
+    private readonly Action? _ready;
     private readonly HashSet<string> _attachedWindows = new(StringComparer.Ordinal);
     private byte[] _binScratch = new byte[4096];
     private bool _disposed;
 
-    public BrowserInput(IBrowserBridge bridge)
+    /// <param name="ready">Called when an attached window queues input that waits for the next drain.</param>
+    public BrowserInput(IBrowserBridge bridge, Action? ready = null)
     {
         ArgumentNullException.ThrowIfNull(bridge);
         _bridge = bridge;
+        _ready = ready;
     }
 
     /// <summary>Converts a DOM button index to its <c>buttons</c> bitmask bit (middle=4, right=2).</summary>
@@ -60,6 +63,7 @@ public sealed class BrowserInput : IHostInput, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _bridge.InputAttach(windowId, selectorOrId);
+        _bridge.InputSetReadyCallback(windowId, _ready);
         _attachedWindows.Add(windowId);
     }
 
@@ -67,6 +71,14 @@ public sealed class BrowserInput : IHostInput, IDisposable
     {
         if (_attachedWindows.Remove(windowId))
             _bridge.InputDetach(windowId);
+    }
+
+    internal void TransferWindowsTo(BrowserInput next)
+    {
+        foreach (var windowId in _attachedWindows)
+            _bridge.InputSetReadyCallback(windowId, next._ready);
+        next._attachedWindows.UnionWith(_attachedWindows);
+        _attachedWindows.Clear();
     }
 
     public IReadOnlyList<HostInputEvent> Drain()

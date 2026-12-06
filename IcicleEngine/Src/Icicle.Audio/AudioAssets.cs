@@ -18,7 +18,7 @@ public static class AudioAssets
 {
     public const string AssetKindId = "icicle.audio";
     public const string ImporterId = "icicle.audio";
-    public const int ImporterVersion = 1;
+    public const int ImporterVersion = 2;
 
     public static AudioClip ParseClip(byte[] bytes)
     {

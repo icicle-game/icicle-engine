@@ -106,19 +106,14 @@ public sealed class EntityIndex
     }
 }
 
-/// <summary>Incrementally refreshes <see cref="EntityIndex"/> whenever <see cref="WorldCache.Structure"/> advances.</summary>
+/// <summary>Rebuilds <see cref="EntityIndex"/> from the <c>world.hierarchy</c> reply whenever <see cref="WorldCache.Structure"/> advances.</summary>
 public sealed class EntityIndexReader
 {
-    private const int PageSize = 1000;
-
-    private sealed record Row(ulong Entity, string? SceneId, ulong? Parent, ImmutableArray<string> Names);
-
     private readonly AppCall _call;
     private readonly WorldCache _cache;
     private readonly Action<EntityIndex?, EntityIndex>? _changed;
 
     private (int Structure, Task<EntityIndex> Task)? _read;
-    private (int Structure, Dictionary<ulong, Row> Map)? _rows;
 
     public EntityIndex? Last { get; private set; }
 
@@ -132,191 +127,81 @@ public sealed class EntityIndexReader
     public Task<EntityIndex> IndexAsync()
     {
         var structure = _cache.Structure;
-        if (_read is not { } current || current.Structure != structure)
+        if (_read is not { } current || current.Structure != structure || current.Task.IsFaulted || current.Task.IsCanceled)
         {
             var before = _read?.Task;
-            var task = RunSerialAsync(before, structure);
+            var task = RunSerialAsync(before);
             _read = (structure, task);
             return task;
         }
         return current.Task;
     }
 
-    private async Task<EntityIndex> RunSerialAsync(Task<EntityIndex>? before, int structure)
+    private async Task<EntityIndex> RunSerialAsync(Task<EntityIndex>? before)
     {
         if (before is not null)
             await EditorAsync.IgnoreForQueueAsync(before);
-        try
-        {
-            var next = await RereadAsync(structure);
-            var prev = Last;
-            Last = next;
-            _changed?.Invoke(prev, next);
-            return next;
-        }
-        catch (Exception)
-        {
-            _rows = null;
-            throw;
-        }
+        var next = BuildIndex(await ReadHierarchyAsync());
+        var prev = Last;
+        Last = next;
+        _changed?.Invoke(prev, next);
+        return next;
     }
 
-    private async Task<EntityIndex> RereadAsync(int structure)
+    private async Task<JsonObject?> ReadHierarchyAsync()
     {
-        var kept = _rows;
-        var touched = kept is { } k ? _cache.TouchedSince(k.Structure) : null;
-        Task<Dictionary<ulong, Row>> rowsTask;
-        if (kept is { } prev && touched is not null)
-        {
-            rowsTask = RereadRowsAsync(prev.Map, touched);
-        }
-        else
-        {
-            rowsTask = ReadAllRowsAsync();
-        }
-        Dictionary<ulong, Row> map;
-        ImmutableArray<ulong> order;
-        if (_cache.HasHierarchy)
-        {
-            order = _cache.Hierarchy;
-            map = await rowsTask;
-        }
-        else if (_cache.ActivePull is { } activePull)
-        {
-            await Task.WhenAll(rowsTask, EditorAsync.IgnoreForQueueAsync(activePull));
-            map = rowsTask.Result;
-            order = _cache.HasHierarchy
-                ? _cache.Hierarchy
-                : WorldCache.ReadHierarchyOrder(await _call("world.hierarchy", null) as JsonObject);
-        }
-        else
-        {
-            var orderTask = _call("world.hierarchy", null);
-            await Task.WhenAll(rowsTask, orderTask);
-            map = rowsTask.Result;
-            order = WorldCache.ReadHierarchyOrder(orderTask.Result as JsonObject);
-        }
-        _rows = (structure, map);
-        return BuildIndex(map, order);
+        if (!_cache.HasHierarchy && _cache.ActivePull is { } activePull)
+            await EditorAsync.IgnoreForQueueAsync(activePull);
+        return _cache.HasHierarchy
+            ? _cache.HierarchyRead
+            : await _call("world.hierarchy", null) as JsonObject;
     }
 
-    private async Task<Dictionary<ulong, Row>> ReadAllRowsAsync()
+    private static EntityIndex BuildIndex(JsonObject? hierarchy)
     {
-        var map = new Dictionary<ulong, Row>();
-        string? cursor = null;
-        do
-        {
-            var p = new JsonObject
-            {
-                ["with"] = new JsonArray(),
-                ["select"] = new JsonArray((JsonNode?)JsonValue.Create("icicle.ChildOf")),
-                ["names"] = true,
-                ["limit"] = PageSize,
-            };
-            if (cursor is not null) p["cursor"] = cursor;
-            var page = await _call("world.query", p) as JsonObject;
-            if (page?["entities"] is JsonArray entities)
-            {
-                foreach (var item in entities)
-                {
-                    if (item is not JsonObject ro) continue;
-                    var entity = WorldCache.ReadEntity(ro["entity"]);
-                    var sceneId = JsonNodeHelpers.TryGetString(ro["sceneId"], out var sid) ? sid : null;
-                    ulong? parent = null;
-                    if (ro["components"] is JsonObject comps &&
-                        comps["icicle.ChildOf"] is JsonObject co &&
-                        co["parent"] is not null)
-                    {
-                        parent = WorldCache.ReadEntity(co["parent"]);
-                    }
-                    var names = ImmutableArray.CreateBuilder<string>();
-                    if (ro["names"] is JsonArray na)
-                    {
-                        foreach (var n in na)
-                        {
-                            if (JsonNodeHelpers.TryGetString(n, out var s)) names.Add(s);
-                        }
-                    }
-                    map[entity] = new Row(entity, sceneId, parent, names.ToImmutable());
-                }
-            }
-            cursor = page is not null && JsonNodeHelpers.TryGetString(page["next"], out var nxt) ? nxt : null;
-        } while (cursor is not null);
-        return map;
-    }
-
-    private async Task<Dictionary<ulong, Row>> RereadRowsAsync(Dictionary<ulong, Row> map, IReadOnlySet<ulong> entities)
-    {
-        var tasks = entities.Select(async entity =>
-        {
-            JsonObject? read;
-            try
-            {
-                read = await _call("world.get_components", new JsonObject { ["entity"] = entity }) as JsonObject;
-            }
-            catch (Exception ex)
-            {
-                EditorAsync.ReportIfUnexpected("entity_index.get_components", ex);
-                read = null;
-            }
-            return (entity, read);
-        });
-        foreach (var (entity, read) in await Task.WhenAll(tasks))
-        {
-            if (read is null)
-            {
-                map.Remove(entity);
-                continue;
-            }
-            var comps = read["components"] as JsonObject ?? new JsonObject();
-            var sceneId = JsonNodeHelpers.TryGetString(read["sceneId"], out var sid) ? sid : null;
-            ulong? parent = comps["icicle.ChildOf"] is JsonObject co && co["parent"] is not null
-                ? WorldCache.ReadEntity(co["parent"])
-                : null;
-            var sorted = comps.Select(static kv => kv.Key).OrderBy(static k => k, StringComparer.Ordinal).ToImmutableArray();
-            map[entity] = new Row(entity, sceneId, parent, sorted);
-        }
-        return map;
-    }
-
-    private static EntityIndex BuildIndex(Dictionary<ulong, Row> rows, ImmutableArray<ulong> order)
-    {
+        var order = ImmutableArray.CreateBuilder<ulong>();
         var instances = new HashSet<ulong>();
         var parent = new Dictionary<ulong, ulong>();
         var childrenLists = new Dictionary<ulong, List<ulong>>();
         var sceneIds = new Dictionary<ulong, string>();
         var entities = new Dictionary<string, ulong>(StringComparer.Ordinal);
-        var names = new Dictionary<ulong, ImmutableArray<string>>(rows.Count);
+        var names = new Dictionary<ulong, ImmutableArray<string>>();
 
-        foreach (var row in rows.Values)
+        foreach (var item in hierarchy?["entities"] as JsonArray ?? [])
         {
-            names[row.Entity] = row.Names;
-            if (row.Names.Contains("icicle.SceneInstance", StringComparer.Ordinal))
-                instances.Add(row.Entity);
-            if (row.Parent.HasValue)
-                parent[row.Entity] = row.Parent.Value;
-            if (row.SceneId is not null)
+            if (item is not JsonObject row) continue;
+            var entity = WorldCache.ReadEntity(row["entity"]);
+            order.Add(entity);
+            var comps = ImmutableArray.CreateBuilder<string>();
+            foreach (var n in row["components"] as JsonArray ?? [])
             {
-                sceneIds[row.Entity] = row.SceneId;
-                entities[row.SceneId] = row.Entity;
+                if (JsonNodeHelpers.TryGetString(n, out var c)) comps.Add(c);
             }
-        }
-
-        foreach (var e in order)
-        {
-            if (!parent.TryGetValue(e, out var up)) continue;
-            if (!childrenLists.TryGetValue(up, out var list))
+            names[entity] = comps.ToImmutable();
+            if (JsonNodeHelpers.TryGetBool(row["sceneInstance"], out var inst) && inst)
+                instances.Add(entity);
+            if (row["parent"] is { } up)
             {
-                list = [];
-                childrenLists[up] = list;
+                var p = WorldCache.ReadEntity(up);
+                parent[entity] = p;
+                if (!childrenLists.TryGetValue(p, out var list))
+                {
+                    list = [];
+                    childrenLists[p] = list;
+                }
+                list.Add(entity);
             }
-            list.Add(e);
+            if (JsonNodeHelpers.TryGetString(row["sceneId"], out var sid))
+            {
+                sceneIds[entity] = sid;
+                entities[sid] = entity;
+            }
         }
 
         var children = new Dictionary<ulong, ImmutableArray<ulong>>(childrenLists.Count);
         foreach (var (k, v) in childrenLists)
             children[k] = [.. v];
 
-        return new EntityIndex(order, instances, parent, children, sceneIds, entities, names);
+        return new EntityIndex(order.ToImmutable(), instances, parent, children, sceneIds, entities, names);
     }
 }

@@ -118,6 +118,30 @@ public sealed class VfxGraphModelTests
     }
 
     [Fact]
+    public void ConnectRejectsAFifthSubEmitterOnOneSourceEmitter()
+    {
+        var doc = new JsonObject
+        {
+            ["format"] = "icicle.vfx@1",
+            ["emitters"] = new JsonArray([.. Enumerable.Range(0, 6).Select(i => (JsonNode)new JsonObject { ["name"] = $"e{i}" })]),
+        };
+        VfxPinInfo Pin(JsonObject d, string nodeId, string pinName) =>
+            VfxGraphModel.BuildGraph(d).Nodes.First(n => n.Id == nodeId).Pins.First(p => p.Pin == pinName);
+
+        for (var i = 1; i <= 4; i++)
+        {
+            Assert.Null(VfxGraphModel.ConnectProblem(doc, Pin(doc, "0:forces", "death"), Pin(doc, $"{i}:spawn", "trigger")));
+            doc = VfxGraphModel.Connect(doc, Pin(doc, "0:forces", "death"), Pin(doc, $"{i}:spawn", "trigger"));
+        }
+
+        Assert.Equal(
+            VfxConnectProblem.TooManySubEmitters,
+            VfxGraphModel.ConnectProblem(doc, Pin(doc, "0:forces", "death"), Pin(doc, "5:spawn", "trigger")));
+        // Re-wiring one of the four existing sub-emitters to the same source stays allowed.
+        Assert.Null(VfxGraphModel.ConnectProblem(doc, Pin(doc, "0:forces", "death"), Pin(doc, "4:spawn", "trigger")));
+    }
+
+    [Fact]
     public void GeometryHelpersTransformZoomFrameAndHitTest()
     {
         var view = new VfxView(100, 50, 1.0);

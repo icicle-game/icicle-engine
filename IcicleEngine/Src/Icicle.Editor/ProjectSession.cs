@@ -138,6 +138,7 @@ public interface IProjectsHost
     string? Keys(string commandId);
     void Run(string commandId, JsonObject? args = null);
     void Rebuild();
+    void Toast(EditorToast toast);
     Task<string?>? NativeFolder() => null;
     Func<DateTimeOffset>? Clock => null;
 }
@@ -165,6 +166,8 @@ public sealed class ProjectController
             ["orrery"] = ("templateOrrery", "templateHintOrrery"),
             ["swarm"] = ("templateSwarm", "templateHintSwarm"),
             ["physics-pile"] = ("templatePhysicsPile", "templateHintPhysicsPile"),
+            ["hello"] = ("templateHello", "templateHintHello"),
+            ["ui-upscale"] = ("templateUiUpscale", "templateHintUiUpscale"),
             ["stress-ecs-geometry"] = ("templateStressEcsGeometry", "templateHintStressEcsGeometry"),
             ["stress-particles"] = ("templateStressParticles", "templateHintStressParticles"),
             ["stress-physics"] = ("templateStressPhysics", "templateHintStressPhysics"),
@@ -187,6 +190,7 @@ public sealed class ProjectController
     private string? _hovered;
     private bool _publishing;
     private string? _lastPublishedDir;
+    private bool _recentUnreadable;
 
     public ProjectController(IProjectsHost host)
     {
@@ -197,10 +201,14 @@ public sealed class ProjectController
     public bool IsPublishing => _publishing;
     public string? LastPublishedDir => _lastPublishedDir;
 
-    /// <summary>Loads <c>recent.toml</c>, records any currently open project first, and probes path existence.</summary>
+    /// <summary>
+    /// Loads <c>recent.toml</c>, records any currently open project first, and probes path existence.
+    /// An unreadable file is reported and never written over; the list then lives in memory only.
+    /// </summary>
     public async Task LoadAsync()
     {
         JsonObject doc;
+        _recentUnreadable = false;
         try
         {
             doc = _host.Preferences is not null
@@ -209,7 +217,8 @@ public sealed class ProjectController
         }
         catch (Exception ex)
         {
-            EditorAsync.ReportIfUnexpectedParseOrIo("projects.load_recent", ex);
+            _recentUnreadable = true;
+            _host.Toast(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsRecentUnreadable), Detail: ex.Message));
             doc = new JsonObject();
         }
 
@@ -846,7 +855,7 @@ public sealed class ProjectController
 
     private void Save()
     {
-        if (_host.Preferences is null) return;
+        if (_host.Preferences is null || _recentUnreadable) return;
         var arr = new JsonArray();
         foreach (var p in _recent)
         {

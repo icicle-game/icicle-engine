@@ -19,10 +19,13 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <unordered_map>
@@ -37,6 +40,9 @@ struct GlfwWindowRecord {
   double lastCursorX = 0.0;
   double lastCursorY = 0.0;
   int buttonMask = 0;
+  // Framebuffer pixels per window unit, refreshed on size/scale changes: querying it costs X11 round-trips.
+  double cursorScaleX = 1.0;
+  double cursorScaleY = 1.0;
   bool pointerLocked = false;
   double lockPrevX = 0.0;  // GLFW virtual cursor position (screen coordinates) while locked
   double lockPrevY = 0.0;
@@ -54,6 +60,11 @@ struct GlfwWindowRecord {
 
 bool g_glfwInitialized = false;
 int g_activePlatform = GLFW_ANY_PLATFORM;
+// Lets any thread end waitDesktopEvents: glfwPostEmptyEvent while GLFW has an event queue, else the condition variable.
+std::mutex g_wakeMutex;
+std::condition_variable g_wakeCv;
+bool g_wakePosted = false;
+bool g_glfwPostable = false;  // guarded by g_wakeMutex
 std::string g_lastGlfwError;
 uint32_t g_nextWindowId = 1;
 std::unordered_map<std::string, GlfwWindowRecord> g_windowsById;
@@ -261,6 +272,12 @@ GlfwWindowRecord* recordFrom(GLFWwindow* win) {
   return static_cast<GlfwWindowRecord*>(glfwGetWindowUserPointer(win));
 }
 
+/** Keeps the last non-zero ratio, so an iconified window (0 pixels) does not zero pointer coordinates. */
+void cacheCursorScale(GlfwWindowRecord* rec, const WindowMetrics& m) {
+  if (m.width > 0 && m.pixelWidth > 0) rec->cursorScaleX = static_cast<double>(m.pixelWidth) / m.width;
+  if (m.height > 0 && m.pixelHeight > 0) rec->cursorScaleY = static_cast<double>(m.pixelHeight) / m.height;
+}
+
 void cbClose(GLFWwindow* win) {
   if (auto* rec = recordFrom(win)) {
     g_pendingPoll.closeRequested.push_back(rec->id);
@@ -270,14 +287,22 @@ void cbClose(GLFWwindow* win) {
 void cbFramebufferSize(GLFWwindow* win, int /*fbW*/, int /*fbH*/) {
   if (auto* rec = recordFrom(win)) {
     WindowMetrics m = queryMetricsFor(win);
+    cacheCursorScale(rec, m);
     g_pendingPoll.resized.push_back(
         WindowResizeEvent{rec->id, m.width, m.height, m.pixelWidth, m.pixelHeight, m.scaleFactor});
   }
 }
 
+/** Expose/damage: an on-demand presenter repaints only when asked, so report it as a resize to the current size. */
+void cbRefresh(GLFWwindow* win) {
+  if (glfwGetWindowAttrib(win, GLFW_ICONIFIED) == GLFW_TRUE) return;
+  cbFramebufferSize(win, 0, 0);
+}
+
 void cbIconify(GLFWwindow* win, int iconified) {
   if (auto* rec = recordFrom(win)) {
     WindowMetrics m = queryMetricsFor(win);
+    cacheCursorScale(rec, m);
     if (iconified == GLFW_TRUE) {
       m.pixelWidth = 0;
       m.pixelHeight = 0;
@@ -290,6 +315,7 @@ void cbIconify(GLFWwindow* win, int iconified) {
 void cbContentScale(GLFWwindow* win, float /*xscale*/, float /*yscale*/) {
   if (auto* rec = recordFrom(win)) {
     WindowMetrics m = queryMetricsFor(win);
+    cacheCursorScale(rec, m);
     g_pendingPoll.resized.push_back(
         WindowResizeEvent{rec->id, m.width, m.height, m.pixelWidth, m.pixelHeight, m.scaleFactor});
   }
@@ -307,9 +333,8 @@ void cbFocus(GLFWwindow* win, int focused) {
 
 void cbCursorPos(GLFWwindow* win, double xpos, double ypos) {
   if (auto* rec = recordFrom(win)) {
-    WindowMetrics m = queryMetricsFor(win);
-    const double sx = (m.width > 0) ? (static_cast<double>(m.pixelWidth) / m.width) : 1.0;
-    const double sy = (m.height > 0) ? (static_cast<double>(m.pixelHeight) / m.height) : 1.0;
+    const double sx = rec->cursorScaleX;
+    const double sy = rec->cursorScaleY;
     HostInputEventData e{};
     if (rec->pointerLocked) {
       // Locked: report the raw motion and keep the position at the lock point.
@@ -473,7 +498,11 @@ bool ensureGlfwReady(
       if (kv.second) glfwDestroyCursor(kv.second);
     }
     g_cursors.clear();
-    glfwTerminate();
+    {
+      std::lock_guard<std::mutex> lock(g_wakeMutex);
+      g_glfwPostable = false;
+      glfwTerminate();
+    }
     g_glfwInitialized = false;
   }
 
@@ -508,6 +537,8 @@ bool ensureGlfwReady(
       g_glfwInitialized = true;
     }
     g_activePlatform = glfwGetPlatform();
+    std::lock_guard<std::mutex> lock(g_wakeMutex);
+    g_glfwPostable = g_activePlatform != GLFW_PLATFORM_NULL;
   }
 
   int major = 0;
@@ -563,6 +594,7 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   glfwSetWindowUserPointer(win, stored);
   glfwSetWindowCloseCallback(win, cbClose);
   glfwSetFramebufferSizeCallback(win, cbFramebufferSize);
+  glfwSetWindowRefreshCallback(win, cbRefresh);
   glfwSetWindowIconifyCallback(win, cbIconify);
   glfwSetWindowContentScaleCallback(win, cbContentScale);
   glfwSetWindowFocusCallback(win, cbFocus);
@@ -574,6 +606,7 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   glfwSetDropCallback(win, cbDrop);
 
   WindowMetrics metrics = queryMetricsFor(win);
+  cacheCursorScale(stored, metrics);
   out.id = opts.id;
   out.windowId = stored->numericId;
   out.width = metrics.width;
@@ -961,6 +994,32 @@ PollEventsResult pollDesktopEvents() {
   PollEventsResult out = std::move(g_pendingPoll);
   g_pendingPoll = PollEventsResult{};
   return out;
+}
+
+void waitDesktopEvents(double timeoutSeconds) {
+  if (!(timeoutSeconds > 0.0)) return;
+  {
+    std::unique_lock<std::mutex> lock(g_wakeMutex);
+    if (!g_glfwPostable) {
+      // No event source: GLFW's null platform returns at once, so wait out the timeout or a wake here.
+      g_wakeCv.wait_for(lock, std::chrono::duration<double>(timeoutSeconds), [] { return g_wakePosted; });
+      g_wakePosted = false;
+      return;
+    }
+  }
+  const auto& p = g_pendingPoll;
+  if (!p.events.empty() || !p.resized.empty() || !p.droppedFiles.empty() || !p.closeRequested.empty()) return;
+  glfwWaitEventsTimeout(timeoutSeconds);
+}
+
+void wakeDesktopEvents() {
+  std::lock_guard<std::mutex> lock(g_wakeMutex);
+  if (g_glfwPostable) {
+    glfwPostEmptyEvent();
+  } else {
+    g_wakePosted = true;
+    g_wakeCv.notify_all();
+  }
 }
 
 bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state) {

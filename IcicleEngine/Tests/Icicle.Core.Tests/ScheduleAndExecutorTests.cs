@@ -296,4 +296,67 @@ public sealed class ScheduleAndExecutorTests
         Assert.Equal(single.Pings, multi.Pings);
         Assert.Equal(single.Logs, multi.Logs);
     }
+    [Fact]
+    public void FailedSyncPointReplayReturnsEachCommandsBufferToThePoolOnce()
+    {
+        var val = ComponentDefinition.Define("game.Val", ComponentSchema.Create(("v", FieldSchema.I32)));
+        var unregistered = ComponentDefinition.Define("game.Unregistered", ComponentSchema.Create(("v", FieldSchema.I32)));
+        var bad = SystemDefinition.Define(
+            "game.bad",
+            paramsMap: new() { ["cmd"] = SystemParam.Commands() },
+            run: ctx => ctx.Commands.Spawn(unregistered.Init(("v", 1))));
+        var good = SystemDefinition.Define(
+            "game.good",
+            paramsMap: new() { ["cmd"] = SystemParam.Commands() },
+            run: ctx => ctx.Commands.Spawn(val.Init(("v", 2))));
+
+        var rb = new RegistryBuilder();
+        rb.Add("icicle.app", ScheduleDefinition.Kind, new ScheduleDefinition(CoreSchedules.Update));
+        rb.Add("game", ComponentDefinition.Kind, val);
+        rb.Add("game", SystemDefinition.Kind, bad);
+        rb.Add("game", SystemDefinition.Kind, good);
+        rb.Order("game", SystemDefinition.Kind, "game.good", new Anchors(After: ["game.bad"]));
+        var reg = rb.Build();
+        var built = ScheduleBuilder.Build(
+            reg,
+            new Dictionary<string, SystemPlacement>
+            {
+                ["game.bad"] = new(CoreSchedules.Update, []),
+                ["game.good"] = new(CoreSchedules.Update, []),
+            },
+            AmbiguityPolicy.Warn);
+
+        using var world = new World(reg);
+        var screen = new ScreenState(null, () => false, () => false, () => { });
+        var runs = new ScheduleRuns(
+            world,
+            built.Schedules,
+            new ScheduleRunOptions(
+                EditMode: false,
+                Log: new EngineLog(() => 0u),
+                Screen: screen,
+                Now: null,
+                SystemMs: () => new Dictionary<string, double>(),
+                ExecutorKind: () => "single"));
+        using var exec = new SingleThreadExecutor(new ExecutorContext(world, () => StepProfile.Empty, runs.Begin));
+        try
+        {
+            Assert.ThrowsAny<Exception>(() => runs.Run(exec, CoreSchedules.Update));
+        }
+        finally
+        {
+            screen.Dispose();
+        }
+
+        var rented = new List<Commands>();
+        for (var i = 0; i < 8; i++) rented.Add(ExecutorPools.RentCommands());
+        try
+        {
+            Assert.Equal(rented.Count, rented.Distinct(ReferenceEqualityComparer.Instance).Count());
+        }
+        finally
+        {
+            foreach (var c in rented) ExecutorPools.ReturnCommands(c);
+        }
+    }
 }

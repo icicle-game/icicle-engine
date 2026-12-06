@@ -296,7 +296,7 @@ internal sealed class RendererState : IDisposable
     public IcicleError LostError() =>
         Failed is null
             ? new IcicleError(
-                IcicleErrorCodes.BadState,
+                IcicleErrorCodes.Busy,
                 "The GPU device was lost; the render side is rebuilding on a new one.",
                 hint: "Step the App until render.graph_snapshot answers, then try again.")
             : new IcicleError(

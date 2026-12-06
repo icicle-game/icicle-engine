@@ -37,6 +37,47 @@ public sealed class InspectionProtocolTests
             Mode: mode));
     }
 
+    private sealed class CountingRedraw : IRedrawRequest
+    {
+        public int Requests;
+        public void Request() => Requests++;
+    }
+
+    [Fact]
+    public async Task WriteCallRejectedBeforeItRunsAsksForNoFrame_AndOneThatRunsAsksForOne()
+    {
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance], Mode: AppMode.Edit));
+        await using (app)
+        {
+            await app.StartAsync();
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+            var client = new ProtocolClient(app.Inspection!.CreateHandler());
+            var readOnly = new ProtocolClient(app.Inspection!.CreateHandler(new InspectionServeOptions(ReadOnly: true)));
+
+            await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("world.spawn_entity", new JsonObject { ["bogus"] = 1 }));
+            await Assert.ThrowsAsync<IcicleError>(() => readOnly.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() }));
+            Assert.Equal(0, redraw.Requests);
+
+            await client.CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() });
+            Assert.Equal(1, redraw.Requests);
+        }
+    }
+
+    [Fact]
+    public async Task AppInfoFrameIsTheSimulationFrameThatEditModeStepsDoNotAdvance_AndItsSummarySaysSo()
+    {
+        await using var app = CreateApp(AppMode.Edit);
+        await app.StartAsync();
+        for (var i = 0; i < 3; i++) app.Step(1.0 / 60.0);
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var info = (JsonObject)(await client.CallAsync("app.info"))!;
+        Assert.Equal(0u, info["frame"]!.GetValue<uint>());
+        foreach (var method in new[] { "app.info", "app.step" })
+            Assert.Contains("Edit Mode", app.Registry.GetEntry(InspectionMethodDefinition.Kind, method)!.Value.Summary);
+    }
+
     [Fact]
     public void JsonSchemaValidatorCoversCoreKeywordsAndCheckReplaceLocksMethodContract()
     {
@@ -451,6 +492,38 @@ public sealed class InspectionProtocolTests
         var forbidReparent = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(
             new JsonObject { ["op"] = "reparent", ["entity"] = derivedChild.Raw, ["parent"] = null })));
         Assert.Equal(IcicleErrorCodes.Forbidden, forbidReparent.Code);
+    }
+
+    [Fact]
+    public async Task ScenePasteComponentsReturnsInverseThatRestoresTargets()
+    {
+        await using var app = CreateApp(AppMode.Edit, new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>()));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var src = app.World.Spawn(CoreComponents.SceneId.Init("src"), CoreComponents.Transform.Init(("translation", new[] { 5f, 6f, 7f })));
+        var had = app.World.Spawn(CoreComponents.SceneId.Init("had"), CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 3f })));
+        var lacked = app.World.Spawn(CoreComponents.SceneId.Init("lacked"));
+        var before = (await client.WorldHashAsync())!["hash"]!.GetValue<string>();
+
+        var copied = (JsonObject)(await client.CallAsync("scene.copy_components", new JsonObject
+        {
+            ["entity"] = src.Raw,
+            ["components"] = new JsonArray("icicle.Transform"),
+        }))!;
+        var pasted = (JsonObject)(await client.CallAsync("scene.paste_components", new JsonObject
+        {
+            ["entities"] = new JsonArray(had.Raw, lacked.Raw),
+            ["text"] = copied["text"]!.GetValue<string>(),
+        }))!;
+        Assert.Equal([5f, 6f, 7f], (float[])app.World.Get(had, CoreComponents.Transform)!["translation"]!);
+        Assert.Equal([5f, 6f, 7f], (float[])app.World.Get(lacked, CoreComponents.Transform)!["translation"]!);
+
+        var inverse = Assert.IsType<JsonArray>(pasted["inverse"]);
+        await client.ApplyWorldOpsAsync(inverse.DeepClone().AsArray());
+        Assert.Equal(before, (await client.WorldHashAsync())!["hash"]!.GetValue<string>());
+        Assert.Equal([1f, 2f, 3f], (float[])app.World.Get(had, CoreComponents.Transform)!["translation"]!);
+        Assert.Null(app.World.Get(lacked, CoreComponents.Transform));
     }
 
     [Fact]

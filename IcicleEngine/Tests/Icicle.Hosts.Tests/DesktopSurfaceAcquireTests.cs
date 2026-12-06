@@ -164,6 +164,25 @@ public sealed class DesktopSurfaceAcquireTests
         }
     }
 
+    [Fact]
+    public void WaitEventsWhileHidden_BlocksOnWindowEventsOnlyWhileOccluded()
+    {
+        var (win, addon, surface) = CreateWindow(120, 80);
+        using (win)
+        {
+            Assert.False(win.WaitEventsWhileHidden());
+
+            surface.EnqueueFailure(new GpuSurfaceException(GpuSurfaceAcquireStatus.Occluded));
+            Assert.Null(win.Target.TryGetCurrentTexture());
+            Assert.True(win.WaitEventsWhileHidden());
+            Assert.Equal(1, addon.WaitEventsCount);
+
+            Assert.NotNull(win.Target.TryGetCurrentTexture());
+            Assert.False(win.WaitEventsWhileHidden());
+            Assert.Equal(1, addon.WaitEventsCount);
+        }
+    }
+
     [Theory]
     [InlineData(GpuSurfaceAcquireStatus.Outdated)]
     [InlineData(GpuSurfaceAcquireStatus.Lost)]
@@ -582,6 +601,9 @@ public sealed class DesktopSurfaceAcquireTests
         public bool SetImeState(string windowId, HostImeState? state) => true;
         public bool SetCursor(string windowId, string cursor) => true;
         public bool SetPointerLock(string windowId, bool locked) => true;
+        public int WaitEventsCount { get; private set; }
+        public void WaitEvents(double timeoutSeconds) => WaitEventsCount++;
+        public void PostEmptyEvent() { }
         public uint PollGamepads(Span<int> outIds, Span<uint> outButtons, Span<float> outAxes) => 0;
         public ulong CreateUpscalerContext(UpscalerContextCreateRequest request) => 1UL;
         public UpscalerEvaluateResult EvaluateUpscaler(ulong contextId, UpscalerEvaluateRequest request) => new(true, true, "ok");

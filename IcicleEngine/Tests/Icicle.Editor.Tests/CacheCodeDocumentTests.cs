@@ -72,7 +72,7 @@ public sealed class CacheCodeDocumentTests
                 }),
                 "world.hierarchy" => Task.FromResult<JsonNode?>(new JsonObject
                 {
-                    ["order"] = UlongArray(order),
+                    ["entities"] = HierarchyEntities(order),
                 }),
                 "log.read" => Task.FromResult<JsonNode?>(new JsonObject
                 {
@@ -97,7 +97,6 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(["change"], events);
 
         // Incremental despawn + respawn of same entity cancels out; entity 2 stays gone.
-        var s1 = cache.Structure;
         cursor = "2.2";
         order = [1UL];
         nextStructural = new JsonArray(
@@ -111,14 +110,10 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(["crate"], lastGone!);
         Assert.Contains("icicle.Transform", lastComponents!);
         Assert.Equal(2, cache.Structure);
-        var touched = cache.TouchedSince(s1);
-        Assert.NotNull(touched);
-        Assert.Contains(1UL, touched!);
-        Assert.Contains(2UL, touched!);
         Assert.Single(cache.Log);
         Assert.Equal("watch out", cache.Log[0].Message);
 
-        // App instance changes -> onReplaced fires strictly before onChange, touchedSince old structure is null.
+        // App instance changes -> onReplaced fires strictly before onChange.
         events.Clear();
         instance = "inst-2";
         nextStructural = new JsonArray();
@@ -128,7 +123,7 @@ public sealed class CacheCodeDocumentTests
         await cache.PullAsync();
         Assert.Equal(["replaced", "change"], events);
         Assert.Equal("inst-2", cache.Instance);
-        Assert.Null(cache.TouchedSince(s1));
+        Assert.Equal(3, cache.Structure);
     }
 
     [Fact]
@@ -158,28 +153,14 @@ public sealed class CacheCodeDocumentTests
                             ["changed"] = new JsonArray(),
                         });
                     case "world.hierarchy":
-                        return Task.FromResult<JsonNode?>(new JsonObject { ["order"] = UlongArray([1UL, 2UL]) });
-                    case "log.read":
-                        return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() });
-                    case "world.query":
                         return Task.FromResult<JsonNode?>(new JsonObject
                         {
                             ["entities"] = new JsonArray(
-                                (JsonNode)new JsonObject
-                                {
-                                    ["entity"] = 1UL,
-                                    ["sceneId"] = "prefab-root",
-                                    ["components"] = new JsonObject(),
-                                    ["names"] = new JsonArray("icicle.SceneInstance", "icicle.Transform"),
-                                },
-                                (JsonNode)new JsonObject
-                                {
-                                    ["entity"] = 2UL,
-                                    ["sceneId"] = "inner-child",
-                                    ["components"] = new JsonObject { ["icicle.ChildOf"] = new JsonObject { ["parent"] = 1UL } },
-                                    ["names"] = new JsonArray("icicle.ChildOf", "icicle.MeshRenderer"),
-                                }),
+                                new JsonObject { ["entity"] = 1UL, ["parent"] = null, ["sceneId"] = "prefab-root", ["sceneInstance"] = true, ["components"] = new JsonArray("icicle.SceneInstance", "icicle.Transform") },
+                                new JsonObject { ["entity"] = 2UL, ["parent"] = 1UL, ["sceneId"] = "inner-child", ["sceneInstance"] = false, ["components"] = new JsonArray("icicle.ChildOf", "icicle.MeshRenderer") }),
                         });
+                    case "log.read":
+                        return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() });
                     case "world.get_components":
                         seenEntityRef = p["entity"]?.DeepClone();
                         return Task.FromResult<JsonNode?>(new JsonObject { ["components"] = new JsonObject() });
@@ -376,10 +357,10 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(5, disk["a"]!.GetValue<int>());
     }
 
-    private static JsonArray UlongArray(ulong[] values)
+    private static JsonArray HierarchyEntities(ulong[] values)
     {
         var arr = new JsonArray();
-        foreach (var v in values) arr.Add((JsonNode?)JsonValue.Create(v));
+        foreach (var v in values) arr.Add((JsonNode?)new JsonObject { ["entity"] = v, ["parent"] = null, ["components"] = new JsonArray() });
         return arr;
     }
 
@@ -548,6 +529,133 @@ public sealed class CacheCodeDocumentTests
     }
 
     [Fact]
+    public async Task AppSessionSyncResendsStateWhoseCallFailed()
+    {
+        var sizeCalls = 0;
+        var showCalls = 0;
+        var session = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((method, _) =>
+            {
+                var calls = method == "render.set_window_size" ? ++sizeCalls : ++showCalls;
+                if (calls == 1) throw new IcicleError(IcicleErrorCodes.Busy, "App is busy");
+                return Task.FromResult<JsonNode?>(null);
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
+        var size = new WindowSizeKey("viewport-2", 800, 600);
+
+        session.Sync("size:viewport-2", "render.set_window_size", in size, Build);
+        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
+        for (var i = 0; i < 100 && (session.IsSynced("size:viewport-2") || session.IsSynced("show")); i++)
+            await Task.Delay(10);
+        session.Sync("size:viewport-2", "render.set_window_size", in size, Build);
+        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
+        session.Sync("size:viewport-2", "render.set_window_size", in size, Build);
+        session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
+        await Task.Delay(50);
+
+        Assert.Equal(2, sizeCalls);
+        Assert.Equal(2, showCalls);
+        Assert.True(session.IsSynced("size:viewport-2"));
+        Assert.True(session.IsSynced("show"));
+    }
+
+    [Theory]
+    [InlineData(IcicleErrorCodes.NotFound)]
+    [InlineData(IcicleErrorCodes.BadState)]
+    [InlineData(IcicleErrorCodes.MethodNotFound)]
+    [InlineData(IcicleErrorCodes.Forbidden)]
+    public async Task AppSessionSyncDoesNotResendStateWhoseCallFailedForGood(string code)
+    {
+        var calls = 0;
+        var session = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport(async (_, _) =>
+            {
+                calls++;
+                await Task.Yield();
+                throw new IcicleError(code, "fails the same way every time");
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+
+        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
+        var size = new WindowSizeKey("main", 800, 600);
+        for (var i = 0; i < 10; i++)
+        {
+            session.Sync("show", "render.set_show", new JsonObject { ["grid"] = true });
+            session.Sync("size:main", "render.set_window_size", in size, Build);
+            await Task.Delay(10);
+        }
+        Assert.Equal(2, calls);
+    }
+
+    [Theory]
+    [InlineData(IcicleErrorCodes.Busy, "The GPU device was lost; the render side is rebuilding on a new one.", 2)]
+    [InlineData(IcicleErrorCodes.BadState, "The GPU device was lost and rebuilding the render side failed: no adapter", 1)]
+    [InlineData(IcicleErrorCodes.BadState, "The App already has the most Windows it can draw.", 1)]
+    public async Task AppSessionSyncResendsAWindowAddedWhileTheRendererRebuildsItsLostDevice(string code, string message, int expectedCalls)
+    {
+        var calls = 0;
+        var session = new AppSession(new AppSessionOptions(
+            Id: "play",
+            Connect: _ => FakeTransport(async (_, _) =>
+            {
+                calls++;
+                await Task.Yield();
+                if (calls == 1) throw new IcicleError(code, message);
+                return null;
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
+        var add = new WindowSizeKey("viewport-2", 1, 1);
+        for (var i = 0; i < 10; i++)
+        {
+            session.Sync("add:viewport-2", "render.add_window", in add, Build);
+            await Task.Delay(10);
+        }
+        Assert.Equal(expectedCalls, calls);
+    }
+
+    [Fact]
+    public async Task AppSessionSyncDoesNotResendStateWhoseCallWasRejectedAsInvalid()
+    {
+        var sizeCalls = 0;
+        var showCalls = 0;
+        var session = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((method, _) =>
+            {
+                if (method == "render.set_window_size") sizeCalls++;
+                else showCalls++;
+                throw IcicleError.InvalidParams("visible", "is not a known property");
+            }),
+            Selection: new SelectionModel(),
+            Now: () => 0.0));
+        static JsonObject Build(WindowSizeKey s) => new() { ["window"] = s.Window, ["width"] = s.Width, ["height"] = s.Height };
+        var size = new WindowSizeKey("main", 800, 600);
+
+        for (var i = 0; i < 3; i++)
+        {
+            session.Sync("size:main", "render.set_window_size", in size, Build);
+            session.Sync("show", "render.set_show", new JsonObject { ["visible"] = true });
+            await Task.Delay(10);
+        }
+        Assert.Equal(1, sizeCalls);
+        Assert.Equal(1, showCalls);
+
+        var resized = new WindowSizeKey("main", 1024, 768);
+        session.Sync("size:main", "render.set_window_size", in resized, Build);
+        session.Sync("show", "render.set_show", new JsonObject { ["visible"] = false });
+        await Task.Delay(10);
+        Assert.Equal(2, sizeCalls);
+        Assert.Equal(2, showCalls);
+    }
+
+    [Fact]
     public async Task EntityIndexReusesWorldCacheHierarchyWithoutDuplicateRpc()
     {
         var hierarchyCalls = 0;
@@ -558,19 +666,18 @@ public sealed class CacheCodeDocumentTests
                 if (method == "world.hierarchy")
                 {
                     hierarchyCalls++;
-                    return Task.FromResult<JsonNode?>(new JsonObject { ["order"] = UlongArray([10UL, 20UL]) });
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["entities"] = new JsonArray(
+                            new JsonObject { ["entity"] = 10UL, ["parent"] = null, ["sceneId"] = "root", ["components"] = new JsonArray("icicle.SceneId") },
+                            new JsonObject { ["entity"] = 20UL, ["parent"] = 10UL, ["sceneId"] = "child", ["components"] = new JsonArray("icicle.ChildOf", "icicle.SceneId") }),
+                    });
                 }
                 return Task.FromResult<JsonNode?>(method switch
                 {
                     "app.info" => new JsonObject { ["instance"] = "i1" },
                     "world.changes" => new JsonObject { ["cursor"] = "1.1", ["structural"] = new JsonArray(), ["changed"] = new JsonArray() },
                     "log.read" => new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() },
-                    "world.query" => new JsonObject
-                    {
-                        ["entities"] = new JsonArray(
-                            new JsonObject { ["entity"] = 10UL, ["sceneId"] = "root", ["components"] = new JsonObject(), ["names"] = new JsonArray("icicle.SceneId") },
-                            new JsonObject { ["entity"] = 20UL, ["sceneId"] = "child", ["components"] = new JsonObject { ["icicle.ChildOf"] = new JsonObject { ["parent"] = 10UL } }, ["names"] = new JsonArray("icicle.SceneId", "icicle.ChildOf") }),
-                    },
                     _ => new JsonObject(),
                 });
             }),
@@ -603,19 +710,18 @@ public sealed class CacheCodeDocumentTests
                 "app.info" => new JsonObject { ["instance"] = "i1" },
                 "world.changes" => new JsonObject { ["cursor"] = "1.1", ["structural"] = new JsonArray(), ["changed"] = new JsonArray() },
                 "log.read" => new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() },
-                "world.query" => new JsonObject
-                {
-                    ["entities"] = new JsonArray(
-                        new JsonObject { ["entity"] = 1UL, ["sceneId"] = "a", ["components"] = new JsonObject(), ["names"] = new JsonArray("icicle.SceneId") },
-                        new JsonObject { ["entity"] = 2UL, ["sceneId"] = "b", ["components"] = new JsonObject { ["icicle.ChildOf"] = new JsonObject { ["parent"] = 1UL } }, ["names"] = new JsonArray("icicle.SceneId", "icicle.ChildOf") }),
-                },
                 _ => new JsonObject(),
             });
 
             async Task<JsonNode?> WaitHierarchyAsync()
             {
                 await hierarchyGate.Task;
-                return new JsonObject { ["order"] = UlongArray([1UL, 2UL]) };
+                return new JsonObject
+                {
+                    ["entities"] = new JsonArray(
+                        new JsonObject { ["entity"] = 1UL, ["parent"] = null, ["sceneId"] = "a", ["components"] = new JsonArray("icicle.SceneId") },
+                        new JsonObject { ["entity"] = 2UL, ["parent"] = 1UL, ["sceneId"] = "b", ["components"] = new JsonArray("icicle.ChildOf", "icicle.SceneId") }),
+                };
             }
         }
 
@@ -647,5 +753,68 @@ public sealed class CacheCodeDocumentTests
         var standaloneIndex = await reader.IndexAsync();
         Assert.Equal(1, standaloneCalls);
         Assert.Equal<ulong>([1UL, 2UL], standaloneIndex.Order);
+    }
+    [Fact]
+    public async Task EntityIndexBuildsFromTheLiveWorldHierarchyWithoutPerEntityReads()
+    {
+        var app = App.Create(new AppOptions(Plugins: [InspectionPlugin.Instance]));
+        await using (app)
+        {
+            await app.StartAsync();
+            var root = app.World.Spawn([new ComponentInit(CoreComponents.SceneId, "root")]);
+            var child = app.World.Spawn([new ComponentInit(CoreComponents.SceneId, "child"), CoreComponents.ChildOf.Init(("parent", root))]);
+            var gone = app.World.Spawn([new ComponentInit(CoreComponents.SceneId, "gone")]);
+            var client = new ProtocolClient((app.Inspection ?? new InspectionServer(app)).CreateDirectTransport());
+            var calls = new List<string>();
+            AppCall call = (m, p) =>
+            {
+                calls.Add(m);
+                return client.CallNodeAsync(m, p);
+            };
+            var cache = new WorldCache(call);
+            var reader = new EntityIndexReader(call, cache);
+
+            await cache.PullAsync();
+            calls.Clear();
+            var index = await reader.IndexAsync();
+            Assert.Empty(calls);
+            Assert.Equal<ulong>([root.Raw, child.Raw, gone.Raw], index.Order);
+            Assert.Equal<ulong>([child.Raw], index.ChildrenOf(root.Raw));
+            Assert.Equal<string>(["icicle.ChildOf", "icicle.SceneId"], index.ComponentsOf(child.Raw));
+            Assert.Equal(child.Raw, index.EntityOf("child"));
+
+            for (var i = 0; i < 5000; i++)
+                app.World.Spawn([CoreComponents.ChildOf.Init(("parent", child))]);
+            app.World.Remove(child, CoreComponents.ChildOf);
+            app.World.Despawn(gone);
+            await cache.PullAsync();
+            calls.Clear();
+            index = await reader.IndexAsync();
+            Assert.Empty(calls);
+            Assert.Null(index.EntityOf("gone"));
+            Assert.Null(index.ParentOf(child.Raw));
+            Assert.Equal(5000, index.ChildrenOf(child.Raw).Length);
+        }
+    }
+
+    [Fact]
+    public async Task EntityIndexRetriesAfterAFailedReadWithoutAStructuralChange()
+    {
+        var hierarchyCalls = 0;
+        AppCall call = (m, _) =>
+        {
+            if (m != "world.hierarchy") return Task.FromResult<JsonNode?>(new JsonObject());
+            if (++hierarchyCalls == 1) throw new IcicleError(IcicleErrorCodes.Timeout, "The App did not answer in time.");
+            return Task.FromResult<JsonNode?>(new JsonObject
+            {
+                ["entities"] = new JsonArray(new JsonObject { ["entity"] = 7UL, ["parent"] = null, ["components"] = new JsonArray("icicle.SceneId"), ["sceneId"] = "a" }),
+            });
+        };
+        var reader = new EntityIndexReader(call, new WorldCache(call));
+
+        await Assert.ThrowsAsync<IcicleError>(reader.IndexAsync);
+        var index = await reader.IndexAsync();
+        Assert.Equal(7UL, index.EntityOf("a"));
+        Assert.Same(index, reader.Last);
     }
 }

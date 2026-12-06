@@ -13,14 +13,26 @@ internal static class NativeLibSearch
         return $"lib{baseName}.so";
     }
 
-    public static string? ResolvePath(string baseName, string? envVar = null)
+    /// <summary>
+    /// Returns the library file named by <paramref name="envVar"/> (a file, or a directory holding it), or null when
+    /// the variable is unset. A set variable that names no file throws: an explicit override never falls back to another copy.
+    /// </summary>
+    public static string? EnvOverridePath(string baseName, string envVar)
     {
-        if (!string.IsNullOrEmpty(envVar))
-        {
-            var fromEnv = Environment.GetEnvironmentVariable(envVar);
-            if (!string.IsNullOrEmpty(fromEnv) && File.Exists(fromEnv))
-                return fromEnv;
-        }
+        var fromEnv = Environment.GetEnvironmentVariable(envVar);
+        if (string.IsNullOrEmpty(fromEnv))
+            return null;
+        var path = Directory.Exists(fromEnv) ? Path.Combine(fromEnv, PlatformFileName(baseName)) : fromEnv;
+        if (File.Exists(path))
+            return path;
+        throw new DllNotFoundException($"{envVar} is set to '{fromEnv}', but native library '{path}' does not exist.");
+    }
+
+    public static string? ResolvePath(string baseName, string envVar)
+    {
+        var fromEnv = EnvOverridePath(baseName, envVar);
+        if (fromEnv is not null)
+            return fromEnv;
 
         var fileName = PlatformFileName(baseName);
         var baseDir = AppContext.BaseDirectory;
@@ -43,14 +55,18 @@ internal static class NativeLibSearch
         return null;
     }
 
-    public static nint Load(string baseName, string? envVar = null)
+    public static nint Load(string baseName, string envVar)
     {
+        var fromEnv = EnvOverridePath(baseName, envVar);
+        if (fromEnv is not null)
+            return NativeLibrary.Load(fromEnv);
+
         var path = ResolvePath(baseName, envVar);
         if (path is not null && NativeLibrary.TryLoad(path, out var handle))
             return handle;
         if (NativeLibrary.TryLoad(PlatformFileName(baseName), out handle))
             return handle;
         throw new DllNotFoundException(
-            $"Unable to locate native library '{PlatformFileName(baseName)}'. Set {envVar ?? "ICICLE_NATIVE_DIR"} or run IcicleEngine/Scripts/BuildNative.sh.");
+            $"Unable to locate native library '{PlatformFileName(baseName)}'. Set {envVar} or run IcicleEngine/Scripts/BuildNative.sh.");
     }
 }

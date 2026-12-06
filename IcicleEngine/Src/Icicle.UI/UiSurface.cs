@@ -1119,6 +1119,8 @@ public sealed class UiSurface
             captured?.Node.OnCapturePress?.Invoke(MakePointerEvent(captured, capId, e, 0, static () => { }));
             return true;
         }
+        // Only the button that started the capture ends it; another button's release is swallowed.
+        if (press is not null && e.Button != press.Button && (e.Buttons & ButtonBit(press.Button)) != 0) return true;
         Release();
         captured?.Node.OnPointerUp?.Invoke(MakePointerEvent(captured, capId, e, 0, static () => { }));
         var path = Hover(e.X, e.Y);
@@ -1575,21 +1577,32 @@ public sealed class UiSurface
 
     private List<LaidOutUiNode> TabStops(LaidOutUiNode scope)
     {
-        var stops = new List<LaidOutUiNode>();
+        // One pass: in-scope slots in paint order, plus every composite's focusable items (in any scope).
+        var slots = new List<(LaidOutUiNode Entry, LaidOutUiNode? Composite)>();
+        var members = new Dictionary<LaidOutUiNode, List<LaidOutUiNode>>(ReferenceEqualityComparer.Instance);
         var taken = new HashSet<LaidOutUiNode>(ReferenceEqualityComparer.Instance);
         for (var i = 0; i < Tree.PaintList.Count; i++)
         {
             var e = Tree.PaintList[i];
-            if (!UiNodeHelpers.IsFocusable(e.Node) || !ReferenceEquals(ScopeOf(e), scope)) continue;
+            if (!UiNodeHelpers.IsFocusable(e.Node)) continue;
             var composite = CompositeOf(e);
+            if (composite is not null)
+            {
+                if (!members.TryGetValue(composite, out var list)) members[composite] = list = [];
+                list.Add(e);
+            }
+            if (!ReferenceEquals(ScopeOf(e), scope) || (composite is not null && !taken.Add(composite))) continue;
+            slots.Add((e, composite));
+        }
+        var stops = new List<LaidOutUiNode>(slots.Count);
+        foreach (var (e, composite) in slots)
+        {
             if (composite is null)
             {
                 stops.Add(e);
                 continue;
             }
-            if (!taken.Add(composite)) continue;
-            var items = Items(composite).FindAll(static x => UiNodeHelpers.IsFocusable(x.Node));
-            if (items.Count == 0) continue;
+            var items = members[composite];
             _roving.TryGetValue(composite.Id, out var remembered);
             var stop = (remembered is not null ? items.Find(x => string.Equals(x.Id, remembered, StringComparison.Ordinal)) : null)
                 ?? items.Find(static x => x.Node.States?.Selected == true)

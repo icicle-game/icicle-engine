@@ -51,6 +51,9 @@ struct GiMaterial {
 
     public int SlotCount => _slots.Count;
 
+    /// <summary>Monotonic counter incremented whenever the GPU table is rewritten.</summary>
+    public int Revision { get; private set; }
+
     public void Set(
         int slot,
         MaterialData material,
@@ -172,6 +175,7 @@ struct GiMaterial {
         {
             _buffer = StorageWords.Upload(session, "icicle.giMaterials", _buffer, Pack());
             _dirty = false;
+            Revision++;
         }
         return _buffer;
     }

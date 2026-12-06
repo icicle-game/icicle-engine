@@ -113,7 +113,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
         if (_apps.ContainsKey(options.AppId))
             throw IcicleError.Conflict(options.AppId, "is already mounted");
 
-        var (host, app, driver, entry) = await StartEntryAsync(options, generation: 1, options.Paused, extraWindows: null, savedScene: null)
+        var (host, app, driver, entry) = await StartEntryAsync(options, generation: 1, options.Paused, previous: null, savedScene: null)
             .ConfigureAwait(false);
         _ = host;
         _ = app;
@@ -150,7 +150,8 @@ public sealed class BrowserAppHost : IAsyncDisposable
 
     /// <summary>
     /// Rebuilds a mounted App in place: captures its Scene snapshot when <paramref name="keepWorld"/> is true,
-    /// preserves paused state and extra windows, and keeps the previous App running if the rebuild fails.
+    /// preserves paused state and extra windows, and stops the previous App's frame loop while the new App starts.
+    /// If the rebuild fails, the previous App gets its canvas configurations and frame loop back and redraws once.
     /// </summary>
     public async Task<HostAppInfo> RebuildAppAsync(string appId, bool keepWorld = true)
     {
@@ -160,25 +161,39 @@ public sealed class BrowserAppHost : IAsyncDisposable
             throw new IcicleError(IcicleErrorCodes.BadState, "The Editor App cannot be rebuilt.");
 
         SavedScene? snapshot = keepWorld ? SceneCodec.SaveScene(old.App.World) : null;
+        // The new App shares these canvases and may configure them for its own device before failing.
+        var canvases = old.Host.PresentationTargets.Values
+            .Select(static t => (Target: t, Config: t.CanvasContext?.GetConfiguration()))
+            .ToArray();
+        old.Driver.Stop();
+        AppEntry next;
         try
         {
-            var (_, _, _, next) = await StartEntryAsync(
+            (_, _, _, next) = await StartEntryAsync(
                 old.Options,
                 old.Generation + 1,
                 old.Paused,
-                old.ExtraWindows,
+                old,
                 snapshot).ConfigureAwait(false);
-            _apps[appId] = next;
-            await TearDownEntryAsync(old).ConfigureAwait(false);
-            NotifyTableChanged();
-            return ToInfo(next);
         }
         catch (Exception ex)
         {
+            foreach (var (target, config) in canvases)
+            {
+                if (config is null) target.Unconfigure();
+                else target.Configure(config.Device, config.Usage);
+            }
+            old.Driver = StartDriver(old.App, old.Options, old.Paused, () => old);
+            // Reconfiguring cleared the canvas; a running loop redraws on its next frame, a paused one needs a request.
+            old.Driver.Request();
             old.LastError = ex.Message;
             NotifyTableChanged();
             throw;
         }
+        _apps[appId] = next;
+        await TearDownEntryAsync(old).ConfigureAwait(false);
+        NotifyTableChanged();
+        return ToInfo(next);
     }
 
     public BrowserPresentationTarget AddWindow(string appId, string windowId, string selectorOrId, bool attachInput = true)
@@ -188,6 +203,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
         var target = entry.Host.AttachWindow(windowId, selectorOrId, attachInput, entry.Options.SyncDevicePixelRatio);
         if (!string.Equals(windowId, "main", StringComparison.Ordinal))
             entry.ExtraWindows[windowId] = selectorOrId;
+        RequestFrame(appId);
         return target;
     }
 
@@ -257,20 +273,19 @@ public sealed class BrowserAppHost : IAsyncDisposable
         BrowserAppMountOptions options,
         int generation,
         bool paused,
-        Dictionary<string, string>? extraWindows,
+        AppEntry? previous,
         SavedScene? savedScene)
     {
-        var host = new BrowserHost(_bridge, options.Files);
+        var host = new BrowserHost(_bridge, options.Files, frameRequested: () => RequestFrame(options.AppId));
         App? app = null;
         try
         {
-            if (!string.IsNullOrEmpty(options.CanvasSelector))
+            // A rebuild takes over the previous host's windows instead of re-attaching them, so neither host's
+            // disposal detaches the canvas and input the surviving App still uses.
+            if (previous is not null)
+                previous.Host.TransferWindowsTo(host);
+            else if (!string.IsNullOrEmpty(options.CanvasSelector))
                 host.AttachWindow("main", options.CanvasSelector, attachInput: true, options.SyncDevicePixelRatio);
-            if (extraWindows is not null)
-            {
-                foreach (var (winId, selector) in extraWindows)
-                    host.AttachWindow(winId, selector, attachInput: true, options.SyncDevicePixelRatio);
-            }
 
             app = options.CreateApp(host, options.Mode, options.ExecutorMode);
             await app.StartAsync().ConfigureAwait(false);
@@ -278,24 +293,7 @@ public sealed class BrowserAppHost : IAsyncDisposable
                 SceneCodec.LoadScene(app.World, savedScene.Scene, SceneLoadMode.Replace);
 
             AppEntry? entryRef = null;
-            var driver = AppDriver.Start(
-                app,
-                cb => _ = _bridge.RequestAnimationFrame(cb),
-                new DriveOptions(
-                    Paused: paused,
-                    FixedDt: options.FixedDt,
-                    OnPausedChange: (isPaused, reason) =>
-                    {
-                        if (entryRef is null) return;
-                        entryRef.Paused = isPaused;
-                        if (reason is not null)
-                        {
-                            entryRef.LastError = reason;
-                            if (OperatingSystem.IsBrowser())
-                                Console.Error.WriteLine($"[icicle] app '{options.AppId}' paused: {reason}");
-                        }
-                        NotifyTableChanged();
-                    }));
+            var driver = StartDriver(app, options, paused, () => entryRef);
 
             entryRef = new AppEntry
             {
@@ -307,9 +305,9 @@ public sealed class BrowserAppHost : IAsyncDisposable
                 Generation = generation,
                 Paused = paused,
             };
-            if (extraWindows is not null)
+            if (previous is not null)
             {
-                foreach (var kv in extraWindows) entryRef.ExtraWindows[kv.Key] = kv.Value;
+                foreach (var kv in previous.ExtraWindows) entryRef.ExtraWindows[kv.Key] = kv.Value;
             }
             return (host, app, driver, entryRef);
         }
@@ -319,10 +317,39 @@ public sealed class BrowserAppHost : IAsyncDisposable
             {
                 try { await app.DisposeAsync().ConfigureAwait(false); } catch { }
             }
+            if (previous is not null) host.TransferWindowsTo(previous.Host);
             host.Dispose();
             throw;
         }
     }
+
+    // Paused and unknown Apps ignore it; a continuously running App ignores it inside AppDriver.Request.
+    private void RequestFrame(string appId)
+    {
+        if (_apps.TryGetValue(appId, out var entry) && !entry.Driver.Paused)
+            entry.Driver.Request();
+    }
+
+    private AppDriver StartDriver(App app, BrowserAppMountOptions options, bool paused, Func<AppEntry?> entry) =>
+        AppDriver.Start(
+            app,
+            cb => _ = _bridge.RequestAnimationFrame(cb),
+            new DriveOptions(
+                Paused: paused,
+                FixedDt: options.FixedDt,
+                OnDemand: options.Mode == AppMode.Edit,
+                OnPausedChange: (isPaused, reason) =>
+                {
+                    if (entry() is not { } e) return;
+                    e.Paused = isPaused;
+                    if (reason is not null)
+                    {
+                        e.LastError = reason;
+                        if (OperatingSystem.IsBrowser())
+                            Console.Error.WriteLine($"[icicle] app '{options.AppId}' paused: {reason}");
+                    }
+                    NotifyTableChanged();
+                }));
 
     private static async Task TearDownEntryAsync(AppEntry entry)
     {

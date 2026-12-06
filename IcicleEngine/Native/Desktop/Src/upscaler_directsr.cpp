@@ -53,40 +53,8 @@ std::string summarizeDirectSrHardware(const VulkanProbeReport& vk, bool& hardwar
 #endif
 }
 
-class DirectSrContext final : public INativeUpscalerContext {
- public:
-  DirectSrContext(DirectSrApi api, UpscalerCreateParams params)
-      : api_(std::move(api)), params_(std::move(params)) {}
-
-  ~DirectSrContext() override {
-    if (api_.lib) {
-      closeDynLib(api_.lib);
-      api_.lib = nullptr;
-    }
-  }
-
-  UpscalerEvaluateResult evaluate(const UpscalerEvaluateParams& params) override {
-    // DirectSR expects camera jitter (inverted sign from canonical geometry offset) and render-pixel MV scale (1, 1).
-    const float cameraJitterX = -params.jitterX;
-    const float cameraJitterY = -params.jitterY;
-    const float mvScaleX = params.motionScaleX;
-    const float mvScaleY = params.motionScaleY;
-    (void)cameraJitterX;
-    (void)cameraJitterY;
-    (void)mvScaleX;
-    (void)mvScaleY;
-    (void)params_;
-    return UpscalerEvaluateResult{
-        true,
-        false,
-        "DirectSR library loaded; awaiting native D3D12 shared-texture interop binding",
-    };
-  }
-
- private:
-  DirectSrApi api_;
-  UpscalerCreateParams params_;
-};
+// No GPU work is recorded yet, so the backend never reports Ready.
+constexpr const char* kDirectSrDispatchMissing = "DirectSR dispatch is not implemented";
 
 class DirectSrBackend final : public INativeUpscalerBackend {
  public:
@@ -114,23 +82,18 @@ class DirectSrBackend final : public INativeUpscalerBackend {
     std::string reason;
     if (tryLoadDirectSr(api, reason)) {
       e.libraryPath = api.loadedPath;
-      e.available = e.hardwareMatch;
-      e.reason = e.available
-          ? "Ready (" + api.loadedPath + ")"
-          : "DirectSR.dll loaded but no compatible DX12 GPU was detected";
+      reason = "DirectSR runtime found (" + api.loadedPath + ") but " + kDirectSrDispatchMissing;
       closeDynLib(api.lib);
-    } else {
-      e.available = false;
-      e.reason = reason;
     }
+    e.available = false;
+    e.reason = reason;
     return e;
   }
 
   std::unique_ptr<INativeUpscalerContext> createContext(
-      const UpscalerCreateParams& params, std::string& errorOut) const override {
-    DirectSrApi api{};
-    if (!tryLoadDirectSr(api, errorOut)) return nullptr;
-    return std::make_unique<DirectSrContext>(std::move(api), params);
+      const UpscalerCreateParams& /*params*/, std::string& errorOut) const override {
+    errorOut = kDirectSrDispatchMissing;
+    return nullptr;
   }
 };
 

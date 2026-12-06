@@ -33,7 +33,7 @@ FetchContent_MakeAvailable(glfw)
 FetchContent_Declare(
   miniaudio
   GIT_REPOSITORY https://github.com/mackron/miniaudio.git
-  # v0.11.26 (includes WAV BEXT metadata bounds fix)
+  # v0.11.26 (includes WAV BEXT metadata bounds fix); its extras/stb_vorbis.c (v1.22) decodes Ogg Vorbis
   GIT_TAG 877ea4a7c2601c7b0f2a44e83dfac42e6470fea6
 )
 FetchContent_Populate(miniaudio)

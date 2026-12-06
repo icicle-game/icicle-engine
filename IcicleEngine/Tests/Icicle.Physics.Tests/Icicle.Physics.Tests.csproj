@@ -9,11 +9,16 @@
     <PackageReference Include="xunit.runner.visualstudio" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../Native/NativeLibSearch.cs" Link="NativeLibSearch.cs" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../Src/Icicle.Core/Icicle.Core.csproj" />
     <ProjectReference Include="../../Src/Icicle.Physics/Icicle.Physics.csproj" />
     <ProjectReference Include="../../Src/Icicle.Physics.Jolt/Icicle.Physics.Jolt.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Icicle.Tests" />
+    <Compile Include="../Shared/Allocations.cs" Link="Allocations.cs" />
   </ItemGroup>
 </Project>

@@ -234,6 +234,15 @@ public sealed class PipelineCache
         }
     }
 
+    /// <summary>Whether any requested pipeline is still being built.</summary>
+    public bool HasPending
+    {
+        get
+        {
+            lock (_sync) return _pending.Count > 0;
+        }
+    }
+
     /// <summary>Returns all requested pipelines by key, render pipelines first, each in request order.</summary>
     public IReadOnlyList<KeyValuePair<string, ICachedPipelineInfo>> Entries()
     {

@@ -1,0 +1,48 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 10
+call = "world.query"
+
+[steps.params]
+with = ["uiupscale.OrbitOccluder"]
+limit = 1
+
+[steps.expect]
+total = 1
+
+[[steps]]
+frame = 10
+call = "perf.read"
+
+[steps.params]
+names = ["icicle.render.instances"]
+
+[steps.expect.counters]
+"icicle.render.instances" = 3
+
+[[steps]]
+frame = 10
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [
+  { path = "icicle.ui" },
+  { path = "icicle.image" },
+  { path = "icicle.forwardPlus" },
+  { path = "icicle.ui" },
+]
+
+[[steps]]
+frame = 10
+call = "render.screenshot"
+
+[steps.params]
+name = "ui-upscale"
+
+[steps.expect]
+likelyBlank = false

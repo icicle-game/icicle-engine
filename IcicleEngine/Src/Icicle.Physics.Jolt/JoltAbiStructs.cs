@@ -5,7 +5,7 @@ namespace Icicle.Physics.Jolt;
 /// <summary>ABI version and sentinel constants matching <c>IcicleJolt.h</c>.</summary>
 public static class JoltAbi
 {
-    public const uint AbiVersion = 1u;
+    public const uint AbiVersion = 2u;
     public const uint InvalidHandle = 0xFFFF_FFFFu;
     public const uint AllLayers = 0xFFFF_FFFFu;
 }
@@ -144,6 +144,10 @@ public struct IjCharacterInput
     public float StepUpHeight;
     public float StickToFloorDistance;
     public float GravityScale;
+    public float ExtraAccelX;
+    public float ExtraAccelY;
+    public float ExtraAccelZ;
+    public float Drag;
 }
 
 [StructLayout(LayoutKind.Sequential)]

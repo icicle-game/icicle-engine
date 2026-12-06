@@ -98,12 +98,15 @@ public sealed class SessionsAndAppearanceTests
     private sealed class MemoryPreferences : IUserPreferenceStore
     {
         public Dictionary<PreferenceFile, JsonObject> Files { get; } = [];
+        public Dictionary<PreferenceFile, Exception> Unreadable { get; } = [];
         public List<UserThemeFile> Themes { get; } = [];
         public Dictionary<string, string> WrittenThemes { get; } = new(StringComparer.Ordinal);
         public List<string> DeletedThemes { get; } = [];
 
         public Task<JsonObject> ReadSettingsAsync(PreferenceFile file = PreferenceFile.Settings) =>
-            Task.FromResult(Files.TryGetValue(file, out var doc) ? (JsonObject)doc.DeepClone() : new JsonObject());
+            Unreadable.TryGetValue(file, out var error)
+                ? Task.FromException<JsonObject>(error)
+                : Task.FromResult(Files.TryGetValue(file, out var doc) ? (JsonObject)doc.DeepClone() : new JsonObject());
 
         public Task<bool> WriteSettingAsync(string table, string key, JsonNode? value, PreferenceFile file = PreferenceFile.Settings)
         {
@@ -212,6 +215,8 @@ public sealed class SessionsAndAppearanceTests
         public string? Keys(string commandId) => commandId == "project.open" ? "Ctrl+O" : null;
         public void Run(string commandId, JsonObject? args = null) => RanCommands.Add(commandId);
         public void Rebuild() => RebuildCount++;
+        public List<EditorToast> Toasts { get; } = [];
+        public void Toast(EditorToast toast) => Toasts.Add(toast);
         public Func<DateTimeOffset>? Clock => () => new DateTimeOffset(2026, 12, 4, 12, 0, 0, TimeSpan.Zero);
     }
 
@@ -222,13 +227,21 @@ public sealed class SessionsAndAppearanceTests
             var id = parsed["id"]?.DeepClone();
             var method = parsed["method"]!.GetValue<string>();
             var p = parsed["params"] as JsonObject;
-            var result = handle(method, p);
-            var response = new JsonObject
+            JsonObject response;
+            try
             {
-                ["jsonrpc"] = "2.0",
-                ["id"] = id,
-                ["result"] = result,
-            };
+                var result = handle(method, p);
+                response = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = result };
+            }
+            catch (IcicleError ie)
+            {
+                response = new JsonObject
+                {
+                    ["jsonrpc"] = "2.0",
+                    ["id"] = id,
+                    ["error"] = new JsonObject { ["code"] = -32000, ["message"] = ie.Message, ["data"] = new JsonObject { ["kind"] = ie.Code } },
+                };
+            }
             return Task.FromResult<string?>(response.ToJsonString());
         };
 
@@ -318,6 +331,120 @@ public sealed class SessionsAndAppearanceTests
     }
 
     [Fact]
+    public async Task FailedPlayClockPollDisposesThePlayAppSoPlayCanStartAgain()
+    {
+        var calls = new List<string>();
+        var hosted = false;
+        var stalled = false;
+        var toasts = new List<EditorToast>();
+        var selection = new SelectionModel();
+        AppSession MakeApp(string id) => new(new AppSessionOptions(
+            Id: id,
+            Connect: _ => RpcHandler((method, _) =>
+            {
+                calls.Add(method);
+                switch (method)
+                {
+                    case "host.create_app":
+                        if (hosted) throw IcicleError.Conflict("appId", "App \"play\" already exists");
+                        hosted = true;
+                        return new JsonObject();
+                    case "host.dispose_app":
+                        hosted = false;
+                        return new JsonObject();
+                    case "app.info":
+                        if (stalled) throw new IcicleError(IcicleErrorCodes.Timeout, "app.info timed out");
+                        return new JsonObject { ["paused"] = false, ["time"] = 1.0, ["frame"] = 60L };
+                    default:
+                        return new JsonObject();
+                }
+            }),
+            Selection: selection,
+            Now: () => 0.0));
+
+        var play = new PlaySession(new PlaySessionOptions(
+            Main: MakeApp("main"),
+            Game: MakeApp(PlaySession.PlayApp),
+            Save: (_, _, _, _) => Task.FromResult(true),
+            Changed: () => { },
+            Leaving: () => Task.CompletedTask,
+            Toast: toasts.Add));
+        var registry = new EditorCommandRegistry(() => new StubServices(selection), () => new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection));
+        play.Register(registry);
+
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        stalled = true;
+        play.Frame(100.0);
+        for (var i = 0; i < 100 && play.State != PlayState.Stopped; i++)
+            await Task.Delay(10);
+
+        Assert.Equal(PlayState.Stopped, play.State);
+        Assert.Contains("host.dispose_app", calls);
+        var toast = Assert.Single(toasts);
+        Assert.Equal(ToastKind.Error, toast.Kind);
+        Assert.Equal("app.info timed out", toast.Detail);
+        stalled = false;
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        Assert.Equal(PlayState.Running, play.State);
+    }
+
+    [Fact]
+    public async Task FailedPlayClockPollFromAnEarlierPlayDoesNotStopTheNewerPlay()
+    {
+        var calls = new List<string>();
+        var pendingInfo = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var infoId = (JsonNode?)null;
+        var selection = new SelectionModel();
+        AppSession MakeApp(string id) => new(new AppSessionOptions(
+            Id: id,
+            Connect: _ => (request, _) =>
+            {
+                var parsed = JsonNode.Parse(request)!.AsObject();
+                var method = parsed["method"]!.GetValue<string>();
+                calls.Add(method);
+                if (method == "app.info")
+                {
+                    infoId = parsed["id"]?.DeepClone();
+                    return pendingInfo.Task;
+                }
+                return Task.FromResult<string?>(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = parsed["id"]?.DeepClone(), ["result"] = new JsonObject() }.ToJsonString());
+            },
+            Selection: selection,
+            Now: () => 0.0));
+
+        var toasts = new List<EditorToast>();
+        var play = new PlaySession(new PlaySessionOptions(
+            Main: MakeApp("main"),
+            Game: MakeApp(PlaySession.PlayApp),
+            Save: (_, _, _, _) => Task.FromResult(true),
+            Changed: () => { },
+            Leaving: () => Task.CompletedTask,
+            Toast: toasts.Add));
+        var registry = new EditorCommandRegistry(() => new StubServices(selection), () => new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), selection));
+        play.Register(registry);
+
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        play.Frame(100.0);
+        Assert.Contains("app.info", calls);
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        Assert.Equal(PlayState.Stopped, play.State);
+        Assert.True((await registry.RunAsync("play.toggle")).Ok);
+        Assert.Equal(PlayState.Running, play.State);
+
+        pendingInfo.SetResult(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = infoId,
+            ["error"] = new JsonObject { ["code"] = -32000, ["message"] = "app.info timed out", ["data"] = new JsonObject { ["kind"] = IcicleErrorCodes.Timeout } },
+        }.ToJsonString());
+        await Task.Delay(100);
+
+        Assert.Equal(PlayState.Running, play.State);
+        Assert.Single(calls, c => c == "host.dispose_app");
+        Assert.Empty(toasts);
+    }
+
+    [Fact]
     public async Task SceneSessionTracksDirtyRecoveryAutosaveAndValidation()
     {
         Assert.True(SceneSession.IsValidScenePath("assets/scenes/main.scene"));
@@ -400,6 +527,41 @@ public sealed class SessionsAndAppearanceTests
         // Scene new clears path
         Assert.True((await registry.RunAsync("scene.new")).Ok);
         Assert.Null(session.State().Scene?.Path);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProjectControllerKeepsAnUnreadableRecentFileUntouchedAndToastsWhy(bool io)
+    {
+        var prefs = new MemoryPreferences();
+        Exception error = io
+            ? new IOException("The process cannot access the file because it is being used by another process.")
+            : new TomlSyntaxError(3, 9, "unterminated string");
+        prefs.Unreadable[PreferenceFile.Recent] = error;
+        var host = new StubProjectsHost(new StubProjectSession(), prefs) { CurrentPath = "/home/dev/alpha" };
+        var controller = new ProjectController(host);
+        var reported = new List<EditorAsyncFailure>();
+        var pump = new EditorTaskPump(reported.Add);
+
+        Task loading = Task.CompletedTask;
+        pump.RunScoped(() => loading = controller.LoadAsync());
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        while (!loading.IsCompleted && DateTime.UtcNow < deadline)
+        {
+            pump.Drain();
+            await Task.Delay(5);
+        }
+        await loading;
+        pump.Drain();
+
+        Assert.False(prefs.Files.ContainsKey(PreferenceFile.Recent));
+        Assert.Equal("/home/dev/alpha", Assert.Single(controller.State()).Path);
+        Assert.Empty(reported);
+        var toast = Assert.Single(host.Toasts);
+        Assert.Equal(ToastKind.Error, toast.Kind);
+        Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.SettingsRecentUnreadable), toast.Text(MessageCatalog.EnUs));
+        Assert.Equal(error.Message, toast.Detail);
     }
 
     [Fact]
@@ -750,7 +912,7 @@ public sealed class SessionsAndAppearanceTests
             {
                 "app.info" => new JsonObject { ["instance"] = instance },
                 "world.changes" => new JsonObject { ["cursor"] = "1.0", ["structural"] = new JsonArray(), ["changed"] = new JsonArray() },
-                "world.hierarchy" => new JsonObject { ["order"] = new JsonArray() },
+                "world.hierarchy" => new JsonObject { ["entities"] = new JsonArray() },
                 "log.read" => new JsonObject
                 {
                     ["cursor"] = 2,

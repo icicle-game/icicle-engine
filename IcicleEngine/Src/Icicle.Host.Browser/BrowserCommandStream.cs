@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Text;
+using System.Text.Json;
 using Icicle.Gpu;
 
 namespace Icicle.Host.Browser;
@@ -89,23 +91,62 @@ public sealed class BrowserCommandStream
         _nextLocalPass = -1;
     }
 
-    public int WriteBeginRenderPass(int encoderHandle, string descriptorJson)
+    // Pass descriptors are fixed-layout binary (handles + op codes) so neither side builds or parses JSON per pass.
+    public int WriteBeginRenderPass(
+        int encoderHandle,
+        GpuRenderPassDescriptor descriptor,
+        Func<IGpuTextureView, int> viewHandle,
+        Func<IGpuQuerySet, int> queryHandle)
     {
         var slot = _nextLocalPass--;
         WriteOp(BrowserGpuOpcode.BeginRenderPass);
         WriteI32(slot);
         WriteI32(encoderHandle);
-        WriteUtf8(descriptorJson);
+        WriteUtf8(descriptor.Label);
+        var colors = descriptor.ColorAttachments;
+        WriteI32(colors.Count);
+        for (var i = 0; i < colors.Count; i++)
+        {
+            var a = colors[i];
+            WriteI32(a.View is null ? 0 : viewHandle(a.View));
+            WriteI32(a.ResolveTarget is null ? 0 : viewHandle(a.ResolveTarget));
+            WriteF64(a.DepthSlice ?? -1.0);
+            WriteU8(LoadOpCode(a.LoadOp));
+            WriteU8(StoreOpCode(a.StoreOp));
+            var clear = a.ClearValue.GetValueOrDefault();
+            WriteU8(a.ClearValue.HasValue ? (byte)1 : (byte)0);
+            WriteF64(clear.R);
+            WriteF64(clear.G);
+            WriteF64(clear.B);
+            WriteF64(clear.A);
+        }
+
+        var ds = descriptor.DepthStencilAttachment.GetValueOrDefault();
+        WriteU8((byte)((descriptor.DepthStencilAttachment.HasValue ? 1 : 0)
+            | (ds.DepthClearValue.HasValue ? 2 : 0)
+            | (ds.DepthReadOnly ? 4 : 0)
+            | (ds.StencilReadOnly ? 8 : 0)));
+        WriteI32(descriptor.DepthStencilAttachment.HasValue ? viewHandle(ds.View) : 0);
+        WriteF32(ds.DepthClearValue.GetValueOrDefault());
+        WriteU8(LoadOpCode(ds.DepthLoadOp));
+        WriteU8(StoreOpCode(ds.DepthStoreOp));
+        WriteU32(ds.StencilClearValue);
+        WriteU8(LoadOpCode(ds.StencilLoadOp));
+        WriteU8(StoreOpCode(ds.StencilStoreOp));
+
+        WriteI32(descriptor.OcclusionQuerySet is null ? 0 : queryHandle(descriptor.OcclusionQuerySet));
+        WriteTimestampWrites(descriptor.TimestampWrites, queryHandle);
         return slot;
     }
 
-    public int WriteBeginComputePass(int encoderHandle, string descriptorJson)
+    public int WriteBeginComputePass(int encoderHandle, GpuComputePassDescriptor? descriptor, Func<IGpuQuerySet, int> queryHandle)
     {
         var slot = _nextLocalPass--;
         WriteOp(BrowserGpuOpcode.BeginComputePass);
         WriteI32(slot);
         WriteI32(encoderHandle);
-        WriteUtf8(descriptorJson);
+        WriteUtf8(descriptor?.Label ?? string.Empty);
+        WriteTimestampWrites(descriptor?.TimestampWrites, queryHandle);
         return slot;
     }
 
@@ -377,7 +418,9 @@ public sealed class BrowserCommandStream
                 {
                     var slot = ReadI32(bytes, ref pos);
                     var enc = ReadI32(bytes, ref pos);
-                    var json = ReadUtf8(bytes, ref pos);
+                    var json = op == BrowserGpuOpcode.BeginRenderPass
+                        ? ReadRenderPassJson(bytes, ref pos)
+                        : ReadComputePassJson(bytes, ref pos);
                     list.Add(new BrowserGpuCommand(op, slot, HandleA: enc, Text: json));
                     break;
                 }
@@ -545,6 +588,123 @@ public sealed class BrowserCommandStream
         return list;
     }
 
+    // Rebuilds the JSON descriptor shape the browser side assembles from the binary pass layout.
+    private static string ReadRenderPassJson(ReadOnlySpan<byte> b, ref int pos)
+    {
+        var buf = new ArrayBufferWriter<byte>();
+        using (var w = new Utf8JsonWriter(buf))
+        {
+            w.WriteStartObject();
+            w.WriteString("label", ReadUtf8(b, ref pos));
+            w.WritePropertyName("colorAttachments");
+            w.WriteStartArray();
+            var count = ReadI32(b, ref pos);
+            for (var i = 0; i < count; i++)
+            {
+                var view = ReadI32(b, ref pos);
+                var resolve = ReadI32(b, ref pos);
+                var depthSlice = ReadF64(b, ref pos);
+                var load = b[pos++];
+                var store = b[pos++];
+                var hasClear = b[pos++] != 0;
+                var (r, g, bl, a) = (ReadF64(b, ref pos), ReadF64(b, ref pos), ReadF64(b, ref pos), ReadF64(b, ref pos));
+                if (view == 0) { w.WriteNullValue(); continue; }
+                w.WriteStartObject();
+                w.WriteNumber("view", view);
+                if (resolve != 0) w.WriteNumber("resolveTarget", resolve);
+                if (depthSlice >= 0) w.WriteNumber("depthSlice", (uint)depthSlice);
+                w.WriteString("loadOp", s_loadOps[load]);
+                w.WriteString("storeOp", s_storeOps[store]);
+                if (hasClear)
+                {
+                    w.WritePropertyName("clearValue");
+                    w.WriteStartObject();
+                    w.WriteNumber("r", r);
+                    w.WriteNumber("g", g);
+                    w.WriteNumber("b", bl);
+                    w.WriteNumber("a", a);
+                    w.WriteEndObject();
+                }
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+
+            var flags = b[pos++];
+            var dsView = ReadI32(b, ref pos);
+            var depthClear = ReadF32(b, ref pos);
+            var (depthLoad, depthStore) = (b[pos++], b[pos++]);
+            var stencilClear = ReadU32(b, ref pos);
+            var (stencilLoad, stencilStore) = (b[pos++], b[pos++]);
+            if ((flags & 1) != 0)
+            {
+                w.WritePropertyName("depthStencilAttachment");
+                w.WriteStartObject();
+                w.WriteNumber("view", dsView);
+                if ((flags & 2) != 0) w.WriteNumber("depthClearValue", depthClear);
+                if (depthLoad != 0) w.WriteString("depthLoadOp", s_loadOps[depthLoad]);
+                if (depthStore != 0) w.WriteString("depthStoreOp", s_storeOps[depthStore]);
+                w.WriteBoolean("depthReadOnly", (flags & 4) != 0);
+                w.WriteNumber("stencilClearValue", stencilClear);
+                if (stencilLoad != 0) w.WriteString("stencilLoadOp", s_loadOps[stencilLoad]);
+                if (stencilStore != 0) w.WriteString("stencilStoreOp", s_storeOps[stencilStore]);
+                w.WriteBoolean("stencilReadOnly", (flags & 8) != 0);
+                w.WriteEndObject();
+            }
+
+            var occlusion = ReadI32(b, ref pos);
+            if (occlusion != 0) w.WriteNumber("occlusionQuerySet", occlusion);
+            ReadTimestampWritesJson(b, ref pos, w);
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(buf.WrittenSpan);
+    }
+
+    private static string ReadComputePassJson(ReadOnlySpan<byte> b, ref int pos)
+    {
+        var buf = new ArrayBufferWriter<byte>();
+        using (var w = new Utf8JsonWriter(buf))
+        {
+            w.WriteStartObject();
+            var label = ReadUtf8(b, ref pos);
+            if (label.Length > 0) w.WriteString("label", label);
+            ReadTimestampWritesJson(b, ref pos, w);
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(buf.WrittenSpan);
+    }
+
+    private static void ReadTimestampWritesJson(ReadOnlySpan<byte> b, ref int pos, Utf8JsonWriter w)
+    {
+        var present = b[pos++] != 0;
+        var querySet = ReadI32(b, ref pos);
+        var begin = ReadF64(b, ref pos);
+        var end = ReadF64(b, ref pos);
+        if (!present) return;
+        w.WritePropertyName("timestampWrites");
+        w.WriteStartObject();
+        w.WriteNumber("querySet", querySet);
+        if (begin >= 0) w.WriteNumber("beginningOfPassWriteIndex", (uint)begin);
+        if (end >= 0) w.WriteNumber("endOfPassWriteIndex", (uint)end);
+        w.WriteEndObject();
+    }
+
+    private static readonly string[] s_loadOps = ["", "clear", "load"];
+    private static readonly string[] s_storeOps = ["", "store", "discard"];
+
+    // 0 = absent; the browser maps 1/2 back to the WebGPU strings.
+    private static byte LoadOpCode(GpuLoadOp? op) => op switch { null => 0, GpuLoadOp.Load => 2, _ => 1 };
+    private static byte StoreOpCode(GpuStoreOp? op) => op switch { null => 0, GpuStoreOp.Discard => 2, _ => 1 };
+
+    // Fixed 21-byte block: present u8, querySet i32, begin f64, end f64 (-1 = unset).
+    private void WriteTimestampWrites(GpuPassTimestampWrites? timestampWrites, Func<IGpuQuerySet, int> queryHandle)
+    {
+        var ts = timestampWrites.GetValueOrDefault();
+        WriteU8(timestampWrites.HasValue ? (byte)1 : (byte)0);
+        WriteI32(timestampWrites.HasValue ? queryHandle(ts.QuerySet) : 0);
+        WriteF64(ts.BeginningOfPassWriteIndex ?? -1.0);
+        WriteF64(ts.EndOfPassWriteIndex ?? -1.0);
+    }
+
     private void WriteHandleOnlyOp(BrowserGpuOpcode op, int handle)
     {
         Ensure(5);
@@ -597,6 +757,33 @@ public sealed class BrowserCommandStream
         Ensure(4);
         BinaryPrimitives.WriteInt32LittleEndian(_buffer.AsSpan(_length), value);
         _length += 4;
+    }
+
+    private void WriteU8(byte value)
+    {
+        Ensure(1);
+        _buffer[_length++] = value;
+    }
+
+    private void WriteU32(uint value)
+    {
+        Ensure(4);
+        BinaryPrimitives.WriteUInt32LittleEndian(_buffer.AsSpan(_length), value);
+        _length += 4;
+    }
+
+    private void WriteF32(float value)
+    {
+        Ensure(4);
+        BinaryPrimitives.WriteSingleLittleEndian(_buffer.AsSpan(_length), value);
+        _length += 4;
+    }
+
+    private void WriteF64(double value)
+    {
+        Ensure(8);
+        BinaryPrimitives.WriteDoubleLittleEndian(_buffer.AsSpan(_length), value);
+        _length += 8;
     }
 
     private void WriteUtf8(string text)

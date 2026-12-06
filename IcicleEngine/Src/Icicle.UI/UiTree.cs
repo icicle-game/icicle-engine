@@ -603,7 +603,8 @@ public readonly record struct UiPaintTarget(
     UiColor? Clear = null,
     double? Time = null);
 
-public readonly record struct UiPaintResult(bool Changed);
+/// <param name="Retry">Glyphs a full atlas dropped are retried by the next frame, which nothing else may ask for.</param>
+public readonly record struct UiPaintResult(bool Changed, bool Retry = false);
 
 /// <summary>Positioned <see cref="TextLayout"/> for an editable text field in window logical pixels.</summary>
 public readonly record struct UiTextFieldLayout(TextLayout Layout, double X, double Y);
@@ -940,6 +941,10 @@ public sealed class UiTree
     private List<ScrollbarKey> _paintedBars = [];
     private List<ScrollbarKey> _currentBars = [];
     private bool _hasPainted;
+    private bool _paintDroppedGlyphs;
+    private readonly Dictionary<UiIcon, (int Instance, int Glyph)> _iconGlyphs = [];
+    private TextEngine? _iconEngine;
+    private int _iconRevision;
     private DragPreviewRecord? _dragPreview;
     private TooltipRecord? _tooltip;
     private TextEngine? _engine;
@@ -1665,12 +1670,14 @@ public sealed class UiTree
             var bar = bars[i];
             _currentBars.Add(new ScrollbarKey(bar.Entry.Id, bar.Axis, bar.Opacity, bar.Hovered));
         }
-        if (!animating && _hasPainted && ReferenceEquals(_paintedList, list) &&
+        if (!animating && _hasPainted && !_paintDroppedGlyphs && ReferenceEquals(_paintedList, list) &&
             _paintedHeader.Equals(headerKey) &&
             SameTextureList(_paintedImages, _currentImages) &&
             SameScrollbarList(_paintedBars, _currentBars))
         {
             _currentImages.Clear();
+            // The cached list is drawn again this frame, so its atlas pages must not be evicted by later paints.
+            atlas.MarkUsed(list);
             return new UiPaintResult(false);
         }
 
@@ -1679,7 +1686,11 @@ public sealed class UiTree
         {
             list.Rect(new DeviceRect(0.0, 0.0, dw, dh), Radii.Zero, clear);
         }
+        var dropped = atlas.Dropped;
         PaintInto(list, s, atlas, surface, images, bars);
+        // Glyphs the full atlas dropped are retried by repainting next frame, asked for once so a full atlas does not spin.
+        var retried = _paintDroppedGlyphs;
+        _paintDroppedGlyphs = atlas.Dropped != dropped;
         _paintedList = list;
         _paintedHeader = headerKey;
         (_paintedImages, _currentImages) = (_currentImages, _paintedImages);
@@ -1687,7 +1698,7 @@ public sealed class UiTree
         (_paintedBars, _currentBars) = (_currentBars, _paintedBars);
         _currentBars.Clear();
         _hasPainted = true;
-        return new UiPaintResult(true);
+        return new UiPaintResult(true, Retry: _paintDroppedGlyphs && !retried);
     }
 
     private double SmoothScrollT95() =>
@@ -2719,8 +2730,7 @@ public sealed class UiTree
         if (node.Icon is { } icon)
         {
             var p = UiPaint.JsRound(icon.Size * s);
-            var inst = atlas.Engine.Primary(new ShapeStyle("icon", icon.Size));
-            var glyph = atlas.Engine.GlyphFor(inst, (uint)UiIcons.IconCodePoint(icon.Name, icon.Size));
+            var (inst, glyph) = IconGlyph(atlas.Engine, icon);
             if (atlas.Glyph(inst, glyph, (int)(p * 64.0), 0) is { Width: > 0 } entry)
             {
                 var gx = box.X + Math.Floor((box.Width - p) * 0.5) + entry.Left;
@@ -2738,6 +2748,25 @@ public sealed class UiTree
         {
             PaintText(list, atlas, surface, input, s, item, effectiveColor, textClip, opacity, focused);
         }
+    }
+
+    // Icon instance and glyph ids depend only on the icon and the loaded faces, so repaints skip the locked engine calls.
+    private (int Instance, int Glyph) IconGlyph(TextEngine engine, UiIcon icon)
+    {
+        var revision = engine.Revision;
+        if (!ReferenceEquals(_iconEngine, engine) || _iconRevision != revision)
+        {
+            _iconGlyphs.Clear();
+            _iconEngine = engine;
+            _iconRevision = revision;
+        }
+        if (!_iconGlyphs.TryGetValue(icon, out var hit))
+        {
+            var inst = engine.Primary(new ShapeStyle("icon", icon.Size));
+            hit = (inst, engine.GlyphFor(inst, (uint)UiIcons.IconCodePoint(icon.Name, icon.Size)));
+            _iconGlyphs[icon] = hit;
+        }
+        return hit;
     }
 
     private void PaintText(

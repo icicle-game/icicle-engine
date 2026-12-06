@@ -18,5 +18,7 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="Icicle.Tests" />
+    <Compile Include="../Shared/Allocations.cs" Link="Allocations.cs" />
   </ItemGroup>
 </Project>

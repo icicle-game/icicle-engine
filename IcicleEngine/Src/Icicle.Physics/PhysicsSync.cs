@@ -42,8 +42,14 @@ internal sealed class PhysicsSyncState
     public Dictionary<Entity, string> RefusedBodies { get; } = [];
     public Dictionary<Entity, string> RefusedCharacters { get; } = [];
     public HashSet<Entity> PendingJoints { get; } = [];
+    public HashSet<Entity> Teleported { get; } = [];
+    // Teleports the current step applied; Record restarts interpolation for them.
+    public HashSet<Entity> StepTeleported { get; } = [];
     public Dictionary<Entity, BodyDynamicProperties> VolumeOverrides { get; } = [];
     public bool HadVolumeOverrides { get; set; }
+    public Dictionary<Entity, (Vector3 Acceleration, float Drag)> CharacterVolumeForces { get; } = [];
+    public List<PhysicsVolumes.ActivePhysicsVolume> ActiveVolumes { get; } = [];
+    public List<Entity> OrderedKinematics { get; } = [];
     public bool OwnsWorld { get; set; }
 
     public List<BodyStateSnapshot> ActiveSnapshots { get; } = [];
@@ -110,6 +116,8 @@ public static class PhysicsStep
     private static readonly int CsGroundVelOff = PhysicsComponents.CharacterState.Schema.GetField("groundVelocity").WordOffset;
     private static readonly int CsVelOff = PhysicsComponents.CharacterState.Schema.GetField("velocity").WordOffset;
     private static readonly int CmFlagsOff = PhysicsComponents.CharacterMove.Schema.GetField("flags").WordOffset;
+    private static readonly int CmVelOff = PhysicsComponents.CharacterMove.Schema.GetField("velocity").WordOffset;
+    private static readonly int Cm2VelOff = PhysicsComponents.CharacterMove2D.Schema.GetField("velocity").WordOffset;
 
     private static readonly int Cs2StateOff = PhysicsComponents.CharacterState2D.Schema.GetField("groundState").WordOffset;
     private static readonly int Cs2NormalOff = PhysicsComponents.CharacterState2D.Schema.GetField("groundNormal").WordOffset;
@@ -233,6 +241,7 @@ public static class PhysicsStep
             world.Insert(entity, CoreComponents.Transform.Init(
                 ("translation", new[] { translation.X, translation.Y, translation.Z })));
         }
+        world.GetObjectResource<PhysicsSyncState>(PhysicsResources.SyncState)?.Teleported.Add(entity);
     }
 
     internal static IPhysicsWorld? EnsureWorld(World world, PhysicsSyncState state)
@@ -465,10 +474,10 @@ public static class PhysicsStep
         return false;
     }
 
-    private static JointDesc ReadJoint(RowCursor row)
+    private static JointDesc ReadJoint(Entity joint, RowCursor row)
     {
         var j = row.Read(PhysicsComponents.PhysicsJoint)!;
-        return new JointDesc(
+        var desc = new JointDesc(
             PhysicsJointKindExtensions.Parse((string)j["kind"]!),
             (Entity)j["bodyA"]!,
             (Entity)j["bodyB"]!,
@@ -483,20 +492,45 @@ public static class PhysicsStep
             (float)j["springFrequency"]!,
             (float)j["springDamping"]!,
             (PhysicsJointFlags)(uint)j["flags"]!);
+        if (desc.BodyB.IsNone)
+            throw new InvalidOperationException($"Physics Joint {joint} has no bodyB Entity.");
+        if (desc.BodyA.IsNone && !desc.FixedToWorld)
+            throw new InvalidOperationException($"Physics Joint {joint} has no bodyA Entity and is not fixed to the world.");
+        return desc;
     }
 
-    private static CharacterDesc ReadCharacterDesc(bool planar, IReadOnlyDictionary<string, object?> c) =>
+    private static (int Off, uint Mask) CcField(string name)
+    {
+        var f = PhysicsComponents.CharacterController.Schema.GetField(name);
+        return (f.WordOffset, f.Field.Mask?[0] ?? 0u);
+    }
+
+    // CharacterController and CharacterController2D share one field layout.
+    private static readonly (int Off, uint Mask) CcRadius = CcField("radius");
+    private static readonly (int Off, uint Mask) CcHalfHeight = CcField("halfHeight");
+    private static readonly (int Off, uint Mask) CcMaxSlope = CcField("maxSlopeAngle");
+    private static readonly (int Off, uint Mask) CcStepUp = CcField("stepUpHeight");
+    private static readonly (int Off, uint Mask) CcStick = CcField("stickToFloorDistance");
+    private static readonly (int Off, uint Mask) CcMass = CcField("mass");
+    private static readonly (int Off, uint Mask) CcMaxStrength = CcField("maxStrength");
+    private static readonly (int Off, uint Mask) CcGravScale = CcField("gravityScale");
+    private static readonly (int Off, uint Mask) CcLayers = CcField("layers");
+    private static readonly (int Off, uint Mask) CcMask = CcField("mask");
+
+    private static float CcF32(Span<uint> w, int b, (int Off, uint Mask) f) => BitConverter.UInt32BitsToSingle(w[b + f.Off] ^ f.Mask);
+
+    private static CharacterDesc ReadCharacterDesc(bool planar, Span<uint> w, int b) =>
         new(
             planar,
-            (float)c["radius"]!,
-            (float)c["halfHeight"]!,
-            (float)c["maxSlopeAngle"]!,
-            (float)c["stepUpHeight"]!,
-            (float)c["stickToFloorDistance"]!,
-            (float)c["mass"]!,
-            (float)c["maxStrength"]!,
-            (float)c["gravityScale"]!,
-            new CollisionLayers((uint)c["layers"]!, (uint)c["mask"]!));
+            CcF32(w, b, CcRadius),
+            CcF32(w, b, CcHalfHeight),
+            CcF32(w, b, CcMaxSlope),
+            CcF32(w, b, CcStepUp),
+            CcF32(w, b, CcStick),
+            CcF32(w, b, CcMass),
+            CcF32(w, b, CcMaxStrength),
+            CcF32(w, b, CcGravScale),
+            new CollisionLayers(w[b + CcLayers.Off] ^ CcLayers.Mask, w[b + CcMask.Off] ^ CcMask.Mask));
 
     /// <summary>Captures lifecycle add/remove messages every Step so they never expire between FixedUpdates.</summary>
     public static SystemDefinition CollectSystem { get; } = SystemDefinition.Define(
@@ -771,6 +805,7 @@ public static class PhysicsStep
                             ? AboutZ(TransformMath.Angle2D(in rot))
                             : NormalizeOrIdentity(new Quaternion(rot.X, rot.Y, rot.Z, rot.W));
                         pw.SetBodyPose(entity, pos, quat, activate: tracked.Kind == RigidBodyKind.Dynamic);
+                        s.Teleported.Add(entity);
                         if (tracked.Kind == RigidBodyKind.Static) bodiesChanged = true;
                     }
                 });
@@ -900,8 +935,10 @@ public static class PhysicsStep
             if (s.Kinematics.Count > 0)
             {
                 var poses = ctx.Query("poses");
-                var orderedKin = s.Kinematics.ToArray();
-                Array.Sort(orderedKin, static (a, b) => a.Raw.CompareTo(b.Raw));
+                var orderedKin = s.OrderedKinematics;
+                orderedKin.Clear();
+                orderedKin.AddRange(s.Kinematics);
+                orderedKin.Sort(static (a, b) => a.Raw.CompareTo(b.Raw));
                 foreach (var e in orderedKin)
                 {
                     if (!s.Bodies.TryGetValue(e, out var tracked)) continue;
@@ -911,7 +948,15 @@ public static class PhysicsStep
                     var q = tracked.IsPlanar
                         ? AboutZ(TransformMath.Angle2D(in rot))
                         : NormalizeOrIdentity(new Quaternion(rot.X, rot.Y, rot.Z, rot.W));
-                    pw.MoveKinematic(e, pos, q, dt);
+                    if (s.Teleported.Contains(e))
+                    {
+                        pw.SetBodyPose(e, pos, q, activate: true);
+                        pw.SetBodyVelocity(e, Vector3.Zero, Vector3.Zero);
+                    }
+                    else
+                    {
+                        pw.MoveKinematic(e, pos, q, dt);
+                    }
                     tracked.Last[0] = tr.X; tracked.Last[1] = tr.Y; tracked.Last[2] = tr.Z;
                     tracked.Last[3] = rot.X; tracked.Last[4] = rot.Y; tracked.Last[5] = rot.Z; tracked.Last[6] = rot.W;
                 }
@@ -938,7 +983,7 @@ public static class PhysicsStep
                         s.PendingJoints.Remove(je);
                         continue;
                     }
-                    var jDesc = ReadJoint(jr);
+                    var jDesc = ReadJoint(je, jr);
                     if (pw.UpsertJoint(je, in jDesc)) s.PendingJoints.Remove(je);
                     else s.PendingJoints.Add(je);
                 }
@@ -961,53 +1006,60 @@ public static class PhysicsStep
                 s.TouchedCharacters.Clear();
             }
 
-            chars3d.ForEach((e, r) =>
-            {
-                if (r.Has(CoreComponents.ChildOf))
-                {
-                    pw.RemoveCharacter(e);
-                    WarnOnce(ctx.Logger, s.RefusedCharacters, e, "A CharacterController must be a root Entity; it gets no character in the Physics World.");
-                    return;
-                }
-                s.RefusedCharacters.Remove(e);
-                var c = r.Read(PhysicsComponents.CharacterController)!;
-                var m = r.Read(PhysicsComponents.CharacterMove)!;
-                var tr = ToVec3(r.GetField<float[]>(CoreComponents.Transform, "translation"));
-                var desc = ReadCharacterDesc(false, c);
-                pw.UpsertCharacter(e, in desc, tr);
-                pw.PrepareCharacter(e, new CharacterStepInput(
-                    tr,
-                    ToVec3((float[])m["velocity"]!),
-                    (CharacterMoveFlags)(uint)m["flags"]!,
-                    desc.StepUpHeight,
-                    desc.StickToFloorDistance,
-                    desc.GravityScale));
-            });
+            chars3d.ForEachChunk((chunk, from, to) => PrepareCharacters(ctx.Logger, s, pw, chunk, from, to, false));
+            chars2d.ForEachChunk((chunk, from, to) => PrepareCharacters(ctx.Logger, s, pw, chunk, from, to, true));
 
-            chars2d.ForEach((e, r) =>
-            {
-                if (r.Has(CoreComponents.ChildOf))
-                {
-                    pw.RemoveCharacter(e);
-                    WarnOnce(ctx.Logger, s.RefusedCharacters, e, "A CharacterController2D must be a root Entity; it gets no character in the Physics World.");
-                    return;
-                }
-                s.RefusedCharacters.Remove(e);
-                var c = r.Read(PhysicsComponents.CharacterController2D)!;
-                var m = r.Read(PhysicsComponents.CharacterMove2D)!;
-                var tr = ToVec3(r.GetField<float[]>(CoreComponents.Transform, "translation"));
-                var mv2 = (float[])m["velocity"]!;
-                var desc = ReadCharacterDesc(true, c);
-                pw.UpsertCharacter(e, in desc, tr);
-                pw.PrepareCharacter(e, new CharacterStepInput(
-                    tr,
-                    new Vector3(mv2[0], mv2[1], 0f),
-                    (CharacterMoveFlags)(uint)m["flags"]!,
-                    desc.StepUpHeight,
-                    desc.StickToFloorDistance,
-                    desc.GravityScale));
-            });
+            // Hand this step's teleports to Record here, so they are consumed even when Record is disabled.
+            s.StepTeleported.Clear();
+            s.StepTeleported.UnionWith(s.Teleported);
+            s.Teleported.Clear();
         });
+
+    private static void PrepareCharacters(ISystemLogger log, PhysicsSyncState s, IPhysicsWorld pw, Chunk chunk, int from, int to, bool planar)
+    {
+        var ccDef = planar ? PhysicsComponents.CharacterController2D : PhysicsComponents.CharacterController;
+        var cmDef = planar ? PhysicsComponents.CharacterMove2D : PhysicsComponents.CharacterMove;
+        if (!chunk.TryGetColumn(ccDef, out var ccCol) ||
+            !chunk.TryGetColumn(cmDef, out var cmCol) ||
+            !chunk.TryGetColumn(CoreComponents.Transform, out var tfCol))
+            return;
+        var isChild = chunk.TryGetColumn(CoreComponents.ChildOf, out _);
+        var entities = chunk.Entities;
+        for (var row = from; row < to; row++)
+        {
+            var e = entities[row];
+            if (isChild)
+            {
+                pw.RemoveCharacter(e);
+                WarnOnce(log, s.RefusedCharacters, e, planar
+                    ? "A CharacterController2D must be a root Entity; it gets no character in the Physics World."
+                    : "A CharacterController must be a root Entity; it gets no character in the Physics World.");
+                continue;
+            }
+            s.RefusedCharacters.Remove(e);
+            var tf = row * tfCol.StrideWords + TfTransOff;
+            var tr = new Vector3(tfCol.Floats[tf], tfCol.Floats[tf + 1], tfCol.Floats[tf + 2]);
+            var cm = row * cmCol.StrideWords;
+            var mv = cmCol.Floats;
+            var velocity = planar
+                ? new Vector3(mv[cm + Cm2VelOff], mv[cm + Cm2VelOff + 1], 0f)
+                : new Vector3(mv[cm + CmVelOff], mv[cm + CmVelOff + 1], mv[cm + CmVelOff + 2]);
+            var flags = (CharacterMoveFlags)cmCol.Words[cm + (planar ? Cm2FlagsOff : CmFlagsOff)];
+            var desc = ReadCharacterDesc(planar, ccCol.Words, row * ccCol.StrideWords);
+            if ((flags & CharacterMoveFlags.Teleport) != 0) s.Teleported.Add(e);
+            s.CharacterVolumeForces.TryGetValue(e, out var volume);
+            pw.UpsertCharacter(e, in desc, tr);
+            pw.PrepareCharacter(e, new CharacterStepInput(
+                tr,
+                velocity,
+                flags,
+                desc.StepUpHeight,
+                desc.StickToFloorDistance,
+                desc.GravityScale,
+                volume.Acceleration,
+                volume.Drag));
+        }
+    }
 
     private static void WarnOnce(ISystemLogger log, Dictionary<Entity, string> cache, Entity entity, string message)
     {
@@ -1267,6 +1319,7 @@ public static class PhysicsStep
         after: [WritebackSystemId],
         paramsMap: new()
         {
+            ["state"] = SystemParam.ResMut(PhysicsResources.SyncState),
             ["bodies"] = SystemParam.Query([
                 QueryTerm.Read(PhysicsComponents.RigidBody),
                 QueryTerm.Read(CoreComponents.Transform),
@@ -1291,6 +1344,7 @@ public static class PhysicsStep
         },
         run: static ctx =>
         {
+            var s = ctx.Resource<PhysicsSyncState>("state");
             var poses = ctx.Query("poses");
             var dstLoc = new RowLocation();
 
@@ -1326,9 +1380,10 @@ public static class PhysicsStep
                         var atRest = SameVec3(pPrevTr, pTr) && SameVec4(pPrevRot, pRot);
                         if (atRest && atStep) continue;
 
-                        var first = pRot.X == 0f && pRot.Y == 0f && pRot.Z == 0f && pRot.W == 0f;
-                        var nextPrevTr = first ? tTr : pTr;
-                        var nextPrevRot = first ? tRot : pRot;
+                        // A teleport starts interpolation at the new pose instead of sweeping from the old one.
+                        var restart = (pRot.X == 0f && pRot.Y == 0f && pRot.Z == 0f && pRot.W == 0f) || s.StepTeleported.Contains(entities[row]);
+                        var nextPrevTr = restart ? tTr : pTr;
+                        var nextPrevRot = restart ? tRot : pRot;
 
                         if (!poses.Locate(entities[row], ref dstLoc) || dstLoc.Chunk is null ||
                             !dstLoc.Chunk.TryGetColumn(PhysicsComponents.StepPoses, out var dstCol))

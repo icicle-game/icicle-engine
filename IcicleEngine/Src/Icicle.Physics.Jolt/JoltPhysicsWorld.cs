@@ -434,6 +434,10 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             StepUpHeight = input.StepUpHeight,
             StickToFloorDistance = input.StickToFloorDistance,
             GravityScale = input.GravityScale,
+            ExtraAccelX = input.ExtraAcceleration.X,
+            ExtraAccelY = input.ExtraAcceleration.Y,
+            ExtraAccelZ = entry.IsPlanar ? 0f : input.ExtraAcceleration.Z,
+            Drag = input.Drag,
         };
         _bridge.CharacterPrepare(_world, entry.Handle, in ijInput);
     }
@@ -962,22 +966,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         {
             if (!float.IsFinite(vertices[i].X) || !float.IsFinite(vertices[i].Y)) return false;
         }
-        var p0 = vertices[0];
-        var valid = false;
-        for (var i = 1; i < vertices.Length && !valid; i++)
-        {
-            var a = vertices[i] - p0;
-            for (var j = i + 1; j < vertices.Length; j++)
-            {
-                var b = vertices[j] - p0;
-                if (MathF.Abs(a.X * b.Y - a.Y * b.X) > 1e-6f)
-                {
-                    valid = true;
-                    break;
-                }
-            }
-        }
-        if (!valid) return false;
+        if (!QueryShape2D.SpansArea(vertices)) return false;
         floats = MemoryMarshal.Cast<Vector2, float>(vertices.AsSpan());
         count = (uint)vertices.Length;
         return true;
@@ -992,26 +981,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         {
             if (!IsFinite(vertices[i])) return false;
         }
-        var p0 = vertices[0];
-        var valid = false;
-        for (var i = 1; i < vertices.Length && !valid; i++)
-        {
-            var a = vertices[i] - p0;
-            for (var j = i + 1; j < vertices.Length && !valid; j++)
-            {
-                var cross = Vector3.Cross(a, vertices[j] - p0);
-                if (cross.LengthSquared() < 1e-10f) continue;
-                for (var k = j + 1; k < vertices.Length; k++)
-                {
-                    if (MathF.Abs(Vector3.Dot(cross, vertices[k] - p0)) > 1e-7f)
-                    {
-                        valid = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if (!valid) return false;
+        if (!QueryShape.SpansVolume(vertices)) return false;
         floats = MemoryMarshal.Cast<Vector3, float>(vertices.AsSpan());
         count = (uint)vertices.Length;
         return true;

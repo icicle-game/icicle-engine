@@ -1,5 +1,4 @@
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using Icicle.Gpu;
 using Icicle.Render.Shaders;
 
@@ -54,20 +53,37 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
 }
 """;
 
-    private sealed class HzbEntry(IGpuTextureView mip0View, IGpuBindGroup[] reduceGroups)
+    private sealed class HzbEntry(IGpuTextureView mip0View, IGpuBindGroup[] reduceGroups) : IDisposable
     {
         public readonly IGpuTextureView Mip0View = mip0View;
-        public readonly ConditionalWeakTable<IGpuTexture, IGpuBindGroup> Mip0Groups = new();
+        public readonly Dictionary<IGpuTexture, Mip0Group> Mip0Groups = new(ReferenceEqualityComparer.Instance);
         public readonly IGpuBindGroup[] ReduceGroups = reduceGroups;
+
+        public void Dispose()
+        {
+            foreach (var g in Mip0Groups.Values) g.Dispose();
+            foreach (var g in ReduceGroups) g.Dispose();
+            Mip0View.Dispose();
+        }
+    }
+
+    private sealed record Mip0Group(IGpuTextureView DepthView, IGpuBindGroup Group) : IDisposable
+    {
+        public void Dispose()
+        {
+            Group.Dispose();
+            DepthView.Dispose();
+        }
     }
 
     private readonly GpuSession _session;
     private readonly IGpuBindGroupLayout _mip0Layout;
     private readonly IGpuBindGroupLayout _reduceLayout;
+    private readonly IGpuPipelineLayout _mip0PipelineLayout;
+    private readonly IGpuPipelineLayout _reducePipelineLayout;
     private readonly CachedPipeline<IGpuComputePipeline> _mip0Pipeline;
     private readonly CachedPipeline<IGpuComputePipeline> _reducePipeline;
-    private readonly ConditionalWeakTable<IGpuTexture, IGpuTextureView> _depthViews = new();
-    private readonly ConditionalWeakTable<IGpuTexture, HzbEntry> _hzbCache = new();
+    private readonly Dictionary<IGpuTexture, HzbEntry> _hzbCache = new(ReferenceEqualityComparer.Instance);
 
     public static HzbDimensions ComputeDimensions(uint width, uint height)
     {
@@ -114,6 +130,9 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
             ],
         });
 
+        _mip0PipelineLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_mip0Layout] });
+        _reducePipelineLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_reduceLayout] });
+
         var libs = new ShaderLibraries();
         libs.Add(HzbLibrary);
 
@@ -124,7 +143,7 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
                 new ComputePipelineState
                 {
                     Label = "icicle.hzb.mip0",
-                    Layout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_mip0Layout] }),
+                    Layout = _mip0PipelineLayout,
                     Compute = new ComputeStageState { EntryPoint = "build_mip0" },
                 }));
         _reducePipeline = session.Pipelines.Compute(
@@ -134,7 +153,7 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
                 new ComputePipelineState
                 {
                     Label = "icicle.hzb.reduce",
-                    Layout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_reduceLayout] }),
+                    Layout = _reducePipelineLayout,
                     Compute = new ComputeStageState { EntryPoint = "reduce_mip" },
                 }));
     }
@@ -144,11 +163,17 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
         if (_mip0Pipeline.Pipeline is null || _reducePipeline.Pipeline is null) return;
         var w0 = dstHzb.Width;
         var h0 = dstHzb.Height;
-        var cached = _hzbCache.GetValue(dstHzb, BuildEntry);
-        var mip0Group = cached.Mip0Groups.GetValue(srcDepth, src =>
+        if (!_hzbCache.TryGetValue(dstHzb, out var cached))
         {
-            var depthView = _depthViews.GetValue(src, t => t.CreateView(new GpuTextureViewDescriptor { BaseMipLevel = 0, MipLevelCount = 1 }));
-            return _session.Device.CreateBindGroup(new GpuBindGroupDescriptor
+            DropDestroyed();
+            cached = BuildEntry(dstHzb);
+            _hzbCache.Add(dstHzb, cached);
+        }
+        if (!cached.Mip0Groups.TryGetValue(srcDepth, out var mip0Group))
+        {
+            DropDestroyed();
+            var depthView = srcDepth.CreateView(new GpuTextureViewDescriptor { BaseMipLevel = 0, MipLevelCount = 1 });
+            mip0Group = new Mip0Group(depthView, _session.Device.CreateBindGroup(new GpuBindGroupDescriptor
             {
                 Layout = _mip0Layout,
                 Entries =
@@ -156,11 +181,12 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
                     GpuBindGroupEntry.FromTextureView(0, depthView),
                     GpuBindGroupEntry.FromTextureView(1, cached.Mip0View),
                 ],
-            });
-        });
+            }));
+            cached.Mip0Groups.Add(srcDepth, mip0Group);
+        }
 
         pass.SetPipeline(_mip0Pipeline.Pipeline);
-        pass.SetBindGroup(0, mip0Group);
+        pass.SetBindGroup(0, mip0Group.Group);
         pass.DispatchWorkgroups((w0 + 7u) / 8u, (h0 + 7u) / 8u);
 
         if (cached.ReduceGroups.Length == 0) return;
@@ -172,6 +198,26 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
             var mh = Math.Max(1u, h0 >> m);
             pass.SetBindGroup(0, cached.ReduceGroups[i]);
             pass.DispatchWorkgroups((mw + 7u) / 8u, (mh + 7u) / 8u);
+        }
+    }
+
+    // Graph-pooled textures are destroyed on resize; their views and bind groups would otherwise stay alive (on Web, forever).
+    private void DropDestroyed()
+    {
+        foreach (var (dst, entry) in _hzbCache)
+        {
+            if (!_session.IsLive(dst))
+            {
+                entry.Dispose();
+                _hzbCache.Remove(dst);
+                continue;
+            }
+            foreach (var (src, group) in entry.Mip0Groups)
+            {
+                if (_session.IsLive(src)) continue;
+                group.Dispose();
+                entry.Mip0Groups.Remove(src);
+            }
         }
     }
 
@@ -206,6 +252,10 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
 
     public void Dispose()
     {
+        foreach (var entry in _hzbCache.Values) entry.Dispose();
+        _hzbCache.Clear();
+        _mip0PipelineLayout.Dispose();
+        _reducePipelineLayout.Dispose();
         _mip0Layout.Dispose();
         _reduceLayout.Dispose();
     }

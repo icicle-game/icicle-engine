@@ -497,6 +497,43 @@ public sealed class UiTreeTests
     }
 
     [Fact]
+    public void SharedAtlasKeepsPagesOfCachedPaintsAndRetriesDroppedGlyphsNextFrame()
+    {
+        static UiTree Label(string text) => new(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 40, Height = 30 },
+            Text = new UiText(text, new TextStyle("ui", 20, 24)),
+        }, 40, 30);
+
+        using var atlas = new GlyphAtlas(Engine, new GlyphAtlasOptions(PageSize: 32, MaxPages: 1), _ => { });
+        var a = Label("中");
+        var b = Label("文");
+        var listA = new UiInstanceList();
+        var listB = new UiInstanceList();
+        var target = new UiPaintTarget(40, 30, 1.0, atlas);
+
+        // Frame 1: A fills the only page, so B's glyph is dropped.
+        Assert.True(a.Paint(listA, target).Changed);
+        Assert.True(b.Paint(listB, target).Changed);
+        Assert.Equal(1, atlas.Dropped);
+        atlas.NextFrame();
+
+        // Frame 2: A's cached list is still drawn, so B retries but must not evict A's page.
+        Assert.False(a.Paint(listA, target).Changed);
+        Assert.True(b.Paint(listB, target).Changed);
+        Assert.Equal(0, atlas.Evictions);
+        atlas.NextFrame();
+
+        // Frame 3: only B draws, so A's page is evicted and B's glyph appears.
+        Assert.True(b.Paint(listB, target).Changed);
+        Assert.Equal(1, atlas.Evictions);
+        Assert.Equal(1, listB.Count);
+        atlas.NextFrame();
+        Assert.True(a.Paint(listA, target).Changed);
+    }
+
+    [Fact]
     public void DescribeUiTreeFoldsPureLayoutNodesAndSerializesJsonObject()
     {
         var tree = new UiTree(new UiNode
@@ -620,13 +657,14 @@ public sealed class UiTreeTests
         Assert.Equal(2, builds);
 
         // Verify zero path-string allocations while structurally diffing equal trees.
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 20; i++)
+        var allocated = Allocations.Measure(() =>
         {
-            tree.Invalidate();
-            tree.Build();
-        }
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            for (var i = 0; i < 20; i++)
+            {
+                tree.Invalidate();
+                tree.Build();
+            }
+        });
         Assert.True(allocated < 4096, $"Expected minimal allocations for 20 equal boundary diffs, got {allocated} bytes.");
 
         // Stale nested property still reports the exact dotted path.
@@ -716,10 +754,75 @@ public sealed class UiTreeTests
         tree.Paint(list, new UiPaintTarget(400, 400, 1.0, atlas, Clear: new UiColor(0, 0, 0, 1)));
         Assert.True(list.Clips.Length > 0, "Expected single-line TextInput to register its own clip.");
 
-        // Repaint with a changed clear color so PaintInto runs without triggering layout.
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        tree.Paint(list, new UiPaintTarget(400, 400, 1.0, atlas, Clear: new UiColor(0.05, 0.05, 0.05, 1)));
-        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        // Repaint with a different clear color each run so PaintInto runs without triggering layout.
+        var repaint = 0;
+        var alloc = Allocations.Measure(() =>
+        {
+            var c = 0.05 + 0.01 * ++repaint;
+            tree.Paint(list, new UiPaintTarget(400, 400, 1.0, atlas, Clear: new UiColor(c, c, c, 1)));
+        });
         Assert.True(alloc < 8192, $"Expected low per-paint allocations without style clones/closures/gradient copies, got {alloc} bytes.");
+    }
+
+    [Fact]
+    public void IconRepaintReusesResolvedIconGlyphsWithoutQueryingTheTextBackend()
+    {
+        var backend = new CountingTextBackend();
+        var engine = TextEngine.Create(backend);
+        var icons = new UiNode[50];
+        for (var i = 0; i < icons.Length; i++)
+        {
+            icons[i] = new UiNode
+            {
+                Style = new UiStyle { Width = 16, Height = 16 },
+                Icon = UiIcons.Icon(i % 2 == 0 ? IconName.Play : IconName.Pause, 16),
+            };
+        }
+        var tree = new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 800, Height = 16, FlexDirection = FlexDirection.Row },
+            Children = icons,
+        }, 800, 16);
+        using var atlas = new GlyphAtlas(engine);
+        var target = new UiPaintTarget(800, 16, 1.0, atlas);
+        var first = new UiInstanceList();
+        Assert.True(tree.Paint(first, target).Changed);
+        Assert.Equal(50, first.Count);
+
+        backend.Calls = 0;
+        var second = new UiInstanceList();
+        Assert.True(tree.Paint(second, target).Changed);
+        Assert.Equal(first.Instances.ToArray(), second.Instances.ToArray());
+        Assert.Equal(0, backend.Calls);
+    }
+
+    private sealed class CountingTextBackend : ITextRasterBackend
+    {
+        private readonly NativeTextBackend _inner = new();
+
+        public int Calls { get; set; }
+
+        public string Version => _inner.Version;
+        public string BackendSha256 => _inner.BackendSha256;
+        public int LoadFace(ReadOnlySpan<byte> bytes, uint index, Hinting hinting) => _inner.LoadFace(bytes, index, hinting);
+        public void UnloadFace(int face) => _inner.UnloadFace(face);
+        public int GetInstance(int face, float wght, float opsz)
+        {
+            Calls++;
+            return _inner.GetInstance(face, wght, opsz);
+        }
+        public ShapedGlyph[] Shape(int inst, ReadOnlySpan<char> utf16, string features, uint script, string lang) =>
+            _inner.Shape(inst, utf16, features, script, lang);
+        public int GlyphFor(int inst, uint codePoint)
+        {
+            Calls++;
+            return _inner.GlyphFor(inst, codePoint);
+        }
+        public uint ScriptFor(uint codePoint) => _inner.ScriptFor(codePoint);
+        public FontMetrics GetMetrics(int inst) => _inner.GetMetrics(inst);
+        public RasterizedGlyph Rasterize(int inst, uint glyphId, uint size26_6, uint bin) => _inner.Rasterize(inst, glyphId, size26_6, bin);
+        public ProbeVerdict ProbeFace(ReadOnlySpan<byte> bytes, uint index, Hinting hinting, uint? testCodePoint = null) =>
+            _inner.ProbeFace(bytes, index, hinting, testCodePoint);
     }
 }

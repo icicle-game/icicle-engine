@@ -14,7 +14,8 @@ public sealed record AppSessionOptions(
     Func<double> Now,
     UndoStack? Files = null,
     Action<IReadOnlyList<string>, IReadOnlySet<string>?>? Changed = null,
-    Action<EntityIndex?, EntityIndex>? Indexed = null);
+    Action<EntityIndex?, EntityIndex>? Indexed = null,
+    Action<Action>? Post = null);
 
 /// <summary>
 /// Manages the JSON-RPC connection, <see cref="WorldCache"/>, incremental <see cref="EntityIndex"/>,
@@ -54,7 +55,7 @@ public sealed class AppSession
         _options = options ?? throw new ArgumentNullException(nameof(options));
         Cache = new WorldCache(CallAsync, options.Changed, HandleReplaced, () => ChangeVersion);
         _entities = CreateReader();
-        Undo = new UndoStack(ApplyOpsAsync, options.Selection, options.Files);
+        Undo = new UndoStack(ApplyOpsAsync, options.Selection, options.Files, options.Post);
     }
 
     /// <summary>Calls a JSON-RPC method on this App, converting <c>#&lt;n&gt;</c> entity selection refs to numeric ids.</summary>
@@ -118,7 +119,7 @@ public sealed class AppSession
             _typedSent[key] = new TypedSyncSlot<TState>(state);
         }
         _sent.Remove(key);
-        EditorAsync.Track(CallAsync(method, buildParams(state)), $"sync:{method}");
+        EditorAsync.Track(ForgetSentOnFailureAsync(key, state, CallAsync(method, buildParams(state))), $"sync:{method}");
     }
 
     /// <summary>Records <paramref name="state"/> as already sent for <paramref name="key"/> without allocating JSON.</summary>
@@ -143,7 +144,7 @@ public sealed class AppSession
             return;
         _typedSent.Remove(key);
         _sent[key] = text;
-        EditorAsync.Track(CallAsync(method, parameters), $"sync:{method}");
+        EditorAsync.Track(ForgetSentOnFailureAsync(key, text, CallAsync(method, parameters)), $"sync:{method}");
     }
 
     public void Assume(string key, JsonObject parameters)
@@ -225,6 +226,39 @@ public sealed class AppSession
             // Caller awaiting the returned task observes the failure; evict cached faulted entry.
             if (_facts.TryGetValue(method, out var cur) && ReferenceEquals(cur, task))
                 _facts.Remove(method);
+        }
+    }
+
+    // Only a transient failure is worth resending; any other one would fail the same way on every frame.
+    private static bool IsTransient(Exception ex) => ex switch
+    {
+        IcicleError err => err.Code is IcicleErrorCodes.Disconnected or IcicleErrorCodes.Timeout or IcicleErrorCodes.Busy,
+        IOException or TimeoutException or OperationCanceledException => true,
+        _ => false,
+    };
+
+    // A failed sync leaves the App without that state, so the next equal Sync must send it again.
+    private async Task ForgetSentOnFailureAsync<TState>(string key, TState state, Task<JsonNode?> call)
+        where TState : struct, IEquatable<TState>
+    {
+        try { await call; }
+        catch (Exception ex)
+        {
+            if (IsTransient(ex) &&
+                _typedSent.TryGetValue(key, out var raw) && raw is TypedSyncSlot<TState> slot && slot.Value.Equals(state))
+                _typedSent.Remove(key);
+            throw;
+        }
+    }
+
+    private async Task ForgetSentOnFailureAsync(string key, string text, Task<JsonNode?> call)
+    {
+        try { await call; }
+        catch (Exception ex)
+        {
+            if (IsTransient(ex) && _sent.TryGetValue(key, out var cur) && ReferenceEquals(cur, text))
+                _sent.Remove(key);
+            throw;
         }
     }
 

@@ -65,11 +65,12 @@ public sealed partial class ChangeFeed
 
     private static readonly ConditionalWeakTable<World, ChangeFeed> Feeds = new();
 
-    private sealed record StoredEntry(
+    // World passes immutable archetype/transition arrays or fresh ones, so the list is kept without copying.
+    private readonly record struct StoredEntry(
         StructuralChangeKind Kind,
         Entity Entity,
         string? SceneId,
-        ComponentDefinition[] Components);
+        IReadOnlyList<ComponentDefinition> Components);
 
     private readonly World _world;
     private readonly RingFeed<StoredEntry> _feed = new(Capacity);
@@ -82,12 +83,16 @@ public sealed partial class ChangeFeed
         {
             previous?.Invoke(kind, entity, components);
             string? sceneId = null;
-            if (kind is StructuralChangeKind.Spawn or StructuralChangeKind.Despawn &&
-                components.Any(static c => ReferenceEquals(c, CoreComponents.SceneId)))
+            if (kind is StructuralChangeKind.Spawn or StructuralChangeKind.Despawn)
             {
-                sceneId = world.GetObject<string>(entity, CoreComponents.SceneId);
+                for (var i = 0; i < components.Count; i++)
+                {
+                    if (!ReferenceEquals(components[i], CoreComponents.SceneId)) continue;
+                    sceneId = world.GetObject<string>(entity, CoreComponents.SceneId);
+                    break;
+                }
             }
-            _feed.Push(new StoredEntry(kind, entity, sceneId, [.. components]));
+            _feed.Push(new StoredEntry(kind, entity, sceneId, components));
         };
     }
 

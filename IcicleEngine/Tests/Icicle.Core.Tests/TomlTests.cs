@@ -248,6 +248,60 @@ public sealed class TomlTests
     }
 
     [Fact]
+    public void RejectsValuesNestedDeeperThanSixtyFourLevelsWithSyntaxError()
+    {
+        // A small stack keeps a missing depth limit from overflowing far beyond the test.
+        Exception? arrays = null, tables = null;
+        JsonObject? atLimit = null;
+        var thread = new Thread(() =>
+        {
+            arrays = Record.Exception(() => TomlParser.Parse("a = " + new string('[', 100_000)));
+            tables = Record.Exception(() => TomlParser.Parse("a = " + string.Concat(Enumerable.Repeat("{ b = ", 100_000))));
+            atLimit = TomlParser.Parse("a = " + new string('[', 64) + new string(']', 64));
+        }, maxStackSize: 256 * 1024);
+        thread.Start();
+        thread.Join();
+
+        Assert.Contains("nested deeper than 64", Assert.IsType<TomlSyntaxError>(arrays).Message);
+        Assert.Contains("nested deeper than 64", Assert.IsType<TomlSyntaxError>(tables).Message);
+        Assert.NotNull(atLimit);
+    }
+
+    [Theory]
+    [InlineData("x = { KEY = 1 }")]
+    [InlineData("KEY = 1")]
+    [InlineData("[KEY]")]
+    [InlineData("[[KEY]]")]
+    [InlineData("[t]\nKEY = 1")]
+    public void RejectsDottedKeysAndTableHeadersNestedDeeperThanSixtyFourLevels(string template)
+    {
+        var deep = template.Replace("KEY", string.Join('.', Enumerable.Repeat("a", 100)), StringComparison.Ordinal);
+        Assert.Contains("nested deeper than 64", Assert.Throws<TomlSyntaxError>(() => TomlParser.Parse(deep)).Message);
+
+        var atLimit = template.Replace("KEY", string.Join('.', Enumerable.Repeat("a", 60)), StringComparison.Ordinal);
+        Assert.NotNull(TomlParser.Parse(atLimit));
+    }
+
+    [Theory]
+    [InlineData("KEY = 1")]
+    [InlineData("[KEY]")]
+    [InlineData("[[KEY]]")]
+    public void RejectsAVeryLongDottedKeyQuickly(string template)
+    {
+        var deep = template.Replace("KEY", string.Join('.', Enumerable.Repeat("a", 400_000)), StringComparison.Ordinal);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Throws<TomlSyntaxError>(() => TomlParser.Parse(deep));
+        Assert.True(watch.ElapsedMilliseconds < 1000, $"rejected after {watch.ElapsedMilliseconds} ms");
+    }
+
+    [Fact]
+    public void CountsTableHeaderDepthTowardKeysInsideTheTable()
+    {
+        var path = string.Join('.', Enumerable.Repeat("a", 40));
+        Assert.Contains("nested deeper than 64", Assert.Throws<TomlSyntaxError>(() => TomlParser.Parse($"[{path}]\n{path} = 1")).Message);
+    }
+
+    [Fact]
     public void RejectsInvalidTomlSyntaxWithLineAndColumnAndInvalidEmitValuesWithPath()
     {
         var syn = Assert.Throws<TomlSyntaxError>(() => TomlParser.Parse("a = 1\nx = [1, 2"));

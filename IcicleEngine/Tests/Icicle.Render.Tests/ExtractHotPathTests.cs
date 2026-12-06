@@ -438,11 +438,13 @@ public sealed class ExtractHotPathGpuTests
             Assert.Equal(expected, residency.TextureHandleOf(handle));
 
             // Warm call already cached; 10k steady-state lookups must allocate 0 bytes.
-            var before = GC.GetAllocatedBytesForCurrentThread();
             uint acc = 0u;
-            for (var i = 0; i < 10_000; i++)
-                acc ^= residency.TextureHandleOf(handle);
-            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            var allocated = Allocations.Measure(() =>
+            {
+                acc = 0u;
+                for (var i = 0; i < 10_000; i++)
+                    acc ^= residency.TextureHandleOf(handle);
+            });
             Assert.Equal(0u, acc);
             Assert.Equal(0L, allocated);
 
@@ -457,10 +459,11 @@ public sealed class ExtractHotPathGpuTests
             app.Step(1.0 / 60.0);
             Assert.Equal(expected, residency.TextureHandleOf(replaced));
 
-            var before2 = GC.GetAllocatedBytesForCurrentThread();
-            for (var i = 0; i < 10_000; i++)
-                acc ^= residency.TextureHandleOf(replaced);
-            Assert.Equal(0L, GC.GetAllocatedBytesForCurrentThread() - before2);
+            Assert.Equal(0L, Allocations.Measure(() =>
+            {
+                for (var i = 0; i < 10_000; i++)
+                    acc ^= residency.TextureHandleOf(replaced);
+            }));
         }
         finally
         {

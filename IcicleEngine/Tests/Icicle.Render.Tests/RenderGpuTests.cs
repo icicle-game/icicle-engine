@@ -26,6 +26,7 @@ public sealed class RenderGpuTests
         public bool CanBlock => true;
         public int CoreBudget => 2;
         public IGpu Gpu { get; } = gpu;
+        public Func<Task<IGpuDevice>>? SharedDeviceFactory { get; init; }
         public string GpuBackend => "vulkan-llvmpipe";
         public Dictionary<string, RgbaImage> Images { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, byte[]> PngBytes { get; } = new(StringComparer.Ordinal);
@@ -59,6 +60,154 @@ public sealed class RenderGpuTests
     {
         var i = (y * img.Width + x) * 4;
         return [img.Pixels[i], img.Pixels[i + 1], img.Pixels[i + 2], img.Pixels[i + 3]];
+    }
+
+    [Fact]
+    public async Task DeviceLossRebuildsTheRenderSideInsideAStepOnTheSteppingThread()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var app = await StartRenderAppAsync(new TestGpuHost(gpu), 32, 32);
+        try
+        {
+            app.Step(1.0 / 60.0);
+            var first = Renderer.Of(app);
+            var replays = new List<(int Thread, bool Stepping)>();
+            await first.OnSession(_ => replays.Add((Environment.CurrentManagedThreadId, app.Stepping)));
+            replays.Clear();
+
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+            first.Session.Device.Destroy();
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (!first.Rebuilding && DateTime.UtcNow < deadline) await Task.Delay(5);
+            Assert.True(first.Rebuilding);
+            // A rebuild in progress is a transient state, so callers may retry what it rejected.
+            Assert.Equal(IcicleErrorCodes.Busy, Assert.Throws<IcicleError>(() => Renderer.LiveOf(app)).Code);
+
+            // Every stage of the rebuild asks for the frame that takes the next one, so Stepping only on request finishes it.
+            var steppingThreads = new HashSet<int>();
+            var consumed = 0;
+            while ((ReferenceEquals(Renderer.Of(app), first) || Renderer.Of(app).Rebuilding) && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(5);
+                if (redraw.Requests == consumed) continue;
+                consumed = redraw.Requests;
+                steppingThreads.Add(Environment.CurrentManagedThreadId);
+                app.Step(1.0 / 60.0);
+            }
+
+            var rebuilt = Renderer.Of(app);
+            Assert.NotSame(first, rebuilt);
+            Assert.False(rebuilt.Rebuilding);
+            Assert.Equal(2, rebuilt.Session.Generation);
+            var replay = Assert.Single(replays);
+            Assert.True(replay.Stepping, "the session setup was replayed outside a Step");
+            Assert.Contains(replay.Thread, steppingThreads);
+
+            var frames = rebuilt.Frames;
+            app.Step(1.0 / 60.0);
+            Assert.Equal(frames + 1, Renderer.Of(app).Frames);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    private sealed class CountingRedraw : IRedrawRequest
+    {
+        private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
+        public void Request() => Interlocked.Increment(ref _requests);
+    }
+
+    [Fact]
+    public async Task AFrameThatLeftPipelinesCompilingAsksForAnotherFrameOnceTheyAreReady()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var compiled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var device = new GpuCacheLifetimeTests.CountingDevice(native.Device, compiled.Task);
+        var app = await StartRenderAppAsync(new TestGpuHost(gpu) { SharedDeviceFactory = () => Task.FromResult<IGpuDevice>(device) }, 32, 32);
+        try
+        {
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", "icicle.forwardPlus")));
+            app.Step(1.0 / 60.0);
+            var pipelines = Renderer.StateOf(app).Session.Pipelines;
+            Assert.True(pipelines.HasPending);
+            await Task.Delay(50);
+            Assert.Equal(0, redraw.Requests);
+
+            compiled.SetResult();
+            await pipelines.ReadyAsync();
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (redraw.Requests == 0 && DateTime.UtcNow < deadline) await Task.Delay(5);
+            Assert.True(redraw.Requests > 0);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ScreenTextLoadFailureOffTheFrameThreadBecomesANoticeOnlyInsideTheNextStep()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var app = await StartRenderAppAsync(new TestGpuHost(gpu), 32, 32);
+        try
+        {
+            app.Step(1.0 / 60.0);
+            Icicle.Text.TextEngine.RegisterDefaultBackendFactory(
+                static () => Task.FromException<Icicle.Text.ITextRasterBackend>(new InvalidOperationException("no text backend")));
+            app.World.GetObjectResource<IScreenMessages>(CoreResources.ScreenMessages)!.Print("hello");
+            var state = Renderer.StateOf(app);
+
+            await Task.Run(() => state.ScreenOverlay!.ReadyAsync());
+
+            Assert.Empty(state.Notices);
+            app.Step(1.0 / 60.0);
+            Assert.Contains(app.Log.Read().Records, r =>
+                r.Level == LogLevel.Warn && r.Message == "Screen messages are not drawn: no text backend");
+        }
+        finally
+        {
+            Icicle.Text.TextEngine.RegisterDefaultBackendFactory(null);
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ScreenTextClearsItsGlyphCacheForAFacesChangeOnAWorkerOnlyAtTheNextRasterize()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = await StartRenderAppAsync(host, 32, 32);
+        try
+        {
+            using var text = new ScreenText(app.World, host, static _ => { });
+            await text.LoadAsync();
+            var engine = text.Engine!;
+            var g = engine.Layout("A", new Icicle.Text.TextStyle("ui", 13f, 18f)).Glyphs[0];
+            text.Rasterize(g.Instance, (uint)g.Glyph, 13 * 64, 0);
+            text.Rasterize(g.Instance, (uint)g.Glyph, 13 * 64, 1);
+            Assert.Equal(2, text.CachedGlyphs);
+
+            await Task.Run(() => engine.RegisterFace(Icicle.Text.BundledFonts.ReadBytes("Inter.ttf"), "screen-text-faces-changed"));
+
+            Assert.Equal(2, text.CachedGlyphs);
+            text.Rasterize(g.Instance, (uint)g.Glyph, 13 * 64, 0);
+            Assert.Equal(1, text.CachedGlyphs);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -194,6 +343,105 @@ public sealed class RenderGpuTests
         buf = instances.Upload(session);
         var freedBytes = await session.ReadBufferAsync(buf, (ulong)(slot * InstancePool.RecordBytes), (ulong)InstancePool.RecordBytes);
         Assert.Equal(0u, MemoryMarshal.Cast<byte, uint>(freedBytes.AsSpan())[17]); // cluster_count zeroed
+    }
+
+    [Fact]
+    public async Task AScreenshotCalledOffTheSteppingThreadDrawsOnlyBetweenSteps()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var hold = false;
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = new PluginDefinition(
+            "test.hold",
+            register:
+            [
+                SystemDefinition.Define("test.hold", on: CoreSchedules.Update, run: _ =>
+                {
+                    if (!Volatile.Read(ref hold)) return;
+                    entered.Set();
+                    release.Wait();
+                }),
+            ]);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, holder], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", "icicle.forwardPlus")));
+            app.Step(1.0 / 60.0);
+
+            Volatile.Write(ref hold, true);
+            var step = Task.Factory.StartNew(() => app.Step(1.0 / 60.0), TaskCreationOptions.LongRunning);
+            entered.Wait();
+            var shot = Task.Run(() => CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "held.png" }));
+            var finishedInsideStep = await Task.WhenAny(shot, Task.Delay(TimeSpan.FromSeconds(2))) == shot;
+            Volatile.Write(ref hold, false);
+            release.Set();
+            await step;
+            await shot;
+
+            Assert.False(finishedInsideStep, "the screenshot drew while a Step on another thread was running");
+        }
+        finally
+        {
+            release.Set();
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AFirstThumbnailCalledOffTheSteppingThreadBuildsAndDrawsOnlyBetweenSteps()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var hold = false;
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var holder = new PluginDefinition(
+            "test.hold",
+            register:
+            [
+                SystemDefinition.Define("test.hold", on: CoreSchedules.Update, run: _ =>
+                {
+                    if (!Volatile.Read(ref hold)) return;
+                    entered.Set();
+                    release.Wait();
+                }),
+            ]);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, holder], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            app.Assets.Create("icicle.material:test/plain.mat", MaterialData.Create(BuiltInShadingModels.Pbr, new Dictionary<string, JsonNode?>(StringComparer.Ordinal)));
+            app.Step(1.0 / 60.0);
+            var geometry = app.World.GetObjectResource<AssetResidency>(AssetResidency.Resource)!.Geometry;
+            var before = geometry.Stats().Bytes.Used;
+
+            Volatile.Write(ref hold, true);
+            var step = Task.Factory.StartNew(() => app.Step(1.0 / 60.0), TaskCreationOptions.LongRunning);
+            entered.Wait();
+            var thumb = Task.Run(() => CallRpcAsync(app, "render.thumbnail", new JsonObject { ["ref"] = "icicle.material:test/plain.mat", ["size"] = 32, ["inline"] = "preview", ["file"] = false }));
+            var finishedInsideStep = await Task.WhenAny(thumb, Task.Delay(TimeSpan.FromSeconds(2))) == thumb;
+            var duringStep = geometry.Stats().Bytes.Used;
+            Volatile.Write(ref hold, false);
+            release.Set();
+            await step;
+            var result = (await thumb)!.AsObject();
+
+            Assert.Equal(before, duringStep);
+            Assert.False(finishedInsideStep, "the thumbnail drew while a Step on another thread was running");
+            Assert.Equal(32, result["width"]!.GetValue<int>());
+            Assert.True(geometry.Stats().Bytes.Used > before, "the first material thumbnail adds its preview sphere");
+        }
+        finally
+        {
+            release.Set();
+            await app.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -584,5 +832,201 @@ public sealed class RenderGpuTests
         Assert.InRange(bounds[0], 4.99f, 5.01f);
         Assert.InRange(bounds[1], 0.99f, 1.01f);
         Assert.True(bounds[3] > 0.6f);
+    }
+}
+
+[Collection("RenderLlvmpipeGpu")]
+public sealed class GpuCacheLifetimeTests
+{
+    private sealed class CountingBindGroup(IGpuBindGroup inner, CountingDevice device) : IGpuBindGroup, IGpuUnwrappable
+    {
+        private bool _disposed;
+        public object Inner => inner;
+        public string Label { get => inner.Label; set => inner.Label = value; }
+
+        public void Dispose()
+        {
+            if (!_disposed) device.LiveBindGroups--;
+            _disposed = true;
+            inner.Dispose();
+        }
+    }
+
+    private sealed class CountingPipelineLayout(IGpuPipelineLayout inner, CountingDevice device) : IGpuPipelineLayout, IGpuUnwrappable
+    {
+        private bool _disposed;
+        public object Inner => inner;
+        public string Label { get => inner.Label; set => inner.Label = value; }
+
+        public void Dispose()
+        {
+            if (!_disposed) device.LivePipelineLayouts--;
+            _disposed = true;
+            inner.Dispose();
+        }
+    }
+
+    internal sealed class CountingDevice(IGpuDevice inner, Task? holdPipelines = null) : IGpuDevice, IGpuUnwrappable
+    {
+        public int LiveBindGroups;
+        public int LivePipelineLayouts;
+        public object Inner => inner;
+        public string Label { get => inner.Label; set => inner.Label = value; }
+        public IReadOnlySet<string> Features => inner.Features;
+        public GpuLimits Limits => inner.Limits;
+        public GpuAdapterInfo AdapterInfo => inner.AdapterInfo;
+        public IGpuQueue Queue => inner.Queue;
+        public Task<GpuDeviceLostInfo> Lost => inner.Lost;
+        public event Action<GpuError>? UncapturedError
+        {
+            add => inner.UncapturedError += value;
+            remove => inner.UncapturedError -= value;
+        }
+
+        public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => inner.CreateBuffer(descriptor);
+        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => inner.CreateTexture(descriptor);
+        public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => inner.CreateSampler(descriptor);
+        public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => inner.CreateBindGroupLayout(descriptor);
+        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor)
+        {
+            LivePipelineLayouts++;
+            return new CountingPipelineLayout(inner.CreatePipelineLayout(descriptor), this);
+        }
+
+        public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor)
+        {
+            LiveBindGroups++;
+            return new CountingBindGroup(inner.CreateBindGroup(descriptor), this);
+        }
+
+        public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => inner.CreateShaderModule(descriptor);
+        public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipeline(descriptor);
+        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) =>
+            Held(inner.CreateComputePipelineAsync(descriptor));
+        public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipeline(descriptor);
+        public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) =>
+            Held(inner.CreateRenderPipelineAsync(descriptor));
+        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => inner.CreateCommandEncoder(descriptor);
+        public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => inner.CreateRenderBundleEncoder(descriptor);
+        public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) => inner.CreateQuerySet(descriptor);
+        public void PushErrorScope(GpuErrorFilter filter) => inner.PushErrorScope(filter);
+        public Task<GpuError?> PopErrorScopeAsync() => inner.PopErrorScopeAsync();
+        public void Destroy() => inner.Destroy();
+        public void Dispose() { }
+
+        private async Task<T> Held<T>(Task<T> created)
+        {
+            if (holdPipelines is not null) await holdPipelines.ConfigureAwait(false);
+            return await created.ConfigureAwait(false);
+        }
+    }
+
+    [Fact]
+    public async Task HzbBuilderDisposesBindGroupsOfDestroyedPyramidTextures()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var device = new CountingDevice(native.Device);
+        using var session = GpuSession.CreateBorrowed(device);
+        var hzb = new Icicle.Render.Cull.HzbBuilder(session);
+        await hzb.ReadyAsync();
+
+        var dims = Icicle.Render.Cull.HzbBuilder.ComputeDimensions(64, 64);
+        var depth = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "depth",
+            Size = new GpuExtent3D(64, 64, 1),
+            Format = GpuTextureFormat.Depth32Float,
+            Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.RenderAttachment,
+        });
+        IGpuTexture? previous = null;
+        var liveAfterFirst = 0;
+        for (var frame = 0; frame < 10; frame++)
+        {
+            var dst = session.CreateTexture(new GpuTextureDescriptor
+            {
+                Label = "hzb",
+                Size = new GpuExtent3D(dims.Width, dims.Height, 1),
+                MipLevelCount = dims.MipLevelCount,
+                Format = GpuTextureFormat.R32Float,
+                Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.StorageBinding,
+            });
+            if (previous is not null)
+            {
+                previous.Destroy();
+                previous.Dispose();
+            }
+            previous = dst;
+
+            using var encoder = session.Device.CreateCommandEncoder();
+            using (var pass = encoder.BeginComputePass())
+            {
+                hzb.Encode(pass, depth, dst);
+                pass.End();
+            }
+            using var cmd = encoder.Finish();
+            session.Device.Queue.Submit([cmd]);
+            if (frame == 0) liveAfterFirst = device.LiveBindGroups;
+        }
+
+        Assert.Equal((int)dims.MipLevelCount, liveAfterFirst);
+        Assert.InRange(device.LiveBindGroups, liveAfterFirst, 2 * liveAfterFirst);
+        hzb.Dispose();
+        Assert.Equal(0, device.LiveBindGroups);
+        Assert.Equal(0, device.LivePipelineLayouts);
+    }
+
+    [Fact]
+    public async Task TexturePagesDisposesBindGroupsReplacedByPageGrowth()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var device = new CountingDevice(native.Device);
+        using var session = GpuSession.CreateBorrowed(device);
+        var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+        using var textures = new TextureTable(pages.White);
+        var table = textures.Upload(session);
+
+        for (var images = 1; images <= 16; images *= 2)
+        {
+            pages.PlaceImages(Enumerable.Repeat((4u, 4u), images).ToArray());
+            pages.GetBindGroup(table);
+            pages.GetBindGroup(table, sampleRenderTargets: false);
+        }
+
+        Assert.Equal(2, device.LiveBindGroups);
+        pages.Dispose();
+        Assert.Equal(0, device.LiveBindGroups);
+    }
+
+    [Fact]
+    public async Task TexturePagesDisposesBindGroupsOfReplacedTableBuffers()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var device = new CountingDevice(native.Device);
+        using var session = GpuSession.CreateBorrowed(device);
+        var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+        IGpuBuffer? table = null;
+
+        for (var i = 1; i <= 4; i++)
+        {
+            // A grown texture table replaces its buffer while the pages stay unchanged.
+            table?.Destroy();
+            table?.Dispose();
+            table = session.CreateBuffer(new GpuBufferDescriptor
+            {
+                Label = "icicle.textures",
+                Size = 64UL * (ulong)i,
+                Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst,
+            });
+            pages.GetBindGroup(table);
+        }
+
+        Assert.Equal(1, device.LiveBindGroups);
+        pages.Dispose();
+        Assert.Equal(0, device.LiveBindGroups);
+        table!.Destroy();
+        table.Dispose();
     }
 }

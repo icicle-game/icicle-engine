@@ -24,6 +24,7 @@ public sealed class InputFocusRouter
     private readonly InputFocus _home;
     private readonly IHostInput _native;
     private readonly Func<string, string, (uint Width, uint Height)?> _windowSize;
+    private readonly Action<string>? _queued;
     private readonly Dictionary<string, HostOutput> _outputs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<HostInputEvent>> _queues = new(StringComparer.Ordinal);
     private readonly Dictionary<string, HeldInputTracker> _held = new(StringComparer.Ordinal);
@@ -35,7 +36,8 @@ public sealed class InputFocusRouter
     public InputFocusRouter(
         string presenterAppId,
         IHostInput native,
-        Func<string, string, (uint Width, uint Height)?> windowSize)
+        Func<string, string, (uint Width, uint Height)?> windowSize,
+        Action<string>? queued = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(presenterAppId);
         ArgumentNullException.ThrowIfNull(native);
@@ -44,6 +46,7 @@ public sealed class InputFocusRouter
         _focus = _home;
         _native = native;
         _windowSize = windowSize;
+        _queued = queued;
     }
 
     public InputFocus Home => _home;
@@ -208,6 +211,7 @@ public sealed class InputFocusRouter
 
     private List<HostInputEvent> QueueFor(string appId)
     {
+        _queued?.Invoke(appId);
         if (!_queues.TryGetValue(appId, out var q))
         {
             q = [];

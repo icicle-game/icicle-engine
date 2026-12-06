@@ -27,7 +27,8 @@ public sealed record GameViewOptions(
     AppSession Main,
     AppSession Game,
     Func<UiSurface?> Surface,
-    Action Rebuild);
+    Action Rebuild,
+    Func<bool>? Visible = null);
 
 /// <summary>
 /// The Game panel: renders the Play App's <c>main</c> Window Texture at the chosen resolution/aspect and pixel scale,
@@ -252,7 +253,7 @@ public sealed class GameViewPanel : IEditorPanel
         EditorAsync.Track(ReleaseFocusAsync(), "game_view.release_focus");
     }
 
-    /// <summary>Tracks panel size, syncs the Play App's window size and screen layout, updates frame stats, and polls input release.</summary>
+    /// <summary>Tracks panel size, stops the Play App's <c>main</c> Window while the panel is hidden, syncs its size and screen layout, updates frame stats, and polls input release.</summary>
     public void Frame(double dt, double now)
     {
         var play = _options.Play();
@@ -278,6 +279,13 @@ public sealed class GameViewPanel : IEditorPanel
             changed = true;
         }
         if (changed) Bump();
+
+        var shownKey = new GameShownKey(_options.Visible?.Invoke() ?? true);
+        _options.Game.Sync("enabled:main", "render.set_enabled", in shownKey, static k => new JsonObject
+        {
+            ["window"] = "main",
+            ["enabled"] = k.Enabled,
+        });
 
         var fitted = CurrentFit();
         if (area is not null && fitted.WindowWidth > 0 && fitted.WindowHeight > 0)
@@ -310,6 +318,7 @@ public sealed class GameViewPanel : IEditorPanel
 
     private readonly record struct GameSizeKey(int Width, int Height);
     private readonly record struct GameScreenKey(double Ratio, double Toolbar);
+    private readonly record struct GameShownKey(bool Enabled);
 
     /// <summary>Returns the <c>editor.state.gameView</c> snapshot.</summary>
     public EditorGameViewState State() => new(_size, _scale, _showStats);

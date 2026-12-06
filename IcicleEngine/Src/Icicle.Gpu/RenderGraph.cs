@@ -604,6 +604,17 @@ public sealed class RenderGraph : IDisposable
         _lastPassCount = frame.Passes.Count;
     }
 
+    /// <summary>Total draw calls recorded by the last rendered frame; the sum of its Graph Snapshot pass draws.</summary>
+    public int DrawCount
+    {
+        get
+        {
+            var total = 0;
+            for (var i = 0; i < _lastPassCount; i++) total += _passCounts[i].Draws;
+            return total;
+        }
+    }
+
     public GraphSnapshot Snapshot()
     {
         if (_lastCompiled is null || _lastPassCount < 0)
@@ -992,14 +1003,15 @@ public sealed class RenderGraph : IDisposable
         for (var i = 0; i < passCount; i++)
         {
             var p = passes[i];
-            var attIndex = 0;
             var snapAccesses = new SnapshotAccess[p.Accesses.Count];
             for (var a = 0; a < p.Accesses.Count; a++)
             {
                 var acc = p.Accesses[a];
                 AttachmentOp? op = null;
-                if (acc.Usage == "attachment" && live[i])
-                    op = ops[i][attIndex++];
+                // Raster color/depth attachments come first in Accesses; other passes may also declare
+                // attachment usage (to request the usage flag) without having load/store ops.
+                if (acc.Usage == "attachment" && live[i] && a < ops[i].Length)
+                    op = ops[i][a];
                 snapAccesses[a] = new SnapshotAccess(
                     resources[acc.Resource].Name,
                     acc.Usage,

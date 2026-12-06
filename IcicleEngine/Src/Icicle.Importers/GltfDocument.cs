@@ -478,7 +478,7 @@ public sealed class GltfDocument
         var nodes = ParseNodes(root, meshes.Count);
         var skins = ParseSkins(root, nodes.Count, accessors.Count);
         ValidateNodeSkins(nodes, skins.Count);
-        var scenes = ParseScenes(root, nodes.Count);
+        var scenes = ParseScenes(root, nodes);
         int? defaultScene = OptIndex(root, "scene", scenes.Count, "scene");
         var animations = ParseAnimations(root, accessors.Count, nodes.Count);
         var vrm = TryGetObj(root, "extensions", out JsonElement exts)
@@ -829,6 +829,8 @@ public sealed class GltfDocument
         return list;
     }
 
+    private const int MaxNodeDepth = 1024;
+
     private static List<GltfNode> ParseNodes(JsonElement root, int meshCount)
     {
         if (!TryGetArray(root, "nodes", out JsonElement arr))
@@ -936,6 +938,28 @@ public sealed class GltfDocument
             }
         }
 
+        // Bounds hierarchy depth, which the importer's path-based Scene ids grow with quadratically.
+        int[] depth = new int[count]; // 0 = not computed yet; roots are level 1
+        var path = new Stack<int>();
+        for (int ni = 0; ni < count; ni++)
+        {
+            int cur = ni;
+            while (depth[cur] == 0 && list[cur].Parent is int p)
+            {
+                path.Push(cur);
+                cur = p;
+            }
+            if (depth[cur] == 0)
+                depth[cur] = 1;
+            while (path.TryPop(out int child))
+            {
+                depth[child] = depth[cur] + 1;
+                if (depth[child] > MaxNodeDepth)
+                    throw new InvalidDataException($"nodes[{child}] is nested deeper than {MaxNodeDepth} levels.");
+                cur = child;
+            }
+        }
+
         return list;
     }
 
@@ -975,7 +999,7 @@ public sealed class GltfDocument
         }
     }
 
-    private static List<GltfScene> ParseScenes(JsonElement root, int nodeCount)
+    private static List<GltfScene> ParseScenes(JsonElement root, List<GltfNode> allNodes)
     {
         if (!TryGetArray(root, "scenes", out JsonElement arr))
             return [];
@@ -989,10 +1013,16 @@ public sealed class GltfDocument
             if (TryGetArray(obj, "nodes", out JsonElement nArr))
             {
                 nodes = new int[nArr.GetArrayLength()];
+                var seen = new HashSet<int>();
                 int ni = 0;
                 foreach (JsonElement nEl in nArr.EnumerateArray())
                 {
-                    nodes[ni] = RequireIndex(nEl, nodeCount, $"scenes[{i}].nodes[{ni}]");
+                    int idx = RequireIndex(nEl, allNodes.Count, $"scenes[{i}].nodes[{ni}]");
+                    if (allNodes[idx].Parent is not null)
+                        throw new InvalidDataException($"scenes[{i}].nodes[{ni}] is not a root node: nodes[{idx}] has a parent.");
+                    if (!seen.Add(idx))
+                        throw new InvalidDataException($"scenes[{i}].nodes[{ni}] repeats nodes[{idx}].");
+                    nodes[ni] = idx;
                     ni++;
                 }
             }

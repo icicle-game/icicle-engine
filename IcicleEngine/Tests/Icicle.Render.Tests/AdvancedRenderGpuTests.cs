@@ -19,6 +19,31 @@ namespace Icicle.Render.Tests;
 [Collection("RenderLlvmpipeGpu")]
 public sealed class AdvancedRenderGpuTests
 {
+    private sealed class CountingRedraw : IRedrawRequest
+    {
+        private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
+        public void Request() => Interlocked.Increment(ref _requests);
+    }
+
+    // Steps once, then again for as long as the previous Step asked for another frame, like an on-demand Driver.
+    private static int StepWhileRequested(App app, CountingRedraw redraw, int limit = 2000)
+    {
+        var steps = 0;
+        int seen;
+        do
+        {
+            seen = redraw.Requests;
+            app.Step(1.0 / 60.0);
+            steps++;
+        }
+        while (redraw.Requests != seen && steps < limit);
+        return steps;
+    }
+
+    private static int FramesUntilBelow(double decay, double residual) =>
+        (int)Math.Ceiling(Math.Log(residual) / Math.Log(decay));
+
     private sealed class TestGpuHost(IGpu gpu) : IRenderHost
     {
         public string Name => "test-gpu-advanced";
@@ -28,6 +53,7 @@ public sealed class AdvancedRenderGpuTests
         public int CoreBudget => 2;
         public IGpu Gpu { get; } = gpu;
         public string GpuBackend => "vulkan-llvmpipe";
+        public INativeUpscaler? Upscaler { get; init; }
         public Dictionary<string, RgbaImage> Images { get; } = new(StringComparer.Ordinal);
 
         public Func<string, RgbaImage, Task> WriteImageAsync => (path, image) =>
@@ -117,6 +143,108 @@ public sealed class AdvancedRenderGpuTests
     }
 
     [Fact]
+    public async Task VisibilityBufferResolvesShadingBinWithMoreTilesThanOneDispatchDimension()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            // 512 x 130 = 66560 tiles of 8x8, all in one Shading Bin: more than 65535 workgroups in x.
+            const int width = 4096, height = 1040;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = width, ["height"] = height });
+            var meshH = app.Assets.Create("icicle.mesh:box", BakedMesh.FromMeshData(Primitives.CreateBox(4f, 4f, 4f)));
+            var matH = app.Assets.Create("icicle.material:red", MaterialData.Create(
+                BuiltInShadingModels.Unlit,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = new JsonArray
+                    {
+                        (JsonNode?)JsonValue.Create(0.9),
+                        (JsonNode?)JsonValue.Create(0.2),
+                        (JsonNode?)JsonValue.Create(0.15),
+                        (JsonNode?)JsonValue.Create(1.0),
+                    },
+                }));
+
+            var wall = app.World.Spawn();
+            app.World.Insert(wall, CoreComponents.Transform.Init());
+            app.World.Insert(wall, MeshRendererComponents.MeshRenderer.Init(("mesh", meshH), ("material", matH)));
+
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5.0f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0.04f, 0.06f, 0.12f, 1.0f })));
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "vis-4k.png" });
+            Assert.True(host.Images.TryGetValue("vis-4k.png", out var img));
+            Assert.Equal((width, height), (img!.Width, img.Height));
+            foreach (var (x, y) in new[] { (0, 0), (width - 1, 0), (width / 2, height / 2), (0, height - 1), (width - 1, height - 1) })
+            {
+                var at = (y * img.Width + x) * 4;
+                Assert.True(img.Pixels[at] > img.Pixels[at + 2], $"Expected reddish pixel at ({x},{y}), got ({img.Pixels[at]},{img.Pixels[at + 1]},{img.Pixels[at + 2]})");
+            }
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    private sealed class FailingNativeUpscaler(bool failCreate) : INativeUpscaler, INativeUpscalerContext
+    {
+        public UpscaleKind Kind => UpscaleKind.Fsr3;
+        public NativeUpscalerCapabilities Capabilities { get; } = new(true, true, true, true, true);
+        public bool IsSupported(GpuAdapterInfo? adapterInfo = null) => true;
+        public UpscaleRecommendation QueryOptimalResolution(UpscaleResolutionQuery query) =>
+            UpscaleMath.QueryDefaultResolution(query, Kind);
+        public INativeUpscalerContext CreateContext(IGpuDevice device, NativeUpscalerConfig config) =>
+            failCreate ? throw new InvalidOperationException("driver refused the context") : this;
+        public bool Evaluate(NativeUpscalerDispatchInputs inputs) => false;
+        public void Dispose() { }
+    }
+
+    [Theory]
+    [InlineData(true, "driver refused the context")]
+    [InlineData(false, "did not run")]
+    public async Task NativeUpscalerFailureFailsTheFrameInsteadOfFallingBack(bool failCreate, string reason)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu) { Upscaler = new FailingNativeUpscaler(failCreate) };
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+            await CallRpcAsync(app, "render.set_upscaling", new JsonObject
+            {
+                ["backend"] = "fsr3",
+                ["renderScale"] = 0.5,
+            });
+
+            var error = Assert.Throws<IcicleError>(() => app.Step(1.0 / 60.0));
+            Assert.Equal(IcicleErrorCodes.BadState, error.Code);
+            Assert.Contains("Upscaler \"fsr3\" failed", error.Message);
+            Assert.Contains(reason, error.Message);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task UpscaleTsrWgslFsrAndFsr1ReconstructLowResToHighResWithoutNaN()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
@@ -174,51 +302,121 @@ public sealed class AdvancedRenderGpuTests
                 Assert.True(img.Pixels[center + 2] > img.Pixels[center], $"Expected bluish center pixel for {backend}");
             }
 
-            // Direct rgba16float HDR readback check via WgslFsr1 fallback for zero NaN/Inf.
             var session = Renderer.Of(app).Session;
-            var lowTex = session.CreateTexture(new GpuTextureDescriptor
-            {
-                Format = GpuTextureFormat.Rgba16Float,
-                Size = new GpuExtent3D(16, 16, 1),
-                Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.CopyDst,
-            });
-            var hiTex = session.CreateTexture(new GpuTextureDescriptor
-            {
-                Format = GpuTextureFormat.Rgba16Float,
-                Size = new GpuExtent3D(32, 32, 1),
-                Usage = GpuTextureUsage.StorageBinding | GpuTextureUsage.CopySrc,
-            });
-            var lowData = new Half[16 * 16 * 4];
-            for (var i = 0; i < 16 * 16; i++)
-            {
-                lowData[i * 4] = (Half)0.25f;
-                lowData[i * 4 + 1] = (Half)0.5f;
-                lowData[i * 4 + 2] = (Half)0.8f;
-                lowData[i * 4 + 3] = (Half)1.0f;
-            }
-            session.Device.Queue.WriteTexture(
-                new GpuTexelCopyTextureInfo { Texture = lowTex },
-                MemoryMarshal.AsBytes(lowData.AsSpan()),
-                new GpuTexelCopyBufferLayout { BytesPerRow = 16 * 8, RowsPerImage = 16 },
-                new GpuExtent3D(16, 16, 1));
-            new WgslFsr1(session).DispatchFallback(lowTex, hiTex, (16u, 16u), (32u, 32u));
-            var read = await session.ReadTextureAsync(hiTex);
-            var halves = MemoryMarshal.Cast<byte, Half>(read.AsSpan());
-            var nonZero = 0;
-            for (var i = 0; i < halves.Length; i++)
-            {
-                var v = (float)halves[i];
-                Assert.True(float.IsFinite(v), $"Non-finite HDR pixel at index {i}: {v}");
-                if (v > 0.1f) nonZero++;
-            }
-            Assert.True(nonZero > 100);
-            lowTex.Destroy();
-            hiTex.Destroy();
-
             foreach (var (key, pipe) in session.Pipelines.Entries())
             {
                 Assert.True(pipe.Status != PipelineStatus.Failed, $"Pipeline {key} failed: {string.Join("; ", pipe.Diagnostics.Select(d => d.Message))}");
             }
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task IdleEditModeGiSceneAsksForFramesUntilDdgiHistoryConvergesThenStops_AndAnyChangeRestartsTheCount()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, GiPlugin.Plugin], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            var meshH = app.Assets.Create("icicle.mesh:tailbox", BakedMesh.FromMeshData(Primitives.CreateBox(0.8f, 0.8f, 0.8f)));
+            var matH = app.Assets.Create("icicle.material:tailmat", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = new JsonArray { (JsonNode?)0.9, (JsonNode?)0.9, (JsonNode?)0.9, (JsonNode?)1.0 },
+                }));
+            var floor = app.World.Spawn();
+            app.World.Insert(floor, CoreComponents.Transform.Init(("translation", new[] { 0f, -0.6f, 0f }), ("scale", new[] { 5f, 0.2f, 5f })));
+            app.World.Insert(floor, MeshRendererComponents.MeshRenderer.Init(("mesh", meshH), ("material", matH)));
+            var cube = app.World.Spawn();
+            app.World.Insert(cube, CoreComponents.Transform.Init());
+            app.World.Insert(cube, MeshRendererComponents.MeshRenderer.Init(("mesh", meshH), ("material", matH)));
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0.5f, 3.2f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0.05f, 0.07f, 0.12f, 1.0f })));
+            const float hysteresis = 0.8f;
+            app.World.InsertResource(GiPlugin.GlobalIllumination, ("enabled", 1u), ("preset", "test"), ("hysteresis", hysteresis), ("bounceIntensity", 4f));
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+            var tail = FramesUntilBelow(hysteresis, 0.005);
+
+            app.World.Insert(cube, CoreComponents.Transform.Init(("translation", new[] { 0.3f, 0f, 0f })));
+            Assert.Equal(1 + tail, StepWhileRequested(app, redraw));
+            var settled = ((JsonObject?)await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "tail-settled.png" }))!["meanColor"]!.AsArray();
+
+            var idle = redraw.Requests;
+            for (var i = 0; i < 2 * tail; i++) app.Step(1.0 / 60.0);
+            Assert.Equal(idle, redraw.Requests);
+            var continuous = ((JsonObject?)await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "tail-continuous.png" }))!["meanColor"]!.AsArray();
+            for (var c = 0; c < 3; c++)
+                Assert.InRange(settled[c]!.GetValue<int>(), continuous[c]!.GetValue<int>() - 1, continuous[c]!.GetValue<int>() + 1);
+
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 24, ["height"] = 24 });
+            Assert.Equal(1 + tail, StepWhileRequested(app, redraw));
+
+            await CallRpcAsync(app, "render.set_view_override", new JsonObject
+            {
+                ["override"] = new JsonObject
+                {
+                    ["transform"] = new JsonObject
+                    {
+                        ["translation"] = new JsonArray { (JsonNode?)0.2, (JsonNode?)0.6, (JsonNode?)3.0 },
+                        ["rotation"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)1.0 },
+                    },
+                    ["projection"] = new JsonObject { ["kind"] = "perspective", ["fovY"] = MathF.PI / 4f },
+                },
+            });
+            Assert.Equal(1 + tail, StepWhileRequested(app, redraw));
+
+            app.Assets.Replace("icicle.material:tailmat", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = new JsonArray { (JsonNode?)0.9, (JsonNode?)0.2, (JsonNode?)0.2, (JsonNode?)1.0 },
+                }));
+            Assert.Equal(1 + tail, StepWhileRequested(app, redraw));
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task IdleEditModeViewWithTemporalUpscalingAsksForOneFullJitterCycleThenStops()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+            await CallRpcAsync(app, "render.set_upscaling", new JsonObject { ["backend"] = "tsr", ["renderScale"] = 0.5 });
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+            var view = Assert.Single(app.World.GetObjectResource<RenderViews>(RenderViews.Resource)!.Views);
+            var phases = view.Upscaling!.JitterPhaseCount;
+
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0.2f, 3f })));
+            Assert.Equal(1 + phases, StepWhileRequested(app, redraw));
+            await CallRpcAsync(app, "render.set_upscaling", new JsonObject { ["backend"] = "none" });
+            Assert.Equal(1, StepWhileRequested(app, redraw));
         }
         finally
         {
@@ -524,6 +722,109 @@ public sealed class AdvancedRenderGpuTests
                 if (err is not null) errors.Add(err.Message);
             }
             Assert.Empty(errors);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task PlayingParticlePreviewInEditModeAsksForTheNextFrameOnEveryFrame()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu), Mode: AppMode.Edit));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            var effect = app.Assets.Create("icicle.vfx:preview_fx", VfxAsset.ParseToml("""
+                format = "icicle.vfx@1"
+                [[emitters]]
+                name = "core"
+                capacity = 32
+                looping = true
+                [emitters.spawn]
+                rate = 30.0
+                [emitters.render]
+                mode = "billboard"
+                sortMode = "none"
+                """));
+            var ps = app.World.Spawn();
+            app.World.Insert(ps, CoreComponents.Transform.Init());
+            app.World.Insert(ps, ParticlePlugin.ParticleSystem.Init(("effect", effect)));
+            app.Step(0.0);
+
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+            await CallRpcAsync(app, "particles.preview", new JsonObject { ["entity"] = ps.Raw, ["playing"] = true });
+            var playing = redraw.Requests;
+            app.Step(0.0);
+            app.Step(0.0);
+            Assert.Equal(playing + 2, redraw.Requests);
+
+            await CallRpcAsync(app, "particles.preview", new JsonObject { ["playing"] = false });
+            var paused = redraw.Requests;
+            app.Step(0.0);
+            Assert.Equal(paused, redraw.Requests);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ParticleEffectSwitchFromRibbonToBillboardOfSameCapacityRestartsEmitterCounters()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default], Host: new TestGpuHost(gpu)));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            static string Effect(string mode) => $$"""
+                format = "icicle.vfx@1"
+                [[emitters]]
+                name = "trail"
+                capacity = 128
+                looping = true
+                [emitters.spawn]
+                rate = 120.0
+                [emitters.init]
+                lifetime = [5.0, 5.0]
+                [emitters.render]
+                mode = "{{mode}}"
+                sortMode = "none"
+                """;
+            var ribbonH = app.Assets.Create("icicle.vfx:ribbon_fx", VfxAsset.ParseToml(Effect("ribbon")));
+            var billboardH = app.Assets.Create("icicle.vfx:billboard_fx", VfxAsset.ParseToml(Effect("billboard")));
+
+            var ps = app.World.Spawn();
+            app.World.Insert(ps, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })));
+            app.World.Insert(ps, ParticlePlugin.ParticleSystem.Init(("effect", ribbonH), ("seed", 7u)));
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+
+            var rt = app.World.GetObjectResource<ParticleRuntime>(ParticleRuntime.Resource)!;
+            await rt.ReadyAsync();
+            for (var i = 0; i < 6; i++)
+            {
+                app.Step(1.0 / 30.0);
+                await CallRpcAsync(app, "render.ready");
+            }
+            // The only emitter in the arena owns slot 0.
+            var handle = new ParticleEmitterHandle(0, 0, 128);
+            Assert.True((await rt.Simulator.ReadCountersAsync(handle)).Alive > 0u);
+
+            app.World.Insert(ps, ParticlePlugin.ParticleSystem.Init(("effect", billboardH), ("seed", 7u)));
+            app.Step(1.0 / 30.0);
+            await CallRpcAsync(app, "render.ready");
+
+            var c = await rt.Simulator.ReadCountersAsync(handle);
+            Assert.Equal(128u, c.Alive + c.DeadTop);
         }
         finally
         {

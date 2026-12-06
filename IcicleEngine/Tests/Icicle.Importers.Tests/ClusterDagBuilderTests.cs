@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Icicle.Render.Pools;
@@ -350,6 +351,63 @@ public sealed class ClusterDagBuilderTests
         Assert.Equal(a.ClusterTriangles, b.ClusterTriangles);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Build_FlatShadedBumpyGridWithAVertexPerCorner_GetsCoarserLods(bool withNormals)
+    {
+        // Every triangle has its own three corners; with normals each carries its face's normal, as a flat-shaded import does.
+        const int n = 32;
+        static float Z(int x, int y) => MathF.Sin(x * 0.3f) * MathF.Cos(y * 0.3f);
+        var positions = new List<float>();
+        var normals = new List<float>();
+        for (int y = 0; y < n; y++)
+        {
+            for (int x = 0; x < n; x++)
+            {
+                int[][] tris = [[x, y, x + 1, y, x + 1, y + 1], [x, y, x + 1, y + 1, x, y + 1]];
+                foreach (int[] t in tris)
+                {
+                    var p = new Vector3[3];
+                    for (int k = 0; k < 3; k++)
+                        p[k] = new Vector3(t[k * 2], t[k * 2 + 1], Z(t[k * 2], t[k * 2 + 1]));
+                    Vector3 nrm = Vector3.Normalize(Vector3.Cross(p[1] - p[0], p[2] - p[0]));
+                    foreach (var c in p)
+                    {
+                        positions.AddRange([c.X, c.Y, c.Z]);
+                        normals.AddRange([nrm.X, nrm.Y, nrm.Z]);
+                    }
+                }
+            }
+        }
+        uint[] indices = [.. Enumerable.Range(0, positions.Count / 3).Select(static i => (uint)i)];
+
+        var dag = ClusterDagBuilder.Build(new MeshSource([.. positions], [new MeshSourceSection("m", indices)], Normals: withNormals ? [.. normals] : null));
+
+        var section = dag.Sections[0];
+        Assert.True(section.ClusterCount > section.LeafClusterCount, $"{section.ClusterCount} clusters, {section.LeafClusterCount} leaves");
+    }
+
+    [Fact]
+    public void Build_WithNormals_KeepsTheRoundedTableTopShadedStraightUpAtEveryLod()
+    {
+        var (positions, normals, indices) = MeshOptimizerTests.BuildRoundedTable();
+
+        var dag = ClusterDagBuilder.Build(new MeshSource(positions, [new MeshSourceSection("table", indices)], Normals: normals));
+
+        int clusterCount = dag.Clusters.Length / 4;
+        Assert.True(clusterCount > dag.Sections[0].LeafClusterCount, "Expected coarser LODs above the leaves.");
+        for (int c = 0; c < clusterCount; c++)
+        {
+            uint vOff = dag.Clusters[c * 4], tOff = dag.Clusters[c * 4 + 1], triCount = dag.Clusters[c * 4 + 3];
+            for (uint t = 0; t < triCount; t++)
+            {
+                uint V(uint k) => dag.ClusterVertices[vOff + dag.ClusterTriangles[tOff + t * 3 + k]];
+                MeshOptimizerTests.AssertFlatTableFacesShadeStraight(positions, normals, V(0), V(1), V(2));
+            }
+        }
+    }
+
     [Fact]
     public void Build_StreamingSphereAndMultiSectionGrid_MatchGoldenBitExactDigest()
     {
@@ -392,7 +450,12 @@ public sealed class ClusterDagBuilderTests
         var gridDag = ClusterDagBuilder.Build(
             new MeshSource(gPos, [new MeshSourceSection("l", [.. left]), new MeshSourceSection("r", [.. right])]));
 
-        Assert.Equal("548D9640B4452A8F46A691047651B358D3F2A8150D96AF5B9CB8D1E2581122D9", Digest(sphereDag));
-        Assert.Equal("6839943F43D4B031D86663C8491C06EC1C9993446CD076D031BB4D17D51F4083", Digest(gridDag));
+        TestHelpers.AssertBakedDigests(
+            [
+                (14, ["4F111A80908D701BC297ECCEEFD592643D899898E904C666EDEF0D928D79CE84", "6839943F43D4B031D86663C8491C06EC1C9993446CD076D031BB4D17D51F4083"]),
+                (15, ["9E53508D269CFF0093377AC0A3246B515E07BA1A630C9F25E60425056273C2DC", "ACD7046A09D607F35168EBCDFB4A23C01EDF7456239C4733A22F6219C4C74E2D"]),
+            ],
+            Digest(sphereDag),
+            Digest(gridDag));
     }
 }

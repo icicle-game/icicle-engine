@@ -260,7 +260,7 @@ public sealed class DndDockAndShellTests
             Status: _ => { },
             RequestFrame: () => { },
             Menus: new StubMenuController(),
-            Store: store,
+            Store: () => store,
             SaveDelayMs: 30));
 
         try
@@ -349,7 +349,7 @@ public sealed class DndDockAndShellTests
                 Status: _ => gotReceipt = true,
                 RequestFrame: () => { },
                 Menus: new StubMenuController(),
-                Store: new StubLayoutStore { Stored = "not = [valid" }));
+                Store: () => new StubLayoutStore { Stored = "not = [valid" }));
             await dock2.LoadAsync();
             Assert.True(gotReceipt);
             Assert.Null(dock2.Layout);
@@ -358,6 +358,31 @@ public sealed class DndDockAndShellTests
         {
             dock.Dispose();
         }
+    }
+
+    [Fact]
+    public async Task DockViewDebouncedSaveWritesToTheStoreCurrentWhenScheduled()
+    {
+        var first = new StubLayoutStore { NextWrite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var second = new StubLayoutStore();
+        var current = first;
+        using var dock = new DockView(new DockOptions(
+            Panels: MakePanels(out _),
+            Play: () => PlayState.Stopped,
+            Surface: () => null,
+            Rebuild: () => { },
+            Status: _ => { },
+            RequestFrame: () => { },
+            Menus: new StubMenuController(),
+            Store: () => current,
+            SaveDelayMs: 50));
+
+        dock.Apply(new LayoutBase(LayoutBaseKind.Preset, "default"));
+        current = second;
+
+        var saved = await first.NextWrite.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Contains("version = 3", saved, StringComparison.Ordinal);
+        Assert.Equal(0, second.WriteCount);
     }
 
     [Fact]

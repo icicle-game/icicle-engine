@@ -30,6 +30,9 @@ public sealed class RowSet
             app.OnReplaced(own.Clear);
     }
 
+    /// <summary>Bumped on every change made through this set (an App replacement clearing its keys is not counted).</summary>
+    public int Version { get; private set; }
+
     public bool Has(string key) => _named.Contains(key) || OwnKeys().Contains(key);
 
     public bool Set(string key, bool on)
@@ -45,6 +48,7 @@ public sealed class RowSet
             _named.Remove(key);
             OwnKeys().Remove(key);
         }
+        Version++;
         return true;
     }
 
@@ -81,6 +85,7 @@ public sealed class RowSet
             if (inMain) Set(next, true);
             else own.Add(next);
         }
+        Version++;
         return true;
     }
 
@@ -88,6 +93,7 @@ public sealed class RowSet
     {
         _named.Clear();
         foreach (var own in _owned.Values) own.Clear();
+        Version++;
     }
 
     private HashSet<string> OwnKeys()

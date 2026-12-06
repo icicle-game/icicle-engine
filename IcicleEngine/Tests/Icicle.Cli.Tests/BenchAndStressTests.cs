@@ -252,13 +252,13 @@ public sealed class BenchAndStressTests : IDisposable
     }
 
     [Theory]
-    [InlineData("stress-ecs-geometry", "Templates/StressEcsGeometry")]
-    [InlineData("stress-particles", "Templates/StressParticles")]
-    [InlineData("stress-physics", "Templates/StressPhysics")]
-    [InlineData("stress-sprites", "Templates/StressSprites")]
-    [InlineData("stress-gi-lighting", "Templates/StressGiLighting")]
-    [InlineData("stress-ui-animation", "Templates/StressUiAnimation")]
-    public async Task StressTemplateCanBeScaffoldedAndPassesSmokeChecksRun(string slug, string relDir)
+    [InlineData("stress-ecs-geometry")]
+    [InlineData("stress-particles")]
+    [InlineData("stress-physics")]
+    [InlineData("stress-sprites")]
+    [InlineData("stress-gi-lighting")]
+    [InlineData("stress-ui-animation")]
+    public async Task StressTemplateCanBeScaffoldedAndPassesSmokeChecksRun(string slug)
     {
         Assert.Contains(slug, Launch.ProjectTemplates);
 
@@ -268,15 +268,96 @@ public sealed class BenchAndStressTests : IDisposable
         Assert.True(File.Exists(Path.Combine(destDir, "project.icicle")));
         Assert.True(File.Exists(Path.Combine(destDir, "Src", "Game.cs")));
 
-        var projectDir = Path.Combine(RepoRoot(), relDir);
-        var scriptPath = Path.Combine(projectDir, "checks.run");
+        var scriptPath = Path.Combine(destDir, "checks.run");
         Assert.True(File.Exists(scriptPath), $"Missing {scriptPath}");
 
         var (runCode, runOut, runErr) = await ExecAsync(
-            ["run", projectDir, "--script", scriptPath, "--adapter", "software"]);
+            ["run", destDir, "--script", scriptPath, "--adapter", "software"]);
         Assert.True(runCode == 0, $"checks.run failed for {slug} (exit {runCode}):\nOUT: {runOut}\nERR: {runErr}");
         var res = JsonNode.Parse(runOut)!.AsObject();
         Assert.True(res["ok"]!.GetValue<bool>(), $"checks.run ok=false for {slug}: {runOut}");
+    }
+
+    [Theory]
+    [InlineData("hello", "Templates/Hello", "checks.run")]
+    [InlineData("ui-upscale", "Templates/UiUpscale", "checks.run")]
+    [InlineData("virtual-geometry", "Templates/VirtualGeometry", "checks.run")]
+    [InlineData("realtime-gi", "Templates/RealtimeGi", "checks.run")]
+    [InlineData("particles", "Templates/Particles", "checks.run")]
+    [InlineData("crowd", "Templates/Crowd", "checks.run", "--seed", "7", "--shot", "10:start", "--shot", "120:end")]
+    [InlineData("orrery", "Templates/Orrery", "checks.run", "--seed", "7", "--shot", "10:start", "--shot", "120:end")]
+    [InlineData("showcase", "Templates/Showcase", "checks.run", "--seed", "7", "--frames", "120", "--shot", "1:start", "--shot", "120:end")]
+    [InlineData("showcase", "Templates/Showcase", "dance.run", "--seed", "7", "--shot", "30:dance-sway", "--shot", "45:dance-hop")]
+    [InlineData("swarm", "Templates/Swarm", "checks.run", "--seed", "7", "--frames", "120", "--config", "icicle.render={\"width\":320,\"height\":180}", "--shot", "60:gather", "--shot", "90:scatter", "--tolerance", "0.02,0.005")]
+    [InlineData("physics-pile", "Templates/PhysicsPile", "checks.run", "--seed", "7", "--frames", "120", "--config", "icicle.render={\"width\":320,\"height\":180}", "--shot", "1:stacked", "--shot", "120:struck")]
+    public async Task TemplateCanBeScaffoldedAndPassesItsRunScriptAndGoldenImages(string slug, string relDir, string script, params string[] flags)
+    {
+        Assert.Contains(slug, Launch.ProjectTemplates);
+
+        var destDir = Path.Combine(_tempRoot, slug);
+        var (newCode, newOut, _) = await ExecAsync(["new", destDir, "--template", slug]);
+        Assert.True(newCode == 0, $"icicle new --template {slug} failed: {newOut}");
+
+        var scriptPath = Path.Combine(destDir, script);
+        Assert.True(File.Exists(scriptPath), $"Missing {scriptPath}");
+        // Golden Images stay out of scaffolds; a copy keeps mismatch .actual/.diff files out of the repository.
+        string[] golden = [];
+        if (flags.Contains("--shot"))
+        {
+            var goldenDir = Path.Combine(_tempRoot, "golden");
+            Directory.CreateDirectory(goldenDir);
+            foreach (var png in Directory.GetFiles(Path.Combine(RepoRoot(), relDir, "Golden"), "*.png"))
+                File.Copy(png, Path.Combine(goldenDir, Path.GetFileName(png)));
+            golden = ["--golden", goldenDir];
+        }
+
+        var (runCode, runOut, runErr) = await ExecAsync(
+            ["run", destDir, "--script", scriptPath, "--adapter", "software", "--out", Path.Combine(_tempRoot, "out"), .. golden, .. flags]);
+        Assert.True(runCode == 0, $"{script} failed for {slug} (exit {runCode}):\nOUT: {runOut}\nERR: {runErr}");
+        Assert.True(JsonNode.Parse(runOut)!["ok"]!.GetValue<bool>(), $"{script} ok=false for {slug}: {runOut}");
+    }
+
+    [Theory]
+    [InlineData("Templates/StressEcsGeometry", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/StressParticles", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/StressPhysics", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/StressSprites", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/StressGiLighting", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/StressUiAnimation", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/Crowd", "crowd", "crowd.Crowd", "count", 70)]
+    [InlineData("Templates/Orrery", "orrery", "orrery.Orrery", "planets", 7)]
+    [InlineData("Templates/Swarm", "school", "swarm.School", "count", 5000)]
+    [InlineData("Templates/PhysicsPile", "pile", "pile.Pile", "count", 500)]
+    public async Task TemplateReactsToArrowDownSentThroughInputSend(
+        string relDir, string entity, string component, string field, int expected)
+    {
+        var scriptPath = Path.Combine(_tempRoot, "arrow-down.run");
+        await File.WriteAllTextAsync(scriptPath, $$"""
+            format = "icicle.run@1"
+
+            [[steps]]
+            frame = 2
+            call = "input.send"
+
+            [steps.params]
+            events = [{ kind = "key", code = "ArrowDown" }]
+
+            [[steps]]
+            frame = 5
+            call = "world.get_components"
+
+            [steps.params]
+            entity = "{{entity}}"
+            components = ["{{component}}"]
+
+            [steps.expect.components."{{component}}"]
+            {{field}} = {{expected}}
+            """);
+
+        var projectDir = Path.Combine(RepoRoot(), relDir);
+        var (code, stdout, stderr) = await ExecAsync(
+            ["run", projectDir, "--script", scriptPath, "--adapter", "software"]);
+        Assert.True(code == 0, $"{relDir} ignored ArrowDown from input.send (exit {code}):\nOUT: {stdout}\nERR: {stderr}");
     }
 
     [Fact]

@@ -152,15 +152,19 @@ public sealed partial class UndoStack
     private int _era;
     private Task _queue = Task.CompletedTask;
     private bool _stepping;
+    private readonly Action<Action>? _post;
 
+    /// <param name="post">Runs a callback on the frame thread; groups closed after an awaited write are pushed through it.</param>
     public UndoStack(
         Func<IReadOnlyList<JsonObject>, Task<IReadOnlyList<JsonObject>>> apply,
         ISelectionStore selection,
-        UndoStack? files = null)
+        UndoStack? files = null,
+        Action<Action>? post = null)
     {
         _apply = apply ?? throw new ArgumentNullException(nameof(apply));
         _selection = selection ?? throw new ArgumentNullException(nameof(selection));
         _files = files;
+        _post = post;
     }
 
     public bool CanUndo => _undos.Count > 0;
@@ -219,11 +223,10 @@ public sealed partial class UndoStack
             if (began != _era) return;
             if (_stepping)
             {
-                EditorAsync.Track(SerialAsync(() =>
+                EditorAsync.Track(SerialAsync(() => OnFrameThread(() =>
                 {
                     if (began == _era) Push(group);
-                    return Task.CompletedTask;
-                }), "undo.push_gesture");
+                })), "undo.push_gesture");
             }
             else
             {
@@ -252,10 +255,17 @@ public sealed partial class UndoStack
                 if (handleRef is not null) _gestures.Remove(handleRef);
                 if (state != GestureState.Open) return;
                 state = GestureState.Ending;
-                if (last is not null)
-                    _ = last.ContinueWith(_ => Close(), TaskScheduler.Default);
-                else
+                if (last is null)
+                {
                     Close();
+                    return;
+                }
+                // Queued so a step requested after End undoes this group; the group closes on the frame thread.
+                EditorAsync.Track(SerialAsync(async () =>
+                {
+                    await last.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+                    await OnFrameThread(Close);
+                }), "undo.close_gesture");
             },
             cancel: async () =>
             {
@@ -287,7 +297,10 @@ public sealed partial class UndoStack
                     catch (Exception ex)
                     {
                         EditorAsync.ReportIfUnexpected("undo.cancel_revert", ex);
-                        if (began == _era) Push(group);
+                        await OnFrameThread(() =>
+                        {
+                            if (began == _era) Push(group);
+                        });
                     }
                 });
             });
@@ -499,6 +512,30 @@ public sealed partial class UndoStack
             _selection.Set(next);
     }
 
+    // Completes once the action ran, so later queued steps stay behind it.
+    private Task OnFrameThread(Action action)
+    {
+        if (_post is null)
+        {
+            action();
+            return Task.CompletedTask;
+        }
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _post(() =>
+        {
+            try
+            {
+                action();
+                done.SetResult();
+            }
+            catch (Exception ex)
+            {
+                done.SetException(ex);
+            }
+        });
+        return done.Task;
+    }
+
     private Task<T> SerialAsync<T>(Func<Task<T>> run)
     {
         var previous = _queue;
@@ -548,8 +585,9 @@ public sealed partial class UndoStack
             {
                 for (var i = 0; i < newest; i++)
                 {
+                    if (inverse[i]["expect"] is not { } expect) continue;
                     var updated = (JsonObject)target.Ops[i].DeepClone();
-                    updated["expect"] = inverse[i]["expect"]?.DeepClone();
+                    updated["expect"] = expect.DeepClone();
                     target.Ops[i] = updated;
                 }
                 return;
@@ -570,9 +608,12 @@ public sealed partial class UndoStack
         if (!JsonNodeHelpers.TryGetString(existing["op"], out var opA) || opA != "insert") return false;
         if (!JsonNodeHelpers.TryGetString(next["op"], out var opB) || opB != "insert") return false;
         if (!JsonNode.DeepEquals(existing["entity"], next["entity"])) return false;
-        if (existing["expect"] is not JsonObject expA || next["expect"] is not JsonObject expB) return false;
         if (existing["components"] is not JsonObject compA || next["components"] is not JsonObject compB) return false;
-        return SameKeys(compA, compB) && SameKeys(expA, expB);
+        if (!SameKeys(compA, compB)) return false;
+        var expA = existing["expect"];
+        var expB = next["expect"];
+        return (expA is null && expB is null)
+            || (expA is JsonObject a && expB is JsonObject b && SameKeys(a, b));
     }
 
     private static bool SameKeys(JsonObject a, JsonObject b)

@@ -15,6 +15,35 @@ public sealed class NativeHostTests : IDisposable
 {
     private readonly string _tempRoot;
 
+    [Fact]
+    public void NativeGpuDevice_Dispose_FreesDeviceCallbackHandle()
+    {
+        var state = DisposeDeviceOwningCallbackHandle();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(state.IsAlive, "Disposed device left its callback state rooted by a GCHandle.");
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference DisposeDeviceOwningCallbackHandle()
+    {
+        var state = new Icicle.WebGpu.Native.DeviceCallbackState();
+        var device = new Icicle.WebGpu.Native.NativeGpuDevice(
+            handle: 0,
+            adapterHandle: 0,
+            callbackState: state,
+            callbackGcHandle: GCHandle.Alloc(state),
+            queueHandle: 0,
+            timestampPeriod: 1.0,
+            features: [],
+            limits: new GpuLimits(),
+            info: new GpuAdapterInfo(),
+            label: "callback-handle-test");
+        device.Dispose();
+        return new WeakReference(state);
+    }
+
     public NativeHostTests()
     {
         _tempRoot = Path.Combine(Path.GetTempPath(), $"icicle-native-test-{Guid.NewGuid():N}");
@@ -229,7 +258,65 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
-    public async Task NativeStorage_PersistsBase64UrlKeysAtomically()
+    public async Task NativeStorage_KeysDifferingOnlyInEncodedCase_UseFileNamesDistinctIgnoringCase()
+    {
+        var dir = MakeDir("storage-case");
+        var storage = new NativeStorage(dir);
+        await storage.SetAsync("aaa", "1");
+        await storage.SetAsync("aaG", "2");
+
+        var names = Directory.GetFiles(dir).Select(Path.GetFileName).ToArray();
+        Assert.Equal(2, names.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Equal("1", await storage.GetAsync("aaa"));
+        Assert.Equal("2", await storage.GetAsync("aaG"));
+        Assert.Equal(["aaG", "aaa"], await storage.KeysAsync());
+    }
+
+    [Fact]
+    public async Task NativeStorage_FileUnderTheBase64UrlNameEncoding_FailsLookupAndListingNamingTheFile()
+    {
+        var dir = MakeDir("storage-base64url");
+        var storage = new NativeStorage(dir);
+        await storage.SetAsync("slot/new", "n");
+        // "6461.json" (key "da") also reads as the base64url name of valid UTF-8.
+        await storage.SetAsync("da", "d");
+        File.WriteAllText(Path.Combine(dir, "YWFh.json"), "1");
+        File.WriteAllText(Path.Combine(dir, "notes.json"), "{}");
+
+        var get = await Assert.ThrowsAsync<InvalidDataException>(async () => await storage.GetAsync("aaa"));
+        Assert.Contains("YWFh.json", get.Message);
+        var keys = await Assert.ThrowsAsync<InvalidDataException>(async () => await storage.KeysAsync());
+        Assert.Contains("YWFh.json", keys.Message);
+
+        Assert.Equal("d", await storage.GetAsync("da"));
+        Assert.Null(await storage.GetAsync("missing"));
+        File.Delete(Path.Combine(dir, "YWFh.json"));
+        Assert.Equal(["da", "slot/new"], await storage.KeysAsync());
+    }
+
+    [Fact]
+    public async Task NativeStorage_LongKeys_RoundTripAndListByPrefix()
+    {
+        var dir = MakeDir("storage-long");
+        var storage = new NativeStorage(dir);
+        var longA = "slot/" + new string('k', 300);
+        var longB = "slot/" + new string('k', 299) + "K";
+        await storage.SetAsync(longA, "a:1");
+        await storage.SetAsync(longB, "b");
+        await storage.SetAsync("other", "x");
+
+        Assert.Equal("a:1", await storage.GetAsync(longA));
+        Assert.Equal("b", await storage.GetAsync(longB));
+        Assert.Equal([longB, longA], await storage.KeysAsync("slot/"));
+        Assert.All(Directory.GetFiles(dir), f => Assert.True(Path.GetFileName(f).Length <= 80));
+
+        await storage.RemoveAsync(longA);
+        Assert.Null(await storage.GetAsync(longA));
+        Assert.Equal([longB], await storage.KeysAsync("slot/"));
+    }
+
+    [Fact]
+    public async Task NativeStorage_PersistsKeysAtomically()
     {
         var dir = MakeDir("storage");
         var storage = new NativeStorage(dir);
@@ -270,6 +357,32 @@ public sealed class NativeHostTests : IDisposable
         var d3 = await getDevice();
         Assert.NotSame(d1, d3);
         Assert.Equal(2, created);
+    }
+
+    [Fact]
+    public async Task SharedGpuDevice_RecreatesWhenAskedBeforeItsLostCallbackRan()
+    {
+        var lostSources = new List<TaskCompletionSource<GpuDeviceLostInfo>>();
+        Func<Task<IGpuDevice>>? getDevice = null;
+        Task<IGpuDevice>? askedOnLoss = null;
+        var gpu = new FakeGpu(() =>
+        {
+            var tcs = new TaskCompletionSource<GpuDeviceLostInfo>();
+            if (lostSources.Count == 0)
+                _ = tcs.Task.ContinueWith(_ => askedOnLoss = getDevice!(), TaskContinuationOptions.ExecuteSynchronously);
+            lostSources.Add(tcs);
+            return new FakeGpuDevice(tcs.Task);
+        });
+
+        getDevice = SharedGpuDevice.Create(gpu);
+        var d1 = await getDevice();
+
+        lostSources[0].SetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Unknown, "lost"));
+
+        Assert.NotNull(askedOnLoss);
+        Assert.NotSame(d1, await askedOnLoss);
+        Assert.Equal(2, lostSources.Count);
+        Assert.Same(await askedOnLoss, await getDevice());
     }
 
     [Fact]
@@ -341,6 +454,171 @@ public sealed class NativeHostTests : IDisposable
 
         await host.CloseAsync();
         Assert.Equal(["beforeDeviceDestroy", "device.destroy"], shutdownEvents);
+    }
+
+    [Fact]
+    public async Task NativeAppHost_IdleEditModeAppAndEditorStepOnlyOnRequest_AndAGameFrameWakesTheEditor()
+    {
+        var order = new List<string>();
+        Action<double>? scheduled = null;
+        var gamePlugin = new PluginDefinition(
+            "test.game",
+            build: (app, _) => app.AddSystems(
+                CoreSchedules.PostUpdate,
+                [SystemDefinition.Define("test.game_tick", _ => order.Add("game"))]));
+        var editorPlugin = new PluginDefinition(
+            "test.editor",
+            build: (app, _) => app.AddSystems(
+                CoreSchedules.Update,
+                [SystemDefinition.Define("test.editor_tick", _ => order.Add("editor"))]));
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = gamePlugin, Mode = AppMode.Edit },
+            Editor = _ => editorPlugin,
+            RequestFrame = cb => scheduled = cb,
+            WatchCode = false,
+        });
+
+        void RunScheduled(double now)
+        {
+            var tick = scheduled;
+            scheduled = null;
+            tick?.Invoke(now);
+        }
+
+        RunScheduled(16.0);
+        Assert.Equal(["game", "editor"], order);
+        for (var i = 1; i <= 10; i++) RunScheduled(16.0 + i * 16.0);
+        Assert.Null(scheduled);
+        Assert.Equal(2, order.Count);
+
+        await new ProtocolClient(host.Connect("main")).CallAsync("world.spawn_entity", new JsonObject { ["components"] = new JsonObject() });
+        RunScheduled(500.0);
+        Assert.Equal(["game", "editor", "game", "editor"], order);
+        RunScheduled(516.0);
+        Assert.Null(scheduled);
+        Assert.Equal(4, order.Count);
+    }
+
+    [Fact]
+    public async Task NativeAppHost_DisposeAppWaitsForTheStepItsTickIsRunning()
+    {
+        Action<double>? scheduled = null;
+        var hold = false;
+        var disposed = false;
+        var sawDisposedInStep = false;
+        using var inStep = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var gamePlugin = new PluginDefinition(
+            "test.game",
+            build: (app, _) => app.AddSystems(
+                CoreSchedules.Update,
+                [SystemDefinition.Define("test.held_tick", _ =>
+                {
+                    if (!Volatile.Read(ref hold)) return;
+                    inStep.Set();
+                    release.Wait(TimeSpan.FromSeconds(10));
+                    sawDisposedInStep = Volatile.Read(ref disposed);
+                })]),
+            disposeSync: (_, _) => Volatile.Write(ref disposed, true));
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = gamePlugin },
+            Paused = true,
+            RequestFrame = cb => Volatile.Write(ref scheduled, cb),
+            WatchCode = false,
+        });
+        await host.CreateAsync(new CreateAppRequest { AppId = "play" });
+
+        Volatile.Write(ref hold, true);
+        var tick = Task.Run(() => Interlocked.Exchange(ref scheduled, null)!(16.0));
+        Assert.True(inStep.Wait(TimeSpan.FromSeconds(10)));
+
+        var disposing = Task.Run(() => host.DisposeAppAsync("play"));
+        var first = await Task.WhenAny(disposing, Task.Delay(300));
+        Assert.NotSame(disposing, first);
+        Assert.False(Volatile.Read(ref disposed));
+
+        release.Set();
+        await tick.WaitAsync(TimeSpan.FromSeconds(10));
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(sawDisposedInStep);
+        Assert.True(Volatile.Read(ref disposed));
+    }
+
+    [Fact]
+    public async Task NativeAppHost_DisposeAppWaitsForAManualStepRunningOnAnotherThread()
+    {
+        var hold = false;
+        var disposed = false;
+        var sawDisposedInStep = false;
+        using var inStep = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var gamePlugin = new PluginDefinition(
+            "test.game",
+            build: (app, _) => app.AddSystems(
+                CoreSchedules.Update,
+                [SystemDefinition.Define("test.held_tick", _ =>
+                {
+                    if (!Volatile.Read(ref hold)) return;
+                    inStep.Set();
+                    release.Wait(TimeSpan.FromSeconds(10));
+                    sawDisposedInStep = Volatile.Read(ref disposed);
+                })]),
+            disposeSync: (_, _) => Volatile.Write(ref disposed, true));
+
+        await using var host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = gamePlugin },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+        });
+        await host.CreateAsync(new CreateAppRequest { AppId = "play", Paused = true });
+        var play = new ProtocolClient(host.Connect("play"));
+
+        Volatile.Write(ref hold, true);
+        var step = Task.Run(() => play.CallAsync("app.step", new JsonObject()));
+        Assert.True(inStep.Wait(TimeSpan.FromSeconds(10)));
+
+        var disposing = Task.Run(() => host.DisposeAppAsync("play"));
+        var first = await Task.WhenAny(disposing, Task.Delay(300));
+        Assert.NotSame(disposing, first);
+        Assert.False(Volatile.Read(ref disposed));
+
+        release.Set();
+        await step.WaitAsync(TimeSpan.FromSeconds(10));
+        await disposing.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(sawDisposedInStep);
+        Assert.True(Volatile.Read(ref disposed));
+    }
+
+    [Fact]
+    public async Task NativeAppHost_AppsChangedListenerThatWaitsOnAnotherThreadReadingTheHostDoesNotDeadlock()
+    {
+        NativeAppHost? host = null;
+        var otherThreadReadApps = new List<bool>();
+        host = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Launch = new AppLaunchInputs { GamePlugin = MakeCounterPlugin() },
+            Paused = true,
+            RequestFrame = _ => { },
+            WatchCode = false,
+            // Like a desktop host handing the new App list to its window thread and waiting for it.
+            OnAppsChanged = () =>
+            {
+                if (host is not null)
+                    otherThreadReadApps.Add(Task.Run(() => host.Apps()).Wait(TimeSpan.FromSeconds(5)));
+            },
+        });
+        await using var _ = host;
+
+        await host.CreateAsync(new CreateAppRequest { AppId = "play", Paused = true });
+
+        Assert.NotEmpty(otherThreadReadApps);
+        Assert.All(otherThreadReadApps, Assert.True);
     }
 
     [Fact]
@@ -1146,6 +1424,21 @@ public sealed class NativeHostTests : IDisposable
         Assert.Equal("nvim", calls[0].Cmd);
         Assert.True(calls[0].Stay);
         Assert.Equal(["/tmp/a.png", "/tmp/b.png"], picked);
+    }
+
+    [Fact]
+    public async Task FileImporter_UnreadableSource_ReportsOneFailureAndLeavesNoFile()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var proj = CreateCsProject("import-unreadable", "public sealed class Game {}\n");
+
+        // /proc/self/mem exists and opens for reading, but reading offset 0 fails with EIO.
+        var result = await FileImporter.ImportAsync(proj, ["assets"], ["/proc/self/mem"], "assets")
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(result.Imported);
+        Assert.Equal("/proc/self/mem", Assert.Single(result.Failed).Source);
+        Assert.Empty(Directory.GetFiles(Path.Combine(proj, "assets")));
     }
 
     [Fact]

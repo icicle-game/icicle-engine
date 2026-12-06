@@ -3,28 +3,7 @@ using Icicle.Core;
 
 namespace Icicle.Audio;
 
-public readonly record struct AudioAssetEvent(string Event, uint Asset);
-
 public delegate void AudioListenerVisitor(in AudioListenerData listener, ReadOnlySpan<float> matrix, Entity entity);
-
-public delegate void AudioSourceStepVisitor(
-    in AudioSourceData source,
-    (float X, float Y, float Z)? worldPosition,
-    Entity entity,
-    Action<string> setState,
-    Action<float> setTime);
-
-public sealed record AudioStepInputs(
-    float Dt,
-    AudioMixerData Mixer,
-    AssetStore Store,
-    IEnumerable<AudioAssetEvent> AssetEvents,
-    IEnumerable<Entity> AddedSources,
-    IEnumerable<Entity> RemovedSources,
-    Action<AudioListenerVisitor> ForEachListener,
-    Action<AudioSourceStepVisitor> ForEachSource,
-    Action<AudioFinishedEvent> OnFinished,
-    Func<Vector3, AudioBusMultipliers>? ResolveBusMultipliers = null);
 
 public readonly record struct TransientPlayOptions(
     AssetStore Store,
@@ -164,10 +143,37 @@ public sealed class AudioRuntime : IDisposable
 
     private void UploadClip(uint handle, AudioClip clip, int generation)
     {
-        if (_uploadedClips.TryGetValue(handle, out var existing) && existing == generation)
+        var reupload = _uploadedClips.TryGetValue(handle, out var existing);
+        if (reupload && existing == generation)
             return;
         _backend.LoadClip(unchecked((int)handle), clip.Bytes, clip.Format);
         _uploadedClips[handle] = generation;
+        if (reupload) StopVoicesPlaying(handle);
+    }
+
+    // Backend voices keep the clip data they started with, so a re-uploaded clip stops them and the Step restarts them at their current time.
+    private void StopVoicesPlaying(uint handle)
+    {
+        foreach (var v in _entityVoices.Values)
+        {
+            if (!v.PlayingOnBackend || v.ClipHandle != handle) continue;
+            _backend.StopVoice(v.VoiceId);
+            v.PlayingOnBackend = false;
+        }
+        foreach (var v in _transientVoices.Values)
+        {
+            if (!v.StartedOnBackend || v.ClipHandle != handle) continue;
+            _backend.StopVoice(v.VoiceId);
+            v.StartedOnBackend = false;
+        }
+    }
+
+    // A clip with no data that is not still loading failed or was released, so a voice on it can never play.
+    private static string? UnplayableClip(AssetStore store, uint handle, string? clipRef = null)
+    {
+        var info = store.GetInfo(handle);
+        if (info?.State == AssetState.Loading) return null;
+        return $"clip '{clipRef ?? info?.Ref}' is {info?.State.ToWireName() ?? "unknown"}{(info?.Error is { } err ? $" ({err})" : "")}";
     }
 
     private void UnloadClip(uint handle)
@@ -336,6 +342,7 @@ public sealed class AudioRuntime : IDisposable
 
         var mixerCopy = mixer;
         var hasNewlyAdded = newlyAdded.Count > 0;
+        string? unplayable = null;
         if (sources.Any())
         {
             sources.ForEachChunk((chunk, from, to) =>
@@ -378,6 +385,18 @@ public sealed class AudioRuntime : IDisposable
                     }
 
                     var clip = store.GetData<AudioClip>(clipHandle);
+                    if (clip is null && UnplayableClip(store, clipHandle) is { } reason)
+                    {
+                        sWords[sb + SrcStateOff] = (uint)AudioPlayState.Stopped;
+                        sWords[sb + SrcTimeOff] = 0u;
+                        if (voice is { PlayingOnBackend: true })
+                        {
+                            _backend.StopVoice(voice.VoiceId);
+                            voice.PlayingOnBackend = false;
+                        }
+                        unplayable ??= $"AudioSource on entity {e} was stopped: {reason}.";
+                        continue;
+                    }
                     var rawPitch = BitConverter.UInt32BitsToSingle(sWords[sb + SrcPitchOff] ^ SrcPitchMask);
                     var pitch = MathF.Max(0.01f, rawPitch);
                     var loop = (flags & (uint)AudioSourceFlags.Loop) != 0u;
@@ -427,7 +446,7 @@ public sealed class AudioRuntime : IDisposable
                     {
                         if (rec.PlayingOnBackend) _backend.StopVoice(rec.VoiceId);
                         rec.ClipHandle = clipHandle;
-                        rec.PlayingOnBackend = true;
+                        rec.PlayingOnBackend = false;
                         var voiceParams = new AudioVoiceParams(
                             unchecked((int)clipHandle),
                             voiceGain,
@@ -440,6 +459,7 @@ public sealed class AudioRuntime : IDisposable
                             maxDist,
                             rolloff);
                         _backend.PlayVoice(rec.VoiceId, in voiceParams);
+                        rec.PlayingOnBackend = true;
                     }
                     else
                     {
@@ -458,6 +478,7 @@ public sealed class AudioRuntime : IDisposable
             });
         }
 
+        if (unplayable is not null) throw new IcicleError(IcicleErrorCodes.BadState, unplayable);
         StepTransients(dt, in mixerCopy, in busMult, store);
     }
 
@@ -482,13 +503,17 @@ public sealed class AudioRuntime : IDisposable
             var clip = store.GetData<AudioClip>(v.ClipHandle);
             var time = (double)v.Time + (double)dt * v.Pitch;
             v.Time = (float)time;
-            if (clip is null) continue;
+            if (clip is null)
+            {
+                if (UnplayableClip(store, v.ClipHandle, v.ClipRef) is not { } reason) continue;
+                _transientVoices.Remove(id);
+                throw new IcicleError(IcicleErrorCodes.BadState, $"Transient audio voice {id} was removed: {reason}.");
+            }
 
             UploadClip(v.ClipHandle, clip, GenerationOf(store, v.ClipHandle));
             var voiceGain = v.Gain * ComputeEffectiveBusGain(in mixer, in busMult, AudioBuses.Parse(v.Bus));
             if (!v.StartedOnBackend)
             {
-                v.StartedOnBackend = true;
                 var voiceParams = new AudioVoiceParams(
                     unchecked((int)v.ClipHandle),
                     voiceGain,
@@ -497,6 +522,7 @@ public sealed class AudioRuntime : IDisposable
                     MathF.Max(0f, (float)(time - (double)dt * v.Pitch)),
                     Spatial: false);
                 _backend.PlayVoice(id, in voiceParams);
+                v.StartedOnBackend = true;
             }
             else
             {
@@ -517,162 +543,6 @@ public sealed class AudioRuntime : IDisposable
                 }
             }
         }
-    }
-
-    /// <summary>Advances clip residency, active listener pose, Entity AudioSources, and transient voices by one Step.</summary>
-    public void SyncStep(AudioStepInputs inputs)
-    {
-        ArgumentNullException.ThrowIfNull(inputs);
-        var dt = inputs.Dt;
-        var mixer = inputs.Mixer;
-        var store = inputs.Store;
-
-        foreach (var ev in inputs.AssetEvents)
-        {
-            if (ev.Event == "released")
-            {
-                UnloadClip(ev.Asset);
-            }
-            else if (ev.Event == "reloaded")
-            {
-                var clip = store.GetData<AudioClip>(ev.Asset);
-                if (clip is not null)
-                    UploadClip(ev.Asset, clip, GenerationOf(store, ev.Asset));
-            }
-        }
-
-        foreach (var e in inputs.RemovedSources)
-        {
-            if (_entityVoices.Remove(e.Raw, out var voice) && voice.PlayingOnBackend)
-                _backend.StopVoice(voice.VoiceId);
-        }
-
-        HashSet<ulong>? newlyAdded = null;
-        foreach (var e in inputs.AddedSources)
-        {
-            newlyAdded ??= [];
-            newlyAdded.Add(e.Raw);
-        }
-
-        // Deterministic listener selection; IHostAudio applies listener.Gain once at master output.
-        var listener = PickActiveListener(inputs.ForEachListener);
-        if (listener is { } active)
-        {
-            _hadListener = true;
-            _backend.SetListener(new AudioListenerPose(active.Position, active.Forward, active.Up, active.Gain));
-        }
-        else if (_hadListener)
-        {
-            _hadListener = false;
-            _backend.SetListener(in DefaultPose);
-        }
-
-        var listenerPos = listener is { } l
-            ? new Vector3(l.Position.X, l.Position.Y, l.Position.Z)
-            : Vector3.Zero;
-        var busMult = inputs.ResolveBusMultipliers?.Invoke(listenerPos);
-
-        float EffectiveBusGain(string bus)
-        {
-            var baseGain = (double)AudioMath.BusGainOf(in mixer, bus);
-            if (busMult is not { } m) return (float)baseGain;
-            var factor = (double)m.Master * (bus == AudioBuses.Master ? 1.0 : m.GainOf(bus));
-            return (float)(baseGain * factor);
-        }
-
-        inputs.ForEachSource((in src, worldPos, e, setState, setTime) =>
-        {
-            var state = src.State;
-            if (newlyAdded is not null &&
-                newlyAdded.Contains(e.Raw) &&
-                (src.Flags & (uint)AudioSourceFlags.Autoplay) != 0u &&
-                state == "stopped" &&
-                src.Clip != 0u)
-            {
-                state = "playing";
-                setState(state);
-            }
-
-            _entityVoices.TryGetValue(e.Raw, out var voice);
-            if (state != "playing" || src.Clip == 0u)
-            {
-                if (voice is { PlayingOnBackend: true })
-                {
-                    _backend.StopVoice(voice.VoiceId);
-                    voice.PlayingOnBackend = false;
-                }
-                return;
-            }
-
-            var clip = store.GetData<AudioClip>(src.Clip);
-            var pitch = MathF.Max(0.01f, src.Pitch);
-            var loop = (src.Flags & (uint)AudioSourceFlags.Loop) != 0u;
-            var spatial = (src.Flags & (uint)AudioSourceFlags.Spatial) != 0u;
-            var muted = (src.Flags & (uint)AudioSourceFlags.Muted) != 0u;
-
-            var time = (double)src.Time + (double)dt * pitch;
-            if (clip is not null && clip.Duration > 0.0)
-            {
-                if (loop)
-                {
-                    time %= clip.Duration;
-                }
-                else if (time >= clip.Duration)
-                {
-                    setState("stopped");
-                    setTime(0f);
-                    inputs.OnFinished(new AudioFinishedEvent(e, src.Clip));
-                    if (voice is { PlayingOnBackend: true })
-                    {
-                        _backend.StopVoice(voice.VoiceId);
-                        voice.PlayingOnBackend = false;
-                    }
-                    return;
-                }
-            }
-            var timeF = (float)time;
-            setTime(timeF);
-
-            if (clip is null) return;
-            UploadClip(src.Clip, clip, GenerationOf(store, src.Clip));
-            var voiceGain = muted ? 0f : src.Gain * EffectiveBusGain(src.Bus);
-            var pos = spatial ? worldPos : null;
-
-            var rec = EnsureEntityVoice(e);
-            if (!rec.PlayingOnBackend || rec.ClipHandle != src.Clip)
-            {
-                if (rec.PlayingOnBackend) _backend.StopVoice(rec.VoiceId);
-                rec.ClipHandle = src.Clip;
-                rec.PlayingOnBackend = true;
-                var voiceParams = new AudioVoiceParams(
-                    unchecked((int)src.Clip),
-                    voiceGain,
-                    pitch,
-                    loop,
-                    MathF.Max(0f, (float)(time - (double)dt * pitch)),
-                    spatial,
-                    pos,
-                    src.RefDistance,
-                    src.MaxDistance,
-                    src.Rolloff);
-                _backend.PlayVoice(rec.VoiceId, in voiceParams);
-            }
-            else
-            {
-                var voiceUpdate = new AudioVoiceUpdate(
-                    voiceGain,
-                    pitch,
-                    loop,
-                    spatial,
-                    pos,
-                    src.RefDistance,
-                    src.MaxDistance,
-                    src.Rolloff);
-                _backend.UpdateVoice(rec.VoiceId, in voiceUpdate);
-            }
-        });
-
-        StepTransients(dt, in mixer, in busMult, store);
     }
 
     /// <summary>Starts a transient one-shot audition voice on the Host backend.</summary>

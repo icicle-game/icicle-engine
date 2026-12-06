@@ -24,6 +24,8 @@ public sealed class BrowserHost : IHost, IDisposable
     private readonly bool _canBlockOnThread;
     private readonly Dictionary<string, BrowserPresentationTarget> _targets = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IPresentationTarget> _interfaceTargets = new(StringComparer.Ordinal);
+    // Called when queued input or a canvas resize needs the App to draw a frame.
+    private readonly Action? _frameRequested;
     private readonly bool _ownsInput;
     private readonly bool _ownsAudio;
     private bool _disposed;
@@ -37,7 +39,8 @@ public sealed class BrowserHost : IHost, IDisposable
         BrowserStorage? storage = null,
         bool enableAudio = true,
         bool? managedThreads = null,
-        bool? canBlockOnThread = null)
+        bool? canBlockOnThread = null,
+        Action? frameRequested = null)
     {
         ArgumentNullException.ThrowIfNull(bridge);
         _bridge = bridge;
@@ -46,6 +49,7 @@ public sealed class BrowserHost : IHost, IDisposable
         _canBlockOnThread = canBlockOnThread ?? ResolveCanBlockOnThread(OperatingSystem.IsBrowser(), _env.IsWorker);
         Files = files;
         AssignIds = assignIds;
+        _frameRequested = frameRequested;
 
         if (input is not null)
         {
@@ -53,7 +57,7 @@ public sealed class BrowserHost : IHost, IDisposable
         }
         else
         {
-            BrowserInput = new BrowserInput(bridge);
+            BrowserInput = new BrowserInput(bridge, frameRequested);
             _ownsInput = true;
         }
 
@@ -137,7 +141,7 @@ public sealed class BrowserHost : IHost, IDisposable
         DetachWindow(windowId);
         var metrics = _bridge.CanvasAttach(windowId, selectorOrId, syncDevicePixelRatio);
         var format = Gpu?.GetPreferredCanvasFormat() ?? GpuTextureFormat.Bgra8Unorm;
-        var target = new BrowserPresentationTarget(_bridge, windowId, metrics, format);
+        var target = new BrowserPresentationTarget(_bridge, windowId, metrics, format) { Resized = _frameRequested };
         _targets[windowId] = target;
         _interfaceTargets[windowId] = target;
         if (attachInput) BrowserInput.AttachWindow(windowId, selectorOrId);
@@ -151,6 +155,23 @@ public sealed class BrowserHost : IHost, IDisposable
         _interfaceTargets.Remove(windowId);
         target.Dispose();
         return true;
+    }
+
+    /// <summary>
+    /// Hands every attached window and its input to <paramref name="next"/> without touching the browser-side
+    /// attachment, which is keyed only by window id; disposing this host afterwards leaves them attached.
+    /// </summary>
+    internal void TransferWindowsTo(BrowserHost next)
+    {
+        foreach (var (windowId, target) in _targets)
+        {
+            target.Resized = next._frameRequested;
+            next._targets[windowId] = target;
+            next._interfaceTargets[windowId] = target;
+        }
+        _targets.Clear();
+        _interfaceTargets.Clear();
+        BrowserInput.TransferWindowsTo(next.BrowserInput);
     }
 
     /// <summary>Encodes 8-bit RGBA pixels to PNG via <c>OffscreenCanvas</c> 2D and writes them via <see cref="Files"/>.</summary>

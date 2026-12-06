@@ -121,7 +121,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AppInfo => InspectionMethodDefinition.DefineSync(
         "app.info",
-        "Returns metadata, mode, host, executor, thread count, pause state, frame, and elapsed time of this App.",
+        "Returns metadata, mode, host, executor, thread count, pause state, frame, and elapsed time of this App. frame and time are the simulation clock: Edit Mode Steps do not advance them.",
         InspectionEffect.Read,
         Empty,
         Open,
@@ -175,7 +175,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition AppStep => InspectionMethodDefinition.DefineSync(
         "app.step",
-        "Manually steps the App by one or more frames (requires paused Driver if a Driver is attached).",
+        "Manually steps the App by one or more frames (requires paused Driver if a Driver is attached). The returned frame and time are the simulation clock, which Edit Mode Steps do not advance.",
         InspectionEffect.Control,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
         {
@@ -1728,7 +1728,7 @@ public static class CoreInspectionMethods
 
     private static InspectionMethodDefinition ScenePasteComponents => InspectionMethodDefinition.DefineSync(
         "scene.paste_components",
-        "Atomically pastes a Component Snippet onto one or more target Entities.",
+        "Atomically pastes a Component Snippet onto one or more target Entities and returns inverse ops for undo/redo.",
         InspectionEffect.Write,
         JsonSchemaValidator.ObjectSchema(
             new Dictionary<string, JsonObject>
@@ -1750,6 +1750,7 @@ public static class CoreInspectionMethods
             {
                 ["components"] = JsonUtil.StringArray(pasted.Components),
                 ["unresolved"] = JsonUtil.StringArray(pasted.Unresolved),
+                ["inverse"] = pasted.Inverse,
                 ["cursor"] = ChangeFeed.For(ctx.App.World).Cursor,
             };
         });

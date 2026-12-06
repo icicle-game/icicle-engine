@@ -377,18 +377,6 @@ function resolveComputePipelineDescriptor(raw) {
   };
 }
 
-function resolveTimestampWrites(ts) {
-  if (!ts) return undefined;
-  const out = { querySet: getGpu(ts.querySet) };
-  if (ts.beginningOfPassWriteIndex !== undefined && ts.beginningOfPassWriteIndex !== null) {
-    out.beginningOfPassWriteIndex = ts.beginningOfPassWriteIndex;
-  }
-  if (ts.endOfPassWriteIndex !== undefined && ts.endOfPassWriteIndex !== null) {
-    out.endOfPassWriteIndex = ts.endOfPassWriteIndex;
-  }
-  return out;
-}
-
 function resolveTexelCopyTexture(info) {
   return {
     texture: getGpu(info.texture),
@@ -708,62 +696,86 @@ export function gpuDeviceCreateCommandEncoder(deviceHandle, label) {
   return allocGpu(getGpu(deviceHandle).createCommandEncoder(label ? { label } : undefined));
 }
 
-function beginRenderPassRaw(encHandle, descJson) {
-  const raw = JSON.parse(descJson);
-  const colorAttachments = raw.colorAttachments.map((a) => {
-    if (!a || !a.view) return null;
-    const out = {
-      view: getGpu(a.view),
-      loadOp: a.loadOp,
-      storeOp: a.storeOp,
-    };
-    if (a.resolveTarget) out.resolveTarget = getGpu(a.resolveTarget);
-    if (a.depthSlice !== undefined && a.depthSlice !== null) out.depthSlice = a.depthSlice;
-    if (a.clearValue) out.clearValue = a.clearValue;
-    return out;
-  });
-  const desc = { label: raw.label ?? "", colorAttachments };
-  if (raw.depthStencilAttachment) {
-    const ds = raw.depthStencilAttachment;
-    const out = { view: getGpu(ds.view) };
-    if (ds.depthClearValue !== undefined && ds.depthClearValue !== null) out.depthClearValue = ds.depthClearValue;
-    if (ds.depthLoadOp) out.depthLoadOp = ds.depthLoadOp;
-    if (ds.depthStoreOp) out.depthStoreOp = ds.depthStoreOp;
-    if (ds.depthReadOnly) out.depthReadOnly = true;
-    if (ds.stencilClearValue !== undefined) out.stencilClearValue = ds.stencilClearValue;
-    if (ds.stencilLoadOp) out.stencilLoadOp = ds.stencilLoadOp;
-    if (ds.stencilStoreOp) out.stencilStoreOp = ds.stencilStoreOp;
-    if (ds.stencilReadOnly) out.stencilReadOnly = true;
+// Binary pass descriptor layout written by BrowserCommandStream.WriteBeginRenderPass / WriteBeginComputePass.
+const LOAD_OPS = [undefined, "clear", "load"];
+const STORE_OPS = [undefined, "store", "discard"];
+const COLOR_ATTACHMENT_BYTES = 51;
+const DEPTH_STENCIL_BYTES = 17;
+const TIMESTAMP_WRITES_BYTES = 21;
+
+function readTimestampWrites(view, dv, pos) {
+  if (!view[pos]) return undefined;
+  const out = { querySet: getGpu(dv.getInt32(pos + 1, true)) };
+  const begin = dv.getFloat64(pos + 5, true);
+  const end = dv.getFloat64(pos + 13, true);
+  if (begin >= 0) out.beginningOfPassWriteIndex = begin;
+  if (end >= 0) out.endOfPassWriteIndex = end;
+  return out;
+}
+
+// Returns the position after the descriptor; stores the pass in localPasses.
+function replayBeginRenderPass(view, dv, pos, localPasses) {
+  const slot = dv.getInt32(pos, true); pos += 4;
+  const enc = dv.getInt32(pos, true); pos += 4;
+  const slen = dv.getInt32(pos, true); pos += 4;
+  const label = decodeUtf8Slice(view, pos, slen); pos += slen;
+  const count = dv.getInt32(pos, true); pos += 4;
+  const colorAttachments = new Array(count);
+  for (let i = 0; i < count; i++, pos += COLOR_ATTACHMENT_BYTES) {
+    const v = dv.getInt32(pos, true);
+    if (v === 0) { colorAttachments[i] = null; continue; }
+    const out = { view: getGpu(v), loadOp: LOAD_OPS[view[pos + 16]], storeOp: STORE_OPS[view[pos + 17]] };
+    const resolve = dv.getInt32(pos + 4, true);
+    if (resolve !== 0) out.resolveTarget = getGpu(resolve);
+    const depthSlice = dv.getFloat64(pos + 8, true);
+    if (depthSlice >= 0) out.depthSlice = depthSlice;
+    if (view[pos + 18]) {
+      out.clearValue = {
+        r: dv.getFloat64(pos + 19, true),
+        g: dv.getFloat64(pos + 27, true),
+        b: dv.getFloat64(pos + 35, true),
+        a: dv.getFloat64(pos + 43, true),
+      };
+    }
+    colorAttachments[i] = out;
+  }
+  const desc = { label, colorAttachments };
+  const flags = view[pos];
+  if (flags & 1) {
+    const out = { view: getGpu(dv.getInt32(pos + 1, true)) };
+    if (flags & 2) out.depthClearValue = dv.getFloat32(pos + 5, true);
+    if (view[pos + 9]) out.depthLoadOp = LOAD_OPS[view[pos + 9]];
+    if (view[pos + 10]) out.depthStoreOp = STORE_OPS[view[pos + 10]];
+    if (flags & 4) out.depthReadOnly = true;
+    out.stencilClearValue = dv.getUint32(pos + 11, true);
+    if (view[pos + 15]) out.stencilLoadOp = LOAD_OPS[view[pos + 15]];
+    if (view[pos + 16]) out.stencilStoreOp = STORE_OPS[view[pos + 16]];
+    if (flags & 8) out.stencilReadOnly = true;
     desc.depthStencilAttachment = out;
   }
-  if (raw.occlusionQuerySet) desc.occlusionQuerySet = getGpu(raw.occlusionQuerySet);
-  const ts = resolveTimestampWrites(raw.timestampWrites);
+  pos += DEPTH_STENCIL_BYTES;
+  const occlusion = dv.getInt32(pos, true); pos += 4;
+  if (occlusion !== 0) desc.occlusionQuerySet = getGpu(occlusion);
+  const ts = readTimestampWrites(view, dv, pos); pos += TIMESTAMP_WRITES_BYTES;
   if (ts) desc.timestampWrites = ts;
-  return getGpu(encHandle).beginRenderPass(desc);
+  localPasses[-slot - 1] = getGpu(enc).beginRenderPass(desc);
+  return pos;
 }
 
-export function gpuEncoderBeginRenderPass(encHandle, descJson) {
-  return allocGpu(beginRenderPassRaw(encHandle, descJson));
-}
-
-function beginComputePassRaw(encHandle, descJson) {
-  const raw = descJson ? JSON.parse(descJson) : {};
+function replayBeginComputePass(view, dv, pos, localPasses) {
+  const slot = dv.getInt32(pos, true); pos += 4;
+  const enc = dv.getInt32(pos, true); pos += 4;
+  const slen = dv.getInt32(pos, true); pos += 4;
+  const label = decodeUtf8Slice(view, pos, slen); pos += slen;
   const desc = {};
-  if (raw.label) desc.label = raw.label;
-  const ts = resolveTimestampWrites(raw.timestampWrites);
+  if (label) desc.label = label;
+  const ts = readTimestampWrites(view, dv, pos); pos += TIMESTAMP_WRITES_BYTES;
   if (ts) desc.timestampWrites = ts;
-  return getGpu(encHandle).beginComputePass(desc);
+  localPasses[-slot - 1] = getGpu(enc).beginComputePass(desc);
+  return pos;
 }
 
-export function gpuEncoderBeginComputePass(encHandle, descJson) {
-  return allocGpu(beginComputePassRaw(encHandle, descJson));
-}
-
-export function gpuEncoderCopyBufferToBuffer(encHandle, src, srcOff, dst, dstOff, size) {
-  getGpu(encHandle).copyBufferToBuffer(getGpu(src), srcOff, getGpu(dst), dstOff, size);
-}
-
-export function gpuEncoderCopyBufferToTexture(encHandle, descJson) {
+function gpuEncoderCopyBufferToTexture(encHandle, descJson) {
   const raw = JSON.parse(descJson);
   getGpu(encHandle).copyBufferToTexture(
     resolveTexelCopyBuffer(raw.source),
@@ -772,7 +784,7 @@ export function gpuEncoderCopyBufferToTexture(encHandle, descJson) {
   );
 }
 
-export function gpuEncoderCopyTextureToBuffer(encHandle, descJson) {
+function gpuEncoderCopyTextureToBuffer(encHandle, descJson) {
   const raw = JSON.parse(descJson);
   getGpu(encHandle).copyTextureToBuffer(
     resolveTexelCopyTexture(raw.source),
@@ -781,7 +793,7 @@ export function gpuEncoderCopyTextureToBuffer(encHandle, descJson) {
   );
 }
 
-export function gpuEncoderCopyTextureToTexture(encHandle, descJson) {
+function gpuEncoderCopyTextureToTexture(encHandle, descJson) {
   const raw = JSON.parse(descJson);
   getGpu(encHandle).copyTextureToTexture(
     resolveTexelCopyTexture(raw.source),
@@ -790,35 +802,8 @@ export function gpuEncoderCopyTextureToTexture(encHandle, descJson) {
   );
 }
 
-export function gpuEncoderClearBuffer(encHandle, buf, offset, size) {
-  const enc = getGpu(encHandle);
-  if (size < 0) enc.clearBuffer(getGpu(buf), offset);
-  else enc.clearBuffer(getGpu(buf), offset, size);
-}
-
-export function gpuEncoderResolveQuerySet(encHandle, qs, first, count, dst, dstOff) {
-  getGpu(encHandle).resolveQuerySet(getGpu(qs), first, count, getGpu(dst), dstOff);
-}
-
-export function gpuEncoderPushDebugGroup(encHandle, label) {
-  getGpu(encHandle).pushDebugGroup(label);
-}
-
-export function gpuEncoderPopDebugGroup(encHandle) {
-  getGpu(encHandle).popDebugGroup();
-}
-
-export function gpuEncoderInsertDebugMarker(encHandle, label) {
-  getGpu(encHandle).insertDebugMarker(label);
-}
-
 export function gpuEncoderFinish(encHandle, label) {
   return allocGpu(getGpu(encHandle).finish(label ? { label } : undefined));
-}
-
-// Shared encoder calls for RenderPass, ComputePass, and RenderBundleEncoder.
-export function gpuPassSetPipeline(passHandle, pipelineHandle) {
-  getGpu(passHandle).setPipeline(getGpu(pipelineHandle));
 }
 
 let replayDynOffsets = new Uint32Array(16);
@@ -829,147 +814,6 @@ function ensureReplayDynOffsets(count) {
   while (next < count) next *= 2;
   replayDynOffsets = new Uint32Array(next);
   return replayDynOffsets;
-}
-
-export function gpuPassSetBindGroup(passHandle, index, bgHandle, dynamicOffsets) {
-  const pass = getGpu(passHandle);
-  const bg = getGpu(bgHandle);
-  if (!dynamicOffsets) {
-    pass.setBindGroup(index, bg);
-    return;
-  }
-  if (typeof dynamicOffsets._unsafe_create_view === "function" || dynamicOffsets instanceof Uint8Array) {
-    const view = asByteView(dynamicOffsets);
-    const count = view.byteLength >>> 2;
-    if (count === 0) {
-      pass.setBindGroup(index, bg);
-    } else if ((view.byteOffset & 3) === 0 && view.buffer instanceof ArrayBuffer) {
-      pass.setBindGroup(index, bg, new Uint32Array(view.buffer, view.byteOffset, count));
-    } else {
-      const dst = ensureReplayDynOffsets(count);
-      const dv = new DataView(view.buffer, view.byteOffset, view.byteLength);
-      for (let i = 0; i < count; i++) dst[i] = dv.getUint32(i * 4, true);
-      pass.setBindGroup(index, bg, dst.subarray(0, count));
-    }
-    return;
-  }
-  if (dynamicOffsets.length > 0) {
-    pass.setBindGroup(index, bg, new Uint32Array(dynamicOffsets));
-  } else {
-    pass.setBindGroup(index, bg);
-  }
-}
-
-export function gpuPassSetVertexBuffer(passHandle, slot, bufHandle, offset, size) {
-  const pass = getGpu(passHandle);
-  if (size < 0) pass.setVertexBuffer(slot, getGpu(bufHandle), offset);
-  else pass.setVertexBuffer(slot, getGpu(bufHandle), offset, size);
-}
-
-export function gpuPassSetIndexBuffer(passHandle, bufHandle, format, offset, size) {
-  const pass = getGpu(passHandle);
-  if (size < 0) pass.setIndexBuffer(getGpu(bufHandle), format, offset);
-  else pass.setIndexBuffer(getGpu(bufHandle), format, offset, size);
-}
-
-export function gpuRpSetViewport(passHandle, x, y, w, h, minD, maxD) {
-  getGpu(passHandle).setViewport(x, y, w, h, minD, maxD);
-}
-
-export function gpuRpSetScissorRect(passHandle, x, y, w, h) {
-  getGpu(passHandle).setScissorRect(x, y, w, h);
-}
-
-export function gpuRpSetBlendConstant(passHandle, r, g, b, a) {
-  getGpu(passHandle).setBlendConstant({ r, g, b, a });
-}
-
-export function gpuRpSetStencilReference(passHandle, reference) {
-  getGpu(passHandle).setStencilReference(reference >>> 0);
-}
-
-export function gpuPassDraw(passHandle, vertexCount, instanceCount, firstVertex, firstInstance) {
-  getGpu(passHandle).draw(vertexCount >>> 0, instanceCount >>> 0, firstVertex >>> 0, firstInstance >>> 0);
-}
-
-export function gpuPassDrawIndexed(passHandle, indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
-  getGpu(passHandle).drawIndexed(
-    indexCount >>> 0,
-    instanceCount >>> 0,
-    firstIndex >>> 0,
-    baseVertex | 0,
-    firstInstance >>> 0,
-  );
-}
-
-export function gpuRpDrawIndirect(passHandle, bufHandle, offset) {
-  getGpu(passHandle).drawIndirect(getGpu(bufHandle), offset);
-}
-
-export function gpuRpDrawIndexedIndirect(passHandle, bufHandle, offset) {
-  getGpu(passHandle).drawIndexedIndirect(getGpu(bufHandle), offset);
-}
-
-export function gpuRpMultiDrawIndirect(passHandle, bufHandle, offset, maxCount, countBufHandle, countOffset) {
-  const pass = getGpu(passHandle);
-  const buf = getGpu(bufHandle);
-  if (typeof pass.multiDrawIndirect === "function") {
-    if (countBufHandle) {
-      pass.multiDrawIndirect(buf, offset, maxCount >>> 0, getGpu(countBufHandle), countOffset);
-    } else {
-      pass.multiDrawIndirect(buf, offset, maxCount >>> 0);
-    }
-    return;
-  }
-  if (countBufHandle) {
-    throw new Error("multiDrawIndirect with a drawCountBuffer is not supported by this browser WebGPU implementation.");
-  }
-  for (let i = 0; i < (maxCount >>> 0); i++) {
-    pass.drawIndirect(buf, offset + i * 16);
-  }
-}
-
-export function gpuRpMultiDrawIndexedIndirect(passHandle, bufHandle, offset, maxCount, countBufHandle, countOffset) {
-  const pass = getGpu(passHandle);
-  const buf = getGpu(bufHandle);
-  if (typeof pass.multiDrawIndexedIndirect === "function") {
-    if (countBufHandle) {
-      pass.multiDrawIndexedIndirect(buf, offset, maxCount >>> 0, getGpu(countBufHandle), countOffset);
-    } else {
-      pass.multiDrawIndexedIndirect(buf, offset, maxCount >>> 0);
-    }
-    return;
-  }
-  if (countBufHandle) {
-    throw new Error("multiDrawIndexedIndirect with a drawCountBuffer is not supported by this browser WebGPU implementation.");
-  }
-  for (let i = 0; i < (maxCount >>> 0); i++) {
-    pass.drawIndexedIndirect(buf, offset + i * 20);
-  }
-}
-
-export function gpuRpExecuteBundles(passHandle, bundleHandles) {
-  getGpu(passHandle).executeBundles(Array.from(bundleHandles, (h) => getGpu(h)));
-}
-
-export function gpuRpBeginOcclusionQuery(passHandle, queryIndex) {
-  getGpu(passHandle).beginOcclusionQuery(queryIndex >>> 0);
-}
-
-export function gpuRpEndOcclusionQuery(passHandle) {
-  getGpu(passHandle).endOcclusionQuery();
-}
-
-export function gpuCpDispatch(passHandle, x, y, z) {
-  getGpu(passHandle).dispatchWorkgroups(x >>> 0, y >>> 0, z >>> 0);
-}
-
-export function gpuCpDispatchIndirect(passHandle, bufHandle, offset) {
-  getGpu(passHandle).dispatchWorkgroupsIndirect(getGpu(bufHandle), offset);
-}
-
-export function gpuPassEnd(passHandle) {
-  getGpu(passHandle).end();
 }
 
 function replayMultiDraw(pass, isIndexed, bufHandle, offset, maxCount, countBufHandle, countOffset) {
@@ -1011,22 +855,12 @@ export function gpuReplayCommands(commands) {
   while (pos < len) {
     const op = view[pos++];
     switch (op) {
-      case 1: { // BeginRenderPass
-        const slot = dv.getInt32(pos, true); pos += 4;
-        const enc = dv.getInt32(pos, true); pos += 4;
-        const slen = dv.getInt32(pos, true); pos += 4;
-        const json = decodeUtf8Slice(view, pos, slen); pos += slen;
-        localPasses[-slot - 1] = beginRenderPassRaw(enc, json);
+      case 1: // BeginRenderPass
+        pos = replayBeginRenderPass(view, dv, pos, localPasses);
         break;
-      }
-      case 2: { // BeginComputePass
-        const slot = dv.getInt32(pos, true); pos += 4;
-        const enc = dv.getInt32(pos, true); pos += 4;
-        const slen = dv.getInt32(pos, true); pos += 4;
-        const json = decodeUtf8Slice(view, pos, slen); pos += slen;
-        localPasses[-slot - 1] = beginComputePassRaw(enc, json);
+      case 2: // BeginComputePass
+        pos = replayBeginComputePass(view, dv, pos, localPasses);
         break;
-      }
       case 3: { // SetPipeline
         const pass = resolveTarget(dv.getInt32(pos, true)); pos += 4;
         const pipe = getGpu(dv.getInt32(pos, true)); pos += 4;
@@ -1735,6 +1569,8 @@ export function inputAttach(windowId, selectorOrId) {
   const gamepads = createGamepadDiffTracker();
   let flushScheduled = false;
   let disposed = false;
+  // Tells .NET that input is waiting, so an App that steps on demand asks for a frame.
+  let onReady = null;
   let composing = false;
   let imeOn = false;
   let pasteKey = false;
@@ -1774,18 +1610,20 @@ export function inputAttach(windowId, selectorOrId) {
     }
     const changed = gamepads.diff(windowId, snapshots);
     if (changed.length > 0) pending.push(...changed);
+    return changed.length > 0;
   };
 
   const ensureFlush = () => {
     if (disposed || flushScheduled) return;
     flushScheduled = true;
-    scheduleFlush(flush);
+    scheduleFlush(() => flushPending(true));
   };
 
-  const flush = () => {
+  // A drain takes the gamepad changes it polls itself; only a frame-driven poll wakes .NET.
+  const flushPending = (fromFrame) => {
     flushScheduled = false;
     if (disposed) return;
-    pollGamepads();
+    if (pollGamepads() && fromFrame) onReady?.();
     if (pending.length > 0) {
       readyInputEvents.push(...pending.splice(0, pending.length));
     }
@@ -1796,6 +1634,7 @@ export function inputAttach(windowId, selectorOrId) {
 
   const send = (ev) => {
     if (disposed) return;
+    if (pending.length === 0) onReady?.();
     pending.push(ev);
     ensureFlush();
   };
@@ -2061,17 +1900,17 @@ export function inputAttach(windowId, selectorOrId) {
       send({ kind: "focus", window: windowId, focused: false });
     });
     listen(view, "gamepadconnected", () => {
-      pollGamepads();
+      if (pollGamepads()) onReady?.();
       if (pending.length > 0 || gamepads.hasConnected()) ensureFlush();
     });
     listen(view, "gamepaddisconnected", () => {
-      pollGamepads();
+      if (pollGamepads()) onReady?.();
       if (pending.length > 0) ensureFlush();
     });
   }
 
   inputWindows.set(windowId, {
-    flush,
+    flush: () => flushPending(false),
     applyImeState,
     dispatchForwarded(e) {
       switch (e.type) {
@@ -2090,11 +1929,15 @@ export function inputAttach(windowId, selectorOrId) {
       if (canvas.style) canvas.style.cursor = cursor;
     },
     setPointerLock,
+    setReadyCallback(callback) {
+      onReady = typeof callback === "function" ? callback : null;
+    },
     dispose() {
       if (disposed) return;
       setPointerLock(false);
       disposed = true;
       pending.length = 0;
+      onReady = null;
       for (const cleanup of cleanups.splice(0)) cleanup();
       textarea?.remove();
       textarea = null;
@@ -2107,6 +1950,10 @@ export function inputDetach(windowId) {
   if (!handle) return;
   inputWindows.delete(windowId);
   handle.dispose();
+}
+
+export function inputSetReadyCallback(windowId, callback) {
+  inputWindows.get(windowId)?.setReadyCallback(callback);
 }
 
 export function inputDrainJson() {
@@ -2577,67 +2424,91 @@ export function audioDispose(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Storage Bridge (localStorage with "icicle.save:" prefix + Map fallback)
+// Storage Bridge (localStorage with "icicle.save:" prefix; failures reject to the caller)
+// A Dedicated Worker has no localStorage: it posts "icicle:storage" requests to the page, which answers
+// them from its own localStorage via serveWorkerStorage.
 // ---------------------------------------------------------------------------
 
-const fallbackStorage = new Map();
+const storageInWorker =
+  typeof globalThis.WorkerGlobalScope === "function" && globalThis instanceof globalThis.WorkerGlobalScope;
+let storageReplies = null;
+let nextStorageRequest = 1;
 
-function tryLocalStorage() {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
+function storageLocal(op, key, value) {
+  const ls = globalThis.localStorage;
+  if (!ls) throw new Error("localStorage is unavailable");
+  switch (op) {
+    case "get":
+      return ls.getItem(`${STORAGE_PREFIX}${key}`);
+    case "set":
+      ls.setItem(`${STORAGE_PREFIX}${key}`, value);
+      return null;
+    case "remove":
+      ls.removeItem(`${STORAGE_PREFIX}${key}`);
+      return null;
+    case "keys": {
+      const fullPrefix = `${STORAGE_PREFIX}${key}`;
+      const out = [];
+      for (let i = 0; i < ls.length; i++) {
+        const k = ls.key(i);
+        if (k && k.startsWith(fullPrefix)) out.push(k.slice(STORAGE_PREFIX.length));
+      }
+      return JSON.stringify(out.sort());
+    }
   }
+  throw new Error(`Unknown storage operation "${op}".`);
+}
+
+function storageCall(op, key, value) {
+  if (!storageInWorker) return new Promise((resolve) => resolve(storageLocal(op, key, value)));
+  if (!storageReplies) {
+    storageReplies = new Map();
+    globalThis.addEventListener("message", (ev) => {
+      const data = ev?.data;
+      if (data?.type !== "icicle:storage-result") return;
+      const pending = storageReplies.get(data.id);
+      if (!pending) return;
+      storageReplies.delete(data.id);
+      if (data.ok) pending.resolve(data.value);
+      else pending.reject(new Error(data.error));
+    });
+  }
+  const id = nextStorageRequest++;
+  return new Promise((resolve, reject) => {
+    storageReplies.set(id, { resolve, reject });
+    globalThis.postMessage({ type: "icicle:storage", id, op, key, value });
+  });
 }
 
 export function storageGet(key) {
-  const ls = tryLocalStorage();
-  if (ls) {
-    try {
-      const v = ls.getItem(`${STORAGE_PREFIX}${key}`);
-      if (v !== null) return v;
-      return fallbackStorage.get(key) ?? null;
-    } catch {}
-  }
-  return fallbackStorage.get(key) ?? null;
+  return storageCall("get", key);
 }
 
 export function storageSet(key, value) {
-  const ls = tryLocalStorage();
-  if (ls) {
-    try {
-      ls.setItem(`${STORAGE_PREFIX}${key}`, value);
-      fallbackStorage.delete(key);
-      return;
-    } catch {}
-  }
-  fallbackStorage.set(key, value);
+  return storageCall("set", key, value);
 }
 
 export function storageRemove(key) {
-  const ls = tryLocalStorage();
-  if (ls) {
-    try { ls.removeItem(`${STORAGE_PREFIX}${key}`); } catch {}
-  }
-  fallbackStorage.delete(key);
+  return storageCall("remove", key);
 }
 
 export function storageKeys(prefix) {
-  const out = new Set();
-  const ls = tryLocalStorage();
-  if (ls) {
+  return storageCall("keys", prefix);
+}
+
+/** Answers a Dedicated Worker's "icicle:storage" requests from this page's localStorage. */
+export function serveWorkerStorage(worker) {
+  worker.addEventListener("message", (ev) => {
+    const data = ev?.data;
+    if (data?.type !== "icicle:storage") return;
     try {
-      const fullPrefix = `${STORAGE_PREFIX}${prefix}`;
-      for (let i = 0; i < ls.length; i++) {
-        const k = ls.key(i);
-        if (k && k.startsWith(fullPrefix)) out.add(k.slice(STORAGE_PREFIX.length));
-      }
-    } catch {}
-  }
-  for (const k of fallbackStorage.keys()) {
-    if (k.startsWith(prefix)) out.add(k);
-  }
-  return JSON.stringify([...out].sort());
+      const value = storageLocal(data.op, data.key, data.value);
+      worker.postMessage({ type: "icicle:storage-result", id: data.id, ok: true, value });
+    } catch (err) {
+      const error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+      worker.postMessage({ type: "icicle:storage-result", id: data.id, ok: false, error });
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2840,11 +2711,6 @@ export async function textInit(wasmUrl) {
   }
   const bytes = new Uint8Array(await resp.arrayBuffer());
   return await textInitBytes(bytes);
-}
-
-export function textVersion() {
-  const x = requireTextExports();
-  return readCString(x.memory, x.itx_version());
 }
 
 function allocTextSlot(table) {
@@ -3250,8 +3116,6 @@ export function joltLoad(wasmUrl) {
       });
       exp = instance.exports;
       if (typeof exp._initialize === "function") exp._initialize();
-      const ver = exp.ij_version() >>> 0;
-      if (ver !== 1) throw new Error(`Unsupported icicle-jolt.wasm ABI version ${ver}; expected 1.`);
       joltExports = exp;
       joltScratch = {};
     } catch (err) {

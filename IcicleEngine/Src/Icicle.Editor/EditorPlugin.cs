@@ -164,6 +164,9 @@ public static class EditorPlugin
         private PressedAssetState? _pressedAsset;
         private bool _broughtGame;
         private bool _moving;
+        private Timer? _wakeTimer;
+        private bool _woke;
+        private double _activeAt = double.NegativeInfinity;
 
         public EditorShellSession(EditorPluginOptions options)
         {
@@ -181,7 +184,6 @@ public static class EditorPlugin
                     options.Recovery,
                     options.CodeDir);
 
-            var projectLayout = new DelegatingLayoutStore(() => _opened?.Layout);
             var projectHierarchy = new DelegatingLayoutStore(() => _opened?.Hierarchy);
             var projectVfxGraph = new DelegatingLayoutStore(() => _opened?.VfxGraph);
             var projectAssets = new DelegatingLayoutStore(() => _opened?.Assets);
@@ -268,7 +270,7 @@ public static class EditorPlugin
                 CancelGestures: CancelGesturesAsync,
                 Status: SetStatus,
                 Toast: AddToast,
-                Dismiss: key => _feedback.DismissByKey(key)));
+                Dismiss: key => OnPump(() => _feedback.DismissByKey(key))));
             _code.Register(_registry);
 
             _play = new PlaySession(new PlaySessionOptions(
@@ -282,14 +284,16 @@ public static class EditorPlugin
                     await _code.CurrentAsync().ConfigureAwait(false);
                 },
                 Started: HandlePlayStarted,
-                Stopped: HandlePlayStopped));
+                Stopped: HandlePlayStopped,
+                Toast: AddToast));
 
             _gameView = new GameViewPanel(new GameViewOptions(
                 Play: () => _play.State,
                 Main: _main,
                 Game: _game,
                 Surface: () => _ui,
-                Rebuild: PanelRebuild(PanelIds.Game)));
+                Rebuild: PanelRebuild(PanelIds.Game),
+                Visible: () => IsPanelVisible(PanelIds.Game)));
 
             _logPanel = new ConsolePanel(new ConsoleOptions(
                 Cache: source => source switch
@@ -374,7 +378,8 @@ public static class EditorPlugin
                         if (cell is not null) _ui?.Focus(cell.Id, UiInputModality.Pointer);
                     }),
                 Preferences: options.Preferences,
-                PullFeed: () => _feed.PullAsync()));
+                PullFeed: () => _feed.PullAsync(),
+                Visible: () => IsPanelVisible(PanelIds.Viewport)));
 
             var rebuildFields = PanelRebuild(PanelIds.Inspector, PanelIds.FieldGallery);
             _sharedFields = new EditorFields(new FieldsOptions(
@@ -458,7 +463,7 @@ public static class EditorPlugin
 
             _profiler = new ProfilerPanel(new ProfilerOptions(
                 World: CurrentWorld,
-                IsOpen: IsProfilerOpen,
+                IsOpen: () => IsPanelVisible(PanelIds.Profiler),
                 Rebuild: PanelRebuild(PanelIds.Profiler),
                 Sessions: [_main, _game]));
 
@@ -499,7 +504,7 @@ public static class EditorPlugin
                 Status: SetStatus,
                 RequestFrame: RequestFrame,
                 Menus: _menus,
-                Store: projectLayout));
+                Store: () => _opened?.Layout));
             _dock.Register(_registry);
 
             _layouts = new LayoutsController(
@@ -584,6 +589,7 @@ public static class EditorPlugin
                             _timeline.Frame(dt);
                             _gameView.Frame(dt, nowMs);
                             _themeEditor.Frame();
+                            // Drops write to the Edit App, so they name its Windows.
                             _drops.Frame(
                                 i => ViewportPanel.Windows[i],
                                 (i, x, y) => _viewport.DropPointAsync(i, x, y),
@@ -708,6 +714,7 @@ public static class EditorPlugin
             start: StartAsync,
             disposeSync: (_, _) =>
             {
+                _wakeTimer?.Dispose();
                 _unwatch?.Invoke();
                 _dock.Dispose();
             });
@@ -922,7 +929,16 @@ public static class EditorPlugin
                 NotifyPanelsOpenedAsync()).ConfigureAwait(false);
 
             if (_options.Preferences is { } prefStore)
-                _unwatch = prefStore.Watch(() => _pump.Post(() => _pump.RunBackground(() => ReloadPreferencesAsync(prefStore), "prefs.reload")));
+            {
+                try
+                {
+                    _unwatch = prefStore.Watch(() => _pump.Post(() => _pump.RunBackground(() => ReloadPreferencesAsync(prefStore), "prefs.reload")));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    AddToast(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.SettingsNotWatched), Detail: ex.Message));
+                }
+            }
 
             var hudCamera = UiPlugin.UiHudCamera(new Dictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -1006,8 +1022,30 @@ public static class EditorPlugin
                     {
                         RebuildShell();
                     }
+                    ScheduleWake(nowMs);
                 });
             });
+        }
+
+        // The Editor App steps only when asked, so it asks for the frames that only the passing of time would need.
+        private void ScheduleWake(double now)
+        {
+            static double After(double at, double now) => at > now ? at : double.PositiveInfinity;
+
+            // After the last activity, one frame lets the throttled polls see its outcome, and one more after
+            // render.frame_stats' one-second window lets the frame rate read Idle.
+            if (!_woke) _activeAt = now;
+            _woke = false;
+            var next = Math.Min(After(_activeAt + AppSession.StatsMs, now), After(_activeAt + 1000.0 + AppSession.StatsMs, now));
+            next = Math.Min(next, After(_feedback.NextExpiry(), now));
+            next = Math.Min(next, After(_sceneSession.NextRecoveryAt, now));
+            if (_feedback.Receipt is not null && _tokens is { } tokens)
+                next = Math.Min(next, After(_receiptAt + tokens.Motion.Delay.StatusReceipt - tokens.Motion.Hover.T95Ms, now));
+
+            _wakeTimer ??= new Timer(_ => _pump.Post(() => _woke = true));
+            _wakeTimer.Change(
+                double.IsPositiveInfinity(next) ? Timeout.InfiniteTimeSpan : TimeSpan.FromMilliseconds(Math.Ceiling(next - now) + 1.0),
+                Timeout.InfiniteTimeSpan);
         }
 
         private AppSession CreateAppSession(string id, UndoStack? files)
@@ -1025,7 +1063,8 @@ public static class EditorPlugin
                     if (from is not null)
                         HandleAppRenamed(session!, s => SelectionOps.WithRenamed(s, eid => EntityIndex.IdIn(eid, from, to), StringComparer.Ordinal));
                     Rebuild();
-                }));
+                },
+                Post: _pump.Post));
             session.OnReplaced(() =>
             {
                 _pump.RunBackground(CancelGesturesAsync, "gestures.cancel");
@@ -1134,13 +1173,13 @@ public static class EditorPlugin
         private Task ImportDroppedFilesAsync(IReadOnlyList<string> paths, string folder) => _drops.ImportFilesAsync(paths, folder);
         private bool IsThemeEditorOpen() => _dock.Layout is null || DockModel.GroupOf(_dock.Layout, PanelIds.ThemeEditor) is not null;
 
-        private bool IsProfilerOpen()
+        private bool IsPanelVisible(string panel)
         {
             var layout = _dock.Layout;
             if (layout is null) return false;
-            var group = DockModel.GroupOf(layout, PanelIds.Profiler);
+            var group = DockModel.GroupOf(layout, panel);
             return group is not null
-                && group.Active == PanelIds.Profiler
+                && group.Active == panel
                 && (layout.Maximized is null || layout.Maximized == group.Id);
         }
 
@@ -1170,7 +1209,12 @@ public static class EditorPlugin
             RebuildShell();
         }
 
-        private void RebuildShell() => _ui?.Tree.Invalidate();
+        // The Editor App steps only on demand, so an invalidation from a continuation off the frame asks for the frame that draws it.
+        private void RebuildShell()
+        {
+            _ui?.Tree.Invalidate();
+            RequestFrame();
+        }
 
         private Action PanelRebuild(params string[] ids) => () =>
         {
@@ -1502,19 +1546,26 @@ public static class EditorPlugin
             return saved;
         }
 
-        private void AddToast(EditorToast given)
+        private void AddToast(EditorToast given) => OnPump(() =>
         {
             _feedback.Toast(given);
             _toLog.Add(given);
             RebuildShell();
-        }
+        });
 
-        private void SetStatus(Func<MessageCatalog, string> receipt)
+        private void SetStatus(Func<MessageCatalog, string> receipt) => OnPump(() =>
         {
             _feedback.Status(receipt);
             _receiptId++;
             _receiptAt = Now();
             RebuildShell();
+        });
+
+        // Toasts and receipts also come from command continuations off the frame thread; those reach the shell through the pump.
+        private void OnPump(Action write)
+        {
+            if (EditorTaskPump.Current == _pump) write();
+            else _pump.Post(write);
         }
 
         private IReadOnlyList<MenuEntry> MainMenuEntries() =>
@@ -1882,6 +1933,7 @@ public static class EditorPlugin
             public string? CodeDir() => owner._opened?.CodeDir;
             public Task MoveToAsync(Func<Task<OpenedProject?>> swap) => owner.MoveToAsync(swap);
             public Task<bool> GoOnAsync(CommandContext ctx) => owner._sceneSession.ConfirmAsync(ctx);
+            public void Toast(EditorToast toast) => owner.AddToast(toast);
 
             public string? Keys(string commandId)
             {

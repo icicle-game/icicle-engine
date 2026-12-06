@@ -177,7 +177,7 @@ public sealed unsafe class Chunk : IDisposable
         if (off >= 0)
         {
             var stride = _strides[slot];
-            NativeMemory.Clear(_base + off + (nuint)(row * stride * 4), (nuint)(stride * 4));
+            Archetype.Components[slot].Schema.ClearRecord(new Span<uint>(_base + off + (nuint)(row * stride * 4), stride));
         }
         else if (_objects?[slot] is { } arr)
         {
@@ -486,6 +486,8 @@ public sealed unsafe class World : IHierarchy, IDisposable
     public int AliveEntityCount { get; private set; }
     public uint Tick { get; set; }
     public int Revision { get; private set; }
+
+    /// <summary>Advances whenever an archetype is created or any chunk gains or loses a row.</summary>
     public int Structure { get; private set; }
 
     /// <summary>Optional hook notified on every structural mutation (for change feeds / tooling).</summary>
@@ -699,8 +701,8 @@ public sealed unsafe class World : IHierarchy, IDisposable
             tail = AcquireChunk(archetype);
             chunkIdx = chunks.Count;
             chunks.Add(tail);
-            Structure++;
         }
+        Structure++;
         var row = tail.Length++;
         tail.AllEntities[row] = entity;
         return (tail, chunkIdx, row);
@@ -816,6 +818,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             }
         }
         lastChunk.Length--;
+        Structure++;
         if (lastChunk.Length == 0) ReleaseTailChunk(archetype);
     }
 
@@ -874,6 +877,13 @@ public sealed unsafe class World : IHierarchy, IDisposable
         _sceneIdIndex.TryGetValue(sceneId, out var list) && list.Count > 0 ? list[^1] : null;
 
     public IEnumerable<string> SceneIdKeys => _sceneIdIndex.Keys;
+
+    private static Entity RequireParent(object? value)
+    {
+        if (value is IReadOnlyDictionary<string, object?> dict && dict.TryGetValue("parent", out var raw) && raw is not null)
+            return raw is Entity e ? e : new Entity(Convert.ToUInt64(raw, System.Globalization.CultureInfo.InvariantCulture));
+        throw new InvalidOperationException($"Component \"{CoreComponents.ChildOf.Id}\" needs a \"parent\" Entity value.");
+    }
 
     private Entity ReadParent(Archetype archetype, Chunk chunk, int row)
     {
@@ -987,6 +997,13 @@ public sealed unsafe class World : IHierarchy, IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var archetype = GetOrCreateArchetype(components);
+        if (archetype.ChildOfSlot >= 0)
+        {
+            foreach (ref readonly var init in components)
+            {
+                if (ReferenceEquals(init.Component, CoreComponents.ChildOf)) RequireParent(init.Value);
+            }
+        }
         var entity = AllocateEntityHandle();
         var (chunk, chunkIdx, row) = AllocateRow(archetype, entity);
         ref var loc = ref _locations[entity.Index];
@@ -1200,10 +1217,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
 
         if (isChildOf)
         {
-            if (value is IReadOnlyDictionary<string, object?> dict && dict.TryGetValue("parent", out var rawParent) && rawParent is not null)
-            {
-                newParent = rawParent is Entity pe ? pe : new Entity(Convert.ToUInt64(rawParent, System.Globalization.CultureInfo.InvariantCulture));
-            }
+            newParent = RequireParent(value);
             var hadSameParent = from.ChildOfSlot >= 0 &&
                                 ReadParent(from, chunk, row) == newParent &&
                                 _locations[entity.Index].ParentLink != 0;
@@ -1485,7 +1499,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             throw new InvalidOperationException($"Use InsertObjectResource for Object Resource \"{resource.Id}\".");
         var dense = DenseOf(resource);
         var words = new Span<uint>(_resourceBuffer + _resourceByteOffsets[dense], _resourceStrides[dense]);
-        words.Clear();
+        resource.Schema.ClearRecord(words);
         resource.Schema.WriteRecord(words, 0, values);
         Revision++;
     }

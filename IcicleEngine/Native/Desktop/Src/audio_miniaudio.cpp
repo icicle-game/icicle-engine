@@ -1,8 +1,15 @@
+// Ogg Vorbis decoding: miniaudio enables its Vorbis decoder when the stb_vorbis header precedes it.
+#define STB_VORBIS_HEADER_ONLY
+#include "extras/stb_vorbis.c"
+
 #define MINIAUDIO_IMPLEMENTATION
 #define MA_NO_ENCODING
 #define MA_NO_GENERATION
 #define MA_NO_FLAC
 #include "miniaudio.h"
+
+#undef STB_VORBIS_HEADER_ONLY
+#include "extras/stb_vorbis.c"
 
 #include "audio_miniaudio.h"
 

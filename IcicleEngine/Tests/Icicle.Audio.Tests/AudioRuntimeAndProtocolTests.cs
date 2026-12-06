@@ -31,10 +31,14 @@ public sealed class AudioRuntimeAndProtocolTests
         public AudioBackendState State => _state;
         public int SampleRate { get; }
 
+        public bool FailLoad { get; set; }
+        public bool FailPlay { get; set; }
+
         public void LoadClip(int clipId, ReadOnlySpan<byte> bytes, AudioFormat format)
         {
-            Clips[clipId] = (bytes.Length, format);
             LoadClipCalls.Add(clipId);
+            if (FailLoad) throw new InvalidOperationException($"cannot decode clip {clipId}");
+            Clips[clipId] = (bytes.Length, format);
         }
 
         public void UnloadClip(int clipId)
@@ -43,7 +47,11 @@ public sealed class AudioRuntimeAndProtocolTests
             UnloadClipCalls.Add(clipId);
         }
 
-        public void PlayVoice(int voiceId, in AudioVoiceParams parameters) => Played.Add((voiceId, parameters));
+        public void PlayVoice(int voiceId, in AudioVoiceParams parameters)
+        {
+            if (FailPlay) throw new InvalidOperationException($"cannot start voice {voiceId}");
+            Played.Add((voiceId, parameters));
+        }
         public void UpdateVoice(int voiceId, in AudioVoiceUpdate update) => Updated.Add((voiceId, update));
         public void StopVoice(int voiceId) => Stopped.Add(voiceId);
         public void SetListener(in AudioListenerPose pose) => Listeners.Add(pose);
@@ -466,6 +474,123 @@ public sealed class AudioRuntimeAndProtocolTests
         var oneShotId = oneShot["voiceId"]!.GetValue<int>();
         app.Step(1.1);
         Assert.Contains(oneShotId, fake.Stopped);
+        Assert.Empty((await client.CallAsync("audio.status"))!["activeVoices"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task StepFailsAndRetriesWhenTheBackendCannotLoadTheClipOrStartTheVoice()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend { FailLoad = true };
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("state", "playing"), ("flags", (uint)AudioSourceFlags.Loop)));
+        var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
+
+        Assert.ThrowsAny<Exception>(() => app.Step(0.1));
+        Assert.Equal(0, (await client.CallAsync("audio.status"))!["loadedClips"]!.GetValue<int>());
+
+        fake.FailLoad = false;
+        fake.FailPlay = true;
+        Assert.ThrowsAny<Exception>(() => app.Step(0.1));
+        Assert.Equal(2, fake.LoadClipCalls.Count);
+
+        fake.FailPlay = false;
+        app.Step(0.1);
+        Assert.Single(fake.Played);
+        Assert.Empty(fake.Updated);
+    }
+
+    [Fact]
+    public async Task HotReloadedClipRestartsVoicesPlayingItAtTheirCurrentTime()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000) });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var clip = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        app.World.Spawn(AudioComponents.AudioSource.Init(("clip", clip), ("state", "playing"), ("flags", (uint)AudioSourceFlags.Loop)));
+        var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
+        var transient = (await client.CallAsync("audio.play", new JsonObject { ["clip"] = "a.wav", ["loop"] = true }))!["voiceId"]!.GetValue<int>();
+        app.Step(0.25);
+        var entityVoice = fake.Played[0].VoiceId;
+        Assert.Equal(2, fake.Played.Count);
+
+        mem.SetBytes("a.wav", AudioTestFixtures.MakeWav(48_000, 1, 36_000));
+        app.Assets.Reload("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+        app.Step(0.25);
+
+        Assert.Equal(2, fake.LoadClipCalls.Count);
+        Assert.Contains(entityVoice, fake.Stopped);
+        Assert.Contains(transient, fake.Stopped);
+        var restarted = fake.Played.Skip(2).ToDictionary(static p => p.VoiceId, static p => p.Params.Offset);
+        Assert.Equal(0.25f, restarted[entityVoice], 4);
+        Assert.Equal(0.25f, restarted[transient], 4);
+    }
+
+    [Fact]
+    public async Task TransientVoiceOnAClipThatFailsToLoadIsRemovedAndReported()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]> { ["bad.wav"] = [1, 2, 3, 4] });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
+
+        await client.CallAsync("audio.play", new JsonObject { ["clip"] = "bad.wav" });
+        await app.Assets.SettledAsync();
+        var error = Assert.ThrowsAny<Exception>(() => app.Step(0.1));
+        Assert.Contains("bad.wav", error.ToString(), StringComparison.Ordinal);
+        app.Step(0.1);
+        Assert.Empty((await client.CallAsync("audio.status"))!["activeVoices"]!.AsArray());
+    }
+
+    [Fact]
+    public async Task EntityAudioSourceOnAClipThatFailedOrWasReleasedStopsAndIsReported()
+    {
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["bad.wav"] = [1, 2, 3, 4],
+            ["a.wav"] = AudioTestFixtures.MakeWav(48_000, 1, 48_000),
+        });
+        var fake = new FakeAudioBackend();
+        await using var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, new PluginDefinition("test.files", register: [mem]), AudioPlugin.Instance],
+            Host: new MultithreadedHost("test", coreBudget: 1, audio: fake)));
+        await app.StartAsync();
+        var client = new ProtocolClient(new InspectionServer(app).CreateHandler());
+        var bad = app.Assets.Load("icicle.audio:bad.wav");
+        var good = app.Assets.Load("icicle.audio:a.wav");
+        await app.Assets.SettledAsync();
+
+        var failed = app.World.Spawn(AudioComponents.AudioSource.Init(("clip", bad), ("state", "playing"), ("flags", (uint)AudioSourceFlags.Loop)));
+        var error = Assert.ThrowsAny<Exception>(() => app.Step(0.1));
+        Assert.Contains("bad.wav", error.ToString(), StringComparison.Ordinal);
+        var failedSrc = AudioSourceData.FromRecord(app.World.Get(failed, AudioComponents.AudioSource)!);
+        Assert.Equal("stopped", failedSrc.State);
+        Assert.Equal(0f, failedSrc.Time);
+        app.Step(0.1);
+        Assert.Empty((await client.CallAsync("audio.status"))!["activeVoices"]!.AsArray());
+
+        var released = app.World.Spawn(AudioComponents.AudioSource.Init(("clip", good), ("state", "playing"), ("flags", (uint)AudioSourceFlags.Loop)));
+        app.Step(0.1);
+        var voice = Assert.Single(fake.Played).VoiceId;
+        app.Assets.Release("icicle.audio:a.wav");
+        error = Assert.ThrowsAny<Exception>(() => app.Step(0.1));
+        Assert.Contains("a.wav", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains(voice, fake.Stopped);
+        Assert.Equal("stopped", AudioSourceData.FromRecord(app.World.Get(released, AudioComponents.AudioSource)!).State);
+        app.Step(0.1);
         Assert.Empty((await client.CallAsync("audio.status"))!["activeVoices"]!.AsArray());
     }
 

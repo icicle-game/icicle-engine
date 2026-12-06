@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render;
@@ -18,7 +17,7 @@ public sealed record UiRendererOptions
     public Func<string, string, IGpuTexture?>? WindowTextures { get; init; }
     /// <summary>Frame clock in seconds used to advance UI transitions; <see langword="null"/> snaps immediately.</summary>
     public Func<double?>? Time { get; init; }
-    /// <summary>Called after a frame whose UI still has active motion transitions.</summary>
+    /// <summary>Called after a frame whose UI still has active motion transitions or glyphs to retry.</summary>
     public Action? OnAnimating { get; init; }
 }
 
@@ -583,11 +582,30 @@ fn tap(uv: vec2f) -> vec4f {
 
     private readonly record struct DrawBatch(uint First, uint Count, IGpuTexture? Texture);
 
-    private sealed class CachedViewGroup(int generation, IGpuTexture glyphs, IGpuBindGroup group)
+    private sealed class CachedViewGroup(int generation, IGpuTexture glyphs, IGpuTextureView glyphView, IGpuBindGroup group)
     {
         public int Generation { get; } = generation;
         public IGpuTexture Glyphs { get; } = glyphs;
         public IGpuBindGroup Group { get; } = group;
+
+        public void Dispose()
+        {
+            Group.Dispose();
+            glyphView.Dispose();
+        }
+    }
+
+    // The white fallback group borrows the shared white view, so View is null for it.
+    private sealed class ImageGroupEntry(IGpuTextureView? view, IGpuBindGroup group)
+    {
+        public IGpuBindGroup Group { get; } = group;
+        public bool Drawn { get; set; } = true;
+
+        public void Dispose()
+        {
+            Group.Dispose();
+            view?.Dispose();
+        }
     }
 
     private sealed class ViewBuffers(
@@ -621,7 +639,7 @@ fn tap(uv: vec2f) -> vec4f {
     private readonly UiImageCache _images;
     private readonly HashSet<string> _seenThisFrame = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ViewBuffers> _perView = new(StringComparer.Ordinal);
-    private readonly ConditionalWeakTable<IGpuTexture, IGpuBindGroup> _imageGroups = new();
+    private readonly Dictionary<IGpuTexture, ImageGroupEntry> _imageGroups = new(ReferenceEqualityComparer.Instance);
 
     private readonly IGpuSampler _sampler;
     private readonly IGpuSampler _nearestSampler;
@@ -795,6 +813,11 @@ fn tap(uv: vec2f) -> vec4f {
         {
             Release(id);
         }
+        foreach (var entry in _imageGroups.Values)
+        {
+            entry.Dispose();
+        }
+        _imageGroups.Clear();
         _whiteView.Dispose();
         _whiteTex.Destroy();
         _images.Dispose();
@@ -822,11 +845,18 @@ fn tap(uv: vec2f) -> vec4f {
     private IGpuBindGroup ImageGroup(IGpuTexture? texture)
     {
         var key = texture ?? _whiteTex;
-        return _imageGroups.GetValue(key, k => _device.CreateBindGroup(new GpuBindGroupDescriptor
+        if (!_imageGroups.TryGetValue(key, out var entry))
         {
-            Layout = _imageLayout,
-            Entries = [GpuBindGroupEntry.FromTextureView(0, ReferenceEquals(k, _whiteTex) ? _whiteView : k.CreateView())],
-        }));
+            var view = ReferenceEquals(key, _whiteTex) ? null : key.CreateView();
+            entry = new ImageGroupEntry(view, _device.CreateBindGroup(new GpuBindGroupDescriptor
+            {
+                Layout = _imageLayout,
+                Entries = [GpuBindGroupEntry.FromTextureView(0, view ?? _whiteView)],
+            }));
+            _imageGroups[key] = entry;
+        }
+        entry.Drawn = true;
+        return entry.Group;
     }
 
     private CachedPipeline<IGpuRenderPipeline> UiPipelineFor(GpuTextureFormat format)
@@ -906,11 +936,22 @@ fn tap(uv: vec2f) -> vec4f {
         buffers.Instances.Destroy();
         buffers.Clips.Destroy();
         buffers.Stops.Destroy();
+        buffers.Group?.Dispose();
     }
 
-    // Ends a frame, releasing the buffers of the views that drew no UI in it.
+    // Ends a frame, releasing the buffers of the views that drew no UI in it and the image
+    // bind groups of textures no batch drew (a replaced texture is never drawn again).
     private void EndFrame()
     {
+        foreach (var (texture, entry) in _imageGroups)
+        {
+            if (!entry.Drawn)
+            {
+                entry.Dispose();
+                _imageGroups.Remove(texture);
+            }
+            entry.Drawn = false;
+        }
         _images.EndFrame();
         _atlas.NextFrame();
         _seenThisFrame.Clear();
@@ -1036,7 +1077,7 @@ fn tap(uv: vec2f) -> vec4f {
             ? new UiColor(cc[0], cc[1], cc[2], cc[3])
             : null;
 
-        var changed = surface.Tree.Paint(list, new UiPaintTarget(
+        var painted = surface.Tree.Paint(list, new UiPaintTarget(
             Width: vw,
             Height: vh,
             Scale: scale,
@@ -1044,9 +1085,10 @@ fn tap(uv: vec2f) -> vec4f {
             Surface: surface,
             Images: _images,
             Clear: clearColor,
-            Time: _time?.Invoke())).Changed;
+            Time: _time?.Invoke()));
+        var changed = painted.Changed;
 
-        if (surface.Tree.Motion.Active)
+        if (surface.Tree.Motion.Active || painted.Retry)
         {
             _onAnimating?.Invoke();
         }
@@ -1158,35 +1200,42 @@ fn tap(uv: vec2f) -> vec4f {
             }
             pass.SetViewport(originX, originY, vw, vh, 0f, 1f);
             pass.SetPipeline(pipeline);
-            var backdrop = backdropHandle.HasValue ? resources.Texture(backdropHandle.Value) : null;
-            // A transient backdrop texture changes from frame to frame, so its bind group does too.
-            if (backdrop is not null ||
-                buffers.Group is null ||
-                buffers.Group.Generation != buffers.Generation ||
-                !ReferenceEquals(buffers.Group.Glyphs, glyphs))
+            IGpuBindGroup CreateGroup(IGpuTextureView glyphView, IGpuTextureView backdropView) =>
+                _device.CreateBindGroup(new GpuBindGroupDescriptor
+                {
+                    Layout = _bindGroupLayout,
+                    Entries =
+                    [
+                        GpuBindGroupEntry.FromBuffer(0, resources.Buffer(uniformBuf)),
+                        GpuBindGroupEntry.FromBuffer(1, resources.Buffer(instanceBuf)),
+                        GpuBindGroupEntry.FromBuffer(2, resources.Buffer(clipBuf)),
+                        GpuBindGroupEntry.FromTextureView(3, glyphView),
+                        GpuBindGroupEntry.FromSampler(4, _sampler),
+                        GpuBindGroupEntry.FromSampler(5, _nearestSampler),
+                        GpuBindGroupEntry.FromTextureView(6, backdropView),
+                        GpuBindGroupEntry.FromBuffer(7, resources.Buffer(stopBuf)),
+                    ],
+                });
+            var glyphViewDesc = new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array };
+            if (backdropHandle.HasValue)
             {
-                buffers.Group = new CachedViewGroup(
-                    backdrop is not null ? -1 : buffers.Generation,
-                    glyphs,
-                    _device.CreateBindGroup(new GpuBindGroupDescriptor
-                    {
-                        Layout = _bindGroupLayout,
-                        Entries =
-                        [
-                            GpuBindGroupEntry.FromBuffer(0, resources.Buffer(uniformBuf)),
-                            GpuBindGroupEntry.FromBuffer(1, resources.Buffer(instanceBuf)),
-                            GpuBindGroupEntry.FromBuffer(2, resources.Buffer(clipBuf)),
-                            GpuBindGroupEntry.FromTextureView(
-                                3,
-                                glyphs.CreateView(new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array })),
-                            GpuBindGroupEntry.FromSampler(4, _sampler),
-                            GpuBindGroupEntry.FromSampler(5, _nearestSampler),
-                            GpuBindGroupEntry.FromTextureView(6, backdrop is not null ? backdrop.CreateView() : _whiteView),
-                            GpuBindGroupEntry.FromBuffer(7, resources.Buffer(stopBuf)),
-                        ],
-                    }));
+                // A transient backdrop texture changes from frame to frame, so its bind group lives for one frame.
+                pass.SetBindGroup(0, resources.TrackTransient(CreateGroup(
+                    resources.TrackTransient(glyphs.CreateView(glyphViewDesc)),
+                    resources.TrackTransient(resources.Texture(backdropHandle.Value).CreateView()))));
             }
-            pass.SetBindGroup(0, buffers.Group.Group);
+            else
+            {
+                if (buffers.Group is null ||
+                    buffers.Group.Generation != buffers.Generation ||
+                    !ReferenceEquals(buffers.Group.Glyphs, glyphs))
+                {
+                    buffers.Group?.Dispose();
+                    var glyphView = glyphs.CreateView(glyphViewDesc);
+                    buffers.Group = new CachedViewGroup(buffers.Generation, glyphs, glyphView, CreateGroup(glyphView, _whiteView));
+                }
+                pass.SetBindGroup(0, buffers.Group.Group);
+            }
             for (var i = 0; i < batches.Length; i++)
             {
                 var batch = batches[i];
@@ -1352,15 +1401,15 @@ fn tap(uv: vec2f) -> vec4f {
                     pass.SetPipeline(pipeline);
                     pass.SetBindGroup(
                         0,
-                        _device.CreateBindGroup(new GpuBindGroupDescriptor
+                        r.TrackTransient(_device.CreateBindGroup(new GpuBindGroupDescriptor
                         {
                             Layout = _blurBindGroupLayout,
                             Entries =
                             [
-                                GpuBindGroupEntry.FromTextureView(0, r.Texture(src).CreateView()),
+                                GpuBindGroupEntry.FromTextureView(0, r.TrackTransient(r.Texture(src).CreateView())),
                                 GpuBindGroupEntry.FromSampler(1, _sampler),
                             ],
-                        }));
+                        })));
                     pass.Draw(3);
                 });
             return outTex;

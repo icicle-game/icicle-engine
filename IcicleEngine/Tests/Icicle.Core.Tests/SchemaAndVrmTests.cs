@@ -244,6 +244,12 @@ public sealed class SchemaAndVrmTests
         Assert.Equal(expectedPitch.X, leftRot[0], 5);
         Assert.Equal(0f, leftRot[1], 5);
         Assert.Equal(expectedPitch.W, leftRot[3], 5);
+
+        // Entity mode without a target Entity fails the Step instead of silently skipping the model.
+        app.World.Remove(root, VrmComponents.LookAt);
+        app.World.Insert(root, VrmComponents.LookAt.Init(("mode", "entity")));
+        var ex = Assert.ThrowsAny<Exception>(() => app.Step(1.0 / 60.0));
+        Assert.Contains("no target Entity", ex.ToString());
     }
 
     [Fact]

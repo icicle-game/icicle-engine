@@ -2,7 +2,7 @@ namespace Icicle.Render.Pools;
 
 /// <summary>
 /// Tracks allocated ranges of a monotonically growing linear space.
-/// First-fit in address order when <c>merge</c> is true, or free order when false.
+/// First-fit in address order; adjacent freed runs coalesce.
 /// </summary>
 public sealed class RangeAllocator
 {
@@ -12,16 +12,9 @@ public sealed class RangeAllocator
         public readonly int Count = count;
     }
 
-    private readonly bool _merge;
     private readonly List<Range> _free = [];
     private int _end;
     private int _used;
-
-    /// <summary>Creates an allocator; <paramref name="merge"/> coalesces adjacent freed runs by default.</summary>
-    public RangeAllocator(bool merge = true)
-    {
-        _merge = merge;
-    }
 
     /// <summary>One past the last unit ever allocated or extended.</summary>
     public int End => _end;
@@ -107,21 +100,16 @@ public sealed class RangeAllocator
     private void Insert(int at, int count)
     {
         if (count <= 0) return;
-        if (!_merge)
-        {
-            _free.Add(new Range(at, count));
-            return;
-        }
 
-        var index = _free.Count;
-        for (var i = 0; i < _free.Count; i++)
+        // _free is sorted by At: binary search for the first run starting after at.
+        int lo = 0, hi = _free.Count;
+        while (lo < hi)
         {
-            if (_free[i].At > at)
-            {
-                index = i;
-                break;
-            }
+            var mid = (lo + hi) >>> 1;
+            if (_free[mid].At > at) hi = mid;
+            else lo = mid + 1;
         }
+        var index = lo;
 
         var end = at + count;
         var replaced = 0;

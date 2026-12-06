@@ -214,6 +214,63 @@ public sealed class AdvancedRenderUnitTests
         Assert.Equal(0, streamer.Stats().Pages.Loading);
     }
 
+    private sealed class ListLogger : ISystemLogger
+    {
+        public List<(string Level, string Message)> Entries { get; } = [];
+        public void Debug(string message, JsonNode? data = null) => Entries.Add(("debug", message));
+        public void Info(string message, JsonNode? data = null) => Entries.Add(("info", message));
+        public void Warn(string message, JsonNode? data = null) => Entries.Add(("warn", message));
+        public void Error(string message, JsonNode? data = null) => Entries.Add(("error", message));
+    }
+
+    [Fact]
+    public async Task GeometryStreamerStopsLoadingAFailedPageAndReportsItOnce()
+    {
+        var store = new FakePageStore(maxVertices: 40);
+        var attempts = 0;
+        using var streamer = new GeometryStreamer(
+            session: null,
+            store,
+            (_, _) =>
+            {
+                attempts++;
+                return Task.FromException<byte[]>(new IOException("corrupt chunk"));
+            },
+            waitForGpuWork: () => Task.CompletedTask);
+        streamer.RegisterMesh(7, new GeometryMesh
+        {
+            VertexBase = 0,
+            StaticVertexBase = 0,
+            VertexCount = 3,
+            Bounds = [0, 0, 0, 1],
+            Aabb = [-1, -1, -1, 1, 1, 1],
+            Sections = [new GeometryMeshSection(0, 2, 1)],
+            FirstCluster = 0,
+            PageBase = 0,
+            PageCount = 2,
+            Streaming = new BakedMeshStreaming(
+            [
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 0, ClusterCount = 1, VertexCount = 3, Deps = [], ChunkId = "" },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 1, ClusterCount = 1, VertexCount = 10, Deps = [0], ChunkId = "p1" },
+            ]),
+        });
+
+        var log = new ListLogger();
+        for (var frame = 1; frame <= 3; frame++)
+        {
+            streamer.ProcessFeedback([0x80000000u, 100u], submittedFrame: frame);
+            await Task.Delay(30);
+            streamer.Tick(log);
+        }
+
+        Assert.Equal(1, attempts);
+        Assert.Equal(1, streamer.Stats().Pages.Failed);
+        var error = Assert.Single(log.Entries);
+        Assert.Equal("error", error.Level);
+        Assert.Contains("corrupt chunk", error.Message);
+        Assert.Contains("\"p1\"", error.Message);
+    }
+
     private sealed class StubNativeUpscaler(UpscaleKind kind, bool supported) : INativeUpscaler
     {
         public UpscaleKind Kind { get; } = kind;
@@ -452,5 +509,34 @@ public sealed class AdvancedRenderUnitTests
             """;
         var ex = Assert.Throws<VfxException>(() => VfxAsset.ParseToml(cyclic));
         Assert.Contains(ex.Issues, static i => i.Message.Contains("cycle", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void Vfx_more_than_four_sub_emitters_on_one_source_are_rejected()
+    {
+        var toml = new System.Text.StringBuilder("format = \"icicle.vfx@1\"\n[[emitters]]\nname = \"root\"\ncapacity = 16\n");
+        for (var i = 1; i <= 5; i++)
+            toml.Append($"[[emitters]]\nname = \"child{i}\"\ncapacity = 16\n[emitters.spawn.subEmitter]\nsource = 0\n");
+
+        var ex = Assert.Throws<VfxException>(() => VfxAsset.ParseToml(toml.ToString()));
+        Assert.Contains(ex.Issues, static i => i.Path == "emitters[0]" && i.Message.Contains("at most 4 sub-emitters", StringComparison.Ordinal));
+
+        // Four children on one source still load.
+        var four = toml.ToString();
+        four = four[..four.LastIndexOf("[[emitters]]", StringComparison.Ordinal)];
+        Assert.Equal(5, VfxAsset.ParseToml(four).Emitters.Count);
+    }
+
+    [Fact]
+    public void Particle_sort_plan_keeps_every_dispatch_within_the_per_dimension_workgroup_limit()
+    {
+        var plan = ParticleBitonicSorter.Plan([new SortBatchSpec([new SortEmitterRef(0, 1 << 25)], "byDistance", 6, 1)]);
+
+        Assert.All(plan.Dispatches, static d =>
+        {
+            Assert.InRange(d.X, 1u, 65535u);
+            Assert.InRange(d.Y, 1u, 65535u);
+            Assert.True((ulong)d.X * d.Y >= (1u << 25) / 512u, "a dispatch must still cover every 512-entry block");
+        });
     }
 }

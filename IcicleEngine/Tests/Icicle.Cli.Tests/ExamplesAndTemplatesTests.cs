@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using Icicle.Host.Native;
 
 namespace Icicle.Cli.Tests;
@@ -98,5 +100,40 @@ public sealed class ExamplesAndTemplatesTests
         var code = await CliApp.RunAsync(["schema", projectDir], new CliIo(stdout, stderr));
         Assert.True(code == 0, $"schema failed for {relativeDir} (exit {code}):\nSTDOUT: {stdout}\nSTDERR: {stderr}");
         Assert.Contains("\"registry\":", stdout.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Templates/Template3D", "cube")]
+    [InlineData("Templates/Template2D", "disc")]
+    [InlineData("Templates/Showcase", "mascot")]
+    [InlineData("Templates/RealtimeGi", "toon-mascot")]
+    [InlineData("Templates/VirtualGeometry", "hero-knot")]
+    public async Task SpinningEntityKeepsUnitRotationAfterManySteps(string relativeDir, string entityId)
+    {
+        var projectDir = Path.Combine(RepoRoot(), relativeDir);
+        var saved = Path.Combine(Path.GetTempPath(), $"icicle-spin-{Guid.NewGuid():N}.scene");
+        try
+        {
+            using var stdout = new StringWriter();
+            using var stderr = new StringWriter();
+            var code = await CliApp.RunAsync(
+                ["run", projectDir, "--adapter", "software", "--frames", "300", "--save", saved],
+                new CliIo(stdout, stderr));
+            Assert.True(code == 0, $"run failed for {relativeDir} (exit {code}):\nSTDOUT: {stdout}\nSTDERR: {stderr}");
+
+            var scene = await File.ReadAllTextAsync(saved);
+            var match = Regex.Match(
+                scene,
+                $"id = \"{Regex.Escape(entityId)}\"(?:(?!\\[\\[entities\\]\\]).)*?rotation = \\[([^\\]]*)\\]",
+                RegexOptions.Singleline);
+            Assert.True(match.Success, $"No rotation saved for {entityId} in {relativeDir}:\n{scene}");
+            var q = match.Groups[1].Value.Split(',').Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray();
+            var norm = Math.Sqrt(q.Sum(v => v * v));
+            Assert.True(Math.Abs(norm - 1.0) < 1e-6, $"{relativeDir} {entityId} rotation norm drifted to {norm:R}");
+        }
+        finally
+        {
+            File.Delete(saved);
+        }
     }
 }

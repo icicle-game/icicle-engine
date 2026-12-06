@@ -243,10 +243,13 @@ public sealed partial class EditorPluginTests
                 ["args"] = new JsonObject { ["bounces"] = 2 },
             }))!.AsObject();
             Assert.Equal(3, bakeRes["result"]!.AsObject()["bakedEntities"]!.GetValue<int>());
+            // A receipt reaches the shell on the Editor's next frame.
+            StepAndLayout(app, 1);
             var stateAfterBake = (await RpcAsync(send, EditorRpcMethods.State))!.AsObject();
             Assert.Equal("Baked 3 entities and 12 probes.", stateAfterBake["status"]!.GetValue<string>());
 
             await RunCmdAsync(send, "lightmap.clear");
+            StepAndLayout(app, 1);
             var stateAfterClear = (await RpcAsync(send, EditorRpcMethods.State))!.AsObject();
             Assert.Equal("Cleared lightmaps.", stateAfterClear["status"]!.GetValue<string>());
 
@@ -322,6 +325,23 @@ public sealed partial class EditorPluginTests
     }
 
     [Fact]
+    public async Task EditorKeepsRunningAndShowsAnErrorToastWhenPreferenceFilesCannotBeWatched()
+    {
+        var prefs = new InMemoryPreferenceStore { WatchFailure = new IOException("inotify instance limit reached") };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), preferences: prefs);
+        await using (app)
+        {
+            StepAndLayout(app, 2);
+
+            var toasts = (await RpcAsync(send, EditorRpcMethods.State))!.AsObject()["toasts"]!.AsArray();
+            var toast = Assert.Single(toasts)!.AsObject();
+            Assert.Equal("error", toast["kind"]!.GetValue<string>());
+            Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.SettingsNotWatched), toast["text"]!.GetValue<string>());
+            Assert.Equal("inotify instance limit reached", toast["detail"]!.GetValue<string>());
+        }
+    }
+
+    [Fact]
     public void EditorPluginSourceUsesOnlyExistingI18nKeysInEnUsAndZhCn()
     {
         var root = FindRepoRoot();
@@ -355,6 +375,289 @@ public sealed partial class EditorPluginTests
         Assert.Empty(missing);
     }
 
+    [Fact]
+    public async Task IdleOnDemandEditorStepsOnlyAFewTimes_AndWakesItselfWhenAStatusReceiptExpires()
+    {
+        // The Editor reads the host's wall clock while its Steps carry no time.
+        var (app, send) = await StartEditorAsync(
+            project: "/fake/project",
+            projects: new FakeProjectSession(),
+            host: new MultithreadedHost(coreBudget: 1));
+        await using (app)
+        {
+            var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+            var surface = runtime.WindowSurface("main")!;
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+            long Steps() => app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value;
+
+            async Task RunUntilAsync(Func<bool> done, int maxMs)
+            {
+                var end = clock.ElapsedMilliseconds + maxMs;
+                while (!done() && clock.ElapsedMilliseconds < end)
+                {
+                    while (frames.TryDequeue(out var frame))
+                    {
+                        frame(clock.Elapsed.TotalMilliseconds);
+                        surface.Tree.Build();
+                        surface.Tree.Layout(runtime.Atlas.Engine);
+                    }
+                    await Task.Delay(5);
+                }
+            }
+
+            await RunUntilAsync(static () => false, 1500);
+            var settled = Steps();
+            await RunUntilAsync(static () => false, 1000);
+            Assert.InRange(Steps() - settled, 0, 3);
+
+            await RunCmdAsync(send, "lightmap.clear");
+            // The call asked for the frame that applies its receipt.
+            await RunUntilAsync(static () => false, 100);
+            Assert.Equal("Cleared lightmaps.", (await RpcAsync(send, EditorRpcMethods.State))!["status"]!.GetValue<string>());
+            // Nothing but the receipt's own expiry asks for the frame that clears it.
+            var status = (string?)"Cleared lightmaps.";
+            for (var i = 0; i < 80 && status is not null; i++)
+            {
+                await RunUntilAsync(static () => false, 100);
+                status = (await RpcAsync(send, EditorRpcMethods.State))!["status"]?.GetValue<string>();
+            }
+            Assert.Null(status);
+            driver.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task IdleOnDemandEditorStepsWhenAShortcutStartedCommandWritesItsStatusOffTheFrameThread()
+    {
+        var mainHost = new FakeMainHost { SaveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var (app, send) = await StartEditorAsync(
+            project: "/fake/project",
+            projects: new FakeProjectSession(),
+            mainHost: mainHost,
+            host: new MultithreadedHost(coreBudget: 1));
+        await using (app)
+        {
+            var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+            var surface = runtime.WindowSurface("main")!;
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+            long Steps() => app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value;
+
+            async Task RunUntilAsync(Func<bool> done, int maxMs)
+            {
+                var end = clock.ElapsedMilliseconds + maxMs;
+                while (!done() && clock.ElapsedMilliseconds < end)
+                {
+                    while (frames.TryDequeue(out var frame))
+                    {
+                        frame(clock.Elapsed.TotalMilliseconds);
+                        surface.Tree.Build();
+                        surface.Tree.Layout(runtime.Atlas.Engine);
+                    }
+                    await Task.Delay(5);
+                }
+            }
+
+            await RunUntilAsync(static () => false, 1500);
+            surface.Dispatch(new KeyInputEvent("main", KeyPhase.Down, "KeyS", "s", Modifiers: InputModifier.Control));
+            surface.Dispatch(new KeyInputEvent("main", KeyPhase.Up, "KeyS", "s", Modifiers: InputModifier.Control));
+            await RunUntilAsync(() => mainHost.MainCalls.Any(static c => c["method"]!.GetValue<string>() == "scene.save"), 1000);
+            Assert.Contains(mainHost.MainCalls, static c => c["method"]!.GetValue<string>() == "scene.save");
+            // Past the trailing wakes after the key press, nothing but the command's own outcome may ask for a frame.
+            await RunUntilAsync(static () => false, 2000);
+
+            var before = Steps();
+            await Task.Run(() => mainHost.SaveGate.SetResult());
+            await RunUntilAsync(() => Steps() > before, 500);
+            Assert.True(Steps() > before, "the save's status receipt asked for no frame");
+            driver.Stop();
+            Assert.StartsWith("Saved", (await RpcAsync(send, EditorRpcMethods.State))!["status"]!.GetValue<string>(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task IdleOnDemandEditorStepsWhenAButtonStartedCommandOnlyRebuildsOffTheFrameThread()
+    {
+        var mainHost = new FakeMainHost { PickGate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var (app, _) = await StartEditorAsync(
+            project: null,
+            projects: new FakeProjectSession(),
+            mainHost: mainHost,
+            host: new MultithreadedHost(coreBudget: 1));
+        await using (app)
+        {
+            var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+            var surface = runtime.WindowSurface("main")!;
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+            long Steps() => app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value;
+
+            async Task RunUntilAsync(Func<bool> done, int maxMs)
+            {
+                var end = clock.ElapsedMilliseconds + maxMs;
+                while (!done() && clock.ElapsedMilliseconds < end)
+                {
+                    while (frames.TryDequeue(out var frame))
+                    {
+                        frame(clock.Elapsed.TotalMilliseconds);
+                        surface.Tree.Build();
+                        surface.Tree.Layout(runtime.Atlas.Engine);
+                    }
+                    await Task.Delay(5);
+                }
+            }
+
+            static UiNode? FindKey(UiNode node, string key)
+            {
+                if (node.Key == key) return node;
+                foreach (var child in node.Children ?? [])
+                {
+                    if (FindKey(child, key) is { } hit) return hit;
+                }
+                return null;
+            }
+
+            await RunUntilAsync(static () => false, 1500);
+            var browse = FindKey(surface.Tree.Root, "browse")!;
+            browse.OnClick!(new UiPointerEvent("browse", "browse", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
+            await RunUntilAsync(() => mainHost.MainCalls.Any(static c => c["method"]!.GetValue<string>() == "host.pick_files"), 1000);
+            Assert.Contains(mainHost.MainCalls, static c => c["method"]!.GetValue<string>() == "host.pick_files");
+            await RunUntilAsync(static () => false, 2000);
+
+            var before = Steps();
+            await Task.Run(() => mainHost.PickGate.SetResult("/picked/games"));
+            await RunUntilAsync(() => Steps() > before, 500);
+            Assert.True(Steps() > before, "the picked location's rebuild asked for no frame");
+            driver.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task ARebuildFailedToastIsGoneWhenALaterRebuildSucceedsBeforeTheNextStep()
+    {
+        var mainHost = new FakeMainHost { RebuildError = "Game.cs(3,1): error CS1002: ; expected" };
+        var (app, send) = await StartEditorAsync(project: "/fake/project", projects: new FakeProjectSession(), mainHost: mainHost);
+        await using (app)
+        {
+            StepAndLayout(app, 3);
+            // Both rebuilds finish off the frame thread, so their toast and dismiss reach the shell together on the next Step.
+            await Task.Run(async () =>
+            {
+                try { await RunCmdAsync(send, "project.rebuild"); }
+                catch (IcicleError) { }
+            });
+            Assert.Contains(mainHost.MainCalls, static c => c["method"]!.GetValue<string>() == "host.rebuild_app");
+            mainHost.RebuildError = string.Empty;
+            await Task.Run(() => RunCmdAsync(send, "project.rebuild"));
+            StepAndLayout(app, 1);
+
+            var state = (await RpcAsync(send, EditorRpcMethods.State))!;
+            Assert.Equal("Rebuilt the Game with its changed code", state["status"]?.GetValue<string>());
+            Assert.Empty(state["toasts"]!.AsArray());
+        }
+    }
+
+    [Fact]
+    public async Task AStatusWrittenOffTheFrameThreadIsAppliedByTheNextStep()
+    {
+        var mainHost = new FakeMainHost { SaveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var (app, send) = await StartEditorAsync(
+            project: "/fake/project",
+            projects: new FakeProjectSession(),
+            mainHost: mainHost,
+            host: new MultithreadedHost(coreBudget: 1));
+        await using (app)
+        {
+            var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+            var surface = runtime.WindowSurface("main")!;
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+
+            async Task RunUntilAsync(Func<bool> done, int maxMs)
+            {
+                var end = clock.ElapsedMilliseconds + maxMs;
+                while (!done() && clock.ElapsedMilliseconds < end)
+                {
+                    while (frames.TryDequeue(out var frame))
+                    {
+                        frame(clock.Elapsed.TotalMilliseconds);
+                        surface.Tree.Build();
+                        surface.Tree.Layout(runtime.Atlas.Engine);
+                    }
+                    await Task.Delay(5);
+                }
+            }
+
+            await RunUntilAsync(static () => false, 1500);
+            surface.Dispatch(new KeyInputEvent("main", KeyPhase.Down, "KeyS", "s", Modifiers: InputModifier.Control));
+            surface.Dispatch(new KeyInputEvent("main", KeyPhase.Up, "KeyS", "s", Modifiers: InputModifier.Control));
+            await RunUntilAsync(() => mainHost.MainCalls.Any(static c => c["method"]!.GetValue<string>() == "scene.save"), 1000);
+            await RunUntilAsync(static () => false, 2000);
+
+            // The save finishes on the ThreadPool; without a Step its receipt must not have touched the shell's state.
+            await Task.Run(() => mainHost.SaveGate.SetResult());
+            Assert.True(SpinWait.SpinUntil(() => !frames.IsEmpty, 2000));
+            await Task.Delay(200);
+            Assert.Null((await RpcAsync(send, EditorRpcMethods.State))!["status"]);
+
+            await RunUntilAsync(static () => false, 100);
+            Assert.StartsWith("Saved", (await RpcAsync(send, EditorRpcMethods.State))!["status"]!.GetValue<string>(), StringComparison.Ordinal);
+            driver.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task IdleOnDemandEditorSendsTheGridToggleToTheEditedAppWithoutAManualStep()
+    {
+        var mainHost = new FakeMainHost();
+        var (app, send) = await StartEditorAsync(
+            project: "/fake/project",
+            projects: new FakeProjectSession(),
+            mainHost: mainHost,
+            host: new MultithreadedHost(coreBudget: 1));
+        await using (app)
+        {
+            var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
+            var surface = runtime.WindowSurface("main")!;
+            var frames = new System.Collections.Concurrent.ConcurrentQueue<Action<double>>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var driver = AppDriver.Start(app, frames.Enqueue, new DriveOptions(OnDemand: true));
+
+            bool GridSent(bool shown) => mainHost.MainCalls.Any(c =>
+                c["method"]!.GetValue<string>() == "render.set_grid" &&
+                c["params"]?["window"]?.GetValue<string>() == "main" &&
+                c["params"]?["grid"]?.GetValue<bool>() == shown);
+            async Task RunUntilAsync(Func<bool> done, int maxMs)
+            {
+                var end = clock.ElapsedMilliseconds + maxMs;
+                while (!done() && clock.ElapsedMilliseconds < end)
+                {
+                    while (frames.TryDequeue(out var frame))
+                    {
+                        frame(clock.Elapsed.TotalMilliseconds);
+                        surface.Tree.Build();
+                        surface.Tree.Layout(runtime.Atlas.Engine);
+                    }
+                    await Task.Delay(5);
+                }
+            }
+
+            await RunUntilAsync(() => GridSent(true), 3000);
+            Assert.True(GridSent(true));
+            await RunUntilAsync(static () => false, 1500);
+
+            await RunCmdAsync(send, "viewport.toggle-grid", new JsonObject { ["visible"] = false });
+            await RunUntilAsync(() => GridSent(false), 3000);
+            Assert.True(GridSent(false));
+            driver.Stop();
+        }
+    }
+
     private static async Task<(App App, ProtocolSend Send)> StartEditorAsync(
         string? project,
         IProjectSession? projects,
@@ -363,7 +666,8 @@ public sealed partial class EditorPluginTests
         string? notAProject = null,
         FakeMainHost? mainHost = null,
         int width = 1280,
-        int height = 720)
+        int height = 720,
+        IHost? host = null)
     {
         mainHost ??= new FakeMainHost();
         var plugin = EditorPlugin.Create(new EditorPluginOptions(
@@ -375,7 +679,9 @@ public sealed partial class EditorPluginTests
             NotAProject: notAProject));
 
         var app = App.Create(new AppOptions(
-            Plugins: [.. CoreAndUiPlugins(), plugin]));
+            Plugins: [.. CoreAndUiPlugins(), plugin],
+            Host: host,
+            ExecutorMode: ExecutorMode.Single));
         await app.StartAsync();
 
         var runtime = app.World.GetObjectResource<UiRuntime>(UiRuntime.Resource)!;
@@ -446,7 +752,44 @@ public sealed partial class EditorPluginTests
         private long _nextEntity = 10;
         private readonly List<(ulong Id, string SceneId)> _entities = [(1, "cube")];
 
-        public Task<string?> Send(string raw, CancellationToken ct = default) => HandleAsync(raw);
+        public System.Collections.Concurrent.ConcurrentQueue<JsonObject> MainCalls { get; } = new();
+
+        /// <summary>When set, scene.save answers only once this completes.</summary>
+        public TaskCompletionSource? SaveGate { get; set; }
+
+        /// <summary>When set, the host offers host.pick_files, which answers with this folder once it completes.</summary>
+        public TaskCompletionSource<string>? PickGate { get; set; }
+
+        /// <summary>When set, host.apps lists main with this build error and host.rebuild_app fails; an empty one rebuilds fine.</summary>
+        public string? RebuildError { get; set; }
+
+        public async Task<string?> Send(string raw, CancellationToken ct = default)
+        {
+            var call = JsonNode.Parse(raw)!.AsObject();
+            MainCalls.Enqueue(call);
+            var method = call["method"]!.GetValue<string>();
+            if (SaveGate is { } gate && method == "scene.save")
+                await gate.Task;
+            if (PickGate is { } pick && method == "host.pick_files")
+            {
+                var folder = await pick.Task;
+                return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["result"] = new JsonObject { ["paths"] = new JsonArray(folder) } }.ToJsonString();
+            }
+            if (RebuildError is { } buildError && method is "host.apps" or "host.rebuild_app")
+            {
+                if (method == "host.rebuild_app" && buildError.Length > 0)
+                    return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["error"] = new JsonObject { ["code"] = -32004, ["message"] = "The build failed.", ["data"] = new JsonObject { ["kind"] = IcicleErrorCodes.BadState } } }.ToJsonString();
+                JsonNode apps = new JsonArray(new JsonObject { ["appId"] = "main", ["lastError"] = buildError.Length > 0 ? buildError : null });
+                return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["result"] = method == "host.apps" ? apps : new JsonObject() }.ToJsonString();
+            }
+            if (PickGate is not null && method == "rpc.discover")
+            {
+                var methods = new JsonArray("host.project", "host.apps", "host.reveal", "host.pick_files");
+                return new JsonObject { ["jsonrpc"] = "2.0", ["id"] = call["id"]?.DeepClone(), ["result"] = new JsonObject { ["methods"] = new JsonArray(methods.Select(static m => (JsonNode)new JsonObject { ["name"] = m!.GetValue<string>() }).ToArray()) } }.ToJsonString();
+            }
+            return await HandleAsync(raw);
+        }
+
         public Task<string?> SendOther(string raw, CancellationToken ct = default) => HandleAsync(raw);
 
         private Task<string?> HandleAsync(string raw)
@@ -476,7 +819,7 @@ public sealed partial class EditorPluginTests
                 "host.apps" => new JsonObject { ["apps"] = new JsonArray() },
                 "world.changes" => new JsonObject
                 {
-                    ["cursor"] = 1,
+                    ["cursor"] = "1.0",
                     ["reset"] = false,
                     ["spawned"] = new JsonArray(),
                     ["despawned"] = new JsonArray(),
@@ -492,6 +835,7 @@ public sealed partial class EditorPluginTests
                 "world.get_components" => new JsonObject { ["components"] = new JsonObject() },
                 "world.apply" => HandleWorldApply(p),
                 "asset.list" => new JsonObject { ["assets"] = new JsonArray(), ["files"] = new JsonArray() },
+                "asset.file_changes" => new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() },
                 "asset.jobs" => new JsonObject { ["done"] = 0, ["total"] = 0 },
                 "log.read" => new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() },
                 "render.adapter" => new JsonObject { ["name"] = "llvmpipe", ["tier"] = "software", ["fallback"] = true },
@@ -594,6 +938,10 @@ public sealed partial class EditorPluginTests
     private sealed class InMemoryPreferenceStore : IUserPreferenceStore
     {
         private readonly Dictionary<PreferenceFile, JsonObject> _docs = [];
+
+        public Exception? WatchFailure { get; init; }
+
+        public Action? Watch(Action listener) => WatchFailure is null ? null : throw WatchFailure;
 
         public Task<JsonObject> ReadSettingsAsync(PreferenceFile file = PreferenceFile.Settings) =>
             Task.FromResult(_docs.TryGetValue(file, out var doc) ? (JsonObject)doc.DeepClone() : new JsonObject());

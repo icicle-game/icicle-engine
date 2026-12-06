@@ -54,16 +54,20 @@ internal static unsafe partial class NativeBindings
         : TryLoadFromEnv("ICICLE_WEBGPU_LIB") is var h2 && h2 != 0 ? h2
         : NativeLibSearch.Load(LibraryName, "ICICLE_WGPU_NATIVE_LIB");
 
-    private static nint TryLoadFromEnv(string envVar)
+    /// <summary>Loads the library <paramref name="envVar"/> names, or returns 0 when it is unset. A set variable never falls back to another copy.</summary>
+    internal static nint TryLoadFromEnv(string envVar)
     {
-        var candidate = TryResolveFromEnvValue(Environment.GetEnvironmentVariable(envVar));
-        if (candidate is not null && NativeLibrary.TryLoad(candidate, out var handle))
-        {
-            if (NativeLibrary.TryGetExport(handle, "wgpuCreateInstance", out _))
-                return handle;
-            NativeLibrary.Free(handle);
-        }
-        return 0;
+        var fromEnv = Environment.GetEnvironmentVariable(envVar);
+        if (string.IsNullOrEmpty(fromEnv))
+            return 0;
+        var candidate = TryResolveFromEnvValue(fromEnv)
+            ?? throw new DllNotFoundException(
+                $"{envVar} is set to '{fromEnv}', but neither it nor a sibling '{NativeLibSearch.PlatformFileName(LibraryName)}' exists.");
+        var handle = NativeLibrary.Load(candidate);
+        if (NativeLibrary.TryGetExport(handle, "wgpuCreateInstance", out _))
+            return handle;
+        NativeLibrary.Free(handle);
+        throw new DllNotFoundException($"{envVar} resolves to '{candidate}', which does not export wgpuCreateInstance.");
     }
 
     [LibraryImport("kernel32.dll")]
@@ -175,18 +179,6 @@ internal static unsafe partial class NativeBindings
 
     [LibraryImport(LibraryName)]
     internal static partial nint wgpuTextureCreateView(nint texture, WgpuTextureViewDescriptor* descriptor);
-
-    [LibraryImport(LibraryName)]
-    internal static partial uint wgpuTextureGetWidth(nint texture);
-
-    [LibraryImport(LibraryName)]
-    internal static partial uint wgpuTextureGetHeight(nint texture);
-
-    [LibraryImport(LibraryName)]
-    internal static partial uint wgpuTextureGetFormat(nint texture);
-
-    [LibraryImport(LibraryName)]
-    internal static partial ulong wgpuTextureGetUsage(nint texture);
 
     [LibraryImport(LibraryName)]
     internal static partial ulong wgpuTextureGetNativeVulkanImage(nint texture);

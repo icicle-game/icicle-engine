@@ -1,5 +1,7 @@
 using System.Buffers.Text;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Icicle.Core;
@@ -7,9 +9,19 @@ using Icicle.IO;
 
 namespace Icicle.Host.Native;
 
-/// <summary>Atomic disk-backed <see cref="IHostStorage"/> writing base64url <c>&lt;key&gt;.json</c> files.</summary>
+/// <summary>
+/// Atomic disk-backed <see cref="IHostStorage"/>. Keys up to 64 UTF-8 bytes map to lowercase-hex
+/// <c>&lt;utf8-hex&gt;.json</c> files holding the raw value; longer keys map to <c>_&lt;sha256-hex&gt;.json</c>
+/// files holding <c>&lt;key length&gt;:&lt;key&gt;&lt;value&gt;</c>. Names never differ only by case and stay short.
+/// Files named by the earlier <c>&lt;base64url&gt;.json</c> encoding are not read: a lookup that would have found one,
+/// and any listing that meets one, throws <see cref="InvalidDataException"/> naming it.
+/// </summary>
 public sealed partial class NativeStorage : IHostStorage
 {
+    // 128 hex chars + ".json" + the 41-char atomic temp suffix stays under the 255-byte file name limit.
+    private const int MaxHexKeyBytes = 64;
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     private readonly string _root;
 
     public NativeStorage(string? directory = null, string appName = "icicle")
@@ -53,14 +65,25 @@ public sealed partial class NativeStorage : IHostStorage
     public async ValueTask<string?> GetAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
+        var name = FileNameOf(key);
+        string text;
         try
         {
-            return await File.ReadAllTextAsync(PathOf(key), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+            text = await File.ReadAllTextAsync(Path.Combine(_root, name), Encoding.UTF8, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
+            var legacy = LegacyNameOf(key);
+            if (DecodeHexName(legacy) is null && File.Exists(Path.Combine(_root, legacy)))
+                throw LegacyFileError(legacy);
             return null;
         }
+        if (!IsHashedName(name))
+            return text;
+        var (stored, value) = ReadHashed(text, name);
+        return stored == key
+            ? value
+            : throw new InvalidDataException($"Storage file '{name}' holds a different key with the same SHA-256 hash.");
     }
 
     public async ValueTask SetAsync(string key, string value, CancellationToken cancellationToken = default)
@@ -68,14 +91,16 @@ public sealed partial class NativeStorage : IHostStorage
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(value);
         Directory.CreateDirectory(_root);
-        await AtomicFile.WriteWholeAsync(PathOf(key), Encoding.UTF8.GetBytes(value), cancellationToken).ConfigureAwait(false);
+        var name = FileNameOf(key);
+        var content = IsHashedName(name) ? $"{key.Length.ToString(CultureInfo.InvariantCulture)}:{key}{value}" : value;
+        await AtomicFile.WriteWholeAsync(Path.Combine(_root, name), Encoding.UTF8.GetBytes(content), cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask RemoveAsync(string key, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(key);
         cancellationToken.ThrowIfCancellationRequested();
-        var file = PathOf(key);
+        var file = Path.Combine(_root, FileNameOf(key));
         try
         {
             if (File.Exists(file))
@@ -98,32 +123,84 @@ public sealed partial class NativeStorage : IHostStorage
         var keys = new List<string>();
         foreach (var file in Directory.EnumerateFiles(_root, "*.json"))
         {
-            var decoded = DecodeFileName(Path.GetFileName(file));
-            if (decoded is not null && decoded.StartsWith(prefix, StringComparison.Ordinal))
-                keys.Add(decoded);
+            var name = Path.GetFileName(file);
+            string? key;
+            try
+            {
+                key = IsHashedName(name) ? ReadHashed(File.ReadAllText(file, Encoding.UTF8), name).Key : DecodeHexName(name);
+            }
+            catch (FileNotFoundException)
+            {
+                continue; // Removed while listing.
+            }
+            if (key is null && IsLegacyName(name))
+                throw LegacyFileError(name);
+            if (key is not null && key.StartsWith(prefix, StringComparison.Ordinal))
+                keys.Add(key);
         }
         keys.Sort(StringComparer.Ordinal);
         return ValueTask.FromResult<IReadOnlyList<string>>(keys);
     }
 
-    private string PathOf(string key) => Path.Combine(_root, EncodeKey(key));
+    private static string FileNameOf(string key)
+    {
+        var bytes = Encoding.UTF8.GetBytes(key);
+        return bytes.Length <= MaxHexKeyBytes
+            ? $"{Convert.ToHexStringLower(bytes)}.json"
+            : $"_{Convert.ToHexStringLower(SHA256.HashData(bytes))}.json";
+    }
 
-    private static string EncodeKey(string key) =>
-        $"{Base64Url.EncodeToString(Encoding.UTF8.GetBytes(key))}.json";
+    private static bool IsHashedName(string fileName) => fileName.StartsWith('_');
 
-    private static string? DecodeFileName(string fileName)
+    private static string LegacyNameOf(string key) => $"{Base64Url.EncodeToString(Encoding.UTF8.GetBytes(key))}.json";
+
+    private static bool IsLegacyName(string fileName)
+    {
+        if (!fileName.EndsWith(".json", StringComparison.Ordinal))
+            return false;
+        try
+        {
+            return LegacyNameOf(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(fileName.AsSpan(0, fileName.Length - 5)))) == fileName;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private InvalidDataException LegacyFileError(string fileName) => new(
+        $"Storage file '{Path.Combine(_root, fileName)}' is named by the base64url key encoding of an earlier version, which this version does not read. " +
+        "Migrate its value under the current encoding or remove the file.");
+
+    /// <summary>Decodes a hex file name, ignoring any name this encoding would not produce (e.g. foreign files).</summary>
+    private static string? DecodeHexName(string fileName)
     {
         if (!fileName.EndsWith(".json", StringComparison.Ordinal))
             return null;
+        string key;
         try
         {
-            var bytes = Base64Url.DecodeFromChars(fileName.AsSpan(0, fileName.Length - 5));
-            return Encoding.UTF8.GetString(bytes);
+            key = StrictUtf8.GetString(Convert.FromHexString(fileName.AsSpan(0, fileName.Length - 5)));
         }
-        catch
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
         {
             return null;
         }
+        return FileNameOf(key) == fileName ? key : null;
+    }
+
+    private static (string Key, string Value) ReadHashed(string text, string fileName)
+    {
+        var colon = text.IndexOf(':');
+        if (colon > 0
+            && int.TryParse(text.AsSpan(0, colon), NumberStyles.None, CultureInfo.InvariantCulture, out var length)
+            && length <= text.Length - colon - 1)
+        {
+            var key = text.Substring(colon + 1, length);
+            if (FileNameOf(key) == fileName)
+                return (key, text[(colon + 1 + length)..]);
+        }
+        throw new InvalidDataException($"Storage file '{fileName}' does not start with the length-prefixed key whose SHA-256 hash names it.");
     }
 
     private static string? GetEnv(IReadOnlyDictionary<string, string?>? env, string name) =>

@@ -16,6 +16,7 @@ public static class ImageTargets
         public void Setup(IGraphBuilder graph, ViewContext view)
         {
             var pages = getPages();
+            pages.MarkRenderTargetsWritten();
             var into = graph.ImportTexture("pages", pages.RenderTargetTexture);
             var layer = view.Options.TryGetValue("layer", out var raw) && raw is int l ? (uint)l : 0u;
             graph.CopyPass(
@@ -45,7 +46,8 @@ public static class ImageTargets
         IReadOnlyDictionary<int, IGpuTexture> images)
     {
         if (images.Count == 0) return [.. views];
-        var pages = images.ToList();
+        // Texture Table layers are assigned by ascending image id, not dictionary order.
+        var pages = images.OrderBy(static kv => kv.Key).ToList();
         var result = new List<RenderView>(views.Count + pages.Count);
         for (var i = 0; i < views.Count; i++)
         {

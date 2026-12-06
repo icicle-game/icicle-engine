@@ -355,78 +355,6 @@ public static class BrowserGpuJson
         w.WriteEndObject();
     });
 
-    internal static string WriteRenderPassDescriptor(
-        GpuRenderPassDescriptor desc,
-        Func<IGpuTextureView, int> viewHandle,
-        Func<IGpuQuerySet, int> queryHandle) => BuildJson(w =>
-    {
-        w.WriteStartObject();
-        w.WriteString("label", desc.Label);
-        w.WritePropertyName("colorAttachments");
-        w.WriteStartArray();
-        for (var i = 0; i < desc.ColorAttachments.Count; i++)
-        {
-            var a = desc.ColorAttachments[i];
-            if (a.View is null) { w.WriteNullValue(); continue; }
-            w.WriteStartObject();
-            w.WriteNumber("view", viewHandle(a.View));
-            if (a.ResolveTarget is not null) w.WriteNumber("resolveTarget", viewHandle(a.ResolveTarget));
-            if (a.DepthSlice is { } slice) w.WriteNumber("depthSlice", slice);
-            w.WriteString("loadOp", a.LoadOp.ToWebGpuString());
-            w.WriteString("storeOp", a.StoreOp.ToWebGpuString());
-            if (a.ClearValue is { } cv)
-            {
-                w.WritePropertyName("clearValue");
-                w.WriteStartObject();
-                w.WriteNumber("r", cv.R);
-                w.WriteNumber("g", cv.G);
-                w.WriteNumber("b", cv.B);
-                w.WriteNumber("a", cv.A);
-                w.WriteEndObject();
-            }
-            w.WriteEndObject();
-        }
-        w.WriteEndArray();
-
-        if (desc.DepthStencilAttachment is { } ds)
-        {
-            w.WritePropertyName("depthStencilAttachment");
-            w.WriteStartObject();
-            w.WriteNumber("view", viewHandle(ds.View));
-            if (ds.DepthClearValue is { } dcv) w.WriteNumber("depthClearValue", dcv);
-            if (ds.DepthLoadOp is { } dlo) w.WriteString("depthLoadOp", dlo.ToWebGpuString());
-            if (ds.DepthStoreOp is { } dso) w.WriteString("depthStoreOp", dso.ToWebGpuString());
-            w.WriteBoolean("depthReadOnly", ds.DepthReadOnly);
-            w.WriteNumber("stencilClearValue", ds.StencilClearValue);
-            if (ds.StencilLoadOp is { } slo) w.WriteString("stencilLoadOp", slo.ToWebGpuString());
-            if (ds.StencilStoreOp is { } sso) w.WriteString("stencilStoreOp", sso.ToWebGpuString());
-            w.WriteBoolean("stencilReadOnly", ds.StencilReadOnly);
-            w.WriteEndObject();
-        }
-
-        if (desc.OcclusionQuerySet is not null)
-            w.WriteNumber("occlusionQuerySet", queryHandle(desc.OcclusionQuerySet));
-
-        if (desc.TimestampWrites is { } ts)
-            WriteTimestampWrites(w, ts, queryHandle);
-
-        w.WriteEndObject();
-    });
-
-    internal static string WriteComputePassDescriptor(
-        GpuComputePassDescriptor? desc,
-        Func<IGpuQuerySet, int> queryHandle)
-    {
-        if (desc is null) return string.Empty;
-        return BuildJson(w =>
-        {
-            w.WriteStartObject();
-            if (!string.IsNullOrEmpty(desc.Label)) w.WriteString("label", desc.Label);
-            if (desc.TimestampWrites is { } ts) WriteTimestampWrites(w, ts, queryHandle);
-            w.WriteEndObject();
-        });
-    }
-
     internal static string WriteCopyBufferToTexture(
         int srcBuf,
         in GpuTexelCopyBufferInfo src,
@@ -626,16 +554,6 @@ public static class BrowserGpuJson
             _ => GpuErrorType.Validation,
         };
         return new GpuError(type, GetString(el, "message"));
-    }
-
-    private static void WriteTimestampWrites(Utf8JsonWriter w, in GpuPassTimestampWrites ts, Func<IGpuQuerySet, int> queryHandle)
-    {
-        w.WritePropertyName("timestampWrites");
-        w.WriteStartObject();
-        w.WriteNumber("querySet", queryHandle(ts.QuerySet));
-        if (ts.BeginningOfPassWriteIndex is { } b) w.WriteNumber("beginningOfPassWriteIndex", b);
-        if (ts.EndOfPassWriteIndex is { } e) w.WriteNumber("endOfPassWriteIndex", e);
-        w.WriteEndObject();
     }
 
     private static void WriteTexelCopyBuffer(Utf8JsonWriter w, string name, int bufferHandle, ulong offset, uint? bytesPerRow, uint? rowsPerImage)

@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Text;
 using Icicle.Gpu;
 using Icicle.Render.Shaders;
@@ -101,9 +100,15 @@ public sealed class TexturePages : IDisposable
     private TextureTableEntry? _magenta;
     private int _pagesVersion;
     private int _bindGroupsVersion = -1;
-    private ConditionalWeakTable<IGpuBuffer, BindGroupPair> _bindGroups = new();
+    private readonly Dictionary<IGpuBuffer, BindGroupPair> _bindGroups = new(ReferenceEqualityComparer.Instance);
 
     public int RenderTargetGroup { get; }
+
+    /// <summary>Monotonic counter incremented whenever page pixels may have changed.</summary>
+    public int Revision { get; private set; }
+
+    /// <summary>Records that a GPU pass copied into <see cref="RenderTargetTexture"/> this frame.</summary>
+    public void MarkRenderTargetsWritten() => Revision++;
     public IGpuBindGroupLayout Layout { get; }
     public ShaderLibrary Library { get; }
     public IReadOnlyDictionary<string, ulong> Budgets { get; set; } = new Dictionary<string, ulong>(StringComparer.Ordinal);
@@ -229,6 +234,7 @@ public sealed class TexturePages : IDisposable
 
     private TextureTableEntry AddInternal(BakedTexture texture, bool budgeted)
     {
+        Revision++;
         var format = texture.ColorSpace == TextureColorSpace.Srgb
             ? GpuTextureFormat.Rgba8UnormSrgb
             : GpuTextureFormat.Rgba8Unorm;
@@ -261,6 +267,7 @@ public sealed class TexturePages : IDisposable
     public TextureTableEntry[] PlaceImages(IReadOnlyList<(uint Width, uint Height)> sizes)
     {
         if (sizes.Count == 0) return [];
+        Revision++;
         var old = _renderTargets;
         var max = _session.Device.Limits.MaxTextureDimension2D;
         uint maxDim = 1;
@@ -356,10 +363,15 @@ public sealed class TexturePages : IDisposable
     {
         if (_bindGroupsVersion != _pagesVersion)
         {
-            _bindGroups = new ConditionalWeakTable<IGpuBuffer, BindGroupPair>();
+            DisposeBindGroups();
             _bindGroupsVersion = _pagesVersion;
         }
-        var pair = _bindGroups.GetOrCreateValue(table);
+        if (!_bindGroups.TryGetValue(table, out var pair))
+        {
+            DropDestroyedTables();
+            pair = new BindGroupPair();
+            _bindGroups[table] = pair;
+        }
         var cached = sampleRenderTargets ? pair.WithRenderTargets : pair.WithoutRenderTargets;
         if (cached is not null) return cached;
 
@@ -717,8 +729,31 @@ public sealed class TexturePages : IDisposable
             new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = sb.ToString() });
     }
 
+    // A grown texture table replaces (destroys) its buffer without bumping the page version.
+    private void DropDestroyedTables()
+    {
+        foreach (var (table, pair) in _bindGroups)
+        {
+            if (_session.IsLive(table)) continue;
+            pair.WithRenderTargets?.Dispose();
+            pair.WithoutRenderTargets?.Dispose();
+            _bindGroups.Remove(table);
+        }
+    }
+
+    private void DisposeBindGroups()
+    {
+        foreach (var (_, pair) in _bindGroups)
+        {
+            pair.WithRenderTargets?.Dispose();
+            pair.WithoutRenderTargets?.Dispose();
+        }
+        _bindGroups.Clear();
+    }
+
     public void Dispose()
     {
+        DisposeBindGroups();
         foreach (var p in _pages)
         {
             if (p.Texture is { } pt)

@@ -257,6 +257,22 @@ public sealed class EditorCliTests : IDisposable
         try
         {
             var projectDir = CreateMinimalProject("serve-proj");
+            await File.WriteAllTextAsync(Path.Combine(projectDir, "assets", "scenes", "main.scene"), """
+                format = "icicle.scene@1"
+
+                [components]
+                "icicle.Camera" = 1
+                "icicle.Transform" = 1
+
+                [[entities]]
+                id = "camera"
+
+                [entities.components."icicle.Camera"]
+                path = "icicle.forwardPlus"
+
+                [entities.components."icicle.Transform"]
+                translation = [0.0, 1.5, 4.0]
+                """);
             var configDir = Path.Combine(_tempRoot, "cfg");
             Directory.CreateDirectory(configDir);
 
@@ -328,6 +344,50 @@ public sealed class EditorCliTests : IDisposable
 
             var uiTree = (await editorClient.CallAsync("editor.ui_tree", new JsonObject { ["depth"] = 2 }))!.AsObject();
             Assert.NotEmpty(uiTree["nodes"]!.AsArray());
+
+            // The Viewport's first frame shows the Ground Grid on the real main App.
+            JsonNode? mainWindow = null;
+            for (var i = 0; i < 200 && mainWindow?["grid"] is null; i++)
+            {
+                var info = (await mainClient.CallAsync("render.view_info", new JsonObject()))!.AsObject();
+                mainWindow = info["windows"]!.AsArray().FirstOrDefault(static w => w!["id"]!.GetValue<string>() == "main");
+                if (mainWindow?["grid"] is null) await Task.Delay(50, cts.Token);
+            }
+            Assert.Equal("xz", mainWindow?["grid"]?["plane"]?.GetValue<string>());
+
+            // During Play the Scene view is the Play App's own viewport Window; the Game View's main keeps the game camera.
+            await editorClient.CallAsync("app.pause", new JsonObject());
+            for (var i = 0; i < 100; i++)
+            {
+                await editorClient.CallAsync("app.step", new JsonObject { ["dt"] = 0.3 });
+                var viewport = (await editorClient.CallAsync("editor.state", new JsonObject()))!["viewports"]![0]!;
+                if (viewport["camera"] is not null) break;
+                await Task.Delay(20, cts.Token);
+            }
+            await editorClient.CallAsync("editor.run_command", new JsonObject { ["id"] = "play.toggle" });
+            var playClient = new ProtocolClient(HttpRpcClient.ConnectHttp(mainUrl[..^"main".Length] + "play"));
+            await playClient.CallAsync("app.pause", new JsonObject());
+            JsonArray? playWindows = null;
+            for (var i = 0; i < 100; i++)
+            {
+                await playClient.CallAsync("app.step", new JsonObject());
+                await editorClient.CallAsync("app.step", new JsonObject { ["dt"] = 0.3 });
+                playWindows = (await playClient.CallAsync("render.view_info", new JsonObject()))!["windows"]!.AsArray();
+                if (playWindows.Any(static w => w!["id"]!.GetValue<string>() == "viewport" && w["overridden"]!.GetValue<bool>())) break;
+                await Task.Delay(20, cts.Token);
+            }
+            JsonNode PlayWindow(string id) => playWindows!.Single(w => w!["id"]!.GetValue<string>() == id)!;
+            Assert.False(PlayWindow("main")["overridden"]!.GetValue<bool>());
+            Assert.True(PlayWindow("viewport")["overridden"]!.GetValue<bool>());
+            // Play brings the Game tab forward over the Scene tab, so only main draws.
+            Assert.False(PlayWindow("viewport")["enabled"]!.GetValue<bool>());
+            Assert.True(PlayWindow("main")["enabled"]!.GetValue<bool>());
+
+            await editorClient.CallAsync("editor.run_command", new JsonObject { ["id"] = "panel.focus.viewport" });
+            await editorClient.CallAsync("app.step", new JsonObject { ["dt"] = 0.3 });
+            playWindows = (await playClient.CallAsync("render.view_info", new JsonObject()))!["windows"]!.AsArray();
+            Assert.True(PlayWindow("viewport")["enabled"]!.GetValue<bool>());
+            Assert.False(PlayWindow("main")["enabled"]!.GetValue<bool>());
 
             await cts.CancelAsync();
             var exitCode = await runTask;

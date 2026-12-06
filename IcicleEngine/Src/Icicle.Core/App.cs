@@ -115,6 +115,7 @@ public sealed class App : IAsyncDisposable
     private Task? _startingTask;
     private Task? _disposingTask;
     private bool _stepping;
+    private readonly Lock _stepGate = new();
     private bool _ranStartup;
     private Dictionary<string, double> _scheduleMs = new(StringComparer.Ordinal);
     private Dictionary<string, double> _scheduleMsScratch = new(StringComparer.Ordinal);
@@ -176,12 +177,24 @@ public sealed class App : IAsyncDisposable
     public StepProfile Profile => _profile;
     public RingFeed<StepProfileEntry> Profiles { get; }
     public bool Stepping => _stepping;
+    public bool IsDisposed => _state == LifecycleState.Disposed;
 
     public IReadOnlyDictionary<string, double> ScheduleTimings => _scheduleMs;
     public IReadOnlyDictionary<string, double> SystemTimings => _systemMs;
 
     public RegistryReport GetRegistryReport() => _registryReport;
     public ScheduleReport GetScheduleReport() => _scheduleReport;
+
+    /// <summary>Runs <paramref name="action"/> on the calling thread while no Step or Redraw of this App runs; throws once the App is disposed.</summary>
+    public void BetweenSteps(Action action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        lock (_stepGate)
+        {
+            ObjectDisposedException.ThrowIf(IsDisposed, this);
+            action();
+        }
+    }
 
     public void OnStep(Action listener)
     {
@@ -257,7 +270,11 @@ public sealed class App : IAsyncDisposable
 
             uint ReadFrame() => world.GetResourceWords(CoreResources.Time)[2];
             var log = new EngineLog(ReadFrame);
-            var assets = new AssetStore(assembled.Registry, host.Files, msg => log.Write(LogLevel.Warn, "icicle.asset", msg));
+            var assets = new AssetStore(
+                assembled.Registry,
+                host.Files,
+                msg => log.Write(LogLevel.Warn, "icicle.asset", msg),
+                () => world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request());
             world.InsertObjectResource(CoreResources.Assets, assets);
 
             App? created = null;
@@ -431,11 +448,16 @@ public sealed class App : IAsyncDisposable
     {
         if (_stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot step their own App.");
-        if (_state != LifecycleState.Started)
-            throw new InvalidOperationException($"The App cannot step: it is {_state}, not Started.");
         if (!double.IsFinite(dt) || dt < 0.0)
             throw new ArgumentOutOfRangeException(nameof(dt), dt, $"dt must be a finite number of seconds >= 0, not {dt}.");
 
+        // Checked under the gate: DisposeAsync marks the App disposed under it, so no Step overlaps teardown.
+        _stepGate.Enter();
+        if (_state != LifecycleState.Started)
+        {
+            _stepGate.Exit();
+            throw new InvalidOperationException($"The App cannot step: it is {_state}, not Started.");
+        }
         _stepping = true;
         var isEdit = Mode == AppMode.Edit;
         var step = ++_stepNumber.Value;
@@ -545,6 +567,7 @@ public sealed class App : IAsyncDisposable
             if (profileEntry is not null) Profiles.Push(profileEntry);
             else Profiles.PushGap();
             _stepping = false;
+            _stepGate.Exit();
         }
 
         foreach (var listener in _stepListeners) listener();
@@ -554,8 +577,12 @@ public sealed class App : IAsyncDisposable
     {
         if (_stepping)
             throw new InvalidOperationException("A Step is already running; Systems cannot redraw their own App.");
-        if (_state != LifecycleState.Started || !_ranStartup) return false;
-
+        _stepGate.Enter();
+        if (_state != LifecycleState.Started || !_ranStartup)
+        {
+            _stepGate.Exit();
+            return false;
+        }
         _stepping = true;
         var savedSystemMs = _systemMs;
         _systemMs = _systemMsScratch;
@@ -575,6 +602,7 @@ public sealed class App : IAsyncDisposable
         {
             _systemMs = savedSystemMs;
             _stepping = false;
+            _stepGate.Exit();
         }
 
         foreach (var listener in _stepListeners) listener();
@@ -585,7 +613,8 @@ public sealed class App : IAsyncDisposable
     {
         if (_disposingTask is null)
         {
-            _state = LifecycleState.Disposed;
+            // Waits for a running Step, Redraw or BetweenSteps action, whichever thread runs it.
+            lock (_stepGate) _state = LifecycleState.Disposed;
             _disposingTask = DisposeCoreAsync();
         }
         return new ValueTask(_disposingTask);

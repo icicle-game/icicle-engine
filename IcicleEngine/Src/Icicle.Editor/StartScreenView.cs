@@ -67,6 +67,8 @@ public static class StartScreenView
             ["orrery"] = IconName.Orbit,
             ["swarm"] = IconName.ForceField,
             ["physics-pile"] = IconName.RigidBody,
+            ["hello"] = IconName.Game,
+            ["ui-upscale"] = IconName.Viewport,
             ["stress-ecs-geometry"] = IconName.Model,
             ["stress-particles"] = IconName.Vfx,
             ["stress-physics"] = IconName.RigidBody,

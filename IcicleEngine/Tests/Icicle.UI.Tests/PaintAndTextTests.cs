@@ -333,11 +333,9 @@ public sealed class PaintAndTextTests
         Assert.Equal(textB, textA);
         Assert.Equal(textB.GetHashCode(), textA.GetHashCode());
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        var hit = UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "en-US");
-        var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+        TextLayout? hit = null;
+        Assert.Equal(0, Allocations.Measure(() => hit = UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "en-US")));
         Assert.Same(first, hit);
-        Assert.Equal(0, alloc);
 
         // With-copy must never serve the source instance's cached layout.
         var copy = textA with { Text = "Different text" };
@@ -352,10 +350,9 @@ public sealed class PaintAndTextTests
         Assert.NotSame(zh, UiText.LayoutUiText(otherEngine, textA, maxWidth: 80, locale: "zh-CN"));
 
         var zero = UiText.LayoutUiText(engine, textA, maxWidth: 0.0, locale: "en-US");
-        var zeroBefore = GC.GetAllocatedBytesForCurrentThread();
-        var negZero = UiText.LayoutUiText(engine, textA, maxWidth: -0.0, locale: "en-US");
+        TextLayout? negZero = null;
+        Assert.Equal(0, Allocations.Measure(() => negZero = UiText.LayoutUiText(engine, textA, maxWidth: -0.0, locale: "en-US")));
         Assert.Same(zero, negZero);
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - zeroBefore);
 
         var beforeReg = UiText.LayoutUiText(engine, textA, maxWidth: 80, locale: "en-US");
         engine.RegisterFace(BundledFonts.ReadBytes("Inter.ttf"), "ui", Hinting.Light);
@@ -440,6 +437,40 @@ public sealed class PaintAndTextTests
         Assert.False(t1.Destroyed);
         growAtlas.NextFrame();
         Assert.True(t1.Destroyed);
+    }
+
+    [Fact]
+    public void GlyphLargerThanAPageIsSkippedWithOneWarningWithoutAddingOrEvictingPages()
+    {
+        var warnings = new List<string>();
+        using var atlas = new GlyphAtlas(Engine, new GlyphAtlasOptions(PageSize: 32, MaxPages: 2), warnings.Add);
+        var w = Engine.Shape("W", new ShapeStyle("ui", 64))[0];
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Null(atlas.Glyph(w.Instance, w.Glyph, 64 * 64, 0));
+            atlas.NextFrame();
+        }
+        Assert.Equal(0, atlas.Pages);
+        Assert.Equal(0, atlas.Evictions);
+        Assert.Equal(0, atlas.Generation);
+        Assert.Equal(0, atlas.Dropped);
+        Assert.Single(warnings);
+        Assert.Contains("larger than", warnings[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CachedSpaceDoesNotKeepItsPageFromBeingEvicted()
+    {
+        using var atlas = new GlyphAtlas(Engine, new GlyphAtlasOptions(PageSize: 32, MaxPages: 1), _ => { });
+        var space = Engine.Shape(" ", new ShapeStyle("ui", 20))[0];
+        var hanzi = Engine.Shape("中文", new ShapeStyle("ui", 20));
+        Assert.NotNull(atlas.Glyph(space.Instance, space.Glyph, 20 * 64, 0));
+        Assert.NotNull(atlas.Glyph(hanzi[0].Instance, hanzi[0].Glyph, 20 * 64, 0));
+        atlas.NextFrame();
+
+        Assert.NotNull(atlas.Glyph(space.Instance, space.Glyph, 20 * 64, 0));
+        Assert.NotNull(atlas.Glyph(hanzi[1].Instance, hanzi[1].Glyph, 20 * 64, 0));
+        Assert.Equal(1, atlas.Evictions);
     }
 
     [Fact]

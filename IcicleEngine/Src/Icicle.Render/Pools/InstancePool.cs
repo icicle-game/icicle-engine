@@ -83,7 +83,7 @@ struct Instance {
     private ulong[] _denseEntities = [];
     private readonly Dictionary<ulong, InstanceSlots> _slots = [];
     private int _entityCount;
-    private readonly RangeAllocator _space = new(merge: false);
+    private readonly RangeAllocator _space = new();
     private readonly GpuSession? _session;
     private int _capacity;
     private uint[] _words = [];
@@ -110,6 +110,12 @@ struct Instance {
 
     /// <summary>Number of live entities currently owning slots.</summary>
     public int Entities => _entityCount;
+
+    /// <summary>Monotonic counter incremented whenever the uploaded instance records may have changed.</summary>
+    public int Revision { get; private set; }
+
+    /// <summary>Records that a GPU pass rewrote part of the uploaded instance records this frame.</summary>
+    public void MarkGpuWrite() => Revision++;
 
     /// <summary>Monotonic counter incremented whenever any material's total cluster count changes.</summary>
     public int ClustersVersion => _clustersVersion;
@@ -471,6 +477,7 @@ struct Instance {
     public IGpuBuffer Upload(GpuSession session)
     {
         _records ??= new GrowableBuffer(session, PublishedResources.InstancePool, GpuBufferUsage.Storage | GpuBufferUsage.CopyDst | GpuBufferUsage.CopySrc);
+        if (_dirty.HasDirty) Revision++;
         return UploadRows(session, _records, MemoryMarshal.AsBytes(_words.AsSpan()), RecordBytes, _capacity, _dirty);
     }
 

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Cull;
 
@@ -15,7 +16,7 @@ public interface IGeometryPageStore
     void ReleasePage(GeometryPageAllocation alloc);
 }
 
-public readonly record struct GeometryStreamingPageStats(int Total, int Resident, int Pinned, int Loading, int Requested);
+public readonly record struct GeometryStreamingPageStats(int Total, int Resident, int Pinned, int Loading, int Requested, int Failed);
 public readonly record struct GeometryStreamingByteStats(ulong Resident, ulong? Budget = null);
 public readonly record struct GeometryStreamingCounters(long Loads, long Evictions, long Hits);
 public sealed record GeometryStreamingStats(
@@ -46,7 +47,7 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
     private const uint FeedbackPriorityMask = 0x7fffffffu;
     private const int StagingRingSize = 6;
 
-    private enum PageState { Unloaded, Loading, Ready, Resident }
+    private enum PageState { Unloaded, Loading, Ready, Resident, Failed }
     private enum SlotState { Idle, Copied, Mapping }
     private enum EvictOutcome { Evicted, Waiting, None }
 
@@ -112,6 +113,7 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
     private readonly List<RetiredPage> _retired = [];
     private readonly List<StagingSlot> _ring = [];
     private readonly List<StagingSlot> _pendingCopies = [];
+    private readonly List<string> _failures = [];
 
     private int _frame;
     private int _lastFeedbackFrame = -1;
@@ -291,9 +293,13 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
             lock (_lock) slot.State = SlotState.Idle;
             ProcessFeedback(copy, submittedFrame);
         }
-        catch
+        catch (Exception ex)
         {
-            lock (_lock) slot.State = SlotState.Idle;
+            lock (_lock)
+            {
+                slot.State = SlotState.Idle;
+                if (!_disposed) _failures.Add($"Reading back page feedback failed: {ex.Message}");
+            }
         }
     }
 
@@ -324,7 +330,7 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
                 }
                 if (!isLatestFrame) continue;
                 var prio = w & FeedbackPriorityMask;
-                if (prio > 0u && page.State != PageState.Resident)
+                if (prio > 0u && page.State is not (PageState.Resident or PageState.Failed))
                 {
                     if (prio > page.Priority) page.Priority = prio;
                     _requested.Add(page);
@@ -337,12 +343,14 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
 
     /// <summary>
     /// Runs synchronously during Extract: drains retired GPU page allocations, mounts ready pages
-    /// (evicting LRU non-root leaf pages if over budget), and tops up async chunk loads.
+    /// (evicting LRU non-root leaf pages if over budget), tops up async chunk loads, and logs
+    /// load failures recorded since the last call to <paramref name="log"/>.
     /// </summary>
-    public void Tick()
+    public void Tick(ISystemLogger? log = null)
     {
         bool notifyReady;
         List<StreamedPageEntry>? toLoad;
+        string[]? failures = null;
         lock (_lock)
         {
             if (_disposed) return;
@@ -350,6 +358,15 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
             DrainRetiredLocked();
             notifyReady = MountReadyPagesLocked();
             toLoad = CollectLoadsToStartLocked();
+            if (log is not null && _failures.Count > 0)
+            {
+                failures = [.. _failures];
+                _failures.Clear();
+            }
+        }
+        if (failures is not null)
+        {
+            foreach (var failure in failures) log!.Error(failure);
         }
         LaunchLoads(toLoad);
         if (notifyReady) _onWorkReady?.Invoke();
@@ -359,16 +376,17 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
     {
         lock (_lock)
         {
-            int total = 0, resident = 0, pinned = 0, loading = 0;
+            int total = 0, resident = 0, pinned = 0, loading = 0, failed = 0;
             foreach (var page in _byGlobalPage.Values)
             {
                 total++;
                 if (page.State == PageState.Resident) resident++;
                 if (page.Pinned) pinned++;
                 if (page.State == PageState.Loading) loading++;
+                if (page.State == PageState.Failed) failed++;
             }
             return new GeometryStreamingStats(
-                new GeometryStreamingPageStats(total, resident, pinned, loading, _requested.Count),
+                new GeometryStreamingPageStats(total, resident, pinned, loading, _requested.Count, failed),
                 new GeometryStreamingByteStats((ulong)Math.Max(0L, _residentBytes), _geometry.Budget),
                 new GeometryStreamingCounters(_loads, _evictions, _hits));
         }
@@ -482,15 +500,18 @@ public sealed class GeometryStreamer : IPageFeedbackSink, IDisposable
             if (notify) _onWorkReady?.Invoke();
             LaunchLoads(nextLoads);
         }
-        catch
+        catch (Exception ex)
         {
             List<StreamedPageEntry>? nextLoads;
             lock (_lock)
             {
                 _loadingCount--;
                 if (_disposed || owner.Disposed) return;
-                target.State = PageState.Unloaded;
+                // Terminal until the mesh is registered again: feedback never re-requests a failed page.
+                target.State = PageState.Failed;
                 target.Priority = 0u;
+                _failures.Add(
+                    $"Streamed page {target.LocalPage} (chunk \"{target.Meta.ChunkId}\") of mesh handle {owner.MeshKey} failed to load: {ex.Message}");
                 _requested.Remove(target);
                 _requested.RemoveWhere(req => DependsOn(req, target));
                 nextLoads = CollectLoadsToStartLocked();

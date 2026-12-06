@@ -33,6 +33,7 @@ public static class PreferenceFileExtensions
 /// <summary>Persistence abstraction for user-level Editor TOML preference and theme files.</summary>
 public interface IUserPreferenceStore
 {
+    /// <summary>Reads <paramref name="file"/>; an empty object when missing, a thrown parse error when malformed.</summary>
     Task<JsonObject> ReadSettingsAsync(PreferenceFile file = PreferenceFile.Settings);
 
     /// <summary>

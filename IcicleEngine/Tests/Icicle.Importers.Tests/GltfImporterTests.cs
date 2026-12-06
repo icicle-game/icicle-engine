@@ -45,6 +45,161 @@ public sealed class GltfImporterTests
             mappers ?? MaterialMappers.All);
     }
 
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, false, true)]
+    public async Task UnweldedGridStillGetsCoarserClusterLods(bool indexed, bool withNormal, bool bumpy)
+    {
+        // Every triangle of a 32x32 grid (flat or bumpy) has its own three corners; the indexed variant points at them in order.
+        const int n = 32;
+        var pos = new List<float>();
+        var norm = new List<float>();
+        for (int y = 0; y < n; y++)
+        {
+            for (int x = 0; x < n; x++)
+            {
+                float Z(int a, int b) => bumpy ? MathF.Sin(a * 0.3f) * MathF.Cos(b * 0.3f) : 0f;
+                float[] q = [x, y, Z(x, y), x + 1, y, Z(x + 1, y), x + 1, y + 1, Z(x + 1, y + 1), x, y, Z(x, y), x + 1, y + 1, Z(x + 1, y + 1), x, y + 1, Z(x, y + 1)];
+                pos.AddRange(q);
+                for (int k = 0; k < 6; k++) norm.AddRange([0f, 0f, 1f]);
+            }
+        }
+        int count = pos.Count / 3;
+        byte[] posBytes = FloatsToBytes([.. pos]);
+        byte[] normBytes = FloatsToBytes([.. norm]);
+        byte[] idxBytes = new byte[count * 4];
+        for (int i = 0; i < count; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(idxBytes.AsSpan(i * 4), (uint)i);
+        byte[] bin = TestHelpers.ConcatBytes(posBytes, normBytes, idxBytes);
+        string attributes = withNormal ? """{ "POSITION": 0, "NORMAL": 1 }""" : """{ "POSITION": 0 }""";
+        string indices = indexed ? ", \"indices\": 2" : "";
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": {{bin.Length}} }],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": {{posBytes.Length}} },
+            { "buffer": 0, "byteOffset": {{posBytes.Length}}, "byteLength": {{normBytes.Length}} },
+            { "buffer": 0, "byteOffset": {{posBytes.Length + normBytes.Length}}, "byteLength": {{idxBytes.Length}} }
+          ],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": {{count}}, "type": "VEC3", "min": [0, 0, -1], "max": [{{n}}, {{n}}, 1] },
+            { "bufferView": 1, "componentType": 5126, "count": {{count}}, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5125, "count": {{count}}, "type": "SCALAR" }
+          ],
+          "meshes": [{ "name": "Grid", "primitives": [{ "attributes": {{attributes}}{{indices}} }] }]
+        }
+        """;
+
+        ImportResult res = await ImportGlbAsync(GltfDocumentTests.BuildGlb(json, bin), importToml: "sdfResolution = 0\n");
+
+        BakedMesh grid = BakedMeshCodec.Decode(res.Assets["mesh/Grid"]);
+        var section = grid.BakedSections[0];
+        Assert.True(section.ClusterCount > section.LeafClusterCount, $"{section.ClusterCount} clusters, {section.LeafClusterCount} leaves");
+    }
+
+    [Fact]
+    public async Task RejectsNodeChainWhoseSceneIdsWouldExhaustMemory()
+    {
+        // 1024 nested nodes named with 256 chars each: their path ids would total about 134 million chars.
+        const int depth = 1024;
+        string name = new('a', 256);
+        var nodes = Enumerable.Range(0, depth).Select(i => i < depth - 1
+            ? $"{{ \"name\": \"{name}\", \"children\": [{i + 1}] }}"
+            : $"{{ \"name\": \"{name}\" }}");
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "nodes": [{{string.Join(", ", nodes)}}],
+          "scenes": [{ "nodes": [0] }],
+          "scene": 0
+        }
+        """;
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => ImportGlbAsync(GltfDocumentTests.BuildGlb(json)));
+        Assert.Contains("Scene ids", error.Message);
+    }
+
+    [Fact]
+    public void ImportsNodeChainAtMaxDepthOnSmallStack()
+    {
+        const int depth = 1024;
+        // Each node turns by 90/depth degrees about Z, so the head's model rotation is 90 degrees about Z.
+        double half = Math.PI / 4 / depth;
+        string rotation = FormattableString.Invariant($"[0, 0, {Math.Sin(half):R}, {Math.Cos(half):R}]");
+        var nodes = Enumerable.Range(0, depth).Select(i => i < depth - 1
+            ? $"{{ \"name\": \"a\", \"rotation\": {rotation}, \"children\": [{i + 1}] }}"
+            : $"{{ \"name\": \"a\", \"rotation\": {rotation}, \"mesh\": 0 }}");
+        byte[] bin = FloatsToBytes(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f);
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": {{bin.Length}} }],
+          "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": {{bin.Length}} }],
+          "accessors": [{ "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" }],
+          "meshes": [{ "name": "Tip", "primitives": [{ "attributes": { "POSITION": 0 } }] }],
+          "nodes": [{{string.Join(", ", nodes)}}],
+          "scenes": [{ "nodes": [0] }],
+          "scene": 0,
+          "extensions": { "VRM": { "specVersion": "0.0", "humanoid": { "humanBones": [{ "bone": "head", "node": {{depth - 1}} }] } } }
+        }
+        """;
+        byte[] glb = GltfDocumentTests.BuildGlb(json, bin);
+
+        ImportResult? res = null;
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try { res = ImportGlbAsync(glb, path: "deep.vrm", importToml: "sdfResolution = 0\n").GetAwaiter().GetResult(); }
+            catch (Exception e) { error = e; }
+        }, maxStackSize: 256 * 1024);
+        thread.Start();
+        thread.Join();
+
+        Assert.Null(error);
+        string scene = Encoding.UTF8.GetString(res!.Assets["scene"]);
+        Assert.Contains($"\"{string.Join('/', Enumerable.Repeat("a", depth))}\"", scene, StringComparison.Ordinal);
+        var head = JsonNode.Parse(res.Assets["vrm"])!["lookAtRest"]!["head"]!.AsArray();
+        Assert.Equal(0.0, head[0]!.GetValue<double>(), 3);
+        Assert.Equal(0.0, head[1]!.GetValue<double>(), 3);
+        Assert.Equal(Math.Sqrt(0.5), head[2]!.GetValue<double>(), 3);
+        Assert.Equal(Math.Sqrt(0.5), head[3]!.GetValue<double>(), 3);
+    }
+
+    [Fact]
+    public async Task SuffixesDuplicateAndMissingMaterialNamesAvoidingTakenNames()
+    {
+        string json = """
+        {
+          "asset": { "version": "2.0" },
+          "materials": [{ "name": "M" }, { "name": "M" }, { "name": "M.1" }, { "name": "M" }, {}, { "name": "4" }]
+        }
+        """;
+        ImportResult res = await ImportGlbAsync(GltfDocumentTests.BuildGlb(json));
+        Assert.Equal(
+            ["material/M", "material/M.2", "material/M.1", "material/M.3", "material/4_", "material/4"],
+            res.Assets.Keys.Where(static k => k.StartsWith("material/", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task NamesManyDuplicateMaterialsInLinearTime()
+    {
+        const int count = 50_000;
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "materials": [{{string.Join(", ", Enumerable.Repeat("{ \"name\": \"M\" }", count))}}]
+        }
+        """;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        ImportResult res = await ImportGlbAsync(GltfDocumentTests.BuildGlb(json));
+        clock.Stop();
+        Assert.True(res.Assets.ContainsKey("material/M"));
+        Assert.True(res.Assets.ContainsKey($"material/M.{count - 1}"));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"Naming {count} duplicates took {clock.Elapsed}.");
+    }
+
     [Fact]
     public async Task RejectsNonFiniteVertexPositionWithMeshPrimitiveAndVertexInfo()
     {

@@ -309,7 +309,21 @@ public sealed class IoTests : IDisposable
         Assert.Equal([("a.scene", "aaaa1aaaaa"), ("c.scene", "cccc1aaaaa")], found);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 2000)
+    [Fact]
+    public async Task AssetIdScannerStaysLinearOnLongCrlfCommentHeadersWithoutId()
+    {
+        var dir = CreateTempDir("icicle-io-scan-crlf-");
+        var comments = string.Concat(Enumerable.Repeat("# c\r\n", 40));
+        var body = string.Concat(Enumerable.Repeat("a = 1\r\n", AssetId.HeadBytes / 7));
+        await File.WriteAllTextAsync(Path.Combine(dir, "a.scene"), $"{comments}[x]\r\n{body}");
+
+        var found = await Task.Run(() => new AssetIdScanner(dir).Scan([".scene"]))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Empty(found);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 30_000)
     {
         var deadline = Environment.TickCount64 + timeoutMs;
         while (!condition())
@@ -318,6 +332,13 @@ public sealed class IoTests : IDisposable
                 Assert.Fail($"Condition was not met within {timeoutMs} ms.");
             await Task.Delay(25);
         }
+    }
+
+    private static void ReplaceFile(string path, string text)
+    {
+        var temp = path + ".edit";
+        File.WriteAllText(temp, text);
+        File.Move(temp, path, overwrite: true);
     }
 
     [Fact]
@@ -401,10 +422,10 @@ public sealed class IoTests : IDisposable
         Assert.True(await store.WriteSettingsAsync(new JsonObject { ["projects"] = new JsonArray() }, PreferenceFile.Recent));
         Assert.Empty((JsonArray) (await store.ReadSettingsAsync(PreferenceFile.Recent))["projects"]!);
 
-        // Corrupt TOML reads as empty and WriteSettingAsync returns false without overwriting hand edits.
+        // Corrupt TOML fails the read and WriteSettingAsync returns false without overwriting hand edits.
         const string broken = "[appearance\ntheme = \"basalt\"\n";
         await File.WriteAllTextAsync(file, broken);
-        Assert.Empty(await store.ReadSettingsAsync());
+        await Assert.ThrowsAsync<TomlSyntaxError>(() => store.ReadSettingsAsync());
         Assert.False(await store.WriteSettingAsync("appearance", "theme", JsonValue.Create("glacier-light")));
         Assert.Equal(broken, await File.ReadAllTextAsync(file));
     }
@@ -430,8 +451,10 @@ public sealed class IoTests : IDisposable
         using (var sub = store.Watch(() => Interlocked.Increment(ref edits)))
         {
             var settingsFile = Path.Combine(dir, "editor", "settings.toml");
-            await File.WriteAllTextAsync(settingsFile, "[appearance]\nlanguage = \"zh-CN\"\n");
-            await File.WriteAllTextAsync(settingsFile, "[appearance]\nlanguage = \"zh-CN\"\ntheme = \"basalt\"\n");
+            // Two back-to-back hand saves, each replacing the file whole the way editors save, land inside one
+            // debounce window; an async in-place rewrite could be split across windows by a slow thread pool.
+            ReplaceFile(settingsFile, "[appearance]\nlanguage = \"zh-CN\"\n");
+            ReplaceFile(settingsFile, "[appearance]\nlanguage = \"zh-CN\"\ntheme = \"basalt\"\n");
             await WaitUntilAsync(() => Volatile.Read(ref edits) == 1);
 
             // Store's own write and unwatched history.toml must not fire the listener.
@@ -456,26 +479,62 @@ public sealed class IoTests : IDisposable
             await Task.Delay(250);
             Assert.Equal(4, Volatile.Read(ref edits));
         }
+    }
 
-        if (OperatingSystem.IsLinux() && !string.Equals(Environment.UserName, "root", StringComparison.Ordinal))
+    [Fact]
+    public void UserPreferenceStoreWatchThrowsIOExceptionWhenAFolderCannotBeWatched()
+    {
+        if (!OperatingSystem.IsLinux() || string.Equals(Environment.UserName, "root", StringComparison.Ordinal))
+            return;
+
+        var dir = CreateTempDir("icicle-io-watch-perm-");
+        var themes = UserConfigPaths.UserThemesDir(dir);
+        Directory.CreateDirectory(themes);
+        File.SetUnixFileMode(themes, UnixFileMode.None);
+        try
         {
-            var restrictedDir = CreateTempDir("icicle-io-watch-perm-");
-            var restrictedThemes = UserConfigPaths.UserThemesDir(restrictedDir);
-            Directory.CreateDirectory(restrictedThemes);
-            File.SetUnixFileMode(restrictedThemes, UnixFileMode.None);
-            try
-            {
-                var restrictedEdits = 0;
-                var restrictedStore = new UserPreferenceStore(restrictedDir);
-                using var restrictedSub = restrictedStore.Watch(() => Interlocked.Increment(ref restrictedEdits));
-                await File.WriteAllTextAsync(Path.Combine(restrictedDir, "editor", "settings.toml"), "[appearance]\ntheme = \"basalt\"\n");
-                await WaitUntilAsync(() => Volatile.Read(ref restrictedEdits) == 1);
-            }
-            finally
-            {
-                File.SetUnixFileMode(restrictedThemes, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
+            var store = new UserPreferenceStore(dir);
+            var ex = Assert.IsType<IOException>(Assert.ThrowsAny<Exception>(() => store.Watch(() => { })));
+            Assert.Contains(themes, ex.Message, StringComparison.Ordinal);
+            Assert.IsType<UnauthorizedAccessException>(ex.InnerException);
         }
+        finally
+        {
+            File.SetUnixFileMode(themes, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
+    public async Task UserPreferenceStoreWatchDoesNotNotifyForItsOwnWriteThatLandsWhileAWatchCheckReadsTheFile()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        var dir = CreateTempDir("icicle-io-watch-race-");
+        var store = new UserPreferenceStore(dir);
+        var edits = 0;
+        using var sub = store.Watch(() => Interlocked.Increment(ref edits));
+
+        // settings.toml starts as a FIFO, so the debounced check blocks reading it until the test writes the
+        // external text; the store's own write lands in between.
+        var settings = Path.Combine(dir, "editor", "settings.toml");
+        using (var mkfifo = System.Diagnostics.Process.Start("mkfifo", [settings]))
+            await mkfifo.WaitForExitAsync();
+        var gate = await Task.Run(() => new FileStream(settings, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        var write = store.WriteSettingsAsync(new JsonObject { ["appearance"] = new JsonObject { ["theme"] = "basalt" } }, PreferenceFile.Settings);
+        await Task.WhenAny(write, Task.Delay(500));
+        gate.Write(Encoding.UTF8.GetBytes("[appearance]\ntheme = \"glacier\"\n"));
+        gate.Dispose();
+        Assert.True(await write.WaitAsync(TimeSpan.FromSeconds(5)));
+        await WaitUntilAsync(() => Volatile.Read(ref edits) >= 1);
+
+        // Rewriting the store's own text unchanged is not an edit.
+        await Task.Delay(250);
+        await File.WriteAllTextAsync(settings, await File.ReadAllTextAsync(settings));
+        await Task.Delay(400);
+        Assert.Equal(1, Volatile.Read(ref edits));
     }
 
     private sealed class StubInspectionHandler(

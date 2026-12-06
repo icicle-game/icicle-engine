@@ -92,45 +92,8 @@ std::string summarizeNvidiaHardware(const VulkanProbeReport& vk, bool& hardwareM
   return "No NVIDIA RTX GPU detected";
 }
 
-class DlssContext final : public INativeUpscalerContext {
- public:
-  DlssContext(DlssApi api, UpscalerCreateParams params)
-      : api_(std::move(api)), params_(std::move(params)) {}
-
-  ~DlssContext() override {
-    if (api_.lib) {
-      closeDynLib(api_.lib);
-      api_.lib = nullptr;
-    }
-  }
-
-  UpscalerEvaluateResult evaluate(const UpscalerEvaluateParams& params) override {
-    // DLSS expects camera jitter (inverted sign from canonical geometry offset) and Streamline
-    // normalized motion vector scale (1/renderWidth, 1/renderHeight).
-    const float cameraJitterX = -params.jitterX;
-    const float cameraJitterY = -params.jitterY;
-    const float mvScaleX =
-        api_.isStreamline ? (1.0f / static_cast<float>(params.renderWidth > 0 ? params.renderWidth : 1))
-                          : 1.0f;
-    const float mvScaleY =
-        api_.isStreamline ? (1.0f / static_cast<float>(params.renderHeight > 0 ? params.renderHeight : 1))
-                          : 1.0f;
-    (void)cameraJitterX;
-    (void)cameraJitterY;
-    (void)mvScaleX;
-    (void)mvScaleY;
-    (void)params_;
-    return UpscalerEvaluateResult{
-        true,
-        false,
-        "DLSS library loaded; awaiting native Vulkan/D3D12 shared-texture interop binding",
-    };
-  }
-
- private:
-  DlssApi api_;
-  UpscalerCreateParams params_;
-};
+// No GPU work is recorded yet, so the backend never reports Ready.
+constexpr const char* kDlssDispatchMissing = "DLSS dispatch is not implemented";
 
 class DlssBackend final : public INativeUpscalerBackend {
  public:
@@ -162,23 +125,18 @@ class DlssBackend final : public INativeUpscalerBackend {
     std::string reason;
     if (tryLoadDlss(api, reason)) {
       e.libraryPath = api.loadedPath;
-      e.available = e.hardwareMatch;
-      e.reason = e.available
-          ? "Ready (" + api.loadedPath + ")"
-          : "DLSS runtime loaded but no NVIDIA RTX GPU with VK_NVX_binary_import was detected";
+      reason = "DLSS runtime found (" + api.loadedPath + ") but " + kDlssDispatchMissing;
       closeDynLib(api.lib);
-    } else {
-      e.available = false;
-      e.reason = e.hardwareMatch ? reason : (e.hardwareDetails + "; " + reason);
     }
+    e.available = false;
+    e.reason = e.hardwareMatch ? reason : (e.hardwareDetails + "; " + reason);
     return e;
   }
 
   std::unique_ptr<INativeUpscalerContext> createContext(
-      const UpscalerCreateParams& params, std::string& errorOut) const override {
-    DlssApi api{};
-    if (!tryLoadDlss(api, errorOut)) return nullptr;
-    return std::make_unique<DlssContext>(std::move(api), params);
+      const UpscalerCreateParams& /*params*/, std::string& errorOut) const override {
+    errorOut = kDlssDispatchMissing;
+    return nullptr;
   }
 };
 

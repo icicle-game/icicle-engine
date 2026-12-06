@@ -43,7 +43,7 @@ public sealed record NativeUpscalerDispatchInputs(
 /// <summary>Active native upscaler instance bound to one View's dimensions for a GPU session.</summary>
 public interface INativeUpscalerContext : IDisposable
 {
-    /// <summary>Executes native upscaling into <see cref="NativeUpscalerDispatchInputs.Output"/>. Returning <see langword="false"/> triggers synchronous WGSL FSR1 fallback.</summary>
+    /// <summary>Executes native upscaling into <see cref="NativeUpscalerDispatchInputs.Output"/>. Returning <see langword="false"/> (or throwing) fails the frame with an <see cref="Icicle.Core.IcicleError"/>.</summary>
     bool Evaluate(NativeUpscalerDispatchInputs inputs);
 }
 

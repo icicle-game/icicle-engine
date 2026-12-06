@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -181,7 +182,7 @@ public sealed class InspectorPanel : IEditorPanel
     private Dictionary<string, Dictionary<string, JsonNode?>> _data = new(StringComparer.Ordinal);
     private Dictionary<string, JsonNode?> _resources = new(StringComparer.Ordinal);
     private Dictionary<string, (BoundField Bound, FieldShape Shape)> _shownFields = new(StringComparer.Ordinal);
-    private string _shownKey = string.Empty;
+    private ImmutableArray<string> _shownIds;
     private bool _stale = true;
     private bool _reading;
     private int _writes;
@@ -193,7 +194,7 @@ public sealed class InspectorPanel : IEditorPanel
     private Func<Task>? _pendingDrag;
     private Task? _pumpingDrag;
     private int _version;
-    private string _frameSig = string.Empty;
+    private (string? Asset, Selection<string>? Selection, bool Locked) _frameTarget;
 
     public int Version => _version;
     public bool IsLocked => _locked is not null;
@@ -297,14 +298,7 @@ public sealed class InspectorPanel : IEditorPanel
             _stale = true;
             Invalidate();
         }
-        var asset = InspectedAsset();
-        var sel = Target();
-        var sig = $"{asset}|{sel.Active}|{string.Join(',', sel.Ids)}|{_locked is not null}";
-        if (!string.Equals(sig, _frameSig, StringComparison.Ordinal))
-        {
-            _frameSig = sig;
-            Invalidate();
-        }
+        FollowTarget(InspectedAsset(), Target());
         EditorAsync.Track(RefreshAsync(), "inspector.refresh");
         _materials.Frame(ShownMaterial());
     }
@@ -314,15 +308,9 @@ public sealed class InspectorPanel : IEditorPanel
     {
         var app = _options.World();
         var sel = Target();
-        var asset = InspectedAsset();
-        var sig = $"{asset}|{sel.Active}|{string.Join(',', sel.Ids)}|{_locked is not null}";
-        if (!string.Equals(sig, _frameSig, StringComparison.Ordinal))
-        {
-            _frameSig = sig;
-            Invalidate();
-        }
-        var key = JsonUtil.ToCompactJson(JsonUtil.StringArray(sel.Ids));
-        if (_reading || (!_stale && string.Equals(key, _shownKey, StringComparison.Ordinal)))
+        FollowTarget(InspectedAsset(), sel);
+        var ids = sel.Ids;
+        if (_reading || (!_stale && !_shownIds.IsDefault && _shownIds.AsSpan().SequenceEqual(ids.AsSpan())))
             return;
         _reading = true;
         _stale = false;
@@ -379,7 +367,7 @@ public sealed class InspectorPanel : IEditorPanel
             _cachedSchemaSource = schemaObj;
             _componentSchemas = nextComps;
             _resourceSchemas = nextRes;
-            if (since == _writes) _shownKey = key;
+            if (since == _writes) _shownIds = ids;
             else _stale = true;
         }
         catch (Exception ex)
@@ -802,6 +790,18 @@ public sealed class InspectorPanel : IEditorPanel
     }
 
     private CommandContext? Context() => _registry?.CreateContext(CommandSource.Button, interactive: true);
+
+    // Compares the target by value without building per-id strings, so an unchanged large selection costs nothing per frame.
+    private void FollowTarget(string? asset, Selection<string> sel)
+    {
+        var (lastAsset, lastSel, lastLocked) = _frameTarget;
+        var locked = _locked is not null;
+        if (lastSel is not null && string.Equals(asset, lastAsset, StringComparison.Ordinal) && locked == lastLocked &&
+            (ReferenceEquals(sel, lastSel) || sel.SequenceEquals(lastSel, StringComparer.Ordinal)))
+            return;
+        _frameTarget = (asset, sel, locked);
+        Invalidate();
+    }
 
     private string? InspectedAsset() =>
         _locked is not null ? _locked.Asset : _options.Asset();

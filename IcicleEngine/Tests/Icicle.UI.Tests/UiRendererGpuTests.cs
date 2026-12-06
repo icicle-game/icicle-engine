@@ -296,6 +296,116 @@ public sealed class UiRendererGpuTests
     }
 
     [Fact]
+    public async Task APaintWithAUiAnimationInFlightAsksForTheNextFrameUntilItSettles()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine);
+        var root = new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100) },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "fading",
+                    Presence = UiPresenceMode.Fade,
+                    Style = new UiStyle { Width = DimensionValue.Px(20), Height = DimensionValue.Px(20), Background = UiColor.White },
+                },
+            ],
+        };
+        var surface = new UiSurface(new UiTree(root, 64, 64));
+        var time = 0.0;
+        var requests = 0;
+        using var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+            Time = () => time,
+            OnAnimating = () => requests++,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [renderer.Feature] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.anim.target",
+            Size = new GpuExtent3D(64, 64, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+        });
+        try
+        {
+            var view = MakeHudView(target).ToRenderView();
+            graph.Render([view]);
+            Assert.Equal(1, requests);
+
+            for (var i = 0; i < 120 && surface.Tree.Motion.Active; i++)
+            {
+                time += 1.0 / 60.0;
+                graph.Render([view]);
+            }
+            Assert.False(surface.Tree.Motion.Active);
+            var settled = requests;
+            time += 1.0;
+            graph.Render([view]);
+            Assert.Equal(settled, requests);
+        }
+        finally
+        {
+            target.Destroy();
+        }
+    }
+
+    [Fact]
+    public async Task APaintWhoseGlyphsTheFullAtlasDroppedAsksForOneRetryFrame()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine, new GlyphAtlasOptions(PageSize: 32, MaxPages: 1), _ => { });
+        var surface = new UiSurface(new UiTree(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100) },
+            Text = new UiText("中文", new TextStyle("ui", 20, 24)),
+        }, 64, 64));
+        var requests = 0;
+        using var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+            OnAnimating = () => requests++,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [renderer.Feature] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.dropped.target",
+            Size = new GpuExtent3D(64, 64, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+        });
+        try
+        {
+            var view = MakeHudView(target).ToRenderView();
+            graph.Render([view]);
+            Assert.True(atlas.Dropped > 0);
+            Assert.Equal(1, requests);
+
+            // The two glyphs never fit one page together, so the retry drops again and asks for nothing more.
+            graph.Render([view]);
+            graph.Render([view]);
+            Assert.Equal(1, requests);
+        }
+        finally
+        {
+            target.Destroy();
+        }
+    }
+
+    [Fact]
     public async Task BackdropBlurRunsDualFilterKawasePyramidAndSmoothsHighContrastEdge()
     {
         const int width = 128;
@@ -425,6 +535,263 @@ public sealed class UiRendererGpuTests
         finally
         {
             target.Destroy();
+        }
+    }
+
+    private sealed class CountingBindGroup(IGpuBindGroup inner, CountingDevice device) : IGpuBindGroup, IGpuUnwrappable
+    {
+        private bool _disposed;
+        public object Inner => inner;
+        public string Label { get => inner.Label; set => inner.Label = value; }
+
+        public void Dispose()
+        {
+            if (!_disposed) device.LiveBindGroups--;
+            _disposed = true;
+            inner.Dispose();
+        }
+    }
+
+    private sealed class CountingDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrappable
+    {
+        public int LiveBindGroups;
+        public object Inner => inner;
+        public string Label { get => inner.Label; set => inner.Label = value; }
+        public IReadOnlySet<string> Features => inner.Features;
+        public GpuLimits Limits => inner.Limits;
+        public GpuAdapterInfo AdapterInfo => inner.AdapterInfo;
+        public IGpuQueue Queue => inner.Queue;
+        public Task<GpuDeviceLostInfo> Lost => inner.Lost;
+        public event Action<GpuError>? UncapturedError
+        {
+            add => inner.UncapturedError += value;
+            remove => inner.UncapturedError -= value;
+        }
+
+        public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => inner.CreateBuffer(descriptor);
+        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => inner.CreateTexture(descriptor);
+        public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => inner.CreateSampler(descriptor);
+        public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => inner.CreateBindGroupLayout(descriptor);
+        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => inner.CreatePipelineLayout(descriptor);
+
+        public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor)
+        {
+            LiveBindGroups++;
+            return new CountingBindGroup(inner.CreateBindGroup(descriptor), this);
+        }
+
+        public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => inner.CreateShaderModule(descriptor);
+        public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipeline(descriptor);
+        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipelineAsync(descriptor);
+        public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipeline(descriptor);
+        public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipelineAsync(descriptor);
+        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => inner.CreateCommandEncoder(descriptor);
+        public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => inner.CreateRenderBundleEncoder(descriptor);
+        public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) => inner.CreateQuerySet(descriptor);
+        public void PushErrorScope(GpuErrorFilter filter) => inner.PushErrorScope(filter);
+        public Task<GpuError?> PopErrorScopeAsync() => inner.PopErrorScopeAsync();
+        public void Destroy() => inner.Destroy();
+        public void Dispose() { }
+    }
+
+    [Fact]
+    public async Task BackdropBlurAndChangingContentKeepLiveBindGroupCountFlatAcrossFrames()
+    {
+        const int width = 64;
+        const int height = 64;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var device = new CountingDevice(native.Device);
+        using var session = GpuSession.CreateBorrowed(device);
+        var validationErrors = new List<string>();
+        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
+
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine);
+
+        var tiles = 0;
+        var tree = new UiTree(_ =>
+        {
+            var kids = new UiNode[tiles + 1];
+            kids[0] = new UiNode
+            {
+                Key = "frosted",
+                Style = new UiStyle
+                {
+                    Position = PositionMode.Absolute,
+                    Left = DimensionValue.Px(8),
+                    Top = DimensionValue.Px(8),
+                    Width = DimensionValue.Px(40),
+                    Height = DimensionValue.Px(40),
+                    BackdropBlur = 8.0,
+                    Background = new UiColor(0.1, 0.1, 0.12, 0.25),
+                },
+            };
+            for (var i = 0; i < tiles; i++)
+            {
+                kids[i + 1] = new UiNode
+                {
+                    Key = $"t-{i}",
+                    Style = new UiStyle
+                    {
+                        Position = PositionMode.Absolute,
+                        Left = DimensionValue.Px(i % 8),
+                        Top = DimensionValue.Px(56),
+                        Width = DimensionValue.Px(1),
+                        Height = DimensionValue.Px(1),
+                        Background = new UiColor(0.0, 0.0, 1.0, 1.0),
+                    },
+                };
+            }
+            return new UiNode
+            {
+                Key = "root",
+                Style = new UiStyle
+                {
+                    Width = DimensionValue.Percent(100),
+                    Height = DimensionValue.Percent(100),
+                    Background = new UiColor(1.0, 0.0, 0.0, 1.0),
+                },
+                Children = kids,
+            };
+        }, width, height);
+        var surface = new UiSurface(tree);
+        using var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [renderer.Feature] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.bindgroup.lifetime.target",
+            Size = new GpuExtent3D(width, height, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc | GpuTextureUsage.CopyDst,
+        });
+
+        try
+        {
+            var view = MakeHudView(target).ToRenderView();
+            graph.Render([view]);
+            await session.Pipelines.ReadyAsync();
+            graph.Render([view]);
+            var liveAfterWarmup = device.LiveBindGroups;
+
+            for (var frame = 0; frame < 10; frame++)
+            {
+                // Growing past the initial instance buffer replaces the view's cached bind group.
+                if (frame == 4)
+                {
+                    tiles = 200;
+                    tree.Invalidate();
+                }
+                graph.Render([view]);
+            }
+
+            Assert.Equal(liveAfterWarmup, device.LiveBindGroups);
+            Assert.Empty(validationErrors);
+        }
+        finally
+        {
+            target.Destroy();
+        }
+    }
+
+    [Fact]
+    public async Task ImageBindGroupsAreReleasedWhenTheirTextureIsReplacedAndOnDestroy()
+    {
+        const int width = 32;
+        const int height = 32;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var device = new CountingDevice(native.Device);
+        using var session = GpuSession.CreateBorrowed(device);
+        var validationErrors = new List<string>();
+        session.Device.UncapturedError += err => validationErrors.Add($"{err.Type}: {err.Message}");
+
+        var engine = await TextEngine.LoadAsync();
+        using var atlas = new GlyphAtlas(engine);
+
+        var images = new List<IGpuTexture>();
+        IGpuTexture NewImage()
+        {
+            var tex = session.CreateTexture(new GpuTextureDescriptor
+            {
+                Label = $"test.image.{images.Count}",
+                Size = new GpuExtent3D(4, 4, 1),
+                Format = GpuTextureFormat.Rgba8Unorm,
+                Usage = GpuTextureUsage.TextureBinding | GpuTextureUsage.CopyDst,
+            });
+            images.Add(tex);
+            return tex;
+        }
+        var current = NewImage();
+        var tree = new UiTree(_ => new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100) },
+            Children =
+            [
+                new UiNode
+                {
+                    Key = "img",
+                    Style = new UiStyle { Width = DimensionValue.Px(16), Height = DimensionValue.Px(16) },
+                    Image = new UiImage(UiImageSource.FromTexture(current)),
+                },
+            ],
+        }, width, height);
+        var surface = new UiSurface(tree);
+        var liveBeforeRenderer = device.LiveBindGroups;
+        var renderer = new UiRenderer(new UiRendererOptions
+        {
+            Session = session,
+            Atlas = atlas,
+            SurfaceFor = _ => surface,
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [renderer.Feature] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "test.image.groups.target",
+            Size = new GpuExtent3D(width, height, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc | GpuTextureUsage.CopyDst,
+        });
+
+        try
+        {
+            var view = MakeHudView(target).ToRenderView();
+            graph.Render([view]);
+            await session.Pipelines.ReadyAsync();
+            graph.Render([view]);
+            var liveAfterFirstSwap = -1;
+
+            for (var frame = 0; frame < 10; frame++)
+            {
+                // A resized Window Texture arrives as a new texture object.
+                current = NewImage();
+                tree.Invalidate();
+                graph.Render([view]);
+                if (frame == 0)
+                {
+                    liveAfterFirstSwap = device.LiveBindGroups;
+                }
+            }
+
+            Assert.Equal(liveAfterFirstSwap, device.LiveBindGroups);
+            renderer.Destroy();
+            Assert.Equal(liveBeforeRenderer, device.LiveBindGroups);
+            Assert.Empty(validationErrors);
+        }
+        finally
+        {
+            renderer.Destroy();
+            target.Destroy();
+            foreach (var tex in images)
+            {
+                tex.Destroy();
+            }
         }
     }
 
@@ -750,12 +1117,13 @@ public sealed class UiRendererGpuTests
             graph.Render([rvB]);
 
             // 8 frames alternating clear rect (128 KB changed instance stream each => >1 MB if copied with ToArray()).
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            for (var f = 0; f < 8; f++)
+            var alloc = Allocations.Measure(() =>
             {
-                graph.Render([(f & 1) == 0 ? rvA : rvB]);
-            }
-            var alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+                for (var f = 0; f < 8; f++)
+                {
+                    graph.Render([(f & 1) == 0 ? rvA : rvB]);
+                }
+            });
             Assert.True(alloc < 400_000, $"Expected reused upload backing arrays without per-frame LOH ToArray copies, got {alloc} bytes.");
 
             // Same-size content update (green -> red -> green) uploads updated instance data.

@@ -32,11 +32,12 @@ public sealed record PlaySessionOptions(
     Action Changed,
     Func<Task> Leaving,
     Action? Started = null,
-    Action? Stopped = null);
+    Action? Stopped = null,
+    Action<EditorToast>? Toast = null);
 
 /// <summary>
 /// Manages the Play session (<see cref="PlayApp"/>): spawns via <c>host.create_app</c>, pauses/resumes/steps,
-/// polls simulated time at 100 ms, and tears down via <c>host.dispose_app</c>.
+/// polls simulated time at 100 ms, and tears down via <c>host.dispose_app</c>, also when a clock poll fails.
 /// </summary>
 public sealed class PlaySession
 {
@@ -50,6 +51,7 @@ public sealed class PlaySession
     private bool _busy;
     private double _polled = double.NegativeInfinity;
     private bool _polling;
+    private int _generation;
 
     public PlayState State => _state;
     public bool FocusGameView => _focusGameView;
@@ -80,7 +82,7 @@ public sealed class PlaySession
         _polled = now;
         _polling = true;
         var asked = _state;
-        EditorAsync.Track(PollClockAsync(asked), "play.poll_clock");
+        EditorAsync.Track(PollClockAsync(asked, _generation), "play.poll_clock");
     }
 
     public void Register(EditorCommandRegistry registry)
@@ -115,6 +117,7 @@ public sealed class PlaySession
                 {
                     _busy = false;
                 }
+                _generation++;
                 _clock = default;
                 _polled = double.NegativeInfinity;
                 SetState(PlayState.Running);
@@ -205,12 +208,12 @@ public sealed class PlaySession
         }
     }
 
-    private async Task PollClockAsync(PlayState asked)
+    private async Task PollClockAsync(PlayState asked, int generation)
     {
         try
         {
             var info = await _options.Game.CallAsync("app.info", new JsonObject()) as JsonObject;
-            if (_state != asked || _busy || info is null) return;
+            if (_state != asked || _busy || generation != _generation || info is null) return;
             var paused = JsonNodeHelpers.TryGetBool(info["paused"], out var p) && p;
             SetState(paused ? PlayState.Paused : PlayState.Running);
             var time = JsonNodeHelpers.TryGetDouble(info["time"], out var tm) ? tm : _clock.Time;
@@ -225,7 +228,9 @@ public sealed class PlaySession
         catch (Exception ex)
         {
             EditorAsync.ReportIfUnexpected("play.poll_clock", ex);
-            if (!_busy) SetState(PlayState.Stopped);
+            if (_busy || _state == PlayState.Stopped || generation != _generation) return;
+            _options.Toast?.Invoke(new EditorToast(ToastKind.Error, static m => m.Get(I18nKeys.CommandsPlayLost), Detail: ex.Message));
+            await StopAsync();
         }
         finally
         {

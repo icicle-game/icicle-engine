@@ -160,7 +160,19 @@ public sealed class BrowserHostTests
     }
 
     [Fact]
-    public async Task BrowserStoragePersistsAndFallsBackToMemoryWhenLocalStorageThrows()
+    public void JoltLoad_LeavesTheAbiVersionCheckToTheManagedPhysicsWorld()
+    {
+        var text = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "wwwroot", "icicle-browser.js"), Encoding.UTF8);
+        var start = text.IndexOf("export function joltLoad(", StringComparison.Ordinal);
+        Assert.True(start >= 0, "icicle-browser.js must export joltLoad.");
+        var end = text.IndexOf("\nexport function ", start + 1, StringComparison.Ordinal);
+        var joltLoad = text[start..end];
+        // A second copy of the ABI version here drifts from JoltAbi.AbiVersion and rejects the shipped icicle-jolt.wasm.
+        Assert.DoesNotContain("ij_version", joltLoad, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task BrowserStoragePersistsAndSurfacesLocalStorageFailuresWithoutMemoryFallback()
     {
         var bridge = new FakeBrowserBridge();
         var storage = new BrowserStorage(bridge);
@@ -173,16 +185,18 @@ public sealed class BrowserHostTests
         await storage.RemoveAsync("k:1");
         Assert.Null(await storage.GetAsync("k:1"));
 
+        await storage.SetAsync("slot1", "A");
         bridge.ThrowOnStorage = true;
-        await storage.SetAsync("slot:a", "{\"v\":1}");
-        await storage.SetAsync("slot:b", "{\"v\":2}");
-        await storage.SetAsync("other", "x");
+        var write = await Assert.ThrowsAsync<IOException>(async () => await storage.SetAsync("slot1", "B"));
+        Assert.Contains("slot1", write.Message, StringComparison.Ordinal);
+        Assert.Contains("QuotaExceededError", write.InnerException?.Message, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<IOException>(async () => await storage.GetAsync("slot1"));
+        await Assert.ThrowsAsync<IOException>(async () => await storage.RemoveAsync("slot1"));
+        await Assert.ThrowsAsync<IOException>(async () => await storage.KeysAsync("slot"));
 
-        Assert.Equal("{\"v\":1}", await storage.GetAsync("slot:a"));
-        Assert.Equal(["slot:a", "slot:b"], await storage.KeysAsync("slot:"));
-
-        await storage.RemoveAsync("slot:a");
-        Assert.Null(await storage.GetAsync("slot:a"));
+        bridge.ThrowOnStorage = false;
+        Assert.Equal("A", await storage.GetAsync("slot1"));
+        Assert.Equal(["slot1"], await storage.KeysAsync("slot"));
     }
 
     [Fact]
@@ -963,7 +977,7 @@ public sealed class BrowserHostTests
     public void BrowserCommandStreamRoundTripsAllBatchableOpcodes()
     {
         var stream = new BrowserCommandStream(initialCapacity: 16);
-        var rp = stream.WriteBeginRenderPass(10, "{\"label\":\"rp\"}");
+        var rp = stream.WriteBeginRenderPass(10, new GpuRenderPassDescriptor { Label = "rp", ColorAttachments = [] }, static _ => 0, static _ => 0);
         Assert.Equal(-1, rp);
         stream.WriteSetPipeline(rp, 20);
         stream.WriteSetBindGroup(rp, 1, 21, [64u, 128u]);
@@ -986,7 +1000,7 @@ public sealed class BrowserHostTests
         stream.WriteSetLabel(rp, "renamed");
         stream.WriteEndPass(rp);
 
-        var cp = stream.WriteBeginComputePass(10, "{\"label\":\"cp\"}");
+        var cp = stream.WriteBeginComputePass(10, new GpuComputePassDescriptor { Label = "cp" }, static _ => 0);
         Assert.Equal(-2, cp);
         stream.WriteSetPipeline(cp, 40);
         stream.WriteSetBindGroup(cp, 0, 41, []);
@@ -1009,7 +1023,7 @@ public sealed class BrowserHostTests
         Assert.Equal(BrowserGpuOpcode.BeginRenderPass, decoded[0].Opcode);
         Assert.Equal(-1, decoded[0].Target);
         Assert.Equal(10, decoded[0].HandleA);
-        Assert.Equal("{\"label\":\"rp\"}", decoded[0].Text);
+        Assert.Equal("{\"label\":\"rp\",\"colorAttachments\":[]}", decoded[0].Text);
 
         Assert.Equal(BrowserGpuOpcode.SetBindGroup, decoded[2].Opcode);
         Assert.Equal([64u, 128u], decoded[2].UIntArgs!);
@@ -1042,7 +1056,7 @@ public sealed class BrowserHostTests
 
         stream.Reset();
         Assert.True(stream.IsEmpty);
-        Assert.Equal(-1, stream.WriteBeginRenderPass(10, "{}"));
+        Assert.Equal(-1, stream.WriteBeginComputePass(10, null, static _ => 0));
     }
 
     [Fact]
@@ -1174,6 +1188,201 @@ public sealed class BrowserHostTests
         bridge.InputEventsBin = big.ToArray();
         var grown = input.Drain();
         Assert.Equal(longText, Assert.IsType<TextInputEvent>(Assert.Single(grown)).Text);
+    }
+
+    [Fact]
+    public async Task BrowserGpuObjectDisposedWhileRecordingStaysAliveUntilItsCommandsReplay()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+        using var device = await adapter.RequestDeviceAsync();
+        using var bgl = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor { Entries = [] });
+
+        using var encoder = device.CreateCommandEncoder();
+        using (var pass = encoder.BeginComputePass())
+        {
+            using var bg = device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = bgl, Entries = [] });
+            pass.SetBindGroup(0, bg);
+            pass.End();
+        }
+        using var cmd = encoder.Finish();
+
+        var bgHandle = Assert.Single(BrowserCommandStream.Decode(bridge.ReplayedCommandBatches[^1]), c => c.Opcode == BrowserGpuOpcode.SetBindGroup).HandleA;
+        Assert.DoesNotContain(bgHandle, bridge.ReleasedAtReplay[^1]);
+        Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == bgHandle));
+    }
+
+    [Fact]
+    public async Task BrowserPassDescriptorsReachReplayWithEveryAttachmentFieldIntact()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+        using var device = await adapter.RequestDeviceAsync();
+        using var tex = device.CreateTexture(new GpuTextureDescriptor
+        {
+            Size = new GpuExtent3D(4, 4, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        using var color = tex.CreateView(new GpuTextureViewDescriptor { Label = "color" });
+        var colorH = bridge.CreatedTextureViewCalls[^1].ViewHandle;
+        using var resolve = tex.CreateView(new GpuTextureViewDescriptor { Label = "resolve" });
+        var resolveH = bridge.CreatedTextureViewCalls[^1].ViewHandle;
+        using var depth = tex.CreateView(new GpuTextureViewDescriptor { Label = "depth" });
+        var depthH = bridge.CreatedTextureViewCalls[^1].ViewHandle;
+        using var occlusion = device.CreateQuerySet(new GpuQuerySetDescriptor { Type = GpuQueryType.Occlusion, Count = 1 });
+        using var timestamps = device.CreateQuerySet(new GpuQuerySetDescriptor { Type = GpuQueryType.Timestamp, Count = 2 });
+        var (occlusionH, timestampsH) = (bridge.CreatedQuerySetHandles[0], bridge.CreatedQuerySetHandles[1]);
+
+        using var encoder = device.CreateCommandEncoder();
+        encoder.BeginRenderPass(new GpuRenderPassDescriptor
+        {
+            Label = "main \"pass\"",
+            ColorAttachments =
+            [
+                new GpuRenderPassColorAttachment { ClearValue = new GpuColor(1, 1, 1, 1) },
+                new GpuRenderPassColorAttachment
+                {
+                    View = color,
+                    ResolveTarget = resolve,
+                    DepthSlice = 2,
+                    LoadOp = GpuLoadOp.Clear,
+                    StoreOp = GpuStoreOp.Discard,
+                    ClearValue = new GpuColor(0.25, 0.1, 0.75, 1),
+                },
+                new GpuRenderPassColorAttachment { View = color, LoadOp = GpuLoadOp.Load, StoreOp = GpuStoreOp.Store },
+            ],
+            DepthStencilAttachment = new GpuRenderPassDepthStencilAttachment
+            {
+                View = depth,
+                DepthClearValue = 0.1f,
+                DepthLoadOp = GpuLoadOp.Clear,
+                DepthStoreOp = GpuStoreOp.Store,
+                StencilClearValue = 3,
+                StencilReadOnly = true,
+            },
+            OcclusionQuerySet = occlusion,
+            TimestampWrites = new GpuPassTimestampWrites(timestamps, BeginningOfPassWriteIndex: 0),
+        }).End();
+        encoder.BeginRenderPass(new GpuRenderPassDescriptor
+        {
+            ColorAttachments = [],
+            DepthStencilAttachment = new GpuRenderPassDepthStencilAttachment
+            {
+                View = depth,
+                DepthReadOnly = true,
+                StencilLoadOp = GpuLoadOp.Load,
+                StencilStoreOp = GpuStoreOp.Discard,
+            },
+        }).End();
+        encoder.BeginComputePass(new GpuComputePassDescriptor
+        {
+            Label = "cull",
+            TimestampWrites = new GpuPassTimestampWrites(timestamps, EndOfPassWriteIndex: 1),
+        }).End();
+        encoder.BeginComputePass(new GpuComputePassDescriptor()).End();
+        using var cmd = encoder.Finish();
+
+        var begins = BrowserCommandStream.Decode(bridge.ReplayedCommandBatches[^1])
+            .Where(c => c.Opcode is BrowserGpuOpcode.BeginRenderPass or BrowserGpuOpcode.BeginComputePass)
+            .Select(c => c.Text!)
+            .ToArray();
+        Assert.Equal(
+            [
+                $$$"""{"label":"main \u0022pass\u0022","colorAttachments":[null,{"view":{{{colorH}}},"resolveTarget":{{{resolveH}}},"depthSlice":2,"loadOp":"clear","storeOp":"discard","clearValue":{"r":0.25,"g":0.1,"b":0.75,"a":1}},{"view":{{{colorH}}},"loadOp":"load","storeOp":"store"}],"depthStencilAttachment":{"view":{{{depthH}}},"depthClearValue":0.1,"depthLoadOp":"clear","depthStoreOp":"store","depthReadOnly":false,"stencilClearValue":3,"stencilReadOnly":true},"occlusionQuerySet":{{{occlusionH}}},"timestampWrites":{"querySet":{{{timestampsH}}},"beginningOfPassWriteIndex":0}}""",
+                $$$"""{"label":"","colorAttachments":[],"depthStencilAttachment":{"view":{{{depthH}}},"depthReadOnly":true,"stencilClearValue":0,"stencilLoadOp":"load","stencilStoreOp":"discard","stencilReadOnly":false}}""",
+                $$$"""{"label":"cull","timestampWrites":{"querySet":{{{timestampsH}}},"endOfPassWriteIndex":1}}""",
+                "{}",
+            ],
+            begins);
+    }
+
+    [Fact]
+    public async Task BrowserBeginRenderPassOnAWarmEncoderAllocatesOnlyThePassEncoder()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+        using var device = await adapter.RequestDeviceAsync();
+        using var tex = device.CreateTexture(new GpuTextureDescriptor
+        {
+            Size = new GpuExtent3D(4, 4, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        using var view = tex.CreateView();
+        var descriptor = new GpuRenderPassDescriptor
+        {
+            Label = "opaque",
+            ColorAttachments = [new GpuRenderPassColorAttachment { View = view, LoadOp = GpuLoadOp.Clear, StoreOp = GpuStoreOp.Store, ClearValue = new GpuColor(0, 0, 0, 1) }],
+            DepthStencilAttachment = new GpuRenderPassDepthStencilAttachment { View = view, DepthClearValue = 1, DepthLoadOp = GpuLoadOp.Clear, DepthStoreOp = GpuStoreOp.Store },
+        };
+        var compute = new GpuComputePassDescriptor { Label = "cull" };
+        const int Passes = 100;
+        const int Runs = 5;
+        // A previous frame grows the pooled command stream so the warm-up and measured runs never resize it.
+        using (var warm = device.CreateCommandEncoder())
+        {
+            for (var i = 0; i < Passes * (Runs + 1); i++)
+            {
+                warm.BeginRenderPass(descriptor).End();
+                warm.BeginComputePass(compute).End();
+            }
+            using var warmCmd = warm.Finish();
+        }
+
+        using var encoder = device.CreateCommandEncoder();
+        var perPassPair = Allocations.Measure(() =>
+        {
+            for (var i = 0; i < Passes; i++)
+            {
+                encoder.BeginRenderPass(descriptor).End();
+                encoder.BeginComputePass(compute).End();
+            }
+        }, Runs) / Passes;
+
+        // Two small pass-encoder objects; descriptors go straight into the command stream.
+        Assert.True(perPassPair < 200, $"Allocated {perPassPair} bytes per render+compute pass pair.");
+        using var cmd = encoder.Finish();
+    }
+
+    [Fact]
+    public async Task BrowserCanvasReleasesEachFramesTextureAndReacquiresAfterAFrameThatNeverPresented()
+    {
+        var bridge = new FakeBrowserBridge();
+        using var gpu = new BrowserWebGpu(bridge);
+        using var adapter = await gpu.RequestAdapterAsync();
+        Assert.NotNull(adapter);
+        using var device = await adapter.RequestDeviceAsync();
+        using var target = gpu.AttachCanvas("main", "#c");
+        target.Configure(device);
+
+        // Frame 1 presents; frame 2 throws before Present; frame 3 is current.
+        var textures = new List<IGpuTexture>();
+        var frames = new List<(int Texture, int View)>();
+        for (var i = 0; i < 3; i++)
+        {
+            var tex = target.GetCurrentTexture();
+            textures.Add(tex);
+            tex.CreateView();
+            frames.Add((bridge.CreatedTextureViewCalls[^1].TextureHandle, bridge.CreatedTextureViewCalls[^1].ViewHandle));
+            if (i == 0) target.Present();
+        }
+
+        Assert.NotSame(textures[1], textures[2]);
+        Assert.NotEqual(frames[1].Texture, frames[2].Texture);
+        foreach (var (texture, view) in frames.Take(2))
+        {
+            Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == texture));
+            Assert.Equal(1, bridge.ReleasedHandles.Count(h => h == view));
+        }
+        Assert.DoesNotContain(frames[2].Texture, bridge.ReleasedHandles);
+        Assert.DoesNotContain(frames[2].View, bridge.ReleasedHandles);
     }
 
     [Fact]
@@ -1363,6 +1572,154 @@ public sealed class BrowserHostTests
         Assert.True(sawHeroOnFirstRaf);
     }
 
+    [Fact]
+    public async Task RebuildAppKeepsCanvasAndInputAttachedWhetherTheRebuildFailsOrSucceeds()
+    {
+        var bridge = new FakeBrowserBridge();
+        var failBuild = false;
+        await using var appHost = new BrowserAppHost(bridge);
+        await appHost.MountAsync(new BrowserAppMountOptions(
+            "main",
+            (host, mode, exec) => failBuild
+                ? throw new InvalidOperationException("simulated compile error")
+                : App.Create(new AppOptions([TransformPlugin.Instance], Host: host, Mode: mode, ExecutorMode: exec)),
+            CanvasSelector: "#main-canvas",
+            Paused: false));
+        appHost.AddWindow("main", "aux", "#aux-canvas");
+        var oldHost = appHost.TryGetHost("main")!;
+
+        failBuild = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => appHost.RebuildAppAsync("main"));
+        Assert.Same(oldHost, appHost.TryGetHost("main"));
+        Assert.Equal(["aux", "main"], bridge.AttachedCanvases.Order(StringComparer.Ordinal));
+        Assert.Equal(["aux", "main"], bridge.AttachedInputs.Order(StringComparer.Ordinal));
+        bridge.TriggerCanvasResize("main", 640, 480, 320, 2f, 2.0);
+        Assert.Equal(640u, oldHost.PresentationTargets["main"].Width);
+
+        failBuild = false;
+        await appHost.RebuildAppAsync("main");
+        var newHost = appHost.TryGetHost("main")!;
+        Assert.NotSame(oldHost, newHost);
+        Assert.Equal(["aux", "main"], bridge.AttachedCanvases.Order(StringComparer.Ordinal));
+        Assert.Equal(["aux", "main"], bridge.AttachedInputs.Order(StringComparer.Ordinal));
+        bridge.TriggerCanvasResize("main", 1024, 768, 512, 2f, 2.0);
+        Assert.Equal(1024u, newHost.PresentationTargets["main"].Width);
+        Assert.Equal(["aux", "main"], newHost.PresentationTargets.Keys.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task RebuildAppSuspendsTheOldFrameLoopAndRestoresItsCanvasConfigurationAndPictureWhenTheRebuildFails()
+    {
+        var bridge = new FakeBrowserBridge();
+        var failBuild = false;
+        App? oldApp = null;
+        var oldFramesDuringBuild = new List<uint>();
+        var postUpdateRuns = 0;
+        var countPostUpdates = new PluginDefinition(
+            "game.post_updates",
+            register: [SystemDefinition.Define("game.post_update", on: CoreSchedules.PostUpdate, run: _ => postUpdateRuns++)]);
+        uint FrameOf(App app) => app.World.GetResourceWords(CoreResources.Time)[2];
+        await using var appHost = new BrowserAppHost(bridge);
+        await appHost.MountAsync(new BrowserAppMountOptions(
+            "main",
+            (host, mode, exec) =>
+            {
+                var app = App.Create(new AppOptions([TransformPlugin.Instance, countPostUpdates], Host: host, Mode: mode, ExecutorMode: exec));
+                var adapter = host.Gpu!.RequestAdapterAsync().GetAwaiter().GetResult()!;
+                host.PresentationTargets["main"].Configure(adapter.RequestDeviceAsync().GetAwaiter().GetResult());
+                if (oldApp is not null)
+                {
+                    var before = FrameOf(oldApp);
+                    bridge.PumpOneFrame(200);
+                    bridge.PumpOneFrame(216);
+                    oldFramesDuringBuild.Add(FrameOf(oldApp) - before);
+                }
+                return failBuild ? throw new InvalidOperationException("simulated late start failure") : app;
+            },
+            CanvasSelector: "#main-canvas",
+            Paused: false));
+        oldApp = appHost.TryGetApp("main")!;
+        Assert.Single(bridge.ConfiguredCanvasDevices);
+
+        failBuild = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => appHost.RebuildAppAsync("main"));
+        Assert.Equal([0u], oldFramesDuringBuild);
+        var devices = bridge.ConfiguredCanvasDevices;
+        Assert.Equal(3, devices.Count);
+        Assert.NotEqual(devices[0], devices[1]);
+        Assert.Equal(devices[0], devices[2]);
+        var frame = FrameOf(oldApp);
+        for (var i = 0; i < 4; i++) bridge.PumpOneFrame(300 + i * 16);
+        Assert.True(FrameOf(oldApp) > frame, "the old App's frame loop resumes after a failed rebuild");
+
+        // A paused old App draws its picture once into the restored canvas.
+        ((AppDriver)oldApp.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!).Pause();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => appHost.RebuildAppAsync("main"));
+        Assert.Equal(5, devices.Count);
+        Assert.Equal(devices[0], devices[4]);
+        frame = FrameOf(oldApp);
+        var postUpdatesBefore = postUpdateRuns;
+        for (var i = 0; i < 4; i++) bridge.PumpOneFrame(400 + i * 16);
+        Assert.Equal(postUpdatesBefore + 1, postUpdateRuns);
+        Assert.Equal(frame, FrameOf(oldApp));
+        Assert.Equal("paused", Assert.Single(appHost.ListApps()).Status);
+
+        failBuild = false;
+        await appHost.RebuildAppAsync("main");
+        Assert.Equal([0u, 0u, 0u], oldFramesDuringBuild);
+        Assert.Equal(6, devices.Count);
+        Assert.NotEqual(devices[0], devices[5]);
+    }
+
+    [Fact]
+    public async Task IdleEditAppStopsSteppingAndInputOrACanvasResizeWakesItAcrossRebuilds()
+    {
+        var bridge = new FakeBrowserBridge();
+        var steps = 0;
+        var countSteps = new PluginDefinition(
+            "game.steps",
+            register: [SystemDefinition.Define("game.step", on: CoreSchedules.PostUpdate, run: _ => steps++)]);
+        await using var appHost = new BrowserAppHost(bridge);
+        await appHost.MountAsync(new BrowserAppMountOptions(
+            "main",
+            (host, mode, exec) => App.Create(new AppOptions([TransformPlugin.Instance, countSteps], Host: host, Mode: mode, ExecutorMode: exec)),
+            Mode: AppMode.Edit,
+            CanvasSelector: "#main-canvas"));
+
+        void Pump(double startMs)
+        {
+            for (var i = 0; i < 5; i++) bridge.PumpOneFrame(startMs + i * 16);
+        }
+
+        Pump(16);
+        Assert.Equal(1, steps);
+        Assert.Equal(0, bridge.PendingFrameCount);
+
+        bridge.TriggerInputReady("main");
+        Pump(200);
+        Assert.Equal(2, steps);
+        Assert.Equal(0, bridge.PendingFrameCount);
+
+        bridge.TriggerCanvasResize("main", 1024, 768, 512, 2f, 2.0);
+        Pump(400);
+        Assert.Equal(3, steps);
+
+        appHost.AddWindow("main", "aux", "#aux-canvas");
+        Pump(500);
+        Assert.Equal(4, steps);
+
+        await appHost.RebuildAppAsync("main");
+        Pump(600);
+        var afterRebuild = steps;
+        bridge.TriggerInputReady("main");
+        Pump(800);
+        Assert.Equal(afterRebuild + 1, steps);
+        bridge.TriggerCanvasResize("main", 640, 480, 320, 2f, 2.0);
+        Pump(1000);
+        Assert.Equal(afterRebuild + 2, steps);
+        Assert.Equal(0, bridge.PendingFrameCount);
+    }
+
     private sealed class TogglePacing : IFramePacing
     {
         public bool IsReady { get; set; }
@@ -1549,53 +1906,37 @@ public sealed class BrowserHostTests
             PipelineBindGroupLayoutCalls.Add((pipelineHandle, index, bglHandle));
             return bglHandle;
         }
-        public int GpuDeviceCreateQuerySet(int deviceHandle, string type, int count, string label) => _nextHandle++;
+        public List<int> CreatedQuerySetHandles { get; } = [];
+        public int GpuDeviceCreateQuerySet(int deviceHandle, string type, int count, string label)
+        {
+            CreatedQuerySetHandles.Add(_nextHandle);
+            return _nextHandle++;
+        }
         public void GpuQuerySetDestroy(int querySetHandle) { }
         public int GpuDeviceCreateRenderBundleEncoder(int deviceHandle, string descriptorJson) => _nextHandle++;
         public int GpuRbeFinish(int rbeHandle, string label) => _nextHandle++;
 
         public int GpuDeviceCreateCommandEncoder(int deviceHandle, string label) => _nextHandle++;
-        public int GpuEncoderBeginRenderPass(int encoderHandle, string descriptorJson) => _nextHandle++;
-        public int GpuEncoderBeginComputePass(int encoderHandle, string descriptorJson) => _nextHandle++;
-        public void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size) { }
-        public void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson) { }
-        public void GpuEncoderCopyTextureToBuffer(int encoderHandle, string descriptorJson) { }
-        public void GpuEncoderCopyTextureToTexture(int encoderHandle, string descriptorJson) { }
-        public void GpuEncoderClearBuffer(int encoderHandle, int bufferHandle, double offset, double size) { }
-        public void GpuEncoderResolveQuerySet(int encoderHandle, int querySetHandle, int firstQuery, int queryCount, int destination, double destinationOffset) { }
-        public void GpuEncoderPushDebugGroup(int encoderHandle, string label) { }
-        public void GpuEncoderPopDebugGroup(int encoderHandle) { }
-        public void GpuEncoderInsertDebugMarker(int encoderHandle, string label) { }
         public int GpuEncoderFinish(int encoderHandle, string label) => _nextHandle++;
 
-        public void GpuPassSetPipeline(int passHandle, int pipelineHandle) { }
-        public void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, ReadOnlySpan<uint> dynamicOffsets) { }
-        public void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size) { }
-        public void GpuPassSetIndexBuffer(int passHandle, int bufferHandle, string format, double offset, double size) { }
-        public void GpuRpSetViewport(int passHandle, float x, float y, float width, float height, float minDepth, float maxDepth) { }
-        public void GpuRpSetScissorRect(int passHandle, int x, int y, int width, int height) { }
-        public void GpuRpSetBlendConstant(int passHandle, double r, double g, double b, double a) { }
-        public void GpuRpSetStencilReference(int passHandle, int reference) { }
-        public void GpuPassDraw(int passHandle, int vertexCount, int instanceCount, int firstVertex, int firstInstance) { }
-        public void GpuPassDrawIndexed(int passHandle, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance) { }
-        public void GpuRpDrawIndirect(int passHandle, int bufferHandle, double offset) { }
-        public void GpuRpDrawIndexedIndirect(int passHandle, int bufferHandle, double offset) { }
-        public void GpuRpMultiDrawIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset) { }
-        public void GpuRpMultiDrawIndexedIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset) { }
-        public void GpuRpExecuteBundles(int passHandle, int[] bundleHandles) { }
-        public void GpuRpBeginOcclusionQuery(int passHandle, int queryIndex) { }
-        public void GpuRpEndOcclusionQuery(int passHandle) { }
-        public void GpuCpDispatch(int passHandle, int x, int y, int z) { }
-        public void GpuCpDispatchIndirect(int passHandle, int bufferHandle, double offset) { }
-        public void GpuPassEnd(int passHandle) { }
-
-        public void GpuReplayCommands(ReadOnlySpan<byte> commands) => ReplayedCommandBatches.Add(commands.ToArray());
+        public List<int[]> ReleasedAtReplay { get; } = [];
+        public void GpuReplayCommands(ReadOnlySpan<byte> commands)
+        {
+            ReplayedCommandBatches.Add(commands.ToArray());
+            ReleasedAtReplay.Add([.. ReleasedHandles]);
+        }
         public void GpuQueueSubmit(int queueHandle, int[] commandBufferHandles) { }
         public void GpuQueueWriteBuffer(int queueHandle, int bufferHandle, double bufferOffset, ReadOnlySpan<byte> data) { }
         public void GpuQueueWriteTexture(int queueHandle, string descriptorJson, ReadOnlySpan<byte> data) { }
         public Task GpuQueueOnSubmittedWorkDoneAsync(int queueHandle) => Task.CompletedTask;
 
-        public BrowserCanvasMetrics CanvasAttach(string windowId, string selectorOrId, bool syncDpr) => CanvasMetrics;
+        public HashSet<string> AttachedCanvases { get; } = new(StringComparer.Ordinal);
+        public HashSet<string> AttachedInputs { get; } = new(StringComparer.Ordinal);
+        public BrowserCanvasMetrics CanvasAttach(string windowId, string selectorOrId, bool syncDpr)
+        {
+            AttachedCanvases.Add(windowId);
+            return CanvasMetrics;
+        }
         public BrowserCanvasMetrics CanvasGetMetrics(string windowId)
         {
             CanvasGetMetricsCalls++;
@@ -1608,17 +1949,37 @@ public sealed class BrowserHostTests
         }
         public void CanvasSetSize(string windowId, int width, int height) =>
             CanvasMetrics = CanvasMetrics with { Width = (uint)width, Height = (uint)height };
-        public void CanvasDetach(string windowId) { }
+        public void CanvasDetach(string windowId)
+        {
+            AttachedCanvases.Remove(windowId);
+            _resizeCallbacks.Remove(windowId);
+        }
         public List<int> PresentedContexts { get; } = [];
         public Action? OnRequestFrame { get; set; }
-        public void GpuCanvasConfigure(int contextHandle, string descriptorJson) { }
+        public List<int> ConfiguredCanvasDevices { get; } = [];
+        public void GpuCanvasConfigure(int contextHandle, string descriptorJson) =>
+            ConfiguredCanvasDevices.Add(JsonNode.Parse(descriptorJson)!["device"]!.GetValue<int>());
         public void GpuCanvasUnconfigure(int contextHandle) { }
         public void GpuCanvasPresent(int contextHandle) => PresentedContexts.Add(contextHandle);
         public string GpuCanvasGetCurrentTexture(int contextHandle) =>
             $$"""{"handle":{{_nextHandle++}},"width":800,"height":600,"format":"bgra8unorm","usage":16}""";
 
-        public void InputAttach(string windowId, string selectorOrId) { }
-        public void InputDetach(string windowId) { }
+        private readonly Dictionary<string, Action> _inputReadyCallbacks = new(StringComparer.Ordinal);
+        public void TriggerInputReady(string windowId)
+        {
+            if (_inputReadyCallbacks.TryGetValue(windowId, out var cb)) cb();
+        }
+        public void InputAttach(string windowId, string selectorOrId) => AttachedInputs.Add(windowId);
+        public void InputDetach(string windowId)
+        {
+            AttachedInputs.Remove(windowId);
+            _inputReadyCallbacks.Remove(windowId);
+        }
+        public void InputSetReadyCallback(string windowId, Action? onReady)
+        {
+            if (onReady is null) _inputReadyCallbacks.Remove(windowId);
+            else _inputReadyCallbacks[windowId] = onReady;
+        }
         public string InputDrainJson()
         {
             InputDrainJsonCalls++;
@@ -1676,23 +2037,26 @@ public sealed class BrowserHostTests
         public void AudioResume(int audioId) { }
         public void AudioDispose(int audioId) { }
 
-        public string? StorageGet(string key) =>
-            ThrowOnStorage ? throw new InvalidOperationException("SecurityError") : Store.GetValueOrDefault(key);
-        public void StorageSet(string key, string value)
+        // Rejected promises: localStorage failures arrive asynchronously, as they do when a worker forwards them.
+        public Task<string?> StorageGetAsync(string key) =>
+            ThrowOnStorage ? Task.FromException<string?>(new InvalidOperationException("SecurityError")) : Task.FromResult(Store.GetValueOrDefault(key));
+        public Task StorageSetAsync(string key, string value)
         {
-            if (ThrowOnStorage) throw new InvalidOperationException("QuotaExceededError");
+            if (ThrowOnStorage) return Task.FromException(new InvalidOperationException("QuotaExceededError"));
             Store[key] = value;
+            return Task.CompletedTask;
         }
-        public void StorageRemove(string key)
+        public Task StorageRemoveAsync(string key)
         {
-            if (ThrowOnStorage) throw new InvalidOperationException("SecurityError");
+            if (ThrowOnStorage) return Task.FromException(new InvalidOperationException("SecurityError"));
             Store.Remove(key);
+            return Task.CompletedTask;
         }
-        public string StorageKeysJson(string prefix)
+        public Task<string> StorageKeysJsonAsync(string prefix)
         {
-            if (ThrowOnStorage) throw new InvalidOperationException("SecurityError");
-            return JsonUtil.ToCompactJson(JsonUtil.StringArray(
-                Store.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).OrderBy(k => k, StringComparer.Ordinal)));
+            if (ThrowOnStorage) return Task.FromException<string>(new InvalidOperationException("SecurityError"));
+            return Task.FromResult(JsonUtil.ToCompactJson(JsonUtil.StringArray(
+                Store.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).OrderBy(k => k, StringComparer.Ordinal))));
         }
 
         public bool SupportRange { get; set; }
@@ -1732,7 +2096,6 @@ public sealed class BrowserHostTests
             Task.FromResult(new BrowserTextInitResult("freetype 2.15.0; harfbuzz 15.1.0", "deadbeef"));
         public Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes) =>
             Task.FromResult(new BrowserTextInitResult("freetype 2.15.0; harfbuzz 15.1.0", "deadbeef"));
-        public string TextVersion() => "freetype 2.15.0; harfbuzz 15.1.0";
         public int TextLoadFace(ReadOnlySpan<byte> bytes, int index, int hinting) => _nextFace++;
         public int TextGetInstance(int face, float wght, float opsz) => face;
         public int[] TextShape(int inst, ReadOnlySpan<char> text, string features, int script, string lang)

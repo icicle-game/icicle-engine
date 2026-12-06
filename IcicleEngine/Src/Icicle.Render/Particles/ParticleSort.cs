@@ -45,6 +45,7 @@ public sealed class ParticleBitonicSorter : IDisposable
     private const int SortViewBytes = 48;
     private const int BatchDescWords = 8;
     private const int IndirectWords = 4;
+    private const uint MaxGridX = 32768;
 
     private const string SortCommonWesl = """
         struct SortViewUniform {
@@ -83,6 +84,18 @@ public sealed class ParticleBitonicSorter : IDisposable
 
         fn float_to_desc_key(v: f32) -> u32 {
           return min(0xffffffffu - float_to_ordered_u32(v), 0xfffffffeu);
+        }
+
+        // Only the first nextPow2(alive) entries (at least one 512 block) hold live keys; past that every
+        // entry is a sentinel already in order, so the steps beyond it are skipped.
+        fn sort_active_n(padded_n: u32, alive: u32) -> u32 {
+          var n = 512u;
+          while (n < alive && n < padded_n) { n <<= 1u; }
+          return min(n, padded_n);
+        }
+
+        fn sort_block(wg_id: vec3u, num_wg: vec3u) -> u32 {
+          return wg_id.x + wg_id.y * num_wg.x;
         }
 
         fn sort_less(ka: u32, ea: u32, sa: u32, kb: u32, eb: u32, sb: u32) -> bool {
@@ -128,7 +141,7 @@ public sealed class ParticleBitonicSorter : IDisposable
           PARTICLE_FLAG_LOCAL_SPACE, transform_point
         };
         import icicle_particles_sort::{
-          SortViewUniform, SortStepUniform, float_to_desc_key, sort_less
+          SortViewUniform, SortStepUniform, float_to_desc_key, sort_less, sort_active_n, sort_block
         };
 
         @group(0) @binding(0) var<uniform> sort_view: SortViewUniform;
@@ -161,6 +174,7 @@ public sealed class ParticleBitonicSorter : IDisposable
         @compute @workgroup_size(256)
         fn bitonic_init_local(
           @builtin(workgroup_id) wg_id: vec3u,
+          @builtin(num_workgroups) num_wg: vec3u,
           @builtin(local_invocation_id) lid: vec3u,
         ) {
           let tid = lid.x;
@@ -171,8 +185,9 @@ public sealed class ParticleBitonicSorter : IDisposable
           let emitter_count = step.emitter_count;
           let prefix_offset = step.prefix_offset;
 
-          let block_base = wg_id.x * 512u;
+          let block_base = sort_block(wg_id, num_wg) * 512u;
           let total_alive = batch_runtime[prefix_offset + emitter_count];
+          if (block_base >= sort_active_n(padded_n, total_alive)) { return; }
 
           for (var half = 0u; half < 2u; half++) {
             let local_i = tid + half * 256u;
@@ -249,9 +264,10 @@ public sealed class ParticleBitonicSorter : IDisposable
 
     private const string MergeWesl = """
         import icicle_particles_common::{SortEntry};
-        import icicle_particles_sort::{SortStepUniform, sort_less};
+        import icicle_particles_sort::{SortStepUniform, sort_less, sort_active_n, sort_block};
 
         @group(0) @binding(0) var<storage, read_write> sort_entries: array<SortEntry>;
+        @group(0) @binding(1) var<storage, read> batch_runtime: array<u32>;
         @group(1) @binding(0) var<uniform> step: SortStepUniform;
 
         var<workgroup> s_keys: array<u32, 512>;
@@ -259,17 +275,23 @@ public sealed class ParticleBitonicSorter : IDisposable
         var<workgroup> s_emitters: array<u32, 512>;
 
         @compute @workgroup_size(256)
-        fn bitonic_global_step(@builtin(global_invocation_id) id: vec3u) {
+        fn bitonic_global_step(
+          @builtin(workgroup_id) wg_id: vec3u,
+          @builtin(num_workgroups) num_wg: vec3u,
+          @builtin(local_invocation_id) lid: vec3u,
+        ) {
           let sort_offset = step.sort_offset;
           let padded_n = step.padded_n;
           let k = step.k_or_mode;
           let j = step.j;
+          let active_n = sort_active_n(padded_n, batch_runtime[step.prefix_offset + step.emitter_count]);
 
-          let t = id.x;
-          if (t >= (padded_n >> 1u)) { return; }
+          let t = sort_block(wg_id, num_wg) * 256u + lid.x;
+          if (k > active_n || t >= (padded_n >> 1u)) { return; }
           let low_mask = j - 1u;
           let i = ((t & ~low_mask) << 1u) | (t & low_mask);
           let ixj = i | j;
+          if (ixj >= active_n) { return; }
           let asc = (i & k) == 0u;
 
           let a = sort_entries[sort_offset + i];
@@ -285,13 +307,16 @@ public sealed class ParticleBitonicSorter : IDisposable
         @compute @workgroup_size(256)
         fn bitonic_local_merge(
           @builtin(workgroup_id) wg_id: vec3u,
+          @builtin(num_workgroups) num_wg: vec3u,
           @builtin(local_invocation_id) lid: vec3u,
         ) {
           let tid = lid.x;
           let sort_offset = step.sort_offset;
           let padded_n = step.padded_n;
           let k = step.k_or_mode;
-          let block_base = wg_id.x * 512u;
+          let block_base = sort_block(wg_id, num_wg) * 512u;
+          let active_n = sort_active_n(padded_n, batch_runtime[step.prefix_offset + step.emitter_count]);
+          if (k > active_n || block_base >= active_n) { return; }
           let asc = (block_base & k) == 0u;
 
           for (var half = 0u; half < 2u; half++) {
@@ -357,9 +382,17 @@ public sealed class ParticleBitonicSorter : IDisposable
             ["./merge.wesl"] = MergeWesl,
         });
 
-    private enum StepKind { Init, Global, LocalMerge }
+    internal enum StepKind { Init, Global, LocalMerge }
 
-    private readonly record struct StepDispatch(StepKind Kind, int StepSlot, uint Workgroups);
+    internal readonly record struct StepDispatch(StepKind Kind, int StepSlot, uint X, uint Y);
+
+    internal sealed record SortPlan(
+        List<PlannedSortBatch> Batches,
+        uint[] DescData,
+        uint[] RuntimeInit,
+        uint[] StepData,
+        List<StepDispatch> Dispatches,
+        int TotalPaddedN);
 
     private readonly record struct StepRecord(
         int SortOffset,
@@ -432,7 +465,11 @@ public sealed class ParticleBitonicSorter : IDisposable
         _mergeGroup0Layout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
         {
             Label = "icicle.particles.sort.merge.g0",
-            Entries = [new() { Binding = 0, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Storage } }],
+            Entries =
+            [
+                new() { Binding = 0, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Storage } },
+                new() { Binding = 1, Visibility = GpuShaderStage.Compute, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.ReadOnlyStorage } },
+            ],
         });
         _stepGroup1Layout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
         {
@@ -480,15 +517,8 @@ public sealed class ParticleBitonicSorter : IDisposable
 
     private static uint SortModeIndex(string mode) => mode == "byAge" ? 2u : 1u;
 
-    public SortEncodeResult? Encode(
-        IGraphBuilder graph,
-        string passName,
-        IReadOnlyList<SortBatchSpec> batches,
-        in SortCamera camera,
-        in SortGraphHandles handles)
+    internal static SortPlan Plan(IReadOnlyList<SortBatchSpec> batches)
     {
-        if (batches.Count == 0) return null;
-
         var planned = new List<PlannedSortBatch>(batches.Count);
         var descData = new uint[batches.Count * BatchDescWords];
         var emitterIds = new List<uint>();
@@ -539,7 +569,9 @@ public sealed class ParticleBitonicSorter : IDisposable
         var stepRecords = new List<StepRecord>();
         void PushStep(StepKind kind, uint workgroups, StepRecord rec)
         {
-            dispatches.Add(new StepDispatch(kind, stepRecords.Count, workgroups));
+            // Fold into 2-D to stay under the 65535 workgroups-per-dimension limit; shaders linearize it back.
+            var x = Math.Min(workgroups, MaxGridX);
+            dispatches.Add(new StepDispatch(kind, stepRecords.Count, x, (workgroups + x - 1) / x));
             stepRecords.Add(rec);
         }
 
@@ -566,24 +598,11 @@ public sealed class ParticleBitonicSorter : IDisposable
                 for (var k = SortLocalBlock * 2; k <= plan.PaddedN; k <<= 1)
                 {
                     for (var j = k >> 1; j >= SortLocalBlock; j >>= 1)
-                        PushStep(StepKind.Global, globalWgs, new StepRecord(plan.SortOffset, plan.PaddedN, k, j, 0, 0, 0));
-                    PushStep(StepKind.LocalMerge, mergeBlocks, new StepRecord(plan.SortOffset, plan.PaddedN, k, 0, 0, 0, 0));
+                        PushStep(StepKind.Global, globalWgs, new StepRecord(plan.SortOffset, plan.PaddedN, k, j, 0, spec.Emitters.Count, (int)descData[o + 7]));
+                    PushStep(StepKind.LocalMerge, mergeBlocks, new StepRecord(plan.SortOffset, plan.PaddedN, k, 0, 0, spec.Emitters.Count, (int)descData[o + 7]));
                 }
             }
         }
-
-        var viewBytes = new byte[SortViewBytes];
-        var viewF32 = MemoryMarshal.Cast<byte, float>(viewBytes);
-        var viewU32 = MemoryMarshal.Cast<byte, uint>(viewBytes);
-        viewF32[0] = camera.CameraPos.X;
-        viewF32[1] = camera.CameraPos.Y;
-        viewF32[2] = camera.CameraPos.Z;
-        viewF32[3] = camera.IsOrtho ? 1f : 0f;
-        viewF32[4] = camera.CameraForward.X;
-        viewF32[5] = camera.CameraForward.Y;
-        viewF32[6] = camera.CameraForward.Z;
-        viewF32[7] = 0f;
-        viewU32[8] = (uint)batches.Count;
 
         var stepData = new uint[stepRecords.Count * (SortStepStride / 4)];
         for (var i = 0; i < stepRecords.Count; i++)
@@ -600,11 +619,39 @@ public sealed class ParticleBitonicSorter : IDisposable
             stepData[w + 7] = 0u;
         }
 
+        return new SortPlan(planned, descData, runtimeInit, stepData, dispatches, totalPaddedN);
+    }
+
+    public SortEncodeResult? Encode(
+        IGraphBuilder graph,
+        string passName,
+        IReadOnlyList<SortBatchSpec> batches,
+        in SortCamera camera,
+        in SortGraphHandles handles)
+    {
+        if (batches.Count == 0) return null;
+
+        var plan = Plan(batches);
+        var dispatches = plan.Dispatches;
+        var viewBytes = new byte[SortViewBytes];
+        var viewF32 = MemoryMarshal.Cast<byte, float>(viewBytes);
+        var viewU32 = MemoryMarshal.Cast<byte, uint>(viewBytes);
+        viewF32[0] = camera.CameraPos.X;
+        viewF32[1] = camera.CameraPos.Y;
+        viewF32[2] = camera.CameraPos.Z;
+        viewF32[3] = camera.IsOrtho ? 1f : 0f;
+        viewF32[4] = camera.CameraForward.X;
+        viewF32[5] = camera.CameraForward.Y;
+        viewF32[6] = camera.CameraForward.Z;
+        viewF32[7] = 0f;
+        viewU32[8] = (uint)batches.Count;
+
+
         var sortViewBuf = graph.UploadBuffer($"{passName}.view", viewBytes);
-        var batchDescsBuf = graph.UploadBuffer($"{passName}.descs", descData.AsSpan());
-        var batchRuntimeBuf = graph.UploadBuffer($"{passName}.runtime", runtimeInit.AsSpan());
-        var stepBuf = graph.UploadBuffer($"{passName}.steps", stepData.AsSpan());
-        var sortEntriesBuf = graph.CreateBuffer($"{passName}.entries", new GraphBufferDescriptor { Size = (ulong)totalPaddedN * SortEntryBytes });
+        var batchDescsBuf = graph.UploadBuffer($"{passName}.descs", plan.DescData.AsSpan());
+        var batchRuntimeBuf = graph.UploadBuffer($"{passName}.runtime", plan.RuntimeInit.AsSpan());
+        var stepBuf = graph.UploadBuffer($"{passName}.steps", plan.StepData.AsSpan());
+        var sortEntriesBuf = graph.CreateBuffer($"{passName}.entries", new GraphBufferDescriptor { Size = (ulong)plan.TotalPaddedN * SortEntryBytes });
         var sortIndirectBuf = graph.CreateBuffer($"{passName}.indirect", new GraphBufferDescriptor { Size = (ulong)(batches.Count * IndirectWords * 4) });
 
         var hParticles = handles.Particles;
@@ -682,7 +729,7 @@ public sealed class ParticleBitonicSorter : IDisposable
                 {
                     Label = "icicle.particles.sort.merge.bg0",
                     Layout = _mergeGroup0Layout,
-                    Entries = [GpuBindGroupEntry.FromBuffer(0, eBuf)],
+                    Entries = [GpuBindGroupEntry.FromBuffer(0, eBuf), GpuBindGroupEntry.FromBuffer(1, rBuf)],
                 });
                 using var stepBg1 = device.CreateBindGroup(new GpuBindGroupDescriptor
                 {
@@ -720,11 +767,11 @@ public sealed class ParticleBitonicSorter : IDisposable
                     }
                     dyn[0] = (uint)(d.StepSlot * SortStepStride);
                     pass.SetBindGroup(1, stepBg1, dyn);
-                    pass.DispatchWorkgroups(d.Workgroups);
+                    pass.DispatchWorkgroups(d.X, d.Y);
                 }
             });
 
-        return new SortEncodeResult(sortEntriesBuf, sortIndirectBuf, planned);
+        return new SortEncodeResult(sortEntriesBuf, sortIndirectBuf, plan.Batches);
     }
 
     public async Task ReadyAsync()

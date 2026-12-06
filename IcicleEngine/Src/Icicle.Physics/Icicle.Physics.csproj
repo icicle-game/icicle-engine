@@ -2,6 +2,7 @@
   <PropertyGroup>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Icicle.Physics.Tests" />
     <ProjectReference Include="../Icicle.Core/Icicle.Core.csproj" />
   </ItemGroup>
 </Project>

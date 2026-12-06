@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using Icicle.Core;
@@ -62,12 +63,58 @@ public sealed class DesktopHostTests
             HardwareDetails: string.Empty);
 
     [Fact]
-    public void NativeAddon_ExportsAll36Symbols_VersionVulkanAndUpscalers()
+    public void NativeAddon_WaitEvents_WaitsOutTheTimeoutWithoutAnEventSource()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        using var win = DesktopWindow.Create(addon, new DesktopWindowOptions { Width = 64, Height = 64, Headless = true });
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        addon.WaitEvents(0.05);
+        Assert.InRange(sw.ElapsedMilliseconds, 40, 2000);
+    }
+
+    [Fact]
+    public async Task NativeAddon_PostEmptyEvent_EndsAWaitFromAnotherThread()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        using var win = DesktopWindow.Create(addon, new DesktopWindowOptions { Width = 64, Height = 64, Headless = true });
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var wait = Task.Run(() => addon.WaitEvents(10));
+        await Task.Delay(50);
+        addon.PostEmptyEvent();
+        await wait.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"The wait ran {sw.Elapsed} after the wake.");
+    }
+
+    [Fact]
+    public void NativeAddon_WindowDamage_ReportsAResizeWithCurrentMetrics()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        using var win = DesktopWindow.Create(addon, new DesktopWindowOptions { Width = 64, Height = 64, Headless = true });
+        _ = addon.PollEvents();
+
+        // GLFW's null platform damages the window only together with a size change, which reports its own resize.
+        Assert.True(addon.SetWindowSize("main", 80, 72));
+        var resized = addon.PollEvents().Resized.Where(static r => r.Window == "main").ToArray();
+
+        Assert.Equal(2, resized.Length);
+        Assert.All(resized, r => Assert.Equal((80, 72), (r.PixelWidth, r.PixelHeight)));
+    }
+
+    [Fact]
+    public void NativeAddon_ExportsAll38Symbols_VersionVulkanAndUpscalers()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(36, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(38, DesktopNativeBindings.ExportedSymbols.Count);
 
         var missing = new List<string>();
         foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
@@ -293,6 +340,23 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
+    public void DesktopAudio_HeadlessNull_DecodesOggVorbisAndThrowsOnUndecodableClipOrUnknownVoiceClip()
+    {
+        var addon = DesktopNativeAddon.Load();
+        using var audio = DesktopAudio.Create(addon, headlessNull: true);
+        Assert.NotNull(audio);
+
+        var ogg = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Fixtures", "Tone.ogg"));
+        audio.LoadClip(1, ogg, AudioFormat.Ogg);
+        audio.PlayVoice(10, new AudioVoiceParams(1, 1f, 1f, false, 0f, false));
+
+        var load = Assert.Throws<InvalidOperationException>(() => audio.LoadClip(2, [1, 2, 3, 4], AudioFormat.Ogg));
+        Assert.Contains("clip 2", load.Message, StringComparison.Ordinal);
+        var play = Assert.Throws<InvalidOperationException>(() => audio.PlayVoice(11, new AudioVoiceParams(2, 1f, 1f, false, 0f, false)));
+        Assert.Contains("voice 11", play.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task DesktopWindow_HeadlessNull_LifecycleMetricsStateControlsAndDispose()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
@@ -401,6 +465,24 @@ public sealed class DesktopHostTests
         fakeAddon.NextPoll = new PollEventsResult([], [new WindowResizedEvent("main", 0, 0, 0, 0, 1.0)], [], []);
         _ = win.Input.Drain();
         Assert.Equal(1, fakeSurface.UnconfigureCount);
+    }
+
+    [Fact]
+    public void DesktopWindow_Drain_SteadyGamepadAllocatesNothing()
+    {
+        var fakeAddon = new FakeDesktopAddon { GamepadCount = 1 };
+        fakeAddon.GamepadButtons[0] = (uint)GamepadButton.A;
+        fakeAddon.GamepadAxes[0] = 0.5f;
+        using var win = DesktopWindow.Create(fakeAddon, new DesktopWindowOptions { Width = 100, Height = 100, Headless = true });
+        Assert.Single(win.Input.Drain().OfType<GamepadInputEvent>());
+        for (var i = 0; i < 10; i++) Assert.Empty(win.Input.Drain());
+
+        var allocated = Allocations.Measure(() =>
+        {
+            for (var i = 0; i < 1000; i++) win.Input.Drain();
+        });
+
+        Assert.True(allocated < 1024, $"1000 steady gamepad polls allocated {allocated} bytes.");
     }
 
     [Fact]
@@ -549,6 +631,34 @@ public sealed class DesktopHostTests
         dev.TriggerLost();
         Assert.True(ctx.IsDisposed);
         Assert.Equal(1, fakeAddon.DestroyedUpscalerContexts);
+    }
+
+    [Fact]
+    public void NativeDlss_WithLoadableLibrary_IsUnavailableAndRefusesContextBecauseDispatchIsNotImplemented()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        var addon = DesktopNativeAddon.Load();
+        var saved = Environment.GetEnvironmentVariable("ICICLE_DLSS_SO");
+        try
+        {
+            // Any loadable shared library stands in for the NGX runtime.
+            Environment.SetEnvironmentVariable("ICICLE_DLSS_SO", "libc.so.6");
+            addon.SyncUpscalerEnv();
+
+            var dlss = Assert.Single(addon.ProbeUpscalers().Backends, b => b.Kind == UpscaleKind.Dlss);
+            Assert.False(dlss.Available);
+            Assert.Contains("not implemented", dlss.Reason, StringComparison.Ordinal);
+
+            var err = Assert.Throws<IcicleError>(() => addon.CreateUpscalerContext(
+                new UpscalerContextCreateRequest("dlss", 640, 360, 1280, 720, "quality", true, true)));
+            Assert.Contains("not implemented", err.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ICICLE_DLSS_SO", saved);
+            addon.SyncUpscalerEnv();
+        }
     }
 
     private static byte[] MakeMinimalSfnt(ushort startCp, ushort endCp)
@@ -772,6 +882,237 @@ public sealed class DesktopHostTests
         Assert.True(noRenderResult.Ok);
     }
 
+    [Fact]
+    public async Task DesktopDriver_HeadlessRun_NamedUpscalerAloneEnablesUpscalingOnMain_AndAutoAloneLeavesItOff()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+
+        async Task<Icicle.Render.UpscalingSettings?> RunWith(string upscaler)
+        {
+            Icicle.Render.UpscalingSettings? seen = null;
+            var capture = new PluginDefinition(
+                "test.upscale.named",
+                build: (app, _) => app.AddSystems(
+                    CoreSchedules.Update,
+                    [
+                        SystemDefinition.Define(
+                            "test.upscale.named.read",
+                            ctx => seen = ctx.World.GetObjectResource<Icicle.Render.Extract.RenderViews>(
+                                Icicle.Render.Extract.RenderViews.Resource)?.UpscalingSetting("main"),
+                            paramsMap: new() { ["world"] = SystemParam.World() }),
+                    ]));
+            var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+            {
+                Host = new DesktopAppHostOptions
+                {
+                    Addon = addon,
+                    App = new AppLaunchInputs
+                    {
+                        GamePlugin = capture,
+                        ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                        GpuAdapter = GpuAdapterPreference.Software,
+                    },
+                    Window = new DesktopWindowOptions { Title = "Named Upscaler Test", Width = 160, Height = 100, Headless = true },
+                    FixedDt = 1.0 / 60.0,
+                    Upscaler = upscaler,
+                    WatchCode = false,
+                },
+                MaxFrames = 1,
+            });
+            Assert.True(result.Ok);
+            return seen;
+        }
+
+        Assert.Equal("tsr", (await RunWith("tsr"))?.Backend);
+        Assert.Null(await RunWith("auto"));
+    }
+
+    [Fact]
+    public async Task DesktopDriver_MinimizedWindow_WaitsOnWindowEventsInsteadOfSpinning()
+    {
+        var addon = new FakeDesktopAddon { Minimized = true };
+        using var stop = new CancellationTokenSource();
+        var ticks = 0;
+        var counter = new PluginDefinition(
+            "test.minimized",
+            build: (app, _) => app.AddSystems(CoreSchedules.Update, [SystemDefinition.Define("test.minimized.tick", _ =>
+            {
+                if (Interlocked.Increment(ref ticks) == 1) stop.CancelAfter(300);
+            })]));
+
+        await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = counter, GpuAdapter = GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Title = "Minimized Test", Width = 320, Height = 200, Headless = true },
+                Upscaler = "auto",
+                WatchCode = false,
+            },
+        }, stop.Token);
+
+        Assert.True(ticks <= 10, $"Expected the minimized loop to block on window events, but it ticked {ticks} times in 300 ms.");
+        Assert.NotEmpty(addon.WaitTimeouts);
+    }
+
+    [Fact]
+    public async Task DesktopDriver_IdleVisibleWindow_WaitsOnWindowEventsAndWakesForARedraw()
+    {
+        // Only a wake ends this wait early, so a missed wake shows up as a hang, not as a slow pass.
+        var addon = new FakeDesktopAddon { WaitOverride = TimeSpan.FromSeconds(30) };
+        using var stop = new CancellationTokenSource();
+        IRedrawRequest? redraw = null;
+        var runs = 0;
+        var paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var redrawn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var game = new PluginDefinition(
+            "test.idle",
+            build: (app, _) => app.AddSystems(CoreSchedules.Update, [SystemDefinition.Define(
+                "test.idle.count",
+                ctx =>
+                {
+                    if (++runs == 1)
+                    {
+                        redraw = ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest);
+                        ((AppDriver)redraw!).Pause();
+                        paused.TrySetResult();
+                    }
+                    else redrawn.TrySetResult();
+                },
+                paramsMap: new() { ["world"] = SystemParam.World() },
+                edit: EditPolicy.Run)]));
+
+        var run = DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, GpuAdapter = GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Title = "Idle Test", Width = 320, Height = 200, Headless = true },
+                Upscaler = "auto",
+                WatchCode = false,
+            },
+        }, stop.Token);
+
+        await paused.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await Task.Delay(300);
+        redraw!.Request();
+        await redrawn.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        stop.Cancel();
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.True(result.Frames <= 10, $"Expected the idle loop to block on window events, but it ran {result.Frames} frames.");
+        Assert.NotEmpty(addon.WaitTimeouts);
+    }
+
+    [Fact]
+    public async Task DesktopDriver_IdleEditModeApp_StepsOnceForNativeInputAndOnceForAResize()
+    {
+        var addon = new FakeDesktopAddon { WaitOverride = TimeSpan.FromSeconds(30) };
+        using var stop = new CancellationTokenSource();
+        var runs = 0;
+        var stepped = new SemaphoreSlim(0);
+        var game = new PluginDefinition(
+            "test.edit.idle",
+            build: (app, _) => app.AddSystems(CoreSchedules.PostUpdate, [SystemDefinition.Define(
+                "test.edit.idle.count",
+                _ =>
+                {
+                    Interlocked.Increment(ref runs);
+                    stepped.Release();
+                })]));
+
+        var run = DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, GpuAdapter = GpuAdapterPreference.Software, Mode = AppMode.Edit },
+                Window = new DesktopWindowOptions { Title = "Edit Idle Test", Width = 320, Height = 200, Headless = true },
+                Upscaler = "auto",
+                WatchCode = false,
+            },
+        }, stop.Token);
+
+        Assert.True(await stepped.WaitAsync(TimeSpan.FromSeconds(30)));
+        await Task.Delay(300);
+        Assert.Equal(1, Volatile.Read(ref runs));
+
+        addon.NextPoll = new PollEventsResult([new KeyInputEvent("main", KeyPhase.Down, "KeyA", "a")], [], [], []);
+        addon.PostEmptyEvent();
+        Assert.True(await stepped.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        addon.NextPoll = new PollEventsResult([], [new WindowResizedEvent("main", 400, 300, 400, 300, 1.0)], [], []);
+        addon.PostEmptyEvent();
+        Assert.True(await stepped.WaitAsync(TimeSpan.FromSeconds(2)));
+
+        await Task.Delay(300);
+        stop.Cancel();
+        var result = await run.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(3, Volatile.Read(ref runs));
+        Assert.True(result.Frames <= 12, $"Expected the idle Edit Mode loop to block on window events, but it ran {result.Frames} frames.");
+    }
+
+    [Fact]
+    public async Task DesktopDriver_MaxFramesWithIdleEditModeApp_StepsEveryFrameWithoutWaitingForEvents()
+    {
+        var addon = new FakeDesktopAddon { WaitOverride = TimeSpan.FromSeconds(30) };
+        var runs = 0;
+        var game = new PluginDefinition(
+            "test.edit.frames",
+            build: (app, _) => app.AddSystems(CoreSchedules.PostUpdate, [SystemDefinition.Define(
+                "test.edit.frames.count",
+                _ => Interlocked.Increment(ref runs))]));
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, GpuAdapter = GpuAdapterPreference.Software, Mode = AppMode.Edit },
+                Window = new DesktopWindowOptions { Title = "Edit Frames Test", Width = 320, Height = 200, Headless = true },
+                Upscaler = "auto",
+                WatchCode = false,
+            },
+            MaxFrames = 20,
+        }).WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.Equal(20, result.Frames);
+        Assert.Equal(20, Volatile.Read(ref runs));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(20), $"The run took {sw.Elapsed}.");
+    }
+
+    [Fact]
+    public async Task DesktopDriver_MaxFramesWithPausedApp_RunsWithoutWaitingForEvents()
+    {
+        var addon = new FakeDesktopAddon { WaitOverride = TimeSpan.FromSeconds(30) };
+        var game = new PluginDefinition(
+            "test.paused.frames",
+            build: (app, _) => app.AddSystems(CoreSchedules.Update, [SystemDefinition.Define(
+                "test.paused.frames.pause",
+                ctx => ((AppDriver)ctx.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)!).Pause(),
+                paramsMap: new() { ["world"] = SystemParam.World() })]));
+
+        var result = await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = game, GpuAdapter = GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Title = "Paused Frames Test", Width = 320, Height = 200, Headless = true },
+                Upscaler = "auto",
+                WatchCode = false,
+            },
+            MaxFrames = 20,
+        }).WaitAsync(TimeSpan.FromSeconds(60));
+
+        Assert.Equal(20, result.Frames);
+    }
+
     private sealed class FakeDesktopAddon : IDesktopNativeAddon
     {
         public PollEventsResult NextPoll { get; set; } = new([], [], [], []);
@@ -781,6 +1122,10 @@ public sealed class DesktopHostTests
         public float[] GamepadAxes { get; } = new float[24];
         public UpscalerProbeReport UpscalerReport { get; set; } = new("linux", null, []);
         public int DestroyedUpscalerContexts { get; private set; }
+        public bool Minimized { get; set; }
+        public ConcurrentQueue<double> WaitTimeouts { get; } = new();
+        public TimeSpan? WaitOverride { get; set; }
+        private readonly AutoResetEvent _posted = new(false);
 
         public void SetEnv(string name, string? value) { }
         public void SyncUpscalerEnv(IReadOnlyDictionary<string, string?>? env = null) { }
@@ -790,7 +1135,7 @@ public sealed class DesktopHostTests
         public VulkanProbeResult ProbeVulkan() => new(true, "libvulkan.so.1", "", []);
         public UpscalerProbeReport ProbeUpscalers() => UpscalerReport;
         public CreatedWindowInfo CreateWindow(string id, string title, int width, int height, bool decorated, bool hidden) =>
-            new(id, 1, width, height, width, height, 1.0, new NativeWindowHandleInfo("x11", "0x10", "0x20", ""));
+            new(id, 1, width, height, Minimized ? 0 : width, Minimized ? 0 : height, 1.0, new NativeWindowHandleInfo("x11", "0x10", "0x20", ""));
         public bool DestroyWindow(string windowId) => true;
         public WindowMetricsInfo GetWindowMetrics(string windowId) => Metrics;
         public bool SetWindowSize(string windowId, int width, int height) => true;
@@ -802,12 +1147,19 @@ public sealed class DesktopHostTests
         public bool StartWindowDrag(string windowId, string mode) => true;
         public string GetClipboardText(string windowId) => string.Empty;
         public bool SetClipboardText(string windowId, string text) => true;
+        private static readonly PollEventsResult EmptyPoll = new([], [], [], []);
         public PollEventsResult PollEvents()
         {
             var r = NextPoll;
-            NextPoll = new([], [], [], []);
+            NextPoll = EmptyPoll;
             return r;
         }
+        public void WaitEvents(double timeoutSeconds)
+        {
+            WaitTimeouts.Enqueue(timeoutSeconds);
+            _posted.WaitOne(WaitOverride ?? TimeSpan.FromSeconds(timeoutSeconds));
+        }
+        public void PostEmptyEvent() => _posted.Set();
         public bool SetImeState(string windowId, HostImeState? state) => true;
         public bool SetCursor(string windowId, string cursor) => true;
         public bool SetPointerLock(string windowId, bool locked) => true;

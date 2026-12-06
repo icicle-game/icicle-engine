@@ -52,6 +52,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
     private readonly DesktopWindowThread _thread;
     private readonly Lock _closeGate = new();
     private Action<double>? _pendingFrame;
+    private readonly Action _wakeWait;
     private Task? _closeTask;
 
     private DesktopAppHost(
@@ -66,6 +67,7 @@ public sealed class DesktopAppHost : IAsyncDisposable
         _audio = audio;
         _input = input;
         _thread = thread;
+        _wakeWait = window.WakeWait;
     }
 
     public NativeAppHost AppHost { get; }
@@ -155,11 +157,15 @@ public sealed class DesktopAppHost : IAsyncDisposable
             var fontFallback = SystemFontFallback.Create();
             audio = DesktopAudio.Create(addon, headlessNull: options.Window.Headless, thread);
             var storage = new NativeStorage(appName: DefaultDesktopAppName(options.Window.Title, options.App));
-            var input = new InputFocusRouter(presenter, window.Input, (appId, winId) =>
-            {
-                var tex = appHost?.WindowTextures.Get(appId, winId);
-                return tex is null ? null : (tex.Width, tex.Height);
-            });
+            var input = new InputFocusRouter(
+                presenter,
+                window.Input,
+                (appId, winId) =>
+                {
+                    var tex = appHost?.WindowTextures.Get(appId, winId);
+                    return tex is null ? null : (tex.Width, tex.Height);
+                },
+                queued: appId => appHost?.RequestFrame(appId));
 
             var handoffGate = new Lock();
             DesktopAppHost? wrapper = null;
@@ -182,7 +188,11 @@ public sealed class DesktopAppHost : IAsyncDisposable
                 {
                     lock (handoffGate)
                     {
-                        if (wrapper is not null) Volatile.Write(ref wrapper._pendingFrame, cb);
+                        if (wrapper is not null)
+                        {
+                            Volatile.Write(ref wrapper._pendingFrame, cb);
+                            thread.Wake();
+                        }
                         else earlyPending = cb;
                     }
                 },
@@ -288,9 +298,30 @@ public sealed class DesktopAppHost : IAsyncDisposable
     public void Frame(double nowMs) => _thread.Invoke(() =>
     {
         _input.Route(Window.Input.Drain());
+        if (Window.TakeRepaint())
+            AppHost.RequestFrame(_input.Home.AppId);
         var next = Interlocked.Exchange(ref _pendingFrame, null);
         next?.Invoke(nowMs);
     });
+
+    /// <summary>
+    /// On the window thread, between frames that presented nothing: with no frame requested, blocks on native window
+    /// events for up to 100 ms (a frame request, window-thread work, close, or <paramref name="ct"/> ends it early);
+    /// with a frame requested, waits only while the window is hidden. Returns whether it waited.
+    /// </summary>
+    internal bool WaitForWork(CancellationToken ct)
+    {
+        if (!_thread.ArmWake(_wakeWait)) return false;
+        try
+        {
+            if (ct.IsCancellationRequested || Window.CloseRequested) return false;
+            return Volatile.Read(ref _pendingFrame) is null ? Window.WaitEvents() : Window.WaitEventsWhileHidden();
+        }
+        finally
+        {
+            _thread.DisarmWake();
+        }
+    }
 
     public Task CloseAsync()
     {
@@ -376,7 +407,9 @@ public static class DesktopDriver
                 },
             }, thread, cancellationToken).ConfigureAwait(false);
 
-            if ((options.UpscaleQuality.HasValue || options.UpscaleSharpness.HasValue) &&
+            // "auto" is also the default when no upscaler is named, so it alone leaves upscaling off.
+            if ((options.UpscaleQuality.HasValue || options.UpscaleSharpness.HasValue ||
+                 !string.Equals(pref, "auto", StringComparison.OrdinalIgnoreCase)) &&
                 !string.Equals(pref, "none", StringComparison.OrdinalIgnoreCase) &&
                 running.AppHost.TryGetApp("main") is { } mainApp &&
                 mainApp.Registry.GetEntries(InspectionMethodDefinition.Kind)
@@ -400,6 +433,7 @@ public static class DesktopDriver
                 options.OnListening?.Invoke(server.Url);
             }
 
+            using var wakeOnCancel = cancellationToken.Register(running.Thread.Wake);
             var startTicks = Stopwatch.GetTimestamp();
             var frames = 0;
             while (!cancellationToken.IsCancellationRequested && !running.Window.CloseRequested)
@@ -415,12 +449,20 @@ public static class DesktopDriver
                     running.Frame(Stopwatch.GetElapsedTime(startTicks).TotalMilliseconds)).ConfigureAwait(false);
                 frames++;
 
+                // A frame bound counts frames, so the loop never idles on demand: on-demand Apps step every frame.
+                var bounded = options.MaxFrames.HasValue;
+                if (bounded)
+                {
+                    foreach (var app in running.AppHost.Apps())
+                        running.AppHost.RequestFrame(app.AppId);
+                }
+
                 if (hostOpts.FixedDt.HasValue)
                     await running.Window.FlushAsync().ConfigureAwait(false);
 
                 if (running.Window.Presentation.PresentedFrames != presentedBefore)
                     await Task.Yield();
-                else
+                else if (!await running.Thread.InvokeAsync(() => bounded ? running.Window.WaitEventsWhileHidden() : running.WaitForWork(cancellationToken)).ConfigureAwait(false))
                     await Task.Delay(1, CancellationToken.None).ConfigureAwait(false);
             }
 

@@ -115,6 +115,10 @@ bool startDesktopWindowDrag(const std::string& windowId, const std::string& mode
 std::string getDesktopClipboardText(const std::string& windowId);
 bool setDesktopClipboardText(const std::string& windowId, const std::string& text);
 PollEventsResult pollDesktopEvents();
+/** Blocks until a window event arrives or timeoutSeconds elapses; the events are returned by the next pollDesktopEvents. */
+void waitDesktopEvents(double timeoutSeconds);
+/** Ends a blocked waitDesktopEvents early; safe from any thread. */
+void wakeDesktopEvents();
 bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state);
 bool setDesktopCursor(const std::string& windowId, const std::string& cursorName);
 bool setDesktopPointerLock(const std::string& windowId, bool locked);

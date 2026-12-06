@@ -95,7 +95,14 @@ internal static class CorePanelTestHarness
 
     internal sealed class RecordingRpc
     {
+        // The params Schemas the engine's own methods declare, so a call the real server would reject is rejected here too.
+        private static readonly Lazy<Dictionary<string, JsonObject>> EngineSchemas = new(static () =>
+            App.Assemble([InspectionPlugin.Instance, Icicle.Render.Extract.RenderPlugins.Default, UiPlugin.Plugin]).Registry
+                .GetEntries(InspectionMethodDefinition.Kind)
+                .ToDictionary(static e => e.Id, static e => e.Value.ParamsSchema, StringComparer.Ordinal));
+
         public List<(string App, string Method, JsonObject? Params)> Calls { get; } = [];
+        public List<string> Rejected { get; } = [];
         public Func<string, string, JsonObject?, Task<JsonNode?>> Handler { get; set; } =
             static (_, _, _) => Task.FromResult<JsonNode?>(new JsonObject());
 
@@ -108,6 +115,12 @@ internal static class CorePanelTestHarness
             Calls.Add((appId, method, parameters is null ? null : (JsonObject)parameters.DeepClone()));
             try
             {
+                if (EngineSchemas.Value.TryGetValue(method, out var schema) &&
+                    JsonSchemaValidator.Validate(parameters ?? new JsonObject(), schema) is { } mismatch)
+                {
+                    lock (Rejected) Rejected.Add($"{method}: {mismatch.Path} {mismatch.Message}");
+                    throw IcicleError.InvalidParams(mismatch.Path, mismatch.Message);
+                }
                 var result = await Handler(appId, method, parameters);
                 return new JsonObject
                 {

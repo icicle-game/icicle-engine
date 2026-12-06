@@ -55,11 +55,11 @@ public sealed class DesktopAndTransportTests : IDisposable
     }
 
     [Fact]
-    public void DesktopNativeAddon_ExportsAll36SymbolsAndRemovesLegacyExports()
+    public void DesktopNativeAddon_ExportsAll38SymbolsAndRemovesLegacyExports()
     {
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(36, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(38, DesktopNativeBindings.ExportedSymbols.Count);
 
         foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
             Assert.True(NativeLibrary.TryGetExport(handle, symbol, out var addr) && addr != 0, $"Missing export: {symbol}");
@@ -193,6 +193,7 @@ public sealed class DesktopAndTransportTests : IDisposable
     {
         var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var discoveryCalls = 0;
 
         using var handler = new StubHttpHandler(async (req, ct) =>
@@ -203,8 +204,17 @@ public sealed class DesktopAndTransportTests : IDisposable
                 if (attempt == 1)
                 {
                     firstEntered.TrySetResult();
-                    using var reg = ct.Register(() => firstCanceled.TrySetResult());
-                    await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+                    try
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        firstCanceled.TrySetResult();
+                        // Keep the aborted discovery unwinding while the next caller arrives.
+                        await releaseFirst.Task.ConfigureAwait(false);
+                        throw;
+                    }
                 }
                 return JsonResponse("[{\"appId\":\"main\",\"role\":\"game\"}]");
             }
@@ -226,10 +236,12 @@ public sealed class DesktopAndTransportTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call1);
         await firstCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        var reply = await send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}", CancellationToken.None);
+        var reply = await send("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}", CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(30));
         Assert.NotNull(reply);
         Assert.True(JsonNode.Parse(reply!)!["result"]!["retry"]!.GetValue<bool>());
         Assert.Equal(2, Volatile.Read(ref discoveryCalls));
+        releaseFirst.SetResult();
     }
 
     private static HttpResponseMessage JsonResponse(string json) =>

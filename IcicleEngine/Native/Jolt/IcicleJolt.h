@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define IJ_ABI_VERSION        1u
+#define IJ_ABI_VERSION        2u
 #define IJ_INVALID_HANDLE     0xFFFFFFFFu
 #define IJ_ALL_LAYERS         0xFFFFFFFFu
 #define IJ_PLANAR_HALF_DEPTH  0.5f
@@ -168,7 +168,9 @@ typedef struct IjCharacterInput {
     float    step_up_height;          /* offset 28 */
     float    stick_to_floor_distance; /* offset 32 */
     float    gravity_scale;           /* offset 36 */
-} IjCharacterInput;                   /* size 40 */
+    float    extra_accel[3];          /* offset 40 (PhysicsVolume force + buoyancy) */
+    float    drag;                    /* offset 52 (PhysicsVolume linear drag) */
+} IjCharacterInput;                   /* size 56 */
 
 typedef struct IjCharacterResult {
     uint64_t entity_raw;         /* offset 0 */

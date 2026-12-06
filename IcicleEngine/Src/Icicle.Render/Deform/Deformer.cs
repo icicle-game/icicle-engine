@@ -384,6 +384,7 @@ var<workgroup> hi: array<vec3f, 64>;
             setup: graph =>
             {
                 if (_jobs == 0u) return;
+                _instances.MarkGpuWrite();
                 var jobBuf = graph.Published<GraphBuffer>(PublishedResources.DeformJobs);
                 var pool = graph.Published<GraphBuffer>(PublishedResources.DeformedGeometry);
                 var records = graph.ImportBuffer(PublishedResources.InstancePool, _instances.Upload(_session));

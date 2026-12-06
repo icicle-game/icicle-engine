@@ -52,8 +52,31 @@ public sealed record BakedMeshPageMeta
     public required string ChunkId { get; init; }
 }
 
-/// <summary>Streaming page layout of a multi-page <see cref="BakedMesh"/>; Page 0 is inline and pinned.</summary>
-public sealed record BakedMeshStreaming(IReadOnlyList<BakedMeshPageMeta> Pages);
+/// <summary>
+/// Streaming page layout of a multi-page <see cref="BakedMesh"/>; Page 0 is inline and pinned.
+/// Each page depends only on earlier pages, so dependency walks always terminate.
+/// </summary>
+public sealed record BakedMeshStreaming
+{
+    public BakedMeshStreaming(IReadOnlyList<BakedMeshPageMeta> pages) => Pages = pages;
+
+    public IReadOnlyList<BakedMeshPageMeta> Pages
+    {
+        get;
+        init
+        {
+            for (var i = 0; i < value.Count; i++)
+            {
+                foreach (var dep in value[i].Deps)
+                {
+                    if ((uint)dep >= (uint)i)
+                        throw new ArgumentException($"Streaming page {i} depends on page {dep}; a page may depend only on earlier pages.", nameof(Pages));
+                }
+            }
+            field = value;
+        }
+    }
+}
 
 /// <summary>Binary payload of one on-demand streamed geometry page (<c>localPage &gt;= 1</c>).</summary>
 public sealed record BakedMeshPage
@@ -536,37 +559,43 @@ public static class BakedMeshCodec
 
         public float[] ReadF32(int length)
         {
-            var byteLen = checked(length * 4);
+            var src = Take(checked(length * 4));
             var arr = new float[length];
-            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-            _offset += Pad4(byteLen);
+            src.CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
+            _offset += Pad4(src.Length);
             return arr;
         }
 
         public uint[] ReadU32(int length)
         {
-            var byteLen = checked(length * 4);
+            var src = Take(checked(length * 4));
             var arr = new uint[length];
-            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-            _offset += Pad4(byteLen);
+            src.CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
+            _offset += Pad4(src.Length);
             return arr;
         }
 
         public ushort[] ReadU16(int length)
         {
-            var byteLen = checked(length * 2);
+            var src = Take(checked(length * 2));
             var arr = new ushort[length];
-            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-            _offset += Pad4(byteLen);
+            src.CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
+            _offset += Pad4(src.Length);
             return arr;
         }
 
         public byte[] ReadU8(int length)
         {
-            var arr = _bytes.Slice(_offset, length).ToArray();
+            var arr = Take(length).ToArray();
             _offset += Pad4(length);
             return arr;
         }
+
+        // Checked before allocating so a forged header length cannot allocate past the payload.
+        private readonly ReadOnlySpan<byte> Take(int byteLen) =>
+            byteLen <= _bytes.Length - _offset
+                ? _bytes.Slice(_offset, byteLen)
+                : throw new InvalidDataException($"Baked mesh stream of {byteLen} bytes runs past the end of the payload.");
 
         public void Skip(StreamKind kind, int length)
         {
@@ -577,7 +606,10 @@ public static class BakedMeshCodec
                 StreamKind.Uint8 => 1,
                 _ => throw new InvalidDataException("Unknown baked mesh stream type."),
             };
-            _offset += Pad4(checked(length * elemBytes));
+            var byteLen = (long)length * elemBytes;
+            if (length < 0 || byteLen > _bytes.Length - _offset)
+                throw new InvalidDataException($"Baked mesh stream of {length} elements runs past the end of the payload.");
+            _offset += Pad4((int)byteLen);
         }
     }
 
@@ -703,6 +735,11 @@ public static class BakedMeshCodec
                         else if (jr.ValueTextEquals("deps"u8)) { ExpectToken(ref jr, JsonTokenType.StartArray); deps = ReadIntArray(ref jr); }
                         else if (jr.ValueTextEquals("chunkId"u8)) { ReadNext(ref jr); chunkId = jr.GetString() ?? ""; }
                         else { ReadNext(ref jr); SkipValue(ref jr, ref sr); }
+                    }
+                    foreach (var dep in deps)
+                    {
+                        if ((uint)dep >= (uint)pages.Count)
+                            throw new InvalidDataException($"Baked mesh streaming page {pages.Count} depends on page {dep}; a page may depend only on earlier pages.");
                     }
                     pages.Add(new BakedMeshPageMeta
                     {

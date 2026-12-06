@@ -170,6 +170,47 @@ public sealed class RenderGraphAndFrameStatsTests
     }
 
     [Fact]
+    public void RenderGraphDrawCountSumsLastFrameDrawsWithoutAllocating()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        var f = new ViewFeatureStub("draw", (g, v) =>
+        {
+            var scratch = g.CreateTexture("scratch", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm });
+            g.RasterPass("scratch-pass", new RasterPassDeclaration { Color = [scratch] }, (p, _) => p.Draw(3));
+            g.RasterPass("main", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads = [GraphAccess.Read(scratch, GraphTextureUsage.Sampled)],
+            }, (p, _) =>
+            {
+                p.Draw(6);
+                p.Draw(6);
+            });
+        });
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [f] });
+        var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new(16, 16),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        graph.Render([new RenderView("main", new RenderPath("default", ["draw"]), target)]);
+
+        Assert.Equal(3, graph.Snapshot().Passes.Sum(p => p.Draws));
+        var draws = 0;
+        var pending = true;
+        Assert.Equal(0L, Allocations.Measure(() =>
+        {
+            draws = graph.DrawCount;
+            pending = session.Pipelines.HasPending;
+        }));
+        Assert.Equal(3, draws);
+        Assert.False(pending);
+    }
+
+    [Fact]
     public void RenderGraphHistorySwapsOnlyOnAdvancingFramesAndTransfersStateOnlyWhenRecorded()
     {
         var device = new FakeGpuDevice([]);
