@@ -903,7 +903,7 @@ public sealed class SessionsAndAppearanceTests
             {
                 "app.info" => new JsonObject { ["instance"] = instance },
                 "world.changes" => new JsonObject { ["cursor"] = "1.0", ["structural"] = new JsonArray(), ["changed"] = new JsonArray() },
-                "world.hierarchy" => new JsonObject { ["order"] = new JsonArray() },
+                "world.hierarchy" => new JsonObject { ["entities"] = new JsonArray() },
                 "log.read" => new JsonObject
                 {
                     ["cursor"] = 2,

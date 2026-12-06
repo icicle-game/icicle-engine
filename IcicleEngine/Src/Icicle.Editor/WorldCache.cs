@@ -246,7 +246,6 @@ public sealed class WorldCache
     internal static ImmutableArray<ulong> ReadHierarchyOrder(JsonObject? obj)
     {
         if (obj is null) return [];
-        if (obj["order"] is JsonArray orderArr) return ReadOrder(orderArr);
         if (obj["entities"] is not JsonArray entArr || entArr.Count == 0) return [];
         var builder = ImmutableArray.CreateBuilder<ulong>(entArr.Count);
         foreach (var item in entArr)
@@ -255,15 +254,6 @@ public sealed class WorldCache
                 builder.Add(ReadEntity(idNode));
         }
         return builder.ToImmutable();
-    }
-
-    internal static ImmutableArray<ulong> ReadOrder(JsonNode? node)
-    {
-        if (node is not JsonArray arr || arr.Count == 0) return [];
-        var builder = ImmutableArray.CreateBuilder<ulong>(arr.Count);
-        foreach (var item in arr)
-            builder.Add(ReadEntity(item));
-        return builder.MoveToImmutable();
     }
 
     internal static ulong ReadEntity(JsonNode? node)

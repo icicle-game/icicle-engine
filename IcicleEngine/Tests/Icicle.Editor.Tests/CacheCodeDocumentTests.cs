@@ -72,7 +72,7 @@ public sealed class CacheCodeDocumentTests
                 }),
                 "world.hierarchy" => Task.FromResult<JsonNode?>(new JsonObject
                 {
-                    ["order"] = UlongArray(order),
+                    ["entities"] = HierarchyEntities(order),
                 }),
                 "log.read" => Task.FromResult<JsonNode?>(new JsonObject
                 {
@@ -357,10 +357,10 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(5, disk["a"]!.GetValue<int>());
     }
 
-    private static JsonArray UlongArray(ulong[] values)
+    private static JsonArray HierarchyEntities(ulong[] values)
     {
         var arr = new JsonArray();
-        foreach (var v in values) arr.Add((JsonNode?)JsonValue.Create(v));
+        foreach (var v in values) arr.Add((JsonNode?)new JsonObject { ["entity"] = v, ["parent"] = null, ["components"] = new JsonArray() });
         return arr;
     }
 
