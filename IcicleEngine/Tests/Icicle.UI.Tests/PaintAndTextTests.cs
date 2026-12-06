@@ -443,6 +443,40 @@ public sealed class PaintAndTextTests
     }
 
     [Fact]
+    public void GlyphLargerThanAPageIsSkippedWithOneWarningWithoutAddingOrEvictingPages()
+    {
+        var warnings = new List<string>();
+        using var atlas = new GlyphAtlas(Engine, new GlyphAtlasOptions(PageSize: 32, MaxPages: 2), warnings.Add);
+        var w = Engine.Shape("W", new ShapeStyle("ui", 64))[0];
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Null(atlas.Glyph(w.Instance, w.Glyph, 64 * 64, 0));
+            atlas.NextFrame();
+        }
+        Assert.Equal(0, atlas.Pages);
+        Assert.Equal(0, atlas.Evictions);
+        Assert.Equal(0, atlas.Generation);
+        Assert.Equal(0, atlas.Dropped);
+        Assert.Single(warnings);
+        Assert.Contains("larger than", warnings[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CachedSpaceDoesNotKeepItsPageFromBeingEvicted()
+    {
+        using var atlas = new GlyphAtlas(Engine, new GlyphAtlasOptions(PageSize: 32, MaxPages: 1), _ => { });
+        var space = Engine.Shape(" ", new ShapeStyle("ui", 20))[0];
+        var hanzi = Engine.Shape("中文", new ShapeStyle("ui", 20));
+        Assert.NotNull(atlas.Glyph(space.Instance, space.Glyph, 20 * 64, 0));
+        Assert.NotNull(atlas.Glyph(hanzi[0].Instance, hanzi[0].Glyph, 20 * 64, 0));
+        atlas.NextFrame();
+
+        Assert.NotNull(atlas.Glyph(space.Instance, space.Glyph, 20 * 64, 0));
+        Assert.NotNull(atlas.Glyph(hanzi[1].Instance, hanzi[1].Glyph, 20 * 64, 0));
+        Assert.Equal(1, atlas.Evictions);
+    }
+
+    [Fact]
     public void TextRunSelectsFourSubpixelBinsAndSnapsBaselineToWholePixels()
     {
         using var atlas = new GlyphAtlas(Engine);

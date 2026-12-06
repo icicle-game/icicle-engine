@@ -940,6 +940,7 @@ public sealed class UiTree
     private List<ScrollbarKey> _paintedBars = [];
     private List<ScrollbarKey> _currentBars = [];
     private bool _hasPainted;
+    private bool _paintDroppedGlyphs;
     private DragPreviewRecord? _dragPreview;
     private TooltipRecord? _tooltip;
     private TextEngine? _engine;
@@ -1665,12 +1666,14 @@ public sealed class UiTree
             var bar = bars[i];
             _currentBars.Add(new ScrollbarKey(bar.Entry.Id, bar.Axis, bar.Opacity, bar.Hovered));
         }
-        if (!animating && _hasPainted && ReferenceEquals(_paintedList, list) &&
+        if (!animating && _hasPainted && !_paintDroppedGlyphs && ReferenceEquals(_paintedList, list) &&
             _paintedHeader.Equals(headerKey) &&
             SameTextureList(_paintedImages, _currentImages) &&
             SameScrollbarList(_paintedBars, _currentBars))
         {
             _currentImages.Clear();
+            // The cached list is drawn again this frame, so its atlas pages must not be evicted by later paints.
+            atlas.MarkUsed(list);
             return new UiPaintResult(false);
         }
 
@@ -1679,7 +1682,10 @@ public sealed class UiTree
         {
             list.Rect(new DeviceRect(0.0, 0.0, dw, dh), Radii.Zero, clear);
         }
+        var dropped = atlas.Dropped;
         PaintInto(list, s, atlas, surface, images, bars);
+        // Glyphs the full atlas dropped are retried by repainting next frame.
+        _paintDroppedGlyphs = atlas.Dropped != dropped;
         _paintedList = list;
         _paintedHeader = headerKey;
         (_paintedImages, _currentImages) = (_currentImages, _paintedImages);

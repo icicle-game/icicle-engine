@@ -497,6 +497,43 @@ public sealed class UiTreeTests
     }
 
     [Fact]
+    public void SharedAtlasKeepsPagesOfCachedPaintsAndRetriesDroppedGlyphsNextFrame()
+    {
+        static UiTree Label(string text) => new(new UiNode
+        {
+            Key = "root",
+            Style = new UiStyle { Width = 40, Height = 30 },
+            Text = new UiText(text, new TextStyle("ui", 20, 24)),
+        }, 40, 30);
+
+        using var atlas = new GlyphAtlas(Engine, new GlyphAtlasOptions(PageSize: 32, MaxPages: 1), _ => { });
+        var a = Label("中");
+        var b = Label("文");
+        var listA = new UiInstanceList();
+        var listB = new UiInstanceList();
+        var target = new UiPaintTarget(40, 30, 1.0, atlas);
+
+        // Frame 1: A fills the only page, so B's glyph is dropped.
+        Assert.True(a.Paint(listA, target).Changed);
+        Assert.True(b.Paint(listB, target).Changed);
+        Assert.Equal(1, atlas.Dropped);
+        atlas.NextFrame();
+
+        // Frame 2: A's cached list is still drawn, so B retries but must not evict A's page.
+        Assert.False(a.Paint(listA, target).Changed);
+        Assert.True(b.Paint(listB, target).Changed);
+        Assert.Equal(0, atlas.Evictions);
+        atlas.NextFrame();
+
+        // Frame 3: only B draws, so A's page is evicted and B's glyph appears.
+        Assert.True(b.Paint(listB, target).Changed);
+        Assert.Equal(1, atlas.Evictions);
+        Assert.Equal(1, listB.Count);
+        atlas.NextFrame();
+        Assert.True(a.Paint(listA, target).Changed);
+    }
+
+    [Fact]
     public void DescribeUiTreeFoldsPureLayoutNodesAndSerializesJsonObject()
     {
         var tree = new UiTree(new UiNode

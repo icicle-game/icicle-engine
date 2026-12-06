@@ -46,6 +46,7 @@ public sealed class GlyphAtlas : IDisposable
     private readonly record struct PendingUpload(int Page, int X, int Y, int Width, int Height, byte[] Data);
 
     private readonly Dictionary<GlyphKey, Entry> _entries = [];
+    private readonly HashSet<GlyphKey> _oversize = [];
     private readonly List<Page> _pages = [];
     private readonly List<IGpuTexture> _retired = [];
     private readonly Action<string>? _warn;
@@ -60,6 +61,8 @@ public sealed class GlyphAtlas : IDisposable
     public int MaxPages { get; }
     public int Evictions { get; private set; }
     public int Generation { get; private set; }
+    /// <summary>Total glyphs not placed because every page held glyphs drawn this frame.</summary>
+    public int Dropped { get; private set; }
     public int Pages => _pages.Count;
     public int Glyphs => _entries.Count;
 
@@ -94,11 +97,15 @@ public sealed class GlyphAtlas : IDisposable
         var key = new GlyphKey(instance, glyph, size26_6, bin);
         if (_entries.TryGetValue(key, out var hit))
         {
-            if ((uint)hit.Glyph.Page < (uint)_pages.Count)
+            if (hit.Glyph.Width > 0 && (uint)hit.Glyph.Page < (uint)_pages.Count)
             {
                 _pages[hit.Glyph.Page].LastUsed = _frame;
             }
             return hit.Glyph;
+        }
+        if (_oversize.Contains(key))
+        {
+            return null;
         }
         var raster = Engine.Rasterize(instance, (uint)glyph, (uint)Math.Max(0, size26_6), (uint)bin);
         if (raster.Width == 0 || raster.Height == 0)
@@ -110,21 +117,20 @@ public sealed class GlyphAtlas : IDisposable
         // One texel margin on every side plus one extra right texel for shifted subpixel bins.
         var w = raster.Width + 2 + (bin == 0 ? 0 : 1);
         var h = raster.Height + 2;
+        if (w > PageSize || h > PageSize)
+        {
+            _oversize.Add(key);
+            Warn($"Glyph {glyph} at {size26_6 / 64.0} px is {w}x{h} texels, larger than a {PageSize} px glyph atlas page; it is not drawn.");
+            return null;
+        }
         var placed = Place(w, h);
         if (placed is not { } pos)
         {
+            Dropped++;
             if (!_warned)
             {
                 _warned = true;
-                var msg = $"The glyph atlas is full of glyphs drawn this frame ({MaxPages} pages); some text shows from the next frame.";
-                if (_warn is not null)
-                {
-                    _warn(msg);
-                }
-                else
-                {
-                    Console.Error.WriteLine(msg);
-                }
+                Warn($"The glyph atlas is full of glyphs drawn this frame ({MaxPages} pages); some text shows from the next frame.");
             }
             return null;
         }
@@ -137,6 +143,19 @@ public sealed class GlyphAtlas : IDisposable
         _entries[key] = entry;
         _pending.Add(new PendingUpload(pos.Page, pos.X + 1, pos.Y + 1, raster.Width, raster.Height, raster.Coverage));
         return entry.Glyph;
+    }
+
+    /// <summary>Marks the pages that <paramref name="list"/> samples as drawn this frame so they are not evicted.</summary>
+    internal void MarkUsed(UiInstanceList list)
+    {
+        ArgumentNullException.ThrowIfNull(list);
+        foreach (var page in list.GlyphPages)
+        {
+            if ((uint)page < (uint)_pages.Count)
+            {
+                _pages[page].LastUsed = _frame;
+            }
+        }
     }
 
     /// <summary>Creates or grows the <c>r8unorm</c> texture array on <paramref name="device"/> and uploads pending glyphs.</summary>
@@ -213,6 +232,18 @@ public sealed class GlyphAtlas : IDisposable
     }
 
     public void Dispose() => Destroy();
+
+    private void Warn(string msg)
+    {
+        if (_warn is not null)
+        {
+            _warn(msg);
+        }
+        else
+        {
+            Console.Error.WriteLine(msg);
+        }
+    }
 
     private void Reset()
     {
