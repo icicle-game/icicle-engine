@@ -290,6 +290,85 @@ public sealed class SelectionUndoDropTests
     }
 
     [Fact]
+    public void GestureEndedWithPendingWritePushesOnPumpThreadBeforeLaterUndo()
+    {
+        var pump = new EditorTaskPump();
+        var selection = new SelectionModel();
+        var testThread = Environment.CurrentManagedThreadId;
+        var applied = new List<(string Entity, int Thread)>();
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        UndoStack stack = null!;
+        Task<UndoLabel?> undo = null!;
+
+        static UndoWrite Despawn(string entity) =>
+            UndoWrite.FromInverse([new JsonObject { ["op"] = "despawn", ["entity"] = entity }]);
+
+        pump.RunScoped(() =>
+        {
+            stack = new UndoStack(ops =>
+            {
+                applied.Add((ops[0]["entity"]!.GetValue<string>(), Environment.CurrentManagedThreadId));
+                return Task.FromResult<IReadOnlyList<JsonObject>>(ops);
+            }, selection);
+
+            var earlier = stack.Begin(static _ => "Earlier");
+            earlier.Record(Despawn("earlier"));
+            earlier.End();
+
+            var drag = stack.Begin(static _ => "Drag");
+            drag.Record(Despawn("dragged"));
+            drag.End(write.Task);
+            undo = stack.UndoAsync();
+        });
+
+        var completer = new Thread(() => write.SetResult());
+        completer.Start();
+        completer.Join();
+        Assert.True(SpinWait.SpinUntil(() => pump.PendingContinuations > 0 || undo.IsCompleted, 5000));
+        Assert.Equal(1, stack.Depth);
+        for (var i = 0; i < 20 && !undo.IsCompleted; i++)
+        {
+            pump.Drain();
+            SpinWait.SpinUntil(() => pump.PendingContinuations > 0 || undo.IsCompleted, 5000);
+        }
+        Assert.True(undo.IsCompletedSuccessfully);
+
+        Assert.Equal<(string, int)>([("dragged", testThread)], applied);
+        Assert.Equal("Earlier", stack.UndoLabel!(MessageCatalog.EnUs));
+        Assert.Equal("Drag", stack.RedoLabel!(MessageCatalog.EnUs));
+    }
+
+    [Fact]
+    public async Task RepeatedPreviewWritesWithoutExpectKeepOnlyTheOldestInverse()
+    {
+        var selection = new SelectionModel();
+        var appliedBatches = new List<IReadOnlyList<JsonObject>>();
+        var stack = new UndoStack(ops =>
+        {
+            appliedBatches.Add(ops);
+            return Task.FromResult<IReadOnlyList<JsonObject>>(ops);
+        }, selection);
+
+        var gesture = stack.Begin(static _ => "Move");
+        for (var i = 0; i < 200; i++)
+        {
+            gesture.Record(UndoWrite.FromInverse([new JsonObject
+            {
+                ["op"] = "insert",
+                ["entity"] = "#1",
+                ["components"] = new JsonObject { ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(i, 0, 0) } },
+                ["restore"] = true,
+            }]));
+        }
+        gesture.End();
+        await stack.UndoAsync();
+
+        var op = Assert.Single(Assert.Single(appliedBatches));
+        Assert.Equal(0, op["components"]!["icicle.Transform"]!["translation"]![0]!.GetValue<int>());
+        Assert.False(op.ContainsKey("expect"));
+    }
+
+    [Fact]
     public async Task SelectionCommandsUpdateStore()
     {
         var selection = new SelectionModel();

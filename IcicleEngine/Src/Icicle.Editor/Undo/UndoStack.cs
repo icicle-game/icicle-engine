@@ -252,10 +252,17 @@ public sealed partial class UndoStack
                 if (handleRef is not null) _gestures.Remove(handleRef);
                 if (state != GestureState.Open) return;
                 state = GestureState.Ending;
-                if (last is not null)
-                    _ = last.ContinueWith(_ => Close(), TaskScheduler.Default);
-                else
+                if (last is null)
+                {
                     Close();
+                    return;
+                }
+                // Queued so a step requested after End undoes this group; awaiting resumes on the frame thread.
+                EditorAsync.Track(SerialAsync(async () =>
+                {
+                    await last.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+                    Close();
+                }), "undo.close_gesture");
             },
             cancel: async () =>
             {
@@ -548,8 +555,9 @@ public sealed partial class UndoStack
             {
                 for (var i = 0; i < newest; i++)
                 {
+                    if (inverse[i]["expect"] is not { } expect) continue;
                     var updated = (JsonObject)target.Ops[i].DeepClone();
-                    updated["expect"] = inverse[i]["expect"]?.DeepClone();
+                    updated["expect"] = expect.DeepClone();
                     target.Ops[i] = updated;
                 }
                 return;
@@ -570,9 +578,12 @@ public sealed partial class UndoStack
         if (!JsonNodeHelpers.TryGetString(existing["op"], out var opA) || opA != "insert") return false;
         if (!JsonNodeHelpers.TryGetString(next["op"], out var opB) || opB != "insert") return false;
         if (!JsonNode.DeepEquals(existing["entity"], next["entity"])) return false;
-        if (existing["expect"] is not JsonObject expA || next["expect"] is not JsonObject expB) return false;
         if (existing["components"] is not JsonObject compA || next["components"] is not JsonObject compB) return false;
-        return SameKeys(compA, compB) && SameKeys(expA, expB);
+        if (!SameKeys(compA, compB)) return false;
+        var expA = existing["expect"];
+        var expB = next["expect"];
+        return (expA is null && expB is null)
+            || (expA is JsonObject a && expB is JsonObject b && SameKeys(a, b));
     }
 
     private static bool SameKeys(JsonObject a, JsonObject b)
