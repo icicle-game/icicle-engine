@@ -536,37 +536,43 @@ public static class BakedMeshCodec
 
         public float[] ReadF32(int length)
         {
-            var byteLen = checked(length * 4);
+            var src = Take(checked(length * 4));
             var arr = new float[length];
-            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-            _offset += Pad4(byteLen);
+            src.CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
+            _offset += Pad4(src.Length);
             return arr;
         }
 
         public uint[] ReadU32(int length)
         {
-            var byteLen = checked(length * 4);
+            var src = Take(checked(length * 4));
             var arr = new uint[length];
-            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-            _offset += Pad4(byteLen);
+            src.CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
+            _offset += Pad4(src.Length);
             return arr;
         }
 
         public ushort[] ReadU16(int length)
         {
-            var byteLen = checked(length * 2);
+            var src = Take(checked(length * 2));
             var arr = new ushort[length];
-            _bytes.Slice(_offset, byteLen).CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
-            _offset += Pad4(byteLen);
+            src.CopyTo(MemoryMarshal.AsBytes(arr.AsSpan()));
+            _offset += Pad4(src.Length);
             return arr;
         }
 
         public byte[] ReadU8(int length)
         {
-            var arr = _bytes.Slice(_offset, length).ToArray();
+            var arr = Take(length).ToArray();
             _offset += Pad4(length);
             return arr;
         }
+
+        // Checked before allocating so a forged header length cannot allocate past the payload.
+        private readonly ReadOnlySpan<byte> Take(int byteLen) =>
+            byteLen <= _bytes.Length - _offset
+                ? _bytes.Slice(_offset, byteLen)
+                : throw new InvalidDataException($"Baked mesh stream of {byteLen} bytes runs past the end of the payload.");
 
         public void Skip(StreamKind kind, int length)
         {
@@ -703,6 +709,11 @@ public static class BakedMeshCodec
                         else if (jr.ValueTextEquals("deps"u8)) { ExpectToken(ref jr, JsonTokenType.StartArray); deps = ReadIntArray(ref jr); }
                         else if (jr.ValueTextEquals("chunkId"u8)) { ReadNext(ref jr); chunkId = jr.GetString() ?? ""; }
                         else { ReadNext(ref jr); SkipValue(ref jr, ref sr); }
+                    }
+                    foreach (var dep in deps)
+                    {
+                        if ((uint)dep >= (uint)pages.Count)
+                            throw new InvalidDataException($"Baked mesh streaming page {pages.Count} depends on page {dep}; a page may depend only on earlier pages.");
                     }
                     pages.Add(new BakedMeshPageMeta
                     {

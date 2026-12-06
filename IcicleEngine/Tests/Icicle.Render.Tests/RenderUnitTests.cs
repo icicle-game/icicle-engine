@@ -149,6 +149,43 @@ public sealed class RenderUnitTests
             Assert.Equal(baked.Positions[i], decoded.Positions[i]);
     }
 
+    [Theory]
+    [InlineData(new[] { 1 })]
+    [InlineData(new[] { 2 })]
+    [InlineData(new[] { -1 })]
+    public void BakedMeshCodecRejectsStreamingPageDependingOnItselfOrALaterPage(int[] page1Deps)
+    {
+        static BakedMeshPageMeta Page(int clusterOffset, int[] deps) => new()
+        {
+            Section = 0, ClusterOffset = clusterOffset, ClusterCount = 1, VertexCount = 3, Deps = deps, ChunkId = $"p{clusterOffset}",
+        };
+        var baked = BakedMesh.FromMeshData(Primitives.CreateBox()) with
+        {
+            Streaming = new BakedMeshStreaming([Page(0, []), Page(1, page1Deps), Page(2, [0, 1])]),
+        };
+
+        var ex = Assert.Throws<InvalidDataException>(() => BakedMeshCodec.Decode(BakedMeshCodec.Encode(baked)));
+        Assert.Contains("page 1", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BakedMeshCodecRejectsStreamLongerThanPayloadBeforeAllocatingIt()
+    {
+        var header = """{"positions":{"$stream":"Float32Array","length":100000000}}"""u8;
+        var bytes = new byte[64];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes, (uint)header.Length);
+        header.CopyTo(bytes.AsSpan(4));
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var mesh = Record.Exception(() => BakedMeshCodec.Decode(bytes));
+        var page = Record.Exception(() => BakedMeshCodec.DecodePage(bytes));
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allocated < 1 << 20, $"allocated {allocated} bytes");
+        Assert.IsType<InvalidDataException>(mesh);
+        Assert.IsType<InvalidDataException>(page);
+    }
+
     [Fact]
     public void BakedTextureCodecRoundTripsLevelsAndMetadata()
     {
@@ -586,9 +623,11 @@ public sealed class RenderUnitTests
                     ClusterOffset = 0,
                     ClusterCount = 1,
                     VertexCount = vCount,
-                    Deps = [0, 2],
+                    Deps = [],
                     ChunkId = "chunk-a",
                 },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 0, ClusterCount = 1, VertexCount = vCount, Deps = [0], ChunkId = "chunk-b" },
+                new BakedMeshPageMeta { Section = 0, ClusterOffset = 0, ClusterCount = 1, VertexCount = vCount, Deps = [0, 1], ChunkId = "chunk-c" },
             ]),
             Sdfs =
             [
@@ -634,7 +673,7 @@ public sealed class RenderUnitTests
         Assert.Equal(full.Deform, decoded.Deform);
         Assert.NotNull(decoded.Streaming);
         Assert.Equal("chunk-a", decoded.Streaming!.Pages[0].ChunkId);
-        Assert.Equal([0, 2], decoded.Streaming.Pages[0].Deps);
+        Assert.Equal([0, 1], decoded.Streaming.Pages[2].Deps);
         Assert.NotNull(decoded.Sdfs);
         Assert.Null(decoded.Sdfs![0]);
         Assert.Equal(full.Sdfs[1]!.Voxels, decoded.Sdfs[1]!.Voxels);
