@@ -90,7 +90,6 @@ public static class Game
 
     private sealed class StageState
     {
-        public required IHostInput? Input { get; init; }
         public required Func<double> Now { get; init; }
         public double Began;
         public double Frame;
@@ -296,9 +295,11 @@ public static class Game
     private static readonly SystemDefinition KeysSystem = SystemDefinition.Define(
         "orrery.keys",
         on: CoreSchedules.First,
+        after: [HostInputPlugin.DrainSystemId, HostInputPlugin.ConsumeSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
+            ["input"] = SystemParam.Res(HostInputPlugin.InputFrame),
             ["orreries"] = SystemParam.Query([QueryTerm.Write(Orrery)]),
             ["stage"] = SystemParam.ResMut(Stage),
         },
@@ -309,15 +310,14 @@ public static class Game
             stage.Frame += (now - stage.Began - stage.Frame) * 0.1;
             stage.Began = now;
             var change = 0;
-            var events = stage.Input?.Drain();
-            if (events is not null)
+            var input = ctx.Resource<InputFrameStore>("input");
+            var events = input.Events;
+            for (var i = 0; i < events.Count; i++)
             {
-                for (var i = 0; i < events.Count; i++)
-                {
-                    if (events[i] is not KeyInputEvent { Phase: KeyPhase.Down } ke) continue;
-                    if (ke.Code is "ArrowUp" or "Equal" or "NumpadAdd") change++;
-                    if (ke.Code is "ArrowDown" or "Minus" or "NumpadSubtract") change--;
-                }
+                if (input.IsConsumed(i)) continue;
+                if (events[i] is not KeyInputEvent { Phase: KeyPhase.Down } ke) continue;
+                if (ke.Code is "ArrowUp" or "Equal" or "NumpadAdd") change++;
+                if (ke.Code is "ArrowDown" or "Minus" or "NumpadSubtract") change--;
             }
             if (change == 0) return;
             ctx.Query("orreries").ForEach((_, row) =>
@@ -548,6 +548,7 @@ public static class Game
         [
             PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 640, ["height"] = 360 }),
             RenderPlugins.Default,
+            HostInputPlugin.Instance,
         ],
         register:
         [
@@ -559,7 +560,6 @@ public static class Game
             Func<double> now = () => ctx.Host.Now() ?? 0.0;
             var stage = new StageState
             {
-                Input = ctx.Host.Input,
                 Now = now,
                 Began = now(),
             };

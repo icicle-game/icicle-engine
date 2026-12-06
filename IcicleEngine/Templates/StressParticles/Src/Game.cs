@@ -58,7 +58,6 @@ public static class Game
 
     private sealed class StressState
     {
-        public required IHostInput? Input { get; init; }
         public required Func<double?> Now { get; init; }
         public int BuiltTier = -1;
         public bool BurstRequested;
@@ -76,9 +75,11 @@ public static class Game
     private static readonly SystemDefinition InputSystem = SystemDefinition.Define(
         "stress.input",
         on: CoreSchedules.First,
+        after: [HostInputPlugin.DrainSystemId, HostInputPlugin.ConsumeSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
+            ["input"] = SystemParam.Res(HostInputPlugin.InputFrame),
             ["state"] = SystemParam.Res(StateRes),
             ["configs"] = SystemParam.Query([QueryTerm.Write(Config)]),
         },
@@ -93,11 +94,12 @@ public static class Game
                 state.Last = state.Began = now.Value;
             }
 
-            var events = state.Input?.Drain();
-            if (events is null) return;
+            var input = ctx.Resource<InputFrameStore>("input");
+            var events = input.Events;
 
             for (var i = 0; i < events.Count; i++)
             {
+                if (input.IsConsumed(i)) continue;
                 if (events[i] is not KeyInputEvent { Phase: KeyPhase.Down } ke) continue;
                 if (ke.Code is "ArrowUp" or "ArrowDown")
                 {
@@ -329,7 +331,7 @@ public static class Game
     /// </summary>
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "stress.particles",
-        requires: [RenderPlugins.Default],
+        requires: [RenderPlugins.Default, HostInputPlugin.Instance],
         register:
         [
             Config, Assets, FieldSway, Spawned, StateRes,
@@ -347,7 +349,6 @@ public static class Game
 
             var state = new StressState
             {
-                Input = ctx.Host.Input,
                 Now = () => ctx.Host.Now(),
             };
             ctx.World.InsertObjectResource(StateRes, state);

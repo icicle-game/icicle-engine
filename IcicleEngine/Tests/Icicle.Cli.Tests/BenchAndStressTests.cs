@@ -310,6 +310,49 @@ public sealed class BenchAndStressTests : IDisposable
         Assert.True(JsonNode.Parse(runOut)!["ok"]!.GetValue<bool>(), $"{script} ok=false for {slug}: {runOut}");
     }
 
+    [Theory]
+    [InlineData("Templates/StressEcsGeometry", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/StressParticles", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/StressPhysics", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/StressSprites", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/StressGiLighting", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/StressUiAnimation", "stress", "stress.Config", "tier", 0)]
+    [InlineData("Templates/Crowd", "crowd", "crowd.Crowd", "count", 70)]
+    [InlineData("Templates/Orrery", "orrery", "orrery.Orrery", "planets", 7)]
+    [InlineData("Templates/Swarm", "school", "swarm.School", "count", 5000)]
+    [InlineData("Templates/PhysicsPile", "pile", "pile.Pile", "count", 500)]
+    public async Task TemplateReactsToArrowDownSentThroughInputSend(
+        string relDir, string entity, string component, string field, int expected)
+    {
+        var scriptPath = Path.Combine(_tempRoot, "arrow-down.run");
+        await File.WriteAllTextAsync(scriptPath, $$"""
+            format = "icicle.run@1"
+
+            [[steps]]
+            frame = 2
+            call = "input.send"
+
+            [steps.params]
+            events = [{ kind = "key", code = "ArrowDown" }]
+
+            [[steps]]
+            frame = 5
+            call = "world.get_components"
+
+            [steps.params]
+            entity = "{{entity}}"
+            components = ["{{component}}"]
+
+            [steps.expect.components."{{component}}"]
+            {{field}} = {{expected}}
+            """);
+
+        var projectDir = Path.Combine(RepoRoot(), relDir);
+        var (code, stdout, stderr) = await ExecAsync(
+            ["run", projectDir, "--script", scriptPath, "--adapter", "software"]);
+        Assert.True(code == 0, $"{relDir} ignored ArrowDown from input.send (exit {code}):\nOUT: {stdout}\nERR: {stderr}");
+    }
+
     [Fact]
     public async Task CliBenchInjectsStressTierOnStressTemplate()
     {

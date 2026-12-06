@@ -116,7 +116,6 @@ public static class Game
 
     private sealed class RuntimeState
     {
-        public required IHostInput? Input { get; init; }
         public required Func<double?> Now { get; init; }
         public uint BuiltTier = uint.MaxValue;
         public bool MemoEnabled = true;
@@ -337,9 +336,11 @@ public static class Game
     private static readonly SystemDefinition InputSystem = SystemDefinition.Define(
         "stress.uianim.input",
         on: CoreSchedules.First,
+        after: [HostInputPlugin.DrainSystemId, HostInputPlugin.ConsumeSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
+            ["input"] = SystemParam.Res(HostInputPlugin.InputFrame),
             ["runtime"] = SystemParam.ResMut(RuntimeRes),
             ["configs"] = SystemParam.Query([QueryTerm.Write(Config)]),
             ["toggleMemo"] = SystemParam.WriteMessages(ToggleMemo),
@@ -358,12 +359,13 @@ public static class Game
                 rt.LastMs = now.Value;
             }
 
-            var events = rt.Input?.Drain();
-            if (events is null) return;
+            var input = ctx.Resource<InputFrameStore>("input");
+            var events = input.Events;
             var memoWriter = ctx.MessagesWriter("toggleMemo");
             var tierDelta = 0;
             for (var i = 0; i < events.Count; i++)
             {
+                if (input.IsConsumed(i)) continue;
                 if (events[i] is not KeyInputEvent { Phase: KeyPhase.Down, Repeat: false } ke) continue;
                 switch (ke.Code)
                 {
@@ -668,6 +670,7 @@ public static class Game
             RenderPlugins.Default,
             ToonPlugin.Plugin,
             UiPlugin.Plugin,
+            HostInputPlugin.Instance,
         ],
         register:
         [
@@ -696,7 +699,6 @@ public static class Game
 
             var rt = new RuntimeState
             {
-                Input = ctx.Host.Input,
                 Now = () => ctx.Host.Now(),
                 HudWidth = hudW,
                 HudHeight = hudH,

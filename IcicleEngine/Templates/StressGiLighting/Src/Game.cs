@@ -115,7 +115,6 @@ public static class Game
 
     private sealed class RuntimeState
     {
-        public required IHostInput? Input { get; init; }
         public required Func<double?> Now { get; init; }
         public uint BuiltTier = uint.MaxValue;
         public bool TsrEnabled;
@@ -159,9 +158,11 @@ public static class Game
     private static readonly SystemDefinition InputSystem = SystemDefinition.Define(
         "stress.gi.input",
         on: CoreSchedules.First,
+        after: [HostInputPlugin.DrainSystemId, HostInputPlugin.ConsumeSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
+            ["input"] = SystemParam.Res(HostInputPlugin.InputFrame),
             ["runtime"] = SystemParam.ResMut(RuntimeRes),
             ["configs"] = SystemParam.Query([QueryTerm.Write(Config)]),
             ["toggleTsr"] = SystemParam.WriteMessages(ToggleTsr),
@@ -180,12 +181,13 @@ public static class Game
                 rt.LastMs = now.Value;
             }
 
-            var events = rt.Input?.Drain();
-            if (events is null) return;
+            var input = ctx.Resource<InputFrameStore>("input");
+            var events = input.Events;
             var tsrWriter = ctx.MessagesWriter("toggleTsr");
             var tierDelta = 0;
             for (var i = 0; i < events.Count; i++)
             {
+                if (input.IsConsumed(i)) continue;
                 if (events[i] is not KeyInputEvent { Phase: KeyPhase.Down, Repeat: false } ke) continue;
                 switch (ke.Code)
                 {
@@ -525,6 +527,7 @@ public static class Game
             PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 480, ["height"] = 270 }),
             RenderPlugins.Default,
             ToonPlugin.Plugin,
+            HostInputPlugin.Instance,
         ],
         register:
         [
@@ -542,7 +545,6 @@ public static class Game
                     [0.06f, 0.06f, 0.07f]));
             ctx.World.InsertObjectResource(RuntimeRes, new RuntimeState
             {
-                Input = ctx.Host.Input,
                 Now = () => ctx.Host.Now(),
             });
         });

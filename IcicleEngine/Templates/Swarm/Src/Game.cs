@@ -69,7 +69,6 @@ public static class Game
 
     private sealed class ConsoleState
     {
-        public required IHostInput? Input { get; init; }
         public required Func<RenderViews?> Views { get; init; }
         public required Func<double?> Now { get; init; }
         public double? Began;
@@ -130,9 +129,11 @@ public static class Game
     private static readonly SystemDefinition InputSystem = SystemDefinition.Define(
         "swarm.input",
         on: CoreSchedules.First,
+        after: [HostInputPlugin.DrainSystemId, HostInputPlugin.ConsumeSetId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
+            ["input"] = SystemParam.Res(HostInputPlugin.InputFrame),
             ["console"] = SystemParam.Res(ConsoleRes),
             ["pointer"] = SystemParam.ResMut(Pointer),
             ["schools"] = SystemParam.Query([QueryTerm.Write(School)]),
@@ -147,13 +148,14 @@ public static class Game
                     console.FrameMs = Smooth(console.FrameMs, now.Value - console.Last.Value);
                 console.Last = console.Began = now.Value;
             }
-            var events = console.Input?.Drain();
-            if (events is null) return;
+            var input = ctx.Resource<InputFrameStore>("input");
+            var events = input.Events;
             var schools = ctx.Query("schools");
             var ptrWords = ctx.ResourceWords("pointer");
 
             for (var i = 0; i < events.Count; i++)
             {
+                if (input.IsConsumed(i)) continue;
                 var ev = events[i];
                 if (ev is KeyInputEvent { Phase: KeyPhase.Down } ke)
                 {
@@ -582,7 +584,7 @@ public static class Game
     /// </summary>
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "swarm",
-        requires: [RenderPlugins.Default],
+        requires: [RenderPlugins.Default, HostInputPlugin.Instance],
         register:
         [
             School, Creature, Lure, Pointer, Call, Currents, ConsoleRes,
@@ -592,7 +594,6 @@ public static class Game
         {
             var console = new ConsoleState
             {
-                Input = ctx.Host.Input,
                 Views = () => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource),
                 Now = () => ctx.Host.Now(),
             };
