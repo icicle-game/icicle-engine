@@ -79,6 +79,8 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
     private readonly GpuSession _session;
     private readonly IGpuBindGroupLayout _mip0Layout;
     private readonly IGpuBindGroupLayout _reduceLayout;
+    private readonly IGpuPipelineLayout _mip0PipelineLayout;
+    private readonly IGpuPipelineLayout _reducePipelineLayout;
     private readonly CachedPipeline<IGpuComputePipeline> _mip0Pipeline;
     private readonly CachedPipeline<IGpuComputePipeline> _reducePipeline;
     private readonly Dictionary<IGpuTexture, HzbEntry> _hzbCache = new(ReferenceEqualityComparer.Instance);
@@ -128,6 +130,9 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
             ],
         });
 
+        _mip0PipelineLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_mip0Layout] });
+        _reducePipelineLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_reduceLayout] });
+
         var libs = new ShaderLibraries();
         libs.Add(HzbLibrary);
 
@@ -138,7 +143,7 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
                 new ComputePipelineState
                 {
                     Label = "icicle.hzb.mip0",
-                    Layout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_mip0Layout] }),
+                    Layout = _mip0PipelineLayout,
                     Compute = new ComputeStageState { EntryPoint = "build_mip0" },
                 }));
         _reducePipeline = session.Pipelines.Compute(
@@ -148,7 +153,7 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
                 new ComputePipelineState
                 {
                     Label = "icicle.hzb.reduce",
-                    Layout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor { BindGroupLayouts = [_reduceLayout] }),
+                    Layout = _reducePipelineLayout,
                     Compute = new ComputeStageState { EntryPoint = "reduce_mip" },
                 }));
     }
@@ -249,6 +254,8 @@ fn reduce_mip(@builtin(global_invocation_id) id: vec3u) {
     {
         foreach (var entry in _hzbCache.Values) entry.Dispose();
         _hzbCache.Clear();
+        _mip0PipelineLayout.Dispose();
+        _reducePipelineLayout.Dispose();
         _mip0Layout.Dispose();
         _reduceLayout.Dispose();
     }

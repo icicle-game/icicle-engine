@@ -185,6 +185,12 @@ public sealed class GpuSession : IDisposable
         lock (_trackLock) return texture is TrackedTexture tracked && _textures.Contains(tracked);
     }
 
+    /// <summary>Whether <paramref name="buffer"/> came from this session and is neither destroyed nor disposed.</summary>
+    public bool IsLive(IGpuBuffer buffer)
+    {
+        lock (_trackLock) return buffer is TrackedBuffer tracked && _buffers.Contains(tracked);
+    }
+
     public ResourceStats Stats()
     {
         lock (_trackLock)

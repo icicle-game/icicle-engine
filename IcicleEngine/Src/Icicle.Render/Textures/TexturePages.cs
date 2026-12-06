@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Numerics;
-using System.Runtime.CompilerServices;
 using System.Text;
 using Icicle.Gpu;
 using Icicle.Render.Shaders;
@@ -101,7 +100,7 @@ public sealed class TexturePages : IDisposable
     private TextureTableEntry? _magenta;
     private int _pagesVersion;
     private int _bindGroupsVersion = -1;
-    private readonly ConditionalWeakTable<IGpuBuffer, BindGroupPair> _bindGroups = new();
+    private readonly Dictionary<IGpuBuffer, BindGroupPair> _bindGroups = new(ReferenceEqualityComparer.Instance);
 
     public int RenderTargetGroup { get; }
     public IGpuBindGroupLayout Layout { get; }
@@ -359,7 +358,12 @@ public sealed class TexturePages : IDisposable
             DisposeBindGroups();
             _bindGroupsVersion = _pagesVersion;
         }
-        var pair = _bindGroups.GetOrCreateValue(table);
+        if (!_bindGroups.TryGetValue(table, out var pair))
+        {
+            DropDestroyedTables();
+            pair = new BindGroupPair();
+            _bindGroups[table] = pair;
+        }
         var cached = sampleRenderTargets ? pair.WithRenderTargets : pair.WithoutRenderTargets;
         if (cached is not null) return cached;
 
@@ -715,6 +719,18 @@ public sealed class TexturePages : IDisposable
         return ShaderLibrary.GetOrAdd(
             "icicle_texture",
             new Dictionary<string, string>(StringComparer.Ordinal) { ["./lib.wesl"] = sb.ToString() });
+    }
+
+    // A grown texture table replaces (destroys) its buffer without bumping the page version.
+    private void DropDestroyedTables()
+    {
+        foreach (var (table, pair) in _bindGroups)
+        {
+            if (_session.IsLive(table)) continue;
+            pair.WithRenderTargets?.Dispose();
+            pair.WithoutRenderTargets?.Dispose();
+            _bindGroups.Remove(table);
+        }
     }
 
     private void DisposeBindGroups()

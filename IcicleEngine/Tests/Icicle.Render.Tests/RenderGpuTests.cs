@@ -703,9 +703,24 @@ public sealed class GpuCacheLifetimeTests
         }
     }
 
+    private sealed class CountingPipelineLayout(IGpuPipelineLayout inner, CountingDevice device) : IGpuPipelineLayout, IGpuUnwrappable
+    {
+        private bool _disposed;
+        public object Inner => inner;
+        public string Label { get => inner.Label; set => inner.Label = value; }
+
+        public void Dispose()
+        {
+            if (!_disposed) device.LivePipelineLayouts--;
+            _disposed = true;
+            inner.Dispose();
+        }
+    }
+
     private sealed class CountingDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrappable
     {
         public int LiveBindGroups;
+        public int LivePipelineLayouts;
         public object Inner => inner;
         public string Label { get => inner.Label; set => inner.Label = value; }
         public IReadOnlySet<string> Features => inner.Features;
@@ -723,7 +738,11 @@ public sealed class GpuCacheLifetimeTests
         public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => inner.CreateTexture(descriptor);
         public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => inner.CreateSampler(descriptor);
         public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => inner.CreateBindGroupLayout(descriptor);
-        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => inner.CreatePipelineLayout(descriptor);
+        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor)
+        {
+            LivePipelineLayouts++;
+            return new CountingPipelineLayout(inner.CreatePipelineLayout(descriptor), this);
+        }
 
         public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor)
         {
@@ -797,6 +816,7 @@ public sealed class GpuCacheLifetimeTests
         Assert.InRange(device.LiveBindGroups, liveAfterFirst, 2 * liveAfterFirst);
         hzb.Dispose();
         Assert.Equal(0, device.LiveBindGroups);
+        Assert.Equal(0, device.LivePipelineLayouts);
     }
 
     [Fact]
@@ -820,5 +840,36 @@ public sealed class GpuCacheLifetimeTests
         Assert.Equal(2, device.LiveBindGroups);
         pages.Dispose();
         Assert.Equal(0, device.LiveBindGroups);
+    }
+
+    [Fact]
+    public async Task TexturePagesDisposesBindGroupsOfReplacedTableBuffers()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        var device = new CountingDevice(native.Device);
+        using var session = GpuSession.CreateBorrowed(device);
+        var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+        IGpuBuffer? table = null;
+
+        for (var i = 1; i <= 4; i++)
+        {
+            // A grown texture table replaces its buffer while the pages stay unchanged.
+            table?.Destroy();
+            table?.Dispose();
+            table = session.CreateBuffer(new GpuBufferDescriptor
+            {
+                Label = "icicle.textures",
+                Size = 64UL * (ulong)i,
+                Usage = GpuBufferUsage.Storage | GpuBufferUsage.CopyDst,
+            });
+            pages.GetBindGroup(table);
+        }
+
+        Assert.Equal(1, device.LiveBindGroups);
+        pages.Dispose();
+        Assert.Equal(0, device.LiveBindGroups);
+        table!.Destroy();
+        table.Dispose();
     }
 }
