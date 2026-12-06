@@ -335,6 +335,38 @@ public sealed class PhysicsRpcAndNavPluginTests
         Assert.Equal(1, store.PathSearches);
     }
 
+    [Theory]
+    [InlineData(7f)]
+    [InlineData(9f)]
+    [InlineData(10f)]
+    public async Task FastCharacterNavAgent_RoundsCornersOfACachedPath_AndArrives(float speed)
+    {
+        var (app, _) = await StartRpcAppAsync();
+        await using var _ = app;
+        var w = app.World;
+        w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(0f, 1.5f, 0f))),
+            PhysicsComponents.RigidBody.Init(("kind", "static")),
+            PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.5f, 1.5f, 3f))));
+        var store = BakeFloor(w);
+
+        var agent = w.Spawn(
+            CoreComponents.Transform.Init(("translation", Vec3(-6f, 0.95f, 0.3f))),
+            PhysicsComponents.CharacterController.Init(("radius", 0.35f), ("halfHeight", 0.55f)),
+            PhysicsComponents.CharacterMove.Init(),
+            NavComponents.NavAgent.Init(
+                ("target", Vec3(6f, 0f, 0.3f)),
+                ("speed", speed),
+                ("active", 1u)));
+
+        for (var i = 0; i < 600; i++) app.Step(1.0 / 60.0);
+
+        var pos = (float[])w.Get(agent, CoreComponents.Transform)!["translation"]!;
+        Assert.True((string)w.Get(agent, NavComponents.NavAgentState)!["status"]! == "arrived",
+            $"Agent at speed {speed} stuck at ({pos[0]}, {pos[2]}).");
+        Assert.Equal(1, store.PathSearches);
+    }
+
     [Fact]
     public async Task DespawnedMovingNavAgents_LeaveNoCachedPaths()
     {

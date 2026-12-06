@@ -397,8 +397,10 @@ public static class NavPlugin
                 var dx = wp.X - pos.X;
                 var dz = wp.Z - pos.Z;
                 var len = Hypot2(dx, dz);
-                var vx = len > 1e-5f ? (dx / len) * speed : 0f;
-                var vz = len > 1e-5f ? (dz / len) * speed : 0f;
+                // Never overshoot the waypoint in one step, or a fast agent flips back and forth across a corner.
+                var moveSpeed = MathF.Min(speed, len / dt);
+                var vx = len > 1e-5f ? (dx / len) * moveSpeed : 0f;
+                var vz = len > 1e-5f ? (dz / len) * moveSpeed : 0f;
 
                 var nextStart = pos;
                 if (hasMove && mLoc.Chunk!.TryGetColumn(PhysicsComponents.CharacterMove, out var moveCol))
