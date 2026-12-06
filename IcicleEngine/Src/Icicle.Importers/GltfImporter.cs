@@ -13,7 +13,7 @@ using Icicle.Render.Textures;
 namespace Icicle.Importers;
 
 /// <summary>
-/// Pure managed glTF 2.0 / GLB / VRM importer (<c>icicle.gltf</c> v14) producing
+/// Pure managed glTF 2.0 / GLB / VRM importer (<c>icicle.gltf</c> v16) producing
 /// <c>icicle.mesh</c> (with optional cluster DAG streaming pages and mesh SDFs),
 /// <c>icicle.material</c>, <c>icicle.texture</c>, <c>icicle.scene</c>, <c>icicle.vrm</c>,
 /// and <c>icicle.animationClip</c> sub-assets.
@@ -21,7 +21,7 @@ namespace Icicle.Importers;
 public static partial class GltfImporter
 {
     public const string Id = "icicle.gltf";
-    public const int Version = 15;
+    public const int Version = 16;
     public const int MaxMorphTargets = 128;
 
     private const int ModeTriangles = 4;
@@ -962,36 +962,9 @@ public static partial class GltfImporter
         float[]? srcNormals = p.Attributes.TryGetValue("NORMAL", out int normIdx)
             ? RequireVertexCount(doc.ReadAccessorAsFloats(normIdx), vertexCount, 3, what, "NORMAL")
             : null;
-        float[]? flat = srcNormals is null
-            ? ComputeFlatNormals(list, posAcc.ComponentType == GltfComponentType.Float ? null : doc.ReadAccessorAsDoubles(posAccIdx), srcPositions)
-            : null;
-
         bool hasProvidedTangent = srcNormals is not null && p.Attributes.ContainsKey("TANGENT");
-        float[]? generatedTangents = null;
-        string tangentUvKey = $"TEXCOORD_{normalTexCoord}";
-        if (hasNormalTex && !hasProvidedTangent && list.Length > 0 && p.Attributes.TryGetValue(tangentUvKey, out int tuvIdx))
-        {
-            float[] tuv = RequireVertexCount(doc.ReadAccessorAsFloats(tuvIdx), vertexCount, 2, what, tangentUvKey);
-            float[] cornerPos = GatherPerCorner(list, srcPositions, 3);
-            float[] cornerNorm = flat ?? GatherPerCorner(list, srcNormals!, 3);
-            float[] cornerUv = GatherPerCorner(list, tuv, 2);
-            generatedTangents = TangentGenerator.GenerateCornerTangents(cornerPos, cornerNorm, cornerUv);
-        }
-
-        uint[]? firstCorners = null;
-        uint[] outIndices = list;
-        if (flat is not null)
-        {
-            outIndices = IdentityIndices(list.Length);
-            firstCorners = outIndices;
-        }
-        else if (generatedTangents is not null)
-        {
-            (outIndices, firstCorners) = SplitByTangent(list, generatedTangents);
-        }
-
-        float[]? srcTangents = srcNormals is not null && generatedTangents is null && p.Attributes.TryGetValue("TANGENT", out int tanIdx)
-            ? RequireVertexCount(doc.ReadAccessorAsFloats(tanIdx), vertexCount, 4, what, "TANGENT")
+        float[]? srcTangents = hasProvidedTangent
+            ? RequireVertexCount(doc.ReadAccessorAsFloats(p.Attributes["TANGENT"]), vertexCount, 4, what, "TANGENT")
             : null;
         float[]? srcUv0 = p.Attributes.TryGetValue("TEXCOORD_0", out int uv0Idx)
             ? RequireVertexCount(doc.ReadAccessorAsFloats(uv0Idx), vertexCount, 2, what, "TEXCOORD_0")
@@ -1038,6 +1011,43 @@ public static partial class GltfImporter
             if (p.Targets[t].TryGetValue("NORMAL", out int mnIdx))
                 morphNorm[t] = RequireVertexCount(doc.ReadAccessorAsFloats(mnIdx), vertexCount, 3, what, $"targets[{t}].NORMAL");
         }
+
+        string tangentUvKey = $"TEXCOORD_{normalTexCoord}";
+        float[]? tuv = hasNormalTex && !hasProvidedTangent && p.Attributes.TryGetValue(tangentUvKey, out int tuvIdx)
+            ? RequireVertexCount(doc.ReadAccessorAsFloats(tuvIdx), vertexCount, 2, what, tangentUvKey)
+            : null;
+
+        var weldFloats = new List<(float[] Values, int Stride)> { (srcPositions, 3) };
+        if (srcNormals is not null) weldFloats.Add((srcNormals, 3));
+        if (srcTangents is not null) weldFloats.Add((srcTangents, 4));
+        if (srcUv0 is not null) weldFloats.Add((srcUv0, 2));
+        if (srcUv1 is not null) weldFloats.Add((srcUv1, 2));
+        if (tuv is not null) weldFloats.Add((tuv, 2));
+        if (srcColor is not null) weldFloats.Add((srcColor, colorStride));
+        foreach (var set in skinSets) weldFloats.Add((set.Weights, 4));
+        foreach (float[]? mp in morphPos) if (mp is not null) weldFloats.Add((mp, 3));
+        foreach (float[]? mn in morphNorm) if (mn is not null) weldFloats.Add((mn, 3));
+        uint[] welded = WeldIdenticalVertices(list, vertexCount, weldFloats, [.. skinSets.Select(static s => s.Joints)]);
+        bool anyWelded = !ReferenceEquals(welded, list);
+        list = welded;
+
+        float[]? flat = srcNormals is null
+            ? ComputeFlatNormals(list, posAcc.ComponentType == GltfComponentType.Float ? null : doc.ReadAccessorAsDoubles(posAccIdx), srcPositions)
+            : null;
+
+        float[]? generatedTangents = null;
+        if (tuv is not null && list.Length > 0)
+        {
+            float[] cornerPos = GatherPerCorner(list, srcPositions, 3);
+            float[] cornerNorm = flat ?? GatherPerCorner(list, srcNormals!, 3);
+            float[] cornerUv = GatherPerCorner(list, tuv, 2);
+            generatedTangents = TangentGenerator.GenerateCornerTangents(cornerPos, cornerNorm, cornerUv);
+        }
+
+        uint[]? firstCorners = null;
+        uint[] outIndices = list;
+        if (flat is not null || generatedTangents is not null || anyWelded)
+            (outIndices, firstCorners) = SplitCorners(list, flat, generatedTangents);
 
         int outCount = firstCorners?.Length ?? vertexCount;
         var streams = new VertexStreams(outCount);
@@ -1238,18 +1248,52 @@ public static partial class GltfImporter
         return output;
     }
 
-    private static (uint[] Ids, uint[] First) SplitByTangent(uint[] list, float[] tangents)
+    // One output vertex per distinct (source vertex, per-corner normal, per-corner tangent), numbered by first corner.
+    private static (uint[] Ids, uint[] First) SplitCorners(uint[] list, float[]? cornerNormals, float[]? cornerTangents)
     {
-        int[] rows = new int[list.Length * 5];
+        int width = 1 + (cornerNormals is null ? 0 : 3) + (cornerTangents is null ? 0 : 4);
+        int[] rows = new int[list.Length * width];
         for (int k = 0; k < list.Length; k++)
         {
-            rows[k * 5] = (int)list[k];
-            rows[k * 5 + 1] = RowIds.CanonicalFloatBits(tangents[k * 4]);
-            rows[k * 5 + 2] = RowIds.CanonicalFloatBits(tangents[k * 4 + 1]);
-            rows[k * 5 + 3] = RowIds.CanonicalFloatBits(tangents[k * 4 + 2]);
-            rows[k * 5 + 4] = RowIds.CanonicalFloatBits(tangents[k * 4 + 3]);
+            int at = k * width;
+            rows[at++] = (int)list[k];
+            for (int c = 0; cornerNormals is not null && c < 3; c++)
+                rows[at++] = RowIds.CanonicalFloatBits(cornerNormals[k * 3 + c]);
+            for (int c = 0; cornerTangents is not null && c < 4; c++)
+                rows[at++] = RowIds.CanonicalFloatBits(cornerTangents[k * 4 + c]);
         }
-        return RowIds.Compute(rows, 5);
+        return RowIds.Compute(rows, width);
+    }
+
+    // Points every corner at the first source vertex equal to its own in every kept stream, so unwelded input
+    // (non-indexed, or a vertex per corner) shares vertices across triangles and the Cluster DAG can simplify it.
+    // Returns list itself when no two vertices are equal.
+    private static uint[] WeldIdenticalVertices(uint[] list, int vertexCount, List<(float[] Values, int Stride)> floats, uint[][] joints)
+    {
+        int width = joints.Length * 4;
+        foreach (var (_, stride) in floats) width += stride;
+        int[] rows = new int[checked(vertexCount * width)];
+        for (int v = 0; v < vertexCount; v++)
+        {
+            int at = v * width;
+            foreach (var (values, stride) in floats)
+            {
+                for (int c = 0; c < stride; c++)
+                    rows[at++] = RowIds.CanonicalFloatBits(values[v * stride + c]);
+            }
+            foreach (uint[] j in joints)
+            {
+                for (int c = 0; c < 4; c++)
+                    rows[at++] = (int)j[v * 4 + c];
+            }
+        }
+        var (ids, first) = RowIds.Compute(rows, width);
+        if (first.Length == vertexCount)
+            return list;
+        uint[] welded = new uint[list.Length];
+        for (int k = 0; k < list.Length; k++)
+            welded[k] = first[ids[list[k]]];
+        return welded;
     }
 
     private static float[] GatherPerCorner(uint[] list, float[] src, int stride)

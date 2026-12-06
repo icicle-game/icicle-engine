@@ -45,6 +45,58 @@ public sealed class GltfImporterTests
             mappers ?? MaterialMappers.All);
     }
 
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task UnweldedGridStillGetsCoarserClusterLods(bool indexed, bool withNormal)
+    {
+        // Every triangle of a 32x32 grid has its own three corners; the indexed variant points at them in order.
+        const int n = 32;
+        var pos = new List<float>();
+        var norm = new List<float>();
+        for (int y = 0; y < n; y++)
+        {
+            for (int x = 0; x < n; x++)
+            {
+                float[] q = [x, y, 0, x + 1, y, 0, x + 1, y + 1, 0, x, y, 0, x + 1, y + 1, 0, x, y + 1, 0];
+                pos.AddRange(q);
+                for (int k = 0; k < 6; k++) norm.AddRange([0f, 0f, 1f]);
+            }
+        }
+        int count = pos.Count / 3;
+        byte[] posBytes = FloatsToBytes([.. pos]);
+        byte[] normBytes = FloatsToBytes([.. norm]);
+        byte[] idxBytes = new byte[count * 4];
+        for (int i = 0; i < count; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(idxBytes.AsSpan(i * 4), (uint)i);
+        byte[] bin = TestHelpers.ConcatBytes(posBytes, normBytes, idxBytes);
+        string attributes = withNormal ? """{ "POSITION": 0, "NORMAL": 1 }""" : """{ "POSITION": 0 }""";
+        string indices = indexed ? ", \"indices\": 2" : "";
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "buffers": [{ "byteLength": {{bin.Length}} }],
+          "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": {{posBytes.Length}} },
+            { "buffer": 0, "byteOffset": {{posBytes.Length}}, "byteLength": {{normBytes.Length}} },
+            { "buffer": 0, "byteOffset": {{posBytes.Length + normBytes.Length}}, "byteLength": {{idxBytes.Length}} }
+          ],
+          "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": {{count}}, "type": "VEC3", "min": [0, 0, 0], "max": [{{n}}, {{n}}, 0] },
+            { "bufferView": 1, "componentType": 5126, "count": {{count}}, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5125, "count": {{count}}, "type": "SCALAR" }
+          ],
+          "meshes": [{ "name": "Grid", "primitives": [{ "attributes": {{attributes}}{{indices}} }] }]
+        }
+        """;
+
+        ImportResult res = await ImportGlbAsync(GltfDocumentTests.BuildGlb(json, bin), importToml: "sdfResolution = 0\n");
+
+        BakedMesh grid = BakedMeshCodec.Decode(res.Assets["mesh/Grid"]);
+        var section = grid.BakedSections[0];
+        Assert.True(section.ClusterCount > section.LeafClusterCount, $"{section.ClusterCount} clusters, {section.LeafClusterCount} leaves");
+    }
+
     [Fact]
     public void ImportsNodeChainAtMaxDepthOnSmallStack()
     {
