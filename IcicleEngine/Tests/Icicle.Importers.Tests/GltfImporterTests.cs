@@ -46,6 +46,39 @@ public sealed class GltfImporterTests
     }
 
     [Fact]
+    public async Task SuffixesDuplicateAndMissingMaterialNamesAvoidingTakenNames()
+    {
+        string json = """
+        {
+          "asset": { "version": "2.0" },
+          "materials": [{ "name": "M" }, { "name": "M" }, { "name": "M.1" }, { "name": "M" }, {}, { "name": "4" }]
+        }
+        """;
+        ImportResult res = await ImportGlbAsync(GltfDocumentTests.BuildGlb(json));
+        Assert.Equal(
+            ["material/M", "material/M.2", "material/M.1", "material/M.3", "material/4_", "material/4"],
+            res.Assets.Keys.Where(static k => k.StartsWith("material/", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task NamesManyDuplicateMaterialsInLinearTime()
+    {
+        const int count = 50_000;
+        string json = $$"""
+        {
+          "asset": { "version": "2.0" },
+          "materials": [{{string.Join(", ", Enumerable.Repeat("{ \"name\": \"M\" }", count))}}]
+        }
+        """;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        ImportResult res = await ImportGlbAsync(GltfDocumentTests.BuildGlb(json));
+        clock.Stop();
+        Assert.True(res.Assets.ContainsKey("material/M"));
+        Assert.True(res.Assets.ContainsKey($"material/M.{count - 1}"));
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"Naming {count} duplicates took {clock.Elapsed}.");
+    }
+
+    [Fact]
     public async Task RejectsNonFiniteVertexPositionWithMeshPrimitiveAndVertexInfo()
     {
         byte[] bin = FloatsToBytes(0f, 0f, 0f, float.NaN, 1f, 0f, 0f, 1f, 0f);

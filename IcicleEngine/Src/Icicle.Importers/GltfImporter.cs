@@ -593,6 +593,8 @@ public static partial class GltfImporter
         }
 
         var given = new HashSet<string>(StringComparer.Ordinal);
+        // `taken` only grows, so each duplicate resumes probing at its base name's last suffix.
+        var nextSuffix = new Dictionary<string, int>(StringComparer.Ordinal);
         var result = new string[rawNames.Length];
         for (int i = 0; i < rawNames.Length; i++)
         {
@@ -604,12 +606,15 @@ public static partial class GltfImporter
             }
             else
             {
-                for (int n = 1; taken.Contains(name); n++)
+                int n = own is not null ? nextSuffix.GetValueOrDefault(own, 1) : 1;
+                for (; taken.Contains(name); n++)
                 {
                     name = own is null
                         ? $"{i}{new string('_', n)}"
                         : $"{own}.{n}";
                 }
+                if (own is not null)
+                    nextSuffix[own] = n;
                 taken.Add(name);
             }
             result[i] = $"{prefix}/{name}";
