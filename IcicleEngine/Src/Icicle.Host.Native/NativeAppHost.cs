@@ -393,7 +393,7 @@ public sealed class NativeAppHost : IAsyncDisposable
     {
         ArgumentException.ThrowIfNullOrEmpty(appId);
         var opts = options ?? new AppConnectOptions();
-        var hostOnly = HostMethods.ServeHost(_methods, app: null, readOnly: opts.ReadOnly, opts.CancellationToken);
+        var readOnly = _options.ReadOnly || opts.ReadOnly;
 
         if (opts.Notify is not null && !opts.CancellationToken.IsCancellationRequested)
         {
@@ -408,22 +408,77 @@ public sealed class NativeAppHost : IAsyncDisposable
             }
         }
 
-        var served = new ConditionalWeakTable<App, ProtocolSend>();
-        return (message, callCt) =>
-        {
-            App? app;
-            lock (_gate) app = _table.TryGetValue(appId, out var e) ? e.App : null;
-            if (app is null)
-                return hostOnly(message, callCt);
+        return new DynamicHostAppTransport(this, appId, readOnly, opts.Notify, opts.CancellationToken).SendRawAsync;
+    }
 
-            var send = served.GetValue(app, a =>
+    private sealed class DynamicHostAppTransport(
+        NativeAppHost host,
+        string appId,
+        bool readOnly,
+        Action<string>? notify,
+        CancellationToken serverCt) : IVersionedRpcTransport
+    {
+        private sealed record AppRoute(ProtocolSend Raw, ProtocolClient RawClient, IVersionedRpcTransport Direct);
+
+        private readonly ProtocolSend _hostOnly = HostMethods.ServeHost(host._methods, app: null, readOnly: readOnly, serverCt);
+        private readonly ConditionalWeakTable<App, AppRoute> _routes = new();
+        private readonly Lock _versionGate = new();
+        private ProtocolClient? _hostOnlyClient;
+        private App? _lastApp;
+        private long _lastAppVersion;
+        private long _monotonic = 1;
+
+        public long ChangeVersion
+        {
+            get
             {
-                var inspection = (a.Inspection ?? new InspectionServer(a)).CreateHandler(
-                    new InspectionServeOptions(opts.ReadOnly, opts.Notify, opts.CancellationToken));
-                return HostMethods.ServeHost(_methods, inspection, opts.ReadOnly, opts.CancellationToken);
+                var app = host.TryGetApp(appId);
+                var appVer = app is null ? 0L : GetRoute(app).Direct.ChangeVersion;
+                lock (_versionGate)
+                {
+                    if (!ReferenceEquals(app, _lastApp) || appVer != _lastAppVersion)
+                    {
+                        _lastApp = app;
+                        _lastAppVersion = appVer;
+                        _monotonic++;
+                    }
+                    return _monotonic;
+                }
+            }
+        }
+
+        public Task<JsonNode?> CallNodeAsync(string method, JsonNode? parameters = null, CancellationToken cancellationToken = default)
+        {
+            var app = host.TryGetApp(appId);
+            if (app is null)
+            {
+                _hostOnlyClient ??= new ProtocolClient(_hostOnly);
+                return _hostOnlyClient.CallNodeAsync(method, parameters, cancellationToken);
+            }
+            var route = GetRoute(app);
+            return method != "rpc.discover" && !method.StartsWith("host.", StringComparison.Ordinal)
+                ? route.Direct.CallNodeAsync(method, parameters, cancellationToken)
+                : route.RawClient.CallNodeAsync(method, parameters, cancellationToken);
+        }
+
+        public Task<string?> SendRawAsync(string message, CancellationToken cancellationToken = default)
+        {
+            var app = host.TryGetApp(appId);
+            return app is null
+                ? _hostOnly(message, cancellationToken)
+                : GetRoute(app).Raw(message, cancellationToken);
+        }
+
+        private AppRoute GetRoute(App app) =>
+            _routes.GetValue(app, a =>
+            {
+                var serveOpts = new InspectionServeOptions(readOnly, notify, serverCt);
+                var server = a.Inspection ?? new InspectionServer(a);
+                var handler = server.CreateHandler(serveOpts);
+                var direct = handler.Target as IVersionedRpcTransport ?? server.CreateDirectTransport(serveOpts);
+                var raw = HostMethods.ServeHost(host._methods, handler, readOnly, serverCt);
+                return new AppRoute(raw, new ProtocolClient(raw), direct);
             });
-            return send(message, callCt);
-        };
     }
 
     /// <summary>Stops code watching, disposes all Apps in parallel, runs <c>BeforeDeviceDestroy</c>, and destroys the Shared Device.</summary>

@@ -739,6 +739,61 @@ public sealed class NativeHostTests : IDisposable
     }
 
     [Fact]
+    public async Task NativeAppHost_ConnectIsVersionedHonorsReadOnlyAndResizesWindowTexturesWithoutCliSniffing()
+    {
+        // 1) ReadOnly host enforces read-only through direct IVersionedRpcTransport.CallNodeAsync.
+        await using (var roHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            ReadOnly = true,
+            Paused = true,
+            RequestFrame = static _ => { },
+            WatchCode = false,
+            Launch = new AppLaunchInputs { GamePlugin = new PluginDefinition("test.ro") },
+        }))
+        {
+            var send = roHost.Connect("main");
+            var transport = Assert.IsAssignableFrom<IVersionedRpcTransport>(send.Target);
+            var err = await Assert.ThrowsAsync<IcicleError>(() => transport.CallNodeAsync(
+                "world.apply",
+                new JsonObject { ["ops"] = new JsonArray() }));
+            Assert.Equal(IcicleErrorCodes.Forbidden, err.Code);
+        }
+
+        // 2) WindowTextureTarget honors IPresentationTarget.RequestResize from both render.set_window_size and render.add_window via raw RPC.
+        var rwHost = await NativeAppHost.CreateAsync(new NativeAppHostOptions
+        {
+            Paused = true,
+            RequestFrame = static _ => { },
+            WatchCode = false,
+            Launch = new AppLaunchInputs
+            {
+                GamePlugin = new PluginDefinition("test.win"),
+                ExtraPlugins = [Icicle.Render.Extract.RenderPlugins.Default],
+                WrapHost = NativeRenderHostAdapter.Wrap,
+            },
+        });
+        await using (rwHost)
+        {
+            var rwSend = rwHost.Connect("main");
+            var rwTransport = Assert.IsAssignableFrom<IVersionedRpcTransport>(rwSend.Target);
+            var v0 = rwTransport.ChangeVersion;
+            var rawClient = new ProtocolClient(rwSend);
+            await rawClient.CallAsync("render.set_window_size", new JsonObject { ["width"] = 640, ["height"] = 360 });
+            var mainTarget = rwHost.WindowTextures.PresentationTargets("main").GetOrCreate("main");
+            Assert.Equal(640u, mainTarget.Width);
+            Assert.Equal(360u, mainTarget.Height);
+
+            await rawClient.CallAsync("render.add_window", new JsonObject { ["window"] = "aux", ["width"] = 320, ["height"] = 240 });
+            var auxTarget = rwHost.WindowTextures.PresentationTargets("main").GetOrCreate("aux");
+            Assert.Equal(320u, auxTarget.Width);
+            Assert.Equal(240u, auxTarget.Height);
+
+            await rwHost.RebuildAsync("main");
+            Assert.True(rwTransport.ChangeVersion > v0);
+        }
+    }
+
+    [Fact]
     public async Task HttpTransport_ServesAppsAndRpc_WritesEndpointFile_AndPinDetectsRebuildAndDispose()
     {
         const string gameSrc = """

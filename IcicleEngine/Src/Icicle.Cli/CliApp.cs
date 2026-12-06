@@ -736,7 +736,7 @@ public static class CliApp
             throw Launch.UsageError("Name the new Project's directory, as in `icicle new my-game`.");
 
         var template = bag.GetString("template", "3d")!;
-        var roots = opts.TemplateRoots ?? DefaultTemplateRoots(opts.RepoRoot);
+        var roots = opts.TemplateRoots ?? CliProjectSession.DefaultTemplateRoots(opts.RepoRoot);
         var offered = opts.OfferedTemplates ?? Launch.ProjectTemplates;
 
         var discovered = ProjectTemplateCopier.ListProjectTemplates(roots);
@@ -853,17 +853,7 @@ public static class CliApp
         return ts;
     }
 
-    private static IReadOnlyList<string> DefaultTemplateRoots(string? repoRootOverride)
-    {
-        var root = repoRootOverride ?? Publish.FindRepoRoot();
-        if (root is null) return [];
-        return
-        [
-            Path.Combine(root, "Templates"),
-        ];
-    }
-
-    private static async Task WriteServingInfoAsync(TextWriter stderr, string message, string url)
+    internal static async Task WriteServingInfoAsync(TextWriter stderr, string message, string url)
     {
         var record = new JsonObject
         {
@@ -876,7 +866,7 @@ public static class CliApp
         await stderr.FlushAsync().ConfigureAwait(false);
     }
 
-    private static async Task WaitForCancellationOrCloseAsync(Task closed, CancellationToken ct)
+    internal static async Task WaitForCancellationOrCloseAsync(Task closed, CancellationToken ct)
     {
         if (!ct.CanBeCanceled)
         {

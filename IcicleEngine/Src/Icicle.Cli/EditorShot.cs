@@ -202,7 +202,7 @@ public static class EditorShot
                         Editor = host => DefaultEditorCommandRunner.CreateBridgedEditorPlugin(
                             host,
                             new EditorPluginOptions(
-                                Connect: DefaultEditorCommandRunner.WrapConnect(host),
+                                Connect: appId => host.Connect(appId),
                                 Preferences: shotPrefs,
                                 UiScale: run.UiScale,
                                 Locale: locale,
