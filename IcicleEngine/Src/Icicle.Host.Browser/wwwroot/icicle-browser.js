@@ -775,11 +775,7 @@ function replayBeginComputePass(view, dv, pos, localPasses) {
   return pos;
 }
 
-export function gpuEncoderCopyBufferToBuffer(encHandle, src, srcOff, dst, dstOff, size) {
-  getGpu(encHandle).copyBufferToBuffer(getGpu(src), srcOff, getGpu(dst), dstOff, size);
-}
-
-export function gpuEncoderCopyBufferToTexture(encHandle, descJson) {
+function gpuEncoderCopyBufferToTexture(encHandle, descJson) {
   const raw = JSON.parse(descJson);
   getGpu(encHandle).copyBufferToTexture(
     resolveTexelCopyBuffer(raw.source),
@@ -788,7 +784,7 @@ export function gpuEncoderCopyBufferToTexture(encHandle, descJson) {
   );
 }
 
-export function gpuEncoderCopyTextureToBuffer(encHandle, descJson) {
+function gpuEncoderCopyTextureToBuffer(encHandle, descJson) {
   const raw = JSON.parse(descJson);
   getGpu(encHandle).copyTextureToBuffer(
     resolveTexelCopyTexture(raw.source),
@@ -797,7 +793,7 @@ export function gpuEncoderCopyTextureToBuffer(encHandle, descJson) {
   );
 }
 
-export function gpuEncoderCopyTextureToTexture(encHandle, descJson) {
+function gpuEncoderCopyTextureToTexture(encHandle, descJson) {
   const raw = JSON.parse(descJson);
   getGpu(encHandle).copyTextureToTexture(
     resolveTexelCopyTexture(raw.source),
@@ -806,35 +802,8 @@ export function gpuEncoderCopyTextureToTexture(encHandle, descJson) {
   );
 }
 
-export function gpuEncoderClearBuffer(encHandle, buf, offset, size) {
-  const enc = getGpu(encHandle);
-  if (size < 0) enc.clearBuffer(getGpu(buf), offset);
-  else enc.clearBuffer(getGpu(buf), offset, size);
-}
-
-export function gpuEncoderResolveQuerySet(encHandle, qs, first, count, dst, dstOff) {
-  getGpu(encHandle).resolveQuerySet(getGpu(qs), first, count, getGpu(dst), dstOff);
-}
-
-export function gpuEncoderPushDebugGroup(encHandle, label) {
-  getGpu(encHandle).pushDebugGroup(label);
-}
-
-export function gpuEncoderPopDebugGroup(encHandle) {
-  getGpu(encHandle).popDebugGroup();
-}
-
-export function gpuEncoderInsertDebugMarker(encHandle, label) {
-  getGpu(encHandle).insertDebugMarker(label);
-}
-
 export function gpuEncoderFinish(encHandle, label) {
   return allocGpu(getGpu(encHandle).finish(label ? { label } : undefined));
-}
-
-// Shared encoder calls for RenderPass, ComputePass, and RenderBundleEncoder.
-export function gpuPassSetPipeline(passHandle, pipelineHandle) {
-  getGpu(passHandle).setPipeline(getGpu(pipelineHandle));
 }
 
 let replayDynOffsets = new Uint32Array(16);
@@ -845,147 +814,6 @@ function ensureReplayDynOffsets(count) {
   while (next < count) next *= 2;
   replayDynOffsets = new Uint32Array(next);
   return replayDynOffsets;
-}
-
-export function gpuPassSetBindGroup(passHandle, index, bgHandle, dynamicOffsets) {
-  const pass = getGpu(passHandle);
-  const bg = getGpu(bgHandle);
-  if (!dynamicOffsets) {
-    pass.setBindGroup(index, bg);
-    return;
-  }
-  if (typeof dynamicOffsets._unsafe_create_view === "function" || dynamicOffsets instanceof Uint8Array) {
-    const view = asByteView(dynamicOffsets);
-    const count = view.byteLength >>> 2;
-    if (count === 0) {
-      pass.setBindGroup(index, bg);
-    } else if ((view.byteOffset & 3) === 0 && view.buffer instanceof ArrayBuffer) {
-      pass.setBindGroup(index, bg, new Uint32Array(view.buffer, view.byteOffset, count));
-    } else {
-      const dst = ensureReplayDynOffsets(count);
-      const dv = new DataView(view.buffer, view.byteOffset, view.byteLength);
-      for (let i = 0; i < count; i++) dst[i] = dv.getUint32(i * 4, true);
-      pass.setBindGroup(index, bg, dst.subarray(0, count));
-    }
-    return;
-  }
-  if (dynamicOffsets.length > 0) {
-    pass.setBindGroup(index, bg, new Uint32Array(dynamicOffsets));
-  } else {
-    pass.setBindGroup(index, bg);
-  }
-}
-
-export function gpuPassSetVertexBuffer(passHandle, slot, bufHandle, offset, size) {
-  const pass = getGpu(passHandle);
-  if (size < 0) pass.setVertexBuffer(slot, getGpu(bufHandle), offset);
-  else pass.setVertexBuffer(slot, getGpu(bufHandle), offset, size);
-}
-
-export function gpuPassSetIndexBuffer(passHandle, bufHandle, format, offset, size) {
-  const pass = getGpu(passHandle);
-  if (size < 0) pass.setIndexBuffer(getGpu(bufHandle), format, offset);
-  else pass.setIndexBuffer(getGpu(bufHandle), format, offset, size);
-}
-
-export function gpuRpSetViewport(passHandle, x, y, w, h, minD, maxD) {
-  getGpu(passHandle).setViewport(x, y, w, h, minD, maxD);
-}
-
-export function gpuRpSetScissorRect(passHandle, x, y, w, h) {
-  getGpu(passHandle).setScissorRect(x, y, w, h);
-}
-
-export function gpuRpSetBlendConstant(passHandle, r, g, b, a) {
-  getGpu(passHandle).setBlendConstant({ r, g, b, a });
-}
-
-export function gpuRpSetStencilReference(passHandle, reference) {
-  getGpu(passHandle).setStencilReference(reference >>> 0);
-}
-
-export function gpuPassDraw(passHandle, vertexCount, instanceCount, firstVertex, firstInstance) {
-  getGpu(passHandle).draw(vertexCount >>> 0, instanceCount >>> 0, firstVertex >>> 0, firstInstance >>> 0);
-}
-
-export function gpuPassDrawIndexed(passHandle, indexCount, instanceCount, firstIndex, baseVertex, firstInstance) {
-  getGpu(passHandle).drawIndexed(
-    indexCount >>> 0,
-    instanceCount >>> 0,
-    firstIndex >>> 0,
-    baseVertex | 0,
-    firstInstance >>> 0,
-  );
-}
-
-export function gpuRpDrawIndirect(passHandle, bufHandle, offset) {
-  getGpu(passHandle).drawIndirect(getGpu(bufHandle), offset);
-}
-
-export function gpuRpDrawIndexedIndirect(passHandle, bufHandle, offset) {
-  getGpu(passHandle).drawIndexedIndirect(getGpu(bufHandle), offset);
-}
-
-export function gpuRpMultiDrawIndirect(passHandle, bufHandle, offset, maxCount, countBufHandle, countOffset) {
-  const pass = getGpu(passHandle);
-  const buf = getGpu(bufHandle);
-  if (typeof pass.multiDrawIndirect === "function") {
-    if (countBufHandle) {
-      pass.multiDrawIndirect(buf, offset, maxCount >>> 0, getGpu(countBufHandle), countOffset);
-    } else {
-      pass.multiDrawIndirect(buf, offset, maxCount >>> 0);
-    }
-    return;
-  }
-  if (countBufHandle) {
-    throw new Error("multiDrawIndirect with a drawCountBuffer is not supported by this browser WebGPU implementation.");
-  }
-  for (let i = 0; i < (maxCount >>> 0); i++) {
-    pass.drawIndirect(buf, offset + i * 16);
-  }
-}
-
-export function gpuRpMultiDrawIndexedIndirect(passHandle, bufHandle, offset, maxCount, countBufHandle, countOffset) {
-  const pass = getGpu(passHandle);
-  const buf = getGpu(bufHandle);
-  if (typeof pass.multiDrawIndexedIndirect === "function") {
-    if (countBufHandle) {
-      pass.multiDrawIndexedIndirect(buf, offset, maxCount >>> 0, getGpu(countBufHandle), countOffset);
-    } else {
-      pass.multiDrawIndexedIndirect(buf, offset, maxCount >>> 0);
-    }
-    return;
-  }
-  if (countBufHandle) {
-    throw new Error("multiDrawIndexedIndirect with a drawCountBuffer is not supported by this browser WebGPU implementation.");
-  }
-  for (let i = 0; i < (maxCount >>> 0); i++) {
-    pass.drawIndexedIndirect(buf, offset + i * 20);
-  }
-}
-
-export function gpuRpExecuteBundles(passHandle, bundleHandles) {
-  getGpu(passHandle).executeBundles(Array.from(bundleHandles, (h) => getGpu(h)));
-}
-
-export function gpuRpBeginOcclusionQuery(passHandle, queryIndex) {
-  getGpu(passHandle).beginOcclusionQuery(queryIndex >>> 0);
-}
-
-export function gpuRpEndOcclusionQuery(passHandle) {
-  getGpu(passHandle).endOcclusionQuery();
-}
-
-export function gpuCpDispatch(passHandle, x, y, z) {
-  getGpu(passHandle).dispatchWorkgroups(x >>> 0, y >>> 0, z >>> 0);
-}
-
-export function gpuCpDispatchIndirect(passHandle, bufHandle, offset) {
-  getGpu(passHandle).dispatchWorkgroupsIndirect(getGpu(bufHandle), offset);
-}
-
-export function gpuPassEnd(passHandle) {
-  getGpu(passHandle).end();
 }
 
 function replayMultiDraw(pass, isIndexed, bufHandle, offset, maxCount, countBufHandle, countOffset) {
@@ -2870,11 +2698,6 @@ export async function textInit(wasmUrl) {
   }
   const bytes = new Uint8Array(await resp.arrayBuffer());
   return await textInitBytes(bytes);
-}
-
-export function textVersion() {
-  const x = requireTextExports();
-  return readCString(x.memory, x.itx_version());
 }
 
 function allocTextSlot(table) {

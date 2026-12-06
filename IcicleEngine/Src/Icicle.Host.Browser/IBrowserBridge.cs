@@ -79,37 +79,7 @@ public interface IBrowserBridge
     int GpuRbeFinish(int rbeHandle, string label);
 
     int GpuDeviceCreateCommandEncoder(int deviceHandle, string label);
-    void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size);
-    void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson);
-    void GpuEncoderCopyTextureToBuffer(int encoderHandle, string descriptorJson);
-    void GpuEncoderCopyTextureToTexture(int encoderHandle, string descriptorJson);
-    void GpuEncoderClearBuffer(int encoderHandle, int bufferHandle, double offset, double size);
-    void GpuEncoderResolveQuerySet(int encoderHandle, int querySetHandle, int firstQuery, int queryCount, int destination, double destinationOffset);
-    void GpuEncoderPushDebugGroup(int encoderHandle, string label);
-    void GpuEncoderPopDebugGroup(int encoderHandle);
-    void GpuEncoderInsertDebugMarker(int encoderHandle, string label);
     int GpuEncoderFinish(int encoderHandle, string label);
-
-    void GpuPassSetPipeline(int passHandle, int pipelineHandle);
-    void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, ReadOnlySpan<uint> dynamicOffsets);
-    void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size);
-    void GpuPassSetIndexBuffer(int passHandle, int bufferHandle, string format, double offset, double size);
-    void GpuRpSetViewport(int passHandle, float x, float y, float width, float height, float minDepth, float maxDepth);
-    void GpuRpSetScissorRect(int passHandle, int x, int y, int width, int height);
-    void GpuRpSetBlendConstant(int passHandle, double r, double g, double b, double a);
-    void GpuRpSetStencilReference(int passHandle, int reference);
-    void GpuPassDraw(int passHandle, int vertexCount, int instanceCount, int firstVertex, int firstInstance);
-    void GpuPassDrawIndexed(int passHandle, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance);
-    void GpuRpDrawIndirect(int passHandle, int bufferHandle, double offset);
-    void GpuRpDrawIndexedIndirect(int passHandle, int bufferHandle, double offset);
-    void GpuRpMultiDrawIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset);
-    void GpuRpMultiDrawIndexedIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset);
-    void GpuRpExecuteBundles(int passHandle, int[] bundleHandles);
-    void GpuRpBeginOcclusionQuery(int passHandle, int queryIndex);
-    void GpuRpEndOcclusionQuery(int passHandle);
-    void GpuCpDispatch(int passHandle, int x, int y, int z);
-    void GpuCpDispatchIndirect(int passHandle, int bufferHandle, double offset);
-    void GpuPassEnd(int passHandle);
 
     void GpuReplayCommands(ReadOnlySpan<byte> commands);
 
@@ -198,7 +168,6 @@ public interface IBrowserBridge
 
     Task<BrowserTextInitResult> TextInitAsync(string wasmUrl);
     Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes);
-    string TextVersion();
     int TextLoadFace(ReadOnlySpan<byte> bytes, int index, int hinting);
     void TextUnloadFace(int face) { }
     int TextGetInstance(int face, float wght, float opsz);

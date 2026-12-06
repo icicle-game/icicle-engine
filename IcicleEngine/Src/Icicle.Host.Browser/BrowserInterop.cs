@@ -168,95 +168,8 @@ public static partial class BrowserInterop
     [JSImport("gpuDeviceCreateCommandEncoder", ModuleName)]
     public static partial int GpuDeviceCreateCommandEncoder(int deviceHandle, string label);
 
-    [JSImport("gpuEncoderCopyBufferToBuffer", ModuleName)]
-    public static partial void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size);
-
-    [JSImport("gpuEncoderCopyBufferToTexture", ModuleName)]
-    public static partial void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson);
-
-    [JSImport("gpuEncoderCopyTextureToBuffer", ModuleName)]
-    public static partial void GpuEncoderCopyTextureToBuffer(int encoderHandle, string descriptorJson);
-
-    [JSImport("gpuEncoderCopyTextureToTexture", ModuleName)]
-    public static partial void GpuEncoderCopyTextureToTexture(int encoderHandle, string descriptorJson);
-
-    [JSImport("gpuEncoderClearBuffer", ModuleName)]
-    public static partial void GpuEncoderClearBuffer(int encoderHandle, int bufferHandle, double offset, double size);
-
-    [JSImport("gpuEncoderResolveQuerySet", ModuleName)]
-    public static partial void GpuEncoderResolveQuerySet(int encoderHandle, int querySetHandle, int firstQuery, int queryCount, int destination, double destinationOffset);
-
-    [JSImport("gpuEncoderPushDebugGroup", ModuleName)]
-    public static partial void GpuEncoderPushDebugGroup(int encoderHandle, string label);
-
-    [JSImport("gpuEncoderPopDebugGroup", ModuleName)]
-    public static partial void GpuEncoderPopDebugGroup(int encoderHandle);
-
-    [JSImport("gpuEncoderInsertDebugMarker", ModuleName)]
-    public static partial void GpuEncoderInsertDebugMarker(int encoderHandle, string label);
-
     [JSImport("gpuEncoderFinish", ModuleName)]
     public static partial int GpuEncoderFinish(int encoderHandle, string label);
-
-    [JSImport("gpuPassSetPipeline", ModuleName)]
-    public static partial void GpuPassSetPipeline(int passHandle, int pipelineHandle);
-
-    [JSImport("gpuPassSetBindGroup", ModuleName)]
-    public static partial void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, [JSMarshalAs<JSType.MemoryView>] Span<byte> dynamicOffsets);
-
-    [JSImport("gpuPassSetVertexBuffer", ModuleName)]
-    public static partial void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size);
-
-    [JSImport("gpuPassSetIndexBuffer", ModuleName)]
-    public static partial void GpuPassSetIndexBuffer(int passHandle, int bufferHandle, string format, double offset, double size);
-
-    [JSImport("gpuRpSetViewport", ModuleName)]
-    public static partial void GpuRpSetViewport(int passHandle, float x, float y, float width, float height, float minDepth, float maxDepth);
-
-    [JSImport("gpuRpSetScissorRect", ModuleName)]
-    public static partial void GpuRpSetScissorRect(int passHandle, int x, int y, int width, int height);
-
-    [JSImport("gpuRpSetBlendConstant", ModuleName)]
-    public static partial void GpuRpSetBlendConstant(int passHandle, double r, double g, double b, double a);
-
-    [JSImport("gpuRpSetStencilReference", ModuleName)]
-    public static partial void GpuRpSetStencilReference(int passHandle, int reference);
-
-    [JSImport("gpuPassDraw", ModuleName)]
-    public static partial void GpuPassDraw(int passHandle, int vertexCount, int instanceCount, int firstVertex, int firstInstance);
-
-    [JSImport("gpuPassDrawIndexed", ModuleName)]
-    public static partial void GpuPassDrawIndexed(int passHandle, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance);
-
-    [JSImport("gpuRpDrawIndirect", ModuleName)]
-    public static partial void GpuRpDrawIndirect(int passHandle, int bufferHandle, double offset);
-
-    [JSImport("gpuRpDrawIndexedIndirect", ModuleName)]
-    public static partial void GpuRpDrawIndexedIndirect(int passHandle, int bufferHandle, double offset);
-
-    [JSImport("gpuRpMultiDrawIndirect", ModuleName)]
-    public static partial void GpuRpMultiDrawIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset);
-
-    [JSImport("gpuRpMultiDrawIndexedIndirect", ModuleName)]
-    public static partial void GpuRpMultiDrawIndexedIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset);
-
-    [JSImport("gpuRpExecuteBundles", ModuleName)]
-    public static partial void GpuRpExecuteBundles(int passHandle, int[] bundleHandles);
-
-    [JSImport("gpuRpBeginOcclusionQuery", ModuleName)]
-    public static partial void GpuRpBeginOcclusionQuery(int passHandle, int queryIndex);
-
-    [JSImport("gpuRpEndOcclusionQuery", ModuleName)]
-    public static partial void GpuRpEndOcclusionQuery(int passHandle);
-
-    [JSImport("gpuCpDispatch", ModuleName)]
-    public static partial void GpuCpDispatch(int passHandle, int x, int y, int z);
-
-    [JSImport("gpuCpDispatchIndirect", ModuleName)]
-    public static partial void GpuCpDispatchIndirect(int passHandle, int bufferHandle, double offset);
-
-    [JSImport("gpuPassEnd", ModuleName)]
-    public static partial void GpuPassEnd(int passHandle);
 
     [JSImport("gpuReplayCommands", ModuleName)]
     public static partial void GpuReplayCommands([JSMarshalAs<JSType.MemoryView>] Span<byte> commands);
@@ -428,9 +341,6 @@ public static partial class BrowserInterop
 
     [JSImport("textInitBytes", ModuleName)]
     public static partial Task<string> TextInitBytesAsync(byte[] wasmBytes);
-
-    [JSImport("textVersion", ModuleName)]
-    public static partial string TextVersion();
 
     [JSImport("textLoadFace", ModuleName)]
     public static partial int TextLoadFace([JSMarshalAs<JSType.MemoryView>] Span<byte> bytes, int index, int hinting);
@@ -627,64 +537,8 @@ public static partial class BrowserInterop
 
         public int GpuDeviceCreateCommandEncoder(int deviceHandle, string label) =>
             BrowserInterop.GpuDeviceCreateCommandEncoder(deviceHandle, label);
-        public void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size) =>
-            BrowserInterop.GpuEncoderCopyBufferToBuffer(encoderHandle, src, srcOffset, dst, dstOffset, size);
-        public void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson) =>
-            BrowserInterop.GpuEncoderCopyBufferToTexture(encoderHandle, descriptorJson);
-        public void GpuEncoderCopyTextureToBuffer(int encoderHandle, string descriptorJson) =>
-            BrowserInterop.GpuEncoderCopyTextureToBuffer(encoderHandle, descriptorJson);
-        public void GpuEncoderCopyTextureToTexture(int encoderHandle, string descriptorJson) =>
-            BrowserInterop.GpuEncoderCopyTextureToTexture(encoderHandle, descriptorJson);
-        public void GpuEncoderClearBuffer(int encoderHandle, int bufferHandle, double offset, double size) =>
-            BrowserInterop.GpuEncoderClearBuffer(encoderHandle, bufferHandle, offset, size);
-        public void GpuEncoderResolveQuerySet(int encoderHandle, int querySetHandle, int firstQuery, int queryCount, int destination, double destinationOffset) =>
-            BrowserInterop.GpuEncoderResolveQuerySet(encoderHandle, querySetHandle, firstQuery, queryCount, destination, destinationOffset);
-        public void GpuEncoderPushDebugGroup(int encoderHandle, string label) =>
-            BrowserInterop.GpuEncoderPushDebugGroup(encoderHandle, label);
-        public void GpuEncoderPopDebugGroup(int encoderHandle) => BrowserInterop.GpuEncoderPopDebugGroup(encoderHandle);
-        public void GpuEncoderInsertDebugMarker(int encoderHandle, string label) =>
-            BrowserInterop.GpuEncoderInsertDebugMarker(encoderHandle, label);
         public int GpuEncoderFinish(int encoderHandle, string label) =>
             BrowserInterop.GpuEncoderFinish(encoderHandle, label);
-
-        public void GpuPassSetPipeline(int passHandle, int pipelineHandle) =>
-            BrowserInterop.GpuPassSetPipeline(passHandle, pipelineHandle);
-        public void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, ReadOnlySpan<uint> dynamicOffsets) =>
-            BrowserInterop.GpuPassSetBindGroup(passHandle, index, bindGroupHandle, AsReadOnlyView(MemoryMarshal.AsBytes(dynamicOffsets)));
-        public void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size) =>
-            BrowserInterop.GpuPassSetVertexBuffer(passHandle, slot, bufferHandle, offset, size);
-        public void GpuPassSetIndexBuffer(int passHandle, int bufferHandle, string format, double offset, double size) =>
-            BrowserInterop.GpuPassSetIndexBuffer(passHandle, bufferHandle, format, offset, size);
-        public void GpuRpSetViewport(int passHandle, float x, float y, float width, float height, float minDepth, float maxDepth) =>
-            BrowserInterop.GpuRpSetViewport(passHandle, x, y, width, height, minDepth, maxDepth);
-        public void GpuRpSetScissorRect(int passHandle, int x, int y, int width, int height) =>
-            BrowserInterop.GpuRpSetScissorRect(passHandle, x, y, width, height);
-        public void GpuRpSetBlendConstant(int passHandle, double r, double g, double b, double a) =>
-            BrowserInterop.GpuRpSetBlendConstant(passHandle, r, g, b, a);
-        public void GpuRpSetStencilReference(int passHandle, int reference) =>
-            BrowserInterop.GpuRpSetStencilReference(passHandle, reference);
-        public void GpuPassDraw(int passHandle, int vertexCount, int instanceCount, int firstVertex, int firstInstance) =>
-            BrowserInterop.GpuPassDraw(passHandle, vertexCount, instanceCount, firstVertex, firstInstance);
-        public void GpuPassDrawIndexed(int passHandle, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance) =>
-            BrowserInterop.GpuPassDrawIndexed(passHandle, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
-        public void GpuRpDrawIndirect(int passHandle, int bufferHandle, double offset) =>
-            BrowserInterop.GpuRpDrawIndirect(passHandle, bufferHandle, offset);
-        public void GpuRpDrawIndexedIndirect(int passHandle, int bufferHandle, double offset) =>
-            BrowserInterop.GpuRpDrawIndexedIndirect(passHandle, bufferHandle, offset);
-        public void GpuRpMultiDrawIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset) =>
-            BrowserInterop.GpuRpMultiDrawIndirect(passHandle, bufferHandle, offset, maxCount, countBufferHandle, countOffset);
-        public void GpuRpMultiDrawIndexedIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset) =>
-            BrowserInterop.GpuRpMultiDrawIndexedIndirect(passHandle, bufferHandle, offset, maxCount, countBufferHandle, countOffset);
-        public void GpuRpExecuteBundles(int passHandle, int[] bundleHandles) =>
-            BrowserInterop.GpuRpExecuteBundles(passHandle, bundleHandles);
-        public void GpuRpBeginOcclusionQuery(int passHandle, int queryIndex) =>
-            BrowserInterop.GpuRpBeginOcclusionQuery(passHandle, queryIndex);
-        public void GpuRpEndOcclusionQuery(int passHandle) => BrowserInterop.GpuRpEndOcclusionQuery(passHandle);
-        public void GpuCpDispatch(int passHandle, int x, int y, int z) =>
-            BrowserInterop.GpuCpDispatch(passHandle, x, y, z);
-        public void GpuCpDispatchIndirect(int passHandle, int bufferHandle, double offset) =>
-            BrowserInterop.GpuCpDispatchIndirect(passHandle, bufferHandle, offset);
-        public void GpuPassEnd(int passHandle) => BrowserInterop.GpuPassEnd(passHandle);
 
         public void GpuReplayCommands(ReadOnlySpan<byte> commands) =>
             BrowserInterop.GpuReplayCommands(AsReadOnlyView(commands));
@@ -802,7 +656,6 @@ public static partial class BrowserInterop
             ParseTextInit(await BrowserInterop.TextInitAsync(wasmUrl).ConfigureAwait(false));
         public async Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes) =>
             ParseTextInit(await BrowserInterop.TextInitBytesAsync(wasmBytes).ConfigureAwait(false));
-        public string TextVersion() => BrowserInterop.TextVersion();
         public int TextLoadFace(ReadOnlySpan<byte> bytes, int index, int hinting) =>
             BrowserInterop.TextLoadFace(AsReadOnlyView(bytes), index, hinting);
         public void TextUnloadFace(int face) => _ = BrowserInterop.TextFaceUnload(face);

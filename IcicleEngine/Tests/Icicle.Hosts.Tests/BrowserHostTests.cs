@@ -1856,37 +1856,7 @@ public sealed class BrowserHostTests
         public int GpuRbeFinish(int rbeHandle, string label) => _nextHandle++;
 
         public int GpuDeviceCreateCommandEncoder(int deviceHandle, string label) => _nextHandle++;
-        public void GpuEncoderCopyBufferToBuffer(int encoderHandle, int src, double srcOffset, int dst, double dstOffset, double size) { }
-        public void GpuEncoderCopyBufferToTexture(int encoderHandle, string descriptorJson) { }
-        public void GpuEncoderCopyTextureToBuffer(int encoderHandle, string descriptorJson) { }
-        public void GpuEncoderCopyTextureToTexture(int encoderHandle, string descriptorJson) { }
-        public void GpuEncoderClearBuffer(int encoderHandle, int bufferHandle, double offset, double size) { }
-        public void GpuEncoderResolveQuerySet(int encoderHandle, int querySetHandle, int firstQuery, int queryCount, int destination, double destinationOffset) { }
-        public void GpuEncoderPushDebugGroup(int encoderHandle, string label) { }
-        public void GpuEncoderPopDebugGroup(int encoderHandle) { }
-        public void GpuEncoderInsertDebugMarker(int encoderHandle, string label) { }
         public int GpuEncoderFinish(int encoderHandle, string label) => _nextHandle++;
-
-        public void GpuPassSetPipeline(int passHandle, int pipelineHandle) { }
-        public void GpuPassSetBindGroup(int passHandle, int index, int bindGroupHandle, ReadOnlySpan<uint> dynamicOffsets) { }
-        public void GpuPassSetVertexBuffer(int passHandle, int slot, int bufferHandle, double offset, double size) { }
-        public void GpuPassSetIndexBuffer(int passHandle, int bufferHandle, string format, double offset, double size) { }
-        public void GpuRpSetViewport(int passHandle, float x, float y, float width, float height, float minDepth, float maxDepth) { }
-        public void GpuRpSetScissorRect(int passHandle, int x, int y, int width, int height) { }
-        public void GpuRpSetBlendConstant(int passHandle, double r, double g, double b, double a) { }
-        public void GpuRpSetStencilReference(int passHandle, int reference) { }
-        public void GpuPassDraw(int passHandle, int vertexCount, int instanceCount, int firstVertex, int firstInstance) { }
-        public void GpuPassDrawIndexed(int passHandle, int indexCount, int instanceCount, int firstIndex, int baseVertex, int firstInstance) { }
-        public void GpuRpDrawIndirect(int passHandle, int bufferHandle, double offset) { }
-        public void GpuRpDrawIndexedIndirect(int passHandle, int bufferHandle, double offset) { }
-        public void GpuRpMultiDrawIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset) { }
-        public void GpuRpMultiDrawIndexedIndirect(int passHandle, int bufferHandle, double offset, int maxCount, int countBufferHandle, double countOffset) { }
-        public void GpuRpExecuteBundles(int passHandle, int[] bundleHandles) { }
-        public void GpuRpBeginOcclusionQuery(int passHandle, int queryIndex) { }
-        public void GpuRpEndOcclusionQuery(int passHandle) { }
-        public void GpuCpDispatch(int passHandle, int x, int y, int z) { }
-        public void GpuCpDispatchIndirect(int passHandle, int bufferHandle, double offset) { }
-        public void GpuPassEnd(int passHandle) { }
 
         public List<int[]> ReleasedAtReplay { get; } = [];
         public void GpuReplayCommands(ReadOnlySpan<byte> commands)
@@ -2051,7 +2021,6 @@ public sealed class BrowserHostTests
             Task.FromResult(new BrowserTextInitResult("freetype 2.15.0; harfbuzz 15.1.0", "deadbeef"));
         public Task<BrowserTextInitResult> TextInitBytesAsync(byte[] wasmBytes) =>
             Task.FromResult(new BrowserTextInitResult("freetype 2.15.0; harfbuzz 15.1.0", "deadbeef"));
-        public string TextVersion() => "freetype 2.15.0; harfbuzz 15.1.0";
         public int TextLoadFace(ReadOnlySpan<byte> bytes, int index, int hinting) => _nextFace++;
         public int TextGetInstance(int face, float wght, float opsz) => face;
         public int[] TextShape(int inst, ReadOnlySpan<char> text, string features, int script, string lang)
