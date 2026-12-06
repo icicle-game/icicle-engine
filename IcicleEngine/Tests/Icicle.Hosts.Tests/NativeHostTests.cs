@@ -15,6 +15,35 @@ public sealed class NativeHostTests : IDisposable
 {
     private readonly string _tempRoot;
 
+    [Fact]
+    public void NativeGpuDevice_Dispose_FreesDeviceCallbackHandle()
+    {
+        var state = DisposeDeviceOwningCallbackHandle();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Assert.False(state.IsAlive, "Disposed device left its callback state rooted by a GCHandle.");
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference DisposeDeviceOwningCallbackHandle()
+    {
+        var state = new Icicle.WebGpu.Native.DeviceCallbackState();
+        var device = new Icicle.WebGpu.Native.NativeGpuDevice(
+            handle: 0,
+            adapterHandle: 0,
+            callbackState: state,
+            callbackGcHandle: GCHandle.Alloc(state),
+            queueHandle: 0,
+            timestampPeriod: 1.0,
+            features: [],
+            limits: new GpuLimits(),
+            info: new GpuAdapterInfo(),
+            label: "callback-handle-test");
+        device.Dispose();
+        return new WeakReference(state);
+    }
+
     public NativeHostTests()
     {
         _tempRoot = Path.Combine(Path.GetTempPath(), $"icicle-native-test-{Guid.NewGuid():N}");

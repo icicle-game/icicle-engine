@@ -177,18 +177,6 @@ internal static unsafe partial class NativeBindings
     internal static partial nint wgpuTextureCreateView(nint texture, WgpuTextureViewDescriptor* descriptor);
 
     [LibraryImport(LibraryName)]
-    internal static partial uint wgpuTextureGetWidth(nint texture);
-
-    [LibraryImport(LibraryName)]
-    internal static partial uint wgpuTextureGetHeight(nint texture);
-
-    [LibraryImport(LibraryName)]
-    internal static partial uint wgpuTextureGetFormat(nint texture);
-
-    [LibraryImport(LibraryName)]
-    internal static partial ulong wgpuTextureGetUsage(nint texture);
-
-    [LibraryImport(LibraryName)]
     internal static partial ulong wgpuTextureGetNativeVulkanImage(nint texture);
 
     [LibraryImport(LibraryName)]

@@ -672,6 +672,7 @@ public sealed class DesktopThreadAffinityTests
             NextPoll = new([], [], [], []);
             return next;
         }
+        public void WaitEvents(double timeoutSeconds) => Record("WaitEvents");
         public bool SetImeState(string windowId, HostImeState? state) { Record("SetImeState"); return true; }
         public bool SetCursor(string windowId, string cursor) { Record("SetCursor"); return true; }
         public bool SetPointerLock(string windowId, bool locked) { Record("SetPointerLock"); return true; }

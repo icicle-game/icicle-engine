@@ -702,6 +702,7 @@ public sealed class CliCommandsTests : IDisposable
         public bool SetImeState(string windowId, HostImeState? state) => false;
         public bool SetCursor(string windowId, string cursor) => false;
         public bool SetPointerLock(string windowId, bool locked) => false;
+        public void WaitEvents(double timeoutSeconds) { }
         public uint PollGamepads(Span<int> outIds, Span<uint> outButtons, Span<float> outAxes) => 0u;
         public ulong CreateUpscalerContext(UpscalerContextCreateRequest request) => 1UL;
         public UpscalerEvaluateResult EvaluateUpscaler(ulong contextId, UpscalerEvaluateRequest request) => new(true, true, string.Empty);

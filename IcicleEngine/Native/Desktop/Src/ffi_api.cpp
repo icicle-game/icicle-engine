@@ -789,6 +789,16 @@ ICICLE_API int32_t icicle_desktop_poll_events_bin(
   }
 }
 
+ICICLE_API void icicle_desktop_wait_events(double timeoutSeconds) {
+  try {
+    waitDesktopEvents(timeoutSeconds);
+  } catch (const std::exception& ex) {
+    setErrNoexcept(ex.what());
+  } catch (...) {
+    setErrNoexcept("Unexpected native exception.");
+  }
+}
+
 ICICLE_API int32_t icicle_desktop_set_ime_state(
     const char* windowId,
     int32_t active,

@@ -55,11 +55,11 @@ public sealed class DesktopAndTransportTests : IDisposable
     }
 
     [Fact]
-    public void DesktopNativeAddon_ExportsAll36SymbolsAndRemovesLegacyExports()
+    public void DesktopNativeAddon_ExportsAll37SymbolsAndRemovesLegacyExports()
     {
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(36, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(37, DesktopNativeBindings.ExportedSymbols.Count);
 
         foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
             Assert.True(NativeLibrary.TryGetExport(handle, symbol, out var addr) && addr != 0, $"Missing export: {symbol}");

@@ -879,6 +879,7 @@ public sealed class NativeGpuDevice : INativeGpuDevice
     private nint _adapterHandle;
     private GCHandle _callbackGcHandle;
     private int _callbackRefs = 1;
+    private bool _ownerRefReleased;
     private bool _destroyed;
     private bool _disposed;
     private bool _timerArmed;
@@ -1869,7 +1870,8 @@ public sealed class NativeGpuDevice : INativeGpuDevice
         bool hadOwnerRef;
         lock (_pollLock)
         {
-            hadOwnerRef = !_disposed;
+            hadOwnerRef = !_ownerRefReleased;
+            _ownerRefReleased = true;
             _disposed = true;
             _timerArmed = false;
             dev = _handle;
@@ -3397,6 +3399,7 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
     private NativeGpuDevice? _device;
     private GpuCanvasConfiguration? _config;
     private NativeGpuTexture? _currentTexture;
+    private GpuTextureDescriptor? _frameDescriptor;
 
     public uint Width { get; private set; }
     public uint Height { get; private set; }
@@ -3487,6 +3490,14 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
         _configured = true;
         _needsReconfigure = false;
         ApplySurfaceConfig(surf);
+        // Every acquired frame texture has the configured size, format and (capability-masked) usage.
+        _frameDescriptor = new GpuTextureDescriptor
+        {
+            Label = "surface-current-texture",
+            Size = new GpuExtent3D(configuration.Width, configuration.Height, 1),
+            Format = configuration.Format,
+            Usage = (GpuTextureUsage)usage,
+        };
 
         _device = dev;
         Width = configuration.Width;
@@ -3585,13 +3596,7 @@ public sealed unsafe class NativeCanvasContext : IGpuCanvasContext
 
         var tex = new NativeGpuTexture(
             _currentTexHandle,
-            new GpuTextureDescriptor
-            {
-                Label = "surface-current-texture",
-                Size = new GpuExtent3D(wgpuTextureGetWidth(_currentTexHandle), wgpuTextureGetHeight(_currentTexHandle), 1),
-                Format = FromTextureFormat(wgpuTextureGetFormat(_currentTexHandle)),
-                Usage = (GpuTextureUsage)wgpuTextureGetUsage(_currentTexHandle),
-            },
+            _frameDescriptor!,
             owned: false,
             ephemeralViews: _frameViews);
         _currentTexture = tex;

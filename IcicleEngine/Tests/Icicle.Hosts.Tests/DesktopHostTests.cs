@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using Icicle.Core;
@@ -62,12 +63,25 @@ public sealed class DesktopHostTests
             HardwareDetails: string.Empty);
 
     [Fact]
-    public void NativeAddon_ExportsAll36Symbols_VersionVulkanAndUpscalers()
+    public void NativeAddon_WaitEvents_WaitsOutTheTimeoutWithoutAnEventSource()
+    {
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        using var win = DesktopWindow.Create(addon, new DesktopWindowOptions { Width = 64, Height = 64, Headless = true });
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        addon.WaitEvents(0.05);
+        Assert.InRange(sw.ElapsedMilliseconds, 40, 2000);
+    }
+
+    [Fact]
+    public void NativeAddon_ExportsAll37Symbols_VersionVulkanAndUpscalers()
     {
         Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
         var handle = DesktopNativeBindings.EnsureLoaded();
         Assert.NotEqual(nint.Zero, handle);
-        Assert.Equal(36, DesktopNativeBindings.ExportedSymbols.Count);
+        Assert.Equal(37, DesktopNativeBindings.ExportedSymbols.Count);
 
         var missing = new List<string>();
         foreach (var symbol in DesktopNativeBindings.ExportedSymbols)
@@ -418,6 +432,23 @@ public sealed class DesktopHostTests
         fakeAddon.NextPoll = new PollEventsResult([], [new WindowResizedEvent("main", 0, 0, 0, 0, 1.0)], [], []);
         _ = win.Input.Drain();
         Assert.Equal(1, fakeSurface.UnconfigureCount);
+    }
+
+    [Fact]
+    public void DesktopWindow_Drain_SteadyGamepadAllocatesNothing()
+    {
+        var fakeAddon = new FakeDesktopAddon { GamepadCount = 1 };
+        fakeAddon.GamepadButtons[0] = (uint)GamepadButton.A;
+        fakeAddon.GamepadAxes[0] = 0.5f;
+        using var win = DesktopWindow.Create(fakeAddon, new DesktopWindowOptions { Width = 100, Height = 100, Headless = true });
+        Assert.Single(win.Input.Drain().OfType<GamepadInputEvent>());
+        for (var i = 0; i < 10; i++) Assert.Empty(win.Input.Drain());
+
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 1000; i++) win.Input.Drain();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.True(allocated < 1024, $"1000 steady gamepad polls allocated {allocated} bytes.");
     }
 
     [Fact]
@@ -817,6 +848,35 @@ public sealed class DesktopHostTests
         Assert.True(noRenderResult.Ok);
     }
 
+    [Fact]
+    public async Task DesktopDriver_MinimizedWindow_WaitsOnWindowEventsInsteadOfSpinning()
+    {
+        var addon = new FakeDesktopAddon { Minimized = true };
+        using var stop = new CancellationTokenSource();
+        var ticks = 0;
+        var counter = new PluginDefinition(
+            "test.minimized",
+            build: (app, _) => app.AddSystems(CoreSchedules.Update, [SystemDefinition.Define("test.minimized.tick", _ =>
+            {
+                if (Interlocked.Increment(ref ticks) == 1) stop.CancelAfter(300);
+            })]));
+
+        await DesktopDriver.RunAsync(new RunDesktopAppOptions
+        {
+            Host = new DesktopAppHostOptions
+            {
+                Addon = addon,
+                App = new AppLaunchInputs { GamePlugin = counter, GpuAdapter = GpuAdapterPreference.Software },
+                Window = new DesktopWindowOptions { Title = "Minimized Test", Width = 320, Height = 200, Headless = true },
+                Upscaler = "auto",
+                WatchCode = false,
+            },
+        }, stop.Token);
+
+        Assert.True(ticks <= 10, $"Expected the minimized loop to block on window events, but it ticked {ticks} times in 300 ms.");
+        Assert.NotEmpty(addon.WaitTimeouts);
+    }
+
     private sealed class FakeDesktopAddon : IDesktopNativeAddon
     {
         public PollEventsResult NextPoll { get; set; } = new([], [], [], []);
@@ -826,6 +886,8 @@ public sealed class DesktopHostTests
         public float[] GamepadAxes { get; } = new float[24];
         public UpscalerProbeReport UpscalerReport { get; set; } = new("linux", null, []);
         public int DestroyedUpscalerContexts { get; private set; }
+        public bool Minimized { get; set; }
+        public ConcurrentQueue<double> WaitTimeouts { get; } = new();
 
         public void SetEnv(string name, string? value) { }
         public void SyncUpscalerEnv(IReadOnlyDictionary<string, string?>? env = null) { }
@@ -835,7 +897,7 @@ public sealed class DesktopHostTests
         public VulkanProbeResult ProbeVulkan() => new(true, "libvulkan.so.1", "", []);
         public UpscalerProbeReport ProbeUpscalers() => UpscalerReport;
         public CreatedWindowInfo CreateWindow(string id, string title, int width, int height, bool decorated, bool hidden) =>
-            new(id, 1, width, height, width, height, 1.0, new NativeWindowHandleInfo("x11", "0x10", "0x20", ""));
+            new(id, 1, width, height, Minimized ? 0 : width, Minimized ? 0 : height, 1.0, new NativeWindowHandleInfo("x11", "0x10", "0x20", ""));
         public bool DestroyWindow(string windowId) => true;
         public WindowMetricsInfo GetWindowMetrics(string windowId) => Metrics;
         public bool SetWindowSize(string windowId, int width, int height) => true;
@@ -847,11 +909,17 @@ public sealed class DesktopHostTests
         public bool StartWindowDrag(string windowId, string mode) => true;
         public string GetClipboardText(string windowId) => string.Empty;
         public bool SetClipboardText(string windowId, string text) => true;
+        private static readonly PollEventsResult EmptyPoll = new([], [], [], []);
         public PollEventsResult PollEvents()
         {
             var r = NextPoll;
-            NextPoll = new([], [], [], []);
+            NextPoll = EmptyPoll;
             return r;
+        }
+        public void WaitEvents(double timeoutSeconds)
+        {
+            WaitTimeouts.Enqueue(timeoutSeconds);
+            Thread.Sleep(TimeSpan.FromSeconds(timeoutSeconds));
         }
         public bool SetImeState(string windowId, HostImeState? state) => true;
         public bool SetCursor(string windowId, string cursor) => true;

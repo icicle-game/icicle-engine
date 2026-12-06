@@ -215,7 +215,7 @@ public sealed class HeldInputTracker
     }
 }
 
-public sealed record GamepadPollState(int GamepadId, GamepadButton Buttons, float[] Axes);
+public readonly record struct GamepadPollState(int GamepadId, GamepadButton Buttons, float[] Axes);
 
 /// <summary>Diffs polled gamepad snapshots across frames using an axis dead-change epsilon.</summary>
 public sealed class GamepadTracker(float axisEpsilon = 1e-4f)
@@ -224,29 +224,29 @@ public sealed class GamepadTracker(float axisEpsilon = 1e-4f)
 
     public bool HasConnected => _previous.Count > 0;
 
+    /// <summary>Allocates only when an event is emitted; the snapshot axes are copied, never retained.</summary>
     public IReadOnlyList<HostInputEvent> Diff(string window, IReadOnlyList<GamepadPollState> snapshots)
     {
-        var events = new List<HostInputEvent>();
-        var seen = new HashSet<int>();
-        foreach (var snap in snapshots)
+        List<HostInputEvent>? events = null;
+        for (var i = 0; i < snapshots.Count; i++)
         {
-            seen.Add(snap.GamepadId);
+            var snap = snapshots[i];
+            if (_previous.TryGetValue(snap.GamepadId, out var prev) &&
+                prev.Buttons == snap.Buttons &&
+                !AxesDiffer(prev.Axes, snap.Axes, axisEpsilon))
+                continue;
             var axes = NormalizeAxes(snap.Axes);
-            var changed = !_previous.TryGetValue(snap.GamepadId, out var prev) ||
-                          prev.Buttons != snap.Buttons ||
-                          AxesDiffer(prev.Axes, axes, axisEpsilon);
-            if (changed)
-            {
-                _previous[snap.GamepadId] = (snap.Buttons, axes);
-                events.Add(new GamepadInputEvent(window, snap.GamepadId, true, snap.Buttons, (float[])axes.Clone()));
-            }
+            _previous[snap.GamepadId] = (snap.Buttons, axes);
+            (events ??= []).Add(new GamepadInputEvent(window, snap.GamepadId, true, snap.Buttons, (float[])axes.Clone()));
         }
-        foreach (var oldId in _previous.Keys.Where(id => !seen.Contains(id)).ToArray())
+        // Dictionary.Remove does not invalidate the running key enumerator.
+        foreach (var oldId in _previous.Keys)
         {
+            if (Contains(snapshots, oldId)) continue;
             _previous.Remove(oldId);
-            events.Add(new GamepadInputEvent(window, oldId, false, GamepadButton.None, new float[6]));
+            (events ??= []).Add(new GamepadInputEvent(window, oldId, false, GamepadButton.None, new float[6]));
         }
-        return events;
+        return (IReadOnlyList<HostInputEvent>?)events ?? [];
     }
 
     public IReadOnlyList<HostInputEvent> Release(string window)
@@ -271,11 +271,21 @@ public sealed class GamepadTracker(float axisEpsilon = 1e-4f)
         return axes;
     }
 
-    private static bool AxesDiffer(float[] a, float[] b, float eps)
+    private static bool AxesDiffer(float[] normalized, float[]? raw, float eps)
     {
         for (var i = 0; i < 6; i++)
         {
-            if (MathF.Abs(a[i] - b[i]) > eps) return true;
+            var v = raw is not null && i < raw.Length ? raw[i] : 0f;
+            if (MathF.Abs(normalized[i] - v) > eps) return true;
+        }
+        return false;
+    }
+
+    private static bool Contains(IReadOnlyList<GamepadPollState> snapshots, int gamepadId)
+    {
+        for (var i = 0; i < snapshots.Count; i++)
+        {
+            if (snapshots[i].GamepadId == gamepadId) return true;
         }
         return false;
     }

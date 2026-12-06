@@ -181,6 +181,9 @@ public sealed class NativeAppHost : IAsyncDisposable
     private readonly IReadOnlyList<HostMethodDefinition> _methods;
     private readonly CodeWatcher? _watcher;
     private readonly Timer? _defaultTimer;
+    private readonly Action<double> _tick;
+    // Reused by Tick; taken under _gate so an overlapping Tick allocates its own list.
+    private List<(bool IsEditor, Action<double> Callback)>? _spareBatch = [];
 
     private LaunchState _current;
     private Func<Task<IGpuDevice>>? _gpuDeviceProvider;
@@ -195,6 +198,7 @@ public sealed class NativeAppHost : IAsyncDisposable
         _current = initial;
         WindowTextures = new WindowTextures();
         _methods = BuildHostMethods();
+        _tick = Tick;
 
         if (options.RequestFrame is null)
             _defaultTimer = new Timer(_ => Tick(NowMs()), null, Timeout.Infinite, Timeout.Infinite);
@@ -290,7 +294,8 @@ public sealed class NativeAppHost : IAsyncDisposable
             if (_closed || _pendingFrames.Count == 0)
                 return;
 
-            batch = new List<(bool, Action<double>)>(_pendingFrames.Count);
+            batch = _spareBatch ?? [];
+            _spareBatch = null;
             foreach (var (appId, cb) in _pendingFrames)
             {
                 var isEditor = _table.TryGetValue(appId, out var entry) && entry.IsEditor;
@@ -299,14 +304,22 @@ public sealed class NativeAppHost : IAsyncDisposable
             _pendingFrames.Clear();
         }
 
-        // Game Apps first, Editor App(s) last so Editor samples freshly rendered WindowTextures.
-        foreach (var (isEditor, cb) in batch)
+        try
         {
-            if (!isEditor) cb(nowMs);
+            // Game Apps first, Editor App(s) last so Editor samples freshly rendered WindowTextures.
+            foreach (var (isEditor, cb) in batch)
+            {
+                if (!isEditor) cb(nowMs);
+            }
+            foreach (var (isEditor, cb) in batch)
+            {
+                if (isEditor) cb(nowMs);
+            }
         }
-        foreach (var (isEditor, cb) in batch)
+        finally
         {
-            if (isEditor) cb(nowMs);
+            batch.Clear();
+            Volatile.Write(ref _spareBatch, batch);
         }
     }
 
@@ -547,7 +560,7 @@ public sealed class NativeAppHost : IAsyncDisposable
 
         if (!shouldSchedule) return;
         if (_options.RequestFrame is not null)
-            _options.RequestFrame(Tick);
+            _options.RequestFrame(_tick);
         else
             _defaultTimer?.Change(DefaultFrameMs, Timeout.Infinite);
     }

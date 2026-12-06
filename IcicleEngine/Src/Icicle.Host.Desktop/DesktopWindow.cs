@@ -105,6 +105,8 @@ public sealed class DesktopWindow : IDisposable
     private readonly int[] _gpIds = new int[MaxGamepads];
     private readonly uint[] _gpButtons = new uint[MaxGamepads];
     private readonly float[] _gpAxes = new float[MaxGamepads * 6];
+    private readonly float[][] _gpSlotAxes = [.. Enumerable.Range(0, MaxGamepads).Select(_ => new float[6])];
+    private readonly List<GamepadPollState> _gpSnapshots = new(MaxGamepads);
 
     private volatile int _pixelWidth;
     private volatile int _pixelHeight;
@@ -288,6 +290,15 @@ public sealed class DesktopWindow : IDisposable
         !_disposed &&
         _configured?.Device is INativeGpuDevice nativeDev &&
         nativeDev.Poll();
+
+    /// <summary>While the window is minimized, zero-size, or occluded, blocks on native window events for up to 100 ms and returns true; otherwise returns false at once.</summary>
+    internal bool WaitEventsWhileHidden()
+    {
+        if (_disposed || (_pixelWidth > 0 && _pixelHeight > 0 && _lastSkipStatus != GpuSurfaceAcquireStatus.Occluded))
+            return false;
+        _addon.WaitEvents(0.1);
+        return true;
+    }
 
     /// <summary>Waits for submitted work on the configured device queue, ignoring lost-device errors during shutdown.</summary>
     public async Task FlushAsync()
@@ -595,23 +606,13 @@ public sealed class DesktopWindow : IDisposable
         var count = (int)Math.Min(MaxGamepads, _addon.PollGamepads(_gpIds, _gpButtons, _gpAxes));
         if (count > 0 || _gamepads.HasConnected)
         {
-            var snapshots = new GamepadPollState[count];
+            _gpSnapshots.Clear();
             for (var i = 0; i < count; i++)
             {
-                var baseIdx = i * 6;
-                snapshots[i] = new GamepadPollState(
-                    _gpIds[i],
-                    (GamepadButton)_gpButtons[i],
-                    [
-                        _gpAxes[baseIdx],
-                        _gpAxes[baseIdx + 1],
-                        _gpAxes[baseIdx + 2],
-                        _gpAxes[baseIdx + 3],
-                        _gpAxes[baseIdx + 4],
-                        _gpAxes[baseIdx + 5],
-                    ]);
+                _gpAxes.AsSpan(i * 6, 6).CopyTo(_gpSlotAxes[i]);
+                _gpSnapshots.Add(new GamepadPollState(_gpIds[i], (GamepadButton)_gpButtons[i], _gpSlotAxes[i]));
             }
-            _queue.AddRange(_gamepads.Diff(WindowId, snapshots));
+            _queue.AddRange(_gamepads.Diff(WindowId, _gpSnapshots));
         }
     }
 
@@ -634,20 +635,25 @@ public sealed class DesktopWindow : IDisposable
         public void Present() => owner.RunOnThread(owner.PresentFrame);
     }
 
+    private IReadOnlyList<HostInputEvent> DrainNativeInput()
+    {
+        if (!_disposed) PollNativeEvents();
+        if (_queue.Count == 0) return [];
+        var result = _queue.ToArray();
+        _queue.Clear();
+        return result;
+    }
+
     private sealed class WindowHostInput(DesktopWindow owner) : IHostInput
     {
+        // Cached so the per-frame drain allocates no delegate.
+        private readonly Func<IReadOnlyList<HostInputEvent>> _drain = owner.DrainNativeInput;
+
         public IReadOnlyList<HostInputEvent> Drain()
         {
             try
             {
-                return owner.RunOnThread<IReadOnlyList<HostInputEvent>>(() =>
-                {
-                    if (!owner._disposed) owner.PollNativeEvents();
-                    if (owner._queue.Count == 0) return [];
-                    var result = owner._queue.ToArray();
-                    owner._queue.Clear();
-                    return result;
-                });
+                return owner.RunOnThread(_drain);
             }
             catch (ObjectDisposedException)
             {

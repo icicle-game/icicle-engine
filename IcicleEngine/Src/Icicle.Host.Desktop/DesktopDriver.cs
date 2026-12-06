@@ -420,7 +420,7 @@ public static class DesktopDriver
 
                 if (running.Window.Presentation.PresentedFrames != presentedBefore)
                     await Task.Yield();
-                else
+                else if (!await running.Thread.InvokeAsync(running.Window.WaitEventsWhileHidden).ConfigureAwait(false))
                     await Task.Delay(1, CancellationToken.None).ConfigureAwait(false);
             }
 
