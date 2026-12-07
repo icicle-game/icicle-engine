@@ -28,7 +28,8 @@ public sealed record GameViewOptions(
     AppSession Game,
     Func<UiSurface?> Surface,
     Action Rebuild,
-    Func<bool>? Visible = null);
+    Func<bool>? Visible = null,
+    StatGroups? Stats = null);
 
 /// <summary>
 /// The Game panel: renders the Play App's <c>main</c> Window Texture at the chosen resolution/aspect and pixel scale,
@@ -48,6 +49,7 @@ public sealed class GameViewPanel : IEditorPanel
     private const double ShortStatsHeight = 400.0;
 
     private readonly GameViewOptions _options;
+    private readonly StatGroups _statGroups;
     private readonly FrameStatsOverlay _stats;
 
     private string _size = "free";
@@ -71,7 +73,8 @@ public sealed class GameViewPanel : IEditorPanel
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _lastPlay = options.Play();
-        _stats = new FrameStatsOverlay(options.Game, "editor.game.stats");
+        _statGroups = options.Stats ?? new StatGroups();
+        _stats = new FrameStatsOverlay(options.Game, "game.stats", _statGroups, Bump);
     }
 
     /// <summary>
@@ -210,6 +213,12 @@ public sealed class GameViewPanel : IEditorPanel
                         ]),
                     ],
                 },
+                .. _stats.BuildPlaced(
+                    t,
+                    m,
+                    fitted.PictureHeight < ShortStatsHeight,
+                    FrameStatsOverlay.ChromeInset + t.Size.Toolbar + FrameStatsOverlay.ChromeInset,
+                    FrameStatsOverlay.ChromeInset),
             ],
         };
     }
@@ -305,10 +314,7 @@ public sealed class GameViewPanel : IEditorPanel
             var screenKey = new GameScreenKey(ratio, b.Tokens.Size.Toolbar);
             _options.Game.Sync("screen:main", "render.set_screen_layout", in screenKey,
                 k => FrameStatsOverlay.ScreenLayout(b.Tokens, k.Ratio, "main"));
-            if (_showStats)
-                _stats.Frame(now, new FrameStatsView("main", fitted.PictureHeight < ShortStatsHeight, b.Messages));
-            else
-                _stats.Hide();
+            _stats.Frame(now, _showStats);
         }
 
         if (!_inputToGame || now - _polled < FocusPollMs) return;
@@ -370,6 +376,7 @@ public sealed class GameViewPanel : IEditorPanel
                 _showStats = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["visible"], out var v)
                     ? v
                     : !_showStats;
+                if (_showStats && !StatGroups.All.Any(_statGroups.Has)) _statGroups.Set(StatGroups.Unit, true);
                 Bump();
                 return Task.FromResult<JsonNode?>(null);
             })

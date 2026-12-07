@@ -908,6 +908,116 @@ public sealed class ViewportAndGamePanelTests
         Assert.Throws<ArgumentException>(() => CameraMath.FromView(new double[15], new double[16]));
     }
 
+    [Fact]
+    public async Task StatGroupsShowTheUnitCornerAndCenteredTablesAndHoldPassTimingWhileGpuIsShown()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, _) => Task.FromResult<JsonNode?>(method switch
+            {
+                "render.frame_stats" => new JsonObject
+                {
+                    ["completedFps"] = 50.0,
+                    ["gpuFrameMs"] = 4.0,
+                    ["gpuMemory"] = new JsonObject { ["buffers"] = 3, ["bufferBytes"] = 2048, ["textures"] = 2, ["textureBytes"] = 3 * 1024 * 1024 },
+                },
+                "app.info" => new JsonObject { ["paused"] = false },
+                "perf.profiles" => new JsonObject
+                {
+                    ["cursor"] = 1,
+                    ["profiles"] = new JsonArray(new JsonObject
+                    {
+                        ["step"] = 1,
+                        ["startMs"] = 0.0,
+                        ["wallMs"] = 12.0,
+                        ["schedules"] = new JsonArray(new JsonObject { ["schedule"] = "update", ["wallMs"] = 10.0 }),
+                        ["spans"] = new JsonArray(new JsonObject { ["schedule"] = "update", ["system"] = "ai", ["startMs"] = 0.0, ["endMs"] = 9.0 }),
+                    }),
+                },
+                "render.gpu_profiles" => new JsonObject
+                {
+                    ["cursor"] = 1,
+                    ["profiles"] = new JsonArray(new JsonObject
+                    {
+                        ["step"] = 1,
+                        ["ms"] = 4.0,
+                        ["passes"] = new JsonArray(new JsonObject { ["id"] = "opaque", ["view"] = "main", ["ms"] = 3.0 }),
+                    }),
+                },
+                "perf.counters" => new JsonObject { ["counters"] = new JsonObject { ["icicle.render.draws"] = 42.0 } },
+                "perf.memory" => new JsonObject { ["gcHeapBytes"] = 1536, ["gcCounts"] = new JsonArray(4, 2, 1), ["gcPauseMs"] = 1.5 },
+                _ => new JsonObject(),
+            }),
+        };
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => 0.0));
+        UiTree? tree = null;
+        UiSurface? surface = null;
+        var panel = new ViewportPanel(new ViewportPanelOptions(
+            Main: main,
+            Game: game,
+            Selection: sel,
+            Surface: () => surface,
+            Rebuild: () => tree?.Invalidate(),
+            RequestFrame: () => { },
+            Play: () => PlayState.Stopped,
+            Feed: new CorePanelTestHarness.StubFeed()));
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+        (tree, surface) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Viewport, 1280, 800);
+        var now = 0.0;
+
+        async Task<LaidOutUiNode?> PollUntil(string key)
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                now += 300.0;
+                panel.Frame(0.016, now);
+                await Task.Delay(5);
+                CorePanelTestHarness.BuildTwoFrames(tree!);
+                if (tree!.FindKey(key) is { } found) return found;
+            }
+            return null;
+        }
+
+        foreach (var g in new[] { "systems", "gpu", "counters", "memory" })
+            Assert.True((await registry.RunAsync($"viewport.stat-{g}", new JsonObject { ["visible"] = true }, CommandSource.Protocol)).Ok);
+
+        Assert.NotNull(await PollUntil("system-update-ai"));
+        Assert.NotNull(await PollUntil("pass-main-opaque"));
+        Assert.NotNull(tree.FindKey("schedule-update"));
+        Assert.NotNull(tree.FindKey("counter-icicle.render.draws"));
+        Assert.NotNull(tree.FindKey("memory-heap"));
+        Assert.NotNull(tree.FindKey("memory-gpu-textures"));
+        Assert.NotNull(tree.FindKey("stats-unit"));
+
+        var cell = tree.FindKey("viewport-cell-0")!;
+        var tables = tree.FindKey("stats-tables")!;
+        Assert.Equal(cell.X + cell.Width / 2.0, tables.X + tables.Width / 2.0, 1);
+        var corner = tree.FindKey("stats-unit")!;
+        Assert.Equal(cell.X + cell.Width - FrameStatsOverlay.ChromeInset, corner.X + corner.Width, 1);
+
+        Assert.Contains(rpc.Calls, c => c.Method == "render.set_pass_timing" && c.Params!["enabled"]!.GetValue<bool>());
+        Assert.Contains(rpc.Calls, c => c.Method == "perf.profiles" && c.Params!["spans"]!.GetValue<bool>());
+
+        Assert.True((await registry.RunAsync("viewport.stat-none", null, CommandSource.Protocol)).Ok);
+        now += 300.0;
+        panel.Frame(0.016, now);
+        await Task.Delay(5);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Null(tree.FindKey("stats-tables"));
+        Assert.Null(tree.FindKey("stats-unit"));
+        Assert.False(panel.State().Show.Stats);
+        Assert.Equal(rpc.Calls.Last(c => c.Method == "render.set_pass_timing").Params!["enabled"]!.GetValue<bool>(), false);
+
+        Assert.True((await registry.RunAsync("viewport.toggle-stats", new JsonObject { ["visible"] = true }, CommandSource.Protocol)).Ok);
+        Assert.NotNull(await PollUntil("stats-unit"));
+        Assert.Null(tree.FindKey("stats-tables"));
+        Assert.Empty(rpc.Rejected);
+    }
+
     private static (ViewportPanel Panel, EditorCommandRegistry Registry, UiTree Tree, UiSurface Surface) CreateViewportHarness(
         double width = 960,
         double height = 600)
@@ -1339,8 +1449,8 @@ public sealed class ViewportAndGamePanelTests
             .ToArray();
 
         Assert.Equal(expected, actual);
-        // 23 assets + 17 hierarchy/entity + 10 inspector + 30 tool/viewport + 3 game + 3 dnd = 86
-        Assert.Equal(86, actual.Length);
+        // 23 assets + 17 hierarchy/entity + 10 inspector + 36 tool/viewport + 3 game + 3 dnd = 92
+        Assert.Equal(92, actual.Length);
     }
 
     private static string FindEnUsJson()
