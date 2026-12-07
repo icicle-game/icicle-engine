@@ -308,7 +308,7 @@ public sealed class ProfilerPanel : IEditorPanel
         Bump();
         try
         {
-            await _options.World().CallAsync("render.set_pass_timing", new JsonObject { ["enabled"] = next });
+            await _options.World().HoldPassTimingAsync("profiler", next);
         }
         catch (Exception ex)
         {

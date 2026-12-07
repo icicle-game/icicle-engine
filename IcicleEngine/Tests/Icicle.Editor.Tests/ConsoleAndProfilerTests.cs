@@ -286,6 +286,35 @@ public sealed class ConsoleAndProfilerTests
     }
 
     [Fact]
+    public async Task PassTimingStaysOnWhileAnyHolderWantsItAndReturnsAfterReplacement()
+    {
+        var sent = new List<bool>();
+        var session = CreateRpcSession("main", (method, p) =>
+        {
+            if (method == "render.set_pass_timing") sent.Add(p!["enabled"]!.GetValue<bool>());
+            return Task.FromResult<JsonNode?>(new JsonObject());
+        }, out var replace);
+
+        await session.HoldPassTimingAsync("stats", false);
+        Assert.Empty(sent);
+
+        await session.HoldPassTimingAsync("stats", true);
+        await session.HoldPassTimingAsync("profiler", true);
+        await session.HoldPassTimingAsync("stats", true);
+        Assert.Equal([true], sent);
+
+        await session.HoldPassTimingAsync("stats", false);
+        Assert.Equal([true], sent);
+        await session.HoldPassTimingAsync("profiler", false);
+        Assert.Equal([true, false], sent);
+
+        await session.HoldPassTimingAsync("stats", true);
+        replace();
+        await WaitUntilAsync(() => sent.Count == 4);
+        Assert.Equal([true, false, true, true], sent);
+    }
+
+    [Fact]
     public async Task ProfilerPollsMergesFramesHandlesPassTimingAndReset()
     {
         var passTiming = false;
