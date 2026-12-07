@@ -37,6 +37,31 @@ public sealed class CoreGpuUnitTests
             GpuSession.CreateAsync(new FakeGpu(new FakeGpuAdapter()), new GpuSessionOptions { Tier = CapabilityTier.T1 }));
     }
 
+    [Theory]
+    [InlineData(GpuTextureFormat.Rgba8Unorm, 4u, 4u, 1u, 1u, GpuTextureDimension.D2, 1u, 64UL)]
+    [InlineData(GpuTextureFormat.Rgba8Unorm, 8u, 8u, 1u, 4u, GpuTextureDimension.D2, 1u, 340UL)]
+    [InlineData(GpuTextureFormat.Depth32Float, 4u, 4u, 2u, 1u, GpuTextureDimension.D2, 1u, 128UL)]
+    [InlineData(GpuTextureFormat.Rgba16Float, 4u, 4u, 1u, 1u, GpuTextureDimension.D2, 4u, 512UL)]
+    [InlineData(GpuTextureFormat.R8Unorm, 4u, 4u, 4u, 2u, GpuTextureDimension.D3, 1u, 72UL)]
+    [InlineData(GpuTextureFormat.Bc1RgbaUnorm, 6u, 6u, 1u, 1u, GpuTextureDimension.D2, 1u, 32UL)]
+    [InlineData(GpuTextureFormat.Bc7RgbaUnorm, 8u, 8u, 1u, 2u, GpuTextureDimension.D2, 1u, 80UL)]
+    [InlineData(GpuTextureFormat.Astc6x6Unorm, 12u, 12u, 1u, 1u, GpuTextureDimension.D2, 1u, 64UL)]
+    public void TextureBytesEstimateCountsEveryMipLayerAndSample(
+        GpuTextureFormat format, uint width, uint height, uint depth, uint mips, GpuTextureDimension dimension, uint samples, ulong expected)
+    {
+        var tex = new FakeGpuTexture(new GpuTextureDescriptor
+        {
+            Label = "t",
+            Size = new(width, height, depth),
+            Format = format,
+            MipLevelCount = mips,
+            Dimension = dimension,
+            SampleCount = samples,
+            Usage = GpuTextureUsage.TextureBinding,
+        });
+        Assert.Equal(expected, GpuSession.TextureBytes(tex));
+    }
+
     [Fact]
     public async Task GpuSessionBorrowedDoesNotDestroyDeviceAndRejectsForcedTier()
     {
@@ -47,14 +72,14 @@ public sealed class CoreGpuUnitTests
         var session = GpuSession.CreateBorrowed(device);
         var buf = session.CreateBuffer(new GpuBufferDescriptor { Label = "b", Size = 64, Usage = GpuBufferUsage.CopyDst });
         var tex = session.CreateTexture(new GpuTextureDescriptor { Label = "t", Size = new(4, 4), Format = GpuTextureFormat.Rgba8Unorm, Usage = GpuTextureUsage.CopySrc });
-        Assert.Equal(new ResourceStats(1, 64, 1), session.Stats());
+        Assert.Equal(new ResourceStats(1, 64, 1, 64), session.Stats());
 
         session.Dispose();
 
         Assert.False(device.Destroyed);
         Assert.True(GpuUnwrap.Unwrap<FakeGpuBuffer>(buf).Destroyed);
         Assert.True(GpuUnwrap.Unwrap<FakeGpuTexture>(tex).Destroyed);
-        Assert.Equal(new ResourceStats(0, 0, 0), session.Stats());
+        Assert.Equal(new ResourceStats(0, 0, 0, 0), session.Stats());
 
         var ownedAdapter = new FakeGpuAdapter();
         var ownedSession = await GpuSession.CreateAsync(new FakeGpu(ownedAdapter));

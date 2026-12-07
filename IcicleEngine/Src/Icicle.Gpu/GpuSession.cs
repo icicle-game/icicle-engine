@@ -19,7 +19,7 @@ public sealed record GpuSessionOptions
     public GpuRequestAdapterOptions? AdapterOptions { get; init; }
 }
 
-public readonly record struct ResourceStats(int Buffers, ulong BufferBytes, int Textures);
+public readonly record struct ResourceStats(int Buffers, ulong BufferBytes, int Textures, ulong TextureBytes);
 
 /// <summary>
 /// Manages one WebGPU device lifecycle (either owned or borrowed), fixed capability tier,
@@ -198,8 +198,28 @@ public sealed class GpuSession : IDisposable
             ulong bytes = 0;
             foreach (var b in _buffers)
                 bytes += b.Size;
-            return new ResourceStats(_buffers.Count, bytes, _textures.Count);
+            ulong textureBytes = 0;
+            foreach (var t in _textures)
+                textureBytes += TextureBytes(t);
+            return new ResourceStats(_buffers.Count, bytes, _textures.Count, textureBytes);
         }
+    }
+
+    /// <summary>Estimated storage of every mip, layer and sample of <paramref name="texture"/>; drivers may pad or compress it differently.</summary>
+    public static ulong TextureBytes(IGpuTexture texture)
+    {
+        var (blockW, blockH, blockBytes) = texture.Format.BlockFootprint();
+        var volume = texture.Dimension == GpuTextureDimension.D3;
+        var layers = volume ? 1u : Math.Max(1u, texture.DepthOrArrayLayers);
+        ulong total = 0;
+        for (var mip = 0; mip < Math.Max(1u, texture.MipLevelCount); mip++)
+        {
+            var w = Math.Max(1u, texture.Width >> mip);
+            var h = Math.Max(1u, texture.Height >> mip);
+            var d = volume ? Math.Max(1u, texture.DepthOrArrayLayers >> mip) : 1u;
+            total += (ulong)((w + blockW - 1) / blockW) * ((h + blockH - 1) / blockH) * d * blockBytes;
+        }
+        return total * layers * Math.Max(1u, texture.SampleCount);
     }
 
     public Task<byte[]> ReadBufferAsync(IGpuBuffer source, ulong offset = 0, ulong? size = null)

@@ -543,6 +543,12 @@ public sealed class InspectionProtocolTests
         Assert.NotNull(await client.CallAsync("schedule.report"));
         Assert.NotNull(await client.CallAsync("perf.counters"));
         Assert.NotNull(await client.CallAsync("perf.step_profile"));
+        var memory = (JsonObject)(await client.CallAsync("perf.memory"))!;
+        Assert.True(memory["gcHeapBytes"]!.GetValue<long>() > 0);
+        Assert.True(memory["allocatedBytes"]!.GetValue<long>() > 0);
+        Assert.Equal(3, memory["gcCounts"]!.AsArray().Count);
+        Assert.True(memory["gcPauseMs"]!.GetValue<double>() >= 0.0);
+        Assert.True(memory["workingSetBytes"]!.GetValue<long>() > 0);
         Assert.NotNull(await client.CallAsync("screen.print", new JsonObject { ["text"] = "ok", ["key"] = "k" }));
         Assert.NotNull(await client.CallAsync("screen.clear", new JsonObject { ["key"] = "k" }));
         Assert.NotNull(await client.CallAsync("world.entities"));

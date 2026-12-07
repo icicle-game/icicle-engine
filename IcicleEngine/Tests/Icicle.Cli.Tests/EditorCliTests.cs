@@ -37,9 +37,9 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public void EditorShotDefinesAll33LaunchStates()
+    public void EditorShotDefinesAll34LaunchStates()
     {
-        Assert.Equal(33, Launch.EditorShotStates.Count);
+        Assert.Equal(34, Launch.EditorShotStates.Count);
         foreach (var state in Launch.EditorShotStates)
             Assert.True(EditorShot.HasState(state), $"Missing editor-shot state handler \"{state}\".");
     }
@@ -250,7 +250,7 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public async Task EditorServeExposesEditorAndMainRpcsWith201CommandsAndCleansEndpointOnClose()
+    public async Task EditorServeExposesEditorAndMainRpcsWith207CommandsAndCleansEndpointOnClose()
     {
         var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");
         Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", "1");
@@ -329,7 +329,7 @@ public sealed class EditorCliTests : IDisposable
             Assert.NotNull(mainInfo);
 
             var commands = (await editorClient.CallAsync("editor.commands", new JsonObject()))!.AsArray();
-            Assert.Equal(201, commands.Count);
+            Assert.Equal(207, commands.Count);
 
             var state = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
             Assert.Equal("glacier", state["theme"]!.AsObject()["active"]!.GetValue<string>());

@@ -357,6 +357,8 @@ public static partial class RenderPlugin
             var converging = advances && views.FrameRendered(world);
             state.Frames++;
             state.Draws = state.Graph.DrawCount;
+            state.Dispatches = state.Graph.DispatchCount;
+            state.Passes = state.Graph.RecordedPassCount;
             state.Snapshot = null;
 
             if (converging) world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
@@ -563,7 +565,7 @@ public static partial class RenderPlugin
 
     public static InspectionMethodDefinition FrameStatsMethod { get; } = InspectionMethodDefinition.DefineSync(
         "render.frame_stats",
-        "Frame rate, GPU frame time over the last second of window frames, and Capability Tier.",
+        "Frame rate and GPU frame time over the last second of window frames, live GPU buffer and texture memory (estimated), and Capability Tier.",
         InspectionEffect.Read,
         new JsonObject { ["type"] = "object", ["additionalProperties"] = false },
         new JsonObject { ["type"] = "object" },
@@ -581,6 +583,14 @@ public static partial class RenderPlugin
             };
             if (s.RequestedFps is double rf) obj["requestedFps"] = rf;
             if (s.GpuFrameMs is double gt) obj["gpuFrameMs"] = gt;
+            var memory = state.Session.Stats();
+            obj["gpuMemory"] = new JsonObject
+            {
+                ["buffers"] = memory.Buffers,
+                ["bufferBytes"] = memory.BufferBytes,
+                ["textures"] = memory.Textures,
+                ["textureBytes"] = memory.TextureBytes,
+            };
             return obj;
         });
 
@@ -903,6 +913,12 @@ public static partial class RenderPlugin
             new PerfCounter(
                 "icicle.render.draws",
                 static world => world.GetObjectResource<Renderer>(Renderer.Resource) is { } r ? Renderer.StateOf(r).Draws : 0),
+            new PerfCounter(
+                "icicle.render.dispatches",
+                static world => world.GetObjectResource<Renderer>(Renderer.Resource) is { } r ? Renderer.StateOf(r).Dispatches : 0),
+            new PerfCounter(
+                "icicle.render.passes",
+                static world => world.GetObjectResource<Renderer>(Renderer.Resource) is { } r ? Renderer.StateOf(r).Passes : 0),
             ExtractTargetsSystem,
             RenderFrameSystem,
         ],

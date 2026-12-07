@@ -286,6 +286,64 @@ public sealed class ConsoleAndProfilerTests
     }
 
     [Fact]
+    public async Task PassTimingStaysOnWhileAnyHolderWantsItAndReturnsAfterReplacement()
+    {
+        var sent = new List<bool>();
+        var session = CreateRpcSession("main", (method, p) =>
+        {
+            if (method == "render.set_pass_timing") sent.Add(p!["enabled"]!.GetValue<bool>());
+            return Task.FromResult<JsonNode?>(new JsonObject());
+        }, out var replace);
+
+        await session.HoldPassTimingAsync("stats", false);
+        Assert.Empty(sent);
+
+        await session.HoldPassTimingAsync("stats", true);
+        await session.HoldPassTimingAsync("profiler", true);
+        await session.HoldPassTimingAsync("stats", true);
+        Assert.Equal([true], sent);
+
+        await session.HoldPassTimingAsync("stats", false);
+        Assert.Equal([true], sent);
+        await session.HoldPassTimingAsync("profiler", false);
+        Assert.Equal([true, false], sent);
+
+        await session.HoldPassTimingAsync("stats", true);
+        replace();
+        Assert.Equal([true, false, true], sent);
+        // A replaced App took no answer yet: the holder's next call sends it again.
+        await session.HoldPassTimingAsync("stats", true);
+        Assert.Equal([true, false, true, true], sent);
+    }
+
+    [Fact]
+    public async Task PassTimingReleaseThatFailsStaysReleasedAndIsSentToTheNextApp()
+    {
+        var sent = new List<bool>();
+        var fail = false;
+        var session = CreateRpcSession("main", (method, p) =>
+        {
+            if (method == "render.set_pass_timing")
+            {
+                if (fail) throw new InvalidOperationException("gone");
+                sent.Add(p!["enabled"]!.GetValue<bool>());
+            }
+            return Task.FromResult<JsonNode?>(new JsonObject());
+        }, out var replace);
+
+        await session.HoldPassTimingAsync("stats", true);
+        fail = true;
+        await Assert.ThrowsAnyAsync<Exception>(() => session.HoldPassTimingAsync("stats", false));
+        fail = false;
+        replace();
+
+        await session.HoldPassTimingAsync("profiler", true);
+        Assert.Equal([true, true], sent);
+        await session.HoldPassTimingAsync("profiler", false);
+        Assert.Equal([true, true, false], sent);
+    }
+
+    [Fact]
     public async Task ProfilerPollsMergesFramesHandlesPassTimingAndReset()
     {
         var passTiming = false;

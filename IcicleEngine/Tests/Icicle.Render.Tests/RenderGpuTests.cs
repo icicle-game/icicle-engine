@@ -619,7 +619,16 @@ public sealed class RenderGpuTests
         Assert.All(snapPasses, p => Assert.True(p!.AsObject().ContainsKey("culled")));
         var dev = (await CallRpcAsync(app, "render.device_info"))!.AsObject();
         Assert.Equal("vulkan-llvmpipe", dev["backend"]!.GetValue<string>());
-        Assert.NotNull(await CallRpcAsync(app, "render.frame_stats"));
+        double Counter(string id) => app.Registry.GetEntries(PerfCounter.Kind).Single(e => e.Id == id).Value.Read(app.World);
+        Assert.True(Counter("icicle.render.draws") >= 1);
+        Assert.True(Counter("icicle.render.passes") >= 4);
+        Assert.True(Counter("icicle.render.dispatches") >= 1);
+        var frame = (await CallRpcAsync(app, "render.frame_stats"))!.AsObject();
+        var gpuMemory = frame["gpuMemory"]!.AsObject();
+        Assert.True(gpuMemory["buffers"]!.GetValue<int>() > 0);
+        Assert.True(gpuMemory["bufferBytes"]!.GetValue<ulong>() > 0);
+        Assert.True(gpuMemory["textures"]!.GetValue<int>() > 0);
+        Assert.True(gpuMemory["textureBytes"]!.GetValue<ulong>() > 0);
         await CallRpcAsync(app, "render.set_pass_timing", new JsonObject { ["enabled"] = true });
         Assert.True((await CallRpcAsync(app, "render.gpu_profiles"))!.AsObject()["passTiming"]!.GetValue<bool>());
         var paths = (await CallRpcAsync(app, "render.paths"))!.AsObject();

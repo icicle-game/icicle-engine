@@ -254,6 +254,8 @@ internal sealed class RendererState : IDisposable
     public bool Enabled { get; set; } = true;
     public int Frames { get; set; }
     public int Draws { get; set; }
+    public int Dispatches { get; set; }
+    public int Passes { get; set; }
     public FrameStatsCollector FrameStats { get; }
     public GpuProfileLog GpuProfiles { get; }
     public List<(LogLevel Level, string Message, JsonNode? Data)> Notices { get; } = [];

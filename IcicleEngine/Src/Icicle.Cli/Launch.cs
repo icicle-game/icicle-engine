@@ -112,7 +112,7 @@ public static partial class Launch
         "animate", "vfx", "vfx-graph", "menu", "menu-scroll", "palette-assets", "palette-help",
         "layout-pick", "drag", "drag-row", "start", "fields", "timeline", "material",
         "theme-editor", "play", "settings", "keymap", "settings-viewport", "field-menu",
-        "assets", "code", "prototype", "console-editor", "play-viewport",
+        "assets", "code", "prototype", "console-editor", "play-viewport", "stats",
     ];
 
     public static IReadOnlyList<string> ProjectTemplates { get; } =

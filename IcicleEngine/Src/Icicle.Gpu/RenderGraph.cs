@@ -615,6 +615,29 @@ public sealed class RenderGraph : IDisposable
         }
     }
 
+    /// <summary>Total compute dispatches recorded by the last rendered frame.</summary>
+    public int DispatchCount
+    {
+        get
+        {
+            var total = 0;
+            for (var i = 0; i < _lastPassCount; i++) total += _passCounts[i].Dispatches;
+            return total;
+        }
+    }
+
+    /// <summary>Passes the last rendered frame recorded; culled passes are not counted.</summary>
+    public int RecordedPassCount
+    {
+        get
+        {
+            var total = 0;
+            for (var i = 0; i < _lastPassCount; i++)
+                if (_passCounts[i].Recorded) total++;
+            return total;
+        }
+    }
+
     public GraphSnapshot Snapshot()
     {
         if (_lastCompiled is null || _lastPassCount < 0)

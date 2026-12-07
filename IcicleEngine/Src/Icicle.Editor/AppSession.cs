@@ -42,6 +42,8 @@ public sealed class AppSession
     private readonly Dictionary<string, (double At, Task<JsonNode?> Answer)> _views = new(StringComparer.Ordinal);
 
     private ProtocolClient? _client;
+    private readonly HashSet<string> _passTimingHolders = new(StringComparer.Ordinal);
+    private bool _passTimingOn;
     private EntityIndexReader _entities;
 
     public string Id => _options.Id;
@@ -155,6 +157,30 @@ public sealed class AppSession
         _sent[key] = JsonUtil.ToCompactJson(parameters);
     }
 
+    /// <summary>
+    /// Keeps per-pass GPU timing on while any <paramref name="owner"/> holds it, sending <c>render.set_pass_timing</c>
+    /// when the combined answer differs from the last one this App took. A replaced App took none, so the next call
+    /// sends again. A failed send keeps the owner's wish, leaves the last answer as it was, and rethrows.
+    /// </summary>
+    public async Task HoldPassTimingAsync(string owner, bool on)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(owner);
+        if (on) _passTimingHolders.Add(owner);
+        else _passTimingHolders.Remove(owner);
+        var want = _passTimingHolders.Count > 0;
+        if (want == _passTimingOn) return;
+        _passTimingOn = want;
+        try
+        {
+            await CallAsync("render.set_pass_timing", new JsonObject { ["enabled"] = want });
+        }
+        catch
+        {
+            _passTimingOn = !want;
+            throw;
+        }
+    }
+
     public bool IsSynced(string key) => _typedSent.ContainsKey(key) || _sent.ContainsKey(key);
 
     public void OnReplaced(Action listener)
@@ -215,6 +241,7 @@ public sealed class AppSession
         _sent.Clear();
         _typedSent.Clear();
         _views.Clear();
+        _passTimingOn = false;
         foreach (var fn in _replacedListeners) fn();
     }
 

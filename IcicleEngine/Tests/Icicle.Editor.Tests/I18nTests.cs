@@ -13,14 +13,14 @@ public sealed class I18nTests
         ("dock", 36),
         ("menus", 10),
         ("commands", 195),
-        ("descriptions", 201),
+        ("descriptions", 207),
         ("settings", 54),
         ("palette", 7),
         ("categories", 17),
         ("themeDiagnostics", 15),
         ("console", 14),
         ("hierarchy", 24),
-        ("viewport", 99),
+        ("viewport", 123),
         ("fields", 13),
         ("fieldGallery", 21),
         ("common", 18),
@@ -64,15 +64,15 @@ public sealed class I18nTests
     }
 
     [Fact]
-    public void EnUsAndZhCnHaveExact28SectionsAnd1076IsomorphicEntries()
+    public void EnUsAndZhCnHaveExact28SectionsAnd1106IsomorphicEntries()
     {
         var en = MessageCatalog.EnUs;
         var zh = MessageCatalog.ZhCn;
 
         Assert.Equal(28, en.Sections.Count);
         Assert.Equal(28, zh.Sections.Count);
-        Assert.Equal(1076, en.TotalCount);
-        Assert.Equal(1076, zh.TotalCount);
+        Assert.Equal(1106, en.TotalCount);
+        Assert.Equal(1106, zh.TotalCount);
         Assert.Equal<string>(ExpectedSections.Select(static s => s.Section), en.SectionOrder);
         Assert.Equal<string>(en.SectionOrder, zh.SectionOrder);
 
@@ -181,7 +181,7 @@ public sealed class I18nTests
         var xa = MessageCatalog.EnXa;
         Assert.Equal("［Íðļé汉汉］", xa.Get("shell", "idle"));
         Assert.Equal("［Importing 3 of 12汉汉汉汉汉汉］", xa.Format("shell", "importing", ("done", 3), ("total", 12)));
-        Assert.Equal(1076, xa.TotalCount);
+        Assert.Equal(1106, xa.TotalCount);
 
         // Zero-arg function messages are wrapped without accenting, matching catalog semantics.
         var invalidMode = xa.Format("themeDiagnostics", "invalid-mode");

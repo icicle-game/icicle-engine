@@ -287,13 +287,15 @@ public static class EditorPlugin
                 Stopped: HandlePlayStopped,
                 Toast: AddToast));
 
+            var statGroups = new StatGroups();
             _gameView = new GameViewPanel(new GameViewOptions(
                 Play: () => _play.State,
                 Main: _main,
                 Game: _game,
                 Surface: () => _ui,
                 Rebuild: PanelRebuild(PanelIds.Game),
-                Visible: () => IsPanelVisible(PanelIds.Game)));
+                Visible: () => IsPanelVisible(PanelIds.Game),
+                Stats: statGroups));
 
             _logPanel = new ConsolePanel(new ConsoleOptions(
                 Cache: source => source switch
@@ -379,7 +381,8 @@ public static class EditorPlugin
                     }),
                 Preferences: options.Preferences,
                 PullFeed: () => _feed.PullAsync(),
-                Visible: () => IsPanelVisible(PanelIds.Viewport)));
+                Visible: () => IsPanelVisible(PanelIds.Viewport),
+                Stats: statGroups));
 
             var rebuildFields = PanelRebuild(PanelIds.Inspector, PanelIds.FieldGallery);
             _sharedFields = new EditorFields(new FieldsOptions(

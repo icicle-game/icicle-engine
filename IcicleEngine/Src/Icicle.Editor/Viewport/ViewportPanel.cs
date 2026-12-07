@@ -50,7 +50,8 @@ public sealed record ViewportPanelOptions(
     Func<int, UiDrop>? Drop = null,
     IUserPreferenceStore? Preferences = null,
     Func<Task>? PullFeed = null,
-    Func<bool>? Visible = null);
+    Func<bool>? Visible = null,
+    StatGroups? Stats = null);
 
 /// <summary>
 /// The 3D Viewport panel: 1/2/4 split cells, camera navigation (orbit/pan/fly/dolly/WASD/presets/frame),
@@ -252,6 +253,8 @@ public sealed class ViewportPanel : IEditorPanel
     private readonly SnapAxis _snap = new(false, 1.0);
     private readonly SnapAxis _angleSnap = new(false, 15.0);
     private readonly ShowState _show = new();
+    private readonly StatGroups _stats;
+    private (double Width, double Height) _statsSize;
     private readonly FrameStatsOverlay _mainStats;
     private readonly FrameStatsOverlay _gameStats;
 
@@ -305,7 +308,6 @@ public sealed class ViewportPanel : IEditorPanel
     private (int Count, int Focused) _savedEditCells = (1, 0);
 
     private DesignTokens? _theme;
-    private MessageCatalog? _messages;
     private EditorCommandRegistry? _registry;
     private string? _upscalingError;
     private JsonObject? _requestedUpscaling;
@@ -319,6 +321,8 @@ public sealed class ViewportPanel : IEditorPanel
 
     private bool IsPlaying => !ReferenceEquals(_app, _options.Main);
 
+    private FrameStatsOverlay StatsOverlay => IsPlaying ? _gameStats : _mainStats;
+
     /// <summary>The Window cell <paramref name="cell"/> shows: an Edit App cell Window, or <see cref="PlayWindow"/> during Play.</summary>
     public string WindowOf(int cell) => IsPlaying ? PlayWindow : Windows[cell];
 
@@ -327,8 +331,9 @@ public sealed class ViewportPanel : IEditorPanel
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _lastPlay = options.Play();
         _app = _lastPlay == PlayState.Stopped ? options.Main : options.Game;
-        _mainStats = new FrameStatsOverlay(options.Main, "editor.viewport.stats");
-        _gameStats = new FrameStatsOverlay(options.Game, "editor.viewport.stats");
+        _stats = options.Stats ?? new StatGroups();
+        _mainStats = new FrameStatsOverlay(options.Main, "viewport.stats", _stats, Bump);
+        _gameStats = new FrameStatsOverlay(options.Game, "viewport.stats", _stats, Bump);
         _lastFeedSignature = FeedSignature(options.Feed);
 
         options.Main.OnReplaced(() =>
@@ -370,6 +375,7 @@ public sealed class ViewportPanel : IEditorPanel
         if (JsonNodeHelpers.TryGetBool(table["gizmos"], out var gizmos)) { _show.Gizmos = gizmos; changed = true; }
         if (JsonNodeHelpers.TryGetBool(table["outline"], out var outline)) { _show.Outline = outline; changed = true; }
         if (JsonNodeHelpers.TryGetBool(table["stats"], out var stats)) { _show.Stats = stats; changed = true; }
+        if (table["statGroups"] is JsonArray groups) { _stats.Load(groups); changed = true; }
         if (JsonNodeHelpers.TryGetDouble(table["cameraSpeed"], out var speed) && speed > 0.0)
         {
             _defaultSpeed = ClampSpeed(speed);
@@ -679,7 +685,6 @@ public sealed class ViewportPanel : IEditorPanel
         ArgumentNullException.ThrowIfNull(ctx);
         FollowPlayState(bump: false);
         _theme = ctx.Tokens;
-        _messages = ctx.Messages;
 
         var gap = ctx.Tokens.Size.Island.Gap;
         var builtCells = new UiNode[_count];
@@ -986,6 +991,11 @@ public sealed class ViewportPanel : IEditorPanel
                         : !GetShowFlag(cf);
                     SetShowFlag(cf, next);
                     Remember(cf, JsonValue.Create(next));
+                    if (cf == "stats" && next && !StatGroups.All.Any(_stats.Has))
+                    {
+                        _stats.Set(StatGroups.Unit, true);
+                        Remember("statGroups", _stats.ToJson());
+                    }
                     Bump();
                     return Task.FromResult<JsonNode?>(null);
                 })
@@ -997,6 +1007,51 @@ public sealed class ViewportPanel : IEditorPanel
                 Checked = _ => GetShowFlag(cf),
             });
         }
+
+        foreach (var group in StatGroups.All)
+        {
+            var g = group;
+            commands.Register(new EditorCommand(
+                $"viewport.stat-{g}",
+                m => m.Get("viewport", StatTitleKey(g)),
+                (_, args) =>
+                {
+                    var next = args is JsonObject obj && JsonNodeHelpers.TryGetBool(obj["visible"], out var vis)
+                        ? vis
+                        : !_stats.Has(g);
+                    _stats.Set(g, next);
+                    Remember("statGroups", _stats.ToJson());
+                    // Like Show Stats: on with the first group, off with the last.
+                    var anyShown = StatGroups.All.Any(_stats.Has);
+                    if (anyShown != _show.Stats && (next || !anyShown))
+                    {
+                        _show.Stats = anyShown;
+                        Remember("stats", JsonValue.Create(anyShown));
+                    }
+                    Bump();
+                    return Task.FromResult<JsonNode?>(null);
+                })
+            {
+                ParamsSchema = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+                {
+                    ["visible"] = JsonSchemaValidator.BoolSchema(),
+                }),
+                Checked = _ => _stats.Has(g),
+            });
+        }
+
+        commands.Register(new EditorCommand(
+            "viewport.stat-none",
+            m => m.Get(I18nKeys.ViewportStatNone),
+            (_, _) =>
+            {
+                _stats.Clear();
+                Remember("statGroups", _stats.ToJson());
+                _show.Stats = false;
+                Remember("stats", JsonValue.Create(false));
+                Bump();
+                return Task.FromResult<JsonNode?>(null);
+            }));
 
         commands.Register(new EditorCommand(
             "viewport.camera-speed",
@@ -1289,6 +1344,10 @@ public sealed class ViewportPanel : IEditorPanel
 
             if (BuildCompass(ctx, cell.Camera) is { } compass)
                 overlays.Add(compass);
+
+            var statsTop = FrameStatsOverlay.ChromeInset + t.Size.Toolbar + FrameStatsOverlay.ChromeInset;
+            var statsBottom = 2.0 * FrameStatsOverlay.ChromeInset + (_foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize);
+            overlays.AddRange(StatsOverlay.BuildPlaced(t, m, _foldShort, statsTop, statsBottom, _statsSize.Width, _statsSize.Height));
 
             if (_gesture?.Kind == GestureKind.Fly && _gesture.Cell == index)
             {
@@ -1653,7 +1712,10 @@ public sealed class ViewportPanel : IEditorPanel
                 Chevron: true,
                 Tooltip: new UiTooltip(m.Get(I18nKeys.ViewportShow)),
                 OnClick: () => EditorAsync.Track(PickCommandAsync(
-                    ShowFlags.Select(static f => $"viewport.toggle-{f.Flag}").ToArray(),
+                    ShowFlags.Select(static f => $"viewport.toggle-{f.Flag}")
+                        .Concat(StatGroups.All.Select(static g => $"viewport.stat-{g}"))
+                        .Append("viewport.stat-none")
+                        .ToArray(),
                     msg => msg.Get(I18nKeys.ViewportSearchCommands)), "viewport.pick_show"))),
             CommandButton(ctx, "viewport.cells", "cells",
                 icon: IconName.ViewportCells,
@@ -2623,10 +2685,14 @@ public sealed class ViewportPanel : IEditorPanel
         var other = ReferenceEquals(_app, _options.Main) ? _gameStats : _mainStats;
         other.Hide();
 
-        if (_show.Stats && _messages is not null)
-            overlay.Frame(now, new FrameStatsView(WindowOf(_focused), _foldShort, _messages));
-        else
-            overlay.Hide();
+        overlay.Frame(now, _show.Stats && (_options.Visible?.Invoke() ?? true));
+        // The tables fit the focused cell's last laid-out size; rebuild when it changes.
+        var size = PictureOf(_focused) is { } r ? (r.Width, r.Height) : (0.0, 0.0);
+        if (_show.Stats && size != _statsSize)
+        {
+            _statsSize = size;
+            Bump();
+        }
     }
 
     private void SyncSplitWindows()
@@ -2989,6 +3055,15 @@ public sealed class ViewportPanel : IEditorPanel
         if (_options.Preferences is { } prefs)
             EditorAsync.Track(prefs.WriteSettingAsync("viewport", key, value), $"viewport.save:{key}");
     }
+
+    private static string StatTitleKey(string group) => group switch
+    {
+        StatGroups.Unit => "statUnit",
+        StatGroups.Systems => "statSystems",
+        StatGroups.Gpu => "statGpu",
+        StatGroups.Counters => "statCounters",
+        _ => "statMemory",
+    };
 
     private bool GetShowFlag(string flag) => flag switch
     {

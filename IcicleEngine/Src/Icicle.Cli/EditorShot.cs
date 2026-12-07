@@ -71,7 +71,7 @@ public static class EditorShot
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly FrozenDictionary<string, StateAction> StateHandlers = BuildStateHandlers();
 
-    /// <summary>Returns <see langword="true"/> when <paramref name="state"/> is one of the 33 supported shot states.</summary>
+    /// <summary>Returns <see langword="true"/> when <paramref name="state"/> is one of the 34 supported shot states.</summary>
     public static bool HasState(string state) => StateHandlers.ContainsKey(state);
 
     /// <summary>Executes <c>icicle editor-shot</c> and prints <c>{"ok":true,"shots":[...]}</c> to stdout.</summary>
@@ -414,6 +414,21 @@ public static class EditorShot
             },
             ["console"] = static (editor, _, _, ct) =>
                 RunCommandAsync(editor, "panel.focus.console", null, ct),
+            ["stats"] = async (editor, _, _, ct) =>
+            {
+                foreach (var group in new[] { "unit", "systems", "gpu", "counters", "memory" })
+                    await RunCommandAsync(editor, $"viewport.stat-{group}", new JsonObject { ["visible"] = true }, ct).ConfigureAwait(false);
+                await RunCommandAsync(editor, "play.toggle", null, ct).ConfigureAwait(false);
+                await RunCommandAsync(editor, "game.toggle-stats", new JsonObject { ["visible"] = true }, ct).ConfigureAwait(false);
+                // Play runs in real time; wait two seconds so frame rates, Step and GPU timings fill their one-second windows.
+                for (var i = 0; i < 120; i++)
+                {
+                    await editor.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+                    await Task.Delay(16, ct).ConfigureAwait(false);
+                }
+                // The shot steps every App by hand; the stats keep the last second they read.
+                await RunCommandAsync(editor, "play.pause", null, ct).ConfigureAwait(false);
+            },
             ["toast"] = async (editor, main, _, ct) =>
             {
                 var created = (await RunCommandAsync(editor, "entity.create-empty", null, ct).ConfigureAwait(false))?.AsObject();

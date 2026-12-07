@@ -264,6 +264,8 @@ public sealed class ProfilerPanel : IEditorPanel
             var gpuParams = new JsonObject { ["limit"] = MaxFrames };
             if (_gpuCursor.HasValue) gpuParams["since"] = _gpuCursor.Value;
 
+            if (_passTiming)
+                EditorAsync.Track(app.HoldPassTimingAsync("profiler", true), "profiler.pass_timing");
             var cpuTask = SafeCallAsync(app, "perf.profiles", cpuParams);
             var gpuTask = SafeCallAsync(app, "render.gpu_profiles", gpuParams);
             await Task.WhenAll(cpuTask, gpuTask);
@@ -278,11 +280,6 @@ public sealed class ProfilerPanel : IEditorPanel
             {
                 if (JsonNodeHelpers.TryGetInt64(gpuRes["cursor"], out var gc))
                     _gpuCursor = gc;
-                if (JsonNodeHelpers.TryGetBool(gpuRes["passTiming"], out var pt) && pt != _passTiming)
-                {
-                    _passTiming = pt;
-                    flagsChanged = true;
-                }
                 var unavail = JsonNodeHelpers.TryGetString(gpuRes["gpuUnavailable"], out var gu) &&
                     string.Equals(gu, "unsupported", StringComparison.Ordinal);
                 if (unavail != _gpuUnavailable)
@@ -308,7 +305,7 @@ public sealed class ProfilerPanel : IEditorPanel
         Bump();
         try
         {
-            await _options.World().CallAsync("render.set_pass_timing", new JsonObject { ["enabled"] = next });
+            await _options.World().HoldPassTimingAsync("profiler", next);
         }
         catch (Exception ex)
         {
