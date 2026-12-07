@@ -418,9 +418,16 @@ public static class EditorShot
             {
                 foreach (var group in new[] { "unit", "systems", "gpu", "counters", "memory" })
                     await RunCommandAsync(editor, $"viewport.stat-{group}", new JsonObject { ["visible"] = true }, ct).ConfigureAwait(false);
-                // Let the stats poll (four times a second) read a second of Steps.
-                for (var i = 0; i < 90; i++)
+                await RunCommandAsync(editor, "play.toggle", null, ct).ConfigureAwait(false);
+                await RunCommandAsync(editor, "game.toggle-stats", new JsonObject { ["visible"] = true }, ct).ConfigureAwait(false);
+                // Play runs in real time; wait two seconds so frame rates, Step and GPU timings fill their one-second windows.
+                for (var i = 0; i < 120; i++)
+                {
                     await editor.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+                    await Task.Delay(16, ct).ConfigureAwait(false);
+                }
+                // The shot steps every App by hand; the stats keep the last second they read.
+                await RunCommandAsync(editor, "play.pause", null, ct).ConfigureAwait(false);
             },
             ["toast"] = async (editor, main, _, ct) =>
             {

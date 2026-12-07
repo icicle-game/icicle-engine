@@ -49,7 +49,6 @@ public sealed class FrameStatsOverlay
     private bool _reading;
     private bool _shown;
     private int _turn;
-    private int _groupsSeen = -1;
     private long? _cpuSince;
     private long? _gpuSince;
     private Snapshot? _last;
@@ -66,6 +65,12 @@ public sealed class FrameStatsOverlay
             Forget();
             if (_shown) Changed();
         });
+        _groups.Changed += () =>
+        {
+            if (!_shown) return;
+            _lastPoll = double.NegativeInfinity;
+            Changed();
+        };
     }
 
     /// <summary>Bumped whenever what <see cref="BuildCorner"/> or <see cref="BuildTables"/> return may change.</summary>
@@ -94,16 +99,15 @@ public sealed class FrameStatsOverlay
             Hide();
             return;
         }
-        if (!_shown || _groupsSeen != _groups.Version)
+        if (!_shown)
         {
             _shown = true;
-            _groupsSeen = _groups.Version;
             _lastPoll = double.NegativeInfinity;
             Changed();
         }
-        EditorAsync.Track(_app.HoldPassTimingAsync(_owner, _groups.Has(StatGroups.Gpu)), "frame_stats.pass_timing");
         if (_reading || now - _lastPoll < AppSession.StatsMs) return;
         _lastPoll = now;
+        EditorAsync.Track(_app.HoldPassTimingAsync(_owner, _groups.Has(StatGroups.Gpu)), "frame_stats.pass_timing");
         _reading = true;
         EditorAsync.Track(PollAsync(_turn), "frame_stats.poll");
     }
@@ -393,7 +397,11 @@ public sealed class FrameStatsOverlay
             Cell(t, m.Get(I18nKeys.ViewportStatsValue), NumberWidth * 3.0, true, t.Color.Text.Tertiary),
         ]));
         var i = 0;
-        foreach (var (id, value) in (counters ?? []).Take(budget))
+        // Renderer counters (draws, dispatches, passes) first, so a short table still shows them.
+        var ordered = (counters ?? [])
+            .OrderBy(static kv => kv.Key.StartsWith("icicle.render.", StringComparison.Ordinal) ? 0 : 1)
+            .ThenBy(static kv => kv.Key, StringComparer.Ordinal);
+        foreach (var (id, value) in ordered.Take(budget))
         {
             if (JsonNodeHelpers.TryGetDouble(value, out var v))
                 rows.Add(ValueRow(t, $"counter-{id}", id, Number(v), i++));

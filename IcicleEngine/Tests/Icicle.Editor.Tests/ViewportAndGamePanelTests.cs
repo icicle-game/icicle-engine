@@ -1018,6 +1018,64 @@ public sealed class ViewportAndGamePanelTests
         Assert.Empty(rpc.Rejected);
     }
 
+    [Fact]
+    public async Task GameViewShowsStatsDuringPlayAndRebuildsWhenAnotherViewChangesTheSharedGroups()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc
+        {
+            Handler = (_, method, _) => Task.FromResult<JsonNode?>(method switch
+            {
+                "render.frame_stats" => new JsonObject { ["completedFps"] = 60.0, ["gpuFrameMs"] = 5.0 },
+                "perf.profiles" => new JsonObject
+                {
+                    ["cursor"] = 1,
+                    ["profiles"] = new JsonArray(new JsonObject
+                    {
+                        ["step"] = 1,
+                        ["startMs"] = 0.0,
+                        ["wallMs"] = 8.0,
+                        ["schedules"] = new JsonArray(new JsonObject { ["schedule"] = "update", ["wallMs"] = 7.0 }),
+                        ["spans"] = new JsonArray(),
+                    }),
+                },
+                _ => new JsonObject(),
+            }),
+        };
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var game = new AppSession(new AppSessionOptions("play", rpc.Connect, sel, () => 0.0));
+        var groups = new StatGroups();
+        UiSurface? surface = null;
+        UiTree? tree = null;
+        var panel = new GameViewPanel(new GameViewOptions(() => PlayState.Running, main, game, () => surface, () => tree?.Invalidate(), Stats: groups));
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+        (tree, surface) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Game, 1280, 800);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        groups.Set(StatGroups.Systems, true);
+        Assert.True((await registry.RunAsync("game.toggle-stats", new JsonObject { ["visible"] = true }, CommandSource.Protocol)).Ok);
+        var now = 0.0;
+        for (var i = 0; i < 200 && tree.FindKey("schedule-update") is null; i++)
+        {
+            now += 300.0;
+            panel.Frame(0.016, now);
+            await Task.Delay(5);
+            CorePanelTestHarness.BuildTwoFrames(tree);
+        }
+        Assert.NotNull(tree.FindKey("schedule-update"));
+        Assert.NotNull(tree.FindKey("stats-unit"));
+        Assert.NotNull(tree.FindKey("frame"));
+        Assert.NotNull(tree.FindKey("gpu"));
+
+        // Another view changes the shared groups: this one rebuilds before its next Frame.
+        groups.Set(StatGroups.Systems, false);
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        Assert.Null(tree.FindKey("stats-tables"));
+        Assert.Empty(rpc.Rejected);
+    }
+
     private static (ViewportPanel Panel, EditorCommandRegistry Registry, UiTree Tree, UiSurface Surface) CreateViewportHarness(
         double width = 960,
         double height = 600)

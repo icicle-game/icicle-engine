@@ -23,6 +23,15 @@ public sealed class StatGroups
     /// <summary>Bumped on every change.</summary>
     public int Version { get; private set; }
 
+    /// <summary>Raised after every change, so each view showing stats rebuilds before it next builds.</summary>
+    public event Action? Changed;
+
+    private void Bump()
+    {
+        Version++;
+        Changed?.Invoke();
+    }
+
     public bool Has(string group) => _on.Contains(group);
 
     /// <summary>Whether any table group (every group but <c>unit</c>) is shown.</summary>
@@ -31,14 +40,14 @@ public sealed class StatGroups
     public void Set(string group, bool on)
     {
         if (!All.Contains(group)) throw new ArgumentException($"\"{group}\" is not a stat group; use one of {string.Join(", ", All)}.", nameof(group));
-        if (on ? _on.Add(group) : _on.Remove(group)) Version++;
+        if (on ? _on.Add(group) : _on.Remove(group)) Bump();
     }
 
     public void Clear()
     {
         if (_on.Count == 0) return;
         _on.Clear();
-        Version++;
+        Bump();
     }
 
     public JsonArray ToJson() => [.. All.Where(_on.Contains).Select(static g => (JsonNode?)JsonValue.Create(g))];
@@ -51,6 +60,6 @@ public sealed class StatGroups
         {
             if (JsonNodeHelpers.TryGetString(g, out var name) && All.Contains(name)) _on.Add(name);
         }
-        Version++;
+        Bump();
     }
 }
