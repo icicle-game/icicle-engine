@@ -125,7 +125,7 @@ jobs:
           | Windows x64 | \`icicle-editor-$VERSION-win-x64.zip\` |
           | Linux x64 | \`icicle-editor-$VERSION-linux-x64.tar.xz\` (needs glibc 2.35 or newer) |
 
-          Every bundle carries \`Templates/\`, \`wasm/\`, the native libraries, \`VERSION\` and \`LICENSES/\`; the Windows bundles also carry the VC++ runtime DLLs. \`SHA256SUMS\` lists every archive.
+          Every bundle carries the engine sources and \`Templates/\` in \`IcicleEngine/\`, so \`icicle publish\` can build games with \`--profile aot\` or \`split\` (that needs the .NET 11 SDK, and \`aot\` also the platform C++ toolchain), plus the native libraries, \`VERSION\` and \`LICENSES/\`; the Windows bundle also carries the VC++ runtime DLLs. \`SHA256SUMS\` lists every archive.
 
           EOF
 

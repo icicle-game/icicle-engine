@@ -63,10 +63,14 @@ if [[ "$RID" == win-x64 ]]; then
   cp "$crt"/*.dll "$stage/"
 fi
 
-mkdir -p "$stage/Templates" "$stage/wasm" "$stage/LICENSES"
-git -C "$ROOT/.." archive --format=tar --prefix=Templates/ HEAD:IcicleEngine/Templates | tar -x -C "$stage"
-[[ -f "$stage/Templates/Template3D/project.icicle" ]] || { echo "error: no Templates were packed" >&2; exit 1; }
-cp "$ROOT/Native/Wasm/icicle-text.wasm" "$ROOT/Native/Wasm/icicle-jolt.wasm" "$stage/wasm/"
+# Engine sources and Templates in the repository layout, so `icicle new` finds the Templates and
+# `icicle publish` can build games (split or Native AOT) from the unpacked bundle.
+git -C "$ROOT/.." archive --format=tar --prefix=IcicleEngine/ HEAD:IcicleEngine -- . ':(exclude)Tests' ':(exclude)Scripts' \
+  | tar -x -C "$stage"
+for f in Src/Icicle.Core/Icicle.Core.csproj Templates/Template3D/project.icicle Native/Wasm/icicle-text.wasm; do
+  [[ -f "$stage/IcicleEngine/$f" ]] || { echo "error: IcicleEngine/$f was not packed" >&2; exit 1; }
+done
+mkdir -p "$stage/LICENSES"
 cp "$ROOT/Native/WebGpu/LICENSE.wgpu-native-APACHE" "$ROOT/Native/WebGpu/LICENSE.wgpu-native-MIT" \
    "$ROOT/Native/Desktop/Licenses/"*.txt "$ROOT/Native/Text/Licenses/"*.txt "$ROOT/Native/Jolt/Licenses/"*.txt \
    "$stage/LICENSES/"
