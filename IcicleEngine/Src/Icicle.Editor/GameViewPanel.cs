@@ -218,7 +218,9 @@ public sealed class GameViewPanel : IEditorPanel
                     m,
                     fitted.PictureHeight < ShortStatsHeight,
                     FrameStatsOverlay.ChromeInset + t.Size.Toolbar + FrameStatsOverlay.ChromeInset,
-                    FrameStatsOverlay.ChromeInset),
+                    FrameStatsOverlay.ChromeInset,
+                    fitted.PictureWidth,
+                    fitted.PictureHeight),
             ],
         };
     }

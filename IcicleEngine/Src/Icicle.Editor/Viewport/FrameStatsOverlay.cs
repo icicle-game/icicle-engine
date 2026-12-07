@@ -27,7 +27,7 @@ public sealed class FrameStatsOverlay
 
     private const double IdleFps = 10.0;
     private const double NameWidth = 260.0;
-    private const double NumberWidth = 72.0;
+    private const double NumberWidth = 64.0;
 
     private sealed record Snapshot(
         double Fps,
@@ -201,10 +201,10 @@ public sealed class FrameStatsOverlay
     /// The readout at the view's top right below its toolbar and the tables centered between
     /// <paramref name="top"/> and <paramref name="bottom"/>, positioned for a view whose children are absolute.
     /// </summary>
-    public List<UiNode> BuildPlaced(DesignTokens t, MessageCatalog m, bool compact, double top, double bottom)
+    public List<UiNode> BuildPlaced(DesignTokens t, MessageCatalog m, bool compact, double top, double bottom, double viewWidth, double viewHeight)
     {
         var placed = new List<UiNode>(2);
-        if (BuildTables(t, m) is { } tables)
+        if (BuildTables(t, m, viewHeight - top - bottom, viewWidth - 2.0 * ChromeInset) is { } tables)
         {
             placed.Add(new UiNode
             {
@@ -271,52 +271,105 @@ public sealed class FrameStatsOverlay
         };
     }
 
-    /// <summary>The shown tables stacked in one column, for the middle of the view; null when no table is shown.</summary>
-    public UiNode? BuildTables(DesignTokens t, MessageCatalog m)
+    /// <summary>
+    /// The shown tables for the middle of the view, in two columns when <paramref name="maxWidth"/> holds two and in one
+    /// otherwise; null when no table is shown. The tables of a column share the rows that fit in <paramref name="maxHeight"/>,
+    /// the shorter ones first, so none is cut off.
+    /// </summary>
+    public UiNode? BuildTables(DesignTokens t, MessageCatalog m, double maxHeight, double maxWidth)
     {
         if (!_shown || !_groups.AnyTable) return null;
-        var sections = new List<UiNode>();
         if (_last is not { } s)
+            return Card(t, "stats-tables", [Line(t, "collecting", m.Get(I18nKeys.ViewportStatsCollecting), t.Color.Text.Secondary)]);
+
+        var tables = new List<(string Group, int Want)>();
+        if (_groups.Has(StatGroups.Systems)) tables.Add((StatGroups.Systems, s.Timings.Schedules.Length + Math.Min(MaxRows, s.Timings.Systems.Length)));
+        if (_groups.Has(StatGroups.Gpu)) tables.Add((StatGroups.Gpu, s.GpuUnsupported ? 0 : Math.Min(MaxRows, s.Timings.GpuPasses.Length)));
+        if (_groups.Has(StatGroups.Counters)) tables.Add((StatGroups.Counters, s.Counters?.Count ?? 0));
+        if (_groups.Has(StatGroups.Memory)) tables.Add((StatGroups.Memory, 7));
+
+        var columnCount = tables.Count > 1 && maxWidth >= 2.0 * CardWidth + ColumnGap ? 2 : 1;
+        var columns = new List<UiNode>(columnCount);
+        for (var c = 0; c < columnCount; c++)
         {
-            sections.Add(Line(t, "collecting", m.Get(I18nKeys.ViewportStatsCollecting), t.Color.Text.Secondary));
-        }
-        else
-        {
-            if (_groups.Has(StatGroups.Systems)) sections.Add(SystemsTable(t, m, s.Timings));
-            if (_groups.Has(StatGroups.Gpu)) sections.Add(GpuTable(t, m, s));
-            if (_groups.Has(StatGroups.Counters)) sections.Add(CountersTable(t, m, s.Counters));
-            if (_groups.Has(StatGroups.Memory)) sections.Add(MemoryTable(t, m, s));
+            var mine = tables.Where((_, i) => i % columnCount == c).ToList();
+            var rows = Share(mine.Select(static x => x.Want).ToArray(), RowsFitting(maxHeight, mine.Count));
+            var sections = new List<UiNode>(mine.Count);
+            for (var i = 0; i < mine.Count; i++)
+            {
+                sections.Add(mine[i].Group switch
+                {
+                    StatGroups.Systems => SystemsTable(t, m, s.Timings, rows[i]),
+                    StatGroups.Gpu => GpuTable(t, m, s, rows[i]),
+                    StatGroups.Counters => CountersTable(t, m, s.Counters, rows[i]),
+                    _ => MemoryTable(t, m, s, rows[i]),
+                });
+            }
+            columns.Add(Card(t, $"stats-column-{c}", sections));
         }
         return new UiNode
         {
             Key = "stats-tables",
             PointerEvents = UiPointerEvents.None,
-            Style = new UiStyle
-            {
-                FlexDirection = FlexDirection.Column,
-                Gap = 10.0,
-                Padding = Edges.Symmetric(8.0, 10.0),
-                Radius = t.Radius.Sm,
-                Background = t.Color.Viewport.Chrome,
-                Overflow = OverflowMode.Clip,
-            },
-            Children = sections,
+            Style = new UiStyle { FlexDirection = FlexDirection.Row, AlignItems = AlignItems.Start, Gap = ColumnGap },
+            Children = columns,
         };
     }
 
-    private static UiNode SystemsTable(DesignTokens t, MessageCatalog m, PerfTimings timings)
+    private const double ColumnGap = 10.0;
+    private const double CardWidth = NameWidth + 3.0 * NumberWidth + 8.0 + 20.0;
+
+    private static UiNode Card(DesignTokens t, string key, List<UiNode> children) => new()
+    {
+        Key = key,
+        PointerEvents = UiPointerEvents.None,
+        Style = new UiStyle
+        {
+            FlexDirection = FlexDirection.Column,
+            Gap = 10.0,
+            Padding = Edges.Symmetric(8.0, 10.0),
+            Radius = t.Radius.Sm,
+            Background = t.Color.Viewport.Chrome,
+            Overflow = OverflowMode.Clip,
+        },
+        Children = children,
+    };
+
+    private const double RowHeight = 18.0;
+    private const double TableChrome = 24.0 + RowHeight + 10.0;
+
+    /// <summary>Rows that fit under <paramref name="tables"/> headers, column rows and gaps in <paramref name="height"/>.</summary>
+    public static int RowsFitting(double height, int tables) =>
+        Math.Max(0, (int)Math.Floor((height - 20.0 - tables * TableChrome) / RowHeight));
+
+    /// <summary>Splits <paramref name="rows"/> among tables wanting <paramref name="wants"/> rows: smaller wants are met first, the rest share evenly.</summary>
+    public static int[] Share(int[] wants, int rows)
+    {
+        var given = new int[wants.Length];
+        var left = rows;
+        var order = Enumerable.Range(0, wants.Length).OrderBy(i => wants[i]).ToArray();
+        for (var k = 0; k < order.Length; k++)
+        {
+            var i = order[k];
+            given[i] = Math.Min(wants[i], left / (order.Length - k));
+            left -= given[i];
+        }
+        return given;
+    }
+
+    private static UiNode SystemsTable(DesignTokens t, MessageCatalog m, PerfTimings timings, int budget)
     {
         var rows = new List<UiNode> { Header(t, "systems", m.Format(I18nKeys.ViewportStatsSystemsHead, ("steps", timings.Steps))) };
         rows.Add(Columns(t, "systems", m.Get(I18nKeys.ViewportStatsName), m.Get(I18nKeys.ViewportStatsCalls), m.Get(I18nKeys.ViewportStatsAvg), m.Get(I18nKeys.ViewportStatsMax)));
         var i = 0;
-        foreach (var sc in timings.Schedules)
+        foreach (var sc in timings.Schedules.Take(budget))
             rows.Add(TimeRow(t, $"schedule-{sc.Name}", sc.Name, sc, i++, strong: true));
-        foreach (var sy in timings.Systems.Take(MaxRows))
+        foreach (var sy in timings.Systems.Take(Math.Min(MaxRows, budget - i)))
             rows.Add(TimeRow(t, $"system-{sy.Group}-{sy.Name}", "  " + sy.Name, sy, i++, strong: false));
         return Table("stats-systems", rows);
     }
 
-    private static UiNode GpuTable(DesignTokens t, MessageCatalog m, Snapshot s)
+    private static UiNode GpuTable(DesignTokens t, MessageCatalog m, Snapshot s, int budget)
     {
         var rows = new List<UiNode> { Header(t, "gpu", m.Format(I18nKeys.ViewportStatsGpuHead, ("frames", s.Timings.GpuFrames))) };
         if (s.GpuUnsupported)
@@ -326,20 +379,21 @@ public sealed class FrameStatsOverlay
         }
         rows.Add(Columns(t, "gpu", m.Get(I18nKeys.ViewportStatsName), m.Get(I18nKeys.ViewportStatsCalls), m.Get(I18nKeys.ViewportStatsAvg), m.Get(I18nKeys.ViewportStatsMax)));
         var i = 0;
-        foreach (var pass in s.Timings.GpuPasses.Take(MaxRows))
-        {
-            var name = pass.Group.Length > 0 ? $"{pass.Name} · {pass.Group}" : pass.Name;
-            rows.Add(TimeRow(t, $"pass-{pass.Group}-{pass.Name}", name, pass, i++, strong: false));
-        }
+        foreach (var pass in s.Timings.GpuPasses.Take(budget))
+            rows.Add(TimeRow(t, $"pass-{pass.Group}-{pass.Name}", pass.Name, pass, i++, strong: false));
         return Table("stats-gpu", rows);
     }
 
-    private static UiNode CountersTable(DesignTokens t, MessageCatalog m, JsonObject? counters)
+    private static UiNode CountersTable(DesignTokens t, MessageCatalog m, JsonObject? counters, int budget)
     {
         var rows = new List<UiNode> { Header(t, "counters", m.Get(I18nKeys.ViewportStatsCountersHead)) };
-        rows.Add(Columns(t, "counters", m.Get(I18nKeys.ViewportStatsName), m.Get(I18nKeys.ViewportStatsValue)));
+        rows.Add(Row("columns-counters", 1,
+        [
+            Cell(t, m.Get(I18nKeys.ViewportStatsName), NameWidth, false, t.Color.Text.Tertiary),
+            Cell(t, m.Get(I18nKeys.ViewportStatsValue), NumberWidth * 3.0, true, t.Color.Text.Tertiary),
+        ]));
         var i = 0;
-        foreach (var (id, value) in counters ?? [])
+        foreach (var (id, value) in (counters ?? []).Take(budget))
         {
             if (JsonNodeHelpers.TryGetDouble(value, out var v))
                 rows.Add(ValueRow(t, $"counter-{id}", id, Number(v), i++));
@@ -347,11 +401,14 @@ public sealed class FrameStatsOverlay
         return Table("stats-counters", rows);
     }
 
-    private static UiNode MemoryTable(DesignTokens t, MessageCatalog m, Snapshot s)
+    private static UiNode MemoryTable(DesignTokens t, MessageCatalog m, Snapshot s, int budget)
     {
         var rows = new List<UiNode> { Header(t, "memory", m.Get(I18nKeys.ViewportStatsMemoryHead)) };
         var i = 0;
-        void Add(string key, string label, string value) => rows.Add(ValueRow(t, $"memory-{key}", label, value, i++));
+        void Add(string key, string label, string value)
+        {
+            if (i < budget) rows.Add(ValueRow(t, $"memory-{key}", label, value, i++));
+        }
         if (s.Memory is { } mem)
         {
             if (JsonNodeHelpers.TryGetDouble(mem["gcHeapBytes"], out var heap)) Add("heap", m.Get(I18nKeys.ViewportStatsGcHeap), Bytes(heap));
@@ -413,10 +470,10 @@ public sealed class FrameStatsOverlay
         Children = cells,
     };
 
-    private static UiNode Columns(DesignTokens t, string key, string name, params string[] numbers)
+    private static UiNode Columns(DesignTokens t, string key, string name, string calls, string avg, string max)
     {
         var cells = new List<UiNode> { Cell(t, name, NameWidth, false, t.Color.Text.Tertiary) };
-        foreach (var n in numbers) cells.Add(Cell(t, n, NumberWidth, true, t.Color.Text.Tertiary));
+        foreach (var n in new[] { calls, avg, max }) cells.Add(Cell(t, n, NumberWidth, true, t.Color.Text.Tertiary));
         return Row($"columns-{key}", 1, cells);
     }
 
@@ -449,7 +506,7 @@ public sealed class FrameStatsOverlay
     private static UiNode ValueRow(DesignTokens t, string key, string name, string value, int index) => Row(key, index,
     [
         Cell(t, name, NameWidth, false, t.Color.Text.Secondary),
-        Cell(t, value, NumberWidth * 1.5, true, t.Color.Text.Primary),
+        Cell(t, value, NumberWidth * 3.0, true, t.Color.Text.Primary),
     ]);
 
     private static UiColor TimeColor(DesignTokens t, double ms) => TimeColor(t, ms, t.Color.Status.Success);

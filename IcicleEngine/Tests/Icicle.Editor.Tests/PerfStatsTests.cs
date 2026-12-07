@@ -99,6 +99,31 @@ public sealed class PerfStatsTests
     }
 
     [Fact]
+    public void GpuPassesAverageOverTheFramesTheyWereTimedIn()
+    {
+        var window = new PerfStatsWindow();
+        window.AddGpu(new JsonArray(
+            new JsonObject { ["ms"] = 4.0, ["passes"] = new JsonArray(new JsonObject { ["id"] = "opaque", ["ms"] = 3.0 }) },
+            new JsonObject { ["ms"] = 6.0 },
+            new JsonObject { ["ms"] = 2.0, ["passes"] = new JsonArray(new JsonObject { ["id"] = "opaque", ["ms"] = 1.0 }) }));
+
+        var pass = Assert.Single(window.Read().GpuPasses);
+
+        Assert.Equal(2.0, pass.AvgMs, 6);
+        Assert.Equal(1.0, pass.Calls, 6);
+    }
+
+    [Fact]
+    public void TablesShareRowsMeetingSmallWantsFirst()
+    {
+        Assert.Equal([3, 6, 6], FrameStatsOverlay.Share([3, 40, 40], 15));
+        Assert.Equal([2, 7], FrameStatsOverlay.Share([2, 7], 30));
+        Assert.Equal([0, 0], FrameStatsOverlay.Share([5, 5], 0));
+        Assert.Equal(0, FrameStatsOverlay.RowsFitting(50, 2));
+        Assert.True(FrameStatsOverlay.RowsFitting(600, 2) > FrameStatsOverlay.RowsFitting(600, 4));
+    }
+
+    [Fact]
     public void ClearForgetsEverything()
     {
         var window = new PerfStatsWindow();

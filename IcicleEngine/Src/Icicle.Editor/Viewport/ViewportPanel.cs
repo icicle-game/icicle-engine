@@ -254,6 +254,7 @@ public sealed class ViewportPanel : IEditorPanel
     private readonly SnapAxis _angleSnap = new(false, 15.0);
     private readonly ShowState _show = new();
     private readonly StatGroups _stats;
+    private (double Width, double Height) _statsSize;
     private readonly FrameStatsOverlay _mainStats;
     private readonly FrameStatsOverlay _gameStats;
 
@@ -1344,7 +1345,7 @@ public sealed class ViewportPanel : IEditorPanel
 
             var statsTop = FrameStatsOverlay.ChromeInset + t.Size.Toolbar + FrameStatsOverlay.ChromeInset;
             var statsBottom = 2.0 * FrameStatsOverlay.ChromeInset + (_foldShort ? CompassShortSize : FrameStatsOverlay.CompassSize);
-            overlays.AddRange(StatsOverlay.BuildPlaced(t, m, _foldShort, statsTop, statsBottom));
+            overlays.AddRange(StatsOverlay.BuildPlaced(t, m, _foldShort, statsTop, statsBottom, _statsSize.Width, _statsSize.Height));
 
             if (_gesture?.Kind == GestureKind.Fly && _gesture.Cell == index)
             {
@@ -2683,6 +2684,13 @@ public sealed class ViewportPanel : IEditorPanel
         other.Hide();
 
         overlay.Frame(now, _show.Stats);
+        // The tables fit the focused cell's last laid-out size; rebuild when it changes.
+        var size = PictureOf(_focused) is { } r ? (r.Width, r.Height) : (0.0, 0.0);
+        if (_show.Stats && size != _statsSize)
+        {
+            _statsSize = size;
+            Bump();
+        }
     }
 
     private void SyncSplitWindows()

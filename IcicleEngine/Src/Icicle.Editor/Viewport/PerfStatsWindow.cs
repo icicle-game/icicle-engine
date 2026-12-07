@@ -119,28 +119,33 @@ public sealed class PerfStatsWindow
         _cpu.Count,
         Average(_cpu),
         _cpu.Count == 0 ? 0 : _cpu.Max(static s => s.Ms),
-        Fold(_cpu, static s => s.Groups),
-        Fold(_cpu, static s => s.Items),
+        Fold(_cpu, static s => s.Groups, perStep: true),
+        Fold(_cpu, static s => s.Items, perStep: true),
         _gpu.Count,
         Average(_gpu),
-        Fold(_gpu, static s => s.Items));
+        Fold(_gpu, static s => s.Items, perStep: false));
 
     private static double Average(List<Sample> samples) => samples.Count == 0 ? 0 : samples.Average(static s => s.Ms);
 
-    private static ImmutableArray<PerfTiming> Fold(List<Sample> samples, Func<Sample, Item[]> items)
+    // perStep averages over every sample, counting the ones an item is missing from as 0 ms (a System's cost per Step);
+    // otherwise over the samples the item appears in (a GPU pass, timed only on some frames).
+    private static ImmutableArray<PerfTiming> Fold(List<Sample> samples, Func<Sample, Item[]> items, bool perStep)
     {
-        var totals = new Dictionary<(string, string), (double Sum, double Max, int Calls)>();
+        var totals = new Dictionary<(string, string), (double Sum, double Max, int Calls, int Seen)>();
         foreach (var sample in samples)
         {
             foreach (var item in items(sample))
             {
                 totals.TryGetValue((item.Group, item.Name), out var t);
-                totals[(item.Group, item.Name)] = (t.Sum + item.Ms, Math.Max(t.Max, item.Ms), t.Calls + item.Calls);
+                totals[(item.Group, item.Name)] = (t.Sum + item.Ms, Math.Max(t.Max, item.Ms), t.Calls + item.Calls, t.Seen + 1);
             }
         }
-        var n = Math.Max(1, samples.Count);
         return [.. totals
-            .Select(kv => new PerfTiming(kv.Key.Item2, kv.Key.Item1, kv.Value.Sum / n, kv.Value.Max, (double)kv.Value.Calls / n))
+            .Select(kv =>
+            {
+                var n = perStep ? Math.Max(1, samples.Count) : kv.Value.Seen;
+                return new PerfTiming(kv.Key.Item2, kv.Key.Item1, kv.Value.Sum / n, kv.Value.Max, (double)kv.Value.Calls / n);
+            })
             .OrderByDescending(static t => t.AvgMs)
             .ThenBy(static t => t.Name, StringComparer.Ordinal)];
     }

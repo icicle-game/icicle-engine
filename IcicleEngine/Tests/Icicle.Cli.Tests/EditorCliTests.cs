@@ -37,9 +37,9 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public void EditorShotDefinesAll33LaunchStates()
+    public void EditorShotDefinesAll34LaunchStates()
     {
-        Assert.Equal(33, Launch.EditorShotStates.Count);
+        Assert.Equal(34, Launch.EditorShotStates.Count);
         foreach (var state in Launch.EditorShotStates)
             Assert.True(EditorShot.HasState(state), $"Missing editor-shot state handler \"{state}\".");
     }

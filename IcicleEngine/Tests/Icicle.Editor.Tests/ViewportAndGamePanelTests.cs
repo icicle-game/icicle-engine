@@ -1010,7 +1010,7 @@ public sealed class ViewportAndGamePanelTests
         Assert.Null(tree.FindKey("stats-tables"));
         Assert.Null(tree.FindKey("stats-unit"));
         Assert.False(panel.State().Show.Stats);
-        Assert.Equal(rpc.Calls.Last(c => c.Method == "render.set_pass_timing").Params!["enabled"]!.GetValue<bool>(), false);
+        Assert.False(rpc.Calls.Last(c => c.Method == "render.set_pass_timing").Params!["enabled"]!.GetValue<bool>());
 
         Assert.True((await registry.RunAsync("viewport.toggle-stats", new JsonObject { ["visible"] = true }, CommandSource.Protocol)).Ok);
         Assert.NotNull(await PollUntil("stats-unit"));
