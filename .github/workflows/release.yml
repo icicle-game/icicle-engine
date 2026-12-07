@@ -72,11 +72,8 @@ jobs:
       - name: Build native libraries (WebGpu, Desktop, Text, Jolt)
         run: ./IcicleEngine/Scripts/BuildNative.sh
 
-      - name: Pack the jit bundle (self-contained, with the C# compiler)
-        run: ./IcicleEngine/Scripts/PackRelease.sh "$VERSION" ${{ matrix.rid }} jit dist
-
-      - name: Pack the aot bundle (Native AOT, without the C# compiler)
-        run: ./IcicleEngine/Scripts/PackRelease.sh "$VERSION" ${{ matrix.rid }} aot dist
+      - name: Pack the bundle
+        run: ./IcicleEngine/Scripts/PackRelease.sh "$VERSION" ${{ matrix.rid }} dist
 
       # GitHub's Windows runners have no GPU or Vulkan driver; the headless smoke runs use Mesa's lavapipe.
       - name: Install software Vulkan (Windows)
@@ -123,12 +120,10 @@ jobs:
           cat > ../notes.md <<EOF
           ## Artifacts
 
-          | Platform | Bundle | Contents |
-          |---|---|---|
-          | Windows x64 | \`icicle-editor-$VERSION-win-x64.zip\` | Self-contained .NET runtime with the C# compiler: opens Projects with C# code and hot-reloads it. |
-          | Windows x64 | \`icicle-editor-$VERSION-win-x64-aot.zip\` | Native AOT executable: smaller and faster to start, but has no C# compiler. Projects with C# code (every template) and \`icicle publish\` / \`patch\` report an error. |
-          | Linux x64 | \`icicle-editor-$VERSION-linux-x64.tar.xz\` | As the Windows jit bundle. Needs glibc 2.35 or newer. |
-          | Linux x64 | \`icicle-editor-$VERSION-linux-x64-aot.tar.xz\` | As the Windows aot bundle. Needs glibc 2.35 or newer. |
+          | Platform | Bundle |
+          |---|---|
+          | Windows x64 | \`icicle-editor-$VERSION-win-x64.zip\` |
+          | Linux x64 | \`icicle-editor-$VERSION-linux-x64.tar.xz\` (needs glibc 2.35 or newer) |
 
           Every bundle carries \`Templates/\`, \`wasm/\`, the native libraries, \`VERSION\` and \`LICENSES/\`; the Windows bundles also carry the VC++ runtime DLLs. \`SHA256SUMS\` lists every archive.
 

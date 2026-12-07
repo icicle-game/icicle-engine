@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
 # Packs a portable Icicle Editor bundle for the platform this runs on.
-# usage: PackRelease.sh <version> <linux-x64|win-x64> <jit|aot> <out-dir>
-#   jit: self-contained .NET runtime with the Roslyn compiler (loads and hot-reloads Project C# code).
-#   aot: one Native AOT executable without Roslyn (starts faster; cannot compile Project C# code).
+# usage: PackRelease.sh <version> <linux-x64|win-x64> <out-dir>
+# The bundle is a self-contained .NET runtime with the Roslyn compiler (loads and hot-reloads Project C# code).
 # Needs the native libraries already built into Native/Build (BuildNative.sh) for this platform.
 set -euo pipefail
 
-if [[ $# -ne 4 ]]; then
-  echo "usage: $0 <version> <linux-x64|win-x64> <jit|aot> <out-dir>" >&2
+if [[ $# -ne 3 ]]; then
+  echo "usage: $0 <version> <linux-x64|win-x64> <out-dir>" >&2
   exit 2
 fi
-VERSION="$1"; RID="$2"; FLAVOR="$3"; OUT="$4"
+VERSION="$1"; RID="$2"; OUT="$3"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
   echo "error: version \"$VERSION\" is not MAJOR.MINOR.PATCH[-suffix]" >&2
   exit 2
 fi
-case "$FLAVOR" in jit|aot) ;; *) echo "error: flavor must be jit or aot, got \"$FLAVOR\"" >&2; exit 2 ;; esac
 
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) host=win-x64 ;;
@@ -40,18 +38,14 @@ for lib in "${libs[@]}"; do
 done
 
 name="icicle-editor-$VERSION-$RID"
-[[ "$FLAVOR" == aot ]] && name="$name-aot"
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 stage="$OUT/stage/$name"
 rm -rf "$stage"
 mkdir -p "$stage"
 
-publish=(-c Release -r "$RID" --self-contained true -p:Version="$VERSION" -o "$stage")
-# Without Roslyn the engine has no dynamic compilation to keep out of the AOT image.
-[[ "$FLAVOR" == aot ]] && publish+=(-p:IcicleAot=true -p:IcicleExcludeRoslyn=true)
-dotnet publish "$ROOT/Src/Icicle.Cli/Icicle.Cli.csproj" "${publish[@]}"
-# Debug symbols stay out of the bundle (a Native AOT symbol file alone is hundreds of MB).
+dotnet publish "$ROOT/Src/Icicle.Cli/Icicle.Cli.csproj" -c Release -r "$RID" --self-contained true -p:Version="$VERSION" -o "$stage"
+# Debug symbols stay out of the bundle.
 find "$stage" -maxdepth 1 \( -name '*.pdb' -o -name '*.dbg' \) -delete
 
 for lib in "${libs[@]}"; do cp "$ROOT/Native/Build/$lib" "$stage/"; done

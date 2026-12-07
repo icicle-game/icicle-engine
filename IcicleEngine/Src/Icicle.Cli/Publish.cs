@@ -376,31 +376,8 @@ public static partial class Publish
     /// </summary>
     public static string DiscoverGameEntryExpression(
         IReadOnlyList<string> sourceFiles,
-        string? entryScriptPath = null)
-    {
-#if ICICLE_ROSLYN
-        return RoslynGameLoader.DiscoverEntryExpression(sourceFiles, entryScriptPath);
-#else
-        throw NoCompiler();
-#endif
-    }
-
-    private static (string ReflectionType, string Member) DiscoverGameEntryTarget(IReadOnlyList<string> sourceFiles, string? entryScriptPath)
-    {
-#if ICICLE_ROSLYN
-        var (reflectionType, member, _) = RoslynGameLoader.DiscoverEntryTarget(sourceFiles, entryScriptPath);
-        return (reflectionType, member);
-#else
-        throw NoCompiler();
-#endif
-    }
-
-#if !ICICLE_ROSLYN
-    private static IcicleError NoCompiler() => new(
-        IcicleErrorCodes.BadState,
-        "Publishing reads the Project's C# code with the C# compiler, which this ahead-of-time build of icicle leaves out.",
-        hint: "Publish with the jit build of icicle or from an engine source checkout.");
-#endif
+        string? entryScriptPath = null) =>
+        RoslynGameLoader.DiscoverEntryExpression(sourceFiles, entryScriptPath);
 
     private static readonly HashSet<string> EngineAssemblyNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -1542,7 +1519,7 @@ public static partial class Publish
         PublishProcessRunner runner,
         CancellationToken ct)
     {
-        var (reflectionType, member) = DiscoverGameEntryTarget(prepared.Sources, prepared.EntryFull);
+        var (reflectionType, member, _) = RoslynGameLoader.DiscoverEntryTarget(prepared.Sources, prepared.EntryFull);
         var entryAsmFile = $"{bundleName}.Game.dll";
         if (!AssetManifest.IsSafeAssemblyName(entryAsmFile))
             throw new IcicleError(IcicleErrorCodes.InvalidInput, $"Invalid split game assembly name \"{entryAsmFile}\".");
