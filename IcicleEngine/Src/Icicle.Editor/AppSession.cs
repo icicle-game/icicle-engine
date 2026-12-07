@@ -159,12 +159,14 @@ public sealed class AppSession
 
     /// <summary>
     /// Keeps per-pass GPU timing on while any <paramref name="owner"/> holds it, sending <c>render.set_pass_timing</c>
-    /// only when the combined answer changes; a failed send forgets this owner's change and rethrows.
+    /// when the combined answer differs from the last one this App took. A replaced App took none, so the next call
+    /// sends again. A failed send keeps the owner's wish, leaves the last answer as it was, and rethrows.
     /// </summary>
     public async Task HoldPassTimingAsync(string owner, bool on)
     {
         ArgumentException.ThrowIfNullOrEmpty(owner);
-        if (!(on ? _passTimingHolders.Add(owner) : _passTimingHolders.Remove(owner))) return;
+        if (on) _passTimingHolders.Add(owner);
+        else _passTimingHolders.Remove(owner);
         var want = _passTimingHolders.Count > 0;
         if (want == _passTimingOn) return;
         _passTimingOn = want;
@@ -174,9 +176,7 @@ public sealed class AppSession
         }
         catch
         {
-            if (on) _passTimingHolders.Remove(owner);
-            else _passTimingHolders.Add(owner);
-            _passTimingOn = _passTimingHolders.Count > 0;
+            _passTimingOn = !want;
             throw;
         }
     }
@@ -241,9 +241,7 @@ public sealed class AppSession
         _sent.Clear();
         _typedSent.Clear();
         _views.Clear();
-        _passTimingOn = _passTimingHolders.Count > 0;
-        if (_passTimingOn)
-            EditorAsync.Track(CallAsync("render.set_pass_timing", new JsonObject { ["enabled"] = true }), "app.pass_timing");
+        _passTimingOn = false;
         foreach (var fn in _replacedListeners) fn();
     }
 

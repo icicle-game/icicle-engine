@@ -1021,10 +1021,12 @@ public sealed class ViewportPanel : IEditorPanel
                         : !_stats.Has(g);
                     _stats.Set(g, next);
                     Remember("statGroups", _stats.ToJson());
-                    if (next && !_show.Stats)
+                    // Like Show Stats: on with the first group, off with the last.
+                    var anyShown = StatGroups.All.Any(_stats.Has);
+                    if (anyShown != _show.Stats && (next || !anyShown))
                     {
-                        _show.Stats = true;
-                        Remember("stats", JsonValue.Create(true));
+                        _show.Stats = anyShown;
+                        Remember("stats", JsonValue.Create(anyShown));
                     }
                     Bump();
                     return Task.FromResult<JsonNode?>(null);
@@ -2683,7 +2685,7 @@ public sealed class ViewportPanel : IEditorPanel
         var other = ReferenceEquals(_app, _options.Main) ? _gameStats : _mainStats;
         other.Hide();
 
-        overlay.Frame(now, _show.Stats);
+        overlay.Frame(now, _show.Stats && (_options.Visible?.Invoke() ?? true));
         // The tables fit the focused cell's last laid-out size; rebuild when it changes.
         var size = PictureOf(_focused) is { } r ? (r.Width, r.Height) : (0.0, 0.0);
         if (_show.Stats && size != _statsSize)

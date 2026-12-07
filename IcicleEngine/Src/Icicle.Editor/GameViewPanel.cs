@@ -219,8 +219,8 @@ public sealed class GameViewPanel : IEditorPanel
                     fitted.PictureHeight < ShortStatsHeight,
                     FrameStatsOverlay.ChromeInset + t.Size.Toolbar + FrameStatsOverlay.ChromeInset,
                     FrameStatsOverlay.ChromeInset,
-                    fitted.PictureWidth,
-                    fitted.PictureHeight),
+                    Math.Min(fitted.PictureWidth, _boxWidth),
+                    Math.Min(fitted.PictureHeight, _boxHeight)),
             ],
         };
     }
@@ -273,6 +273,7 @@ public sealed class GameViewPanel : IEditorPanel
 
         if (play == PlayState.Stopped)
         {
+            _stats.Hide();
             if (_inputToGame || playChanged)
             {
                 _inputToGame = false;
@@ -316,7 +317,7 @@ public sealed class GameViewPanel : IEditorPanel
             var screenKey = new GameScreenKey(ratio, b.Tokens.Size.Toolbar);
             _options.Game.Sync("screen:main", "render.set_screen_layout", in screenKey,
                 k => FrameStatsOverlay.ScreenLayout(b.Tokens, k.Ratio, "main"));
-            _stats.Frame(now, _showStats);
+            _stats.Frame(now, _showStats && (_options.Visible?.Invoke() ?? true));
         }
 
         if (!_inputToGame || now - _polled < FocusPollMs) return;

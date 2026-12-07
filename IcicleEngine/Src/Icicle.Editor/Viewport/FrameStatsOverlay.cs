@@ -68,6 +68,9 @@ public sealed class FrameStatsOverlay
         _groups.Changed += () =>
         {
             if (!_shown) return;
+            // Steps read before a group turned on lack its data (spans, pass times): start the window afresh.
+            _turn++;
+            _window.Clear();
             _lastPoll = double.NegativeInfinity;
             Changed();
         };
@@ -142,7 +145,8 @@ public sealed class FrameStatsOverlay
         try
         {
             var systems = _groups.Has(StatGroups.Systems);
-            var cpuParams = new JsonObject { ["limit"] = 120, ["spans"] = systems };
+            // The App keeps the last 300 Steps; reading them all lets the first poll and fast Steps catch up at once.
+            var cpuParams = new JsonObject { ["limit"] = 300, ["spans"] = systems };
             if (_cpuSince.HasValue) cpuParams["since"] = _cpuSince.Value;
             var statsTask = TryCallAsync("render.frame_stats", null);
             var infoTask = TryCallAsync("app.info", null);
@@ -171,18 +175,16 @@ public sealed class FrameStatsOverlay
                 if (JsonNodeHelpers.TryGetInt64(gpu["cursor"], out var c)) _gpuSince = c;
                 gpuUnsupported = JsonNodeHelpers.TryGetString(gpu["gpuUnavailable"], out var why) && why == "unsupported";
             }
-            if (statsTask.Result is not JsonObject stats || !JsonNodeHelpers.TryGetDouble(stats["completedFps"], out var fps))
-                return;
-
+            var stats = statsTask.Result as JsonObject;
             _last = new Snapshot(
-                fps,
-                JsonNodeHelpers.TryGetDouble(stats["gpuFrameMs"], out var gpuMs) ? gpuMs : null,
+                JsonNodeHelpers.TryGetDouble(stats?["completedFps"], out var fps) ? fps : 0.0,
+                JsonNodeHelpers.TryGetDouble(stats?["gpuFrameMs"], out var gpuMs) ? gpuMs : null,
                 infoTask.Result is JsonObject info && JsonNodeHelpers.TryGetBool(info["paused"], out var p) && p,
                 _window.Read(),
                 gpuUnsupported,
                 countersTask?.Result?["counters"] as JsonObject,
                 memoryTask?.Result as JsonObject,
-                stats["gpuMemory"] as JsonObject);
+                stats?["gpuMemory"] as JsonObject);
             Changed();
         }
         finally
@@ -208,7 +210,10 @@ public sealed class FrameStatsOverlay
     public List<UiNode> BuildPlaced(DesignTokens t, MessageCatalog m, bool compact, double top, double bottom, double viewWidth, double viewHeight)
     {
         var placed = new List<UiNode>(2);
-        if (BuildTables(t, m, viewHeight - top - bottom, viewWidth - 2.0 * ChromeInset) is { } tables)
+        var corner = BuildCorner(t, m, compact);
+        // The tables start below the corner readout so a wide table never hides under it.
+        var tablesTop = corner is null ? top : top + CornerHeight(corner) + ChromeInset;
+        if (BuildTables(t, m, viewHeight - tablesTop - bottom, viewWidth - 2.0 * ChromeInset) is { } tables)
         {
             placed.Add(new UiNode
             {
@@ -219,7 +224,7 @@ public sealed class FrameStatsOverlay
                     Position = PositionMode.Absolute,
                     Left = ChromeInset,
                     Right = ChromeInset,
-                    Top = top,
+                    Top = tablesTop,
                     Bottom = bottom,
                     JustifyContent = JustifyContent.Center,
                     AlignItems = AlignItems.Center,
@@ -228,7 +233,7 @@ public sealed class FrameStatsOverlay
                 Children = [tables],
             });
         }
-        if (BuildCorner(t, m, compact) is { } corner)
+        if (corner is not null)
         {
             placed.Add(new UiNode
             {
@@ -240,6 +245,8 @@ public sealed class FrameStatsOverlay
         }
         return placed;
     }
+
+    private static double CornerHeight(UiNode corner) => (corner.Children?.Count ?? 0) * 16.0 + 8.0;
 
     /// <summary>The <c>unit</c> readout (frame, CPU and GPU times); just the frame line when <paramref name="compact"/>.</summary>
     public UiNode? BuildCorner(DesignTokens t, MessageCatalog m, bool compact)

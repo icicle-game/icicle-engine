@@ -310,8 +310,37 @@ public sealed class ConsoleAndProfilerTests
 
         await session.HoldPassTimingAsync("stats", true);
         replace();
-        await WaitUntilAsync(() => sent.Count == 4);
+        Assert.Equal([true, false, true], sent);
+        // A replaced App took no answer yet: the holder's next call sends it again.
+        await session.HoldPassTimingAsync("stats", true);
         Assert.Equal([true, false, true, true], sent);
+    }
+
+    [Fact]
+    public async Task PassTimingReleaseThatFailsStaysReleasedAndIsSentToTheNextApp()
+    {
+        var sent = new List<bool>();
+        var fail = false;
+        var session = CreateRpcSession("main", (method, p) =>
+        {
+            if (method == "render.set_pass_timing")
+            {
+                if (fail) throw new InvalidOperationException("gone");
+                sent.Add(p!["enabled"]!.GetValue<bool>());
+            }
+            return Task.FromResult<JsonNode?>(new JsonObject());
+        }, out var replace);
+
+        await session.HoldPassTimingAsync("stats", true);
+        fail = true;
+        await Assert.ThrowsAnyAsync<Exception>(() => session.HoldPassTimingAsync("stats", false));
+        fail = false;
+        replace();
+
+        await session.HoldPassTimingAsync("profiler", true);
+        Assert.Equal([true, true], sent);
+        await session.HoldPassTimingAsync("profiler", false);
+        Assert.Equal([true, true, false], sent);
     }
 
     [Fact]

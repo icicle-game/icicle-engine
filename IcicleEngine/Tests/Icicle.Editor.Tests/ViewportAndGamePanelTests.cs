@@ -1015,6 +1015,10 @@ public sealed class ViewportAndGamePanelTests
         Assert.True((await registry.RunAsync("viewport.toggle-stats", new JsonObject { ["visible"] = true }, CommandSource.Protocol)).Ok);
         Assert.NotNull(await PollUntil("stats-unit"));
         Assert.Null(tree.FindKey("stats-tables"));
+
+        // Turning off the last group turns the stats off, like Show Stats.
+        Assert.True((await registry.RunAsync("viewport.stat-unit", new JsonObject { ["visible"] = false }, CommandSource.Protocol)).Ok);
+        Assert.False(panel.State().Show.Stats);
         Assert.Empty(rpc.Rejected);
     }
 
