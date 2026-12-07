@@ -669,6 +669,44 @@ public static class GpuEnumExtensions
         _ => null,
     };
 
+    /// <summary>Texel block width, height and byte size; uncompressed formats are 1x1 blocks.</summary>
+    public static (uint Width, uint Height, uint Bytes) BlockFootprint(this GpuTextureFormat format)
+    {
+        if (format.TexelByteSize() is int texel) return (1, 1, (uint)texel);
+        return format switch
+        {
+            GpuTextureFormat.Stencil8 => (1, 1, 1),
+            GpuTextureFormat.Depth16Unorm => (1, 1, 2),
+            GpuTextureFormat.Depth24Plus or GpuTextureFormat.Depth24PlusStencil8 or GpuTextureFormat.Depth32Float => (1, 1, 4),
+            GpuTextureFormat.Depth32FloatStencil8 => (1, 1, 8),
+            GpuTextureFormat.Rgb10A2Uint or GpuTextureFormat.Rgb10A2Unorm or GpuTextureFormat.Rg11B10Ufloat or GpuTextureFormat.Rgb9E5Ufloat => (1, 1, 4),
+            GpuTextureFormat.Bc1RgbaUnorm or GpuTextureFormat.Bc1RgbaUnormSrgb or GpuTextureFormat.Bc4RUnorm or GpuTextureFormat.Bc4RSnorm => (4, 4, 8),
+            GpuTextureFormat.Etc2Rgb8Unorm or GpuTextureFormat.Etc2Rgb8UnormSrgb or GpuTextureFormat.Etc2Rgb8A1Unorm or GpuTextureFormat.Etc2Rgb8A1UnormSrgb => (4, 4, 8),
+            GpuTextureFormat.EacR11Unorm or GpuTextureFormat.EacR11Snorm => (4, 4, 8),
+            >= GpuTextureFormat.Bc2RgbaUnorm and <= GpuTextureFormat.EacRg11Snorm => (4, 4, 16),
+            >= GpuTextureFormat.Astc4x4Unorm and <= GpuTextureFormat.Astc12x12UnormSrgb => AstcBlock(format),
+            _ => (1, 1, 4),
+        };
+    }
+
+    private static (uint Width, uint Height, uint Bytes) AstcBlock(GpuTextureFormat format) => format switch
+    {
+        GpuTextureFormat.Astc4x4Unorm or GpuTextureFormat.Astc4x4UnormSrgb => (4, 4, 16),
+        GpuTextureFormat.Astc5x4Unorm or GpuTextureFormat.Astc5x4UnormSrgb => (5, 4, 16),
+        GpuTextureFormat.Astc5x5Unorm or GpuTextureFormat.Astc5x5UnormSrgb => (5, 5, 16),
+        GpuTextureFormat.Astc6x5Unorm or GpuTextureFormat.Astc6x5UnormSrgb => (6, 5, 16),
+        GpuTextureFormat.Astc6x6Unorm or GpuTextureFormat.Astc6x6UnormSrgb => (6, 6, 16),
+        GpuTextureFormat.Astc8x5Unorm or GpuTextureFormat.Astc8x5UnormSrgb => (8, 5, 16),
+        GpuTextureFormat.Astc8x6Unorm or GpuTextureFormat.Astc8x6UnormSrgb => (8, 6, 16),
+        GpuTextureFormat.Astc8x8Unorm or GpuTextureFormat.Astc8x8UnormSrgb => (8, 8, 16),
+        GpuTextureFormat.Astc10x5Unorm or GpuTextureFormat.Astc10x5UnormSrgb => (10, 5, 16),
+        GpuTextureFormat.Astc10x6Unorm or GpuTextureFormat.Astc10x6UnormSrgb => (10, 6, 16),
+        GpuTextureFormat.Astc10x8Unorm or GpuTextureFormat.Astc10x8UnormSrgb => (10, 8, 16),
+        GpuTextureFormat.Astc10x10Unorm or GpuTextureFormat.Astc10x10UnormSrgb => (10, 10, 16),
+        GpuTextureFormat.Astc12x10Unorm or GpuTextureFormat.Astc12x10UnormSrgb => (12, 10, 16),
+        _ => (12, 12, 16),
+    };
+
     public static bool HasDepth(this GpuTextureFormat format) => format is
         GpuTextureFormat.Depth16Unorm or
         GpuTextureFormat.Depth24Plus or

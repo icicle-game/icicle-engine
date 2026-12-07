@@ -40,6 +40,7 @@ public static class CoreInspectionMethods
         // perf.*
         PerfRead,
         PerfCounters,
+        PerfMemory,
         PerfProfile,
         PerfProfiles,
         PerfStepProfile,
@@ -299,6 +300,26 @@ public static class CoreInspectionMethods
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["names"] = JsonSchemaValidator.ArraySchema(Str) }),
         Open,
         static (p, ctx) => ReadPerfObject(ctx.App, p["names"] as JsonArray));
+
+    private static InspectionMethodDefinition PerfMemory => InspectionMethodDefinition.DefineSync(
+        "perf.memory",
+        "Reads managed heap, GC and process memory of the hosting process (not deterministic).",
+        InspectionEffect.Read,
+        Empty,
+        Open,
+        static (_, _) =>
+        {
+            var obj = new JsonObject
+            {
+                ["gcHeapBytes"] = GC.GetTotalMemory(forceFullCollection: false),
+                ["allocatedBytes"] = GC.GetTotalAllocatedBytes(),
+                ["gcCounts"] = new JsonArray(GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2)),
+                ["gcPauseMs"] = GC.GetTotalPauseDuration().TotalMilliseconds,
+            };
+            // Browsers have no process working set and report 0.
+            if (Environment.WorkingSet is > 0 and var ws) obj["workingSetBytes"] = ws;
+            return obj;
+        });
 
     private static InspectionMethodDefinition PerfProfile => InspectionMethodDefinition.DefineSync(
         "perf.profile",
