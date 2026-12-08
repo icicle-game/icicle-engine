@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.Particles;
 using Icicle.Render.Pools;
@@ -57,6 +58,13 @@ public static class RenderAssets
         look: new AssetLook("Texture", "texture", "texture"),
         bakedVersion: 2,
         encode: static tex => BakedTextureCodec.Encode(tex));
+
+    public static AssetKindDefinition EnvMap { get; } = AssetKindDefinition.DefineSync<BakedEnvMap>(
+        "icicle.envMap",
+        decode: static (bytes, _) => BakedEnvMapCodec.Decode(bytes),
+        look: new AssetLook("Environment", "texture", "texture"),
+        bakedVersion: 1,
+        encode: static env => BakedEnvMapCodec.Encode(env));
 
     public static AssetKindDefinition Material { get; } = AssetKindDefinition.DefineSync<MaterialData>(
         "icicle.material",
@@ -135,9 +143,11 @@ public static class RenderAssetsPlugin
         [
             RenderAssets.Mesh,
             RenderAssets.Texture,
+            RenderAssets.EnvMap,
             RenderAssets.Material,
             RenderAssets.Vfx,
             Thumbnailers.TextureThumbnailer,
+            Thumbnailers.EnvMapThumbnailer,
             BuiltInShadingModels.Pbr,
             BuiltInShadingModels.Unlit,
         ]);

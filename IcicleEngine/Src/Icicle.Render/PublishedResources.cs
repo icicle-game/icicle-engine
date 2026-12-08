@@ -36,6 +36,7 @@ public static class PublishedResources
     public const string DdgiIrradiance = "icicle.ddgiIrradiance";
     public const string DdgiDistance = "icicle.ddgiDistance";
     public const string DdgiProbes = "icicle.ddgiProbes";
+    public const string ReflectionProbes = "icicle.reflectionProbes";
 
     public const string ParticlePool = "icicle.particlePool";
     public const string ParticleLists = "icicle.particleLists";

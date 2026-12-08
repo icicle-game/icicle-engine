@@ -1,6 +1,9 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
 using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Render.Gi;
 
 namespace Icicle.Render.Extract;
 
@@ -62,13 +65,15 @@ public static class LightingComponents
     public static ComponentDefinition SkyEnvironment { get; } = ComponentDefinition.Define(
         "icicle.SkyEnvironment",
         ComponentSchema.Create(
-            ("mode", FieldSchema.EnumOf("procedural", "gradient", "solid")),
+            ("mode", FieldSchema.EnumOf("procedural", "gradient", "solid", "hdri")),
             ("zenithColor", FieldSchema.Vec3f.Color().Default(new[] { 0.16f, 0.34f, 0.72f }).Animatable()),
             ("horizonColor", FieldSchema.Vec3f.Color().Default(new[] { 0.62f, 0.76f, 0.92f }).Animatable()),
             ("groundColor", FieldSchema.Vec3f.Color().Default(new[] { 0.14f, 0.12f, 0.10f }).Animatable()),
             ("sunDiscSize", FieldSchema.F32.Default(0.02f).Bounds(0, 0.5).Animatable()),
             ("sunDiscIntensity", FieldSchema.F32.Default(20f).Bounds(0, 200).Animatable()),
-            ("ambientIntensity", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable())),
+            ("ambientIntensity", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable()),
+            ("envMap", FieldSchema.AssetRef("icicle.envMap")),
+            ("envRotation", FieldSchema.F32.Default(0f).Bounds(-6.2831855, 6.2831855).Animatable())),
         requires: [VisibilityComponents.InheritedVisibility]);
 
     public static ComponentDefinition PostProcess { get; } = ComponentDefinition.Define(
@@ -97,6 +102,18 @@ public static class LightingComponents
             ("aoIntensity", FieldSchema.F32.Default(1f).Bounds(0, 4).Animatable()),
             ("aoPower", FieldSchema.F32.Default(1.5f).Bounds(0.25, 8).Animatable())),
         requires: [VisibilityComponents.InheritedVisibility]);
+
+    public static ComponentDefinition ReflectionProbe { get; } = ComponentDefinition.Define(
+        "icicle.ReflectionProbe",
+        ComponentSchema.Create(
+            ("envMap", FieldSchema.AssetRef("icicle.envMap")),
+            ("halfExtents", FieldSchema.Vec3f.Default(new[] { 5f, 5f, 5f })),
+            ("blendDistance", FieldSchema.F32.Default(1f).Bounds(0, 100)),
+            ("boxProjection", FieldSchema.U32.Default(1u)),
+            ("intensity", FieldSchema.F32.Default(1f).Bounds(0, 10).Animatable()),
+            ("priority", FieldSchema.I32.Default(0)),
+            ("captureOffset", FieldSchema.Vec3f.Default(new[] { 0f, 0f, 0f }))),
+        requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
     private static readonly QuerySpec DirectionalLightQuerySpec = new(
     [
@@ -127,6 +144,13 @@ public static class LightingComponents
     private static readonly QuerySpec SpotLightQuerySpec = new(
     [
         QueryTerm.Read(SpotLight),
+        QueryTerm.Read(CoreComponents.GlobalTransform),
+        QueryTerm.Read(VisibilityComponents.InheritedVisibility),
+    ]);
+
+    private static readonly QuerySpec ReflectionProbeQuerySpec = new(
+    [
+        QueryTerm.Read(ReflectionProbe),
         QueryTerm.Read(CoreComponents.GlobalTransform),
         QueryTerm.Read(VisibilityComponents.InheritedVisibility),
     ]);
@@ -182,6 +206,9 @@ public static class LightingComponents
     private static readonly uint SkySunIntMask = SkyEnvironment.Schema.GetField("sunDiscIntensity").Field.Mask![0];
     private static readonly int SkyAmbientOff = SkyEnvironment.Schema.GetField("ambientIntensity").WordOffset;
     private static readonly uint SkyAmbientMask = SkyEnvironment.Schema.GetField("ambientIntensity").Field.Mask![0];
+    private static readonly int SkyEnvMapOff = SkyEnvironment.Schema.GetField("envMap").WordOffset;
+    private static readonly int SkyEnvRotationOff = SkyEnvironment.Schema.GetField("envRotation").WordOffset;
+    private static readonly uint SkyEnvRotationMask = SkyEnvironment.Schema.GetField("envRotation").Field.Mask![0];
 
     private static readonly int PostTonemapOff = PostProcess.Schema.GetField("tonemap").WordOffset;
     private static readonly int PostExposureOff = PostProcess.Schema.GetField("exposure").WordOffset;
@@ -243,6 +270,20 @@ public static class LightingComponents
     private static readonly uint VolChannelMask = VolumeComponents.Volume.Schema.GetField("channel").Field.Mask![0];
     private static readonly int VolFlagsOff = VolumeComponents.Volume.Schema.GetField("flags").WordOffset;
     private static readonly uint VolFlagsMask = VolumeComponents.Volume.Schema.GetField("flags").Field.Mask![0];
+
+    private static readonly int RpEnvMapOff = ReflectionProbe.Schema.GetField("envMap").WordOffset;
+    private static readonly int RpHalfExtentsOff = ReflectionProbe.Schema.GetField("halfExtents").WordOffset;
+    private static readonly uint[] RpHalfExtentsMask = ReflectionProbe.Schema.GetField("halfExtents").Field.Mask ?? [0u, 0u, 0u];
+    private static readonly int RpBlendDistOff = ReflectionProbe.Schema.GetField("blendDistance").WordOffset;
+    private static readonly uint RpBlendDistMask = ReflectionProbe.Schema.GetField("blendDistance").Field.Mask?[0] ?? 0u;
+    private static readonly int RpBoxProjOff = ReflectionProbe.Schema.GetField("boxProjection").WordOffset;
+    private static readonly uint RpBoxProjMask = ReflectionProbe.Schema.GetField("boxProjection").Field.Mask?[0] ?? 0u;
+    private static readonly int RpIntensityOff = ReflectionProbe.Schema.GetField("intensity").WordOffset;
+    private static readonly uint RpIntensityMask = ReflectionProbe.Schema.GetField("intensity").Field.Mask?[0] ?? 0u;
+    private static readonly int RpPriorityOff = ReflectionProbe.Schema.GetField("priority").WordOffset;
+    private static readonly uint RpPriorityMask = ReflectionProbe.Schema.GetField("priority").Field.Mask?[0] ?? 0u;
+    private static readonly int RpCaptureOffOff = ReflectionProbe.Schema.GetField("captureOffset").WordOffset;
+    private static readonly uint[] RpCaptureOffMask = ReflectionProbe.Schema.GetField("captureOffset").Field.Mask ?? [0u, 0u, 0u];
 
     /// <summary>Packs up to <see cref="MaxDynamicLights"/> into the 16 B header + <c>max(1, count) * 64 B</c> GPU layout.</summary>
     public static byte[] PackLightBuffer(IReadOnlyList<PackedLight> lights)
@@ -362,6 +403,9 @@ public static class LightingComponents
             SunDiscSize = Lerp(a.SunDiscSize, b.SunDiscSize, w),
             SunDiscIntensity = Lerp(a.SunDiscIntensity, b.SunDiscIntensity, w),
             AmbientIntensity = Lerp(a.AmbientIntensity, b.AmbientIntensity, w),
+            EnvMap = w >= 0.5f ? b.EnvMap : a.EnvMap,
+            EnvRotation = Lerp(a.EnvRotation, b.EnvRotation, w),
+            ResolvedEnvMap = w >= 0.5f ? b.ResolvedEnvMap : a.ResolvedEnvMap,
         };
     }
 
@@ -584,14 +628,29 @@ public static class LightingComponents
         var groundAmbient = fallback.Ground;
         if (sky is not null)
         {
+            if (sky.Mode == SkyMode.Hdri && sky.EnvMap != 0u)
+            {
+                AssetStore? assets = null;
+                try { assets = world.GetObjectResource<AssetStore>(CoreResources.Assets); } catch { }
+                if (assets?.GetData(sky.EnvMap) is BakedEnvMap bakedEnv)
+                    sky = sky with { ResolvedEnvMap = bakedEnv };
+            }
             var a = sky.AmbientIntensity;
-            skyAmbient =
-            [
-                (sky.ZenithColor[0] * 0.5f + sky.HorizonColor[0] * 0.5f) * a,
-                (sky.ZenithColor[1] * 0.5f + sky.HorizonColor[1] * 0.5f) * a,
-                (sky.ZenithColor[2] * 0.5f + sky.HorizonColor[2] * 0.5f) * a,
-            ];
-            groundAmbient = [sky.GroundColor[0] * a, sky.GroundColor[1] * a, sky.GroundColor[2] * a];
+            if (sky.Mode == SkyMode.Hdri && sky.ResolvedEnvMap is { } env)
+            {
+                skyAmbient = [env.SkyAmbient.X * a, env.SkyAmbient.Y * a, env.SkyAmbient.Z * a];
+                groundAmbient = [env.GroundAmbient.X * a, env.GroundAmbient.Y * a, env.GroundAmbient.Z * a];
+            }
+            else
+            {
+                skyAmbient =
+                [
+                    (sky.ZenithColor[0] * 0.5f + sky.HorizonColor[0] * 0.5f) * a,
+                    (sky.ZenithColor[1] * 0.5f + sky.HorizonColor[1] * 0.5f) * a,
+                    (sky.ZenithColor[2] * 0.5f + sky.HorizonColor[2] * 0.5f) * a,
+                ];
+                groundAmbient = [sky.GroundColor[0] * a, sky.GroundColor[1] * a, sky.GroundColor[2] * a];
+            }
         }
 
         // 5. Dynamic lights (extra directional + point + spot)
@@ -776,6 +835,22 @@ public static class LightingComponents
             localCasters = castersList.ToArray();
         }
 
+        // 6. Local reflection probes sorted by (priority DESC, smallest volume ASC, entity ASC)
+        var probesList = ExtractReflectionProbes(world, hidden);
+        IReadOnlyList<ExtractedReflectionProbe> reflectionProbes;
+        if (probesList.Count == 0)
+        {
+            reflectionProbes = [];
+        }
+        else if (previous is not null && SameProbes(previous.ReflectionProbes, probesList))
+        {
+            reflectionProbes = previous.ReflectionProbes;
+        }
+        else
+        {
+            reflectionProbes = probesList.ToArray();
+        }
+
         return new ExtractedLightingData
         {
             Lighting = new Lighting(sunDir, sunCol, skyAmbient, groundAmbient),
@@ -787,7 +862,113 @@ public static class LightingComponents
             Sky = sky,
             PostProcess = post,
             LocalShadowCasters = localCasters,
+            ReflectionProbes = reflectionProbes,
         };
+    }
+
+    /// <summary>Extracts visible local <c>icicle.ReflectionProbe</c> entities sorted deterministically by <c>(priority DESC, volume ASC, entity ASC)</c>.</summary>
+    public static List<ExtractedReflectionProbe> ExtractReflectionProbes(World world, RenderHiddenState? hidden = null)
+    {
+        if (hidden is null)
+        {
+            try { hidden = world.GetObjectResource<RenderHiddenState>(VisibilityComponents.RenderHidden); } catch { }
+        }
+        AssetStore? assets = null;
+        try { assets = world.GetObjectResource<AssetStore>(CoreResources.Assets); } catch { }
+
+        var probes = new List<ExtractedReflectionProbe>();
+        world.Query(ReflectionProbeQuerySpec).ForEachChunk((chunk, from, to) =>
+        {
+            if (!chunk.TryGetColumn(ReflectionProbe, out var rpCol) ||
+                !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gtCol) ||
+                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var visCol))
+                return;
+
+            var hasTf = chunk.TryGetColumn(CoreComponents.Transform, out var tfCol);
+            var rpWords = rpCol.Words;
+            var rpStride = rpCol.StrideWords;
+            var gtFloats = gtCol.Floats;
+            var gtStride = gtCol.StrideWords;
+            var visWords = visCol.Words;
+            var visStride = visCol.StrideWords;
+            var entities = chunk.Entities;
+            Span<float> matScratch = stackalloc float[12];
+
+            for (var row = from; row < to; row++)
+            {
+                var e = entities[row];
+                if (!VisibilityComponents.Drawn(visWords[row * visStride + VisStateOff], hidden, e))
+                    continue;
+
+                var rb = row * rpStride;
+                var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
+
+                var colX = new Vector3(m[0], m[4], m[8]);
+                var colY = new Vector3(m[1], m[5], m[9]);
+                var colZ = new Vector3(m[2], m[6], m[10]);
+                var sx = colX.Length();
+                var sy = colY.Length();
+                var sz = colZ.Length();
+                var axisX = sx > 1e-6f ? colX / sx : Vector3.UnitX;
+                var axisY = sy > 1e-6f ? colY / sy : Vector3.UnitY;
+                var axisZ = sz > 1e-6f ? colZ / sz : Vector3.UnitZ;
+                var scaleX = sx > 1e-6f ? sx : 1f;
+                var scaleY = sy > 1e-6f ? sy : 1f;
+                var scaleZ = sz > 1e-6f ? sz : 1f;
+
+                var rawExt = ReadVec3(rpWords, rb + RpHalfExtentsOff, RpHalfExtentsMask);
+                var halfExtents = new Vector3(
+                    MathF.Max(1e-4f, MathF.Abs(rawExt.X) * scaleX),
+                    MathF.Max(1e-4f, MathF.Abs(rawExt.Y) * scaleY),
+                    MathF.Max(1e-4f, MathF.Abs(rawExt.Z) * scaleZ));
+                var rawCap = ReadVec3(rpWords, rb + RpCaptureOffOff, RpCaptureOffMask);
+                var captureOffset = new Vector3(rawCap.X * scaleX, rawCap.Y * scaleY, rawCap.Z * scaleZ);
+
+                var envHandle = rpWords[rb + RpEnvMapOff];
+                BakedEnvMap? envAsset = null;
+                if (envHandle != 0u && assets?.GetData(envHandle) is BakedEnvMap bakedEnv)
+                    envAsset = bakedEnv;
+
+                probes.Add(new ExtractedReflectionProbe(
+                    e.Raw,
+                    new Vector3(m[3], m[7], m[11]),
+                    axisX,
+                    axisY,
+                    axisZ,
+                    halfExtents,
+                    MathF.Max(0f, ReadF32(rpWords, rb + RpBlendDistOff, RpBlendDistMask)),
+                    (rpWords[rb + RpBoxProjOff] ^ RpBoxProjMask) != 0u,
+                    MathF.Max(0f, ReadF32(rpWords, rb + RpIntensityOff, RpIntensityMask)),
+                    unchecked((int)(rpWords[rb + RpPriorityOff] ^ RpPriorityMask)),
+                    captureOffset,
+                    envHandle,
+                    envAsset));
+            }
+        });
+
+        probes.Sort(static (a, b) =>
+        {
+            var c = b.Priority.CompareTo(a.Priority);
+            if (c != 0) return c;
+            c = a.Volume.CompareTo(b.Volume);
+            if (c != 0) return c;
+            return a.Entity.CompareTo(b.Entity);
+        });
+        return probes;
+    }
+
+    internal static bool SameProbes(IReadOnlyList<ExtractedReflectionProbe> a, IReadOnlyList<ExtractedReflectionProbe> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var pa = a[i];
+            var pb = b[i];
+            if (!ReferenceEquals(pa.AssetEnvMap, pb.AssetEnvMap)) return false;
+            if (pa with { AssetEnvMap = pb.AssetEnvMap } != pb) return false;
+        }
+        return true;
     }
 
     internal static bool SameCasters(IReadOnlyList<LocalShadowCaster> a, IReadOnlyList<LocalShadowCaster> b)
@@ -917,6 +1098,7 @@ public static class LightingComponents
         {
             1u => SkyMode.Gradient,
             2u => SkyMode.Solid,
+            3u => SkyMode.Hdri,
             _ => SkyMode.Procedural,
         },
         ZenithColor = ReadRgbArray(words, baseW + SkyZenithOff, SkyZenithMask),
@@ -925,6 +1107,8 @@ public static class LightingComponents
         SunDiscSize = ReadF32(words, baseW + SkySunSizeOff, SkySunSizeMask),
         SunDiscIntensity = ReadF32(words, baseW + SkySunIntOff, SkySunIntMask),
         AmbientIntensity = ReadF32(words, baseW + SkyAmbientOff, SkyAmbientMask),
+        EnvMap = words[baseW + SkyEnvMapOff],
+        EnvRotation = ReadF32(words, baseW + SkyEnvRotationOff, SkyEnvRotationMask),
     };
 
     private static PostProcessSettings ReadPostProcess(ReadOnlySpan<uint> words, int baseW) => new()
@@ -1010,17 +1194,91 @@ public static class LightingPlugin
         Same(a.Lighting.Ground, b.Lighting.Ground) &&
         a.Lights.AsSpan().SequenceEqual(b.Lights) &&
         LightingComponents.SameCasters(a.LocalShadowCasters, b.LocalShadowCasters) &&
-        a with { Lighting = b.Lighting, Lights = b.Lights, Sky = b.Sky, PostProcess = b.PostProcess, LocalShadowCasters = b.LocalShadowCasters } == b &&
+        LightingComponents.SameProbes(a.ReflectionProbes, b.ReflectionProbes) &&
+        a with { Lighting = b.Lighting, Lights = b.Lights, Sky = b.Sky, PostProcess = b.PostProcess, LocalShadowCasters = b.LocalShadowCasters, ReflectionProbes = b.ReflectionProbes } == b &&
         (a.Sky is null || b.Sky is null
             ? a.Sky is null && b.Sky is null
             : Same(a.Sky.ZenithColor, b.Sky.ZenithColor) &&
               Same(a.Sky.HorizonColor, b.Sky.HorizonColor) &&
               Same(a.Sky.GroundColor, b.Sky.GroundColor) &&
-              a.Sky with { ZenithColor = b.Sky.ZenithColor, HorizonColor = b.Sky.HorizonColor, GroundColor = b.Sky.GroundColor } == b.Sky) &&
+              ReferenceEquals(a.Sky.ResolvedEnvMap, b.Sky.ResolvedEnvMap) &&
+              a.Sky with { ZenithColor = b.Sky.ZenithColor, HorizonColor = b.Sky.HorizonColor, GroundColor = b.Sky.GroundColor, ResolvedEnvMap = b.Sky.ResolvedEnvMap } == b.Sky) &&
         (a.PostProcess is null || b.PostProcess is null
             ? a.PostProcess is null && b.PostProcess is null
             : Same(a.PostProcess.FogColor, b.PostProcess.FogColor) &&
               a.PostProcess with { FogColor = b.PostProcess.FogColor } == b.PostProcess);
+
+    public static InspectionMethodDefinition BakeReflectionProbesMethod { get; } = InspectionMethodDefinition.DefineAsync(
+        "render.bake_reflection_probes",
+        "Captures 6 HDR cubemap faces for local icicle.ReflectionProbe entities (or a single entity) and prefilters them into GPU TexturePages.",
+        InspectionEffect.Control,
+        new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["entity"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 },
+                ["faceSize"] = new JsonObject { ["type"] = "integer", ["minimum"] = 16, ["maximum"] = 1024 },
+            },
+            ["additionalProperties"] = false,
+        },
+        new JsonObject { ["type"] = "object" },
+        static async (args, ctx) =>
+        {
+            ulong? onlyEntity = null;
+            if (args?["entity"] is JsonValue ev)
+            {
+                var raw = ev.GetValue<long>();
+                if (raw <= 0) throw IcicleError.InvalidParams("entity", "must be a positive integer");
+                onlyEntity = (ulong)raw;
+            }
+            var faceSize = RenderJson.OptInt(args, "faceSize") ?? ReflectionProbeBaker.DefaultFaceSize;
+            var (bakedCount, usedSize, entities) = await ReflectionProbeBaker
+                .BakeAsync(ctx.App, onlyEntity, faceSize)
+                .ConfigureAwait(false);
+            var arr = new JsonArray();
+            foreach (var e in entities) arr.Add((JsonNode?)JsonValue.Create((long)e));
+            return new JsonObject
+            {
+                ["bakedCount"] = bakedCount,
+                ["faceSize"] = usedSize,
+                ["entities"] = arr,
+            };
+        });
+
+    public static InspectionMethodDefinition ClearReflectionProbesMethod { get; } = InspectionMethodDefinition.DefineSync(
+        "render.clear_reflection_probes",
+        "Clears scene-baked local reflection probe maps (all or a single entity) and releases their GPU page slots.",
+        InspectionEffect.Control,
+        new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["entity"] = new JsonObject { ["type"] = "integer", ["minimum"] = 1 },
+            },
+            ["additionalProperties"] = false,
+        },
+        new JsonObject { ["type"] = "object" },
+        static (args, ctx) =>
+        {
+            ulong? onlyEntity = null;
+            if (args?["entity"] is JsonValue ev)
+            {
+                var raw = ev.GetValue<long>();
+                if (raw <= 0) throw IcicleError.InvalidParams("entity", "must be a positive integer");
+                onlyEntity = (ulong)raw;
+            }
+            var store = ctx.App.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
+            var removed = store?.Clear(onlyEntity) ?? 0;
+            ctx.App.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
+            ctx.App.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+            return new JsonObject
+            {
+                ["cleared"] = true,
+                ["removed"] = removed,
+            };
+        });
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.lighting",
@@ -1032,12 +1290,26 @@ public static class LightingPlugin
             LightingComponents.SpotLight,
             LightingComponents.SkyEnvironment,
             LightingComponents.PostProcess,
+            LightingComponents.ReflectionProbe,
+            ReflectionProbeRuntimeStore.Resource,
+            BakeReflectionProbesMethod,
+            ClearReflectionProbesMethod,
             ExtractSystem,
         ],
-        startSync: static (ctx, _) =>
+        start: static async (ctx, _, _) =>
         {
+            var store = new ReflectionProbeRuntimeStore();
+            ctx.World.InsertObjectResource(ReflectionProbeRuntimeStore.Resource, store);
             ctx.World.InsertObjectResource(
                 SceneLightingResources.ExtractedLighting,
                 LightingComponents.ExtractFromWorld(ctx.World));
+            var renderer = ctx.World.GetObjectResource<Renderer>(Renderer.Resource);
+            if (renderer is not null)
+                await renderer.OnSession(r => store.AttachSession(r.Session, r.Pages, r.Textures)).ConfigureAwait(false);
+        },
+        dispose: static (ctx, _) =>
+        {
+            ctx.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)?.Dispose();
+            return ValueTask.CompletedTask;
         });
 }

@@ -1138,6 +1138,14 @@ _Avoid_: Bake box, GI region
 分布于三维规则网格中的预计算漫反射辐照度采样点，供未烘焙光照贴图的动态物体按世界坐标三线性插值获取间接光照。
 _Avoid_: Reflection probe, Irradiance map
 
+**Environment Map**（`icicle.envMap`）:
+由 `.hdr`（Radiance RGBE/XYZE）或 `.exr`（OpenEXR 2.0 扫描线）导入或由场景烘焙生成的预滤波八面体线性 RGBM 环境贴图资产（256×256 Mip 0..8 与 SH9 漫反射球谐），同时驱动 `SkyEnvironment` 的 HDRI 天空盒与零重烘焙绕 Y 轴旋转以及局部反射探针。
+_Avoid_: Skybox texture, HDRI cubemap, IBL map
+
+**Reflection Probe**（`icicle.ReflectionProbe`）:
+挂在实体上的局部镜面反射捕获体积，支持 OBB 平滑过渡、优先级混合、盒式视差投影（Box Projection）及场景六面 HDR 立方体贴图烘焙；复用现有 `TexturePages` 256 线性页面槽位与 `@group(3) @binding(8)` Uniform Buffer，不增加任何采样纹理或存储缓冲绑定。
+_Avoid_: Light probe, Cubemap actor, Specular volume
+
 **TSR**:
 引擎内置的跨平台时域超分辨率后端（Temporal Super Resolution），结合抖动重建、运动矢量重投影与防闪烁历史累积将较低内部分辨率画面重建至显示分辨率；在开启超分且选择 `auto` 时，若无外部厂商硬件 SDK 可用，则作为一般情况下的默认后端。
 _Avoid_: TAA（仅抗锯齿不做超分）, FSR（另一套独立后端）

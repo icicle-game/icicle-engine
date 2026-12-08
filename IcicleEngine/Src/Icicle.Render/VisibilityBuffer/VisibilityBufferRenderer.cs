@@ -184,7 +184,7 @@ var<workgroup> tile_light_count: atomic<u32>;
 fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32) -> vec3f {
   set_hemisphere(view.sky.rgb, view.ground.rgb);
   set_gi_context(input.position, normalize(input.normal), v);
-  set_env(view.mode.y, view.env.x, view.env.y);
+  set_env(view.mode.y, view.env.x, view.env.y, view.env.z, view.env.w);
   let lm_tex = instances[input.instance].lightmap_texture;
   let lm_params = instances[input.instance].lightmap_params;
   if (lm_tex != 0u || (lm_params & 1u) != 0u) {

@@ -301,6 +301,7 @@ public sealed class OpaqueGeometry : IDisposable
                 PublishedResources.TexturePages,
                 PublishedResources.DrawBuckets,
                 PublishedResources.VisibleClusters,
+                PublishedResources.ReflectionProbes,
             ],
             setup: SetupCull);
 
@@ -623,9 +624,13 @@ public sealed class OpaqueGeometry : IDisposable
         uint envHandle = 0u;
         float envMaxMip = 0f;
         float envIntensity = 0f;
+        float envRotCos = 1f;
+        float envRotSin = 0f;
         if (_frame.Sky is { } sky)
         {
             (envHandle, envMaxMip, envIntensity) = _envCache.Resolve(sky, lighting);
+            if (sky.Mode == SkyMode.Hdri && sky.ResolvedEnvMap is not null)
+                (envRotSin, envRotCos) = MathF.SinCos(sky.EnvRotation);
         }
         else
         {
@@ -642,7 +647,9 @@ public sealed class OpaqueGeometry : IDisposable
                 skipShadow: !_frame.CastShadows,
                 envTextureHandle: envHandle,
                 envMaxMip: envMaxMip,
-                envIntensity: envIntensity));
+                envIntensity: envIntensity,
+                envRotCos: envRotCos,
+                envRotSin: envRotSin));
 
         var lightsSrc = _frame.Lights ?? SceneLightingResources.EmptyLightsBuffer;
         if (!ReferenceEquals(lightsSrc, _sharedLights.LastRef))
@@ -681,6 +688,14 @@ public sealed class OpaqueGeometry : IDisposable
         var state = _culler.SetupPass1(graph, cullFrame);
         _culled.AddOrUpdate(context, new CulledView(cullFrame, state));
 
+        GraphBuffer? reflProbesBuf = null;
+        if (_frame.ReflectionProbeStore is { } probeStore)
+        {
+            var (probeBytes, probeCount) = probeStore.SyncAndPack(_frame.ReflectionProbes, _session, _pages, _textures);
+            if (probeCount > 0 && probeBytes is not null)
+                reflProbesBuf = graph.UploadBuffer(PublishedResources.ReflectionProbes, probeBytes);
+        }
+
         graph.Publish(PublishedResources.View, uniforms);
         graph.Publish(PublishedResources.Lights, lightsBuf);
         graph.Publish(PublishedResources.GeometryPool, geomBuf);
@@ -690,6 +705,8 @@ public sealed class OpaqueGeometry : IDisposable
         graph.Publish(PublishedResources.TexturePages, graph.ImportBuffer(PublishedResources.TexturePages, _textures.Upload(_session)));
         graph.Publish(PublishedResources.DrawBuckets, state.Draws);
         graph.Publish(PublishedResources.VisibleClusters, state.Visible);
+        if (reflProbesBuf is { } rpb)
+            graph.Publish(PublishedResources.ReflectionProbes, rpb);
     }
 
     private List<int> SampledImages(ViewContext context, MaterialPass pass)

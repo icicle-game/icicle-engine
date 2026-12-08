@@ -3,23 +3,35 @@ using Icicle.Gpu;
 
 namespace Icicle.Render.Gi;
 
-/// <summary>Cached <c>@group(3)</c> DDGI + Global SDF bind group layout, linear sampler, and 1x1 dummy bind group.</summary>
+/// <summary>Cached <c>@group(3)</c> DDGI + Global SDF + local Reflection Probe bind group layout, linear sampler, and 1x1 dummy bind group.</summary>
 public sealed record DdgiBindResources(
     IGpuBindGroupLayout Layout,
     IGpuSampler Sampler,
-    IGpuBindGroup DummyGroup);
+    IGpuBindGroup DummyGroup)
+{
+    internal IGpuBuffer DummyDdgiUniforms { get; init; } = null!;
+    internal IGpuBuffer DummyDdgiProbes { get; init; } = null!;
+    internal IGpuBuffer DummySdfUniforms { get; init; } = null!;
+    internal IGpuBuffer DummyReflectionProbes { get; init; } = null!;
+    internal IGpuTextureView DummyIrradView { get; init; } = null!;
+    internal IGpuTextureView DummyDistView { get; init; } = null!;
+    internal IGpuTextureView DummyVolumeView { get; init; } = null!;
+}
 
 /// <summary>Resolved graph reads and bind group factory for <c>@group(3)</c>.</summary>
 public readonly record struct DdgiGraphBind(
     IReadOnlyList<GraphAccess> Reads,
     Func<IPassResources, IGpuBindGroup> BindGroup);
 
-/// <summary>Shared <c>@group(3)</c> DDGI &amp; Global SDF contract and WESL modules.</summary>
+/// <summary>Shared <c>@group(3)</c> DDGI, Global SDF, and local Reflection Probe contract and WESL modules.</summary>
 public static class DdgiBinding
 {
     public const int UniformBytes = 304;
     public const int IrradianceTile = 8;
     public const int DistanceTile = 16;
+    public const int MaxReflectionProbes = 16;
+    public const int ReflectionProbeStrideBytes = 96;
+    public const int ReflectionProbeUniformBytes = 16 + MaxReflectionProbes * ReflectionProbeStrideBytes;
 
     private static readonly ConditionalWeakTable<GpuSession, DdgiBindResources> Cache = new();
 
@@ -27,7 +39,7 @@ public static class DdgiBinding
     public static DdgiBindResources GetResources(GpuSession session) =>
         Cache.GetValue(session, CreateResources);
 
-    /// <summary>Resolves published DDGI/Global SDF graph handles, or falls back to the dummy bind group when GI is inactive.</summary>
+    /// <summary>Resolves published DDGI/Global SDF and local Reflection Probe graph handles, falling back to dummies for inactive subsystems.</summary>
     public static DdgiGraphBind GraphBinding(
         IGraphBuilder graph,
         IGpuDevice device,
@@ -41,22 +53,30 @@ public static class DdgiBinding
         var sdfUniforms = graph.TryPublished<GraphBuffer>(PublishedResources.GlobalSdfUniforms);
         var sdf = graph.TryPublished<GraphTexture>(PublishedResources.GlobalSdf);
         var surface = graph.TryPublished<GraphTexture>(PublishedResources.GlobalSurface);
-        if (uniforms is null || irrad is null || dist is null || probes is null ||
-            sdfUniforms is null || sdf is null || surface is null)
+        var hasDdgi = uniforms is not null && irrad is not null && dist is not null && probes is not null &&
+                      sdfUniforms is not null && sdf is not null && surface is not null;
+        var reflProbes = graph.TryPublished<GraphBuffer>(PublishedResources.ReflectionProbes);
+        if (!hasDdgi && reflProbes is null)
         {
             return new DdgiGraphBind([], _ => giRes.DummyGroup);
         }
 
-        GraphAccess[] reads =
-        [
-            GraphAccess.Read(uniforms.Value, GraphBufferUsage.Uniform),
-            GraphAccess.Read(irrad.Value, GraphTextureUsage.Sampled),
-            GraphAccess.Read(dist.Value, GraphTextureUsage.Sampled),
-            GraphAccess.Read(probes.Value, GraphBufferUsage.Storage),
-            GraphAccess.Read(sdfUniforms.Value, GraphBufferUsage.Uniform),
-            GraphAccess.Read(sdf.Value, GraphTextureUsage.Sampled),
-            GraphAccess.Read(surface.Value, GraphTextureUsage.Sampled),
-        ];
+        var reads = new List<GraphAccess>(hasDdgi ? 8 : 1);
+        if (hasDdgi)
+        {
+            reads.Add(GraphAccess.Read(uniforms!.Value, GraphBufferUsage.Uniform));
+            reads.Add(GraphAccess.Read(irrad!.Value, GraphTextureUsage.Sampled));
+            reads.Add(GraphAccess.Read(dist!.Value, GraphTextureUsage.Sampled));
+            reads.Add(GraphAccess.Read(probes!.Value, GraphBufferUsage.Storage));
+            reads.Add(GraphAccess.Read(sdfUniforms!.Value, GraphBufferUsage.Uniform));
+            reads.Add(GraphAccess.Read(sdf!.Value, GraphTextureUsage.Sampled));
+            reads.Add(GraphAccess.Read(surface!.Value, GraphTextureUsage.Sampled));
+        }
+        if (reflProbes is { } rp)
+        {
+            reads.Add(GraphAccess.Read(rp, GraphBufferUsage.Uniform));
+        }
+
         var arrayView = new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array };
         return new DdgiGraphBind(
             reads,
@@ -66,14 +86,15 @@ public static class DdgiBinding
                 Layout = giRes.Layout,
                 Entries =
                 [
-                    GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniforms.Value)),
-                    GpuBindGroupEntry.FromTextureView(1, r.TrackTransient(r.Texture(irrad.Value).CreateView(arrayView))),
-                    GpuBindGroupEntry.FromTextureView(2, r.TrackTransient(r.Texture(dist.Value).CreateView(arrayView))),
+                    GpuBindGroupEntry.FromBuffer(0, hasDdgi ? r.Buffer(uniforms!.Value) : giRes.DummyDdgiUniforms),
+                    GpuBindGroupEntry.FromTextureView(1, hasDdgi ? r.TrackTransient(r.Texture(irrad!.Value).CreateView(arrayView)) : giRes.DummyIrradView),
+                    GpuBindGroupEntry.FromTextureView(2, hasDdgi ? r.TrackTransient(r.Texture(dist!.Value).CreateView(arrayView)) : giRes.DummyDistView),
                     GpuBindGroupEntry.FromSampler(3, giRes.Sampler),
-                    GpuBindGroupEntry.FromBuffer(4, r.Buffer(probes.Value)),
-                    GpuBindGroupEntry.FromBuffer(5, r.Buffer(sdfUniforms.Value)),
-                    GpuBindGroupEntry.FromTextureView(6, r.Texture(sdf.Value).CreateView()),
-                    GpuBindGroupEntry.FromTextureView(7, r.Texture(surface.Value).CreateView()),
+                    GpuBindGroupEntry.FromBuffer(4, hasDdgi ? r.Buffer(probes!.Value) : giRes.DummyDdgiProbes),
+                    GpuBindGroupEntry.FromBuffer(5, hasDdgi ? r.Buffer(sdfUniforms!.Value) : giRes.DummySdfUniforms),
+                    GpuBindGroupEntry.FromTextureView(6, hasDdgi ? r.TrackTransient(r.Texture(sdf!.Value).CreateView()) : giRes.DummyVolumeView),
+                    GpuBindGroupEntry.FromTextureView(7, hasDdgi ? r.TrackTransient(r.Texture(surface!.Value).CreateView()) : giRes.DummyVolumeView),
+                    GpuBindGroupEntry.FromBuffer(8, reflProbes is { } rpBuf ? r.Buffer(rpBuf) : giRes.DummyReflectionProbes),
                 ],
             })));
     }
@@ -129,6 +150,7 @@ public static class DdgiBinding
                 new() { Binding = 5, Visibility = vis, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
                 new() { Binding = 6, Visibility = vis, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Float, ViewDimension = GpuTextureViewDimension.D3 } },
                 new() { Binding = 7, Visibility = vis, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Float, ViewDimension = GpuTextureViewDimension.D3 } },
+                new() { Binding = 8, Visibility = vis, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
             ],
         });
         var sampler = device.CreateSampler(new GpuSamplerDescriptor
@@ -179,9 +201,16 @@ public static class DdgiBinding
             Size = new GpuExtent3D(1, 1, 1),
             Usage = GpuTextureUsage.TextureBinding,
         });
+        var reflProbeBuf = session.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "icicle.gi.dummyReflectionProbes",
+            Size = ReflectionProbeUniformBytes,
+            Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst,
+        });
         var arrayView = new GpuTextureViewDescriptor { Dimension = GpuTextureViewDimension.D2Array };
-        using var dummyIrradView = dummyIrrad.CreateView(arrayView);
-        using var dummyDistView = dummyDist.CreateView(arrayView);
+        var dummyIrradView = dummyIrrad.CreateView(arrayView);
+        var dummyDistView = dummyDist.CreateView(arrayView);
+        var dummyVolumeView = dummyVolume.CreateView();
         var dummyGroup = device.CreateBindGroup(new GpuBindGroupDescriptor
         {
             Label = "icicle.gi.dummyGroup",
@@ -194,11 +223,21 @@ public static class DdgiBinding
                 GpuBindGroupEntry.FromSampler(3, sampler),
                 GpuBindGroupEntry.FromBuffer(4, probeBuf),
                 GpuBindGroupEntry.FromBuffer(5, sdfUniformBuf),
-                GpuBindGroupEntry.FromTextureView(6, dummyVolume.CreateView()),
-                GpuBindGroupEntry.FromTextureView(7, dummyVolume.CreateView()),
+                GpuBindGroupEntry.FromTextureView(6, dummyVolumeView),
+                GpuBindGroupEntry.FromTextureView(7, dummyVolumeView),
+                GpuBindGroupEntry.FromBuffer(8, reflProbeBuf),
             ],
         });
-        return new DdgiBindResources(layout, sampler, dummyGroup);
+        return new DdgiBindResources(layout, sampler, dummyGroup)
+        {
+            DummyDdgiUniforms = uniformBuf,
+            DummyDdgiProbes = probeBuf,
+            DummySdfUniforms = sdfUniformBuf,
+            DummyReflectionProbes = reflProbeBuf,
+            DummyIrradView = dummyIrradView,
+            DummyDistView = dummyDistView,
+            DummyVolumeView = dummyVolumeView,
+        };
     }
 
     public const string GlobalSdfWesl = """
@@ -767,6 +806,20 @@ import package::global_sdf::{
 };
 """ + DdgiBaseHelpersWesl + DdgiCageWesl + """
 
+struct ReflectionProbeData {
+  inv_row0: vec4f,
+  inv_row1: vec4f,
+  inv_row2: vec4f,
+  extents_blend: vec4f,
+  capture_flags: vec4f,
+  sample_params: vec4f,
+}
+
+struct ReflectionProbeUniforms {
+  info: vec4u,
+  probes: array<ReflectionProbeData, 16>,
+}
+
 @group(3) @binding(0) var<uniform> ddgi: DdgiUniforms;
 @group(3) @binding(1) var ddgi_irradiance: texture_2d_array<f32>;
 @group(3) @binding(2) var ddgi_distance: texture_2d_array<f32>;
@@ -775,6 +828,7 @@ import package::global_sdf::{
 @group(3) @binding(5) var<uniform> gi_sdf_cfg: GlobalSdfUniforms;
 @group(3) @binding(6) var gi_sdf: texture_3d<f32>;
 @group(3) @binding(7) var gi_surface: texture_3d<f32>;
+@group(3) @binding(8) var<uniform> reflection_probes: ReflectionProbeUniforms;
 
 const ENV_RGBM_MAX = 32.0;
 
@@ -791,6 +845,9 @@ var<private> gi_lightmap_direct: bool;
 var<private> gi_env_handle: u32;
 var<private> gi_env_max_mip: f32;
 var<private> gi_env_intensity: f32;
+var<private> gi_env_rot_cos: f32;
+var<private> gi_env_rot_sin: f32;
+var<private> gi_probes_enabled: bool;
 
 var<private> gi_ready: bool;
 var<private> gi_cascade: u32;
@@ -810,17 +867,23 @@ fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
   gi_env_handle = 0u;
   gi_env_max_mip = 0.0;
   gi_env_intensity = 0.0;
+  gi_env_rot_cos = 1.0;
+  gi_env_rot_sin = 0.0;
+  gi_probes_enabled = false;
   gi_ready = false;
 }
 
-fn set_env(handle: u32, max_mip: f32, intensity: f32) {
+fn set_env(handle: u32, max_mip: f32, intensity: f32, rot_cos: f32, rot_sin: f32) {
   gi_env_handle = handle;
   gi_env_max_mip = max_mip;
   gi_env_intensity = intensity;
+  gi_env_rot_cos = rot_cos;
+  gi_env_rot_sin = rot_sin;
+  gi_probes_enabled = true;
 }
 
 fn has_env() -> bool {
-  return gi_env_handle != 0u;
+  return gi_env_handle != 0u || (gi_probes_enabled && reflection_probes.info.x > 0u);
 }
 
 fn set_lightmap_irradiance(rgb: vec3f, hybrid: bool, baked_direct: bool) {
@@ -910,25 +973,115 @@ fn irradiance(dir: vec3f) -> vec3f {
   return dynamic_irradiance(dir);
 }
 
+fn rotate_env_dir(dir: vec3f, cos_r: f32, sin_r: f32) -> vec3f {
+  return vec3f(
+    dir.x * cos_r + dir.z * sin_r,
+    dir.y,
+    -dir.x * sin_r + dir.z * cos_r,
+  );
+}
+
 fn sample_env(dir: vec3f, roughness: f32) -> vec3f {
-  let oct = ddgi_oct_encode(normalize(dir)) * 0.5 + 0.5;
+  let rot = rotate_env_dir(normalize(dir), gi_env_rot_cos, gi_env_rot_sin);
+  let oct = ddgi_oct_encode(rot) * 0.5 + 0.5;
   let lod = saturate(roughness) * gi_env_max_mip;
   let rgbm = sample_level(gi_env_handle, oct, lod);
   return rgbm.rgb * (rgbm.a * ENV_RGBM_MAX) * gi_env_intensity;
 }
 
+fn sample_reflection_probes(reflect_dir: vec3f, roughness: f32) -> vec4f {
+  let count = min(reflection_probes.info.x, 16u);
+  if (!gi_probes_enabled || count == 0u) { return vec4f(0.0); }
+  let r = normalize(reflect_dir);
+  let rough = saturate(roughness);
+  var accum = vec3f(0.0);
+  var remaining = 1.0;
+
+  for (var i = 0u; i < count; i++) {
+    let p = reflection_probes.probes[i];
+    let local_pos = vec3f(
+      dot(p.inv_row0.xyz, gi_world_pos) + p.inv_row0.w,
+      dot(p.inv_row1.xyz, gi_world_pos) + p.inv_row1.w,
+      dot(p.inv_row2.xyz, gi_world_pos) + p.inv_row2.w,
+    );
+    let half_ext = p.extents_blend.xyz;
+    let dist_inside = half_ext - abs(local_pos);
+    let min_inside = min(dist_inside.x, min(dist_inside.y, dist_inside.z));
+    if (min_inside <= 0.0) { continue; }
+
+    let blend = max(p.extents_blend.w, 1e-4);
+    let w = smoothstep(0.0, 1.0, saturate(min_inside / blend));
+    if (w <= 1e-4) { continue; }
+
+    let handle = bitcast<u32>(p.sample_params.x);
+    if (handle == 0u) { continue; }
+
+    var sample_dir = r;
+    if (p.capture_flags.w > 0.5) {
+      let local_r = vec3f(
+        dot(p.inv_row0.xyz, r),
+        dot(p.inv_row1.xyz, r),
+        dot(p.inv_row2.xyz, r),
+      );
+      let safe_r = vec3f(
+        select(local_r.x, select(-1e-5, 1e-5, local_r.x >= 0.0), abs(local_r.x) < 1e-5),
+        select(local_r.y, select(-1e-5, 1e-5, local_r.y >= 0.0), abs(local_r.y) < 1e-5),
+        select(local_r.z, select(-1e-5, 1e-5, local_r.z >= 0.0), abs(local_r.z) < 1e-5),
+      );
+      let inv_r = 1.0 / safe_r;
+      let t0 = (-half_ext - local_pos) * inv_r;
+      let t1 = (half_ext - local_pos) * inv_r;
+      let t_max = max(t0, t1);
+      let t_hit = min(t_max.x, min(t_max.y, t_max.z));
+      if (t_hit > 1e-5) {
+        let local_hit = local_pos + local_r * t_hit;
+        let local_dir = local_hit - p.capture_flags.xyz;
+        let len_sq = dot(local_dir, local_dir);
+        if (len_sq > 1e-10) {
+          let ld = local_dir * inverseSqrt(len_sq);
+          sample_dir = normalize(
+            p.inv_row0.xyz * ld.x +
+            p.inv_row1.xyz * ld.y +
+            p.inv_row2.xyz * ld.z
+          );
+        }
+      }
+    }
+
+    let oct = ddgi_oct_encode(sample_dir) * 0.5 + 0.5;
+    let lod = rough * p.sample_params.y;
+    let rgbm = sample_level(handle, oct, lod);
+    let col = rgbm.rgb * (rgbm.a * ENV_RGBM_MAX) * p.sample_params.z;
+
+    let contrib = w * remaining;
+    accum += col * contrib;
+    remaining *= (1.0 - w);
+    if (remaining <= 1e-3) { break; }
+  }
+  return vec4f(accum, 1.0 - remaining);
+}
+
 fn specular_indirect(reflect_dir: vec3f, roughness: f32) -> vec3f {
+  let local_probe = sample_reflection_probes(reflect_dir, roughness);
+  let remaining = 1.0 - local_probe.a;
+  if (remaining <= 1e-3) { return local_probe.rgb; }
+
+  var fallback = vec3f(0.0);
   if (gi_env_handle != 0u) {
     let env_rad = sample_env(reflect_dir, roughness);
-    if (gi_force_hemisphere) { return env_rad; }
-    if (!gi_ready) { prepare_gi(); }
-    let probe_rad = probe_irradiance(reflect_dir);
-    let vis = 1.0 - gi_near.blocked;
-    return mix(probe_rad * mix(1.0, 0.85, roughness), env_rad, vis);
+    if (gi_force_hemisphere) {
+      fallback = env_rad;
+    } else {
+      if (!gi_ready) { prepare_gi(); }
+      let probe_rad = probe_irradiance(reflect_dir);
+      let vis = 1.0 - gi_near.blocked;
+      fallback = mix(probe_rad * mix(1.0, 0.85, roughness), env_rad, vis);
+    }
+  } else {
+    let base = dynamic_irradiance(reflect_dir);
+    fallback = select(base * mix(1.0, 0.85, roughness), base, gi_force_hemisphere);
   }
-  let base = dynamic_irradiance(reflect_dir);
-  if (gi_force_hemisphere) { return base; }
-  return base * mix(1.0, 0.85, roughness);
+  return local_probe.rgb + fallback * remaining;
 }
 """;
 }
