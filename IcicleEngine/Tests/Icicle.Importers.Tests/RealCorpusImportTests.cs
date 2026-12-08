@@ -147,9 +147,9 @@ public sealed class RealCorpusImportTests
     public Task ImportsTemplateAndReferenceGlbFiles(string relativePath) => AssertGlbImportsCleanlyAsync(relativePath);
 
     [Fact]
-    public void TemplateGlbCorpusCoversExpectedEighteenModels()
+    public void TemplateGlbCorpusCoversExpectedTwentyTwoModels()
     {
-        Assert.Equal(18, ExampleGlbFiles().Count);
+        Assert.Equal(22, ExampleGlbFiles().Count);
     }
 
     [Theory]
