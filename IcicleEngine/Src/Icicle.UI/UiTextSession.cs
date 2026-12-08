@@ -187,11 +187,13 @@ public sealed partial class UiTextSession
         if (CurrentEntry is null) return false;
         if (e.Phase is ImePhase.Start or ImePhase.Update)
         {
-            _preedit = (e.Text, e.Cursor ?? e.Text.Length);
+            var cursor = e.Cursor is { } c ? Math.Clamp(c, 0, e.Text.Length) : e.Text.Length;
+            _preedit = (e.Text, cursor);
             return true;
         }
+        var wasComposing = _preedit.HasValue;
         _preedit = null;
-        return e.Phase == ImePhase.Cancel || Insert(e.Text, TextEditKind.Type);
+        return e.Phase == ImePhase.Cancel || Insert(e.Text, TextEditKind.Type) || wasComposing;
     }
 
     /// <summary>Submits a single-line field as Enter does.</summary>

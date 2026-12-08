@@ -1804,7 +1804,7 @@ public sealed class UiSurface
             overlays[^1].Node.Portal?.OnDismiss?.Invoke(UiDismissReason.Escape);
             return true;
         }
-        if (_text?.State.ImeComposing == true) return false;
+        if (_text?.State.ImeComposing == true) return true;
 
         var focused = _focusedId is null ? null : Tree.FindLayout(_focusedId);
         if (_text is not null)

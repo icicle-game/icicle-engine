@@ -1,4 +1,5 @@
 #include "window_glfw.h"
+#include "ime_buffer.hpp"
 
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
@@ -9,6 +10,7 @@
 #endif
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
+#include <imm.h>
 #elif defined(__APPLE__)
 #define GLFW_EXPOSE_NATIVE_COCOA
 #include <GLFW/glfw3native.h>
@@ -16,6 +18,20 @@
 #define GLFW_EXPOSE_NATIVE_X11
 #include <GLFW/glfw3native.h>
 #include <clocale>
+
+extern "C" {
+struct IcicleX11ImeCallbacks {
+  int (*preeditStart)(GLFWwindow* window);
+  void (*preeditDone)(GLFWwindow* window);
+  void (*preeditDraw)(GLFWwindow* window, XIMPreeditDrawCallbackStruct* draw);
+  void (*preeditCaret)(GLFWwindow* window, XIMPreeditCaretCallbackStruct* caret);
+  int (*commit)(GLFWwindow* window, unsigned int keycode, const char* utf8, int length);
+  void (*reset)(GLFWwindow* window);
+};
+
+void icicleGlfwX11SetImeCallbacks(const IcicleX11ImeCallbacks* callbacks);
+void icicleGlfwX11SetImeState(GLFWwindow* handle, int active, int x, int y, int w, int h);
+}
 #endif
 
 #include <algorithm>
@@ -52,9 +68,10 @@ struct GlfwWindowRecord {
   int windowedWidth = 0;
   int windowedHeight = 0;
   ImeStateInput imeState{};
-#if defined(__linux__)
-  XIM xim = nullptr;
-  XIC xic = nullptr;
+  ImeCompositionState imeComposition{};
+#if defined(_WIN32)
+  WNDPROC prevWndProc = nullptr;
+  bool imeDisabled = false;
 #endif
 };
 
@@ -105,21 +122,7 @@ std::string uint64Hex(uint64_t v) {
 
 std::string encodeUtf8(uint32_t cp) {
   std::string out;
-  if (cp <= 0x7Fu) {
-    out.push_back(static_cast<char>(cp));
-  } else if (cp <= 0x7FFu) {
-    out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-    out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-  } else if (cp <= 0xFFFFu) {
-    out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-    out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-    out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-  } else if (cp <= 0x10FFFFu) {
-    out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-    out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-    out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-    out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-  }
+  appendUtf8Codepoint(out, cp);
   return out;
 }
 
@@ -455,6 +458,241 @@ void cbDrop(GLFWwindow* win, int pathCount, const char** paths) {
   }
 }
 
+#if defined(__linux__) || defined(_WIN32)
+void emitImeEvent(GlfwWindowRecord* rec, const ImeEvent& ev) {
+  if (!rec) return;
+  HostInputEventData out{};
+  out.kind = "ime";
+  out.window = rec->id;
+  out.phase = imePhaseName(ev.phase);
+  out.text = ev.text;
+  out.hasCursor = ev.hasCursor;
+  out.cursor = ev.cursor;
+  g_pendingPoll.events.push_back(std::move(out));
+}
+#endif
+
+#if defined(__linux__)
+int onX11PreeditStart(GLFWwindow* win) {
+  if (auto* rec = recordFrom(win)) {
+    emitImeEvent(rec, rec->imeComposition.start());
+  }
+  return -1;
+}
+
+void onX11PreeditDone(GLFWwindow* win) {
+  if (auto* rec = recordFrom(win)) {
+    if (auto ev = rec->imeComposition.cancelIfComposing()) {
+      emitImeEvent(rec, *ev);
+    }
+  }
+}
+
+void onX11PreeditDraw(GLFWwindow* win, XIMPreeditDrawCallbackStruct* draw) {
+  auto* rec = recordFrom(win);
+  if (!rec || !draw) return;
+  if (!draw->text) {
+    emitImeEvent(
+        rec, rec->imeComposition.applyPreeditDraw(draw->chg_first, draw->chg_length, {}, draw->caret));
+    return;
+  }
+  const XIMText* text = draw->text;
+  if (text->encoding_is_wchar) {
+    if (!text->string.wide_char) {
+      emitImeEvent(rec, rec->imeComposition.applyPreeditCaretOnly(draw->caret));
+      return;
+    }
+    std::vector<char32_t> cps;
+    cps.reserve(text->length);
+    for (unsigned short i = 0; i < text->length; ++i) {
+      cps.push_back(static_cast<char32_t>(text->string.wide_char[i]));
+    }
+    emitImeEvent(
+        rec,
+        rec->imeComposition.applyPreeditDrawCodepoints(
+            draw->chg_first, draw->chg_length, cps.data(), cps.size(), draw->caret));
+    return;
+  }
+  if (!text->string.multi_byte) {
+    emitImeEvent(rec, rec->imeComposition.applyPreeditCaretOnly(draw->caret));
+    return;
+  }
+  emitImeEvent(
+      rec,
+      rec->imeComposition.applyPreeditDraw(
+          draw->chg_first, draw->chg_length, std::string_view(text->string.multi_byte), draw->caret));
+}
+
+void onX11PreeditCaret(GLFWwindow* win, XIMPreeditCaretCallbackStruct* caret) {
+  auto* rec = recordFrom(win);
+  if (!rec || !caret) return;
+  auto dir = ImeCaretDirection::DontChange;
+  switch (caret->direction) {
+    case XIMForwardChar: dir = ImeCaretDirection::ForwardChar; break;
+    case XIMBackwardChar: dir = ImeCaretDirection::BackwardChar; break;
+    case XIMForwardWord: dir = ImeCaretDirection::ForwardWord; break;
+    case XIMBackwardWord: dir = ImeCaretDirection::BackwardWord; break;
+    case XIMCaretUp: dir = ImeCaretDirection::CaretUp; break;
+    case XIMCaretDown: dir = ImeCaretDirection::CaretDown; break;
+    case XIMNextLine: dir = ImeCaretDirection::NextLine; break;
+    case XIMPreviousLine: dir = ImeCaretDirection::PreviousLine; break;
+    case XIMLineStart: dir = ImeCaretDirection::LineStart; break;
+    case XIMLineEnd: dir = ImeCaretDirection::LineEnd; break;
+    case XIMAbsolutePosition: dir = ImeCaretDirection::AbsolutePosition; break;
+    case XIMDontChange: dir = ImeCaretDirection::DontChange; break;
+  }
+  if (auto ev = rec->imeComposition.applyPreeditCaret(caret->position, dir)) {
+    emitImeEvent(rec, *ev);
+  }
+}
+
+int onX11Commit(GLFWwindow* win, unsigned int keycode, const char* utf8, int length) {
+  auto* rec = recordFrom(win);
+  if (!rec) return 0;
+  if (keycode == 0 || rec->imeComposition.isComposing()) {
+    const size_t n = (utf8 && length > 0) ? static_cast<size_t>(length) : 0;
+    emitImeEvent(rec, rec->imeComposition.commitUtf8(std::string_view(utf8 ? utf8 : "", n)));
+    return 1;
+  }
+  return 0;
+}
+
+void onX11Reset(GLFWwindow* win) {
+  if (auto* rec = recordFrom(win)) {
+    if (auto ev = rec->imeComposition.cancelIfComposing()) {
+      emitImeEvent(rec, *ev);
+    }
+  }
+}
+#elif defined(_WIN32)
+void updateWin32ImeRect(HWND hwnd, const ImeStateInput& state) {
+  HIMC himc = ImmGetContext(hwnd);
+  if (!himc) return;
+  CANDIDATEFORM cand{};
+  cand.dwIndex = 0;
+  cand.dwStyle = CFS_EXCLUDE;
+  cand.ptCurrentPos.x = state.x;
+  cand.ptCurrentPos.y = state.y + state.h;
+  cand.rcArea.left = state.x;
+  cand.rcArea.top = state.y;
+  cand.rcArea.right = state.x + std::max(1, state.w);
+  cand.rcArea.bottom = state.y + std::max(1, state.h);
+  ImmSetCandidateWindow(himc, &cand);
+
+  COMPOSITIONFORM comp{};
+  comp.dwStyle = CFS_POINT;
+  comp.ptCurrentPos.x = state.x;
+  comp.ptCurrentPos.y = state.y + state.h;
+  ImmSetCompositionWindow(himc, &comp);
+  ImmReleaseContext(hwnd, himc);
+}
+
+std::vector<uint16_t> readImmUtf16(HIMC himc, DWORD index) {
+  const LONG bytes = ImmGetCompositionStringW(himc, index, nullptr, 0);
+  if (bytes <= 0) return {};
+  const size_t count = static_cast<size_t>(bytes) / sizeof(uint16_t);
+  std::vector<uint16_t> buf(count);
+  const LONG read = ImmGetCompositionStringW(
+      himc, index, buf.data(), static_cast<DWORD>(count * sizeof(uint16_t)));
+  if (read <= 0) return {};
+  buf.resize(static_cast<size_t>(read) / sizeof(uint16_t));
+  return buf;
+}
+
+LRESULT CALLBACK win32ImeWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+  auto* rec = static_cast<GlfwWindowRecord*>(GetPropW(hwnd, L"ICICLE_IME"));
+  if (!rec || !rec->prevWndProc) {
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+  }
+  WNDPROC prev = rec->prevWndProc;
+  switch (msg) {
+    case WM_NCDESTROY: {
+      rec->prevWndProc = nullptr;
+      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(prev));
+      RemovePropW(hwnd, L"ICICLE_IME");
+      return CallWindowProcW(prev, hwnd, msg, wParam, lParam);
+    }
+    case WM_IME_SETCONTEXT: {
+      lParam &= ~static_cast<LPARAM>(ISC_SHOWUICOMPOSITIONWINDOW);
+      return CallWindowProcW(prev, hwnd, msg, wParam, lParam);
+    }
+    case WM_IME_STARTCOMPOSITION: {
+      updateWin32ImeRect(hwnd, rec->imeState);
+      emitImeEvent(rec, rec->imeComposition.start());
+      return 0;
+    }
+    case WM_IME_COMPOSITION: {
+      if (lParam == 0) {
+        if (auto ev = rec->imeComposition.cancelIfComposing()) {
+          emitImeEvent(rec, *ev);
+        }
+        return 0;
+      }
+      bool handled = false;
+      if (HIMC himc = ImmGetContext(hwnd)) {
+        const bool hasResult = (lParam & GCS_RESULTSTR) != 0;
+        if (hasResult) {
+          auto units = readImmUtf16(himc, GCS_RESULTSTR);
+          emitImeEvent(rec, rec->imeComposition.commitUtf16(units.data(), units.size()));
+          handled = true;
+        }
+        if ((lParam & GCS_COMPSTR) != 0) {
+          auto units = readImmUtf16(himc, GCS_COMPSTR);
+          if (!hasResult || !units.empty()) {
+            const LONG cursorPos = ImmGetCompositionStringW(himc, GCS_CURSORPOS, nullptr, 0);
+            const int cursor =
+                cursorPos >= 0 ? static_cast<int>(cursorPos) : static_cast<int>(units.size());
+            emitImeEvent(
+                rec, rec->imeComposition.updateFromUtf16(units.data(), units.size(), cursor));
+            updateWin32ImeRect(hwnd, rec->imeState);
+          }
+          handled = true;
+        }
+        ImmReleaseContext(hwnd, himc);
+      }
+      if (handled) return 0;
+      return CallWindowProcW(prev, hwnd, msg, wParam, lParam);
+    }
+    case WM_IME_ENDCOMPOSITION: {
+      if (auto ev = rec->imeComposition.cancelIfComposing()) {
+        emitImeEvent(rec, *ev);
+      }
+      return 0;
+    }
+    default:
+      break;
+  }
+  return CallWindowProcW(prev, hwnd, msg, wParam, lParam);
+}
+
+void installWin32ImeHook(GlfwWindowRecord* rec) {
+  if (!rec || !rec->handle || g_activePlatform != GLFW_PLATFORM_WIN32) return;
+  HWND hwnd = glfwGetWin32Window(rec->handle);
+  if (!hwnd) return;
+  SetPropW(hwnd, L"ICICLE_IME", static_cast<HANDLE>(rec));
+  rec->prevWndProc = reinterpret_cast<WNDPROC>(
+      SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(win32ImeWndProc)));
+  if (!rec->prevWndProc) {
+    RemovePropW(hwnd, L"ICICLE_IME");
+    return;
+  }
+  // Keep IME disabled until a text input activates it so gameplay keys are not intercepted.
+  ImmAssociateContextEx(hwnd, nullptr, 0);
+  rec->imeDisabled = true;
+}
+
+void uninstallWin32ImeHook(GlfwWindowRecord* rec) {
+  if (!rec || !rec->handle || g_activePlatform != GLFW_PLATFORM_WIN32) return;
+  HWND hwnd = glfwGetWin32Window(rec->handle);
+  if (!hwnd) return;
+  if (rec->prevWndProc) {
+    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(rec->prevWndProc));
+    rec->prevWndProc = nullptr;
+  }
+  RemovePropW(hwnd, L"ICICLE_IME");
+}
+#endif
+
 int mapGlfwCursorShape(const std::string& cursorName) {
   if (cursorName == "text") return GLFW_IBEAM_CURSOR;
   if (cursorName == "crosshair") return GLFW_CROSSHAIR_CURSOR;
@@ -517,6 +755,14 @@ bool ensureGlfwReady(
         std::setlocale(LC_CTYPE, "C.UTF-8");
       }
     }
+    IcicleX11ImeCallbacks x11Ime{};
+    x11Ime.preeditStart = onX11PreeditStart;
+    x11Ime.preeditDone = onX11PreeditDone;
+    x11Ime.preeditDraw = onX11PreeditDraw;
+    x11Ime.preeditCaret = onX11PreeditCaret;
+    x11Ime.commit = onX11Commit;
+    x11Ime.reset = onX11Reset;
+    icicleGlfwX11SetImeCallbacks(&x11Ime);
 #endif
     g_lastGlfwError.clear();
     glfwSetErrorCallback(glfwErrorCallback);
@@ -604,6 +850,9 @@ bool createDesktopWindow(const WindowCreateOptions& opts, WindowInfo& out, std::
   glfwSetKeyCallback(win, cbKey);
   glfwSetCharCallback(win, cbChar);
   glfwSetDropCallback(win, cbDrop);
+#if defined(_WIN32)
+  installWin32ImeHook(stored);
+#endif
 
   WindowMetrics metrics = queryMetricsFor(win);
   cacheCursorScale(stored, metrics);
@@ -687,22 +936,14 @@ bool parseWindowDragMode(const std::string& mode, WindowDragMode& out) {
 bool destroyDesktopWindow(const std::string& windowId) {
   auto it = g_windowsById.find(windowId);
   if (it == g_windowsById.end()) return false;
-#if defined(__linux__)
-  if (it->second.xic) {
-    XDestroyIC(it->second.xic);
-    it->second.xic = nullptr;
-  }
-  if (it->second.xim) {
-    XCloseIM(it->second.xim);
-    it->second.xim = nullptr;
-  }
-#endif
 #if defined(_WIN32)
   if (g_windowDrag && g_windowDrag->windowId == windowId) {
     g_windowDrag.reset();
   }
+  uninstallWin32ImeHook(&it->second);
 #endif
   if (it->second.handle) {
+    glfwSetWindowUserPointer(it->second.handle, nullptr);
     glfwDestroyWindow(it->second.handle);
     it->second.handle = nullptr;
   }
@@ -1029,40 +1270,47 @@ bool setDesktopImeState(const std::string& windowId, const ImeStateInput& state)
   rec.imeState = state;
 #if defined(__linux__)
   if (g_activePlatform == GLFW_PLATFORM_X11) {
-    Display* dpy = glfwGetX11Display();
-    Window xwin = glfwGetX11Window(rec.handle);
-    if (dpy && xwin) {
-      if (!rec.xim) {
-        std::setlocale(LC_CTYPE, "");
-        XSetLocaleModifiers("");
-        rec.xim = XOpenIM(dpy, nullptr, nullptr, nullptr);
+    WindowMetrics m = queryMetricsFor(rec.handle);
+    const float xScale = (m.pixelWidth > 0 && m.width > 0)
+                             ? (static_cast<float>(m.width) / static_cast<float>(m.pixelWidth))
+                             : 1.0f;
+    const float yScale = (m.pixelHeight > 0 && m.height > 0)
+                             ? (static_cast<float>(m.height) / static_cast<float>(m.pixelHeight))
+                             : 1.0f;
+    const int x = static_cast<int>(std::lround(state.x * xScale));
+    const int y = static_cast<int>(std::lround(state.y * yScale));
+    const int w = static_cast<int>(std::lround(state.w * xScale));
+    const int h = static_cast<int>(std::lround(state.h * yScale));
+    icicleGlfwX11SetImeState(rec.handle, state.active ? 1 : 0, x, y, w, h);
+    if (!state.active) {
+      if (auto ev = rec.imeComposition.cancelIfComposing()) {
+        emitImeEvent(&rec, *ev);
       }
-      if (rec.xim && !rec.xic) {
-        rec.xic = XCreateIC(
-            rec.xim, XNInputStyle, XIMPreeditNothing | XIMStatusNothing, XNClientWindow, xwin,
-            XNFocusWindow, xwin, nullptr);
-      }
-      if (rec.xic) {
-        if (state.active) {
-          WindowMetrics m = queryMetricsFor(rec.handle);
-          const float xScale = (m.pixelWidth > 0 && m.width > 0)
-                                   ? (static_cast<float>(m.width) / static_cast<float>(m.pixelWidth))
-                                   : 1.0f;
-          const float yScale =
-              (m.pixelHeight > 0 && m.height > 0)
-                  ? (static_cast<float>(m.height) / static_cast<float>(m.pixelHeight))
-                  : 1.0f;
-          XPoint spot{};
-          spot.x = static_cast<short>(std::lround(state.x * xScale));
-          spot.y = static_cast<short>(std::lround((state.y + state.h) * yScale));
-          XVaNestedList preeditAttr = XVaCreateNestedList(0, XNSpotLocation, &spot, nullptr);
-          if (preeditAttr) {
-            XSetICValues(rec.xic, XNPreeditAttributes, preeditAttr, nullptr);
-            XFree(preeditAttr);
+    }
+  }
+#elif defined(_WIN32)
+  if (g_activePlatform == GLFW_PLATFORM_WIN32) {
+    HWND hwnd = glfwGetWin32Window(rec.handle);
+    if (hwnd) {
+      if (state.active) {
+        if (rec.imeDisabled) {
+          ImmAssociateContextEx(hwnd, nullptr, IACE_DEFAULT);
+          rec.imeDisabled = false;
+        }
+        updateWin32ImeRect(hwnd, state);
+      } else {
+        if (rec.imeComposition.isComposing()) {
+          if (HIMC himc = ImmGetContext(hwnd)) {
+            ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(hwnd, himc);
           }
-          XSetICFocus(rec.xic);
-        } else {
-          XUnsetICFocus(rec.xic);
+          if (auto ev = rec.imeComposition.cancelIfComposing()) {
+            emitImeEvent(&rec, *ev);
+          }
+        }
+        if (!rec.imeDisabled) {
+          ImmAssociateContextEx(hwnd, nullptr, 0);
+          rec.imeDisabled = true;
         }
       }
     }

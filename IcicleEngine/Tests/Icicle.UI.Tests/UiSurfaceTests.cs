@@ -792,10 +792,10 @@ public sealed class UiSurfaceTests
         tree.Layout();
         var surface = new UiSurface(tree);
 
-        // During IME composition, Escape short-circuits without dismissing overlay.
+        // During IME composition, Escape is consumed without dismissing the overlay.
         surface.Focus("root/ov/input");
         surface.Dispatch(new ImeInputEvent("main", ImePhase.Start, "a", 1));
-        Assert.False(surface.Dispatch(Key(KeyPhase.Down, "Escape", "Escape")));
+        Assert.True(surface.Dispatch(Key(KeyPhase.Down, "Escape", "Escape")));
         Assert.Empty(dismissed);
         surface.Dispatch(new ImeInputEvent("main", ImePhase.Cancel, ""));
 

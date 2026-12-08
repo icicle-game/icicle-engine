@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Text;
 
@@ -120,6 +121,109 @@ public sealed class UiTextSessionTests
         Assert.Equal("hi中", lastIme!.Text);
         Assert.True(lastIme.Rect.Width >= 2f);
         Assert.True(lastIme.Rect.Height > 0f);
+    }
+
+    [Fact]
+    public void ImeClampsOutOfRangeAndSurrogateCursorsAndHandlesEmptyCommit()
+    {
+        var (tree, surface, host, _, _, _, _) = CreateField("hi");
+        var entry = tree.FindLayout("root/field")!;
+        surface.Update(host);
+        surface.Focus("root/field", UiInputModality.Pointer);
+
+        // Negative cursor clamps to 0.
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Start, "n", -5), host));
+        Assert.Equal(0, surface.State.ImeCursor);
+
+        // Cursor beyond preedit UTF-16 length clamps to Text.Length.
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Update, "ni", 99), host));
+        Assert.Equal(2, surface.State.ImeCursor);
+
+        // Surrogate-pair emoji has UTF-16 length 2 ("a😀".Length == 3).
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Update, "a\U0001F600", 10), host));
+        Assert.Equal(3, surface.State.ImeCursor);
+        Assert.Equal("hia\U0001F600", surface.DisplayTextFor(entry));
+
+        // Empty commit while composing clears preedit cleanly without altering text.
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Commit, ""), host));
+        Assert.False(surface.State.ImeComposing);
+        Assert.Equal("", surface.State.ImePreedit);
+        Assert.Equal("hi", surface.DisplayTextFor(entry));
+    }
+
+    [Fact]
+    public void ImePreeditDrawsUnderlineRectSpanningPreeditRange()
+    {
+        var (tree, surface, host, _, _, _, _) = CreateField("hi");
+        surface.Update(host);
+        surface.Focus("root/field", UiInputModality.Pointer);
+
+        using var atlas = new GlyphAtlas(Engine);
+        var list = new UiInstanceList();
+        var target = new UiPaintTarget(400, 200, 2.0, atlas, Surface: surface);
+
+        static List<(float X, float Y, float W, float H)> CollectRects(UiInstanceList instances)
+        {
+            var rects = new List<(float, float, float, float)>();
+            var f = instances.Instances;
+            var u = MemoryMarshal.Cast<float, uint>(f);
+            for (var i = 0; i < instances.Count; i++)
+            {
+                if ((UiPrimitive)(u[i * 32 + 20] & 0xFF) == UiPrimitive.Rect)
+                {
+                    rects.Add((f[i * 32], f[i * 32 + 1], f[i * 32 + 2], f[i * 32 + 3]));
+                }
+            }
+            return rects;
+        }
+
+        // Before composition: only the caret rect (width 3px at 2x scale), no horizontal 1-logical-px underline.
+        tree.Paint(list, target);
+        var idleRects = CollectRects(list);
+        Assert.DoesNotContain(idleRects, r => r.H <= 2.1f && r.W > 5f);
+
+        // Active preedit emits a 1-logical-px (2 device px at scale 2.0) underline spanning the preedit range.
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Start, "nihao", 2), host));
+        tree.Paint(list, target);
+        var composingRects = CollectRects(list);
+        var underline = Assert.Single(composingRects, r => r.H <= 2.1f && r.W > 5f);
+        Assert.Equal(2f, underline.H, 2);
+        Assert.True(underline.X > 0f, "Underline should begin after committed prefix 'hi'.");
+
+        // Cancelling removes the underline.
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Cancel, ""), host));
+        tree.Paint(list, target);
+        Assert.DoesNotContain(CollectRects(list), r => r.H <= 2.1f && r.W > 5f);
+    }
+
+    [Fact]
+    public void ImeCompositionConsumesNonReleaseKeysWithoutFiringGlobalShortcuts()
+    {
+        var escapes = 0;
+        var globals = new List<string>();
+        var (_, surface, host, _, submits, _, _) = CreateField("hi", onEscape: () => escapes++);
+        surface.KeyRouting = new UiKeyRouting(Global: (chord, _) => { globals.Add(chord); return true; });
+        surface.Update(host);
+        surface.Focus("root/field", UiInputModality.Pointer);
+
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Start, "ni", 2), host));
+
+        // Non-release keys are consumed while composing so neither editor global shortcuts nor game input react.
+        Assert.True(surface.Dispatch(KeyDown("s", "KeyS", InputModifier.Control), host));
+        Assert.True(surface.Dispatch(KeyDown("Enter", "Enter"), host));
+        Assert.True(surface.Dispatch(KeyDown("Escape", "Escape"), host));
+        Assert.True(surface.Dispatch(KeyDown("w", "KeyW"), host));
+        Assert.Empty(globals);
+        Assert.Empty(submits);
+        Assert.Equal(0, escapes);
+
+        // Key releases are not swallowed so held keys before composition cannot stick.
+        Assert.False(surface.Dispatch(new KeyInputEvent("main", KeyPhase.Up, "KeyW", "w"), host));
+
+        // Ending composition restores normal shortcut and submit handling.
+        Assert.True(surface.Dispatch(new ImeInputEvent("main", ImePhase.Cancel, ""), host));
+        Assert.True(surface.Dispatch(KeyDown("s", "KeyS", InputModifier.Control), host));
+        Assert.Equal(["Ctrl+S"], globals);
     }
 
     [Fact]

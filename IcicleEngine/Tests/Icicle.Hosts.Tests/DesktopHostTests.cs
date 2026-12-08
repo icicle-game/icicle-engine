@@ -238,6 +238,55 @@ public sealed class DesktopHostTests
     }
 
     [Fact]
+    public void BinaryImeEvents_DecodeAllPhasesWithUtf8CjkEmojiAndUtf16CursorFlag()
+    {
+        var pool = new MemoryStream();
+        (int Off, int Len) AddStr(string s)
+        {
+            var off = (int)pool.Position;
+            var b = System.Text.Encoding.UTF8.GetBytes(s);
+            pool.Write(b);
+            return (off, b.Length);
+        }
+
+        var wMain = AddStr("main");
+        var preedit = AddStr("a中\U0001F600b");
+        var committed = AddStr("你好\U0001F680");
+
+        IcicleDesktopEvent[] recs =
+        [
+            new() { Kind = (byte)IcicleDesktopEventKind.Ime, Phase = 0, Flags = 0, PointerId = 0, WindowOffset = wMain.Off, WindowLength = wMain.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.Ime, Phase = 1, Flags = 2, PointerId = 4, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = preedit.Off, Str1Length = preedit.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.Ime, Phase = 2, Flags = 0, PointerId = 0, WindowOffset = wMain.Off, WindowLength = wMain.Len, Str1Offset = committed.Off, Str1Length = committed.Len },
+            new() { Kind = (byte)IcicleDesktopEventKind.Ime, Phase = 3, Flags = 0, PointerId = 0, WindowOffset = wMain.Off, WindowLength = wMain.Len },
+        ];
+
+        var decoded = DesktopNativeAddon.DecodeBinaryEvents(recs, pool.ToArray());
+        Assert.Equal(4, decoded.Events.Count);
+
+        var start = Assert.IsType<ImeInputEvent>(decoded.Events[0]);
+        Assert.Equal((ImePhase.Start, "", (int?)null), (start.Phase, start.Text, start.Cursor));
+
+        var update = Assert.IsType<ImeInputEvent>(decoded.Events[1]);
+        Assert.Equal((ImePhase.Update, "a中\U0001F600b", (int?)4), (update.Phase, update.Text, update.Cursor));
+
+        var commit = Assert.IsType<ImeInputEvent>(decoded.Events[2]);
+        Assert.Equal((ImePhase.Commit, "你好\U0001F680", (int?)null), (commit.Phase, commit.Text, commit.Cursor));
+
+        var cancel = Assert.IsType<ImeInputEvent>(decoded.Events[3]);
+        Assert.Equal((ImePhase.Cancel, "", (int?)null), (cancel.Phase, cancel.Text, cancel.Cursor));
+
+        // Verify live rebuilt native addon accepts IME enable/move/disable calls with unchanged 38-symbol ABI.
+        Environment.SetEnvironmentVariable("ICICLE_GLFW_PLATFORM", "null");
+        var addon = DesktopNativeAddon.Load();
+        addon.SetEnv("ICICLE_GLFW_PLATFORM", "null");
+        using var win = DesktopWindow.Create(addon, new DesktopWindowOptions { Width = 320, Height = 200, Headless = true });
+        Assert.True(addon.SetImeState("main", new HostImeState((12, 24, 100, 20), "hi", (2, 2))));
+        Assert.True(addon.SetImeState("main", new HostImeState((20, 24, 100, 20), "hi", (2, 2))));
+        Assert.True(addon.SetImeState("main", null));
+    }
+
+    [Fact]
     public void SyncUpscalerEnv_IncludesIcicleFsrDll_AndMirrorsFsr3DllWhenUnset()
     {
         Assert.Contains("ICICLE_FSR_DLL", DesktopNativeBindings.UpscalerEnvKeys);
