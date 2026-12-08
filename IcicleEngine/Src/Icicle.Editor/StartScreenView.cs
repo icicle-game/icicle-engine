@@ -62,6 +62,8 @@ public static class StartScreenView
             ["virtual-geometry"] = IconName.Model,
             ["realtime-gi"] = IconName.LightDirectional,
             ["particles"] = IconName.Vfx,
+            ["glass-and-shadows"] = IconName.LightSpot,
+            ["pbr-env-probes"] = IconName.Material,
             ["showcase"] = IconName.Scene,
             ["crowd"] = IconName.Avatar,
             ["orrery"] = IconName.Orbit,

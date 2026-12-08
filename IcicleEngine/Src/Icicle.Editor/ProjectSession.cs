@@ -162,6 +162,8 @@ public sealed class ProjectController
             ["virtual-geometry"] = ("templateVirtualGeometry", "templateHintVirtualGeometry"),
             ["realtime-gi"] = ("templateRealtimeGi", "templateHintRealtimeGi"),
             ["particles"] = ("templateParticles", "templateHintParticles"),
+            ["glass-and-shadows"] = ("templateGlassAndShadows", "templateHintGlassAndShadows"),
+            ["pbr-env-probes"] = ("templatePbrEnvProbes", "templateHintPbrEnvProbes"),
             ["showcase"] = ("templateShowcase", "templateHintShowcase"),
             ["crowd"] = ("templateCrowd", "templateHintCrowd"),
             ["orrery"] = ("templateOrrery", "templateHintOrrery"),

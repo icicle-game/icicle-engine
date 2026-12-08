@@ -1,0 +1,11 @@
+id = "g7m6s2t4v6"
+shadingModel = "icicle.pbr@2"
+
+[params]
+baseColorFactor = [0.10, 0.72, 0.96, 0.36]
+metallicFactor = 0.0
+roughnessFactor = 0.06
+
+[renderState]
+alphaMode = "blend"
+doubleSided = true
