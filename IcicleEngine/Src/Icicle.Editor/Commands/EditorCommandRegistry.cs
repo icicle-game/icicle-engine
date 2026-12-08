@@ -235,12 +235,13 @@ public sealed partial class EditorCommandRegistry
             ["assets"] = "assets",
             ["console"] = "console",
             ["timeline"] = "timeline",
+            ["animgraph"] = "anim-graph",
             ["vfx"] = "vfx-graph",
             ["profiler"] = "profiler",
             ["lightmap"] = "lightmap",
         }.ToFrozenDictionary(StringComparer.Ordinal);
 
-    /// <summary>All 17 distinct Editor command categories.</summary>
+    /// <summary>All 18 distinct Editor command categories.</summary>
     public static readonly ImmutableArray<string> Categories =
         [.. Namespaces.Values.Distinct(StringComparer.Ordinal)];
 

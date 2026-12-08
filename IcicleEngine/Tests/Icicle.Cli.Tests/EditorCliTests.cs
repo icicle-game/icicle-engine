@@ -37,9 +37,9 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public void EditorShotDefinesAll34LaunchStates()
+    public void EditorShotDefinesAll35LaunchStates()
     {
-        Assert.Equal(34, Launch.EditorShotStates.Count);
+        Assert.Equal(35, Launch.EditorShotStates.Count);
         foreach (var state in Launch.EditorShotStates)
             Assert.True(EditorShot.HasState(state), $"Missing editor-shot state handler \"{state}\".");
     }
@@ -53,6 +53,7 @@ public sealed class EditorCliTests : IDisposable
         Assert.NotNull(files.Layout);
         Assert.NotNull(files.Hierarchy);
         Assert.NotNull(files.VfxGraph);
+        Assert.NotNull(files.AnimGraph);
         Assert.NotNull(files.Assets);
         Assert.NotNull(files.Recovery);
 
@@ -329,7 +330,7 @@ public sealed class EditorCliTests : IDisposable
             Assert.NotNull(mainInfo);
 
             var commands = (await editorClient.CallAsync("editor.commands", new JsonObject()))!.AsArray();
-            Assert.Equal(208, commands.Count);
+            Assert.Equal(220, commands.Count);
 
             var state = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
             Assert.Equal("glacier", state["theme"]!.AsObject()["active"]!.GetValue<string>());

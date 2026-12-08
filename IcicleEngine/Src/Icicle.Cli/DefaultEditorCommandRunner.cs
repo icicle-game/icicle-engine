@@ -89,7 +89,8 @@ public sealed class DefaultEditorCommandRunner : IEditorCommandRunner
                 VfxGraph: target.Files?.VfxGraph,
                 Assets: target.Files?.Assets,
                 ThumbnailTexture: reference => ResolveThumbnailTexture(host, PanelCatalog.EditedApp, reference),
-                CodeDir: host.Project?.Manifest.CodeDir));
+                CodeDir: host.Project?.Manifest.CodeDir,
+                AnimGraph: target.Files?.AnimGraph));
 
         var initialW = launch.Window?.Width ?? DefaultServeWidth;
         var initialH = launch.Window?.Height ?? DefaultServeHeight;

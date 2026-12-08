@@ -827,6 +827,7 @@ public static partial class RenderPlugin
                     ["sunDiscSize"] = sky.SunDiscSize,
                     ["sunDiscIntensity"] = sky.SunDiscIntensity,
                     ["ambientIntensity"] = sky.AmbientIntensity,
+                    ["envRotation"] = sky.EnvRotation,
                 };
             }
             if (extracted?.PostProcess is { } post)
@@ -916,7 +917,12 @@ public static partial class RenderPlugin
                     ctx.Session,
                     SceneLightingResources.FromWorld(ctx.World),
                     viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
-            RenderFeatureEntry.Define(SkyFeature.FeatureId, static ctx => SkyFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
+            RenderFeatureEntry.Define(
+                SkyFeature.FeatureId,
+                static ctx => SkyFeature.Create(
+                    ctx.Session,
+                    SceneLightingResources.FromWorld(ctx.World),
+                    () => ctx.World.GetObjectResource<Renderer>(Renderer.Resource))),
             RenderFeatureEntry.Define(CompositeFeature.FeatureId, static ctx => CompositeFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             SetWindowSizeMethod,
             ScreenOverlay.SetScreenLayoutMethod,
@@ -1032,6 +1038,7 @@ public static partial class RenderPlugin
                         });
                     }
                     list.Add(CaptureService.CreatePickFeature(session));
+                    list.Add(Gi.ReflectionProbeBaker.CreateProbeCopyFeature());
                     return new RenderGraph(session, new RenderGraphOptions { Features = list, Disable = disabled });
                 }
 

@@ -1,0 +1,236 @@
+id = "p8r5q7s3t2"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.ChildOf" = 1
+"icicle.DirectionalLight" = 1
+"icicle.MeshRenderer" = 1
+"icicle.PostProcess" = 1
+"icicle.Projection" = 1
+"icicle.ReflectionProbe" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.Transform" = 1
+"probes.RotateSky" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.05, 0.06, 0.10, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.78
+near = 0.1
+far = 120.0
+
+[entities.components."icicle.Transform"]
+translation = [0.15, 2.05, 6.2]
+rotation = [-0.072, 0.0, 0.0, 0.997405]
+
+[[entities]]
+id = "environment"
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "hdri"
+envMap = "icicle.envMap:p8e6b3c7d8"
+envRotation = 0.0
+ambientIntensity = 1.0
+
+[entities.components."icicle.PostProcess"]
+tonemap = "pbrNeutral"
+exposure = 0.0
+bloomEnabled = 1
+bloomThreshold = 1.35
+bloomIntensity = 0.22
+bloomKnee = 0.5
+
+[entities.components."probes.RotateSky"]
+speed = 0.32
+
+[[entities]]
+id = "sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [1.0, 0.92, 0.80]
+intensity = 2.2
+castShadows = 1
+shadowDistance = 32.0
+
+[entities.components."icicle.Transform"]
+rotation = [0.30, -0.34, 0.0, 0.891291]
+
+[[entities]]
+id = "gallery"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "tiled-floor"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Box"
+material = "icicle.material:p8m1e4f6g8"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.1, 0.0]
+scale = [14.0, 0.2, 12.0]
+
+[[entities]]
+id = "alcove-left-crimson"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Box"
+material = "icicle.material:p8m2h5j7k9"
+
+[entities.components."icicle.Transform"]
+translation = [-3.25, 1.45, -0.6]
+scale = [0.18, 2.9, 3.0]
+
+[[entities]]
+id = "alcove-right-cobalt"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Box"
+material = "icicle.material:p8m3m6n8p2"
+
+[entities.components."icicle.Transform"]
+translation = [-0.05, 1.45, -0.6]
+scale = [0.18, 2.9, 3.0]
+
+[[entities]]
+id = "alcove-back"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Box"
+material = "icicle.material:p8m4q3r5s7"
+
+[entities.components."icicle.Transform"]
+translation = [-1.65, 1.45, -2.1]
+scale = [3.38, 2.9, 0.18]
+
+[[entities]]
+id = "alcove-roof"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Box"
+material = "icicle.material:p8m4q3r5s7"
+
+[entities.components."icicle.Transform"]
+translation = [-1.65, 2.92, -0.6]
+scale = [3.38, 0.18, 3.18]
+
+[[entities]]
+id = "alcove-pedestal"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Box"
+material = "icicle.material:p8m4q3r5s7"
+
+[entities.components."icicle.Transform"]
+translation = [-1.65, 0.35, -0.5]
+scale = [0.95, 0.7, 0.95]
+
+[[entities]]
+id = "alcove-chrome-sphere"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Sphere"
+material = "icicle.material:p8m5t4v6w8"
+
+[entities.components."icicle.Transform"]
+translation = [-1.65, 1.28, -0.5]
+scale = [1.15, 1.15, 1.15]
+
+[[entities]]
+id = "alcove-probe"
+
+[entities.components."icicle.ReflectionProbe"]
+halfExtents = [1.55, 1.45, 1.45]
+blendDistance = 0.30
+boxProjection = 1
+intensity = 1.0
+priority = 1
+captureOffset = [0.0, 0.0, 0.75]
+
+[entities.components."icicle.Transform"]
+translation = [-1.65, 1.38, -0.55]
+
+[[entities]]
+id = "exterior-chrome"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Sphere"
+material = "icicle.material:p8m5t4v6w8"
+
+[entities.components."icicle.Transform"]
+translation = [1.25, 0.56, -0.35]
+scale = [1.12, 1.12, 1.12]
+
+[[entities]]
+id = "exterior-satin-gold"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Sphere"
+material = "icicle.material:p8m6x2y4z6"
+
+[entities.components."icicle.Transform"]
+translation = [2.42, 0.50, 0.20]
+scale = [1.0, 1.0, 1.0]
+
+[[entities]]
+id = "exterior-brushed-copper"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Sphere"
+material = "icicle.material:p8m7a8b3c5"
+
+[entities.components."icicle.Transform"]
+translation = [3.32, 0.44, 0.95]
+scale = [0.88, 0.88, 0.88]
+
+[[entities]]
+id = "exterior-ceramic"
+
+[entities.components."icicle.ChildOf"]
+parent = "gallery"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:p8r3v8w4x6#mesh/Sphere"
+material = "icicle.material:p8m8d9e2f4"
+
+[entities.components."icicle.Transform"]
+translation = [1.15, 0.40, 1.25]
+scale = [0.80, 0.80, 0.80]

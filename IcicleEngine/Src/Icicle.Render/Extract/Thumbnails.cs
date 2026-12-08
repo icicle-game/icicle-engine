@@ -1,9 +1,11 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
 using Icicle.Gpu;
+using Icicle.Render.Gi;
 using Icicle.Render.Textures;
 
 namespace Icicle.Render.Extract;
@@ -259,11 +261,59 @@ public static class Thumbnailers
                 ?? throw new IcicleError(IcicleErrorCodes.BadState, "Texture asset data is unavailable.");
             var (sw, sh) = baked.SourceSize;
             var scale = Math.Min(1.0, (double)size / Math.Max(1, Math.Max(sw, sh)));
-            var level = new RgbaImage(baked.Width, baked.Height, baked.Levels[0]);
+            var mip0 = baked.EffectiveFormat.IsCompressed()
+                ? BlockTextureCodec.Decode(baked.Levels[0], baked.Width, baked.Height, baked.EffectiveFormat)
+                : baked.Levels[0];
+            var level = new RgbaImage(baked.Width, baked.Height, mip0);
             return Task.FromResult(PngEncoder.Resize(
                 level,
                 Math.Max(1, (int)Math.Round(sw * scale)),
                 Math.Max(1, (int)Math.Round(sh * scale))));
+        });
+
+    public static ThumbnailerEntry EnvMapThumbnailer { get; } = new(
+        "icicle.envMap",
+        static (app, asset, size) =>
+        {
+            var baked = app.Assets.GetData<BakedEnvMap>(asset)
+                ?? throw new IcicleError(IcicleErrorCodes.BadState, "Environment asset data is unavailable.");
+            var w = Math.Max(1, size);
+            var h = Math.Max(1, size / 2);
+            var pixels = new byte[w * h * 4];
+            var mip0 = baked.Levels[0];
+            var octSize = baked.Size;
+            var maxRange = baked.MaxRange;
+
+            static byte LinearToSrgbByte(float c)
+            {
+                var mapped = MathF.Max(0f, c) / (1f + MathF.Max(0f, c));
+                var s = mapped <= 0.0031308f ? mapped * 12.92f : 1.055f * MathF.Pow(mapped, 1f / 2.4f) - 0.055f;
+                return (byte)Math.Clamp((int)MathF.Round(s * 255f), 0, 255);
+            }
+
+            for (var y = 0; y < h; y++)
+            {
+                var theta = ((y + 0.5f) / h) * MathF.PI;
+                var sinT = MathF.Sin(theta);
+                var cosT = MathF.Cos(theta);
+                for (var x = 0; x < w; x++)
+                {
+                    var u = (x + 0.5f) / w;
+                    var phi = (u - 0.5f) * 2f * MathF.PI;
+                    var dir = new Vector3(sinT * MathF.Sin(phi), cosT, -sinT * MathF.Cos(phi));
+                    var oct = EnvMapCache.OctEncode(dir);
+                    var ox = Math.Clamp((int)MathF.Floor((oct.X * 0.5f + 0.5f) * octSize), 0, octSize - 1);
+                    var oy = Math.Clamp((int)MathF.Floor((oct.Y * 0.5f + 0.5f) * octSize), 0, octSize - 1);
+                    var src = (oy * octSize + ox) * 4;
+                    var (lr, lg, lb) = LightmapUv.DecodeRgbm(mip0[src], mip0[src + 1], mip0[src + 2], mip0[src + 3], maxRange);
+                    var dst = (y * w + x) * 4;
+                    pixels[dst] = LinearToSrgbByte(lr);
+                    pixels[dst + 1] = LinearToSrgbByte(lg);
+                    pixels[dst + 2] = LinearToSrgbByte(lb);
+                    pixels[dst + 3] = 255;
+                }
+            }
+            return Task.FromResult(new RgbaImage(w, h, pixels));
         });
 
     private static (uint Handle, int Generation)[]? GenerationStampsOf(AssetStore store, uint asset)

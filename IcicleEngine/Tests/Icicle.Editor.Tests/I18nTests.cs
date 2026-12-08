@@ -14,35 +14,36 @@ public sealed class I18nTests
     private static readonly (string Section, int Count)[] ExpectedSections =
     [
         ("shell", 41),
-        ("start", 49),
-        ("panels", 11),
+        ("start", 57),
+        ("panels", 12),
         ("profiler", 13),
         ("dock", 36),
         ("menus", 10),
-        ("commands", 195),
-        ("descriptions", 208),
+        ("commands", 198),
+        ("descriptions", 220),
         ("settings", 54),
         ("palette", 7),
-        ("categories", 17),
+        ("categories", 18),
         ("themeDiagnostics", 15),
         ("console", 14),
-        ("hierarchy", 24),
+        ("hierarchy", 28),
         ("viewport", 123),
         ("fields", 13),
         ("fieldGallery", 21),
         ("common", 18),
         ("themeEditor", 27),
         ("dnd", 10),
-        ("inspector", 25),
+        ("inspector", 29),
         ("timeline", 16),
         ("assets", 59),
-        ("assetTypes", 11),
+        ("assetTypes", 12),
         ("vfx", 33),
         ("vfxNodes", 5),
         ("vfxPins", 5),
         ("vfxParams", 54),
-        ("components", 69),
-        ("inspectorFields", 279),
+        ("animGraph", 72),
+        ("components", 77),
+        ("inspectorFields", 312),
     ];
 
     [Fact]
@@ -73,15 +74,15 @@ public sealed class I18nTests
     }
 
     [Fact]
-    public void EnUsAndZhCnHaveExact30SectionsAnd1462IsomorphicEntries()
+    public void EnUsAndZhCnHaveExact31SectionsAnd1609IsomorphicEntries()
     {
         var en = MessageCatalog.EnUs;
         var zh = MessageCatalog.ZhCn;
 
-        Assert.Equal(30, en.Sections.Count);
-        Assert.Equal(30, zh.Sections.Count);
-        Assert.Equal(1462, en.TotalCount);
-        Assert.Equal(1462, zh.TotalCount);
+        Assert.Equal(31, en.Sections.Count);
+        Assert.Equal(31, zh.Sections.Count);
+        Assert.Equal(1609, en.TotalCount);
+        Assert.Equal(1609, zh.TotalCount);
         Assert.Equal<string>(ExpectedSections.Select(static s => s.Section), en.SectionOrder);
         Assert.Equal<string>(en.SectionOrder, zh.SectionOrder);
 
@@ -190,7 +191,7 @@ public sealed class I18nTests
         var xa = MessageCatalog.EnXa;
         Assert.Equal("［Íðļé汉汉］", xa.Get("shell", "idle"));
         Assert.Equal("［Importing 3 of 12汉汉汉汉汉汉］", xa.Format("shell", "importing", ("done", 3), ("total", 12)));
-        Assert.Equal(1462, xa.TotalCount);
+        Assert.Equal(1609, xa.TotalCount);
 
         // Zero-arg function messages are wrapped without accenting, matching catalog semantics.
         var invalidMode = xa.Format("themeDiagnostics", "invalid-mode");
@@ -329,7 +330,7 @@ public sealed class I18nTests
         var zh = MessageCatalog.ZhCn;
         var xa = MessageCatalog.EnXa;
 
-        foreach (var sec in new[] { "components", "inspectorFields" })
+        foreach (var sec in new[] { "start", "components", "inspectorFields", "animGraph" })
         {
             foreach (var key in en.KeyOrder(sec))
             {

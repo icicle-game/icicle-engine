@@ -31,6 +31,7 @@ public sealed class VisibilityBufferRenderer : IClusterStatsReader, IDisposable
             "icicle.ssao",
             "icicle.sky",
             "icicle.motion_vectors",
+            "icicle.visTransparent",
             "icicle.upscale",
             "icicle.tonemap",
             "icicle.view_mode",
@@ -183,7 +184,7 @@ var<workgroup> tile_light_count: atomic<u32>;
 fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32) -> vec3f {
   set_hemisphere(view.sky.rgb, view.ground.rgb);
   set_gi_context(input.position, normalize(input.normal), v);
-  set_env(view.mode.y, view.env.x, view.env.y);
+  set_env(view.mode.y, view.env.x, view.env.y, view.env.z, view.env.w);
   let lm_tex = instances[input.instance].lightmap_texture;
   let lm_params = instances[input.instance].lightmap_params;
   if (lm_tex != 0u || (lm_params & 1u) != 0u) {
@@ -199,7 +200,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
   );
   lit += model::direct(s, sun, v);
   for (var li = 0u; li < tile_count; li += 1u) {
-    let l = icicle_draw::eval_dynamic_light(tile_lights[li], input.position);
+    let l = icicle_draw::eval_dynamic_light(tile_lights[li], input.position, input.normal);
     if (any(l.color > vec3f(0.0))) {
       lit += model::direct(s, l, v);
     }
@@ -435,7 +436,8 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
                     Shadow: "icicle.visShadow",
                     Raster: "icicle.visRaster",
                     Shade: "icicle.visResolve",
-                    Outline: "icicle.visOutline"),
+                    Outline: "icicle.visOutline",
+                    Transparent: "icicle.visTransparent"),
                 Libraries = static models => [Barycentrics.Library, BuildLibrary(models)],
                 Raster = new OpaqueRasterSpec(
                     "icicle_vis::raster",
@@ -539,6 +541,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
             _opaqueGeometry.RasterFeature,
             resolve,
             _opaqueGeometry.OutlineFeature,
+            _opaqueGeometry.TransparentFeature,
         ];
     }
 

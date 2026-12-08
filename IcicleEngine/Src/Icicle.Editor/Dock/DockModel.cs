@@ -146,7 +146,7 @@ public static class DockModel
         var (bottomPanels, minH, shareH, maxH) = preset switch
         {
             LayoutPreset.Default => (ImmutableArray.Create("assets", "console"), 180.0, 0.26, 320.0),
-            LayoutPreset.Animate => (ImmutableArray.Create("timeline", "assets", "console"), 240.0, 0.34, 400.0),
+            LayoutPreset.Animate => (ImmutableArray.Create("timeline", "anim-graph", "assets", "console"), 240.0, 0.34, 400.0),
             LayoutPreset.Vfx => (ImmutableArray.Create("vfx-graph", "assets", "console"), 280.0, 0.45, 640.0),
             _ => throw new ArgumentOutOfRangeException(nameof(preset), preset, null),
         };

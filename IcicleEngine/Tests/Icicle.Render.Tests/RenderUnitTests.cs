@@ -969,6 +969,95 @@ public sealed class RenderUnitTests
         Assert.Equal(0, layers["image-2"]);
     }
 
+    [Fact]
+    public void AlphaModeBlendSchemaRoutingAdditiveBucketAndGiTransparentFlag()
+    {
+        // AlphaMode.Blend wire format and JSON roundtrip.
+        Assert.Equal("blend", AlphaMode.Blend.ToWireName());
+        Assert.Equal(AlphaMode.Blend, AlphaModeExtensions.Parse("blend"));
+
+        // JSON Schema exposes "blend" only on ShadingModels that declare "coverage".
+        foreach (var model in new[] { BuiltInShadingModels.Pbr, BuiltInShadingModels.Unlit, BuiltInShadingModels.Toon })
+        {
+            var schema = MaterialCodec.JsonSchemaOf(model);
+            var modes = schema["properties"]!["renderState"]!["properties"]!["alphaMode"]!["enum"]!.AsArray()
+                .Select(static n => n!.GetValue<string>())
+                .ToArray();
+            Assert.Equal(["opaque", "mask", "blend"], modes);
+        }
+        var posSchema = MaterialCodec.JsonSchemaOf(BuiltInShadingModels.PositionOnly);
+        var posModes = posSchema["properties"]!["renderState"]!["properties"]!["alphaMode"]!["enum"]!.AsArray()
+            .Select(static n => n!.GetValue<string>())
+            .ToArray();
+        Assert.Equal(["opaque"], posModes);
+
+        var blendJson = new JsonObject
+        {
+            ["shadingModel"] = "icicle.pbr@2",
+            ["renderState"] = new JsonObject
+            {
+                ["alphaMode"] = "blend",
+                ["doubleSided"] = true,
+                ["additive"] = true,
+            },
+        };
+        var blendMat = MaterialCodec.Read(blendJson, BuiltInShadingModels.All);
+        Assert.Equal(AlphaMode.Blend, blendMat.RenderState.AlphaMode);
+        Assert.True(blendMat.RenderState.DoubleSided);
+        Assert.True(blendMat.RenderState.Additive);
+        var written = MaterialCodec.Write(blendMat, BuiltInShadingModels.All);
+        Assert.Equal("blend", written["renderState"]!["alphaMode"]!.GetValue<string>());
+
+        // DrawBucketSpec routes AlphaMode.Blend strictly to TransparentPass (slot 4) and never to slots 0..3.
+        Assert.Equal(5, OpaqueGeometry.OpaqueGeometry.MaterialPasses.Count);
+        Assert.Equal(AlphaModeMask.Blend, OpaqueGeometry.OpaqueGeometry.TransparentPass.AlphaModes);
+        Assert.Null(DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.PrepassPass, BuiltInShadingModels.Pbr, blendMat));
+        Assert.Null(DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.ShadowPass, BuiltInShadingModels.Pbr, blendMat));
+        Assert.Null(DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.OpaquePass, BuiltInShadingModels.Pbr, blendMat));
+        Assert.Null(DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.OutlinePass, BuiltInShadingModels.Toon, MaterialData.Create(
+            BuiltInShadingModels.Toon,
+            new Dictionary<string, JsonNode?> { ["outlineWidthMode"] = JsonValue.Create("worldCoordinates"), ["outlineWidthFactor"] = JsonValue.Create(0.02) },
+            new RenderState { AlphaMode = AlphaMode.Blend })));
+
+        var standardBlend = blendMat with { RenderState = new RenderState { AlphaMode = AlphaMode.Blend } };
+        var stdSpec = DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.TransparentPass, BuiltInShadingModels.Pbr, standardBlend)!;
+        Assert.Equal("icicle.transparent/icicle.pbr/blend", stdSpec.Key);
+        Assert.False(stdSpec.Additive);
+
+        var addSpec = DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.TransparentPass, BuiltInShadingModels.Pbr, blendMat)!;
+        Assert.Equal("icicle.transparent/icicle.pbr/blend,doubleSided,additive", addSpec.Key);
+        Assert.True(addSpec.Additive);
+
+        // Opaque and Mask materials are excluded from TransparentPass.
+        var opaqueMat = MaterialData.Create(BuiltInShadingModels.Pbr);
+        var maskMat = MaterialData.Create(BuiltInShadingModels.Pbr, renderState: new RenderState { AlphaMode = AlphaMode.Mask });
+        Assert.Null(DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.TransparentPass, BuiltInShadingModels.Pbr, opaqueMat));
+        Assert.Null(DrawBucketSpec.Of(OpaqueGeometry.OpaqueGeometry.TransparentPass, BuiltInShadingModels.Pbr, maskMat));
+
+        // 2D Transparent2dPass accepts Opaque, Mask, and Blend.
+        Assert.Equal(AlphaModeMask.All, Features.Path2dRenderer.Transparent2dPass.AlphaModes);
+        Assert.NotNull(DrawBucketSpec.Of(Features.Path2dRenderer.Transparent2dPass, BuiltInShadingModels.Unlit, MaterialData.Create(BuiltInShadingModels.Unlit, renderState: new RenderState { AlphaMode = AlphaMode.Blend })));
+
+        // MaterialTable.TakesPart and pass-slot assignment + GiMaterialTable transparent flag bit 1.
+        var whiteEntry = new TextureTableEntry(0, 0, SamplerKind.LinearRepeat, new UvRect(0, 0, 1, 1), (1, 1));
+        using var texTable = new TextureTable(whiteEntry);
+        using var table = new MaterialTable(BuiltInShadingModels.All, OpaqueGeometry.OpaqueGeometry.MaterialPasses, texTable);
+        Assert.True(table.TakesPart(standardBlend));
+        var blendSlot = table.Add(standardBlend);
+        for (var p = 0; p < 4; p++)
+            Assert.Null(table.DrawBucketOf(blendSlot, p));
+        Assert.NotNull(table.DrawBucketOf(blendSlot, 4));
+
+        var giOpaque = GiMaterialTable.Extract(opaqueMat, texTable);
+        var giBlend = GiMaterialTable.Extract(standardBlend, texTable);
+        var giUnlitBlend = GiMaterialTable.Extract(
+            MaterialData.Create(BuiltInShadingModels.Unlit, renderState: new RenderState { AlphaMode = AlphaMode.Blend }),
+            texTable);
+        Assert.Equal(0u, giOpaque.Flags & 2u);
+        Assert.Equal(2u, giBlend.Flags & 2u);
+        Assert.Equal(3u, giUnlitBlend.Flags & 3u);
+    }
+
     private sealed class StubTexture : Gpu.IGpuTexture
     {
         public string Label { get; set; } = "";

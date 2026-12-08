@@ -1,0 +1,72 @@
+id = "ws5d1e2f5c"
+format = "icicle.scene@1"
+
+[components]
+"icicle.MeshRenderer" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "plaza"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.08, 0.0]
+scale = [6.0, 0.16, 6.0]
+
+[[entities]]
+id = "gate_left"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.1, -2.6]
+scale = [0.7, 4.0, 0.7]
+
+[[entities]]
+id = "gate_right"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.1, 2.6]
+scale = [0.7, 4.0, 0.7]
+
+[[entities]]
+id = "arch_lintel"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 4.3, 0.0]
+scale = [0.9, 0.6, 6.2]
+
+[[entities]]
+id = "crystal_orb"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Sphere"
+material = "icicle.material:ws4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 5.2, 0.0]
+scale = [1.0, 1.0, 1.0]
+
+[[entities]]
+id = "marker_post"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+translation = [2.4, 1.0, -2.4]
+scale = [0.35, 1.8, 0.35]

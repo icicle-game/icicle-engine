@@ -707,7 +707,7 @@ public sealed class ParticleRenderer : IDisposable
 
         RenderFeature = new DelegateViewFeature(
             "icicle.particles.render",
-            after: ["icicle.opaque", "icicle.outline", "icicle.visResolve", "icicle.visOutline", "icicle.motion_vectors"],
+            after: ["icicle.opaque", "icicle.outline", "icicle.visResolve", "icicle.visOutline", "icicle.motion_vectors", "icicle.transparent", "icicle.visTransparent"],
             before: ["icicle.upscale", "icicle.tonemap"],
             setup: (g, ctx) => SetupPass(g, ctx, is3d: true));
 

@@ -778,6 +778,18 @@ _Avoid_: Animator controller, Blend tree asset, State machine graph
 挂在 Entity 上、持有 Animation Graph 引用、当前状态、过渡进度与参数值的 Component；它按确定性规则驱动同一个 Entity 上的 Animation Player。
 _Avoid_: Animator, State machine component, Animation player（那是底层的片段播放组件）
 
+**Animation Layer**:
+Animation Graph 中叠加在基础层之上的独立动画状态机与播放槽（最多 3 个叠加层），按层权重以覆盖（override）或叠加（additive，相对 `t = 0` 参考姿态）方式混合到目标属性上。
+_Avoid_: Anim track, Blend layer, Sub-state machine
+
+**Avatar Mask**:
+绑定在 Animation Layer 上的目标过滤规则（include/exclude 路径通配与 Target Id 精确哈希匹配），限定该层只作用于匹配的 Animation Target。
+_Avoid_: Bone mask, Joint filter, Skeleton mask
+
+**Animation Event**:
+嵌入 Animation Clip 时间轴上的确定性定时通知；当有效播放槽的时间区间跨过事件时刻时，引擎发出 `icicle.AnimationEvent` Message，不漏发也不重发。
+_Avoid_: Anim notify, Keyframe callback, Timeline trigger
+
 **Pose Preview**:
 Edit Mode 里写进所选 Scene Instance 派生子树的临时姿态，分两层：Animation Clip 在某一秒的采样，以及 VRM Expression 的预览权重。每个 App 至多一个；结束时还原它写过、之后没有被改写的字段项；不经过 Animation Player，也不进 Scene 和 Undo。
 _Avoid_: Scrubbing, Preview mode, Animation preview player
@@ -785,6 +797,10 @@ _Avoid_: Scrubbing, Preview mode, Animation preview player
 **Pose Modifier**:
 在 Transform 传播之后、根据世界空间姿态改写 Joint 局部姿态的 System，例如 Look At、Spring Bone、IK；它改完要让受影响子树的 GlobalTransform 重新一致。
 _Avoid_: Constraint, Animation post-process, IK solver（只是其中一种）
+
+**IK**:
+逆向运动学 Pose Modifier，按目标点与可选极向量反解 Joint 旋转并保持骨骼长度与子树一致；内置双节解析（Two-Bone IK）、多节链式迭代（FABRIK）与基于物理射线检测的足部贴地（Foot IK）。
+_Avoid_: Inverse kinematics constraint, Bone solver, Limb rig
 
 **Expression**:
 VRM 角色一个有名字的表情（预设或自定义），它的权重映射成若干 Morph Target 权重和 Material 参数的变化。
@@ -1029,8 +1045,24 @@ _Avoid_: Memory limit, VRAM quota, Pool size
 _Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
 
 **Scene Instance**:
-引用一个 Scene Asset 的 Entity，它的子树由该 Scene 生成；子树属于派生内容，不随所在的 Scene 保存，所以在 Edit World 里对子树的修改在进入 Play 或重新载入时丢失，子树按 Scene 重新生成。`world.apply` 不让子树里的 Entity 换父项，也不让别的 Entity 挂到 Scene Instance 或它的子树下；撤销一次销毁把子树里的 Entity 放回原处除外。
+引用一个 Scene Asset 的 Entity，它的子树由该 Scene（连同可选的 Scene Overrides）确定性生成；子树本身属于派生内容，不随外层 Scene 保存。经 `world.apply` 或 Component Snippet 粘贴修改子树内 Entity 的组件值时，变更会原地生效并把最小差量记入根 Scene Instance 的 Scene Overrides，进出 Play 或重新载入时保持不变；`world.apply` 仍禁止直接销毁、复制或换父子树内的 Entity（结构增删由 Scene Overrides 显式表达）。
 _Avoid_: Prefab instance, Nested scene, Model
+
+**Scene Overrides**:
+挂在 Scene Instance 根 Entity 上的不可变状态数据（`icicle.SceneOverrides`），按相对 Scene Id 路径确定性地记录对子树实体的组件改写、新增、移除以及实体的级联移除与附加子实体，支持多层嵌套折叠；清空后自动移除组件以还原精确的 World Hash。
+_Avoid_: Prefab overrides, Property overrides, Instance delta
+
+**Scene Variant**:
+通过顶层 `base` 字段继承另一份 Scene Asset、并在其上叠加 `overrides`、附加实体与覆盖 Resource 的 Scene 文件；解析时确定性检测继承环与深度上限，基 Scene 热重载会自动传播到全部派生 Scene Variant 的 Scene Instance。
+_Avoid_: Prefab variant, Child prefab, Inherited level
+
+**Sub-Scene**:
+挂载在带 Volume 的 Entity 上、以惰性引用（不随外层 Scene 预加载，也不持有强引用）指向一份 Scene Asset 的流式区块（`icicle.SubScene`）；根据到 Streaming Source 的带迟滞（loadRadius / unloadRadius）距离按帧预算异步加载、拓扑分帧生成子树，并在离开范围时叶子优先分帧卸载，且仅在无其他引用者时对其独享资产执行 Cascade Release。
+_Avoid_: Streaming level, Map chunk, Sub-level, Prefab cell
+
+**Streaming Source**:
+为 Sub-Scene 距离评估提供世界空间观测点、通道掩码与半径倍率的 Entity 组件（`icicle.StreamingSource`）；当 World 中不存在启用的 Streaming Source 时，确定性回退到按 `(order asc, entity asc)` 选出的主窗口 Camera。
+_Avoid_: Streaming anchor, Loader target, World origin
 
 ### 超分、自绘 UI 与桌面宿主
 
@@ -1105,6 +1137,14 @@ _Avoid_: Bake box, GI region
 **Light Probe**:
 分布于三维规则网格中的预计算漫反射辐照度采样点，供未烘焙光照贴图的动态物体按世界坐标三线性插值获取间接光照。
 _Avoid_: Reflection probe, Irradiance map
+
+**Environment Map**（`icicle.envMap`）:
+由 `.hdr`（Radiance RGBE/XYZE）或 `.exr`（OpenEXR 2.0 扫描线）导入或由场景烘焙生成的预滤波八面体线性 RGBM 环境贴图资产（256×256 Mip 0..8 与 SH9 漫反射球谐），同时驱动 `SkyEnvironment` 的 HDRI 天空盒与零重烘焙绕 Y 轴旋转以及局部反射探针。
+_Avoid_: Skybox texture, HDRI cubemap, IBL map
+
+**Reflection Probe**（`icicle.ReflectionProbe`）:
+挂在实体上的局部镜面反射捕获体积，支持 OBB 平滑过渡、优先级混合、盒式视差投影（Box Projection）及场景六面 HDR 立方体贴图烘焙；复用现有 `TexturePages` 256 线性页面槽位与 `@group(3) @binding(8)` Uniform Buffer，不增加任何采样纹理或存储缓冲绑定。
+_Avoid_: Light probe, Cubemap actor, Specular volume
 
 **TSR**:
 引擎内置的跨平台时域超分辨率后端（Temporal Super Resolution），结合抖动重建、运动矢量重投影与防闪烁历史累积将较低内部分辨率画面重建至显示分辨率；在开启超分且选择 `auto` 时，若无外部厂商硬件 SDK 可用，则作为一般情况下的默认后端。

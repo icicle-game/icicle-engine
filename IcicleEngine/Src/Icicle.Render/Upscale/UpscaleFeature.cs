@@ -68,6 +68,8 @@ public static class UpscaleFeature
                 "icicle.visOutline",
                 "icicle.transparent2d",
                 "icicle.motion_vectors",
+                "icicle.transparent",
+                "icicle.visTransparent",
                 "icicle.particles.render",
                 "icicle.particles.render2d",
             ],

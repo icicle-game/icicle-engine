@@ -21,7 +21,8 @@ public sealed record HierarchyRow(
     HierarchyFold Fold,
     bool Context,
     bool Instance = false,
-    bool Derived = false);
+    bool Derived = false,
+    bool HasOverrides = false);
 
 /// <summary>Pure Hierarchy tree flattening and <c>t:&lt;Component&gt;</c> / substring filtering.</summary>
 public static class HierarchyRows
@@ -112,7 +113,8 @@ public static class HierarchyRows
                 Fold: fold,
                 Context: filtered && !Matches(filter, key, comps),
                 Instance: comps.Contains("icicle.SceneInstance", StringComparer.Ordinal),
-                Derived: index.Promoted(e) != e));
+                Derived: index.Promoted(e) != e,
+                HasOverrides: comps.Contains("icicle.SceneOverrides", StringComparer.Ordinal)));
             if (!unfolded) return;
             foreach (var c in children) Visit(c, depth + 1);
         }

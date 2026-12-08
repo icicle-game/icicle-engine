@@ -78,6 +78,7 @@ public sealed class App : IAsyncDisposable
         items.Add(CoreComponents.ChildOf);
         items.Add(CoreComponents.SceneId);
         items.Add(SceneComponents.SceneInstance);
+        items.Add(SceneComponents.SceneOverrides);
         items.Add(SceneComponents.SpawnedScene);
         items.Add(CoreMessages.AssetEvent);
         items.Add(SceneComponents.SceneAssetKind);

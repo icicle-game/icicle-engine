@@ -109,7 +109,7 @@ public static partial class Launch
     public static IReadOnlyList<string> EditorShotStates { get; } =
     [
         "default", "selected", "hover", "tooltip", "focus", "palette", "console", "toast",
-        "animate", "vfx", "vfx-graph", "menu", "menu-scroll", "palette-assets", "palette-help",
+        "animate", "anim-graph", "vfx", "vfx-graph", "menu", "menu-scroll", "palette-assets", "palette-help",
         "layout-pick", "drag", "drag-row", "start", "fields", "timeline", "material",
         "theme-editor", "play", "settings", "keymap", "settings-viewport", "field-menu",
         "assets", "code", "prototype", "console-editor", "play-viewport", "stats",
@@ -118,7 +118,9 @@ public static partial class Launch
     public static IReadOnlyList<string> ProjectTemplates { get; } =
     [
         "3d", "2d", "virtual-geometry", "realtime-gi", "particles",
+        "glass-and-shadows", "pbr-env-probes",
         "showcase", "crowd", "orrery", "swarm", "physics-pile", "hello", "ui-upscale",
+        "world-streaming", "character-rig",
         "stress-ecs-geometry", "stress-particles", "stress-physics",
         "stress-sprites", "stress-gi-lighting", "stress-ui-animation",
     ];

@@ -1692,6 +1692,32 @@ public sealed partial class AssetStore : IDisposable
         }
     }
 
+    /// <summary>Expands <paramref name="renewed"/> along the reverse <c>DependsOn</c> closure of <c>icicle.scene</c> assets.</summary>
+    internal void ExpandSceneDependents(HashSet<uint> renewed)
+    {
+        if (renewed.Count == 0) return;
+        lock (_gate)
+        {
+            var added = true;
+            while (added)
+            {
+                added = false;
+                foreach (var slot in _byHandle.Values)
+                {
+                    if (!string.Equals(slot.Kind, SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal)) continue;
+                    if (renewed.Contains(slot.Handle) || slot.DependsOn.Count == 0) continue;
+                    foreach (var dep in slot.DependsOn)
+                    {
+                        if (!renewed.Contains(dep)) continue;
+                        renewed.Add(slot.Handle);
+                        added = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// Resolves a non-zero Asset handle to the canonical string hashed by <see cref="WorldHasher"/>
     /// (inline compact JSON for anonymous inlineable assets, otherwise canonical ref string).

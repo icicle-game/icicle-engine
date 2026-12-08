@@ -293,7 +293,7 @@ public sealed class ScheduleRuns
                 Screen = owner._hasScreen ? new BufferedScreen(emptyLogs) : null;
                 Context = new SystemContext(
                     owner.Owner.World, owner.Tick, Queries, owner._resources, owner._resourceWritable,
-                    Readers, Writers, CommandsMap, placeholder, Logger, Screen, owner._hasWorld, owner._hasHierarchy, null);
+                    Readers, Writers, CommandsMap, placeholder, Logger, Screen, owner._hasWorld, owner._hasHierarchy, null, owner.Owner.Options.EditMode);
             }
 
             public void BindCommands(SystemRunState owner, SliceOutput output)
@@ -404,7 +404,7 @@ public sealed class ScheduleRuns
             {
                 _reusableAppContext = new SystemContext(
                     Owner.World, 0u, _queries, _resources, _resourceWritable,
-                    _readers, _appWriters, _appCommands, null, _appLogger, _appScreen, _hasWorld, _hasHierarchy, null);
+                    _readers, _appWriters, _appCommands, null, _appLogger, _appScreen, _hasWorld, _hasHierarchy, null, Owner.Options.EditMode);
             }
         }
 
@@ -481,7 +481,7 @@ public sealed class ScheduleRuns
             }
             return new SystemContext(
                 Owner.World, Tick, _queries, _resources, _resourceWritable,
-                _readers, _appWriters, _appCommands, firstCmd, _appLogger, _appScreen, _hasWorld, _hasHierarchy, slice);
+                _readers, _appWriters, _appCommands, firstCmd, _appLogger, _appScreen, _hasWorld, _hasHierarchy, slice, Owner.Options.EditMode);
         }
 
         private void CollectAppOutput(SliceOutput output)
@@ -535,7 +535,7 @@ public sealed class ScheduleRuns
                     ws.BindCommands(this, output);
                     return new SystemContext(
                         Owner.World, Tick, ws.Queries, _resources, _resourceWritable,
-                        ws.Readers, ws.Writers, ws.CommandsMap, output.Commands[0], ws.Logger, ws.Screen, _hasWorld, _hasHierarchy, slice);
+                        ws.Readers, ws.Writers, ws.CommandsMap, output.Commands[0], ws.Logger, ws.Screen, _hasWorld, _hasHierarchy, slice, Owner.Options.EditMode);
                 }
 
                 void RecordIterated(SliceOutput output)

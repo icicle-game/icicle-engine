@@ -1,0 +1,86 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 6
+call = "render.lighting_info"
+
+[steps.expect]
+sky = { mode = "hdri", envRotation = { "$gte" = 0.02 } }
+
+[[steps]]
+frame = 6
+call = "render.residency"
+
+[steps.expect]
+texturePages = [
+  { key = "wrap/rgba8unorm-srgb/256" },
+  { key = "wrap/rgba8unorm/256", layers = { used = 1 } },
+  { layers = { used = 1 }, bytes = { used = { "$gte" = 300000 } } },
+  {},
+  {},
+  {},
+  {},
+  {},
+  { key = "atlas/rgba8unorm-srgb/2048" },
+]
+
+[[steps]]
+frame = 6
+call = "render.screenshot"
+
+[steps.params]
+name = "probes-before-bake"
+
+[steps.expect]
+likelyBlank = false
+meanColor = [{ "$gte" = 60 }, { "$gte" = 60 }, { "$gte" = 60 }, 255]
+
+[[steps]]
+frame = 8
+call = "render.bake_reflection_probes"
+
+[steps.params]
+faceSize = 64
+
+[steps.expect]
+bakedCount = 1
+faceSize = 64
+
+[[steps]]
+frame = 12
+call = "render.residency"
+
+[steps.expect]
+texturePages = [
+  { key = "wrap/rgba8unorm-srgb/256" },
+  { key = "wrap/rgba8unorm/256", layers = { used = 2 } },
+  { layers = { used = 1 }, bytes = { used = { "$gte" = 300000 } } },
+  {},
+  {},
+  {},
+  {},
+  {},
+  { key = "atlas/rgba8unorm-srgb/2048" },
+]
+
+[[steps]]
+frame = 12
+call = "render.lighting_info"
+
+[steps.expect]
+sky = { mode = "hdri", envRotation = { "$gte" = 0.05 } }
+
+[[steps]]
+frame = 12
+call = "render.screenshot"
+
+[steps.params]
+name = "probes-after-bake"
+
+[steps.expect]
+likelyBlank = false
+meanColor = [{ "$gte" = 60 }, { "$gte" = 60 }, { "$gte" = 60 }, 255]

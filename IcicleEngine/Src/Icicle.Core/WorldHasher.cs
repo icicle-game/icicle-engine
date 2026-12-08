@@ -168,7 +168,11 @@ public static class WorldHasher
             if (c.IsObject)
             {
                 var value = chunk.GetObjectsBySlot(slot)?[row];
-                var json = value is null ? null : c.Serializer!.Save(value);
+                var json = value is null
+                    ? null
+                    : (ReferenceEquals(c, SceneComponents.SceneOverrides) && value is SceneOverrideSet ov
+                        ? SceneOverrides.ToCanonicalJsonForHash(ov, store)
+                        : c.Serializer!.Save(value));
                 WriteText(JsonUtil.ToCompactJson(json));
                 return;
             }
@@ -210,7 +214,8 @@ public static class WorldHasher
                 srcWords.Slice(0, stride).CopyTo(_buf.AsSpan(at, stride));
             }
             var leaves = schema.HandleLeaves;
-            if (leaves.Length == 0) return;
+            var lazyLeaves = schema.LazyAssetLeaves;
+            if (leaves.Length == 0 && lazyLeaves.Length == 0) return;
 
             var refs = _refs;
             refs.Clear();
@@ -243,6 +248,31 @@ public static class WorldHasher
                     refs.Add(ResolveAssetHandle(handle, store, resolver));
                     _buf[off] = leaf.Mask0;
                 }
+            }
+            for (var i = 0; i < lazyLeaves.Length; i++)
+            {
+                var lazy = lazyLeaves[i];
+                var off = at + lazy.WordOffset;
+                var text = (string)lazy.Field.Read(_buf.AsSpan(at, stride), lazy.WordOffset);
+                _buf.AsSpan(off, lazy.WordCount).Clear();
+                if (text.Length > 0)
+                {
+                    if (store is not null)
+                    {
+                        try { text = store.CanonicalRef(text); }
+                        catch (ArgumentOutOfRangeException) { }
+                    }
+                    else
+                    {
+                        try
+                        {
+                            var (k, p) = AssetReference.Parse(text);
+                            text = $"{k}:{p}";
+                        }
+                        catch (ArgumentOutOfRangeException) { }
+                    }
+                }
+                refs.Add(text);
             }
             if (refs.Count > 0)
             {
@@ -978,7 +1008,7 @@ public static class WorldHasher
     {
         ArgumentNullException.ThrowIfNull(world);
         var cached = GetCachedCoverage(world.Registry);
-        var store = assetRefResolver is null && cached.HasAssetStore
+        var store = cached.HasAssetStore
             ? world.GetObjectResource<AssetStore>(AssetStore.Resource)
             : null;
         var resolver = assetRefResolver ?? (store is not null ? store.ResolveCanonicalForHash : null);
@@ -1046,7 +1076,7 @@ public static class WorldHasher
     {
         ArgumentNullException.ThrowIfNull(world);
         var cached = GetCachedCoverage(world.Registry);
-        var store = assetRefResolver is null && cached.HasAssetStore
+        var store = cached.HasAssetStore
             ? world.GetObjectResource<AssetStore>(AssetStore.Resource)
             : null;
 

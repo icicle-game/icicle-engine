@@ -82,6 +82,7 @@ public static partial class TermsAndCase
     private static readonly string[] ProperNames =
     [
         "Animation Clip",
+        "Animation Graph",
         "Animation Player",
         "Asset Browser",
         "Assets",

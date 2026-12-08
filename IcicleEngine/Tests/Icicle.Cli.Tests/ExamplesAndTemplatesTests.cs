@@ -17,15 +17,19 @@ public sealed class ExamplesAndTemplatesTests
         { "Templates/StressGiLighting", "e865r7bdae" },
         { "Templates/StressUiAnimation", "m6w71afd0m" },
         { "Templates/Crowd", "p6tp7nj4rd" },
+        { "Templates/GlassAndShadows", "g7s3k9m2p4" },
         { "Templates/Hello", null },
         { "Templates/Orrery", "evp6skhhw0" },
         { "Templates/Particles", "bdw6bbt0c9" },
+        { "Templates/PbrEnvProbes", "p8r2k6m4n9" },
         { "Templates/PhysicsPile", "rx3ejv012v" },
         { "Templates/RealtimeGi", "t6tzh71bc7" },
         { "Templates/Showcase", "w1a4hyxtyj" },
         { "Templates/Swarm", "st7v2ewyhr" },
         { "Templates/UiUpscale", "zrjyjqbm9p" },
         { "Templates/VirtualGeometry", "e832kyftpd" },
+        { "Templates/WorldStreaming", "ws7m2k9p4a" },
+        { "Templates/CharacterRig", "cr7m2k9p4a" },
     };
 
     private static string RepoRoot()

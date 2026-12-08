@@ -1,0 +1,10 @@
+id = "g7m7w8x3y5"
+shadingModel = "icicle.unlit@2"
+
+[params]
+baseColorFactor = [0.22, 0.80, 1.0, 0.45]
+
+[renderState]
+alphaMode = "blend"
+additive = true
+doubleSided = true

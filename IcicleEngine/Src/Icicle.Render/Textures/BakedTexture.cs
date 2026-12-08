@@ -1,6 +1,8 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Text.Json;
+using Icicle.Gpu;
 
 namespace Icicle.Render.Textures;
 
@@ -17,7 +19,7 @@ public enum TextureColorSpace
     Linear,
 }
 
-/// <summary>A texture's baked RGBA8 pixel pyramid and placement/sampling metadata.</summary>
+/// <summary>A texture's baked pixel or compressed-block pyramid and placement/sampling metadata.</summary>
 public sealed record BakedTexture
 {
     public required TextureColorSpace ColorSpace { get; init; }
@@ -30,6 +32,11 @@ public sealed record BakedTexture
     public required int Width { get; init; }
     public required int Height { get; init; }
     public required IReadOnlyList<byte[]> Levels { get; init; }
+    public GpuTextureFormat Format { get; init; } = GpuTextureFormat.Undefined;
+
+    public GpuTextureFormat EffectiveFormat => Format != GpuTextureFormat.Undefined
+        ? Format
+        : (ColorSpace == TextureColorSpace.Srgb ? GpuTextureFormat.Rgba8UnormSrgb : GpuTextureFormat.Rgba8Unorm);
 }
 
 /// <summary>AOT-safe binary codec for <see cref="BakedTexture"/>.</summary>
@@ -98,6 +105,12 @@ public static class BakedTextureCodec
             w.WriteNumber("width", texture.Width);
             w.WriteNumber("height", texture.Height);
             w.WriteNumber("levelCount", texture.Levels.Count);
+            var defaultFormat = texture.ColorSpace == TextureColorSpace.Srgb
+                ? GpuTextureFormat.Rgba8UnormSrgb
+                : GpuTextureFormat.Rgba8Unorm;
+            var effectiveFormat = texture.EffectiveFormat;
+            if (effectiveFormat != defaultFormat)
+                w.WriteString("format", effectiveFormat.ToWebGpuString());
             w.WriteEndObject();
         }
         var header = buf.WrittenSpan;
@@ -118,12 +131,35 @@ public static class BakedTextureCodec
 
     public static BakedTexture Decode(ReadOnlySpan<byte> bytes)
     {
-        var headerLen = checked((int)BinaryPrimitives.ReadUInt32LittleEndian(bytes));
+        if (bytes.Length < 4)
+            throw new InvalidDataException("BakedTexture payload is truncated before the header length.");
+        var rawHeaderLen = BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+        if (rawHeaderLen > (uint)(bytes.Length - 4))
+            throw new InvalidDataException("BakedTexture header runs past the end of the payload.");
+        var headerLen = (int)rawHeaderLen;
         using var doc = JsonDocument.Parse(bytes.Slice(4, headerLen).ToArray());
         var root = doc.RootElement;
         var width = root.GetProperty("width").GetInt32();
         var height = root.GetProperty("height").GetInt32();
         var levelCount = root.GetProperty("levelCount").GetInt32();
+        if (width <= 0 || height <= 0)
+            throw new InvalidDataException($"BakedTexture has invalid dimensions {width}x{height} with {levelCount} levels.");
+        var maxLevels = BitOperations.Log2((uint)Math.Max(width, height)) + 1;
+        if (levelCount <= 0 || levelCount > maxLevels)
+            throw new InvalidDataException($"BakedTexture has invalid levelCount {levelCount} for {width}x{height} (expected 1..{maxLevels}).");
+        var colorSpace = ParseColorSpace(root.GetProperty("colorSpace").GetString()!);
+        var format = GpuTextureFormat.Undefined;
+        if (root.TryGetProperty("format", out var fmtEl) && fmtEl.ValueKind == JsonValueKind.String)
+        {
+            var fmtStr = fmtEl.GetString()!;
+            format = GpuEnumExtensions.ParseTextureFormat(fmtStr);
+            if (format == GpuTextureFormat.Undefined)
+                throw new InvalidDataException($"Unknown BakedTexture format \"{fmtStr}\".");
+        }
+        var effectiveFormat = format != GpuTextureFormat.Undefined
+            ? format
+            : (colorSpace == TextureColorSpace.Srgb ? GpuTextureFormat.Rgba8UnormSrgb : GpuTextureFormat.Rgba8Unorm);
+        var (bw, bh, blockBytes) = effectiveFormat.BlockFootprint();
         var srcEl = root.GetProperty("sourceSize");
         var ancEl = root.GetProperty("anchor");
         (int, int, int, int)? nine = null;
@@ -132,16 +168,25 @@ public static class BakedTextureCodec
             nine = (nsEl[0].GetInt32(), nsEl[1].GetInt32(), nsEl[2].GetInt32(), nsEl[3].GetInt32());
         }
         var at = Pad4(4 + headerLen);
+        if (at > bytes.Length)
+            throw new InvalidDataException("BakedTexture payload is truncated before mip data.");
         var levels = new byte[levelCount][];
         for (var i = 0; i < levelCount; i++)
         {
-            var size = Math.Max(1, width >> i) * Math.Max(1, height >> i) * 4;
+            var mw = Math.Max(1, width >> i);
+            var mh = Math.Max(1, height >> i);
+            long blocksX = (mw + bw - 1L) / bw;
+            long blocksY = (mh + bh - 1L) / bh;
+            long sizeLong = blocksX * blocksY * blockBytes;
+            if (sizeLong < 0 || sizeLong > int.MaxValue || (long)at + sizeLong > bytes.Length)
+                throw new InvalidDataException($"BakedTexture mip level {i} ({mw}x{mh}) runs past the end of the payload.");
+            var size = (int)sizeLong;
             levels[i] = bytes.Slice(at, size).ToArray();
             at += size;
         }
         return new BakedTexture
         {
-            ColorSpace = ParseColorSpace(root.GetProperty("colorSpace").GetString()!),
+            ColorSpace = colorSpace,
             Usage = ParseUsage(root.GetProperty("usage").GetString()!),
             Sampler = SamplerKindExtensions.Parse(root.GetProperty("sampler").GetString()!),
             SourceSize = (srcEl[0].GetInt32(), srcEl[1].GetInt32()),
@@ -151,6 +196,7 @@ public static class BakedTextureCodec
             Width = width,
             Height = height,
             Levels = levels,
+            Format = format,
         };
     }
 }

@@ -39,7 +39,7 @@ public sealed class AssetThumbnails : IAssetThumbnails
     public const int DefaultRetryDelayMs = 250;
 
     private static readonly FrozenSet<string> DrawnKinds =
-        new[] { "icicle.material", "icicle.texture", "icicle.mesh", "icicle.scene" }.ToFrozenSet(StringComparer.Ordinal);
+        new[] { "icicle.material", "icicle.texture", "icicle.envMap", "icicle.mesh", "icicle.scene" }.ToFrozenSet(StringComparer.Ordinal);
 
     private readonly AppSession _app;
     private readonly Action _changed;

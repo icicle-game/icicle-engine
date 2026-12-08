@@ -658,7 +658,7 @@ public static class VrmPlugin
     public static SystemDefinition SpawnSpringsSystem { get; } = SystemDefinition.Define(
         "icicle.vrm.springBone.spawn",
         on: CoreSchedules.First,
-        after: [SceneCodec.SpawnSceneInstancesSystemId],
+        after: [SceneCodec.SpawnSceneInstancesSystemId, AnimationPlugin.EndInvalidPreviewSystemId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {
@@ -755,6 +755,7 @@ public static class VrmPlugin
         "icicle.vrm.lookAt",
         on: CoreSchedules.PostUpdate,
         @in: [TransformPlugin.PoseSetId],
+        after: [AnimationPlugin.FabrikIkSystemId],
         edit: EditPolicy.Skip,
         paramsMap: new()
         {

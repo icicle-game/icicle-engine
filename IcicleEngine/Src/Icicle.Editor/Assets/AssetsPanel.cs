@@ -473,6 +473,9 @@ public sealed partial class AssetsPanel : IEditorPanel
                     case "icicle.vfx":
                         await commands.RunAsync("vfx.open", new JsonObject { ["path"] = path }, ctx.Source, interactive: false);
                         break;
+                    case "icicle.animationGraph":
+                        await commands.RunAsync("animgraph.open", new JsonObject { ["path"] = path }, ctx.Source, interactive: false);
+                        break;
                     case "icicle.script":
                     case "icicle.shader":
                         await OpenCodeAsync(ctx, path);

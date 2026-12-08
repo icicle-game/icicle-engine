@@ -17,9 +17,16 @@ public sealed record TexturePageGroup(
 
     public ulong LayerBytes()
     {
-        if (Usage == TextureUsage.Atlas) return 4UL * (ulong)Size * (ulong)Size;
+        var (bw, bh, blockBytes) = Format.BlockFootprint();
+        ulong LevelBytes(int s)
+        {
+            var bx = ((ulong)s + bw - 1UL) / bw;
+            var by = ((ulong)s + bh - 1UL) / bh;
+            return bx * by * blockBytes;
+        }
+        if (Usage == TextureUsage.Atlas) return LevelBytes(Size);
         ulong bytes = 0;
-        for (var s = Size; s >= 1; s >>= 1) bytes += 4UL * (ulong)s * (ulong)s;
+        for (var s = Size; s >= 1; s >>= 1) bytes += LevelBytes(s);
         return bytes;
     }
 }
@@ -47,6 +54,45 @@ public sealed class TexturePages : IDisposable
     public static readonly IReadOnlyList<TexturePageGroup> DefaultGroups = BuildDefaultGroups();
 
     private static readonly int FirstPageBinding = 1 + SamplerKindExtensions.All.Length;
+
+    /// <summary>
+    /// Builds the 9 default asset page groups using the best GPU-native block format supported by
+    /// <paramref name="features"/> for 512/1024/2048 wrap tiers while keeping 256 wrap tiers and the
+    /// 2048 atlas uncompressed, preserving the exact 10-binding <c>@group(1)</c> budget.
+    /// </summary>
+    public static IReadOnlyList<TexturePageGroup> DefaultGroupsFor(IReadOnlySet<string> features)
+    {
+        ArgumentNullException.ThrowIfNull(features);
+        GpuTextureFormat largeSrgb;
+        GpuTextureFormat largeLinear;
+        if (features.Contains("texture-compression-bc"))
+        {
+            largeSrgb = GpuTextureFormat.Bc7RgbaUnormSrgb;
+            largeLinear = GpuTextureFormat.Bc7RgbaUnorm;
+        }
+        else if (features.Contains("texture-compression-astc"))
+        {
+            largeSrgb = GpuTextureFormat.Astc4x4UnormSrgb;
+            largeLinear = GpuTextureFormat.Astc4x4Unorm;
+        }
+        else
+        {
+            return DefaultGroups;
+        }
+
+        return
+        [
+            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 256, 1, TextureUsage.Wrap),
+            new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, 1, TextureUsage.Wrap),
+            new TexturePageGroup(largeSrgb, 512, 1, TextureUsage.Wrap),
+            new TexturePageGroup(largeLinear, 512, 1, TextureUsage.Wrap),
+            new TexturePageGroup(largeSrgb, 1024, 1, TextureUsage.Wrap),
+            new TexturePageGroup(largeLinear, 1024, 1, TextureUsage.Wrap),
+            new TexturePageGroup(largeSrgb, 2048, 1, TextureUsage.Wrap),
+            new TexturePageGroup(largeLinear, 2048, 1, TextureUsage.Wrap),
+            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 2048, 1, TextureUsage.Atlas),
+        ];
+    }
 
     private static TexturePageGroup[] BuildDefaultGroups()
     {
@@ -121,7 +167,7 @@ public sealed class TexturePages : IDisposable
         IReadOnlyList<TexturePageGroup>? groups = null)
     {
         _session = session;
-        var assetGroups = groups ?? DefaultGroups;
+        var assetGroups = groups ?? DefaultGroupsFor(session.Features);
         _pages = new Pages[assetGroups.Count];
         for (var i = 0; i < assetGroups.Count; i++) _pages[i] = new Pages(assetGroups[i]);
 
@@ -235,29 +281,37 @@ public sealed class TexturePages : IDisposable
     private TextureTableEntry AddInternal(BakedTexture texture, bool budgeted)
     {
         Revision++;
-        var format = texture.ColorSpace == TextureColorSpace.Srgb
-            ? GpuTextureFormat.Rgba8UnormSrgb
-            : GpuTextureFormat.Rgba8Unorm;
+        var isSrgb = texture.ColorSpace == TextureColorSpace.Srgb;
+        var effectiveFormat = texture.EffectiveFormat;
         var isWrap = texture.Usage == TextureUsage.Wrap;
         var index = -1;
         for (var i = 0; i < _pages.Length; i++)
         {
             var cfg = _pages[i].Config;
-            if (cfg.Usage == texture.Usage && cfg.Format == format &&
-                (!isWrap || (cfg.Size == texture.Width && cfg.Size == texture.Height)))
+            if (cfg.Usage != texture.Usage || cfg.Format.IsSrgb() != isSrgb)
+                continue;
+            if (isWrap && (cfg.Size != texture.Width || cfg.Size != texture.Height))
+                continue;
+            if (cfg.Format == effectiveFormat)
             {
                 index = i;
                 break;
             }
+            if (index < 0)
+                index = i;
         }
         if (index < 0)
         {
             var sizeMsg = isWrap ? $" of {texture.Width}x{texture.Height}" : "";
             throw new ArgumentOutOfRangeException(
                 nameof(texture),
-                $"No Texture Page Group holds {texture.Usage.ToWireName()} {format.ToWebGpuString()} Textures{sizeMsg}.");
+                $"No Texture Page Group holds {texture.Usage.ToWireName()} {effectiveFormat.ToWebGpuString()} Textures{sizeMsg}.");
         }
-        var entry = isWrap ? AddWhole(index, texture) : AddPacked(index, texture, budgeted);
+        var targetFormat = _pages[index].Config.Format;
+        var upload = isWrap && effectiveFormat != targetFormat
+            ? BlockTextureCodec.TranscodeMipChain(texture, targetFormat)
+            : texture;
+        var entry = isWrap ? AddWhole(index, upload) : AddPacked(index, upload, budgeted);
         var physical = (texture.SourceSize.Width / texture.PixelsPerUnit, texture.SourceSize.Height / texture.PixelsPerUnit);
         var placed = entry with { Size = physical };
         if (!isWrap) _pages[index].Images.Add(placed);
@@ -421,15 +475,20 @@ public sealed class TexturePages : IDisposable
         var pages = _pages[group];
         var layer = pages.Free.Count > 0 ? pages.Free[^1] : pages.Used;
         var page = Reserve(group, layer + 1, budgeted: true);
+        var (bw, bh, blockBytes) = pages.Config.Format.BlockFootprint();
+        var mipCount = Math.Min(texture.Levels.Count, (int)page.MipLevelCount);
 
-        for (var mip = 0; mip < texture.Levels.Count; mip++)
+        for (var mip = 0; mip < mipCount; mip++)
         {
-            var size = (uint)Math.Max(1, texture.Width >> mip);
+            var mipW = (uint)Math.Max(1, texture.Width >> mip);
+            var mipH = (uint)Math.Max(1, texture.Height >> mip);
+            var blocksX = (mipW + bw - 1u) / bw;
+            var blocksY = (mipH + bh - 1u) / bh;
             _session.Device.Queue.WriteTexture(
                 new GpuTexelCopyTextureInfo { Texture = page, MipLevel = (uint)mip, Origin = new GpuOrigin3D(0, 0, (uint)layer) },
                 texture.Levels[mip],
-                new GpuTexelCopyBufferLayout { BytesPerRow = 4u * size },
-                new GpuExtent3D(size, size, 1));
+                new GpuTexelCopyBufferLayout { BytesPerRow = blocksX * blockBytes, RowsPerImage = blocksY },
+                new GpuExtent3D(blocksX * bw, blocksY * bh, 1));
         }
 
         if (pages.Free.Count > 0) pages.Free.RemoveAt(pages.Free.Count - 1);
@@ -461,7 +520,9 @@ public sealed class TexturePages : IDisposable
                 ?? throw new InvalidOperationException("Failed to shelve image after reserving atlas layer.");
         }
 
-        var source = texture.Levels[0];
+        var source = texture.EffectiveFormat.IsCompressed()
+            ? BlockTextureCodec.Decode(texture.Levels[0], texture.Width, texture.Height, texture.EffectiveFormat)
+            : texture.Levels[0];
         var pixels = new byte[4 * width * height];
         for (var py = 0; py < height; py++)
         {
@@ -530,14 +591,17 @@ public sealed class TexturePages : IDisposable
         var old = pages.Texture;
         if (old is not null)
         {
+            var (bw, bh, _) = cfg.Format.BlockFootprint();
             using var encoder = device.CreateCommandEncoder(new GpuCommandEncoderDescriptor { Label = "icicle.texturePages.grow" });
             for (uint mip = 0; mip < texture.MipLevelCount; mip++)
             {
                 var mipSize = (uint)Math.Max(1, cfg.Size >> (int)mip);
+                var copyW = ((mipSize + bw - 1u) / bw) * bw;
+                var copyH = ((mipSize + bh - 1u) / bh) * bh;
                 encoder.CopyTextureToTexture(
                     new GpuTexelCopyTextureInfo { Texture = old, MipLevel = mip },
                     new GpuTexelCopyTextureInfo { Texture = texture, MipLevel = mip },
-                    new GpuExtent3D(mipSize, mipSize, (uint)pages.Capacity));
+                    new GpuExtent3D(copyW, copyH, (uint)pages.Capacity));
             }
             using var cmd = encoder.Finish();
             device.Queue.Submit([cmd]);

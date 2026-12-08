@@ -1,0 +1,240 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 2
+call = "scene.instance_overrides"
+
+[steps.params]
+entity = "pavilion_override"
+
+[steps.expect]
+sceneId = "pavilion_override"
+scene = "icicle.scene:ws5d1e2f4b"
+hasOverrides = true
+staleTargets = []
+
+[steps.expect.overrides.entities.beacon.set."icicle.MeshRenderer"]
+material = "icicle.material:ws4a1b2c7h"
+
+[[steps]]
+frame = 2
+call = "world.get_components"
+
+[steps.params]
+entity = "pavilion_override/roof"
+components = ["icicle.MeshRenderer"]
+
+[steps.expect.components."icicle.MeshRenderer"]
+material = "icicle.material:ws4a1b2c6g"
+
+[[steps]]
+frame = 2
+call = "world.get_components"
+
+[steps.params]
+entity = "pavilion_override/beacon"
+components = ["icicle.MeshRenderer"]
+
+[steps.expect.components."icicle.MeshRenderer"]
+material = "icicle.material:ws4a1b2c7h"
+
+[[steps]]
+frame = 2
+call = "world.get_components"
+
+[steps.params]
+entity = "pavilion_override/spire"
+components = ["icicle.MeshRenderer"]
+
+[steps.expect.components."icicle.MeshRenderer"]
+material = "icicle.material:ws4a1b2c6g"
+
+[[steps]]
+frame = 2
+call = "scene.streaming_status"
+
+[steps.expect.counts]
+total = 3
+unloaded = 3
+loaded = 0
+
+[[steps]]
+frame = 40
+call = "scene.streaming_status"
+
+[steps.params]
+entity = "district_alpha"
+
+[steps.expect]
+subScenes = [
+  { sceneId = "district_alpha", state = "loaded", spawnedEntities = 6, totalEntities = 6 },
+]
+
+[[steps]]
+frame = 40
+call = "world.get_components"
+
+[steps.params]
+entity = "district_alpha/arch_lintel"
+components = ["icicle.MeshRenderer"]
+
+[steps.expect.components."icicle.MeshRenderer"]
+material = "icicle.material:ws4a1b2c8j"
+
+[[steps]]
+frame = 40
+call = "asset.info"
+
+[steps.params]
+ref = "icicle.material:ws4a1b2c8j"
+
+[steps.expect]
+state = "ready"
+
+[[steps]]
+frame = 40
+call = "render.screenshot"
+
+[steps.params]
+name = "district-alpha"
+
+[steps.expect]
+likelyBlank = false
+
+[[steps]]
+frame = 105
+call = "scene.streaming_status"
+
+[steps.params]
+entity = "district_alpha"
+
+[steps.expect]
+subScenes = [
+  { sceneId = "district_alpha", state = "unloading", spawnedEntities = 2 },
+]
+
+[[steps]]
+frame = 125
+call = "scene.streaming_status"
+
+[steps.expect.counts]
+total = 3
+loaded = 1
+unloaded = 2
+
+[[steps]]
+frame = 125
+call = "scene.streaming_status"
+
+[steps.params]
+entity = "district_alpha"
+
+[steps.expect]
+subScenes = [
+  { sceneId = "district_alpha", state = "unloaded", spawnedEntities = 0, sceneHandle = 0 },
+]
+
+[[steps]]
+frame = 125
+call = "asset.info"
+
+[steps.params]
+ref = "icicle.material:ws4a1b2c8j"
+
+[steps.expect]
+state = "released"
+
+[[steps]]
+frame = 125
+call = "scene.streaming_status"
+
+[steps.params]
+entity = "district_beta"
+
+[steps.expect]
+subScenes = [
+  { sceneId = "district_beta", state = "loaded", spawnedEntities = 6, totalEntities = 6 },
+]
+
+[[steps]]
+frame = 125
+call = "scene.streaming_pin"
+
+[steps.params]
+entity = "district_beta"
+pin = true
+
+[steps.expect]
+pin = true
+state = "loaded"
+
+[[steps]]
+frame = 212
+call = "scene.streaming_status"
+
+[steps.params]
+entity = "district_beta"
+
+[steps.expect]
+subScenes = [
+  { sceneId = "district_beta", state = "loaded", pin = true, spawnedEntities = 6 },
+]
+
+[[steps]]
+frame = 212
+call = "scene.streaming_status"
+
+[steps.params]
+entity = "district_gamma"
+
+[steps.expect]
+subScenes = [
+  { sceneId = "district_gamma", state = "loaded", spawnedEntities = 6, totalEntities = 6 },
+]
+
+[[steps]]
+frame = 212
+call = "scene.streaming_pin"
+
+[steps.params]
+entity = "district_beta"
+pin = false
+
+[steps.expect]
+pin = false
+
+[[steps]]
+frame = 220
+call = "scene.streaming_status"
+
+[steps.params]
+entity = "district_beta"
+
+[steps.expect]
+subScenes = [
+  { sceneId = "district_beta", state = "unloaded", pin = false, spawnedEntities = 0 },
+]
+
+[[steps]]
+frame = 220
+call = "asset.info"
+
+[steps.params]
+ref = "icicle.material:ws4a1b2c9k"
+
+[steps.expect]
+state = "released"
+
+[[steps]]
+frame = 220
+call = "render.screenshot"
+
+[steps.params]
+name = "district-gamma"
+
+[steps.expect]
+likelyBlank = false

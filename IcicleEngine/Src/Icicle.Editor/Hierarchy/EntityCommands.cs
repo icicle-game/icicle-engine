@@ -28,7 +28,12 @@ public sealed record EntityCommandOptions(
 /// </summary>
 public sealed class EntityCommands
 {
-    private sealed record EntityKindSpec(string Component, string MessageKey, string Stem, Func<JsonObject> InitialValue);
+    private sealed record EntityKindSpec(
+        string Component,
+        string MessageKey,
+        string Stem,
+        Func<JsonObject> InitialValue,
+        Func<JsonObject>? ExtraComponents = null);
 
     private static readonly ImmutableArray<EntityKindSpec> AllKinds =
     [
@@ -49,6 +54,18 @@ public sealed class EntityCommands
         new("icicle.NavModifierVolume", "navModifierVolume", "nav-modifier-volume", static () => new JsonObject()),
         new("icicle.AudioVolume", "audioVolume", "audio-volume", static () => new JsonObject()),
         new("icicle.LightmapImportanceVolume", "lightmapImportanceVolume", "lightmap-importance-volume", static () => new JsonObject()),
+        new("icicle.SubScene", "subScene", "sub-scene", static () => new JsonObject(),
+            ExtraComponents: static () => new JsonObject { ["icicle.Volume"] = new JsonObject() }),
+        new("icicle.StreamingSource", "streamingSource", "streaming-source", static () => new JsonObject()),
+        new("icicle.ReflectionProbe", "reflectionProbe", "reflection-probe", static () => new JsonObject
+        {
+            ["halfExtents"] = new JsonArray(5.0, 5.0, 5.0),
+            ["blendDistance"] = 1.0,
+            ["boxProjection"] = 1,
+            ["intensity"] = 1.0,
+            ["priority"] = 0,
+            ["captureOffset"] = new JsonArray(0.0, 0.0, 0.0),
+        }),
     ];
 
     private static readonly Dictionary<string, EntityKindSpec> KindByComponent =
@@ -173,7 +190,13 @@ public sealed class EntityCommands
                 var obj = (JsonObject)args!;
                 var comp = obj["component"]!.GetValue<string>();
                 var spec = KindByComponent[comp];
-                return SpawnAsync(ctx, spec.Stem, new JsonObject { [comp] = spec.InitialValue() }, ReadPoint(obj), parent: null);
+                var comps = new JsonObject { [comp] = spec.InitialValue() };
+                if (spec.ExtraComponents is not null)
+                {
+                    foreach (var (k, v) in spec.ExtraComponents())
+                        comps[k] = v?.DeepClone();
+                }
+                return SpawnAsync(ctx, spec.Stem, comps, ReadPoint(obj), parent: null);
             })
         {
             Icon = IconName.Entity,

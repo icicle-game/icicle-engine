@@ -1,0 +1,254 @@
+id = "g7s5n8q4r2"
+format = "icicle.scene@1"
+
+[components]
+"glass.Float" = 1
+"glass.OrbitSpot" = 1
+"icicle.Camera" = 1
+"icicle.ChildOf" = 1
+"icicle.DirectionalLight" = 1
+"icicle.MeshRenderer" = 1
+"icicle.PointLight" = 1
+"icicle.PostProcess" = 1
+"icicle.Projection" = 1
+"icicle.SkyEnvironment" = 1
+"icicle.SpotLight" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.04, 0.05, 0.08, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.78
+near = 0.1
+far = 80.0
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.3, 6.2]
+rotation = [-0.08489, 0.0, 0.0, 0.99639]
+
+[[entities]]
+id = "environment"
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "gradient"
+zenithColor = [0.05, 0.09, 0.18]
+horizonColor = [0.16, 0.20, 0.28]
+groundColor = [0.04, 0.04, 0.06]
+ambientIntensity = 0.24
+
+[entities.components."icicle.PostProcess"]
+tonemap = "pbrNeutral"
+exposure = 0.15
+bloomEnabled = 1
+bloomThreshold = 1.1
+bloomIntensity = 0.28
+bloomKnee = 0.5
+
+[[entities]]
+id = "ambient-sun"
+
+[entities.components."icicle.DirectionalLight"]
+color = [0.78, 0.85, 1.0]
+intensity = 0.25
+castShadows = 0
+
+[entities.components."icicle.Transform"]
+rotation = [0.35, 0.22, 0.0, 0.91044]
+
+[[entities]]
+id = "sweeping-spot"
+
+[entities.components."icicle.SpotLight"]
+color = [1.0, 0.92, 0.78]
+intensity = 95.0
+range = 18.0
+innerAngle = 0.40
+outerAngle = 0.72
+castShadows = 1
+shadowBias = 0.002
+
+[entities.components."icicle.Transform"]
+translation = [2.8, 3.6, 2.4]
+rotation = [-0.245507, 0.368925, 0.101692, 0.890663]
+
+[entities.components."glass.OrbitSpot"]
+radius = 3.6
+height = 3.6
+speed = 0.65
+phase = 0.72
+targetX = -0.4
+targetY = 0.9
+targetZ = -0.8
+
+[[entities]]
+id = "interior-point"
+
+[entities.components."icicle.PointLight"]
+color = [0.40, 0.76, 1.0]
+intensity = 30.0
+range = 12.0
+castShadows = 1
+shadowBias = 0.002
+
+[entities.components."icicle.Transform"]
+translation = [-2.25, 1.65, 0.35]
+
+[[entities]]
+id = "stage"
+
+[entities.components."icicle.Transform"]
+
+[[entities]]
+id = "floor"
+
+[entities.components."icicle.ChildOf"]
+parent = "stage"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:g7s2w6x9y3#mesh/Box"
+material = "icicle.material:g7m1a4b6c8"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.1, 0.0]
+scale = [10.0, 0.2, 8.0]
+
+[[entities]]
+id = "back-wall"
+
+[entities.components."icicle.ChildOf"]
+parent = "stage"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:g7s2w6x9y3#mesh/Box"
+material = "icicle.material:g7m2d5e7f9"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.4, -3.2]
+scale = [10.0, 5.0, 0.2]
+
+[[entities]]
+id = "pedestal"
+
+[entities.components."icicle.ChildOf"]
+parent = "stage"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:g7s2w6x9y3#mesh/Box"
+material = "icicle.material:g7m3g8h2j4"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.45, -1.0]
+scale = [1.1, 0.9, 1.1]
+
+[[entities]]
+id = "hero-orb"
+
+[entities.components."icicle.ChildOf"]
+parent = "stage"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:g7s2w6x9y3#mesh/Sphere"
+material = "icicle.material:g7m4k3m5n7"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.35, -1.0]
+scale = [0.92, 0.92, 0.92]
+
+[[entities]]
+id = "arch-left"
+
+[entities.components."icicle.ChildOf"]
+parent = "stage"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:g7s2w6x9y3#mesh/Box"
+material = "icicle.material:g7m3g8h2j4"
+
+[entities.components."icicle.Transform"]
+translation = [-2.25, 1.35, -0.75]
+scale = [0.34, 2.7, 0.38]
+
+[[entities]]
+id = "arch-right"
+
+[entities.components."icicle.ChildOf"]
+parent = "stage"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:g7s2w6x9y3#mesh/Box"
+material = "icicle.material:g7m3g8h2j4"
+
+[entities.components."icicle.Transform"]
+translation = [-1.05, 1.35, -0.75]
+scale = [0.34, 2.7, 0.38]
+
+[[entities]]
+id = "arch-lintel"
+
+[entities.components."icicle.ChildOf"]
+parent = "stage"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:g7s2w6x9y3#mesh/Box"
+material = "icicle.material:g7m3g8h2j4"
+
+[entities.components."icicle.Transform"]
+translation = [-1.65, 2.65, -0.75]
+scale = [1.65, 0.28, 0.42]
+
+[[entities]]
+id = "glass-amber-back"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:g7s2w6x9y3#mesh/Box"
+material = "icicle.material:g7m5p6q8r9"
+
+[entities.components."icicle.Transform"]
+translation = [-0.32, 1.35, 0.55]
+scale = [1.95, 2.15, 0.04]
+
+[entities.components."glass.Float"]
+baseY = 1.35
+amplitude = 0.08
+speed = 1.1
+phase = 0.0
+
+[[entities]]
+id = "glass-cyan-front"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:g7s2w6x9y3#mesh/Box"
+material = "icicle.material:g7m6s2t4v6"
+
+[entities.components."icicle.Transform"]
+translation = [0.48, 1.25, 1.45]
+scale = [1.85, 1.95, 0.04]
+
+[entities.components."glass.Float"]
+baseY = 1.25
+amplitude = 0.10
+speed = 1.35
+phase = 1.8
+
+[[entities]]
+id = "hologram-curtain"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:g7s2w6x9y3#mesh/Box"
+material = "icicle.material:g7m7w8x3y5"
+
+[entities.components."icicle.Transform"]
+translation = [1.85, 1.45, 0.2]
+scale = [0.92, 2.4, 0.03]
+
+[entities.components."glass.Float"]
+baseY = 1.45
+amplitude = 0.14
+speed = 1.6
+phase = 3.1

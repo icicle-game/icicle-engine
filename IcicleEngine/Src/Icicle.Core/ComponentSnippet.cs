@@ -190,6 +190,7 @@ public static class ComponentSnippet
                 }
                 else
                 {
+                    var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
                     var decoded = ValueCodec.DecodeFields(
                         c.Schema,
                         migrated,
@@ -212,7 +213,8 @@ public static class ComponentSnippet
                         {
                             ValueCodec.ValidateAssetLeaf(world, aNode, at, kind, allowInline: true);
                             return aNode ?? (object)DBNull.Value;
-                        });
+                        },
+                        lazyCanonical);
                     if (ReferenceEquals(c, CoreComponents.ChildOf))
                     {
                         hasChildOf = true;
@@ -245,6 +247,39 @@ public static class ComponentSnippet
                 }
             }
 
+            // Validate derived SceneInstance targets before writing.
+            var derivedMembers = new SceneMemberRecord?[targets.Count];
+            for (var t = 0; t < targets.Count; t++)
+            {
+                var target = targets[t];
+                if (!ValueCodec.IsInsideSceneInstance(world, target)) continue;
+                if (!SceneInstanceLedger.TryGet(world, target, out var member))
+                {
+                    throw IcicleError.InvalidParams(
+                        $"entities[{t}]",
+                        $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
+                }
+                if (!SceneOverrides.HasSceneInstanceOwnerChain(world, member))
+                {
+                    throw new IcicleError(
+                        IcicleErrorCodes.Forbidden,
+                        $"Cannot paste Components onto Entity {target} inside a Sub-Scene subtree.",
+                        path: $"entities[{t}]");
+                }
+                if (!SceneOverrides.IsValidRelativePath(member.RelativePath))
+                {
+                    throw IcicleError.InvalidParams(
+                        $"entities[{t}]",
+                        $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
+                }
+                foreach (var (c, _) in prepared)
+                {
+                    if (SceneOverrides.IsForbiddenComponent(c))
+                        throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot paste \"{c.Id}\" onto Entity {target} inside a Scene Instance subtree.", path: $"entities[{t}]");
+                }
+                derivedMembers[t] = member;
+            }
+
             var toRoot = hasChildOf && (!childOfParent.HasValue || childOfParent.Value.IsNone);
 
             // Commit asset handles and write full component values (clearing omitted fields to defaults).
@@ -255,6 +290,23 @@ public static class ComponentSnippet
                 var decoded = (Dictionary<string, object?>)vals[0]!;
                 var full = BuildFullRecordWithDefaults(world, c.Schema, decoded, $"text.components.{c.Id}");
                 vals[0] = full;
+            }
+
+            // Pre-validate derived override serializability (relative EntityRefs & inlineable assets) before mutating any target.
+            for (var t = 0; t < targets.Count; t++)
+            {
+                if (derivedMembers[t] is not { } member) continue;
+                foreach (var (c, vals) in prepared)
+                {
+                    if (ReferenceEquals(c, CoreComponents.ChildOf) && toRoot) continue;
+                    if (SceneOverrides.IsForbiddenComponent(c) || c.IsTag) continue;
+                    _ = SceneOverrides.EncodeComponentForSceneOverrideAdd(
+                        world,
+                        c,
+                        c.IsObject ? vals[t] : vals[0],
+                        member.DirectOwner,
+                        $"entities[{t}].{c.Id}");
+                }
             }
 
             // WorldOps that restore every target's prior values, in the same shape world.apply returns.
@@ -276,6 +328,7 @@ public static class ComponentSnippet
                     inverse.Add((JsonNode?)new JsonObject { ["op"] = "insert", ["entity"] = ValueCodec.EncodeEntityId(target), ["components"] = present, ["restore"] = true });
             }
 
+            var pastedComps = prepared.Select(static x => x.Comp).ToArray();
             for (var t = 0; t < targets.Count; t++)
             {
                 var target = targets[t];
@@ -285,6 +338,10 @@ public static class ComponentSnippet
                     world.Insert(target, c, c.IsObject ? vals[t] : vals[0]);
                 }
                 if (toRoot) world.Remove(target, CoreComponents.ChildOf);
+                if (derivedMembers[t] is { } member)
+                {
+                    SceneOverrides.RecordDerivedComponentOverrides(world, member, target, pastedComps, $"entities[{t}]");
+                }
             }
 
             return new PastedSnippet(ids, unresolved, inverse);

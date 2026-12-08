@@ -313,7 +313,10 @@ public sealed class TimelinePanel : IEditorPanel
             }
         }
 
-        return new ClipData(duration, targetPaths, channels.ToImmutable());
+        var rawEvents = fileJson?["events"] as JsonArray ?? read?["events"] as JsonArray;
+        var events = rawEvents is { Count: > 0 } ? (JsonArray)rawEvents.DeepClone() : null;
+
+        return new ClipData(duration, targetPaths, channels.ToImmutable(), events);
     }
 
     private static ImmutableArray<double> ReadDoubleArray(JsonArray? arr)
@@ -353,6 +356,8 @@ public sealed class TimelinePanel : IEditorPanel
             });
         }
         obj["channels"] = chArr;
+        if (clip.Events is { Count: > 0 })
+            obj["events"] = (JsonArray)clip.Events.DeepClone();
         return obj;
     }
 

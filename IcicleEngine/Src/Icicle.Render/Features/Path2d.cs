@@ -32,7 +32,7 @@ public sealed class Path2dRenderer : IDisposable
     private const uint WorkgroupSize = 256u;
     private const string PassName = "transparent2d";
 
-    public static readonly MaterialPass Transparent2dPass = new() { Id = "icicle.transparent2d" };
+    public static readonly MaterialPass Transparent2dPass = new() { Id = "icicle.transparent2d", AlphaModes = AlphaModeMask.All };
 
     public static RenderPath DefaultPath { get; } = new(
         PathId,

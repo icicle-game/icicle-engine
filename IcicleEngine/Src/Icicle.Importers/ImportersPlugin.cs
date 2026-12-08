@@ -4,7 +4,7 @@ using Icicle.Render.Extract;
 namespace Icicle.Importers;
 
 /// <summary>
-/// Registers the engine's built-in pure managed importers (<c>icicle.image</c>, <c>icicle.gltf</c>)
+/// Registers the engine's built-in pure managed importers (<c>icicle.image</c>, <c>icicle.ktx2</c>, <c>icicle.envMap</c>, <c>icicle.gltf</c>)
 /// and default material mappers (<c>icicle.gltf.pbr</c>, <c>icicle.gltf.unlit</c>, <c>icicle.vrm.mtoon</c>)
 /// for development-time <see cref="AssetStore"/> loading and offline baking.
 /// </summary>
@@ -18,6 +18,8 @@ public static class ImportersPlugin
         register:
         [
             ImageImporter.Definition,
+            Ktx2Importer.Definition,
+            EnvMapImporter.Definition,
             GltfImporter.Definition,
             MaterialMappers.PbrMaterialMapper,
             MaterialMappers.UnlitMaterialMapper,

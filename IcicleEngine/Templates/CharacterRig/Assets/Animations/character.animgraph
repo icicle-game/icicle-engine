@@ -1,0 +1,107 @@
+id = "cr6g1h2j3k"
+format = "icicle.animationGraph@1"
+defaultState = "locomotion"
+
+[[parameters]]
+name = "speed"
+type = "float"
+default = 0.5
+
+[[parameters]]
+name = "waving"
+type = "bool"
+default = true
+
+[[parameters]]
+name = "upperWeight"
+type = "float"
+default = 1.0
+
+[[parameters]]
+name = "breathWeight"
+type = "float"
+default = 1.0
+
+[[states]]
+name = "locomotion"
+blendType = "1d"
+param = "speed"
+mode = "loop"
+
+[[states.children]]
+clip = "icicle.animationClip:cr5a1b2c3d"
+threshold = 0.0
+
+[[states.children]]
+clip = "icicle.animationClip:cr5a1b2c4e"
+threshold = 0.5
+
+[[states.children]]
+clip = "icicle.animationClip:cr5a1b2c5f"
+threshold = 1.0
+speed = 1.35
+
+[[states]]
+name = "idle_hold"
+clip = "icicle.animationClip:cr5a1b2c3d"
+mode = "loop"
+
+[[transitions]]
+from = "locomotion"
+to = "idle_hold"
+duration = 0.2
+conditions = [{ param = "speed", op = "lt", value = 0.01 }]
+
+[[transitions]]
+from = "idle_hold"
+to = "locomotion"
+duration = 0.2
+conditions = [{ param = "speed", op = "gte", value = 0.01 }]
+
+[[layers]]
+name = "upperBody"
+blendMode = "override"
+weight = 1.0
+weightParam = "upperWeight"
+defaultState = "rest"
+
+[layers.mask]
+include = ["UpperBody/*"]
+exclude = ["UpperBody/ArmR_*"]
+
+[[layers.states]]
+name = "rest"
+clip = "icicle.animationClip:cr5a1b2c6g"
+mode = "loop"
+
+[[layers.states]]
+name = "wave"
+clip = "icicle.animationClip:cr5a1b2c7h"
+mode = "loop"
+
+[[layers.transitions]]
+from = "rest"
+to = "wave"
+duration = 0.15
+conditions = [{ param = "waving", op = "eq", value = true }]
+
+[[layers.transitions]]
+from = "wave"
+to = "rest"
+duration = 0.15
+conditions = [{ param = "waving", op = "eq", value = false }]
+
+[[layers]]
+name = "breathing"
+blendMode = "additive"
+weight = 1.0
+weightParam = "breathWeight"
+defaultState = "breathe"
+
+[layers.mask]
+include = ["UpperBody/Spine", "UpperBody/Chest", "UpperBody/Head"]
+
+[[layers.states]]
+name = "breathe"
+clip = "icicle.animationClip:cr5a1b2c8j"
+mode = "loop"

@@ -1,0 +1,72 @@
+id = "ws5d1e2f7e"
+format = "icicle.scene@1"
+
+[components]
+"icicle.MeshRenderer" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "deck"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2d0m"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.08, 0.0]
+scale = [6.4, 0.16, 6.4]
+
+[[entities]]
+id = "dome"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Sphere"
+material = "icicle.material:ws4a1b2d0m"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.2, -2.4]
+scale = [2.6, 2.6, 2.6]
+
+[[entities]]
+id = "column_north"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2d0m"
+
+[entities.components."icicle.Transform"]
+translation = [-2.4, 1.8, -2.4]
+scale = [0.55, 3.4, 0.55]
+
+[[entities]]
+id = "column_south"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2d0m"
+
+[entities.components."icicle.Transform"]
+translation = [2.4, 1.8, -2.4]
+scale = [0.55, 3.4, 0.55]
+
+[[entities]]
+id = "column_front"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2d0m"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.6, 2.5]
+scale = [0.55, 3.0, 0.55]
+
+[[entities]]
+id = "observatory_spire"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2d0m"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 4.3, -2.4]
+scale = [0.35, 2.2, 0.35]

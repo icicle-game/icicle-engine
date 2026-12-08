@@ -31,7 +31,8 @@ public static class VisibilityBufferPlugin
                 "icicle.visShadow",
                 "icicle.visRaster",
                 "icicle.visResolve",
-                "icicle.visOutline"),
+                "icicle.visOutline",
+                "icicle.visTransparent"),
             RegistryOverrides.Order(
                 RenderFeatureEntry.RegistryKind,
                 "icicle.tonemap",

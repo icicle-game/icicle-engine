@@ -90,6 +90,7 @@ var<workgroup> batch_count: atomic<u32>;
     for (var i = lidx; i < inst_count; i += 64u) {
       let inst = instances[i];
       if (inst.cluster_count == 0u || inst.sdf_id == 0u) { continue; }
+      if ((bitcast<u32>(gi_materials[inst.material].emissive_flags.w) & 2u) != 0u) { continue; }
       let r0 = inst.world[0].xyz;
       let r1 = inst.world[1].xyz;
       let r2 = inst.world[2].xyz;
@@ -133,7 +134,8 @@ var<workgroup> batch_count: atomic<u32>;
     let i = base + lidx;
     if (i < inst_count) {
       let inst = instances[i];
-      if (inst.cluster_count != 0u && inst.sdf_id != 0u) {
+      if (inst.cluster_count != 0u && inst.sdf_id != 0u &&
+          (bitcast<u32>(gi_materials[inst.material].emissive_flags.w) & 2u) == 0u) {
         let r0 = inst.world[0].xyz;
         let r1 = inst.world[1].xyz;
         let r2 = inst.world[2].xyz;

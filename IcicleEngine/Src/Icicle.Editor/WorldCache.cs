@@ -180,7 +180,7 @@ public sealed class WorldCache
                 {
                     if (!JsonNodeHelpers.TryGetString(cNode, out var name)) continue;
                     components.Add(name);
-                    if (name is "icicle.SceneId" or "icicle.ChildOf")
+                    if (name is "icicle.SceneId" or "icicle.ChildOf" or "icicle.SceneOverrides")
                         moved = true;
                 }
             }

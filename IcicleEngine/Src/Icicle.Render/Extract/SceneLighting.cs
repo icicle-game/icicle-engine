@@ -1,6 +1,41 @@
+using System.Numerics;
 using Icicle.Core;
+using Icicle.Render.Gi;
 
 namespace Icicle.Render.Extract;
+
+/// <summary>Local PointLight (6 cube-face tiles) or SpotLight (1 tile) shadow caster with its allocated atlas tile span.</summary>
+public readonly record struct LocalShadowCaster(
+    uint Kind,
+    Vector3 Position,
+    Vector3 Direction,
+    float Range,
+    float OuterAngle,
+    float ShadowBias,
+    int TileBase,
+    int TileCount);
+
+/// <summary>Extracted local reflection probe sorted by <c>(priority DESC, volume ASC, entity ASC)</c>.</summary>
+public readonly record struct ExtractedReflectionProbe(
+    ulong Entity,
+    Vector3 WorldPosition,
+    Vector3 AxisX,
+    Vector3 AxisY,
+    Vector3 AxisZ,
+    Vector3 HalfExtents,
+    float BlendDistance,
+    bool BoxProjection,
+    float Intensity,
+    int Priority,
+    Vector3 CaptureOffset,
+    uint EnvMapHandle,
+    BakedEnvMap? AssetEnvMap)
+{
+    public Vector3 WorldCapturePosition =>
+        WorldPosition + AxisX * CaptureOffset.X + AxisY * CaptureOffset.Y + AxisZ * CaptureOffset.Z;
+
+    public float Volume => 8f * HalfExtents.X * HalfExtents.Y * HalfExtents.Z;
+}
 
 /// <summary>Primary directional sun and hemisphere sky/ground ambient lighting.</summary>
 public sealed record Lighting(
@@ -21,6 +56,7 @@ public enum SkyMode
     Procedural = 0,
     Gradient = 1,
     Solid = 2,
+    Hdri = 3,
 }
 
 public sealed record SkySettings
@@ -34,6 +70,9 @@ public sealed record SkySettings
     public float SunDiscSize { get; init; } = 0.02f;
     public float SunDiscIntensity { get; init; } = 20f;
     public float AmbientIntensity { get; init; } = 1f;
+    public uint EnvMap { get; init; }
+    public float EnvRotation { get; init; }
+    public BakedEnvMap? ResolvedEnvMap { get; init; }
 }
 
 public enum TonemapOperator
@@ -91,6 +130,8 @@ public sealed record ExtractedLightingData
     public float? ShadowDistance { get; init; }
     public SkySettings? Sky { get; init; }
     public PostProcessSettings? PostProcess { get; init; }
+    public IReadOnlyList<LocalShadowCaster> LocalShadowCasters { get; init; } = [];
+    public IReadOnlyList<ExtractedReflectionProbe> ReflectionProbes { get; init; } = [];
 }
 
 /// <summary>Live per-frame lighting and clock accessor passed into Render Features.</summary>
@@ -104,6 +145,9 @@ public interface IFrameInputs
     float? ShadowDistance { get; }
     SkySettings? Sky { get; }
     PostProcessSettings? PostProcess { get; }
+    IReadOnlyList<LocalShadowCaster> LocalShadowCasters => [];
+    IReadOnlyList<ExtractedReflectionProbe> ReflectionProbes => [];
+    ReflectionProbeRuntimeStore? ReflectionProbeStore => null;
 }
 
 /// <summary>Simple immutable <see cref="IFrameInputs"/> for standalone / offscreen studios and tests.</summary>
@@ -117,6 +161,9 @@ public sealed class StaticFrameInputs : IFrameInputs
     public float? ShadowDistance { get; set; }
     public SkySettings? Sky { get; set; }
     public PostProcessSettings? PostProcess { get; set; }
+    public IReadOnlyList<LocalShadowCaster> LocalShadowCasters { get; set; } = [];
+    public IReadOnlyList<ExtractedReflectionProbe> ReflectionProbes { get; set; } = [];
+    public ReflectionProbeRuntimeStore? ReflectionProbeStore { get; set; }
 }
 
 /// <summary>Scene lighting resources surviving GPU device loss (<c>state: false</c>).</summary>
@@ -168,5 +215,17 @@ public static class SceneLightingResources
         public float? ShadowDistance => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.ShadowDistance;
         public SkySettings? Sky => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.Sky;
         public PostProcessSettings? PostProcess => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.PostProcess;
+        public IReadOnlyList<LocalShadowCaster> LocalShadowCasters =>
+            world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.LocalShadowCasters ?? [];
+        public IReadOnlyList<ExtractedReflectionProbe> ReflectionProbes =>
+            world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.ReflectionProbes ?? [];
+        public ReflectionProbeRuntimeStore? ReflectionProbeStore
+        {
+            get
+            {
+                try { return world.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource); }
+                catch { return null; }
+            }
+        }
     }
 }

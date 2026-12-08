@@ -263,6 +263,9 @@ public static class PhysicsComponents
         "icicle.NavModifierVolume",
         ComponentSchema.Create(("mode", FieldSchema.EnumOf("exclude", "include"))),
         requires: [VolumeComponents.Volume]);
+
+    /// <summary>Raycast-driven ground-planting IK driver writing <see cref="AnimationComponents.TwoBoneIk"/>.</summary>
+    public static ComponentDefinition<FootIkData> FootIk => global::Icicle.Physics.FootIk.Component;
 }
 
 /// <summary>Typed helper builders for the five joint kinds stored in <see cref="PhysicsComponents.PhysicsJoint"/>.</summary>

@@ -31,7 +31,7 @@ public static class DrawShaders
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   set_hemisphere(view.sky.rgb, view.ground.rgb);
   set_gi_context(input.position, normalize(input.normal), v);
-  set_env(view.mode.y, view.env.x, view.env.y);
+  set_env(view.mode.y, view.env.x, view.env.y, view.env.z, view.env.w);
   let lm_tex = instances[input.instance].lightmap_texture;
   let lm_params = instances[input.instance].lightmap_params;
   if (lm_tex != 0u || (lm_params & 1u) != 0u) {
@@ -51,7 +51,7 @@ fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
         light_directional,
       );
     } else {
-      l = icicle_draw::eval_dynamic_light(li - 1u, input.position);
+      l = icicle_draw::eval_dynamic_light(li - 1u, input.position, input.normal);
     }
     if (li == 0u || any(l.color > vec3f(0.0))) {
       lit += model::direct(s, l, v);
@@ -85,6 +85,16 @@ struct LightBuffer {
   lights: array<GpuLight>,
 }
 
+struct LocalShadowTile {
+  clip_from_world: mat4x4f,
+  atlas_rect: vec4f,
+}
+
+struct LocalShadowUniforms {
+  info: vec4f,
+  tiles: array<LocalShadowTile, 64>,
+}
+
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(2) var<storage, read> instances: array<Instance>;
 @group(0) @binding(4) var<storage, read> visible: array<vec2u>;
@@ -93,6 +103,7 @@ struct LightBuffer {
 @group(2) @binding(0) var shadow_map: texture_depth_2d_array;
 @group(2) @binding(1) var shadow_sampler: sampler_comparison;
 @group(2) @binding(2) var<storage, read> scene_lights: LightBuffer;
+@group(2) @binding(3) var<uniform> local_shadows: LocalShadowUniforms;
 
 @if(icicle_tier_t0) fn first_visible() -> u32 { return bucket.x; }
 @if(!icicle_tier_t0) fn first_visible() -> u32 { return 0u; }
@@ -184,7 +195,7 @@ fn sun_shadow(world: vec3f, n: vec3f) -> f32 {
   );
 }
 
-fn eval_dynamic_light(idx: u32, world_pos: vec3f) -> LightSample {
+fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample {
   let gl = scene_lights.lights[idx];
   let kind = u32(gl.dir_kind.w + 0.5);
   if (kind == light_directional) {
@@ -209,7 +220,47 @@ fn eval_dynamic_light(idx: u32, world_pos: vec3f) -> LightSample {
     let cone = saturate((cos_theta - cos_outer) / (cos_inner - cos_outer));
     atten *= cone * cone;
   }
-  return LightSample(dir, gl.color_inner.rgb * atten, 1.0, kind);
+  var shadow = 1.0;
+  let shadow_slot = bitcast<u32>(gl.spot_outer.y);
+  if (shadow_slot != 0u && atten > 0.0) {
+    let n_len_sq = dot(normal, normal);
+    if (n_len_sq > 1e-12) {
+      let n = normal * inverseSqrt(n_len_sq);
+      if (dot(n, dir) > 0.0) {
+        var tile_idx = shadow_slot - 1u;
+        if (kind == light_point) {
+          let v = -to_light;
+          let av = abs(v);
+          var face = 0u;
+          if (av.x >= av.y && av.x >= av.z) {
+            face = select(1u, 0u, v.x >= 0.0);
+          } else if (av.y >= av.z) {
+            face = select(3u, 2u, v.y >= 0.0);
+          } else {
+            face = select(5u, 4u, v.z >= 0.0);
+          }
+          tile_idx += face;
+        }
+        let tile_count = u32(local_shadows.info.x + 0.5);
+        if (tile_idx < tile_count && tile_idx < 64u) {
+          let tile = local_shadows.tiles[tile_idx];
+          let world_bias = max(gl.spot_outer.z, 1.5 * dist * 2.0 * local_shadows.info.w);
+          let clip = tile.clip_from_world * vec4f(world_pos + n * world_bias, 1.0);
+          if (clip.w > 0.0) {
+            let ndc = clip.xyz / clip.w;
+            let tile_uv = ndc.xy * vec2f(0.5, -0.5) + 0.5;
+            if (all(tile_uv >= vec2f(0.0)) && all(tile_uv <= vec2f(1.0)) && ndc.z > 0.0 && ndc.z <= 1.0) {
+              let half_texel = 0.5 * local_shadows.info.y;
+              let rect = tile.atlas_rect;
+              let uv = clamp(rect.xy + tile_uv * rect.zw, rect.xy + half_texel, rect.xy + rect.zw - half_texel);
+              shadow = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, 1, ndc.z);
+            }
+          }
+        }
+      }
+    }
+  }
+  return LightSample(dir, gl.color_inner.rgb * atten, shadow, kind);
 }
 
 fn dynamic_light_count() -> u32 {
@@ -303,9 +354,9 @@ fn neutral_lit(
   var lit = indirect(s, v) + direct(s, sun, v);
   let count = dynamic_light_count();
   for (var li = 0u; li < count; li++) {
-    let dl = eval_dynamic_light(li, input.position);
+    let dl = eval_dynamic_light(li, input.position, n);
     let ndl = saturate(dot(n, dl.direction));
-    lit += (s.albedo / 3.14159265) * dl.color * ndl;
+    lit += (s.albedo / 3.14159265) * dl.color * ndl * dl.shadow;
   }
   return lit;
 }
@@ -313,12 +364,23 @@ fn neutral_lit(
     }
 
     private const string ShadowEntryWesl = """
-import icicle_draw::{view, vertex, surface_input, Varyings};
+import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, Varyings};
+import icicle_geometry::{cluster_lod, page_is_resident, no_page_base};
+import icicle_instance_pool::instance_deformed;
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
 """ + AlphaTest + """
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  let entry = visible[first_visible() + i];
+  let inst = instances[entry.x];
+  if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
+    let local_page = cluster_lod(entry.y).packed_pages & 0xffffu;
+    if (!page_is_resident(inst.page_base + local_page)) {
+      var empty: Varyings;
+      return empty;
+    }
+  }
   return vertex(v, i, view.light_clip_from_world);
 }
 
@@ -388,6 +450,83 @@ struct Outline {
 }
 """;
 
+    private const string TransparentImportsWesl = """
+import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, sun_shadow, Varyings};
+import icicle_draw::lightmap::apply_instance_lightmap;
+import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
+import icicle_geometry::{cluster_lod, page_is_resident, no_page_base};
+import icicle_instance_pool::instance_deformed;
+import icicle_material_table::header;
+import icicle::shading::{SurfaceInput, LightSample, light_directional};
+import icicle::gi::{set_hemisphere, set_gi_context, set_env, lightmap_has_direct};
+""";
+
+    private const string TransparentBodyWesl = Shade + """
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  let entry = visible[first_visible() + i];
+  let inst = instances[entry.x];
+  if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
+    let local_page = cluster_lod(entry.y).packed_pages & 0xffffu;
+    if (!page_is_resident(inst.page_base + local_page)) {
+      var empty: Varyings;
+      return empty;
+    }
+  }
+  return vertex(v, i, view.clip_from_world);
+}
+
+fn shade_transparent(in: Varyings, front: bool) -> vec4f {
+  let input = surface_input(in, front);
+  let h = header(in.material);
+  let s = model::surface(params::load(h.params), input);
+  let v = normalize(view.camera.xyz - in.world);
+  let mode = view.mode.x;
+  var c: vec4f;
+  if (mode == mode_unlit) {
+    set_hemisphere(vec3f(1.0), vec3f(1.0));
+    c = model::resolve(s, model::indirect(s, v), v);
+  } else if (mode == mode_lighting) {
+    let lit = neutral_lit(
+      input,
+      v,
+      view.sky.rgb,
+      view.ground.rgb,
+      view.sun_direction.xyz,
+      view.sun_color.rgb,
+      sun_shadow(input.position, input.normal),
+    );
+    let a = saturate(model::resolve(s, vec3f(0.0), v).a);
+    return vec4f(max(lit * a, vec3f(0.0)), select(a, 0.0, h.additive));
+  } else {
+    c = model::resolve(s, shade(s, input, v), v);
+  }
+  let a = saturate(c.a);
+  let rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
+  return vec4f(max(rgb, vec3f(0.0)), select(a, 0.0, h.additive));
+}
+
+struct TransparentReactiveOut {
+  @location(0) color: vec4f,
+  @location(1) reactive: vec4f,
+}
+
+@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let c = shade_transparent(in, front);
+  if (all(c == vec4f(0.0))) { discard; }
+  return c;
+}
+
+@fragment fn fs_reactive(in: Varyings, @builtin(front_facing) front: bool) -> TransparentReactiveOut {
+  let c = shade_transparent(in, front);
+  if (all(c == vec4f(0.0))) { discard; }
+  let h = header(in.material);
+  let luma = dot(max(c.rgb, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+  let reactive = select(saturate(c.a * 0.9 + min(luma, 1.0) * 0.6), 1.0, h.reactive);
+  return TransparentReactiveOut(c, vec4f(reactive, 0.0, 0.0, 1.0));
+}
+""";
+
     public static ShaderLibrary BuildLibrary(IEnumerable<ShadingModelDefinition> models)
     {
         var modules = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -402,6 +541,8 @@ struct Outline {
             modules[$"./shadow/{id}.wesl"] = ModelEntry(model, ShadowEntryWesl);
             if (model.HasFunction("outline_extent") && model.HasFunction("outline_color"))
                 modules[$"./outline/{id}.wesl"] = ModelEntry(model, OutlineEntryWesl);
+            var premul = string.Equals(model.Id, BuiltInShadingModels.Pbr.Id, StringComparison.Ordinal) ? "true" : "false";
+            modules[$"./transparent/{id}.wesl"] = ModelEntry(model, $"{TransparentImportsWesl}const model_resolve_premultiplied = {premul};\n{TransparentBodyWesl}");
         }
         return ShaderLibrary.GetOrAdd("icicle_draw", modules);
     }

@@ -100,7 +100,8 @@ public sealed class CliProjectSession : IProjectSession
             VfxGraph: new ProjectFileLayoutStore(new ProjectEditorFile(root, "vfx-graph.toml")),
             Assets: new ProjectFileLayoutStore(new ProjectEditorFile(root, "assets.toml")),
             Recovery: new ProjectFileRecoveryStore(new ProjectEditorFile(root, "recovery.json")),
-            CodeDir: codeDir);
+            CodeDir: codeDir,
+            AnimGraph: new ProjectFileLayoutStore(new ProjectEditorFile(root, "anim-graph.toml")));
     }
 
     /// <summary>Returns a read-only <c>hierarchy.toml</c> store so headless shots never write into a Project.</summary>

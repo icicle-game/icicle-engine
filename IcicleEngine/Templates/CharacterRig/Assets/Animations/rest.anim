@@ -1,0 +1,28 @@
+id = "cr5a1b2c6g"
+duration = 1.0
+
+[targetPaths]
+"283537426" = "UpperBody/Head"
+"476844732" = "UpperBody/ArmL_Lower"
+"2082503393" = "UpperBody/ArmL_Upper"
+
+[[channels]]
+target = 2082503393
+path = "rotation"
+interpolation = "linear"
+times = [0.0, 1.0]
+values = [0.0, 0.0, 0.5, 0.866025, 0.0, 0.0, 0.5, 0.866025]
+
+[[channels]]
+target = 476844732
+path = "rotation"
+interpolation = "linear"
+times = [0.0, 1.0]
+values = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+[[channels]]
+target = 283537426
+path = "rotation"
+interpolation = "linear"
+times = [0.0, 1.0]
+values = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]

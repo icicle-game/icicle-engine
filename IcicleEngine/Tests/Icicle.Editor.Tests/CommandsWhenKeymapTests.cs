@@ -112,9 +112,9 @@ public sealed class CommandsWhenKeymapTests
     }
 
     [Fact]
-    public void DefaultKeymapHas92ValidCanonicalBindingsAndExpectedRepeats()
+    public void DefaultKeymapHas95ValidCanonicalBindingsAndExpectedRepeats()
     {
-        Assert.Equal(92, Keymap.DefaultBindings.Count);
+        Assert.Equal(95, Keymap.DefaultBindings.Count);
         foreach (var (id, binding) in Keymap.DefaultBindings)
         {
             Assert.True(EditorCommandRegistry.IsValidCommandId(id), $"Invalid command id {id}");
@@ -211,10 +211,11 @@ public sealed class CommandsWhenKeymapTests
     [Fact]
     public async Task CommandRegistryValidatesNamespacesOutcomesWhenVisibilityAndNonBlockingAsk()
     {
-        Assert.Equal(28, EditorCommandRegistry.Namespaces.Count);
-        Assert.Equal(17, EditorCommandRegistry.Categories.Length);
+        Assert.Equal(29, EditorCommandRegistry.Namespaces.Count);
+        Assert.Equal(18, EditorCommandRegistry.Categories.Length);
         Assert.Equal("help", EditorCommandRegistry.Namespaces["help"]);
         Assert.Equal("vfx-graph", EditorCommandRegistry.GetCategory("vfx.open"));
+        Assert.Equal("anim-graph", EditorCommandRegistry.GetCategory("animgraph.open"));
         Assert.Null(EditorCommandRegistry.GetCategory("unknown.op"));
 
         var services = new FakeServices();

@@ -82,7 +82,9 @@ fn cascade_shadow(
         bool skipShadow = false,
         uint envTextureHandle = 0u,
         float envMaxMip = 0f,
-        float envIntensity = 0f)
+        float envIntensity = 0f,
+        float envRotCos = 1f,
+        float envRotSin = 0f)
     {
         var bytes = new byte[Bytes];
         var f32 = MemoryMarshal.Cast<byte, float>(bytes);
@@ -134,8 +136,8 @@ fn cascade_shadow(
 
         f32[80] = envMaxMip;
         f32[81] = envIntensity;
-        f32[82] = 0f;
-        f32[83] = 0f;
+        f32[82] = envRotCos;
+        f32[83] = envRotSin;
 
         return bytes;
     }

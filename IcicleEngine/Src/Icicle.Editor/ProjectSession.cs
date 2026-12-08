@@ -22,7 +22,8 @@ public sealed record OpenedProject(
     ILayoutStore? VfxGraph = null,
     ILayoutStore? Assets = null,
     IRecoveryStore? Recovery = null,
-    string? CodeDir = null);
+    string? CodeDir = null,
+    ILayoutStore? AnimGraph = null);
 
 /// <summary>Parameters for creating a new project from <see cref="Template"/> at <c>&lt;Location&gt;/&lt;Name&gt;</c>.</summary>
 public sealed record NewProject(string Template, string Name, string Location);
@@ -161,6 +162,8 @@ public sealed class ProjectController
             ["virtual-geometry"] = ("templateVirtualGeometry", "templateHintVirtualGeometry"),
             ["realtime-gi"] = ("templateRealtimeGi", "templateHintRealtimeGi"),
             ["particles"] = ("templateParticles", "templateHintParticles"),
+            ["glass-and-shadows"] = ("templateGlassAndShadows", "templateHintGlassAndShadows"),
+            ["pbr-env-probes"] = ("templatePbrEnvProbes", "templateHintPbrEnvProbes"),
             ["showcase"] = ("templateShowcase", "templateHintShowcase"),
             ["crowd"] = ("templateCrowd", "templateHintCrowd"),
             ["orrery"] = ("templateOrrery", "templateHintOrrery"),
@@ -168,6 +171,8 @@ public sealed class ProjectController
             ["physics-pile"] = ("templatePhysicsPile", "templateHintPhysicsPile"),
             ["hello"] = ("templateHello", "templateHintHello"),
             ["ui-upscale"] = ("templateUiUpscale", "templateHintUiUpscale"),
+            ["world-streaming"] = ("templateWorldStreaming", "templateHintWorldStreaming"),
+            ["character-rig"] = ("templateCharacterRig", "templateHintCharacterRig"),
             ["stress-ecs-geometry"] = ("templateStressEcsGeometry", "templateHintStressEcsGeometry"),
             ["stress-particles"] = ("templateStressParticles", "templateHintStressParticles"),
             ["stress-physics"] = ("templateStressPhysics", "templateHintStressPhysics"),

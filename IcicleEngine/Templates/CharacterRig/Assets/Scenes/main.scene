@@ -1,0 +1,826 @@
+id = "cr8s1t2v3w"
+format = "icicle.scene@1"
+
+[components]
+"icicle.AnimationController" = 1
+"icicle.AnimationPlayer" = 1
+"icicle.AnimationTarget" = 1
+"icicle.Camera" = 1
+"icicle.ChildOf" = 1
+"icicle.Collider" = 1
+"icicle.FabrikIk" = 1
+"icicle.FootIk" = 1
+"icicle.MeshRenderer" = 1
+"icicle.Projection" = 1
+"icicle.RigidBody" = 1
+"icicle.Transform" = 1
+"icicle.TwoBoneIk" = 1
+"rig.EventStats" = 1
+"rig.IkMetrics" = 1
+"rig.IkRigRefs" = 1
+"rig.OrbitTarget" = 1
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.13, 0.17, 0.26, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.72
+near = 0.1
+far = 80.0
+
+[entities.components."icicle.Transform"]
+translation = [0.45, 1.85, 4.4]
+rotation = [-0.078299, 0.05078, 0.003994, 0.995628]
+
+[[entities]]
+id = "stage_floor"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [4.0, 0.1, 4.0]
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c3d"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.1, 0.0]
+scale = [8.0, 0.2, 8.0]
+
+[[entities]]
+id = "step_left"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.5, 0.05, 1.2]
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c4e"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [-0.55, 0.05, 0.0]
+scale = [1.0, 0.1, 2.4]
+
+[[entities]]
+id = "step_right"
+
+[entities.components."icicle.Collider"]
+shape = "box"
+halfExtents = [0.5, 0.175, 1.2]
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c5f"
+
+[entities.components."icicle.RigidBody"]
+kind = "static"
+
+[entities.components."icicle.Transform"]
+translation = [0.55, 0.175, 0.0]
+scale = [1.0, 0.35, 2.4]
+
+[[entities]]
+id = "character"
+
+[entities.components."icicle.AnimationController"]
+graph = "icicle.animationGraph:cr6g1h2j3k"
+
+[entities.components."icicle.AnimationPlayer"]
+
+[entities.components."icicle.Transform"]
+
+[entities.components."rig.EventStats"]
+
+[entities.components."rig.IkMetrics"]
+
+[entities.components."rig.IkRigRefs"]
+hand = "arm_r_hand"
+handTarget = "reach_orb"
+tailTip = "tail_tip"
+tailTarget = "fabrik_beacon"
+leftFoot = "leg_l_foot"
+rightFoot = "leg_r_foot"
+
+[[entities]]
+id = "hips"
+
+[entities.components."icicle.AnimationTarget"]
+id = 3537553655
+
+[entities.components."icicle.ChildOf"]
+parent = "character"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.05, 0.0]
+
+[[entities]]
+id = "hips_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "hips"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c6g"
+
+[entities.components."icicle.Transform"]
+scale = [0.50, 0.18, 0.28]
+
+[[entities]]
+id = "spine"
+
+[entities.components."icicle.AnimationTarget"]
+id = 3220306567
+
+[entities.components."icicle.ChildOf"]
+parent = "hips"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.22, 0.0]
+
+[[entities]]
+id = "spine_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "spine"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c6g"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.04, 0.0]
+scale = [0.42, 0.30, 0.26]
+
+[[entities]]
+id = "chest"
+
+[entities.components."icicle.AnimationTarget"]
+id = 1912725493
+
+[entities.components."icicle.ChildOf"]
+parent = "spine"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.28, 0.0]
+
+[[entities]]
+id = "chest_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "chest"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c6g"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.06, 0.0]
+scale = [0.54, 0.30, 0.30]
+
+[[entities]]
+id = "head"
+
+[entities.components."icicle.AnimationTarget"]
+id = 283537426
+
+[entities.components."icicle.ChildOf"]
+parent = "chest"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.34, 0.0]
+
+[[entities]]
+id = "head_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "head"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c9k"
+
+[entities.components."icicle.Transform"]
+scale = [0.34, 0.36, 0.34]
+
+[[entities]]
+id = "arm_l_upper"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2082503393
+
+[entities.components."icicle.ChildOf"]
+parent = "chest"
+
+[entities.components."icicle.Transform"]
+translation = [-0.30, 0.08, 0.0]
+
+[[entities]]
+id = "arm_l_upper_joint"
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_l_upper"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+scale = [0.14, 0.14, 0.14]
+
+[[entities]]
+id = "arm_l_upper_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_l_upper"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [-0.19, 0.0, 0.0]
+scale = [0.34, 0.11, 0.11]
+
+[[entities]]
+id = "arm_l_lower"
+
+[entities.components."icicle.AnimationTarget"]
+id = 476844732
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_l_upper"
+
+[entities.components."icicle.Transform"]
+translation = [-0.38, 0.0, 0.0]
+
+[[entities]]
+id = "arm_l_lower_joint"
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_l_lower"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+scale = [0.12, 0.12, 0.12]
+
+[[entities]]
+id = "arm_l_lower_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_l_lower"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [-0.18, 0.0, 0.0]
+scale = [0.32, 0.095, 0.095]
+
+[[entities]]
+id = "arm_l_hand"
+
+[entities.components."icicle.AnimationTarget"]
+id = 4025822862
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_l_lower"
+
+[entities.components."icicle.Transform"]
+translation = [-0.36, 0.0, 0.0]
+
+[[entities]]
+id = "arm_l_hand_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_l_hand"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+scale = [0.14, 0.14, 0.14]
+
+[[entities]]
+id = "arm_r_upper"
+
+[entities.components."icicle.AnimationTarget"]
+id = 620119671
+
+[entities.components."icicle.ChildOf"]
+parent = "chest"
+
+[entities.components."icicle.Transform"]
+translation = [0.30, 0.08, 0.0]
+
+[[entities]]
+id = "arm_r_upper_joint"
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_r_upper"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+scale = [0.14, 0.14, 0.14]
+
+[[entities]]
+id = "arm_r_upper_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_r_upper"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.19, 0.0, 0.0]
+scale = [0.34, 0.11, 0.11]
+
+[[entities]]
+id = "arm_r_lower"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2030740458
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_r_upper"
+
+[entities.components."icicle.Transform"]
+translation = [0.38, 0.0, 0.0]
+
+[[entities]]
+id = "arm_r_lower_joint"
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_r_lower"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+scale = [0.12, 0.12, 0.12]
+
+[[entities]]
+id = "arm_r_lower_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_r_lower"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.18, 0.0, 0.0]
+scale = [0.32, 0.095, 0.095]
+
+[[entities]]
+id = "arm_r_hand"
+
+[entities.components."icicle.AnimationTarget"]
+id = 557481264
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_r_lower"
+
+[entities.components."icicle.Transform"]
+translation = [0.36, 0.0, 0.0]
+
+[[entities]]
+id = "arm_r_hand_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "arm_r_hand"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+scale = [0.14, 0.14, 0.14]
+
+[[entities]]
+id = "leg_l_thigh"
+
+[entities.components."icicle.AnimationTarget"]
+id = 173357292
+
+[entities.components."icicle.ChildOf"]
+parent = "hips"
+
+[entities.components."icicle.Transform"]
+translation = [-0.22, -0.05, 0.0]
+
+[[entities]]
+id = "leg_l_thigh_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_l_thigh"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.24, 0.0]
+scale = [0.14, 0.44, 0.14]
+
+[[entities]]
+id = "leg_l_shin"
+
+[entities.components."icicle.AnimationTarget"]
+id = 2944292732
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_l_thigh"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.48, 0.0]
+
+[[entities]]
+id = "leg_l_knee_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_l_shin"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+scale = [0.14, 0.14, 0.14]
+
+[[entities]]
+id = "leg_l_shin_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_l_shin"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.24, 0.0]
+scale = [0.12, 0.44, 0.12]
+
+[[entities]]
+id = "leg_l_foot"
+
+[entities.components."icicle.AnimationTarget"]
+id = 281602552
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_l_shin"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.48, 0.0]
+
+[[entities]]
+id = "leg_l_foot_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_l_foot"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c6g"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.02, 0.06]
+scale = [0.15, 0.08, 0.26]
+
+[[entities]]
+id = "leg_r_thigh"
+
+[entities.components."icicle.AnimationTarget"]
+id = 1822097830
+
+[entities.components."icicle.ChildOf"]
+parent = "hips"
+
+[entities.components."icicle.Transform"]
+translation = [0.22, -0.05, 0.0]
+
+[[entities]]
+id = "leg_r_thigh_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_r_thigh"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.24, 0.0]
+scale = [0.14, 0.44, 0.14]
+
+[[entities]]
+id = "leg_r_shin"
+
+[entities.components."icicle.AnimationTarget"]
+id = 817213246
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_r_thigh"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.48, 0.0]
+
+[[entities]]
+id = "leg_r_knee_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_r_shin"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+scale = [0.14, 0.14, 0.14]
+
+[[entities]]
+id = "leg_r_shin_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_r_shin"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c7h"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.24, 0.0]
+scale = [0.12, 0.44, 0.12]
+
+[[entities]]
+id = "leg_r_foot"
+
+[entities.components."icicle.AnimationTarget"]
+id = 3181526790
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_r_shin"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.48, 0.0]
+
+[[entities]]
+id = "leg_r_foot_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "leg_r_foot"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2c6g"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, -0.02, 0.06]
+scale = [0.15, 0.08, 0.26]
+
+[[entities]]
+id = "tail_0"
+
+[entities.components."icicle.ChildOf"]
+parent = "chest"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.18, -0.22]
+
+[[entities]]
+id = "tail_0_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "tail_0"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2d2p"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.14, 0.0]
+scale = [0.075, 0.26, 0.075]
+
+[[entities]]
+id = "tail_1"
+
+[entities.components."icicle.ChildOf"]
+parent = "tail_0"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.28, 0.0]
+
+[[entities]]
+id = "tail_1_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "tail_1"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2d2p"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.13, 0.0]
+scale = [0.068, 0.24, 0.068]
+
+[[entities]]
+id = "tail_2"
+
+[entities.components."icicle.ChildOf"]
+parent = "tail_1"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.26, 0.0]
+
+[[entities]]
+id = "tail_2_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "tail_2"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2d2p"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.12, 0.0]
+scale = [0.062, 0.22, 0.062]
+
+[[entities]]
+id = "tail_3"
+
+[entities.components."icicle.ChildOf"]
+parent = "tail_2"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.24, 0.0]
+
+[[entities]]
+id = "tail_3_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "tail_3"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Box"
+material = "icicle.material:cr4a1b2d2p"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.11, 0.0]
+scale = [0.056, 0.20, 0.056]
+
+[[entities]]
+id = "tail_tip"
+
+[entities.components."icicle.ChildOf"]
+parent = "tail_3"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.22, 0.0]
+
+[[entities]]
+id = "tail_tip_mesh"
+
+[entities.components."icicle.ChildOf"]
+parent = "tail_tip"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2c8j"
+
+[entities.components."icicle.Transform"]
+scale = [0.11, 0.11, 0.11]
+
+[[entities]]
+id = "reach_orb"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2d0m"
+
+[entities.components."icicle.Transform"]
+translation = [0.68, 1.56, 0.36]
+scale = [0.18, 0.18, 0.18]
+
+[entities.components."rig.OrbitTarget"]
+centerX = 0.68
+centerY = 1.56
+centerZ = 0.34
+ampX = 0.08
+ampY = 0.14
+ampZ = 0.10
+freqX = 1.6
+freqY = 2.1
+freqZ = 1.3
+phase = 0.0
+
+[[entities]]
+id = "fabrik_beacon"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:cr3p8q2v6n#mesh/Sphere"
+material = "icicle.material:cr4a1b2d1n"
+
+[entities.components."icicle.Transform"]
+translation = [-0.46, 2.25, -0.32]
+scale = [0.18, 0.18, 0.18]
+
+[entities.components."rig.OrbitTarget"]
+centerX = -0.44
+centerY = 2.22
+centerZ = -0.30
+ampX = 0.16
+ampY = 0.14
+ampZ = 0.14
+freqX = 1.4
+freqY = 1.8
+freqZ = 1.2
+phase = 1.1
+
+[[entities]]
+id = "arm_ik_right"
+
+[entities.components."icicle.TwoBoneIk"]
+rootJoint = "arm_r_upper"
+midJoint = "arm_r_lower"
+endJoint = "arm_r_hand"
+targetEntity = "reach_orb"
+polePos = [0.65, 1.1, -0.8]
+weight = 1.0
+enabled = true
+
+[[entities]]
+id = "tail_ik"
+
+[entities.components."icicle.FabrikIk"]
+endJoint = "tail_tip"
+chainLength = 4
+targetEntity = "fabrik_beacon"
+iterations = 18
+tolerance = 0.0005
+weight = 1.0
+enabled = true
+
+[[entities]]
+id = "foot_ik_left"
+
+[entities.components."icicle.FootIk"]
+rayOriginOffset = 0.75
+rayDistance = 1.5
+footHeightOffset = 0.05
+layerMask = 4294967295
+maxWeight = 1.0
+enabled = true
+
+[entities.components."icicle.TwoBoneIk"]
+rootJoint = "leg_l_thigh"
+midJoint = "leg_l_shin"
+endJoint = "leg_l_foot"
+polePos = [-0.22, 0.55, 1.5]
+weight = 1.0
+enabled = true
+
+[[entities]]
+id = "foot_ik_right"
+
+[entities.components."icicle.FootIk"]
+rayOriginOffset = 0.75
+rayDistance = 1.5
+footHeightOffset = 0.05
+layerMask = 4294967295
+maxWeight = 1.0
+enabled = true
+
+[entities.components."icicle.TwoBoneIk"]
+rootJoint = "leg_r_thigh"
+midJoint = "leg_r_shin"
+endJoint = "leg_r_foot"
+polePos = [0.22, 0.55, 1.5]
+weight = 1.0
+enabled = true

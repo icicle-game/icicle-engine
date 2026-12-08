@@ -14,7 +14,7 @@ public enum PanelHome
     Center,
 }
 
-/// <summary>Canonical string identifiers for all 11 built-in Editor panels.</summary>
+/// <summary>Canonical string identifiers for all 12 built-in Editor panels.</summary>
 public static class PanelIds
 {
     public const string Hierarchy = "hierarchy";
@@ -24,6 +24,7 @@ public static class PanelIds
     public const string Assets = "assets";
     public const string Console = "console";
     public const string Timeline = "timeline";
+    public const string AnimGraph = "anim-graph";
     public const string VfxGraph = "vfx-graph";
     public const string Profiler = "profiler";
     public const string ThemeEditor = "theme-editor";
@@ -49,7 +50,7 @@ public sealed record PanelSpec(
     }
 }
 
-/// <summary>Catalog of all 11 Editor panels in shortcut order.</summary>
+/// <summary>Catalog of all 12 Editor panels in shortcut order.</summary>
 public static class PanelCatalog
 {
     /// <summary>App id edited by the Editor.</summary>
@@ -64,6 +65,7 @@ public static class PanelCatalog
         new(PanelIds.Assets, "assets", IconName.Folder, PanelHome.Bottom, Closable: true, MinWidth: 320, MinHeight: 120),
         new(PanelIds.Console, "console", IconName.Console, PanelHome.Bottom, Closable: true, MinWidth: 280, MinHeight: 100),
         new(PanelIds.Timeline, "timeline", IconName.Animation, PanelHome.Bottom, Closable: true, MinWidth: 480, MinHeight: 140),
+        new(PanelIds.AnimGraph, "animGraph", IconName.Animation, PanelHome.Bottom, Closable: true, MinWidth: 480, MinHeight: 240, FollowsPlay: true),
         new(PanelIds.VfxGraph, "vfxGraph", IconName.Vfx, PanelHome.Bottom, Closable: true, MinWidth: 480, MinHeight: 240),
         new(PanelIds.Profiler, "profiler", IconName.Profiler, PanelHome.Bottom, Closable: true, MinWidth: 360, MinHeight: 140, FollowsPlay: true),
         new(PanelIds.ThemeEditor, "themeEditor", IconName.ThemeEditor, PanelHome.Right, Closable: true, MinWidth: 300, MinHeight: 240),

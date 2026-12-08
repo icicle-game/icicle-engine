@@ -319,6 +319,9 @@ public static partial class Keymap
         d["vfx.add-node"] = new(["Tab"], When: Panel("vfx-graph"));
         d["vfx.delete"] = new(["Delete"], When: Panel("vfx-graph"));
         d["vfx.frame-all"] = new(["F"], When: Panel("vfx-graph"));
+        d["animgraph.add-state"] = new(["Tab"], When: Panel("anim-graph"));
+        d["animgraph.delete"] = new(["Delete"], When: Panel("anim-graph"));
+        d["animgraph.frame-all"] = new(["F"], When: Panel("anim-graph"));
 
         return d.ToFrozenDictionary(StringComparer.Ordinal);
     }

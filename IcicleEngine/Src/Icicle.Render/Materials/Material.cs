@@ -9,6 +9,7 @@ public enum AlphaMode
 {
     Opaque,
     Mask,
+    Blend,
 }
 
 public static class AlphaModeExtensions
@@ -17,6 +18,7 @@ public static class AlphaModeExtensions
     {
         AlphaMode.Opaque => "opaque",
         AlphaMode.Mask => "mask",
+        AlphaMode.Blend => "blend",
         _ => throw new ArgumentOutOfRangeException(nameof(mode)),
     };
 
@@ -24,6 +26,7 @@ public static class AlphaModeExtensions
     {
         "opaque" => AlphaMode.Opaque,
         "mask" => AlphaMode.Mask,
+        "blend" => AlphaMode.Blend,
         _ => throw new ArgumentOutOfRangeException(nameof(value), $"Unknown alphaMode \"{value}\"."),
     };
 }
@@ -130,7 +133,7 @@ public static partial class MaterialCodec
             switchProps[sw] = new JsonObject { ["type"] = "boolean", ["default"] = false };
 
         var alphaModes = model.HasFunction("coverage")
-            ? new JsonArray("opaque", "mask")
+            ? new JsonArray("opaque", "mask", "blend")
             : new JsonArray("opaque");
         var id = $"{model.Id}@{model.Version}";
         var migrates = new JsonArray();

@@ -343,6 +343,21 @@ public sealed record EditorVfxState(string? Path, ImmutableArray<string> Nodes)
     };
 }
 
+public sealed record EditorAnimGraphState(
+    string? Path,
+    int ActiveLayer,
+    ImmutableArray<string> States,
+    int SelectedTransition)
+{
+    public JsonObject ToJson() => new()
+    {
+        ["path"] = Path,
+        ["activeLayer"] = ActiveLayer,
+        ["states"] = JsonUtil.StringArray(States),
+        ["selectedTransition"] = SelectedTransition,
+    };
+}
+
 public sealed record EditorAssetsState(string Folder, string View, string Sort)
 {
     public JsonObject ToJson() => new()
@@ -393,7 +408,8 @@ public sealed record EditorState(
     EditorTimelineState Timeline,
     EditorVfxState Vfx,
     EditorAssetsState Assets,
-    EditorGameViewState GameView)
+    EditorGameViewState GameView,
+    EditorAnimGraphState? AnimGraph = null)
 {
     public JsonObject ToJson()
     {
@@ -450,6 +466,7 @@ public sealed record EditorState(
             ["profiler"] = Profiler.ToJson(),
             ["timeline"] = Timeline.ToJson(),
             ["vfx"] = Vfx.ToJson(),
+            ["animGraph"] = AnimGraph?.ToJson(),
             ["assets"] = Assets.ToJson(),
             ["gameView"] = GameView.ToJson(),
         };

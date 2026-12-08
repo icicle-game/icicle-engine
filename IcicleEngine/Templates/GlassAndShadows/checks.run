@@ -1,0 +1,140 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 10
+call = "render.lighting_info"
+
+[steps.expect]
+lightCount = 2
+
+[[steps]]
+frame = 10
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.forwardPlus" }]
+passes = [
+  { id = "camera-0/icicle.view", culled = { "$null" = true } },
+  { id = "camera-0/icicle.cullUniforms", culled = { "$null" = true } },
+  { id = "camera-0/cull_instances", culled = { "$null" = true } },
+  { id = "camera-0/cull_pass1", culled = { "$null" = true } },
+  { id = "camera-0/shadow", culled = { "$null" = true } },
+  { id = "camera-0/icicle.localShadows", culled = { "$null" = true } },
+  { id = "camera-0/icicle.localShadowViews", culled = { "$null" = true } },
+  { id = "camera-0/icicle.localShadowVisible", culled = { "$null" = true } },
+  { id = "camera-0/localShadow", culled = { "$null" = true }, draws = 7, drawBuckets = { "icicle.shadow/icicle.positionOnly/opaque" = 7 } },
+  { id = "camera-0/prepass", culled = { "$null" = true } },
+  { id = "camera-0/hzb_mid", culled = { "$null" = true } },
+  { id = "camera-0/cull_prep2", culled = { "$null" = true } },
+  { id = "camera-0/cull_pass2", culled = { "$null" = true } },
+  { id = "camera-0/prepass_pass2", culled = { "$null" = true } },
+  { id = "camera-0/hzb_final", culled = { "$null" = true } },
+  { id = "camera-0/opaque", culled = { "$null" = true }, draws = 1, drawBuckets = { "icicle.opaque/icicle.pbr/opaque" = 1 } },
+  { id = "camera-0/outline", culled = { "$null" = true } },
+  { id = "camera-0/icicle.sky.uniforms", culled = { "$null" = true } },
+  { id = "camera-0/sky", culled = { "$null" = true } },
+  { id = "camera-0/icicle.transparentVisible", culled = { "$null" = true } },
+  { id = "camera-0/transparent", culled = { "$null" = true }, draws = 2, drawBuckets = { "icicle.transparent/icicle.pbr/blend,doubleSided" = 1, "icicle.transparent/icicle.unlit/blend,doubleSided,additive" = 1 } },
+  { id = "camera-0/icicle.bloom.params", culled = { "$null" = true } },
+  { id = "camera-0/bloom_prefilter", culled = { "$null" = true } },
+  { id = "camera-0/bloom_down_1", culled = { "$null" = true } },
+  { id = "camera-0/bloom_down_2", culled = { "$null" = true } },
+  { id = "camera-0/bloom_down_3", culled = { "$null" = true } },
+  { id = "camera-0/bloom_up_2", culled = { "$null" = true } },
+  { id = "camera-0/bloom_up_1", culled = { "$null" = true } },
+  { id = "camera-0/bloom_up_0", culled = { "$null" = true } },
+  { id = "camera-0/icicle.post.uniforms", culled = { "$null" = true } },
+  { id = "camera-0/composite", culled = { "$null" = true } },
+]
+
+[[steps]]
+frame = 10
+call = "render.screenshot"
+
+[steps.params]
+name = "glass-forward-plus"
+
+[steps.expect]
+likelyBlank = false
+meanColor = [{ "$gte" = 40 }, { "$gte" = 40 }, { "$gte" = 40 }, 255]
+
+[[steps]]
+frame = 12
+call = "world.mutate_components"
+
+[steps.params]
+entity = "camera"
+components = { "icicle.Camera" = { path = "icicle.visibilityBuffer", clearColor = [0.04, 0.05, 0.08, 1.0] } }
+
+[[steps]]
+frame = 14
+call = "render.ready"
+
+[[steps]]
+frame = 18
+call = "render.graph_snapshot"
+
+[steps.expect]
+views = [{ path = "icicle.visibilityBuffer" }]
+passes = [
+  { id = "camera-0/icicle.view", culled = { "$null" = true } },
+  { id = "camera-0/icicle.cullUniforms", culled = { "$null" = true } },
+  { id = "camera-0/cull_instances", culled = { "$null" = true } },
+  { id = "camera-0/cull_pass1", culled = { "$null" = true } },
+  { id = "camera-0/visShadow", culled = { "$null" = true } },
+  { id = "camera-0/icicle.localShadows", culled = { "$null" = true } },
+  { id = "camera-0/icicle.localShadowViews", culled = { "$null" = true } },
+  { id = "camera-0/icicle.localShadowVisible", culled = { "$null" = true } },
+  { id = "camera-0/visLocalShadow", culled = { "$null" = true }, draws = 7, drawBuckets = { "icicle.shadow/icicle.positionOnly/opaque" = 7 } },
+  { id = "camera-0/visRaster", culled = { "$null" = true } },
+  { id = "camera-0/hzb_mid", culled = { "$null" = true } },
+  { id = "camera-0/cull_prep2", culled = { "$null" = true } },
+  { id = "camera-0/cull_pass2", culled = { "$null" = true } },
+  { id = "camera-0/visRaster_pass2", culled = { "$null" = true } },
+  { id = "camera-0/hzb_final", culled = { "$null" = true } },
+  { id = "camera-0/icicle.visResolveBins", culled = { "$null" = true } },
+  { id = "camera-0/visClear", culled = { "$null" = true } },
+  { id = "camera-0/visClassify", culled = { "$null" = true } },
+  { id = "camera-0/visResolve", culled = { "$null" = true } },
+  { id = "camera-0/visOutline", culled = { "$null" = true } },
+  { id = "camera-0/icicle.sky.uniforms", culled = { "$null" = true } },
+  { id = "camera-0/sky", culled = { "$null" = true } },
+  { id = "camera-0/icicle.transparentVisible", culled = { "$null" = true } },
+  { id = "camera-0/visTransparent", culled = { "$null" = true }, draws = 2, drawBuckets = { "icicle.transparent/icicle.pbr/blend,doubleSided" = 1, "icicle.transparent/icicle.unlit/blend,doubleSided,additive" = 1 } },
+  { id = "camera-0/icicle.bloom.params", culled = { "$null" = true } },
+  { id = "camera-0/bloom_prefilter", culled = { "$null" = true } },
+  { id = "camera-0/bloom_down_1", culled = { "$null" = true } },
+  { id = "camera-0/bloom_down_2", culled = { "$null" = true } },
+  { id = "camera-0/bloom_down_3", culled = { "$null" = true } },
+  { id = "camera-0/bloom_up_2", culled = { "$null" = true } },
+  { id = "camera-0/bloom_up_1", culled = { "$null" = true } },
+  { id = "camera-0/bloom_up_0", culled = { "$null" = true } },
+  { id = "camera-0/icicle.post.uniforms", culled = { "$null" = true } },
+  { id = "camera-0/composite", culled = { "$null" = true } },
+]
+
+[[steps]]
+frame = 18
+call = "render.screenshot"
+
+[steps.params]
+name = "glass-visibility-buffer"
+
+[steps.expect]
+likelyBlank = false
+meanColor = [{ "$gte" = 40 }, { "$gte" = 40 }, { "$gte" = 40 }, 255]
+
+[[steps]]
+frame = 20
+call = "world.get_components"
+
+[steps.params]
+entity = "sweeping-spot"
+components = ["icicle.Transform"]
+
+[steps.expect.components."icicle.Transform"]
+translation = [{ "$gte" = 2.0 }, { "$approx" = [3.6, 0.01] }, { "$lte" = 2.5 }]

@@ -1035,4 +1035,149 @@ public sealed class LlvmpipeNativeGpuTests(ITestOutputHelper output)
         });
         Assert.Equal(adapter.Limits.MaxBindGroups, dev.Limits.MaxBindGroups);
     }
+
+    private sealed class ActionViewFeature(string id, Action<IGraphBuilder, ViewContext> setup) : IViewFeature
+    {
+        public string Id => id;
+        public IReadOnlyList<string>? Before => null;
+        public IReadOnlyList<string>? After => null;
+        public void Setup(IGraphBuilder graph, ViewContext view) => setup(graph, view);
+    }
+
+    [Fact]
+    public async Task LlvmpipeRenderGraphMultiLayerDepthClearsAndBindsIndependentLayers()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        var device = session.Device;
+
+        const string depthWgsl = """
+            @group(0) @binding(0) var<uniform> zval: vec4f;
+            @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+              let p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+              return vec4f(p[i], zval.x, 1.0);
+            }
+            @fragment fn fs() {}
+            """;
+        const string sampleWgsl = """
+            @group(0) @binding(0) var depth_arr: texture_depth_2d_array;
+            @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+              let p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+              return vec4f(p[i], 0.0, 1.0);
+            }
+            @fragment fn fs() -> @location(0) vec4f {
+              let d0 = textureLoad(depth_arr, vec2i(4, 4), 0, 0);
+              let d1 = textureLoad(depth_arr, vec2i(4, 4), 1, 0);
+              return vec4f(d0, d1, 0.0, 1.0);
+            }
+            """;
+
+        using var depthMod = device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "depth-layer", Code = depthWgsl });
+        using var depthPipe = await device.CreateRenderPipelineAsync(new GpuRenderPipelineDescriptor
+        {
+            Label = "depth-layer-pipe",
+            Vertex = new GpuVertexState { Module = depthMod, EntryPoint = "vs" },
+            Fragment = new GpuFragmentState { Module = depthMod, EntryPoint = "fs", Targets = [] },
+            DepthStencil = new GpuDepthStencilState
+            {
+                Format = GpuTextureFormat.Depth32Float,
+                DepthWriteEnabled = true,
+                DepthCompare = GpuCompareFunction.Greater,
+            },
+        });
+        using var sampleMod = device.CreateShaderModule(new GpuShaderModuleDescriptor { Label = "sample-arr", Code = sampleWgsl });
+        using var samplePipe = await device.CreateRenderPipelineAsync(new GpuRenderPipelineDescriptor
+        {
+            Label = "sample-arr-pipe",
+            Vertex = new GpuVertexState { Module = sampleMod, EntryPoint = "vs" },
+            Fragment = new GpuFragmentState
+            {
+                Module = sampleMod,
+                EntryPoint = "fs",
+                Targets = [new GpuColorTargetState { Format = GpuTextureFormat.Rgba8Unorm }],
+            },
+        });
+
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "out",
+            Size = new(8, 8),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+        });
+
+        var feature = new ActionViewFeature("multi-depth", (g, v) =>
+        {
+            var z0 = g.UploadBuffer<float>("z0", [0.75f, 0f, 0f, 0f]);
+            var z1 = g.UploadBuffer<float>("z1", [0.25f, 0f, 0f, 0f]);
+            var depthArr = g.CreateTexture("depthArr", new GraphTextureDescriptor
+            {
+                Format = GpuTextureFormat.Depth32Float,
+                Size = [8u, 8u, 2u],
+                ClearDepth = 0f,
+            });
+            g.RasterPass("write0", new RasterPassDeclaration
+            {
+                Depth = depthArr,
+                DepthArrayLayer = 0u,
+                Reads = [GraphAccess.Read(z0, GraphBufferUsage.Uniform)],
+            }, (enc, r) =>
+            {
+                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
+                {
+                    Layout = depthPipe.GetBindGroupLayout(0),
+                    Entries = [GpuBindGroupEntry.FromBuffer(0, r.Buffer(z0))],
+                }));
+                enc.SetPipeline(depthPipe);
+                enc.SetBindGroup(0, bg);
+                enc.Draw(3);
+            });
+            g.RasterPass("write1", new RasterPassDeclaration
+            {
+                Depth = depthArr,
+                DepthArrayLayer = 1u,
+                Reads = [GraphAccess.Read(z1, GraphBufferUsage.Uniform)],
+            }, (enc, r) =>
+            {
+                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
+                {
+                    Layout = depthPipe.GetBindGroupLayout(0),
+                    Entries = [GpuBindGroupEntry.FromBuffer(0, r.Buffer(z1))],
+                }));
+                enc.SetPipeline(depthPipe);
+                enc.SetBindGroup(0, bg);
+                enc.Draw(3);
+            });
+            g.RasterPass("read", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads = [GraphAccess.Read(depthArr, GraphTextureUsage.Sampled)],
+            }, (enc, r) =>
+            {
+                var view = r.TrackTransient(r.Texture(depthArr).CreateView(new GpuTextureViewDescriptor
+                {
+                    Dimension = GpuTextureViewDimension.D2Array,
+                }));
+                var bg = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor
+                {
+                    Layout = samplePipe.GetBindGroupLayout(0),
+                    Entries = [GpuBindGroupEntry.FromTextureView(0, view)],
+                }));
+                enc.SetPipeline(samplePipe);
+                enc.SetBindGroup(0, bg);
+                enc.Draw(3);
+            });
+        });
+
+        device.PushErrorScope(GpuErrorFilter.Validation);
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        graph.Render([new RenderView("v", new RenderPath("p", ["multi-depth"]), target)]);
+        var err = await device.PopErrorScopeAsync();
+        Assert.Null(err);
+
+        var px = await session.ReadTextureAsync(target);
+        // Layer 0 wrote 0.75 (~191), Layer 1 wrote 0.25 (~64).
+        Assert.InRange(px[0], 188, 194);
+        Assert.InRange(px[1], 61, 67);
+    }
 }

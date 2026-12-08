@@ -52,6 +52,7 @@ public sealed class FieldSchema
         int elementCount = 0,
         Func<int, int>? itemWordOffset = null,
         string? assetKind = null,
+        string? lazyAssetKind = null,
         string? animateMode = null,
         string[]? enumNames = null)
     {
@@ -66,6 +67,7 @@ public sealed class FieldSchema
         ElementCount = elementCount;
         _itemWordOffset = itemWordOffset;
         AssetKind = assetKind;
+        LazyAssetKind = lazyAssetKind;
         AnimateMode = animateMode;
         EnumNames = enumNames;
         Minimum = JsonSchemaValidator.TryGetDouble(json["minimum"], out var min) ? min : null;
@@ -80,12 +82,14 @@ public sealed class FieldSchema
     public FieldSchema? Element { get; }
     public int ElementCount { get; }
     public string? AssetKind { get; }
+    public string? LazyAssetKind { get; }
     public string? AnimateMode { get; }
     public IReadOnlyList<string>? EnumNames { get; }
     public double? Minimum { get; }
     public double? Maximum { get; }
     public bool IsEntity => Kind == FieldKind.Entity;
     public bool IsAsset => AssetKind is not null;
+    public bool IsLazyAsset => LazyAssetKind is not null;
     public JsonObject JsonSchema => (JsonObject)_json.DeepClone();
 
     public int ItemWordOffset(int index) =>
@@ -145,6 +149,7 @@ public sealed class FieldSchema
             ElementCount,
             _itemWordOffset,
             AssetKind,
+            LazyAssetKind,
             AnimateMode,
             EnumNames as string[]);
     }
@@ -207,12 +212,12 @@ public sealed class FieldSchema
         nextJson["items"] = nextElem.JsonSchema;
         return new FieldSchema(
             Kind, Align, Size, nextJson, _write, _read, Mask,
-            nextElem, ElementCount, _itemWordOffset, AssetKind, AnimateMode, EnumNames as string[]);
+            nextElem, ElementCount, _itemWordOffset, AssetKind, LazyAssetKind, AnimateMode, EnumNames as string[]);
     }
 
     private FieldSchema WithJson(JsonObject json, string? animateMode = null) =>
         new(Kind, Align, Size, json, _write, _read, Mask,
-            Element, ElementCount, _itemWordOffset, AssetKind, animateMode ?? AnimateMode, EnumNames as string[]);
+            Element, ElementCount, _itemWordOffset, AssetKind, LazyAssetKind, animateMode ?? AnimateMode, EnumNames as string[]);
 
     private static JsonObject WithMeta(JsonObject source, JsonObject extra)
     {
@@ -528,6 +533,65 @@ public sealed class FieldSchema
             assetKind: kind);
     }
 
+    /// <summary>
+    /// Lazy asset reference backed by <see cref="FieldKind.FixedString"/> (<see cref="IsAsset"/> is <see langword="false"/>).
+    /// Does not trigger eager scene preloading or strong <see cref="AssetReferrers"/> references, while still emitting
+    /// Asset Picker hints in JSON Schema and canonicalizing via <see cref="AssetStore.CanonicalRef"/>.
+    /// </summary>
+    public static FieldSchema LazyAssetRef(string kind, int maxBytes = 256)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(kind);
+        if (maxBytes <= 0 || (maxBytes & 3) != 0)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxBytes),
+                maxBytes,
+                $"A lazy asset reference takes a positive multiple of 4 bytes, not {maxBytes}.");
+        }
+        var wordCount = maxBytes / 4;
+        var typeArr = new JsonArray();
+        typeArr.Add((JsonNode?)JsonValue.Create("string"));
+        typeArr.Add((JsonNode?)JsonValue.Create("null"));
+        var json = new JsonObject
+        {
+            ["type"] = typeArr,
+            ["maxLength"] = maxBytes,
+            ["pattern"] = $"^({Regex.Escape(kind)}:|$)",
+            ["x-icicle"] = new JsonObject
+            {
+                ["asset"] = kind,
+                ["lazy"] = true,
+                ["maxBytes"] = maxBytes,
+            },
+        };
+        return new FieldSchema(
+            FieldKind.FixedString,
+            4,
+            maxBytes,
+            json,
+            (words, at, value) =>
+            {
+                var text = value is null
+                    ? string.Empty
+                    : value as string ?? throw new ArgumentException("Expected string.");
+                var byteLen = Encoding.UTF8.GetByteCount(text);
+                if (byteLen > maxBytes)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(value), $"\"{text}\" is longer than {maxBytes} UTF-8 bytes.");
+                }
+                var dst = System.Runtime.InteropServices.MemoryMarshal.AsBytes(words.Slice(at, wordCount));
+                dst.Clear();
+                Encoding.UTF8.GetBytes(text, dst);
+            },
+            (words, at) =>
+            {
+                var src = System.Runtime.InteropServices.MemoryMarshal.AsBytes(words.Slice(at, wordCount));
+                var nul = src.IndexOf((byte)0);
+                return Encoding.UTF8.GetString(nul < 0 ? src : src[..nul]);
+            },
+            lazyAssetKind: kind);
+    }
+
     public static FieldSchema Array(FieldSchema of, int length)
     {
         ArgumentNullException.ThrowIfNull(of);
@@ -696,6 +760,7 @@ public sealed class FieldSchema
 }
 
 internal readonly record struct HandleLeaf(int WordOffset, bool IsEntity, uint Mask0, uint Mask1);
+internal readonly record struct LazyAssetLeaf(int WordOffset, int WordCount, FieldSchema Field);
 
 public sealed record SchemaField(string Name, FieldSchema Field, int ByteOffset, int WordOffset);
 
@@ -714,6 +779,7 @@ public sealed class ComponentSchema
         _byName = new Dictionary<string, SchemaField>(fields.Length, StringComparer.Ordinal);
         uint[]? fullMask = null;
         List<HandleLeaf>? leaves = null;
+        List<LazyAssetLeaf>? lazyLeaves = null;
         var hasEntities = false;
         foreach (var f in fields)
         {
@@ -727,10 +793,11 @@ public sealed class ComponentSchema
                     fullMask[f.WordOffset + i] = m[i];
                 }
             }
-            CollectHandleLeaves(f.Field, f.WordOffset, f.Field.Mask, 0, ref leaves, ref hasEntities);
+            CollectHandleLeaves(f.Field, f.WordOffset, f.Field.Mask, 0, ref leaves, ref lazyLeaves, ref hasEntities);
         }
         FullMask = fullMask;
         HandleLeaves = leaves is null ? [] : [.. leaves];
+        LazyAssetLeaves = lazyLeaves is null ? [] : [.. lazyLeaves];
         HasEntityLeaves = hasEntities;
     }
 
@@ -740,6 +807,7 @@ public sealed class ComponentSchema
         uint[]? outerMask,
         int maskOffset,
         ref List<HandleLeaf>? leaves,
+        ref List<LazyAssetLeaf>? lazyLeaves,
         ref bool hasEntities)
     {
         if (field.IsEntity)
@@ -758,12 +826,18 @@ public sealed class ComponentSchema
             leaves.Add(new HandleLeaf(baseWord, IsEntity: false, m0, 0u));
             return;
         }
+        if (field.IsLazyAsset)
+        {
+            lazyLeaves ??= [];
+            lazyLeaves.Add(new LazyAssetLeaf(baseWord, field.WordCount, field));
+            return;
+        }
         if (field.Kind == FieldKind.Array && field.Element is { } elem)
         {
             for (var i = 0; i < field.ElementCount; i++)
             {
                 var itemOff = field.ItemWordOffset(i);
-                CollectHandleLeaves(elem, baseWord + itemOff, outerMask ?? field.Mask, maskOffset + itemOff, ref leaves, ref hasEntities);
+                CollectHandleLeaves(elem, baseWord + itemOff, outerMask ?? field.Mask, maskOffset + itemOff, ref leaves, ref lazyLeaves, ref hasEntities);
             }
         }
     }
@@ -775,6 +849,7 @@ public sealed class ComponentSchema
     public bool IsEmpty => Fields.Count == 0;
     internal uint[]? FullMask { get; }
     internal HandleLeaf[] HandleLeaves { get; }
+    internal LazyAssetLeaf[] LazyAssetLeaves { get; }
     internal bool HasEntityLeaves { get; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

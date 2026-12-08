@@ -1,0 +1,83 @@
+id = "ws5d1e2f3a"
+format = "icicle.scene@1"
+
+[components]
+"icicle.MeshRenderer" = 1
+"icicle.Transform" = 1
+
+[[entities]]
+id = "plinth"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c4e"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.15, 0.0]
+scale = [2.4, 0.3, 2.4]
+
+[[entities]]
+id = "pillar_nw"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c4e"
+
+[entities.components."icicle.Transform"]
+translation = [-0.85, 1.25, -0.85]
+scale = [0.28, 1.9, 0.28]
+
+[[entities]]
+id = "pillar_ne"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c4e"
+
+[entities.components."icicle.Transform"]
+translation = [0.85, 1.25, -0.85]
+scale = [0.28, 1.9, 0.28]
+
+[[entities]]
+id = "pillar_sw"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c4e"
+
+[entities.components."icicle.Transform"]
+translation = [-0.85, 1.25, 0.85]
+scale = [0.28, 1.9, 0.28]
+
+[[entities]]
+id = "pillar_se"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c4e"
+
+[entities.components."icicle.Transform"]
+translation = [0.85, 1.25, 0.85]
+scale = [0.28, 1.9, 0.28]
+
+[[entities]]
+id = "roof"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c5f"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 2.35, 0.0]
+scale = [2.4, 0.28, 2.4]
+
+[[entities]]
+id = "beacon"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Sphere"
+material = "icicle.material:ws4a1b2c5f"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 1.35, 0.0]
+scale = [0.7, 0.7, 0.7]

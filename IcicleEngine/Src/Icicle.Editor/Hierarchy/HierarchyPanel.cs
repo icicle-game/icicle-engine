@@ -684,7 +684,7 @@ public sealed partial class HierarchyPanel : IEditorPanel
             },
         };
 
-        var bodyKids = new List<UiNode>(4)
+        var bodyKids = new List<UiNode>(5)
         {
             chevron,
             EditorControls.IconNode("kind", r.Icon, t.Size.Icon, new UiStyle
@@ -697,6 +697,23 @@ public sealed partial class HierarchyPanel : IEditorPanel
             }),
             label,
         };
+        if (r.HasOverrides)
+        {
+            bodyKids.Add(new UiNode
+            {
+                Key = "override-badge",
+                Name = msg.Get(I18nKeys.HierarchySceneOverrides),
+                Tooltip = new UiTooltip(msg.Get(I18nKeys.HierarchySceneOverrides)),
+                Style = new UiStyle
+                {
+                    Width = 6.0,
+                    Height = 6.0,
+                    FlexShrink = 0.0,
+                    Radius = 3.0,
+                    Background = t.Color.Accent.Base,
+                },
+            });
+        }
         if (showEye)
         {
             var eyeBtn = EditorControls.IconButton(t, new IconButtonSpec(
