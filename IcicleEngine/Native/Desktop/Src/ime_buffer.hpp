@@ -167,6 +167,26 @@ inline std::string utf16UnitsToUtf8(const uint16_t* units, size_t len) {
   return out;
 }
 
+inline bool isCommitTextPrintable(std::string_view utf8) {
+  if (utf8.empty()) return false;
+  const auto cps = decodeUtf8Codepoints(utf8);
+  if (cps.empty()) return false;
+  for (char32_t cp : cps) {
+    const uint32_t u = static_cast<uint32_t>(cp);
+    // Match GLFW _glfwInputChar control-character filter (C0, DEL, C1).
+    if (u < 0x20u || (u >= 0x7Fu && u < 0xA0u)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline bool shouldAcceptX11Commit(
+    unsigned int keycode, int plain, bool isComposing, std::string_view utf8) {
+  if (keycode == 0) return true;
+  return isComposing && plain != 0 && isCommitTextPrintable(utf8);
+}
+
 class ImeCompositionState {
  public:
   bool isComposing() const noexcept { return composing_; }

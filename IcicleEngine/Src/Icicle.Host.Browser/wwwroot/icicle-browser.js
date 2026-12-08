@@ -3234,11 +3234,11 @@ export function joltQueryOverlapShape(w, qBytes, hullBytes, hullCount, exBytes, 
   joltOut(x, op, ov, Math.min(n, c) * 8);
   return n | 0;
 }
-export function joltQueryOverlapPoint(w, px, py, pz, isPlanar, mask, exBytes, exCount, outEntBytes, cap) {
+export function joltQueryOverlapPoint(w, px, py, pz, isPlanar, mask, includeSensors, exBytes, exCount, outEntBytes, cap) {
   const x = requireJolt(), xv = asByteView(exBytes), ov = asByteView(outEntBytes), c = cap >>> 0;
   const xp = joltSlot(x, "c", xv.byteLength), op = joltSlot(x, "d", c * 8);
   joltIn(x, xp, xv);
-  const n = x.ij_query_overlap_point(w >>> 0, px, py, pz, isPlanar >>> 0, mask >>> 0, xp, exCount >>> 0, op, c) >>> 0;
+  const n = x.ij_query_overlap_point(w >>> 0, px, py, pz, isPlanar >>> 0, mask >>> 0, includeSensors >>> 0, xp, exCount >>> 0, op, c) >>> 0;
   joltOut(x, op, ov, Math.min(n, c) * 8);
   return n | 0;
 }

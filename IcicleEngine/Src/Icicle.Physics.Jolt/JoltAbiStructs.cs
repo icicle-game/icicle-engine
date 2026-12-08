@@ -5,7 +5,7 @@ namespace Icicle.Physics.Jolt;
 /// <summary>ABI version and sentinel constants matching <c>IcicleJolt.h</c>.</summary>
 public static class JoltAbi
 {
-    public const uint AbiVersion = 3u;
+    public const uint AbiVersion = 4u;
     public const uint InvalidHandle = 0xFFFF_FFFFu;
     public const uint AllLayers = 0xFFFF_FFFFu;
 }
@@ -225,6 +225,7 @@ public struct IjRayQuery
     public uint IsPlanar;
     public uint Mask;
     public uint NearestOnly;
+    public uint ExcludeSensors;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -249,7 +250,7 @@ public struct IjShapeCastQuery
     public float DirectionY;
     public float DirectionZ;
     public float MaxDistance;
-    public uint Pad0;
+    public uint ExcludeSensors;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -270,7 +271,7 @@ public struct IjOverlapShapeQuery
     public float RotationY;
     public float RotationZ;
     public float RotationW;
-    public uint Pad0;
+    public uint ExcludeSensors;
 }
 
 [StructLayout(LayoutKind.Sequential)]

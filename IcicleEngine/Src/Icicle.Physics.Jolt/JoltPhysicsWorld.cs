@@ -626,7 +626,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         ThrowIfDisposed();
         if (!IsValidRay(pose.Translation, direction, maxDistance, planar: false)) return null;
         var scratch = Scratch;
-        var mask = ResolveFilter(filter, scratch, out var exclude);
+        var mask = ResolveFilter(filter, scratch, out var exclude, out var includeSensors);
         if (mask == 0u) return null;
 
         ReadOnlySpan<float> hullVerts = default;
@@ -656,6 +656,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             DirectionY = direction.Y,
             DirectionZ = direction.Z,
             MaxDistance = maxDistance,
+            ExcludeSensors = includeSensors ? 0u : 1u,
         };
         return _bridge.QueryShapeCast(_world, in q, hullVerts, hullCount, exclude, out var hit) ? ToQueryHit(in hit) : null;
     }
@@ -685,7 +686,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     private int OverlapShapeCore(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter, QueryScratch scratch)
     {
         if (!IsFinite(pose.Translation)) return 0;
-        var mask = ResolveFilter(filter, scratch, out var exclude);
+        var mask = ResolveFilter(filter, scratch, out var exclude, out var includeSensors);
         if (mask == 0u) return 0;
 
         ReadOnlySpan<float> hullVerts = default;
@@ -711,6 +712,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             RotationY = rot.Y,
             RotationZ = rot.Z,
             RotationW = rot.W,
+            ExcludeSensors = includeSensors ? 0u : 1u,
         };
         var count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, scratch.Entities);
         if (count > scratch.Entities.Length)
@@ -874,7 +876,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
                 if (r.Shape.Kind != ColliderShapeKind.ConvexHull) continue;
                 var shape = r.Shape;
                 var pose = r.Pose;
-                var hit = ShapeCast(in shape, in pose, r.Direction, r.MaxDistance, new PhysicsQueryFilter(r.LayerMask));
+                var hit = ShapeCast(in shape, in pose, r.Direction, r.MaxDistance, new PhysicsQueryFilter(r.LayerMask, IncludeSensors: r.IncludeSensors));
                 results[i] = hit;
                 if (hit.HasValue) hitTotal++;
             }
@@ -1065,7 +1067,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             {
                 var shape = r.Shape;
                 var pose = r.Pose;
-                hitCount = OverlapShapeCore(in shape, in pose, new PhysicsQueryFilter(r.LayerMask), scratch);
+                hitCount = OverlapShapeCore(in shape, in pose, new PhysicsQueryFilter(r.LayerMask, IncludeSensors: r.IncludeSensors), scratch);
                 if (hitCount > 0 && written < rawEntities.Length)
                 {
                     var copy = Math.Min(hitCount, rawEntities.Length - written);
@@ -1110,7 +1112,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         var dir3 = new Vector3(direction.X, direction.Y, 0f);
         if (!IsValidRay(pos3, dir3, maxDistance, planar: true)) return null;
         var scratch = Scratch;
-        var mask = ResolveFilter(filter, scratch, out var exclude);
+        var mask = ResolveFilter(filter, scratch, out var exclude, out var includeSensors);
         if (mask == 0u) return null;
 
         ReadOnlySpan<float> hullVerts = default;
@@ -1140,6 +1142,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             DirectionY = dir3.Y,
             DirectionZ = 0f,
             MaxDistance = maxDistance,
+            ExcludeSensors = includeSensors ? 0u : 1u,
         };
         return _bridge.QueryShapeCast(_world, in q, hullVerts, hullCount, exclude, out var hit) ? ToHit2D(ToQueryHit(in hit)) : null;
     }
@@ -1149,7 +1152,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         ThrowIfDisposed();
         if (!float.IsFinite(pose.Translation.X) || !float.IsFinite(pose.Translation.Y)) return [];
         var scratch = Scratch;
-        var mask = ResolveFilter(filter, scratch, out var exclude);
+        var mask = ResolveFilter(filter, scratch, out var exclude, out var includeSensors);
         if (mask == 0u) return [];
 
         ReadOnlySpan<float> hullVerts = default;
@@ -1175,6 +1178,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             RotationY = 0f,
             RotationZ = rot.Z,
             RotationW = rot.W,
+            ExcludeSensors = includeSensors ? 0u : 1u,
         };
         var count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, scratch.Entities);
         if (count > scratch.Entities.Length)
@@ -1207,7 +1211,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     {
         if (!IsValidRay(origin, direction, maxDistance, planar)) return null;
         var scratch = Scratch;
-        var mask = ResolveFilter(filter, scratch, out var exclude);
+        var mask = ResolveFilter(filter, scratch, out var exclude, out var includeSensors);
         if (mask == 0u) return null;
 
         var q = new IjRayQuery
@@ -1222,6 +1226,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             IsPlanar = planar ? 1u : 0u,
             Mask = mask,
             NearestOnly = 1u,
+            ExcludeSensors = includeSensors ? 0u : 1u,
         };
         Span<IjQueryHit> single = stackalloc IjQueryHit[1];
         return _bridge.QueryRaycast(_world, in q, exclude, single) > 0u ? ToQueryHit(in single[0]) : null;
@@ -1231,7 +1236,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     {
         if (!IsValidRay(origin, direction, maxDistance, planar)) return [];
         var scratch = Scratch;
-        var mask = ResolveFilter(filter, scratch, out var exclude);
+        var mask = ResolveFilter(filter, scratch, out var exclude, out var includeSensors);
         if (mask == 0u) return [];
 
         var q = new IjRayQuery
@@ -1246,6 +1251,7 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             IsPlanar = planar ? 1u : 0u,
             Mask = mask,
             NearestOnly = 0u,
+            ExcludeSensors = includeSensors ? 0u : 1u,
         };
         var count = (int)_bridge.QueryRaycast(_world, in q, exclude, scratch.Hits);
         if (count > scratch.Hits.Length)
@@ -1265,14 +1271,15 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     {
         if (!IsFinite(point)) return [];
         var scratch = Scratch;
-        var mask = ResolveFilter(filter, scratch, out var exclude);
+        var mask = ResolveFilter(filter, scratch, out var exclude, out var includeSensors);
         if (mask == 0u) return [];
 
-        var count = (int)_bridge.QueryOverlapPoint(_world, point.X, point.Y, planar ? 0f : point.Z, planar ? 1u : 0u, mask, exclude, scratch.Entities);
+        var inc = includeSensors ? 1u : 0u;
+        var count = (int)_bridge.QueryOverlapPoint(_world, point.X, point.Y, planar ? 0f : point.Z, planar ? 1u : 0u, mask, inc, exclude, scratch.Entities);
         if (count > scratch.Entities.Length)
         {
             scratch.Entities = new ulong[NextCapacity(count)];
-            count = (int)_bridge.QueryOverlapPoint(_world, point.X, point.Y, planar ? 0f : point.Z, planar ? 1u : 0u, mask, exclude, scratch.Entities);
+            count = (int)_bridge.QueryOverlapPoint(_world, point.X, point.Y, planar ? 0f : point.Z, planar ? 1u : 0u, mask, inc, exclude, scratch.Entities);
         }
         return CopyEntities(scratch, count);
     }
@@ -1287,14 +1294,20 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         return result;
     }
 
-    private static uint ResolveFilter(PhysicsQueryFilter? filter, QueryScratch scratch, out ReadOnlySpan<ulong> exclude)
+    private static uint ResolveFilter(
+        PhysicsQueryFilter? filter,
+        QueryScratch scratch,
+        out ReadOnlySpan<ulong> exclude,
+        out bool includeSensors)
     {
         if (!filter.HasValue)
         {
             exclude = default;
+            includeSensors = true;
             return PhysicsConstants.AllLayers;
         }
         var f = filter.Value;
+        includeSensors = f.IncludeSensors;
         var list = f.Exclude;
         if (list is null || list.Count == 0)
         {

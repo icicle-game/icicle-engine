@@ -422,12 +422,13 @@ public readonly record struct QueryPose2D(Vector2 Translation, float Angle = 0f)
     public static QueryPose2D At(float x, float y, float angle = 0f) => new(new Vector2(x, y), angle);
 }
 
-/// <summary>Layer mask and optional entity exclusion list for narrow-phase queries.</summary>
+/// <summary>Layer mask, optional entity exclusion list, and sensor inclusion toggle for narrow-phase queries.</summary>
 public readonly record struct PhysicsQueryFilter(
     uint Mask = PhysicsConstants.AllLayers,
-    IReadOnlyList<Entity>? Exclude = null)
+    IReadOnlyList<Entity>? Exclude = null,
+    bool IncludeSensors = true)
 {
-    public static PhysicsQueryFilter All => new(PhysicsConstants.AllLayers, null);
+    public static PhysicsQueryFilter All => new(PhysicsConstants.AllLayers, null, true);
 
     public bool IsExcluded(Entity entity)
     {

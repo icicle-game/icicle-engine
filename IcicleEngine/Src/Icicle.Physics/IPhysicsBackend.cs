@@ -44,7 +44,7 @@ public interface IPhysicsQueries
         for (var i = 0; i < requests.Length; i++)
         {
             ref readonly var r = ref requests[i];
-            var hit = Raycast(r.Origin, r.Direction, r.MaxDistance, new PhysicsQueryFilter(r.LayerMask));
+            var hit = Raycast(r.Origin, r.Direction, r.MaxDistance, new PhysicsQueryFilter(r.LayerMask, IncludeSensors: r.IncludeSensors));
             results[i] = hit;
             if (hit.HasValue) hits++;
         }
@@ -63,7 +63,7 @@ public interface IPhysicsQueries
             ref readonly var r = ref requests[i];
             var shape = r.Shape;
             var pose = r.Pose;
-            var hit = ShapeCast(in shape, in pose, r.Direction, r.MaxDistance, new PhysicsQueryFilter(r.LayerMask));
+            var hit = ShapeCast(in shape, in pose, r.Direction, r.MaxDistance, new PhysicsQueryFilter(r.LayerMask, IncludeSensors: r.IncludeSensors));
             results[i] = hit;
             if (hit.HasValue) hits++;
         }
@@ -92,7 +92,7 @@ public interface IPhysicsQueries
             ref readonly var r = ref requests[i];
             var shape = r.Shape;
             var pose = r.Pose;
-            var hits = OverlapShape(in shape, in pose, new PhysicsQueryFilter(r.LayerMask));
+            var hits = OverlapShape(in shape, in pose, new PhysicsQueryFilter(r.LayerMask, IncludeSensors: r.IncludeSensors));
             if (!offsets.IsEmpty) offsets[i] = total;
             if (!counts.IsEmpty) counts[i] = hits.Length;
             if (hits.Length > 0 && written < entities.Length)

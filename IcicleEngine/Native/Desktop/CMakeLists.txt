@@ -190,7 +190,7 @@ typedef struct IcicleX11ImeCallbacks
     void (*preeditDone)(GLFWwindow* window);
     void (*preeditDraw)(GLFWwindow* window, XIMPreeditDrawCallbackStruct* draw);
     void (*preeditCaret)(GLFWwindow* window, XIMPreeditCaretCallbackStruct* caret);
-    int  (*commit)(GLFWwindow* window, unsigned int keycode, const char* utf8, int length);
+    int  (*commit)(GLFWwindow* window, unsigned int keycode, int plain, const char* utf8, int length);
     void (*reset)(GLFWwindow* window);
 } IcicleX11ImeCallbacks;
 
@@ -319,7 +319,7 @@ static void inputContextDestroyCallback(XIC ic, XPointer clientData, XPointer ca
                     {
                         chars[count] = '\0';
                         if (!g_icicleImeCallbacks.commit ||
-                            !g_icicleImeCallbacks.commit((GLFWwindow*) window, (unsigned int) keycode, chars, count))
+                            !g_icicleImeCallbacks.commit((GLFWwindow*) window, (unsigned int) keycode, (int) plain, chars, count))
                         {
                             const char* c = chars;
                             while (c - chars < count)
@@ -482,6 +482,25 @@ static void inputContextDestroyCallback(XIC ic, XPointer clientData, XPointer ca
   string(FIND "${_glfw_x11_patched}" "XIMPreeditCallbacks | XIMStatusNothing" _win_d)
   if(_win_a EQUAL -1 OR _win_b EQUAL -1 OR _win_c EQUAL -1 OR _win_d EQUAL -1)
     message(FATAL_ERROR "GLFW x11_window.c no longer matches the XIM IME patch.")
+  endif()
+  file(WRITE "${_glfw_x11_window}" "${_glfw_x11_patched}")
+  set(_glfw_x11_src "${_glfw_x11_patched}")
+endif()
+
+if(NOT _glfw_x11_src MATCHES "int plain, const char\\* utf8")
+  set(_glfw_x11_patched "${_glfw_x11_src}")
+  string(REPLACE
+    "int  (*commit)(GLFWwindow* window, unsigned int keycode, const char* utf8, int length);"
+    "int  (*commit)(GLFWwindow* window, unsigned int keycode, int plain, const char* utf8, int length);"
+    _glfw_x11_patched "${_glfw_x11_patched}")
+  string(REPLACE
+    "!g_icicleImeCallbacks.commit((GLFWwindow*) window, (unsigned int) keycode, chars, count)"
+    "!g_icicleImeCallbacks.commit((GLFWwindow*) window, (unsigned int) keycode, (int) plain, chars, count)"
+    _glfw_x11_patched "${_glfw_x11_patched}")
+  string(FIND "${_glfw_x11_patched}" "int plain, const char* utf8" _plain_a)
+  string(FIND "${_glfw_x11_patched}" "(int) plain, chars, count" _plain_b)
+  if(_plain_a EQUAL -1 OR _plain_b EQUAL -1)
+    message(FATAL_ERROR "GLFW x11_window.c no longer matches the XIM commit plain-flag patch.")
   endif()
   file(WRITE "${_glfw_x11_window}" "${_glfw_x11_patched}")
 endif()

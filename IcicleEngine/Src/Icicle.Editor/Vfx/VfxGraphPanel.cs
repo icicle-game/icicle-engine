@@ -384,11 +384,13 @@ public sealed class VfxGraphPanel : IEditorPanel
     private DesignTokens? _tokens;
     private EditorCommandRegistry? _registry;
     private string _drawnFor = string.Empty;
+    private bool _playing;
     private int _version;
 
     public VfxGraphPanel(VfxGraphOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
+        _playing = options.Playing?.Invoke() ?? false;
         _gestures = new FieldGestures(
             options.Now,
             () => _tokens?.Motion.Delay.KeyBurst ?? KeyBurstTracker.DefaultWindowMs);
@@ -431,7 +433,7 @@ public sealed class VfxGraphPanel : IEditorPanel
                         if (_views.TryGetValue(oldPath, out var existingView))
                             _views[path] = existingView;
                         _places[path] = new Dictionary<string, VfxVec2>(PlacesOf(oldPath), StringComparer.Ordinal);
-                        RenameRecent(oldPath, path);
+                        RenameRecent(_recent, oldPath, path);
                         save = true;
                         _open = _documents.At(path);
                     }
@@ -449,6 +451,12 @@ public sealed class VfxGraphPanel : IEditorPanel
     {
         get
         {
+            var isPlaying = _options.Playing?.Invoke() ?? false;
+            if (isPlaying != _playing)
+            {
+                _playing = isPlaying;
+                _version++;
+            }
             var c = CanvasBox();
             if (c is not null && !string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
                 _version++;
@@ -570,13 +578,16 @@ public sealed class VfxGraphPanel : IEditorPanel
         SavePlaces();
     }
 
-    private void RenameRecent(string oldPath, string newPath)
+    internal static void RenameRecent(List<string> recent, string oldPath, string newPath)
     {
-        var idx = _recent.FindIndex(p => string.Equals(p, oldPath, StringComparison.Ordinal));
+        var idx = recent.FindIndex(p => string.Equals(p, oldPath, StringComparison.Ordinal));
         if (idx < 0) return;
-        _recent.RemoveAll(p => string.Equals(p, newPath, StringComparison.Ordinal));
-        if (idx <= _recent.Count) _recent[idx == _recent.Count ? idx - 1 : idx] = newPath;
-        else _recent.Insert(0, newPath);
+        recent[idx] = newPath;
+        for (var i = recent.Count - 1; i >= 0; i--)
+        {
+            if (i != idx && string.Equals(recent[i], newPath, StringComparison.Ordinal))
+                recent.RemoveAt(i);
+        }
     }
 
     private bool PruneRecent()
@@ -2125,7 +2136,7 @@ public sealed class VfxGraphPanel : IEditorPanel
             .ToList();
 
         var unassignedEntity = _target is ParticleTarget { EffectPath: null };
-        var canAssign = unassignedEntity && !(_options.Playing?.Invoke() ?? false);
+        var canAssign = unassignedEntity && !_playing;
         var prompt = unassignedEntity
             ? msg.Get(I18nKeys.VfxNoEffectAssigned)
             : msg.Get(I18nKeys.VfxNoAsset);
@@ -2290,10 +2301,15 @@ public sealed class VfxGraphPanel : IEditorPanel
     /// <summary>Once per frame: tracks the active Particle System entity, refreshes the open document when idle, fits newly loaded assets, and redraws when resized.</summary>
     public void Frame()
     {
+        var isPlaying = _options.Playing?.Invoke() ?? false;
+        if (isPlaying != _playing)
+        {
+            _playing = isPlaying;
+            Bump();
+        }
         if (_options.Selection is not null)
         {
             var active = _options.Selection().Active;
-            var isPlaying = _options.Playing?.Invoke() ?? false;
             var key = string.Create(CultureInfo.InvariantCulture, $"{active}|{_options.Main.Undo.Position}|{isPlaying}");
             if (!string.Equals(key, _followed, StringComparison.Ordinal))
             {

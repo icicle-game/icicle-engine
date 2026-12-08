@@ -204,11 +204,13 @@ public sealed class TimelineAndVfxPanelTests
         return new AppSession(new AppSessionOptions(id, connect, selection, () => 0.0));
     }
 
+    private static readonly DesignTokens DefaultTokens =
+        DesignTokens.Resolve(UiThemes.BuiltinTheme(UiThemes.DefaultThemeId)!);
+
     private static BuildContext CreateBuildContext(EditorCommandRegistry registry, IUiBuildContext? ui = null)
     {
-        var tokens = DesignTokens.Resolve(UiThemes.BuiltinTheme(UiThemes.DefaultThemeId)!);
         return new BuildContext(
-            tokens,
+            DefaultTokens,
             MessageCatalog.EnUs,
             id =>
             {
@@ -1193,6 +1195,123 @@ public sealed class TimelineAndVfxPanelTests
             return string.Equals(panel.State().Path, "Assets/new-vfx-2.vfx", StringComparison.Ordinal);
         });
         Assert.Equal(new VfxVec2(42.0, 84.0), panel.GetNodePosition("0:spawn"));
+    }
+
+    [Fact]
+    public async Task VfxGraphStartEmptyPlayStopToggleDoesNotTriggerStaleBoundary()
+    {
+        var selection = new SelectionModel();
+        selection.Set(SelectionOps.Of(["ps_empty"]));
+        var assets = new FakeAssetCatalogue();
+        var playing = false;
+
+        var main = CreateSession("main", selection, (method, p) =>
+        {
+            if (string.Equals(method, "world.get_components", StringComparison.Ordinal))
+            {
+                var eid = p!["entity"]!.GetValue<string>();
+                return Task.FromResult<JsonNode?>(new JsonObject
+                {
+                    ["sceneId"] = eid,
+                    ["components"] = new JsonObject
+                    {
+                        ["icicle.ParticleSystem"] = new JsonObject { ["effect"] = "" },
+                    },
+                });
+            }
+            return Task.FromResult<JsonNode?>(new JsonObject());
+        });
+
+        var services = new TestServices(selection, main);
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        UiSurface? surface = null;
+        VfxGraphPanel? panel = null;
+        var fields = new EditorFields(new FieldsOptions(() => panel?.Invalidate(), () => surface));
+        panel = new VfxGraphPanel(new VfxGraphOptions(
+            Main: main,
+            Assets: assets,
+            Fields: fields,
+            Menus: new StubMenuController(),
+            Surface: () => surface,
+            Run: (id, src) => { _ = registry.RunAsync(id, null, src, interactive: true); },
+            Status: fn => services.Status(fn),
+            Toast: t => services.Toast(t),
+            Rebuild: () => { },
+            Now: () => 0.0,
+            Selection: () => selection.Current,
+            Playing: () => playing));
+        panel.Register(registry);
+        await panel.OpenedAsync();
+
+        var tree = new UiTree(ui =>
+        {
+            var ctx = CreateBuildContext(registry, ui);
+            return ui.Memo("panel:vfx-graph", [ctx.Tokens, ctx.Messages, panel.Version], () => panel.Build(ctx));
+        }, width: 960, height: 480);
+        tree.CheckBoundaries = true;
+        surface = new UiSurface(tree);
+
+        void PumpUi()
+        {
+            panel.Frame();
+            tree.Invalidate();
+            tree.Build();
+            tree.Layout();
+        }
+
+        // Initial stopped state with unassigned ParticleSystem shows "New & Assign VFX".
+        await WaitUntilAsync(() =>
+        {
+            PumpUi();
+            var btn = tree.FindKey("vfx.new");
+            return btn is not null &&
+                string.Equals(btn.Node.Name, MessageCatalog.EnUs.Get(I18nKeys.VfxNewAndAssign), StringComparison.Ordinal);
+        });
+
+        // Toggling Playing false -> true updates button label to "New VFX" without stale BuildBoundary.
+        playing = true;
+        for (var i = 0; i < 4; i++)
+        {
+            PumpUi();
+            await Task.Delay(5);
+        }
+        Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.VfxNew), tree.FindKey("vfx.new")!.Node.Name);
+
+        // Toggling Playing true -> false updates button label back to "New & Assign VFX" without stale BuildBoundary.
+        playing = false;
+        for (var i = 0; i < 4; i++)
+        {
+            PumpUi();
+            await Task.Delay(5);
+        }
+        Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.VfxNewAndAssign), tree.FindKey("vfx.new")!.Node.Name);
+
+        // Toggling Playing before Frame() also updates Version cleanly when UiTree rebuilds first.
+        playing = true;
+        tree.Invalidate();
+        tree.Build();
+        tree.Layout();
+        Assert.Equal(MessageCatalog.EnUs.Get(I18nKeys.VfxNew), tree.FindKey("vfx.new")!.Node.Name);
+    }
+
+    [Fact]
+    public void VfxGraphRenameRecentPreservesOtherEntriesAndDeduplicatesWhenTargetPrecedesSource()
+    {
+        var preceding = new List<string> { "B.vfx", "A.vfx", "C.vfx" };
+        VfxGraphPanel.RenameRecent(preceding, "A.vfx", "B.vfx");
+        Assert.Equal(["B.vfx", "C.vfx"], preceding);
+
+        var trailing = new List<string> { "B.vfx", "A.vfx" };
+        VfxGraphPanel.RenameRecent(trailing, "A.vfx", "B.vfx");
+        Assert.Equal(["B.vfx"], trailing);
+
+        var following = new List<string> { "A.vfx", "C.vfx", "B.vfx" };
+        VfxGraphPanel.RenameRecent(following, "A.vfx", "B.vfx");
+        Assert.Equal(["B.vfx", "C.vfx"], following);
+
+        var fresh = new List<string> { "A.vfx", "C.vfx" };
+        VfxGraphPanel.RenameRecent(fresh, "A.vfx", "D.vfx");
+        Assert.Equal(["D.vfx", "C.vfx"], fresh);
     }
 
     [Fact]

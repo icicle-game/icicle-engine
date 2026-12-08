@@ -152,8 +152,8 @@ public sealed partial class BrowserJoltBridge : IJoltBridge
         return U(JoltQueryOverlapShape(I(world), ReadOnlyView(in query), ReadOnlyView(hullVerts), I(hullVertCount), ReadOnlyView(excludeEntities), excludeEntities.Length, WriteView(entities), entities.Length));
     }
 
-    public uint QueryOverlapPoint(uint world, float px, float py, float pz, uint isPlanar, uint mask, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities) =>
-        U(JoltQueryOverlapPoint(I(world), px, py, pz, I(isPlanar), I(mask), ReadOnlyView(excludeEntities), excludeEntities.Length, WriteView(entities), entities.Length));
+    public uint QueryOverlapPoint(uint world, float px, float py, float pz, uint isPlanar, uint mask, uint includeSensors, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities) =>
+        U(JoltQueryOverlapPoint(I(world), px, py, pz, I(isPlanar), I(mask), I(includeSensors), ReadOnlyView(excludeEntities), excludeEntities.Length, WriteView(entities), entities.Length));
 
     public uint QueryRaycastBatch(uint world, ReadOnlySpan<IjRaycastRequest> requests, Span<IjQueryHit> hits, Span<byte> hitFlags)
     {
@@ -295,7 +295,7 @@ public sealed partial class BrowserJoltBridge : IJoltBridge
     private static partial int JoltQueryOverlapShape(int world, [JSMarshalAs<JSType.MemoryView>] Span<byte> queryBytes, [JSMarshalAs<JSType.MemoryView>] Span<byte> hullBytes, int hullVertCount, [JSMarshalAs<JSType.MemoryView>] Span<byte> excludeBytes, int excludeCount, [JSMarshalAs<JSType.MemoryView>] Span<byte> outEntitiesBytes, int capacity);
 
     [JSImport("joltQueryOverlapPoint", ModuleName)]
-    private static partial int JoltQueryOverlapPoint(int world, float px, float py, float pz, int isPlanar, int mask, [JSMarshalAs<JSType.MemoryView>] Span<byte> excludeBytes, int excludeCount, [JSMarshalAs<JSType.MemoryView>] Span<byte> outEntitiesBytes, int capacity);
+    private static partial int JoltQueryOverlapPoint(int world, float px, float py, float pz, int isPlanar, int mask, int includeSensors, [JSMarshalAs<JSType.MemoryView>] Span<byte> excludeBytes, int excludeCount, [JSMarshalAs<JSType.MemoryView>] Span<byte> outEntitiesBytes, int capacity);
 
     [JSImport("joltQueryRaycastBatch", ModuleName)]
     private static partial int JoltQueryRaycastBatch(int world, [JSMarshalAs<JSType.MemoryView>] Span<byte> reqsBytes, int count, [JSMarshalAs<JSType.MemoryView>] Span<byte> outHitsBytes, [JSMarshalAs<JSType.MemoryView>] Span<byte> outFlagsBytes);

@@ -198,6 +198,49 @@ void testUtf16ConversionAndUpdate() {
   assert(c.text == utf8);
 }
 
+void testX11CommitFilter() {
+  // Control characters (C0, DEL, C1) and empty text must not be accepted as printable commits.
+  const char* rejected[] = {
+      "",
+      "\x03",      // Ctrl+C / ETX
+      "\x08",      // Backspace
+      "\t",        // Tab
+      "\n",        // LF
+      "\r",        // Enter / CR
+      "\x1b",      // Escape
+      "\x7f",      // DEL
+      "\xC2\x80",  // U+0080 (first C1 control)
+      "\xC2\x85",  // U+0085 (NEL, C1 control)
+      "\xC2\x9F",  // U+009F (last C1 control)
+      "a\x03",     // printable mixed with control byte
+  };
+  for (const char* s : rejected) {
+    assert(!isCommitTextPrintable(s));
+    assert(!shouldAcceptX11Commit(/*keycode=*/38, /*plain=*/1, /*isComposing=*/true, s));
+  }
+
+  // Printable ASCII, NBSP (U+00A0), CJK, and emoji must be accepted when composing and plain != 0.
+  const char* accepted[] = {
+      " ",
+      "a",
+      "~",
+      "\xC2\xA0",          // U+00A0 NBSP (first codepoint past C1)
+      "\xE4\xB8\xAD",      // "中"
+      "\xF0\x9F\x98\x80",  // "😀"
+  };
+  for (const char* s : accepted) {
+    assert(isCommitTextPrintable(s));
+    assert(shouldAcceptX11Commit(/*keycode=*/38, /*plain=*/1, /*isComposing=*/true, s));
+    // Non-plain (Ctrl/Alt held) or not composing must be rejected for hardware keycodes.
+    assert(!shouldAcceptX11Commit(/*keycode=*/38, /*plain=*/0, /*isComposing=*/true, s));
+    assert(!shouldAcceptX11Commit(/*keycode=*/38, /*plain=*/1, /*isComposing=*/false, s));
+  }
+
+  // Synthetic XIM commits (keycode == 0) are always accepted by IME commit handler.
+  assert(shouldAcceptX11Commit(/*keycode=*/0, /*plain=*/0, /*isComposing=*/false, "\xE4\xB8\xAD"));
+  assert(shouldAcceptX11Commit(/*keycode=*/0, /*plain=*/1, /*isComposing=*/true, ""));
+}
+
 }  // namespace
 
 int main() {
@@ -206,6 +249,7 @@ int main() {
   testFeedbackOnlyAndWideCharDraw();
   testCommitAndCancelTransitions();
   testUtf16ConversionAndUpdate();
+  testX11CommitFilter();
   std::cout << "ime_buffer_test: all assertions passed\n";
   return 0;
 }

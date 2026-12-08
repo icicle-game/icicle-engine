@@ -744,9 +744,12 @@ public static class AnimationGraphCodec
 
     private static float ParseFiniteFloat(JsonNode? node, string path, string fieldLabel)
     {
-        if (!JsonSchemaValidator.TryGetDouble(node, out var d) || !double.IsFinite(d))
+        if (!JsonSchemaValidator.TryGetDouble(node, out var d))
             throw new FormatException($"\"{path}\" {fieldLabel} must be a finite number.");
-        return (float)d;
+        var f = (float)d;
+        if (!float.IsFinite(f))
+            throw new FormatException($"\"{path}\" {fieldLabel} must be a finite number.");
+        return f;
     }
 
     private static float ParseParameterValue(JsonNode? node, AnimationParameterType type, string path, string fieldLabel)
@@ -1344,9 +1347,12 @@ public static class AnimationGraphRuntime
             float written;
             if (paramDef.Type == AnimationParameterType.Float)
             {
-                if (!hasValue || !JsonSchemaValidator.TryGetDouble(valueNode, out var d) || !double.IsFinite(d))
+                if (!hasValue || !JsonSchemaValidator.TryGetDouble(valueNode, out var d))
                     throw IcicleError.InvalidParams("value", $"float parameter \"{paramName}\" requires a finite number");
-                written = (float)d;
+                var f = (float)d;
+                if (!float.IsFinite(f))
+                    throw IcicleError.InvalidParams("value", $"float parameter \"{paramName}\" requires a finite number");
+                written = f;
             }
             else if (paramDef.Type == AnimationParameterType.Bool)
             {

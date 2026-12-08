@@ -165,7 +165,7 @@ internal static unsafe partial class NativeJoltBindings
     internal static partial uint ij_query_overlap_shape(uint world, IjOverlapShapeQuery* q, float* hullVerts, uint hullVertCount, ulong* excludeEntities, uint excludeCount, ulong* outEntities, uint capacity);
 
     [LibraryImport(LibraryName)]
-    internal static partial uint ij_query_overlap_point(uint world, float px, float py, float pz, uint isPlanar, uint mask, ulong* excludeEntities, uint excludeCount, ulong* outEntities, uint capacity);
+    internal static partial uint ij_query_overlap_point(uint world, float px, float py, float pz, uint isPlanar, uint mask, uint includeSensors, ulong* excludeEntities, uint excludeCount, ulong* outEntities, uint capacity);
 
     [LibraryImport(LibraryName)]
     internal static partial uint ij_query_raycast_batch(uint world, IjRaycastRequest* reqs, uint count, IjQueryHit* outHits, byte* outHitFlags);
@@ -361,13 +361,13 @@ public sealed unsafe class NativeJoltBridge : IJoltBridge
         }
     }
 
-    public uint QueryOverlapPoint(uint world, float px, float py, float pz, uint isPlanar, uint mask, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities)
+    public uint QueryOverlapPoint(uint world, float px, float py, float pz, uint isPlanar, uint mask, uint includeSensors, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities)
     {
         fixed (ulong* ex = excludeEntities)
         fixed (ulong* o = entities)
         {
             return NativeJoltBindings.ij_query_overlap_point(
-                world, px, py, pz, isPlanar, mask,
+                world, px, py, pz, isPlanar, mask, includeSensors,
                 excludeEntities.IsEmpty ? null : ex, (uint)excludeEntities.Length,
                 entities.IsEmpty ? null : o, (uint)entities.Length);
         }

@@ -113,15 +113,18 @@ static_assert(sizeof(IjWorldStats) == 40, "IjWorldStats size mismatch");
 static_assert(offsetof(IjWorldStats, bodies) == 8, "IjWorldStats.bodies");
 static_assert(offsetof(IjWorldStats, joints) == 36, "IjWorldStats.joints");
 
-static_assert(sizeof(IjRayQuery) == 40, "IjRayQuery size mismatch");
+static_assert(sizeof(IjRayQuery) == 44, "IjRayQuery size mismatch");
 static_assert(offsetof(IjRayQuery, nearest_only) == 36, "IjRayQuery.nearest_only");
+static_assert(offsetof(IjRayQuery, exclude_sensors) == 40, "IjRayQuery.exclude_sensors");
 
 static_assert(sizeof(IjShapeCastQuery) == 80, "IjShapeCastQuery size mismatch");
 static_assert(offsetof(IjShapeCastQuery, direction) == 60, "IjShapeCastQuery.direction");
 static_assert(offsetof(IjShapeCastQuery, max_distance) == 72, "IjShapeCastQuery.max_distance");
+static_assert(offsetof(IjShapeCastQuery, exclude_sensors) == 76, "IjShapeCastQuery.exclude_sensors");
 
 static_assert(sizeof(IjOverlapShapeQuery) == 64, "IjOverlapShapeQuery size mismatch");
 static_assert(offsetof(IjOverlapShapeQuery, rotation) == 44, "IjOverlapShapeQuery.rotation");
+static_assert(offsetof(IjOverlapShapeQuery, exclude_sensors) == 60, "IjOverlapShapeQuery.exclude_sensors");
 
 static_assert(sizeof(IjQueryHit) == 40, "IjQueryHit size mismatch");
 static_assert(offsetof(IjQueryHit, distance) == 8, "IjQueryHit.distance");
@@ -2722,11 +2725,12 @@ IJ_API uint32_t ij_query_raycast(
 {
     auto w = LookupWorld(world);
     if (!w || !q) return 0u;
+    const bool include_sensors = q->exclude_sensors == 0u;
     if (q->nearest_only != 0u) {
         IjQueryHit* dst = (out_hits && capacity > 0u) ? &out_hits[0] : nullptr;
         return ExecuteRaycastNearest(
             *w, q->origin, q->direction, q->max_distance, q->is_planar != 0u,
-            q->mask, true, exclude_entities, exclude_count, dst) ? 1u : 0u;
+            q->mask, include_sensors, exclude_entities, exclude_count, dst) ? 1u : 0u;
     }
 
     if (q->mask == 0u || !IsFinite3(q->origin) || !IsFinite3(q->direction)) return 0u;
@@ -2751,7 +2755,7 @@ IJ_API uint32_t ij_query_raycast(
         w->system.GetBodyLockInterfaceNoLock(), origin, unit_dir, q->max_distance, is_planar, false, &tls_ray_hits);
     PlanarBpFilter bp_filter(is_planar);
     PlanarObjFilter obj_filter(is_planar);
-    QueryBodyFilter body_filter(q->mask, exclude_entities, exclude_count, true);
+    QueryBodyFilter body_filter(q->mask, exclude_entities, exclude_count, include_sensors);
     ShapeFilter shape_filter;
 
     w->system.GetNarrowPhaseQueryNoLock().CastRay(ray, settings, collector, bp_filter, obj_filter, body_filter, shape_filter);
@@ -2780,7 +2784,7 @@ IJ_API uint32_t ij_query_shape_cast(
     return ExecuteShapeCast(
         *w, q->shape_kind, q->is_planar != 0u, q->half_extents, q->radius, q->half_height,
         hull_verts, hull_vert_count, q->position, q->rotation, q->direction, q->max_distance,
-        q->mask, true, exclude_entities, exclude_count, out_hit) ? 1u : 0u;
+        q->mask, q->exclude_sensors == 0u, exclude_entities, exclude_count, out_hit) ? 1u : 0u;
 }
 
 IJ_API uint32_t ij_query_overlap_shape(
@@ -2799,7 +2803,7 @@ IJ_API uint32_t ij_query_overlap_shape(
     const uint32_t total = CollectOverlapShape(
         *w, q->shape_kind, q->is_planar != 0u, q->half_extents, q->radius, q->half_height,
         hull_verts, hull_vert_count, q->position, q->rotation,
-        q->mask, true, exclude_entities, exclude_count, entities);
+        q->mask, q->exclude_sensors == 0u, exclude_entities, exclude_count, entities);
     if (out_entities && capacity > 0u && total > 0u) {
         const uint32_t n = std::min(total, capacity);
         std::memcpy(out_entities, entities.data(), n * sizeof(uint64_t));
@@ -2815,6 +2819,7 @@ IJ_API uint32_t ij_query_overlap_point(
     float           pz,
     uint32_t        is_planar,
     uint32_t        mask,
+    uint32_t        include_sensors,
     const uint64_t* exclude_entities,
     uint32_t        exclude_count,
     uint64_t*       out_entities,
@@ -2830,7 +2835,7 @@ IJ_API uint32_t ij_query_overlap_point(
     OverlapPointEntityCollector collector(w->system.GetBodyLockInterfaceNoLock(), entities);
     PlanarBpFilter bp_filter(planar);
     PlanarObjFilter obj_filter(planar);
-    QueryBodyFilter body_filter(mask, exclude_entities, exclude_count, true);
+    QueryBodyFilter body_filter(mask, exclude_entities, exclude_count, include_sensors != 0u);
     ShapeFilter shape_filter;
 
     w->system.GetNarrowPhaseQueryNoLock().CollidePoint(pt, collector, bp_filter, obj_filter, body_filter, shape_filter);

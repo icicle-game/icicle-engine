@@ -25,7 +25,7 @@ struct IcicleX11ImeCallbacks {
   void (*preeditDone)(GLFWwindow* window);
   void (*preeditDraw)(GLFWwindow* window, XIMPreeditDrawCallbackStruct* draw);
   void (*preeditCaret)(GLFWwindow* window, XIMPreeditCaretCallbackStruct* caret);
-  int (*commit)(GLFWwindow* window, unsigned int keycode, const char* utf8, int length);
+  int (*commit)(GLFWwindow* window, unsigned int keycode, int plain, const char* utf8, int length);
   void (*reset)(GLFWwindow* window);
 };
 
@@ -546,12 +546,13 @@ void onX11PreeditCaret(GLFWwindow* win, XIMPreeditCaretCallbackStruct* caret) {
   }
 }
 
-int onX11Commit(GLFWwindow* win, unsigned int keycode, const char* utf8, int length) {
+int onX11Commit(GLFWwindow* win, unsigned int keycode, int plain, const char* utf8, int length) {
   auto* rec = recordFrom(win);
   if (!rec) return 0;
-  if (keycode == 0 || rec->imeComposition.isComposing()) {
-    const size_t n = (utf8 && length > 0) ? static_cast<size_t>(length) : 0;
-    emitImeEvent(rec, rec->imeComposition.commitUtf8(std::string_view(utf8 ? utf8 : "", n)));
+  const size_t n = (utf8 && length > 0) ? static_cast<size_t>(length) : 0;
+  const std::string_view text(utf8 ? utf8 : "", n);
+  if (shouldAcceptX11Commit(keycode, plain, rec->imeComposition.isComposing(), text)) {
+    emitImeEvent(rec, rec->imeComposition.commitUtf8(text));
     return 1;
   }
   return 0;

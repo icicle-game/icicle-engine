@@ -865,4 +865,81 @@ public sealed class AnimationGraphTests
             ["entity"] = "plain",
         }));
     }
+
+    [Fact]
+    public async Task AnimGraphRejectsSinglePrecisionOverflowInCodecAndSetParam()
+    {
+        var overflowSpeedToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+            speed = 1e40
+            """;
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(overflowSpeedToml, "overflow-speed.animgraph"));
+
+        var overflowThresholdToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "locomotion"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+
+            [[states]]
+            name = "locomotion"
+            blendType = "1d"
+            param = "speed"
+
+            [[states.children]]
+            clip = "anims/run.anim"
+            threshold = -1e40
+            """;
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(overflowThresholdToml, "overflow-threshold.animgraph"));
+
+        var validGraphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+            default = 0.5
+
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+            """;
+        var targetId = AnimationCodec.TargetId("Part");
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/idle.anim"] = ConstantClipBytes(targetId, 1f),
+            ["anims/hero.animgraph"] = Encoding.UTF8.GetBytes(validGraphToml),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem);
+        await app.StartAsync();
+        var gh = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/hero.animgraph");
+        await app.Assets.SettledAsync();
+
+        app.World.Spawn(
+            CoreComponents.SceneId.Init("hero"),
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", gh)));
+        app.Step(0.05);
+
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var err = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("animation.controller_set_param", new JsonObject
+        {
+            ["entity"] = "hero",
+            ["name"] = "speed",
+            ["value"] = 1e40,
+        }));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
+
+        var st = (JsonObject)(await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!;
+        Assert.Equal(0.5, st["parameters"]!["speed"]!.GetValue<double>(), 4);
+    }
 }

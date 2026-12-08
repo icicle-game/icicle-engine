@@ -135,13 +135,14 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(32, Off<IjWorldStats>(nameof(IjWorldStats.Characters)));
         Assert.Equal(36, Off<IjWorldStats>(nameof(IjWorldStats.Joints)));
 
-        Assert.Equal(40, Marshal.SizeOf<IjRayQuery>());
+        Assert.Equal(44, Marshal.SizeOf<IjRayQuery>());
         Assert.Equal(0, Off<IjRayQuery>(nameof(IjRayQuery.OriginX)));
         Assert.Equal(12, Off<IjRayQuery>(nameof(IjRayQuery.DirectionX)));
         Assert.Equal(24, Off<IjRayQuery>(nameof(IjRayQuery.MaxDistance)));
         Assert.Equal(28, Off<IjRayQuery>(nameof(IjRayQuery.IsPlanar)));
         Assert.Equal(32, Off<IjRayQuery>(nameof(IjRayQuery.Mask)));
         Assert.Equal(36, Off<IjRayQuery>(nameof(IjRayQuery.NearestOnly)));
+        Assert.Equal(40, Off<IjRayQuery>(nameof(IjRayQuery.ExcludeSensors)));
 
         Assert.Equal(80, Marshal.SizeOf<IjShapeCastQuery>());
         Assert.Equal(0, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.ShapeKind)));
@@ -154,7 +155,7 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(44, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.RotationX)));
         Assert.Equal(60, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.DirectionX)));
         Assert.Equal(72, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.MaxDistance)));
-        Assert.Equal(76, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.Pad0)));
+        Assert.Equal(76, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.ExcludeSensors)));
 
         Assert.Equal(64, Marshal.SizeOf<IjOverlapShapeQuery>());
         Assert.Equal(0, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.ShapeKind)));
@@ -165,9 +166,9 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(28, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.HalfHeight)));
         Assert.Equal(32, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.PositionX)));
         Assert.Equal(44, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.RotationX)));
-        Assert.Equal(60, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.Pad0)));
+        Assert.Equal(60, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.ExcludeSensors)));
 
-        Assert.Equal(3u, JoltAbi.AbiVersion);
+        Assert.Equal(4u, JoltAbi.AbiVersion);
 
         Assert.Equal(40, Marshal.SizeOf<IjQueryHit>());
         Assert.Equal(0, Off<IjQueryHit>(nameof(IjQueryHit.EntityRaw)));
@@ -321,7 +322,7 @@ public sealed class JoltAbiAndBridgeTests
     public void NativeBridge_BatchQueries_ValidateSpansAndReturnDeterministicResults()
     {
         var bridge = NativeJoltBridge.Shared;
-        Assert.Equal(3u, bridge.Version());
+        Assert.Equal(4u, bridge.Version());
         var world = bridge.WorldCreate(32u, 128u, 64u, 0, 4u, 2u);
         try
         {
@@ -467,7 +468,7 @@ public sealed class JoltAbiAndBridgeTests
         public uint QueryRaycast(uint world, in IjRayQuery query, ReadOnlySpan<ulong> excludeEntities, Span<IjQueryHit> hits) { QueryCalls++; return 0u; }
         public bool QueryShapeCast(uint world, in IjShapeCastQuery query, ReadOnlySpan<float> hullVerts, uint hullVertCount, ReadOnlySpan<ulong> excludeEntities, out IjQueryHit hit) { QueryCalls++; hit = default; return false; }
         public uint QueryOverlapShape(uint world, in IjOverlapShapeQuery query, ReadOnlySpan<float> hullVerts, uint hullVertCount, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities) { QueryCalls++; return 0u; }
-        public uint QueryOverlapPoint(uint world, float px, float py, float pz, uint isPlanar, uint mask, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities) { QueryCalls++; return 0u; }
+        public uint QueryOverlapPoint(uint world, float px, float py, float pz, uint isPlanar, uint mask, uint includeSensors, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities) { QueryCalls++; return 0u; }
         public uint QueryRaycastBatch(uint world, ReadOnlySpan<IjRaycastRequest> requests, Span<IjQueryHit> hits, Span<byte> hitFlags) { Interlocked.Increment(ref QueryCalls); hitFlags[..requests.Length].Clear(); return 0u; }
         public uint QueryShapeCastBatch(uint world, ReadOnlySpan<IjShapeCastRequest> requests, Span<IjQueryHit> hits, Span<byte> hitFlags) { Interlocked.Increment(ref QueryCalls); hitFlags[..requests.Length].Clear(); return 0u; }
         public uint QueryOverlapShapeBatch(uint world, ReadOnlySpan<IjOverlapShapeRequest> requests, Span<ulong> entities, Span<uint> offsets, Span<uint> counts) { Interlocked.Increment(ref QueryCalls); if (!offsets.IsEmpty) offsets[..requests.Length].Clear(); if (!counts.IsEmpty) counts[..requests.Length].Clear(); return 0u; }

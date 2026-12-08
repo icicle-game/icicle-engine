@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define IJ_ABI_VERSION        3u
+#define IJ_ABI_VERSION        4u
 #define IJ_INVALID_HANDLE     0xFFFFFFFFu
 #define IJ_ALL_LAYERS         0xFFFFFFFFu
 #define IJ_PLANAR_HALF_DEPTH  0.5f
@@ -215,13 +215,14 @@ typedef struct IjWorldStats {
 } IjWorldStats;              /* size 40 */
 
 typedef struct IjRayQuery {
-    float    origin[3];    /* offset 0 */
-    float    direction[3]; /* offset 12 */
-    float    max_distance; /* offset 24 */
-    uint32_t is_planar;    /* offset 28 */
-    uint32_t mask;         /* offset 32 */
-    uint32_t nearest_only; /* offset 36 */
-} IjRayQuery;              /* size 40 */
+    float    origin[3];       /* offset 0 */
+    float    direction[3];    /* offset 12 */
+    float    max_distance;    /* offset 24 */
+    uint32_t is_planar;       /* offset 28 */
+    uint32_t mask;            /* offset 32 */
+    uint32_t nearest_only;    /* offset 36 */
+    uint32_t exclude_sensors; /* offset 40 (0 = include sensors, non-zero = exclude) */
+} IjRayQuery;                 /* size 44 */
 
 typedef struct IjShapeCastQuery {
     uint32_t shape_kind;      /* offset 0 */
@@ -234,7 +235,7 @@ typedef struct IjShapeCastQuery {
     float    rotation[4];     /* offset 44 (qx, qy, qz, qw) */
     float    direction[3];    /* offset 60 */
     float    max_distance;    /* offset 72 */
-    uint32_t _pad0;           /* offset 76 */
+    uint32_t exclude_sensors; /* offset 76 (0 = include sensors, non-zero = exclude) */
 } IjShapeCastQuery;           /* size 80 */
 
 typedef struct IjOverlapShapeQuery {
@@ -246,7 +247,7 @@ typedef struct IjOverlapShapeQuery {
     float    half_height;     /* offset 28 */
     float    position[3];     /* offset 32 */
     float    rotation[4];     /* offset 44 (qx, qy, qz, qw) */
-    uint32_t _pad0;           /* offset 60 */
+    uint32_t exclude_sensors; /* offset 60 (0 = include sensors, non-zero = exclude) */
 } IjOverlapShapeQuery;        /* size 64 */
 
 typedef struct IjQueryHit {
@@ -427,6 +428,7 @@ IJ_API uint32_t ij_query_overlap_point(
     float           pz,
     uint32_t        is_planar,
     uint32_t        mask,
+    uint32_t        include_sensors,
     const uint64_t* exclude_entities,
     uint32_t        exclude_count,
     uint64_t*       out_entities,
