@@ -454,6 +454,30 @@ public readonly record struct QueryHit2D(
     Vector2 Point,
     Vector2 Normal);
 
+/// <summary>Single 3D raycast entry passed to <see cref="IPhysicsQueries.RaycastBatch"/>.</summary>
+public readonly record struct RaycastRequest(
+    Vector3 Origin,
+    Vector3 Direction,
+    float MaxDistance,
+    uint LayerMask = PhysicsConstants.AllLayers,
+    bool IncludeSensors = true);
+
+/// <summary>Single 3D shape-cast entry passed to <see cref="IPhysicsQueries.ShapeCastBatch"/>.</summary>
+public readonly record struct ShapeCastRequest(
+    QueryShape Shape,
+    QueryPose Pose,
+    Vector3 Direction,
+    float MaxDistance,
+    uint LayerMask = PhysicsConstants.AllLayers,
+    bool IncludeSensors = true);
+
+/// <summary>Single 3D shape-overlap entry passed to <see cref="IPhysicsQueries.OverlapShapeBatch"/>.</summary>
+public readonly record struct OverlapShapeRequest(
+    QueryShape Shape,
+    QueryPose Pose,
+    uint LayerMask = PhysicsConstants.AllLayers,
+    bool IncludeSensors = true);
+
 /// <summary>Diagnostic description of a rigid body inside the physics world.</summary>
 public readonly record struct PhysicsBodyInfo(
     Entity Entity,

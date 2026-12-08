@@ -166,6 +166,15 @@ internal static unsafe partial class NativeJoltBindings
 
     [LibraryImport(LibraryName)]
     internal static partial uint ij_query_overlap_point(uint world, float px, float py, float pz, uint isPlanar, uint mask, ulong* excludeEntities, uint excludeCount, ulong* outEntities, uint capacity);
+
+    [LibraryImport(LibraryName)]
+    internal static partial uint ij_query_raycast_batch(uint world, IjRaycastRequest* reqs, uint count, IjQueryHit* outHits, byte* outHitFlags);
+
+    [LibraryImport(LibraryName)]
+    internal static partial uint ij_query_shape_cast_batch(uint world, IjShapeCastRequest* reqs, uint count, IjQueryHit* outHits, byte* outHitFlags);
+
+    [LibraryImport(LibraryName)]
+    internal static partial uint ij_query_overlap_shape_batch(uint world, IjOverlapShapeRequest* reqs, uint count, ulong* outEntities, uint entityCap, uint* outOffsets, uint* outCounts);
 }
 
 /// <summary>Native desktop <see cref="IJoltBridge"/> bound via <see cref="LibraryImportAttribute"/>.</summary>
@@ -361,6 +370,56 @@ public sealed unsafe class NativeJoltBridge : IJoltBridge
                 world, px, py, pz, isPlanar, mask,
                 excludeEntities.IsEmpty ? null : ex, (uint)excludeEntities.Length,
                 entities.IsEmpty ? null : o, (uint)entities.Length);
+        }
+    }
+
+    public uint QueryRaycastBatch(uint world, ReadOnlySpan<IjRaycastRequest> requests, Span<IjQueryHit> hits, Span<byte> hitFlags)
+    {
+        if (requests.IsEmpty) return 0u;
+        if (hits.Length < requests.Length)
+            throw new ArgumentException($"Hit span length ({hits.Length}) is smaller than request count ({requests.Length}).", nameof(hits));
+        if (hitFlags.Length < requests.Length)
+            throw new ArgumentException($"Hit flag span length ({hitFlags.Length}) is smaller than request count ({requests.Length}).", nameof(hitFlags));
+        fixed (IjRaycastRequest* r = requests)
+        fixed (IjQueryHit* h = hits)
+        fixed (byte* f = hitFlags)
+        {
+            return NativeJoltBindings.ij_query_raycast_batch(world, r, (uint)requests.Length, h, f);
+        }
+    }
+
+    public uint QueryShapeCastBatch(uint world, ReadOnlySpan<IjShapeCastRequest> requests, Span<IjQueryHit> hits, Span<byte> hitFlags)
+    {
+        if (requests.IsEmpty) return 0u;
+        if (hits.Length < requests.Length)
+            throw new ArgumentException($"Hit span length ({hits.Length}) is smaller than request count ({requests.Length}).", nameof(hits));
+        if (hitFlags.Length < requests.Length)
+            throw new ArgumentException($"Hit flag span length ({hitFlags.Length}) is smaller than request count ({requests.Length}).", nameof(hitFlags));
+        fixed (IjShapeCastRequest* r = requests)
+        fixed (IjQueryHit* h = hits)
+        fixed (byte* f = hitFlags)
+        {
+            return NativeJoltBindings.ij_query_shape_cast_batch(world, r, (uint)requests.Length, h, f);
+        }
+    }
+
+    public uint QueryOverlapShapeBatch(uint world, ReadOnlySpan<IjOverlapShapeRequest> requests, Span<ulong> entities, Span<uint> offsets, Span<uint> counts)
+    {
+        if (requests.IsEmpty) return 0u;
+        if (!offsets.IsEmpty && offsets.Length < requests.Length)
+            throw new ArgumentException($"Offset span length ({offsets.Length}) is smaller than request count ({requests.Length}).", nameof(offsets));
+        if (!counts.IsEmpty && counts.Length < requests.Length)
+            throw new ArgumentException($"Count span length ({counts.Length}) is smaller than request count ({requests.Length}).", nameof(counts));
+        fixed (IjOverlapShapeRequest* r = requests)
+        fixed (ulong* e = entities)
+        fixed (uint* o = offsets)
+        fixed (uint* c = counts)
+        {
+            return NativeJoltBindings.ij_query_overlap_shape_batch(
+                world, r, (uint)requests.Length,
+                entities.IsEmpty ? null : e, (uint)entities.Length,
+                offsets.IsEmpty ? null : o,
+                counts.IsEmpty ? null : c);
         }
     }
 }

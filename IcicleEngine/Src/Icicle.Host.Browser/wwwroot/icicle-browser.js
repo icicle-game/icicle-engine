@@ -3242,3 +3242,41 @@ export function joltQueryOverlapPoint(w, px, py, pz, isPlanar, mask, exBytes, ex
   joltOut(x, op, ov, Math.min(n, c) * 8);
   return n | 0;
 }
+export function joltQueryRaycastBatch(w, reqsBytes, count, outHitsBytes, outFlagsBytes) {
+  const n = count >>> 0;
+  if (n === 0) return 0;
+  const x = requireJolt(), rv = asByteView(reqsBytes), hv = asByteView(outHitsBytes), fv = asByteView(outFlagsBytes);
+  const rp = joltSlot(x, "a", rv.byteLength), hp = joltSlot(x, "d", n * 40), fp = joltSlot(x, "e", n);
+  joltIn(x, rp, rv);
+  const hits = x.ij_query_raycast_batch(w >>> 0, rp, n, hp, fp) >>> 0;
+  joltOut(x, hp, hv, n * 40);
+  joltOut(x, fp, fv, n);
+  return hits | 0;
+}
+export function joltQueryShapeCastBatch(w, reqsBytes, count, outHitsBytes, outFlagsBytes) {
+  const n = count >>> 0;
+  if (n === 0) return 0;
+  const x = requireJolt(), rv = asByteView(reqsBytes), hv = asByteView(outHitsBytes), fv = asByteView(outFlagsBytes);
+  const rp = joltSlot(x, "a", rv.byteLength), hp = joltSlot(x, "d", n * 40), fp = joltSlot(x, "e", n);
+  joltIn(x, rp, rv);
+  const hits = x.ij_query_shape_cast_batch(w >>> 0, rp, n, hp, fp) >>> 0;
+  joltOut(x, hp, hv, n * 40);
+  joltOut(x, fp, fv, n);
+  return hits | 0;
+}
+export function joltQueryOverlapShapeBatch(w, reqsBytes, count, outEntBytes, entityCap, outOffsetsBytes, outCountsBytes) {
+  const n = count >>> 0;
+  if (n === 0) return 0;
+  const x = requireJolt(), rv = asByteView(reqsBytes), ev = asByteView(outEntBytes);
+  const ov = asByteView(outOffsetsBytes), cv = asByteView(outCountsBytes), cap = entityCap >>> 0;
+  const rp = joltSlot(x, "a", rv.byteLength);
+  const ep = joltSlot(x, "b", cap * 8);
+  const op = joltSlot(x, "c", ov.byteLength > 0 ? n * 4 : 0);
+  const cp = joltSlot(x, "d", cv.byteLength > 0 ? n * 4 : 0);
+  joltIn(x, rp, rv);
+  const total = x.ij_query_overlap_shape_batch(w >>> 0, rp, n, ep, cap, op, cp) >>> 0;
+  joltOut(x, ep, ev, Math.min(total, cap) * 8);
+  if (op) joltOut(x, op, ov, n * 4);
+  if (cp) joltOut(x, cp, cv, n * 4);
+  return total | 0;
+}

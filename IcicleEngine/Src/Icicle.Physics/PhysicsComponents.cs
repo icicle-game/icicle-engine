@@ -413,7 +413,10 @@ public static class PhysicsResources
         ResourceDefinition.DefineObject<IPhysicsWorld>("icicle.PhysicsWorld", state: false);
 
     public static ResourceDefinition Queries { get; } =
-        ResourceDefinition.DefineObject<IPhysicsQueries>("icicle.PhysicsQueries", state: false);
+        ResourceDefinition.DefineObject<IPhysicsQueries>(
+            "icicle.PhysicsQueries",
+            state: false,
+            threadSafe: !OperatingSystem.IsBrowser());
 
     internal static ResourceDefinition SyncState { get; } =
         ResourceDefinition.DefineObject<PhysicsSyncState>("icicle.physics.SyncState", state: false);

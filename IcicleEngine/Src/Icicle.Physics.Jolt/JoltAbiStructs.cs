@@ -5,7 +5,7 @@ namespace Icicle.Physics.Jolt;
 /// <summary>ABI version and sentinel constants matching <c>IcicleJolt.h</c>.</summary>
 public static class JoltAbi
 {
-    public const uint AbiVersion = 2u;
+    public const uint AbiVersion = 3u;
     public const uint InvalidHandle = 0xFFFF_FFFFu;
     public const uint AllLayers = 0xFFFF_FFFFu;
 }
@@ -285,4 +285,72 @@ public struct IjQueryHit
     public float NormalY;
     public float NormalZ;
     public uint Pad0;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct IjShapeDesc
+{
+    public uint Kind;
+    public float HalfExtentsX;
+    public float HalfExtentsY;
+    public float HalfExtentsZ;
+    public float Radius;
+    public float HalfHeight;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct IjRaycastRequest
+{
+    public float OriginX;
+    public float OriginY;
+    public float OriginZ;
+    public float DirX;
+    public float DirY;
+    public float DirZ;
+    public float MaxDistance;
+    public uint LayerMask;
+    public byte IncludeSensors;
+    public byte IsPlanar;
+    public byte Pad0;
+    public byte Pad1;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct IjShapeCastRequest
+{
+    public IjShapeDesc Shape;
+    public float PosX;
+    public float PosY;
+    public float PosZ;
+    public float RotX;
+    public float RotY;
+    public float RotZ;
+    public float RotW;
+    public float DirX;
+    public float DirY;
+    public float DirZ;
+    public float MaxDistance;
+    public uint LayerMask;
+    public byte IncludeSensors;
+    public byte IsPlanar;
+    public byte Pad0;
+    public byte Pad1;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct IjOverlapShapeRequest
+{
+    public IjShapeDesc Shape;
+    public float PosX;
+    public float PosY;
+    public float PosZ;
+    public float RotX;
+    public float RotY;
+    public float RotZ;
+    public float RotW;
+    public uint LayerMask;
+    public byte IncludeSensors;
+    public byte IsPlanar;
+    public byte Pad0;
+    public byte Pad1;
 }

@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Core;
 
@@ -63,13 +64,33 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     private readonly Dictionary<Entity, CharacterEntry> _characters = [];
     private readonly List<Entity> _deadJointScratch = [];
 
+    private sealed class QueryScratch
+    {
+        public IjQueryHit[] Hits = new IjQueryHit[32];
+        public ulong[] Entities = new ulong[64];
+        public ulong[] Exclude = [];
+        public IjBodyState[] BodyStates = new IjBodyState[64];
+        public IjRaycastRequest[] RaycastRequests = [];
+        public IjShapeCastRequest[] ShapeCastRequests = [];
+        public IjOverlapShapeRequest[] OverlapShapeRequests = [];
+        public byte[] HitFlags = [];
+        public uint[] Counts = [];
+        public ulong[][] ChunkEntities = [];
+        public int[] ChunkTotals = [];
+    }
+
+    private const int ParallelBatchThreshold = 64;
+    private const int MinParallelChunkSize = 32;
+
+    [ThreadStatic]
+    private static QueryScratch? t_queryScratch;
+
+    private static QueryScratch Scratch => t_queryScratch ??= new QueryScratch();
+
     private IjBodyState[] _bodyStateBuf = new IjBodyState[64];
     private IjCharacterResult[] _charResultBuf = new IjCharacterResult[16];
     private IjContactEvent[] _startedEventBuf = new IjContactEvent[32];
     private IjContactEndEvent[] _endedEventBuf = new IjContactEndEvent[32];
-    private IjQueryHit[] _queryHitBuf = new IjQueryHit[32];
-    private ulong[] _queryEntityBuf = new ulong[64];
-    private ulong[] _excludeBuf = [];
 
     private bool _disposed;
 
@@ -558,16 +579,17 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     {
         ThrowIfDisposed();
         if (_bodies.Count == 0) return [];
-        var count = (int)_bridge.WorldCopyAllStates(_world, _bodyStateBuf);
-        if (count > _bodyStateBuf.Length)
+        var scratch = Scratch;
+        var count = (int)_bridge.WorldCopyAllStates(_world, scratch.BodyStates);
+        if (count > scratch.BodyStates.Length)
         {
-            _bodyStateBuf = new IjBodyState[NextCapacity(count)];
-            count = (int)_bridge.WorldCopyAllStates(_world, _bodyStateBuf);
+            scratch.BodyStates = new IjBodyState[NextCapacity(count)];
+            count = (int)_bridge.WorldCopyAllStates(_world, scratch.BodyStates);
         }
-        var n = Math.Min(count, _bodyStateBuf.Length);
+        var n = Math.Min(count, scratch.BodyStates.Length);
         var result = new PhysicsBodyInfo[n];
         for (var i = 0; i < n; i++)
-            result[i] = ToBodyInfo(in _bodyStateBuf[i]);
+            result[i] = ToBodyInfo(in scratch.BodyStates[i]);
         return result;
     }
 
@@ -603,7 +625,8 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     {
         ThrowIfDisposed();
         if (!IsValidRay(pose.Translation, direction, maxDistance, planar: false)) return null;
-        var mask = ResolveFilter(filter, out var exclude);
+        var scratch = Scratch;
+        var mask = ResolveFilter(filter, scratch, out var exclude);
         if (mask == 0u) return null;
 
         ReadOnlySpan<float> hullVerts = default;
@@ -640,7 +663,8 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     public Entity[] OverlapShape(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
-        return CopyEntities(OverlapShapeCore(in shape, in pose, filter));
+        var scratch = Scratch;
+        return CopyEntities(scratch, OverlapShapeCore(in shape, in pose, filter, scratch));
     }
 
     public int OverlapShape(in QueryShape shape, in QueryPose pose, List<Entity> destination, PhysicsQueryFilter? filter = null)
@@ -648,18 +672,20 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         ArgumentNullException.ThrowIfNull(destination);
         ThrowIfDisposed();
         destination.Clear();
-        var n = OverlapShapeCore(in shape, in pose, filter);
+        var scratch = Scratch;
+        var n = OverlapShapeCore(in shape, in pose, filter, scratch);
         if (n == 0) return 0;
         destination.EnsureCapacity(n);
+        var buf = scratch.Entities;
         for (var i = 0; i < n; i++)
-            destination.Add(new Entity(_queryEntityBuf[i]));
+            destination.Add(new Entity(buf[i]));
         return n;
     }
 
-    private int OverlapShapeCore(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter)
+    private int OverlapShapeCore(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter, QueryScratch scratch)
     {
         if (!IsFinite(pose.Translation)) return 0;
-        var mask = ResolveFilter(filter, out var exclude);
+        var mask = ResolveFilter(filter, scratch, out var exclude);
         if (mask == 0u) return 0;
 
         ReadOnlySpan<float> hullVerts = default;
@@ -686,19 +712,378 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             RotationZ = rot.Z,
             RotationW = rot.W,
         };
-        var count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, _queryEntityBuf);
-        if (count > _queryEntityBuf.Length)
+        var count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, scratch.Entities);
+        if (count > scratch.Entities.Length)
         {
-            _queryEntityBuf = new ulong[NextCapacity(count)];
-            count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, _queryEntityBuf);
+            scratch.Entities = new ulong[NextCapacity(count)];
+            count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, scratch.Entities);
         }
-        return Math.Min(count, _queryEntityBuf.Length);
+        return Math.Min(count, scratch.Entities.Length);
     }
 
     public Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null)
     {
         ThrowIfDisposed();
         return OverlapPointCore(point, planar: false, filter);
+    }
+
+    public int RaycastBatch(ReadOnlySpan<RaycastRequest> requests, Span<QueryHit?> results)
+    {
+        ThrowIfDisposed();
+        var n = requests.Length;
+        if (n == 0) return 0;
+        if (results.Length < n)
+            throw new ArgumentException($"Result span length ({results.Length}) is smaller than request count ({n}).", nameof(results));
+
+        var scratch = Scratch;
+        EnsureLength(ref scratch.RaycastRequests, n);
+        EnsureLength(ref scratch.Hits, n);
+        EnsureLength(ref scratch.HitFlags, n);
+
+        var ijReqs = scratch.RaycastRequests;
+        for (var i = 0; i < n; i++)
+        {
+            ref readonly var r = ref requests[i];
+            ijReqs[i] = new IjRaycastRequest
+            {
+                OriginX = r.Origin.X,
+                OriginY = r.Origin.Y,
+                OriginZ = r.Origin.Z,
+                DirX = r.Direction.X,
+                DirY = r.Direction.Y,
+                DirZ = r.Direction.Z,
+                MaxDistance = r.MaxDistance,
+                LayerMask = r.LayerMask,
+                IncludeSensors = r.IncludeSensors ? (byte)1 : (byte)0,
+                IsPlanar = 0,
+            };
+        }
+
+        var ijHits = scratch.Hits;
+        var flags = scratch.HitFlags;
+        int hitTotal;
+        if (CanParallelizeBatch(n))
+        {
+            var chunks = ComputeBatchChunks(n);
+            hitTotal = 0;
+            Parallel.For(0, chunks, c =>
+            {
+                var start = (int)((long)c * n / chunks);
+                var len = (int)((long)(c + 1) * n / chunks) - start;
+                if (len <= 0) return;
+                var local = (int)_bridge.QueryRaycastBatch(
+                    _world,
+                    ijReqs.AsSpan(start, len),
+                    ijHits.AsSpan(start, len),
+                    flags.AsSpan(start, len));
+                Interlocked.Add(ref hitTotal, local);
+            });
+        }
+        else
+        {
+            hitTotal = (int)_bridge.QueryRaycastBatch(
+                _world,
+                ijReqs.AsSpan(0, n),
+                ijHits.AsSpan(0, n),
+                flags.AsSpan(0, n));
+        }
+
+        for (var i = 0; i < n; i++)
+            results[i] = flags[i] != 0 ? ToQueryHit(in ijHits[i]) : null;
+        return hitTotal;
+    }
+
+    public int ShapeCastBatch(ReadOnlySpan<ShapeCastRequest> requests, Span<QueryHit?> results)
+    {
+        ThrowIfDisposed();
+        var n = requests.Length;
+        if (n == 0) return 0;
+        if (results.Length < n)
+            throw new ArgumentException($"Result span length ({results.Length}) is smaller than request count ({n}).", nameof(results));
+
+        var scratch = Scratch;
+        EnsureLength(ref scratch.ShapeCastRequests, n);
+        EnsureLength(ref scratch.Hits, n);
+        EnsureLength(ref scratch.HitFlags, n);
+
+        var ijReqs = scratch.ShapeCastRequests;
+        var anyHull = false;
+        for (var i = 0; i < n; i++)
+        {
+            ref readonly var r = ref requests[i];
+            var shape = r.Shape;
+            if (shape.Kind == ColliderShapeKind.ConvexHull) anyHull = true;
+            var rot = NormalizeOrIdentity(r.Pose.Rotation, planar: false);
+            ijReqs[i] = new IjShapeCastRequest
+            {
+                Shape = ToIjShapeDesc(in shape),
+                PosX = r.Pose.Translation.X,
+                PosY = r.Pose.Translation.Y,
+                PosZ = r.Pose.Translation.Z,
+                RotX = rot.X,
+                RotY = rot.Y,
+                RotZ = rot.Z,
+                RotW = rot.W,
+                DirX = r.Direction.X,
+                DirY = r.Direction.Y,
+                DirZ = r.Direction.Z,
+                MaxDistance = r.MaxDistance,
+                LayerMask = r.LayerMask,
+                IncludeSensors = r.IncludeSensors ? (byte)1 : (byte)0,
+                IsPlanar = 0,
+            };
+        }
+
+        var ijHits = scratch.Hits;
+        var flags = scratch.HitFlags;
+        int hitTotal;
+        if (CanParallelizeBatch(n))
+        {
+            var chunks = ComputeBatchChunks(n);
+            hitTotal = 0;
+            Parallel.For(0, chunks, c =>
+            {
+                var start = (int)((long)c * n / chunks);
+                var len = (int)((long)(c + 1) * n / chunks) - start;
+                if (len <= 0) return;
+                var local = (int)_bridge.QueryShapeCastBatch(
+                    _world,
+                    ijReqs.AsSpan(start, len),
+                    ijHits.AsSpan(start, len),
+                    flags.AsSpan(start, len));
+                Interlocked.Add(ref hitTotal, local);
+            });
+        }
+        else
+        {
+            hitTotal = (int)_bridge.QueryShapeCastBatch(
+                _world,
+                ijReqs.AsSpan(0, n),
+                ijHits.AsSpan(0, n),
+                flags.AsSpan(0, n));
+        }
+
+        for (var i = 0; i < n; i++)
+            results[i] = flags[i] != 0 ? ToQueryHit(in ijHits[i]) : null;
+
+        if (anyHull)
+        {
+            for (var i = 0; i < n; i++)
+            {
+                ref readonly var r = ref requests[i];
+                if (r.Shape.Kind != ColliderShapeKind.ConvexHull) continue;
+                var shape = r.Shape;
+                var pose = r.Pose;
+                var hit = ShapeCast(in shape, in pose, r.Direction, r.MaxDistance, new PhysicsQueryFilter(r.LayerMask));
+                results[i] = hit;
+                if (hit.HasValue) hitTotal++;
+            }
+        }
+        return hitTotal;
+    }
+
+    public int OverlapShapeBatch(
+        ReadOnlySpan<OverlapShapeRequest> requests,
+        Span<Entity> entities,
+        Span<int> offsets = default,
+        Span<int> counts = default)
+    {
+        ThrowIfDisposed();
+        var n = requests.Length;
+        if (n == 0) return 0;
+        if (!offsets.IsEmpty && offsets.Length < n)
+            throw new ArgumentException($"Offset span length ({offsets.Length}) is smaller than request count ({n}).", nameof(offsets));
+        if (!counts.IsEmpty && counts.Length < n)
+            throw new ArgumentException($"Count span length ({counts.Length}) is smaller than request count ({n}).", nameof(counts));
+
+        var scratch = Scratch;
+        EnsureLength(ref scratch.OverlapShapeRequests, n);
+        var ijReqs = scratch.OverlapShapeRequests;
+        var anyHull = false;
+        for (var i = 0; i < n; i++)
+        {
+            ref readonly var r = ref requests[i];
+            var shape = r.Shape;
+            if (shape.Kind == ColliderShapeKind.ConvexHull) anyHull = true;
+            var rot = NormalizeOrIdentity(r.Pose.Rotation, planar: false);
+            ijReqs[i] = new IjOverlapShapeRequest
+            {
+                Shape = ToIjShapeDesc(in shape),
+                PosX = r.Pose.Translation.X,
+                PosY = r.Pose.Translation.Y,
+                PosZ = r.Pose.Translation.Z,
+                RotX = rot.X,
+                RotY = rot.Y,
+                RotZ = rot.Z,
+                RotW = rot.W,
+                LayerMask = r.LayerMask,
+                IncludeSensors = r.IncludeSensors ? (byte)1 : (byte)0,
+                IsPlanar = 0,
+            };
+        }
+
+        if (anyHull)
+            return OverlapShapeBatchMixed(requests, ijReqs, entities, offsets, counts, scratch);
+
+        var rawEntities = MemoryMarshal.Cast<Entity, ulong>(entities);
+        if (!CanParallelizeBatch(n))
+        {
+            var rawOffsets = offsets.IsEmpty ? Span<uint>.Empty : MemoryMarshal.Cast<int, uint>(offsets[..n]);
+            var rawCounts = counts.IsEmpty ? Span<uint>.Empty : MemoryMarshal.Cast<int, uint>(counts[..n]);
+            return (int)_bridge.QueryOverlapShapeBatch(_world, ijReqs.AsSpan(0, n), rawEntities, rawOffsets, rawCounts);
+        }
+
+        var chunks = ComputeBatchChunks(n);
+        if (rawEntities.IsEmpty)
+        {
+            if (offsets.IsEmpty && counts.IsEmpty)
+            {
+                var total = 0;
+                Parallel.For(0, chunks, c =>
+                {
+                    var start = (int)((long)c * n / chunks);
+                    var len = (int)((long)(c + 1) * n / chunks) - start;
+                    if (len <= 0) return;
+                    var local = (int)_bridge.QueryOverlapShapeBatch(
+                        _world,
+                        ijReqs.AsSpan(start, len),
+                        Span<ulong>.Empty,
+                        Span<uint>.Empty,
+                        Span<uint>.Empty);
+                    Interlocked.Add(ref total, local);
+                });
+                return total;
+            }
+
+            EnsureLength(ref scratch.Counts, n);
+            var countsBuf = scratch.Counts;
+            Parallel.For(0, chunks, c =>
+            {
+                var start = (int)((long)c * n / chunks);
+                var len = (int)((long)(c + 1) * n / chunks) - start;
+                if (len <= 0) return;
+                _bridge.QueryOverlapShapeBatch(
+                    _world,
+                    ijReqs.AsSpan(start, len),
+                    Span<ulong>.Empty,
+                    Span<uint>.Empty,
+                    countsBuf.AsSpan(start, len));
+            });
+
+            var running = 0;
+            for (var i = 0; i < n; i++)
+            {
+                var cnt = (int)countsBuf[i];
+                if (!offsets.IsEmpty) offsets[i] = running;
+                if (!counts.IsEmpty) counts[i] = cnt;
+                running += cnt;
+            }
+            return running;
+        }
+
+        EnsureLength(ref scratch.Counts, n);
+        EnsureLength(ref scratch.ChunkEntities, chunks);
+        EnsureLength(ref scratch.ChunkTotals, chunks);
+        var perQueryCounts = scratch.Counts;
+        var chunkEntities = scratch.ChunkEntities;
+        var chunkTotals = scratch.ChunkTotals;
+        var entityCap = rawEntities.Length;
+
+        Parallel.For(0, chunks, c =>
+        {
+            var start = (int)((long)c * n / chunks);
+            var len = (int)((long)(c + 1) * n / chunks) - start;
+            if (len <= 0)
+            {
+                chunkTotals[c] = 0;
+                return;
+            }
+            var buf = chunkEntities[c];
+            if (buf is null || buf.Length == 0)
+            {
+                buf = new ulong[Math.Min(entityCap, Math.Max(len * 4, 64))];
+                chunkEntities[c] = buf;
+            }
+            var localTotal = (int)_bridge.QueryOverlapShapeBatch(
+                _world,
+                ijReqs.AsSpan(start, len),
+                buf,
+                Span<uint>.Empty,
+                perQueryCounts.AsSpan(start, len));
+            var needed = Math.Min(localTotal, entityCap);
+            if (needed > buf.Length)
+            {
+                buf = new ulong[NextCapacity(needed)];
+                chunkEntities[c] = buf;
+                localTotal = (int)_bridge.QueryOverlapShapeBatch(
+                    _world,
+                    ijReqs.AsSpan(start, len),
+                    buf,
+                    Span<uint>.Empty,
+                    perQueryCounts.AsSpan(start, len));
+            }
+            chunkTotals[c] = localTotal;
+        });
+
+        var totalHits = 0;
+        for (var i = 0; i < n; i++)
+        {
+            var cnt = (int)perQueryCounts[i];
+            if (!offsets.IsEmpty) offsets[i] = totalHits;
+            if (!counts.IsEmpty) counts[i] = cnt;
+            totalHits += cnt;
+        }
+
+        var written = 0;
+        for (var c = 0; c < chunks && written < entityCap; c++)
+        {
+            var localTotal = chunkTotals[c];
+            if (localTotal <= 0) continue;
+            var copy = Math.Min(localTotal, entityCap - written);
+            chunkEntities[c].AsSpan(0, copy).CopyTo(rawEntities.Slice(written, copy));
+            written += copy;
+        }
+        return totalHits;
+    }
+
+    private int OverlapShapeBatchMixed(
+        ReadOnlySpan<OverlapShapeRequest> requests,
+        IjOverlapShapeRequest[] ijReqs,
+        Span<Entity> entities,
+        Span<int> offsets,
+        Span<int> counts,
+        QueryScratch scratch)
+    {
+        var rawEntities = MemoryMarshal.Cast<Entity, ulong>(entities);
+        var total = 0;
+        var written = 0;
+        for (var i = 0; i < requests.Length; i++)
+        {
+            ref readonly var r = ref requests[i];
+            int hitCount;
+            if (r.Shape.Kind == ColliderShapeKind.ConvexHull)
+            {
+                var shape = r.Shape;
+                var pose = r.Pose;
+                hitCount = OverlapShapeCore(in shape, in pose, new PhysicsQueryFilter(r.LayerMask), scratch);
+                if (hitCount > 0 && written < rawEntities.Length)
+                {
+                    var copy = Math.Min(hitCount, rawEntities.Length - written);
+                    scratch.Entities.AsSpan(0, copy).CopyTo(rawEntities.Slice(written, copy));
+                    written += copy;
+                }
+            }
+            else
+            {
+                var remaining = written < rawEntities.Length ? rawEntities.Slice(written) : Span<ulong>.Empty;
+                hitCount = (int)_bridge.QueryOverlapShapeBatch(_world, ijReqs.AsSpan(i, 1), remaining, Span<uint>.Empty, Span<uint>.Empty);
+                written += Math.Min(hitCount, remaining.Length);
+            }
+            if (!offsets.IsEmpty) offsets[i] = total;
+            if (!counts.IsEmpty) counts[i] = hitCount;
+            total += hitCount;
+        }
+        return total;
     }
 
     public QueryHit2D? Raycast2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null)
@@ -724,7 +1109,8 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
         var pos3 = new Vector3(pose.Translation.X, pose.Translation.Y, 0f);
         var dir3 = new Vector3(direction.X, direction.Y, 0f);
         if (!IsValidRay(pos3, dir3, maxDistance, planar: true)) return null;
-        var mask = ResolveFilter(filter, out var exclude);
+        var scratch = Scratch;
+        var mask = ResolveFilter(filter, scratch, out var exclude);
         if (mask == 0u) return null;
 
         ReadOnlySpan<float> hullVerts = default;
@@ -762,7 +1148,8 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     {
         ThrowIfDisposed();
         if (!float.IsFinite(pose.Translation.X) || !float.IsFinite(pose.Translation.Y)) return [];
-        var mask = ResolveFilter(filter, out var exclude);
+        var scratch = Scratch;
+        var mask = ResolveFilter(filter, scratch, out var exclude);
         if (mask == 0u) return [];
 
         ReadOnlySpan<float> hullVerts = default;
@@ -789,13 +1176,13 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             RotationZ = rot.Z,
             RotationW = rot.W,
         };
-        var count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, _queryEntityBuf);
-        if (count > _queryEntityBuf.Length)
+        var count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, scratch.Entities);
+        if (count > scratch.Entities.Length)
         {
-            _queryEntityBuf = new ulong[NextCapacity(count)];
-            count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, _queryEntityBuf);
+            scratch.Entities = new ulong[NextCapacity(count)];
+            count = (int)_bridge.QueryOverlapShape(_world, in q, hullVerts, hullCount, exclude, scratch.Entities);
         }
-        return CopyEntities(count);
+        return CopyEntities(scratch, count);
     }
 
     public Entity[] OverlapPoint2D(Vector2 point, PhysicsQueryFilter? filter = null)
@@ -819,7 +1206,8 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     private QueryHit? RaycastCore(Vector3 origin, Vector3 direction, float maxDistance, bool planar, PhysicsQueryFilter? filter)
     {
         if (!IsValidRay(origin, direction, maxDistance, planar)) return null;
-        var mask = ResolveFilter(filter, out var exclude);
+        var scratch = Scratch;
+        var mask = ResolveFilter(filter, scratch, out var exclude);
         if (mask == 0u) return null;
 
         var q = new IjRayQuery
@@ -842,7 +1230,8 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
     private QueryHit[] RaycastAllCore(Vector3 origin, Vector3 direction, float maxDistance, bool planar, PhysicsQueryFilter? filter)
     {
         if (!IsValidRay(origin, direction, maxDistance, planar)) return [];
-        var mask = ResolveFilter(filter, out var exclude);
+        var scratch = Scratch;
+        var mask = ResolveFilter(filter, scratch, out var exclude);
         if (mask == 0u) return [];
 
         var q = new IjRayQuery
@@ -858,46 +1247,47 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             Mask = mask,
             NearestOnly = 0u,
         };
-        var count = (int)_bridge.QueryRaycast(_world, in q, exclude, _queryHitBuf);
-        if (count > _queryHitBuf.Length)
+        var count = (int)_bridge.QueryRaycast(_world, in q, exclude, scratch.Hits);
+        if (count > scratch.Hits.Length)
         {
-            _queryHitBuf = new IjQueryHit[NextCapacity(count)];
-            count = (int)_bridge.QueryRaycast(_world, in q, exclude, _queryHitBuf);
+            scratch.Hits = new IjQueryHit[NextCapacity(count)];
+            count = (int)_bridge.QueryRaycast(_world, in q, exclude, scratch.Hits);
         }
-        var n = Math.Min(count, _queryHitBuf.Length);
+        var n = Math.Min(count, scratch.Hits.Length);
         if (n == 0) return [];
         var result = new QueryHit[n];
         for (var i = 0; i < n; i++)
-            result[i] = ToQueryHit(in _queryHitBuf[i]);
+            result[i] = ToQueryHit(in scratch.Hits[i]);
         return result;
     }
 
     private Entity[] OverlapPointCore(Vector3 point, bool planar, PhysicsQueryFilter? filter)
     {
         if (!IsFinite(point)) return [];
-        var mask = ResolveFilter(filter, out var exclude);
+        var scratch = Scratch;
+        var mask = ResolveFilter(filter, scratch, out var exclude);
         if (mask == 0u) return [];
 
-        var count = (int)_bridge.QueryOverlapPoint(_world, point.X, point.Y, planar ? 0f : point.Z, planar ? 1u : 0u, mask, exclude, _queryEntityBuf);
-        if (count > _queryEntityBuf.Length)
+        var count = (int)_bridge.QueryOverlapPoint(_world, point.X, point.Y, planar ? 0f : point.Z, planar ? 1u : 0u, mask, exclude, scratch.Entities);
+        if (count > scratch.Entities.Length)
         {
-            _queryEntityBuf = new ulong[NextCapacity(count)];
-            count = (int)_bridge.QueryOverlapPoint(_world, point.X, point.Y, planar ? 0f : point.Z, planar ? 1u : 0u, mask, exclude, _queryEntityBuf);
+            scratch.Entities = new ulong[NextCapacity(count)];
+            count = (int)_bridge.QueryOverlapPoint(_world, point.X, point.Y, planar ? 0f : point.Z, planar ? 1u : 0u, mask, exclude, scratch.Entities);
         }
-        return CopyEntities(count);
+        return CopyEntities(scratch, count);
     }
 
-    private Entity[] CopyEntities(int count)
+    private static Entity[] CopyEntities(QueryScratch scratch, int count)
     {
-        var n = Math.Min(count, _queryEntityBuf.Length);
+        var n = Math.Min(count, scratch.Entities.Length);
         if (n == 0) return [];
         var result = new Entity[n];
         for (var i = 0; i < n; i++)
-            result[i] = new Entity(_queryEntityBuf[i]);
+            result[i] = new Entity(scratch.Entities[i]);
         return result;
     }
 
-    private uint ResolveFilter(PhysicsQueryFilter? filter, out ReadOnlySpan<ulong> exclude)
+    private static uint ResolveFilter(PhysicsQueryFilter? filter, QueryScratch scratch, out ReadOnlySpan<ulong> exclude)
     {
         if (!filter.HasValue)
         {
@@ -911,12 +1301,37 @@ public sealed class JoltPhysicsWorld : IPhysicsWorld
             exclude = default;
             return f.Mask;
         }
-        if (list.Count > _excludeBuf.Length)
-            _excludeBuf = new ulong[NextCapacity(list.Count)];
+        if (list.Count > scratch.Exclude.Length)
+            scratch.Exclude = new ulong[NextCapacity(list.Count)];
         for (var i = 0; i < list.Count; i++)
-            _excludeBuf[i] = list[i].Raw;
-        exclude = _excludeBuf.AsSpan(0, list.Count);
+            scratch.Exclude[i] = list[i].Raw;
+        exclude = scratch.Exclude.AsSpan(0, list.Count);
         return f.Mask;
+    }
+
+    private static IjShapeDesc ToIjShapeDesc(in QueryShape shape) => new()
+    {
+        Kind = (uint)shape.Kind,
+        HalfExtentsX = shape.HalfExtents.X,
+        HalfExtentsY = shape.HalfExtents.Y,
+        HalfExtentsZ = shape.HalfExtents.Z,
+        Radius = shape.Radius,
+        HalfHeight = shape.HalfHeight,
+    };
+
+    private static bool CanParallelizeBatch(int count) =>
+        count >= ParallelBatchThreshold
+        && !OperatingSystem.IsBrowser()
+        && RuntimeFeature.IsMultithreadingSupported
+        && Environment.ProcessorCount > 1;
+
+    private static int ComputeBatchChunks(int count) =>
+        Math.Max(1, Math.Min(Environment.ProcessorCount, (count + MinParallelChunkSize - 1) / MinParallelChunkSize));
+
+    private static void EnsureLength<T>(ref T[] array, int needed)
+    {
+        if (array.Length < needed)
+            array = new T[NextCapacity(needed)];
     }
 
     private static IjDynamicProps ToIjDynamicProps(in BodyDynamicProperties p) => new()

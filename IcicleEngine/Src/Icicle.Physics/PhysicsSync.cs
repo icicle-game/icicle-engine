@@ -591,6 +591,7 @@ public static class PhysicsStep
         {
             ["state"] = SystemParam.ResMut(PhysicsResources.SyncState),
             ["physicsWorld"] = SystemParam.ResMut(PhysicsResources.World),
+            ["queries"] = SystemParam.ResMut(PhysicsResources.Queries),
             ["log"] = SystemParam.Log(),
             ["gravity"] = SystemParam.Res(PhysicsResources.Gravity),
             ["fixed"] = SystemParam.Res(CoreResources.FixedTime),
@@ -1077,6 +1078,7 @@ public static class PhysicsStep
         paramsMap: new()
         {
             ["physicsWorld"] = SystemParam.ResMut(PhysicsResources.World),
+            ["queries"] = SystemParam.ResMut(PhysicsResources.Queries),
             ["state"] = SystemParam.Res(PhysicsResources.SyncState),
             ["fixed"] = SystemParam.Res(CoreResources.FixedTime),
             ["settings"] = SystemParam.Res(PhysicsResources.PhysicsSettings),
@@ -1098,6 +1100,7 @@ public static class PhysicsStep
         paramsMap: new()
         {
             ["physicsWorld"] = SystemParam.ResMut(PhysicsResources.World),
+            ["queries"] = SystemParam.ResMut(PhysicsResources.Queries),
             ["state"] = SystemParam.ResMut(PhysicsResources.SyncState),
             ["bodies"] = SystemParam.Query([
                 QueryTerm.Read(PhysicsComponents.RigidBody),

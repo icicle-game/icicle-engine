@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define IJ_ABI_VERSION        2u
+#define IJ_ABI_VERSION        3u
 #define IJ_INVALID_HANDLE     0xFFFFFFFFu
 #define IJ_ALL_LAYERS         0xFFFFFFFFu
 #define IJ_PLANAR_HALF_DEPTH  0.5f
@@ -257,6 +257,45 @@ typedef struct IjQueryHit {
     uint32_t _pad0;      /* offset 36 */
 } IjQueryHit;            /* size 40 */
 
+typedef struct IjShapeDesc {
+    uint32_t kind;            /* offset 0 */
+    float    half_extents[3]; /* offset 4 */
+    float    radius;          /* offset 16 */
+    float    half_height;     /* offset 20 */
+} IjShapeDesc;                /* size 24 */
+
+typedef struct IjRaycastRequest {
+    float    origin[3];       /* offset 0 */
+    float    dir[3];          /* offset 12 */
+    float    max_distance;    /* offset 24 */
+    uint32_t layer_mask;      /* offset 28 */
+    uint8_t  include_sensors; /* offset 32 */
+    uint8_t  is_planar;       /* offset 33 */
+    uint8_t  _pad[2];         /* offset 34 */
+} IjRaycastRequest;           /* size 36 */
+
+typedef struct IjShapeCastRequest {
+    IjShapeDesc shape;           /* offset 0 */
+    float       pos[3];          /* offset 24 */
+    float       rot[4];          /* offset 36 (qx, qy, qz, qw) */
+    float       dir[3];          /* offset 52 */
+    float       max_distance;    /* offset 64 */
+    uint32_t    layer_mask;      /* offset 68 */
+    uint8_t     include_sensors; /* offset 72 */
+    uint8_t     is_planar;       /* offset 73 */
+    uint8_t     _pad[2];         /* offset 74 */
+} IjShapeCastRequest;            /* size 76 */
+
+typedef struct IjOverlapShapeRequest {
+    IjShapeDesc shape;           /* offset 0 */
+    float       pos[3];          /* offset 24 */
+    float       rot[4];          /* offset 36 (qx, qy, qz, qw) */
+    uint32_t    layer_mask;      /* offset 52 */
+    uint8_t     include_sensors; /* offset 56 */
+    uint8_t     is_planar;       /* offset 57 */
+    uint8_t     _pad[2];         /* offset 58 */
+} IjOverlapShapeRequest;         /* size 60 */
+
 IJ_API void*    ij_alloc(uint32_t size);
 IJ_API void     ij_free(void* ptr);
 IJ_API uint32_t ij_version(void);
@@ -392,6 +431,26 @@ IJ_API uint32_t ij_query_overlap_point(
     uint32_t        exclude_count,
     uint64_t*       out_entities,
     uint32_t        capacity);
+IJ_API uint32_t ij_query_raycast_batch(
+    uint32_t                world,
+    const IjRaycastRequest* reqs,
+    uint32_t                count,
+    IjQueryHit*             out_hits,
+    uint8_t*                out_hit_flags);
+IJ_API uint32_t ij_query_shape_cast_batch(
+    uint32_t                  world,
+    const IjShapeCastRequest* reqs,
+    uint32_t                  count,
+    IjQueryHit*               out_hits,
+    uint8_t*                  out_hit_flags);
+IJ_API uint32_t ij_query_overlap_shape_batch(
+    uint32_t                     world,
+    const IjOverlapShapeRequest* reqs,
+    uint32_t                     count,
+    uint64_t*                    out_entities,
+    uint32_t                     entity_cap,
+    uint32_t*                    out_offsets,
+    uint32_t*                    out_counts);
 
 #ifdef __cplusplus
 }

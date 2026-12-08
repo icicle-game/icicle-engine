@@ -155,6 +155,55 @@ public sealed partial class BrowserJoltBridge : IJoltBridge
     public uint QueryOverlapPoint(uint world, float px, float py, float pz, uint isPlanar, uint mask, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities) =>
         U(JoltQueryOverlapPoint(I(world), px, py, pz, I(isPlanar), I(mask), ReadOnlyView(excludeEntities), excludeEntities.Length, WriteView(entities), entities.Length));
 
+    public uint QueryRaycastBatch(uint world, ReadOnlySpan<IjRaycastRequest> requests, Span<IjQueryHit> hits, Span<byte> hitFlags)
+    {
+        if (requests.IsEmpty) return 0u;
+        if (hits.Length < requests.Length)
+            throw new ArgumentException($"Hit span length ({hits.Length}) is smaller than request count ({requests.Length}).", nameof(hits));
+        if (hitFlags.Length < requests.Length)
+            throw new ArgumentException($"Hit flag span length ({hitFlags.Length}) is smaller than request count ({requests.Length}).", nameof(hitFlags));
+        return U(JoltQueryRaycastBatch(
+            I(world),
+            ReadOnlyView(requests),
+            requests.Length,
+            WriteView(hits[..requests.Length]),
+            hitFlags[..requests.Length]));
+    }
+
+    public uint QueryShapeCastBatch(uint world, ReadOnlySpan<IjShapeCastRequest> requests, Span<IjQueryHit> hits, Span<byte> hitFlags)
+    {
+        if (requests.IsEmpty) return 0u;
+        if (hits.Length < requests.Length)
+            throw new ArgumentException($"Hit span length ({hits.Length}) is smaller than request count ({requests.Length}).", nameof(hits));
+        if (hitFlags.Length < requests.Length)
+            throw new ArgumentException($"Hit flag span length ({hitFlags.Length}) is smaller than request count ({requests.Length}).", nameof(hitFlags));
+        return U(JoltQueryShapeCastBatch(
+            I(world),
+            ReadOnlyView(requests),
+            requests.Length,
+            WriteView(hits[..requests.Length]),
+            hitFlags[..requests.Length]));
+    }
+
+    public uint QueryOverlapShapeBatch(uint world, ReadOnlySpan<IjOverlapShapeRequest> requests, Span<ulong> entities, Span<uint> offsets, Span<uint> counts)
+    {
+        if (requests.IsEmpty) return 0u;
+        if (!offsets.IsEmpty && offsets.Length < requests.Length)
+            throw new ArgumentException($"Offset span length ({offsets.Length}) is smaller than request count ({requests.Length}).", nameof(offsets));
+        if (!counts.IsEmpty && counts.Length < requests.Length)
+            throw new ArgumentException($"Count span length ({counts.Length}) is smaller than request count ({requests.Length}).", nameof(counts));
+        var offsetSlice = offsets.IsEmpty ? Span<uint>.Empty : offsets[..requests.Length];
+        var countSlice = counts.IsEmpty ? Span<uint>.Empty : counts[..requests.Length];
+        return U(JoltQueryOverlapShapeBatch(
+            I(world),
+            ReadOnlyView(requests),
+            requests.Length,
+            WriteView(entities),
+            entities.Length,
+            WriteView(offsetSlice),
+            WriteView(countSlice)));
+    }
+
     [JSImport("joltLoad", ModuleName)]
     private static partial Task JoltLoadAsync(string wasmUrl);
 
@@ -247,4 +296,13 @@ public sealed partial class BrowserJoltBridge : IJoltBridge
 
     [JSImport("joltQueryOverlapPoint", ModuleName)]
     private static partial int JoltQueryOverlapPoint(int world, float px, float py, float pz, int isPlanar, int mask, [JSMarshalAs<JSType.MemoryView>] Span<byte> excludeBytes, int excludeCount, [JSMarshalAs<JSType.MemoryView>] Span<byte> outEntitiesBytes, int capacity);
+
+    [JSImport("joltQueryRaycastBatch", ModuleName)]
+    private static partial int JoltQueryRaycastBatch(int world, [JSMarshalAs<JSType.MemoryView>] Span<byte> reqsBytes, int count, [JSMarshalAs<JSType.MemoryView>] Span<byte> outHitsBytes, [JSMarshalAs<JSType.MemoryView>] Span<byte> outFlagsBytes);
+
+    [JSImport("joltQueryShapeCastBatch", ModuleName)]
+    private static partial int JoltQueryShapeCastBatch(int world, [JSMarshalAs<JSType.MemoryView>] Span<byte> reqsBytes, int count, [JSMarshalAs<JSType.MemoryView>] Span<byte> outHitsBytes, [JSMarshalAs<JSType.MemoryView>] Span<byte> outFlagsBytes);
+
+    [JSImport("joltQueryOverlapShapeBatch", ModuleName)]
+    private static partial int JoltQueryOverlapShapeBatch(int world, [JSMarshalAs<JSType.MemoryView>] Span<byte> reqsBytes, int count, [JSMarshalAs<JSType.MemoryView>] Span<byte> outEntitiesBytes, int entityCap, [JSMarshalAs<JSType.MemoryView>] Span<byte> outOffsetsBytes, [JSMarshalAs<JSType.MemoryView>] Span<byte> outCountsBytes);
 }

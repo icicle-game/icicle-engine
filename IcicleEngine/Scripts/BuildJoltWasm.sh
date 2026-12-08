@@ -240,6 +240,9 @@ EXPORTS=(
   _ij_query_shape_cast
   _ij_query_overlap_shape
   _ij_query_overlap_point
+  _ij_query_raycast_batch
+  _ij_query_shape_cast_batch
+  _ij_query_overlap_shape_batch
 )
 EXPORT_LIST="$(IFS=,; echo "${EXPORTS[*]}")"
 

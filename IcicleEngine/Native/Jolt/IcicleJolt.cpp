@@ -127,6 +127,37 @@ static_assert(sizeof(IjQueryHit) == 40, "IjQueryHit size mismatch");
 static_assert(offsetof(IjQueryHit, distance) == 8, "IjQueryHit.distance");
 static_assert(offsetof(IjQueryHit, normal) == 24, "IjQueryHit.normal");
 
+static_assert(sizeof(IjShapeDesc) == 24, "IjShapeDesc size mismatch");
+static_assert(offsetof(IjShapeDesc, kind) == 0, "IjShapeDesc.kind");
+static_assert(offsetof(IjShapeDesc, half_extents) == 4, "IjShapeDesc.half_extents");
+static_assert(offsetof(IjShapeDesc, radius) == 16, "IjShapeDesc.radius");
+static_assert(offsetof(IjShapeDesc, half_height) == 20, "IjShapeDesc.half_height");
+
+static_assert(sizeof(IjRaycastRequest) == 36, "IjRaycastRequest size mismatch");
+static_assert(offsetof(IjRaycastRequest, dir) == 12, "IjRaycastRequest.dir");
+static_assert(offsetof(IjRaycastRequest, max_distance) == 24, "IjRaycastRequest.max_distance");
+static_assert(offsetof(IjRaycastRequest, layer_mask) == 28, "IjRaycastRequest.layer_mask");
+static_assert(offsetof(IjRaycastRequest, include_sensors) == 32, "IjRaycastRequest.include_sensors");
+static_assert(offsetof(IjRaycastRequest, is_planar) == 33, "IjRaycastRequest.is_planar");
+
+static_assert(sizeof(IjShapeCastRequest) == 76, "IjShapeCastRequest size mismatch");
+static_assert(offsetof(IjShapeCastRequest, shape) == 0, "IjShapeCastRequest.shape");
+static_assert(offsetof(IjShapeCastRequest, pos) == 24, "IjShapeCastRequest.pos");
+static_assert(offsetof(IjShapeCastRequest, rot) == 36, "IjShapeCastRequest.rot");
+static_assert(offsetof(IjShapeCastRequest, dir) == 52, "IjShapeCastRequest.dir");
+static_assert(offsetof(IjShapeCastRequest, max_distance) == 64, "IjShapeCastRequest.max_distance");
+static_assert(offsetof(IjShapeCastRequest, layer_mask) == 68, "IjShapeCastRequest.layer_mask");
+static_assert(offsetof(IjShapeCastRequest, include_sensors) == 72, "IjShapeCastRequest.include_sensors");
+static_assert(offsetof(IjShapeCastRequest, is_planar) == 73, "IjShapeCastRequest.is_planar");
+
+static_assert(sizeof(IjOverlapShapeRequest) == 60, "IjOverlapShapeRequest size mismatch");
+static_assert(offsetof(IjOverlapShapeRequest, shape) == 0, "IjOverlapShapeRequest.shape");
+static_assert(offsetof(IjOverlapShapeRequest, pos) == 24, "IjOverlapShapeRequest.pos");
+static_assert(offsetof(IjOverlapShapeRequest, rot) == 36, "IjOverlapShapeRequest.rot");
+static_assert(offsetof(IjOverlapShapeRequest, layer_mask) == 52, "IjOverlapShapeRequest.layer_mask");
+static_assert(offsetof(IjOverlapShapeRequest, include_sensors) == 56, "IjOverlapShapeRequest.include_sensors");
+static_assert(offsetof(IjOverlapShapeRequest, is_planar) == 57, "IjOverlapShapeRequest.is_planar");
+
 namespace {
 
 using namespace JPH;
@@ -301,10 +332,12 @@ class QueryBodyFilter final : public BodyFilter {
     uint32_t        mask_;
     const uint64_t* exclude_;
     uint32_t        exclude_count_;
+    bool            include_sensors_;
 public:
-    QueryBodyFilter(uint32_t mask, const uint64_t* exclude, uint32_t exclude_count)
-        : mask_(mask), exclude_(exclude), exclude_count_(exclude ? exclude_count : 0u) {}
+    QueryBodyFilter(uint32_t mask, const uint64_t* exclude, uint32_t exclude_count, bool include_sensors = true)
+        : mask_(mask), exclude_(exclude), exclude_count_(exclude ? exclude_count : 0u), include_sensors_(include_sensors) {}
     bool ShouldCollideLocked(const Body& body) const override {
+        if (!include_sensors_ && body.IsSensor()) return false;
         if ((body.GetCollisionGroup().GetGroupID() & mask_) == 0u) return false;
         const uint64_t ent = body.GetUserData();
         for (uint32_t i = 0; i < exclude_count_; ++i) {
@@ -1402,14 +1435,160 @@ public:
 };
 
 uint32_t WriteSortedUniqueEntities(std::vector<uint64_t>& entities, uint64_t* out, uint32_t capacity) {
-    std::sort(entities.begin(), entities.end());
-    entities.erase(std::unique(entities.begin(), entities.end()), entities.end());
+    if (entities.size() > 1u) {
+        std::sort(entities.begin(), entities.end());
+        entities.erase(std::unique(entities.begin(), entities.end()), entities.end());
+    }
     const uint32_t total = static_cast<uint32_t>(entities.size());
     if (out && capacity > 0 && total > 0) {
         const uint32_t count = std::min(total, capacity);
         std::memcpy(out, entities.data(), count * sizeof(uint64_t));
     }
     return total;
+}
+
+bool ExecuteRaycastNearest(
+    const WorldContext& w,
+    const float         origin_in[3],
+    const float         dir_in[3],
+    float               max_distance,
+    bool                is_planar,
+    uint32_t            mask,
+    bool                include_sensors,
+    const uint64_t*     exclude_entities,
+    uint32_t            exclude_count,
+    IjQueryHit*         out_hit)
+{
+    if (mask == 0u || !IsFinite3(origin_in) || !IsFinite3(dir_in)) return false;
+    if (!std::isfinite(max_distance) || max_distance <= 0.0f) return false;
+
+    const Vec3 origin(origin_in[0], origin_in[1], is_planar ? 0.0f : origin_in[2]);
+    Vec3 dir(dir_in[0], dir_in[1], is_planar ? 0.0f : dir_in[2]);
+    const float len_sq = dir.LengthSq();
+    if (len_sq <= 1e-16f) return false;
+    const Vec3 unit_dir = dir / std::sqrt(len_sq);
+
+    const RRayCast ray(RVec3(origin), unit_dir * max_distance);
+    RayCastSettings settings;
+    settings.mBackFaceModeTriangles = EBackFaceMode::IgnoreBackFaces;
+    settings.mBackFaceModeConvex = EBackFaceMode::IgnoreBackFaces;
+    settings.mTreatConvexAsSolid = true;
+
+    DeterministicRayCollector collector(
+        w.system.GetBodyLockInterfaceNoLock(), origin, unit_dir, max_distance, is_planar, true, nullptr);
+    PlanarBpFilter bp_filter(is_planar);
+    PlanarObjFilter obj_filter(is_planar);
+    QueryBodyFilter body_filter(mask, exclude_entities, exclude_count, include_sensors);
+    ShapeFilter shape_filter;
+
+    w.system.GetNarrowPhaseQueryNoLock().CastRay(ray, settings, collector, bp_filter, obj_filter, body_filter, shape_filter);
+
+    if (!collector.has_best) return false;
+    if (out_hit && !collector.ResolveBest(*out_hit)) return false;
+    return true;
+}
+
+bool ExecuteShapeCast(
+    const WorldContext& w,
+    uint32_t            shape_kind,
+    bool                is_planar,
+    const float         half_extents[3],
+    float               radius,
+    float               half_height,
+    const float*        hull_verts,
+    uint32_t            hull_vert_count,
+    const float         position[3],
+    const float         rotation[4],
+    const float         direction[3],
+    float               max_distance,
+    uint32_t            mask,
+    bool                include_sensors,
+    const uint64_t*     exclude_entities,
+    uint32_t            exclude_count,
+    IjQueryHit*         out_hit)
+{
+    if (mask == 0u || !IsFinite3(position) || !IsFinite3(direction)) return false;
+    if (!std::isfinite(max_distance) || max_distance <= 0.0f) return false;
+
+    Vec3 dir(direction[0], direction[1], is_planar ? 0.0f : direction[2]);
+    const float len_sq = dir.LengthSq();
+    if (len_sq <= 1e-16f) return false;
+    const Vec3 unit_dir = dir / std::sqrt(len_sq);
+
+    QueryShapeHandle shape = AcquireQueryShape(
+        shape_kind, is_planar, half_extents, radius, half_height,
+        hull_verts, hull_vert_count);
+    if (shape.Get() == nullptr) return false;
+
+    const RVec3 pos(position[0], position[1], is_planar ? 0.0f : position[2]);
+    const Quat rot = SanitizeQuat(rotation[0], rotation[1], rotation[2], rotation[3], is_planar);
+    const RMat44 world_tf = RMat44::sRotationTranslation(rot, pos);
+    const RShapeCast sc = RShapeCast::sFromWorldTransform(shape.Get(), Vec3::sOne(), world_tf, unit_dir * max_distance);
+
+    ShapeCastSettings settings;
+    settings.mBackFaceModeTriangles = EBackFaceMode::IgnoreBackFaces;
+    settings.mBackFaceModeConvex = EBackFaceMode::IgnoreBackFaces;
+    settings.mReturnDeepestPoint = true;
+
+    DeterministicShapeCastCollector collector(w.system.GetBodyLockInterfaceNoLock(), unit_dir, max_distance, is_planar);
+    PlanarBpFilter bp_filter(is_planar);
+    PlanarObjFilter obj_filter(is_planar);
+    QueryBodyFilter body_filter(mask, exclude_entities, exclude_count, include_sensors);
+    ShapeFilter shape_filter;
+
+    w.system.GetNarrowPhaseQueryNoLock().CastShape(
+        sc, settings, RVec3::sZero(), collector, bp_filter, obj_filter, body_filter, shape_filter);
+
+    if (!collector.has_best) return false;
+    if (out_hit) collector.ResolveBest(*out_hit);
+    return true;
+}
+
+uint32_t CollectOverlapShape(
+    const WorldContext&    w,
+    uint32_t               shape_kind,
+    bool                   is_planar,
+    const float            half_extents[3],
+    float                  radius,
+    float                  half_height,
+    const float*           hull_verts,
+    uint32_t               hull_vert_count,
+    const float            position[3],
+    const float            rotation[4],
+    uint32_t               mask,
+    bool                   include_sensors,
+    const uint64_t*        exclude_entities,
+    uint32_t               exclude_count,
+    std::vector<uint64_t>& entities)
+{
+    entities.clear();
+    if (mask == 0u || !IsFinite3(position)) return 0u;
+
+    QueryShapeHandle shape = AcquireQueryShape(
+        shape_kind, is_planar, half_extents, radius, half_height,
+        hull_verts, hull_vert_count);
+    if (shape.Get() == nullptr) return 0u;
+
+    const RVec3 pos(position[0], position[1], is_planar ? 0.0f : position[2]);
+    const Quat rot = SanitizeQuat(rotation[0], rotation[1], rotation[2], rotation[3], is_planar);
+    const RMat44 com_tf = RMat44::sRotationTranslation(rot, pos).PreTranslated(shape.Get()->GetCenterOfMass());
+
+    CollideShapeSettings settings;
+    OverlapShapeEntityCollector collector(w.system.GetBodyLockInterfaceNoLock(), entities);
+    PlanarBpFilter bp_filter(is_planar);
+    PlanarObjFilter obj_filter(is_planar);
+    QueryBodyFilter body_filter(mask, exclude_entities, exclude_count, include_sensors);
+    ShapeFilter shape_filter;
+
+    w.system.GetNarrowPhaseQueryNoLock().CollideShape(
+        shape.Get(), Vec3::sOne(), com_tf, settings, RVec3::sZero(),
+        collector, bp_filter, obj_filter, body_filter, shape_filter);
+
+    if (entities.size() > 1u) {
+        std::sort(entities.begin(), entities.end());
+        entities.erase(std::unique(entities.begin(), entities.end()), entities.end());
+    }
+    return static_cast<uint32_t>(entities.size());
 }
 
 } // namespace
@@ -2542,7 +2721,15 @@ IJ_API uint32_t ij_query_raycast(
     uint32_t          capacity)
 {
     auto w = LookupWorld(world);
-    if (!w || !q || !IsFinite3(q->origin) || !IsFinite3(q->direction)) return 0u;
+    if (!w || !q) return 0u;
+    if (q->nearest_only != 0u) {
+        IjQueryHit* dst = (out_hits && capacity > 0u) ? &out_hits[0] : nullptr;
+        return ExecuteRaycastNearest(
+            *w, q->origin, q->direction, q->max_distance, q->is_planar != 0u,
+            q->mask, true, exclude_entities, exclude_count, dst) ? 1u : 0u;
+    }
+
+    if (q->mask == 0u || !IsFinite3(q->origin) || !IsFinite3(q->direction)) return 0u;
     if (!std::isfinite(q->max_distance) || q->max_distance <= 0.0f) return 0u;
 
     const bool is_planar = q->is_planar != 0u;
@@ -2558,35 +2745,24 @@ IJ_API uint32_t ij_query_raycast(
     settings.mBackFaceModeConvex = EBackFaceMode::IgnoreBackFaces;
     settings.mTreatConvexAsSolid = true;
 
-    const bool nearest = q->nearest_only != 0u;
-    std::vector<IjQueryHit>* ray_hits = nullptr;
-    if (!nearest) {
-        IJ_THREAD_LOCAL std::vector<IjQueryHit> tls_ray_hits;
-        tls_ray_hits.clear();
-        ray_hits = &tls_ray_hits;
-    }
+    IJ_THREAD_LOCAL std::vector<IjQueryHit> tls_ray_hits;
+    tls_ray_hits.clear();
     DeterministicRayCollector collector(
-        w->system.GetBodyLockInterfaceNoLock(), origin, unit_dir, q->max_distance, is_planar, nearest, ray_hits);
+        w->system.GetBodyLockInterfaceNoLock(), origin, unit_dir, q->max_distance, is_planar, false, &tls_ray_hits);
     PlanarBpFilter bp_filter(is_planar);
     PlanarObjFilter obj_filter(is_planar);
-    QueryBodyFilter body_filter(q->mask, exclude_entities, exclude_count);
+    QueryBodyFilter body_filter(q->mask, exclude_entities, exclude_count, true);
     ShapeFilter shape_filter;
 
     w->system.GetNarrowPhaseQueryNoLock().CastRay(ray, settings, collector, bp_filter, obj_filter, body_filter, shape_filter);
 
-    if (nearest) {
-        if (!collector.has_best) return 0u;
-        if (out_hits && capacity > 0 && !collector.ResolveBest(out_hits[0])) return 0u;
-        return 1u;
-    }
-
-    std::sort(ray_hits->begin(), ray_hits->end(), CompareHitOrder);
-    const uint32_t total = static_cast<uint32_t>(ray_hits->size());
+    std::sort(tls_ray_hits.begin(), tls_ray_hits.end(), CompareHitOrder);
+    const uint32_t total = static_cast<uint32_t>(tls_ray_hits.size());
     if (out_hits && capacity > 0 && total > 0) {
         const uint32_t n = std::min(total, capacity);
-        std::memcpy(out_hits, ray_hits->data(), n * sizeof(IjQueryHit));
+        std::memcpy(out_hits, tls_ray_hits.data(), n * sizeof(IjQueryHit));
     }
-    TrimScratchVector(*ray_hits);
+    TrimScratchVector(tls_ray_hits);
     return total;
 }
 
@@ -2600,42 +2776,11 @@ IJ_API uint32_t ij_query_shape_cast(
     IjQueryHit*             out_hit)
 {
     auto w = LookupWorld(world);
-    if (!w || !q || !IsFinite3(q->position) || !IsFinite3(q->direction)) return 0u;
-    if (!std::isfinite(q->max_distance) || q->max_distance <= 0.0f) return 0u;
-
-    const bool is_planar = q->is_planar != 0u;
-    Vec3 dir(q->direction[0], q->direction[1], is_planar ? 0.0f : q->direction[2]);
-    const float len_sq = dir.LengthSq();
-    if (len_sq <= 1e-16f) return 0u;
-    const Vec3 unit_dir = dir / std::sqrt(len_sq);
-
-    QueryShapeHandle shape = AcquireQueryShape(
-        q->shape_kind, is_planar, q->half_extents, q->radius, q->half_height,
-        hull_verts, hull_vert_count);
-    if (shape.Get() == nullptr) return 0u;
-
-    const RVec3 pos(q->position[0], q->position[1], is_planar ? 0.0f : q->position[2]);
-    const Quat rot = SanitizeQuat(q->rotation[0], q->rotation[1], q->rotation[2], q->rotation[3], is_planar);
-    const RMat44 world_tf = RMat44::sRotationTranslation(rot, pos);
-    const RShapeCast sc = RShapeCast::sFromWorldTransform(shape.Get(), Vec3::sOne(), world_tf, unit_dir * q->max_distance);
-
-    ShapeCastSettings settings;
-    settings.mBackFaceModeTriangles = EBackFaceMode::IgnoreBackFaces;
-    settings.mBackFaceModeConvex = EBackFaceMode::IgnoreBackFaces;
-    settings.mReturnDeepestPoint = true;
-
-    DeterministicShapeCastCollector collector(w->system.GetBodyLockInterfaceNoLock(), unit_dir, q->max_distance, is_planar);
-    PlanarBpFilter bp_filter(is_planar);
-    PlanarObjFilter obj_filter(is_planar);
-    QueryBodyFilter body_filter(q->mask, exclude_entities, exclude_count);
-    ShapeFilter shape_filter;
-
-    w->system.GetNarrowPhaseQueryNoLock().CastShape(
-        sc, settings, RVec3::sZero(), collector, bp_filter, obj_filter, body_filter, shape_filter);
-
-    if (!collector.has_best) return 0u;
-    if (out_hit) collector.ResolveBest(*out_hit);
-    return 1u;
+    if (!w || !q) return 0u;
+    return ExecuteShapeCast(
+        *w, q->shape_kind, q->is_planar != 0u, q->half_extents, q->radius, q->half_height,
+        hull_verts, hull_vert_count, q->position, q->rotation, q->direction, q->max_distance,
+        q->mask, true, exclude_entities, exclude_count, out_hit) ? 1u : 0u;
 }
 
 IJ_API uint32_t ij_query_overlap_shape(
@@ -2649,32 +2794,16 @@ IJ_API uint32_t ij_query_overlap_shape(
     uint32_t                   capacity)
 {
     auto w = LookupWorld(world);
-    if (!w || !q || !IsFinite3(q->position)) return 0u;
-
-    const bool is_planar = q->is_planar != 0u;
-    QueryShapeHandle shape = AcquireQueryShape(
-        q->shape_kind, is_planar, q->half_extents, q->radius, q->half_height,
-        hull_verts, hull_vert_count);
-    if (shape.Get() == nullptr) return 0u;
-
-    const RVec3 pos(q->position[0], q->position[1], is_planar ? 0.0f : q->position[2]);
-    const Quat rot = SanitizeQuat(q->rotation[0], q->rotation[1], q->rotation[2], q->rotation[3], is_planar);
-    const RMat44 com_tf = RMat44::sRotationTranslation(rot, pos).PreTranslated(shape.Get()->GetCenterOfMass());
-
+    if (!w || !q) return 0u;
     IJ_THREAD_LOCAL std::vector<uint64_t> entities;
-    entities.clear();
-    CollideShapeSettings settings;
-    OverlapShapeEntityCollector collector(w->system.GetBodyLockInterfaceNoLock(), entities);
-    PlanarBpFilter bp_filter(is_planar);
-    PlanarObjFilter obj_filter(is_planar);
-    QueryBodyFilter body_filter(q->mask, exclude_entities, exclude_count);
-    ShapeFilter shape_filter;
-
-    w->system.GetNarrowPhaseQueryNoLock().CollideShape(
-        shape.Get(), Vec3::sOne(), com_tf, settings, RVec3::sZero(),
-        collector, bp_filter, obj_filter, body_filter, shape_filter);
-
-    const uint32_t total = WriteSortedUniqueEntities(entities, out_entities, capacity);
+    const uint32_t total = CollectOverlapShape(
+        *w, q->shape_kind, q->is_planar != 0u, q->half_extents, q->radius, q->half_height,
+        hull_verts, hull_vert_count, q->position, q->rotation,
+        q->mask, true, exclude_entities, exclude_count, entities);
+    if (out_entities && capacity > 0u && total > 0u) {
+        const uint32_t n = std::min(total, capacity);
+        std::memcpy(out_entities, entities.data(), n * sizeof(uint64_t));
+    }
     TrimScratchVector(entities);
     return total;
 }
@@ -2701,11 +2830,112 @@ IJ_API uint32_t ij_query_overlap_point(
     OverlapPointEntityCollector collector(w->system.GetBodyLockInterfaceNoLock(), entities);
     PlanarBpFilter bp_filter(planar);
     PlanarObjFilter obj_filter(planar);
-    QueryBodyFilter body_filter(mask, exclude_entities, exclude_count);
+    QueryBodyFilter body_filter(mask, exclude_entities, exclude_count, true);
     ShapeFilter shape_filter;
 
     w->system.GetNarrowPhaseQueryNoLock().CollidePoint(pt, collector, bp_filter, obj_filter, body_filter, shape_filter);
     const uint32_t total = WriteSortedUniqueEntities(entities, out_entities, capacity);
+    TrimScratchVector(entities);
+    return total;
+}
+
+IJ_API uint32_t ij_query_raycast_batch(
+    uint32_t                world,
+    const IjRaycastRequest* reqs,
+    uint32_t                count,
+    IjQueryHit*             out_hits,
+    uint8_t*                out_hit_flags)
+{
+    if (count == 0u || !reqs || !out_hits || !out_hit_flags) return 0u;
+    auto w = LookupWorld(world);
+    if (!w) {
+        std::memset(out_hit_flags, 0, count);
+        return 0u;
+    }
+
+    uint32_t hit_count = 0u;
+    for (uint32_t i = 0; i < count; ++i) {
+        const IjRaycastRequest& r = reqs[i];
+        if (ExecuteRaycastNearest(
+                *w, r.origin, r.dir, r.max_distance, r.is_planar != 0u,
+                r.layer_mask, r.include_sensors != 0u, nullptr, 0u, &out_hits[i])) {
+            out_hit_flags[i] = 1u;
+            ++hit_count;
+        } else {
+            out_hit_flags[i] = 0u;
+            out_hits[i] = {};
+        }
+    }
+    return hit_count;
+}
+
+IJ_API uint32_t ij_query_shape_cast_batch(
+    uint32_t                  world,
+    const IjShapeCastRequest* reqs,
+    uint32_t                  count,
+    IjQueryHit*               out_hits,
+    uint8_t*                  out_hit_flags)
+{
+    if (count == 0u || !reqs || !out_hits || !out_hit_flags) return 0u;
+    auto w = LookupWorld(world);
+    if (!w) {
+        std::memset(out_hit_flags, 0, count);
+        return 0u;
+    }
+
+    uint32_t hit_count = 0u;
+    for (uint32_t i = 0; i < count; ++i) {
+        const IjShapeCastRequest& r = reqs[i];
+        if (ExecuteShapeCast(
+                *w, r.shape.kind, r.is_planar != 0u, r.shape.half_extents, r.shape.radius, r.shape.half_height,
+                nullptr, 0u, r.pos, r.rot, r.dir, r.max_distance,
+                r.layer_mask, r.include_sensors != 0u, nullptr, 0u, &out_hits[i])) {
+            out_hit_flags[i] = 1u;
+            ++hit_count;
+        } else {
+            out_hit_flags[i] = 0u;
+            out_hits[i] = {};
+        }
+    }
+    return hit_count;
+}
+
+IJ_API uint32_t ij_query_overlap_shape_batch(
+    uint32_t                     world,
+    const IjOverlapShapeRequest* reqs,
+    uint32_t                     count,
+    uint64_t*                    out_entities,
+    uint32_t                     entity_cap,
+    uint32_t*                    out_offsets,
+    uint32_t*                    out_counts)
+{
+    if (count == 0u) return 0u;
+    auto w = LookupWorld(world);
+    if (!w || !reqs) {
+        if (out_offsets) std::memset(out_offsets, 0, static_cast<size_t>(count) * sizeof(uint32_t));
+        if (out_counts)  std::memset(out_counts,  0, static_cast<size_t>(count) * sizeof(uint32_t));
+        return 0u;
+    }
+
+    const uint32_t eff_cap = out_entities ? entity_cap : 0u;
+    IJ_THREAD_LOCAL std::vector<uint64_t> entities;
+    uint32_t total = 0u;
+    uint32_t written = 0u;
+    for (uint32_t i = 0; i < count; ++i) {
+        const IjOverlapShapeRequest& r = reqs[i];
+        const uint32_t n = CollectOverlapShape(
+            *w, r.shape.kind, r.is_planar != 0u, r.shape.half_extents, r.shape.radius, r.shape.half_height,
+            nullptr, 0u, r.pos, r.rot,
+            r.layer_mask, r.include_sensors != 0u, nullptr, 0u, entities);
+        if (out_offsets) out_offsets[i] = total;
+        if (out_counts)  out_counts[i]  = n;
+        if (n > 0u && written < eff_cap) {
+            const uint32_t copy_n = std::min(n, eff_cap - written);
+            std::memcpy(out_entities + written, entities.data(), copy_n * sizeof(uint64_t));
+            written += copy_n;
+        }
+        total += n;
+    }
     TrimScratchVector(entities);
     return total;
 }
