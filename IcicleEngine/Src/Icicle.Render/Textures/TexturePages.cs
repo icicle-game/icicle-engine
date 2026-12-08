@@ -723,6 +723,31 @@ public sealed class TexturePages : IDisposable
         }
         sb.AppendLine("  }");
         sb.AppendLine("}");
+        sb.AppendLine();
+        sb.AppendLine("fn sample_page_level(page: texture_2d_array<f32>, kind: u32, uv: vec2f, layer: u32, lod: f32) -> vec4f {");
+        sb.AppendLine("  switch kind {");
+        for (var i = 0; i < SamplerKindExtensions.All.Length; i++)
+        {
+            var tag = i == SamplerKindExtensions.All.Length - 1 ? "default" : $"case {i}u";
+            var name = SamplerKindExtensions.All[i].ToWgslName();
+            sb.AppendLine($"    {tag}: {{ return textureSampleLevel(page, {name}, uv, layer, lod); }}");
+        }
+        sb.AppendLine("  }");
+        sb.AppendLine("}");
+        sb.AppendLine();
+        sb.AppendLine("fn sample_level(handle: u32, uv: vec2f, lod: f32) -> vec4f {");
+        sb.AppendLine("  if (handle == 0u) { return vec4f(1.0); }");
+        sb.AppendLine("  let entry = texture_table[2u * handle];");
+        sb.AppendLine("  let rect = bitcast<vec4f>(texture_table[2u * handle + 1u]);");
+        sb.AppendLine("  let at = rect.xy + uv * rect.zw;");
+        sb.AppendLine("  switch entry.x {");
+        for (var i = 0; i < groupCount; i++)
+        {
+            var tag = i == groupCount - 1 ? "default" : $"case {i}u";
+            sb.AppendLine($"    {tag}: {{ return sample_page_level(page_group_{i}, entry.z, at, entry.y, lod); }}");
+        }
+        sb.AppendLine("  }");
+        sb.AppendLine("}");
 
         return ShaderLibrary.GetOrAdd(
             "icicle_texture",

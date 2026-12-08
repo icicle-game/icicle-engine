@@ -159,7 +159,7 @@ import icicle_barycentrics::{BaryDeriv, calc_bary_deriv};
 import icicle_draw::{view, world_normal, sun_shadow};
 import icicle_draw::lightmap::{apply_instance_lightmap, eval_instance_lightmap, lightmap_density_color};
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::{set_hemisphere, set_gi_context, irradiance, lightmap_has_direct};
+import icicle::gi::{set_hemisphere, set_gi_context, set_env, irradiance, lightmap_has_direct};
 import icicle::frame::set_time;
 import icicle_draw::view_mode::{
   mode_unlit, mode_lighting, mode_wireframe, mode_lit_wireframe, mode_gi_irradiance, mode_lightmap, mode_lightmap_density, wireframe_base, neutral_lit,
@@ -182,6 +182,7 @@ var<workgroup> tile_light_count: atomic<u32>;
 fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32) -> vec3f {
   set_hemisphere(view.sky.rgb, view.ground.rgb);
   set_gi_context(input.position, normalize(input.normal), v);
+  set_env(view.mode.y, view.env.x, view.env.y);
   let lm_tex = instances[input.instance].lightmap_texture;
   let lm_params = instances[input.instance].lightmap_params;
   if (lm_tex != 0u || (lm_params & 1u) != 0u) {

@@ -61,6 +61,11 @@ public sealed class LightingExtractTests
         Assert.Equal(0.015f, extracted.PostProcess.FogDensity);
         Assert.Equal(0f, extracted.PostProcess.VignetteIntensity);
         Assert.Equal(0.5f, extracted.PostProcess.VignetteSmoothness);
+        Assert.False(extracted.PostProcess.AutoExposure);
+        Assert.Equal(-4f, extracted.PostProcess.AutoExposureMinEv);
+        Assert.Equal(6f, extracted.PostProcess.AutoExposureMaxEv);
+        Assert.Equal(3f, extracted.PostProcess.AutoExposureSpeedUp);
+        Assert.Equal(1.5f, extracted.PostProcess.AutoExposureSpeedDown);
 
         // Dynamic lights (point + spot) match PackLightBuffer byte-for-byte.
         Assert.Equal(2, extracted.LightCount);
@@ -172,14 +177,24 @@ public sealed class LightingExtractTests
             ("fogEnd", 80f),
             ("fogDensity", 0.05f),
             ("vignetteIntensity", 0.4f),
-            ("vignetteSmoothness", 0.8f)));
+            ("vignetteSmoothness", 0.8f),
+            ("autoExposure", 0u),
+            ("autoExposureMinEv", -2f),
+            ("autoExposureMaxEv", 4f),
+            ("autoExposureSpeedUp", 2f),
+            ("autoExposureSpeedDown", 1f)));
         world.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })),
             VolumeComponents.Volume.Init(("priority", 5), ("weight", 0.5f)),
             LightingComponents.PostProcess.Init(
                 ("tonemap", "none"),
                 ("exposure", 3.0f),
-                ("fogMode", "linear")));
+                ("fogMode", "linear"),
+                ("autoExposure", 1u),
+                ("autoExposureMinEv", -6f),
+                ("autoExposureMaxEv", 8f),
+                ("autoExposureSpeedUp", 6f),
+                ("autoExposureSpeedDown", 3f)));
 
         app.Step(1.0 / 60.0);
 
@@ -239,6 +254,11 @@ public sealed class LightingExtractTests
         Assert.Equal(TonemapOperator.None, extracted.PostProcess.Tonemap);
         Assert.Equal(2f, extracted.PostProcess.Exposure, 5);
         Assert.Equal(FogMode.Linear, extracted.PostProcess.FogMode);
+        Assert.True(extracted.PostProcess.AutoExposure);
+        Assert.Equal(-4f, extracted.PostProcess.AutoExposureMinEv, 5);
+        Assert.Equal(6f, extracted.PostProcess.AutoExposureMaxEv, 5);
+        Assert.Equal(4f, extracted.PostProcess.AutoExposureSpeedUp, 5);
+        Assert.Equal(2f, extracted.PostProcess.AutoExposureSpeedDown, 5);
 
         // Second extraction reuses byte[] reference when unchanged.
         var second = LightingComponents.ExtractFromWorld(world, extracted, cameraPosition: new Vector3(10.5f, 0f, 0f));
@@ -266,6 +286,51 @@ public sealed class LightingExtractTests
         world.Insert(light, LightingComponents.PointLight.Init(("intensity", 7f), ("range", 12f)));
         app.Step(1.0 / 60.0);
         Assert.NotSame(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
+    }
+
+    [Fact]
+    public async Task AutoExposurePostProcessChangeReplacesExtractedLightingAndReportsLightingInfoAndDeltaTime()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var world = app.World;
+        var post = world.Spawn(LightingComponents.PostProcess.Init(
+            ("autoExposure", 1u),
+            ("autoExposureMinEv", -3f),
+            ("autoExposureMaxEv", 5f),
+            ("autoExposureSpeedUp", 4f),
+            ("autoExposureSpeedDown", 2f)));
+        app.Step(1.0 / 30.0);
+
+        var inputs = SceneLightingResources.FromWorld(world);
+        Assert.Equal(1f / 30f, inputs.DeltaTime, 5);
+
+        var before = world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting);
+        var rev = world.Revision;
+        app.Step(1.0 / 30.0);
+        Assert.Same(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
+        Assert.Equal(rev, world.Revision);
+
+        var infoMethod = app.Registry.GetEntry(Icicle.Core.Protocol.InspectionMethodDefinition.Kind, "render.lighting_info")!.Value;
+        var info = (System.Text.Json.Nodes.JsonObject?)await infoMethod.InvokeAsync(
+            new System.Text.Json.Nodes.JsonObject(),
+            new Icicle.Core.Protocol.InspectionContext(app, new Icicle.Core.Protocol.InspectionConnection()));
+        var pp = info!["postProcess"]!.AsObject();
+        Assert.True(pp["autoExposure"]!.GetValue<bool>());
+        Assert.Equal(-3f, pp["autoExposureMinEv"]!.GetValue<float>(), 5);
+        Assert.Equal(5f, pp["autoExposureMaxEv"]!.GetValue<float>(), 5);
+        Assert.Equal(4f, pp["autoExposureSpeedUp"]!.GetValue<float>(), 5);
+        Assert.Equal(2f, pp["autoExposureSpeedDown"]!.GetValue<float>(), 5);
+
+        world.Insert(post, LightingComponents.PostProcess.Init(
+            ("autoExposure", 1u),
+            ("autoExposureMinEv", -5f),
+            ("autoExposureMaxEv", 5f),
+            ("autoExposureSpeedUp", 4f),
+            ("autoExposureSpeedDown", 2f)));
+        app.Step(1.0 / 30.0);
+        Assert.NotSame(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
+        Assert.Equal(-5f, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!.PostProcess!.AutoExposureMinEv);
     }
 
     [Fact]

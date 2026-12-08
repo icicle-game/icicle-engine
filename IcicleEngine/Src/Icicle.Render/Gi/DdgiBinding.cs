@@ -725,6 +725,7 @@ var<storage, read> ddgi_probes: array<vec4f>;
 """;
 
     public const string GiModuleWesl = """
+import icicle_texture::sample_level;
 import package::global_sdf::{
   GlobalSdfUniforms,
   NearField,
@@ -741,6 +742,8 @@ import package::global_sdf::{
 @group(3) @binding(6) var gi_sdf: texture_3d<f32>;
 @group(3) @binding(7) var gi_surface: texture_3d<f32>;
 
+const ENV_RGBM_MAX = 32.0;
+
 var<private> gi_sky: vec3f;
 var<private> gi_ground: vec3f;
 var<private> gi_world_pos: vec3f;
@@ -751,6 +754,9 @@ var<private> gi_has_lightmap: bool;
 var<private> gi_lightmap_rgb: vec3f;
 var<private> gi_lightmap_hybrid: bool;
 var<private> gi_lightmap_direct: bool;
+var<private> gi_env_handle: u32;
+var<private> gi_env_max_mip: f32;
+var<private> gi_env_intensity: f32;
 
 var<private> gi_ready: bool;
 var<private> gi_cascade: u32;
@@ -767,7 +773,20 @@ fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
   gi_has_lightmap = false;
   gi_lightmap_hybrid = false;
   gi_lightmap_direct = false;
+  gi_env_handle = 0u;
+  gi_env_max_mip = 0.0;
+  gi_env_intensity = 0.0;
   gi_ready = false;
+}
+
+fn set_env(handle: u32, max_mip: f32, intensity: f32) {
+  gi_env_handle = handle;
+  gi_env_max_mip = max_mip;
+  gi_env_intensity = intensity;
+}
+
+fn has_env() -> bool {
+  return gi_env_handle != 0u;
 }
 
 fn set_lightmap_irradiance(rgb: vec3f, hybrid: bool, baked_direct: bool) {
@@ -849,7 +868,22 @@ fn irradiance(dir: vec3f) -> vec3f {
   return dynamic_irradiance(dir);
 }
 
+fn sample_env(dir: vec3f, roughness: f32) -> vec3f {
+  let oct = ddgi_oct_encode(normalize(dir)) * 0.5 + 0.5;
+  let lod = saturate(roughness) * gi_env_max_mip;
+  let rgbm = sample_level(gi_env_handle, oct, lod);
+  return rgbm.rgb * (rgbm.a * ENV_RGBM_MAX) * gi_env_intensity;
+}
+
 fn specular_indirect(reflect_dir: vec3f, roughness: f32) -> vec3f {
+  if (gi_env_handle != 0u) {
+    let env_rad = sample_env(reflect_dir, roughness);
+    if (gi_force_hemisphere) { return env_rad; }
+    if (!gi_ready) { prepare_gi(); }
+    let probe_rad = probe_irradiance(reflect_dir);
+    let vis = 1.0 - gi_near.blocked;
+    return mix(probe_rad * mix(1.0, 0.85, roughness), env_rad, vis);
+  }
   let base = dynamic_irradiance(reflect_dir);
   if (gi_force_hemisphere) { return base; }
   return base * mix(1.0, 0.85, roughness);

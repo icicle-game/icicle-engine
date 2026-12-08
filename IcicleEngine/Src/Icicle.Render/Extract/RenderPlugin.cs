@@ -853,6 +853,11 @@ public static partial class RenderPlugin
                     ["fogDensity"] = post.FogDensity,
                     ["vignetteIntensity"] = post.VignetteIntensity,
                     ["vignetteSmoothness"] = post.VignetteSmoothness,
+                    ["autoExposure"] = post.AutoExposure,
+                    ["autoExposureMinEv"] = post.AutoExposureMinEv,
+                    ["autoExposureMaxEv"] = post.AutoExposureMaxEv,
+                    ["autoExposureSpeedUp"] = post.AutoExposureSpeedUp,
+                    ["autoExposureSpeedDown"] = post.AutoExposureSpeedDown,
                 };
             }
             return obj;

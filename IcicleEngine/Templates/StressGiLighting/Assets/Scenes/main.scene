@@ -6,7 +6,9 @@ format = "icicle.scene@1"
 "icicle.ChildOf" = 1
 "icicle.DirectionalLight" = 1
 "icicle.MeshRenderer" = 1
+"icicle.PostProcess" = 1
 "icicle.Projection" = 1
+"icicle.SkyEnvironment" = 1
 "icicle.Transform" = 1
 "stress.Config" = 1
 "stress.GiAssets" = 1
@@ -57,6 +59,31 @@ shadowDistance = 56.0
 rotation = [-0.45, 0.22, 0.0, 0.865448]
 
 [entities.components."stress.SunOrbit"]
+
+[[entities]]
+id = "environment"
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "procedural"
+zenithColor = [0.12, 0.24, 0.56]
+horizonColor = [0.46, 0.58, 0.78]
+groundColor = [0.09, 0.08, 0.08]
+sunDiscSize = 0.025
+sunDiscIntensity = 18.0
+ambientIntensity = 0.85
+
+[entities.components."icicle.PostProcess"]
+tonemap = "aces"
+exposure = 0.0
+bloomEnabled = 1
+bloomThreshold = 1.15
+bloomIntensity = 0.28
+bloomKnee = 0.5
+autoExposure = 1
+autoExposureMinEv = -4.0
+autoExposureMaxEv = 6.0
+autoExposureSpeedUp = 3.0
+autoExposureSpeedDown = 1.8
 
 [[entities]]
 id = "arena"

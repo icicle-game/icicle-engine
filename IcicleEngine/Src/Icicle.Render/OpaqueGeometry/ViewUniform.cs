@@ -13,10 +13,10 @@ public sealed record ViewMatrices(
     ShadowCascade Cascade,
     float[] ShadowPlanes);
 
-/// <summary>320-byte (80 u32 words) per-view uniform block and <c>icicle_view</c> WESL library.</summary>
+/// <summary>336-byte (84 u32 words) per-view uniform block and <c>icicle_view</c> WESL library.</summary>
 public static class ViewUniform
 {
-    public const int Words = 80;
+    public const int Words = 84;
     public const int Bytes = Words * 4;
 
     public static readonly ShaderLibrary Library = new(
@@ -36,6 +36,7 @@ struct View {
   shadow: vec4f,
   mode: vec4u,
   frame: vec4f,
+  env: vec4f,
 }
 
 fn cascade_shadow(
@@ -78,7 +79,10 @@ fn cascade_shadow(
         Lighting lighting,
         ViewMode mode,
         float time,
-        bool skipShadow = false)
+        bool skipShadow = false,
+        uint envTextureHandle = 0u,
+        float envMaxMip = 0f,
+        float envIntensity = 0f)
     {
         var bytes = new byte[Bytes];
         var f32 = MemoryMarshal.Cast<byte, float>(bytes);
@@ -119,7 +123,7 @@ fn cascade_shadow(
         f32[71] = 0f;
 
         u32[72] = (uint)mode;
-        u32[73] = 0u;
+        u32[73] = envTextureHandle;
         u32[74] = 0u;
         u32[75] = 0u;
 
@@ -127,6 +131,11 @@ fn cascade_shadow(
         f32[77] = (float)view.Viewport.Width / Math.Max(1, view.Viewport.Height);
         f32[78] = view.Upscaling?.RenderScale ?? 1f;
         f32[79] = 0f;
+
+        f32[80] = envMaxMip;
+        f32[81] = envIntensity;
+        f32[82] = 0f;
+        f32[83] = 0f;
 
         return bytes;
     }

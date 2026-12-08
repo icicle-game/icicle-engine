@@ -105,7 +105,7 @@ import icicle_draw::{view, instances, vertex, surface_input, sun_shadow, Varying
 import icicle_draw::lightmap::{apply_instance_lightmap, eval_instance_lightmap, lightmap_density_color};
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
-import icicle::gi::{set_hemisphere, set_gi_context, irradiance, lightmap_has_direct};
+import icicle::gi::{set_hemisphere, set_gi_context, set_env, irradiance, lightmap_has_direct};
 import icicle_draw::view_mode::{
   mode_unlit, mode_lighting, mode_wireframe, mode_gi_irradiance, mode_lightmap, mode_lightmap_density, wireframe_base,
 };

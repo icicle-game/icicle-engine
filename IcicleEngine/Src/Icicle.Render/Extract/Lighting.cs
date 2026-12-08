@@ -79,7 +79,12 @@ public static class LightingComponents
             ("fogEnd", FieldSchema.F32.Default(120f).Bounds(0.1, 10000)),
             ("fogDensity", FieldSchema.F32.Default(0.015f).Bounds(0, 1)),
             ("vignetteIntensity", FieldSchema.F32.Default(0f).Bounds(0, 1).Animatable()),
-            ("vignetteSmoothness", FieldSchema.F32.Default(0.5f).Bounds(0.01, 1))),
+            ("vignetteSmoothness", FieldSchema.F32.Default(0.5f).Bounds(0.01, 1)),
+            ("autoExposure", FieldSchema.U32.Default(0u)),
+            ("autoExposureMinEv", FieldSchema.F32.Default(-4f).Bounds(-12, 12).Animatable()),
+            ("autoExposureMaxEv", FieldSchema.F32.Default(6f).Bounds(-12, 16).Animatable()),
+            ("autoExposureSpeedUp", FieldSchema.F32.Default(3f).Bounds(0.01, 20).Animatable()),
+            ("autoExposureSpeedDown", FieldSchema.F32.Default(1.5f).Bounds(0.01, 20).Animatable())),
         requires: [VisibilityComponents.InheritedVisibility]);
 
     private static readonly QuerySpec DirectionalLightQuerySpec = new(
@@ -183,6 +188,16 @@ public static class LightingComponents
     private static readonly uint PostVigIntMask = PostProcess.Schema.GetField("vignetteIntensity").Field.Mask![0];
     private static readonly int PostVigSmoothOff = PostProcess.Schema.GetField("vignetteSmoothness").WordOffset;
     private static readonly uint PostVigSmoothMask = PostProcess.Schema.GetField("vignetteSmoothness").Field.Mask![0];
+    private static readonly int PostAutoExposureOff = PostProcess.Schema.GetField("autoExposure").WordOffset;
+    private static readonly uint PostAutoExposureMask = PostProcess.Schema.GetField("autoExposure").Field.Mask![0];
+    private static readonly int PostAutoExpMinEvOff = PostProcess.Schema.GetField("autoExposureMinEv").WordOffset;
+    private static readonly uint PostAutoExpMinEvMask = PostProcess.Schema.GetField("autoExposureMinEv").Field.Mask![0];
+    private static readonly int PostAutoExpMaxEvOff = PostProcess.Schema.GetField("autoExposureMaxEv").WordOffset;
+    private static readonly uint PostAutoExpMaxEvMask = PostProcess.Schema.GetField("autoExposureMaxEv").Field.Mask![0];
+    private static readonly int PostAutoExpUpOff = PostProcess.Schema.GetField("autoExposureSpeedUp").WordOffset;
+    private static readonly uint PostAutoExpUpMask = PostProcess.Schema.GetField("autoExposureSpeedUp").Field.Mask![0];
+    private static readonly int PostAutoExpDownOff = PostProcess.Schema.GetField("autoExposureSpeedDown").WordOffset;
+    private static readonly uint PostAutoExpDownMask = PostProcess.Schema.GetField("autoExposureSpeedDown").Field.Mask![0];
 
     private static readonly int VolShapeOff = VolumeComponents.Volume.Schema.GetField("shape").WordOffset;
     private static readonly int VolHeOff = VolumeComponents.Volume.Schema.GetField("halfExtents").WordOffset;
@@ -273,6 +288,11 @@ public static class LightingComponents
             FogDensity = Lerp(a.FogDensity, b.FogDensity, w),
             VignetteIntensity = Lerp(a.VignetteIntensity, b.VignetteIntensity, w),
             VignetteSmoothness = Lerp(a.VignetteSmoothness, b.VignetteSmoothness, w),
+            AutoExposure = w >= 0.5f ? b.AutoExposure : a.AutoExposure,
+            AutoExposureMinEv = Lerp(a.AutoExposureMinEv, b.AutoExposureMinEv, w),
+            AutoExposureMaxEv = Lerp(a.AutoExposureMaxEv, b.AutoExposureMaxEv, w),
+            AutoExposureSpeedUp = Lerp(a.AutoExposureSpeedUp, b.AutoExposureSpeedUp, w),
+            AutoExposureSpeedDown = Lerp(a.AutoExposureSpeedDown, b.AutoExposureSpeedDown, w),
         };
     }
 
@@ -776,6 +796,11 @@ public static class LightingComponents
         FogDensity = ReadF32(words, baseW + PostFogDensityOff, PostFogDensityMask),
         VignetteIntensity = ReadF32(words, baseW + PostVigIntOff, PostVigIntMask),
         VignetteSmoothness = ReadF32(words, baseW + PostVigSmoothOff, PostVigSmoothMask),
+        AutoExposure = (words[baseW + PostAutoExposureOff] ^ PostAutoExposureMask) != 0u,
+        AutoExposureMinEv = ReadF32(words, baseW + PostAutoExpMinEvOff, PostAutoExpMinEvMask),
+        AutoExposureMaxEv = ReadF32(words, baseW + PostAutoExpMaxEvOff, PostAutoExpMaxEvMask),
+        AutoExposureSpeedUp = ReadF32(words, baseW + PostAutoExpUpOff, PostAutoExpUpMask),
+        AutoExposureSpeedDown = ReadF32(words, baseW + PostAutoExpDownOff, PostAutoExpDownMask),
     };
 
     private static Vector3 NormalizeOr(Vector3 v, Vector3 fallback)

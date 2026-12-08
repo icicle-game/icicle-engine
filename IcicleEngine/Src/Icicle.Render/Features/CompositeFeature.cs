@@ -50,27 +50,155 @@ override pbr_neutral: bool;
 }
 """ + FullscreenPass.VertexShader);
 
+    private static readonly ShaderSource AutoExposureHistogramShader = ShaderSource.RawShader(
+        "icicle.autoExposure.histogram",
+        """
+struct AutoExposureParams {
+  ev_params: vec4f,    // x=min_ev, y=inv_ev_range, z=speed_up, w=speed_down
+  adapt_params: vec4f, // x=dt, y=manual_mul, z=mode(0=snap,1=adapt,2=freeze), w=ev_range
+}
+@group(0) @binding(0) var<uniform> params: AutoExposureParams;
+@group(0) @binding(1) var scene: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> histogram: array<atomic<u32>>;
+
+var<workgroup> local_hist: array<atomic<u32>, 64>;
+
+@compute @workgroup_size(16, 16)
+fn cs(
+  @builtin(global_invocation_id) gid: vec3u,
+  @builtin(local_invocation_index) lidx: u32,
+) {
+  if (lidx < 64u) {
+    atomicStore(&local_hist[lidx], 0u);
+  }
+  workgroupBarrier();
+
+  let dims = textureDimensions(scene);
+  if (gid.x < dims.x && gid.y < dims.y) {
+    let rgb = max(textureLoad(scene, gid.xy, 0).rgb, vec3f(0.0));
+    let lum = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
+    let uv = (vec2f(gid.xy) + 0.5) / vec2f(dims);
+    let d = (uv - vec2f(0.5)) * 2.0;
+    let weight = u32(round(mix(1.0, 4.0, exp(-dot(d, d) * 1.5))));
+    var bin = 0u;
+    if (lum > 1e-5 && lum <= 65504.0) {
+      let t = saturate((log2(lum) - params.ev_params.x) * params.ev_params.y);
+      bin = 1u + min(u32(t * 62.0 + 0.5), 62u);
+    }
+    atomicAdd(&local_hist[bin], weight);
+  }
+  workgroupBarrier();
+
+  if (lidx < 64u) {
+    let c = atomicLoad(&local_hist[lidx]);
+    if (c > 0u) {
+      atomicAdd(&histogram[lidx], c);
+    }
+  }
+}
+""");
+
+    private static readonly ShaderSource AutoExposureAdaptShader = ShaderSource.RawShader(
+        "icicle.autoExposure.adapt",
+        """
+struct AutoExposureParams {
+  ev_params: vec4f,    // x=min_ev, y=inv_ev_range, z=speed_up, w=speed_down
+  adapt_params: vec4f, // x=dt, y=manual_mul, z=mode(0=snap,1=adapt,2=freeze), w=ev_range
+}
+@group(0) @binding(0) var<uniform> params: AutoExposureParams;
+@group(0) @binding(1) var<storage, read> histogram: array<u32>;
+@group(0) @binding(2) var<storage, read> prev_exposure: vec4f;
+@group(0) @binding(3) var<storage, read_write> curr_exposure: vec4f;
+
+var<workgroup> counts: array<u32, 64>;
+
+@compute @workgroup_size(64)
+fn cs(@builtin(local_invocation_index) lidx: u32) {
+  counts[lidx] = select(0u, histogram[lidx], lidx > 0u);
+  workgroupBarrier();
+  if (lidx != 0u) { return; }
+
+  let prev = prev_exposure;
+  let mode = u32(params.adapt_params.z + 0.5);
+  let min_ev = params.ev_params.x;
+  let ev_range = params.adapt_params.w;
+  let max_ev = min_ev + ev_range;
+  let manual_mul = params.adapt_params.y;
+
+  if (mode == 2u && prev.w > 0.5) {
+    let adapted = max(prev.x, 1e-5);
+    let mul = (0.18 / adapted) * manual_mul;
+    curr_exposure = vec4f(adapted, mul, prev.z, 1.0);
+    return;
+  }
+
+  var total = 0u;
+  for (var b = 1u; b < 64u; b += 1u) {
+    total += counts[b];
+  }
+
+  var target_lum = clamp(0.18, exp2(min_ev), exp2(max_ev));
+  if (total > 0u) {
+    let low_cut = f32(total) * 0.10;
+    let high_cut = f32(total) * 0.95;
+    var cum = 0.0;
+    var weighted_ev = 0.0;
+    var kept_sum = 0.0;
+    for (var b = 1u; b < 64u; b += 1u) {
+      let cnt = f32(counts[b]);
+      let seg_lo = max(cum, low_cut);
+      let seg_hi = min(cum + cnt, high_cut);
+      let kept = max(seg_hi - seg_lo, 0.0);
+      if (kept > 0.0) {
+        let bin_ev = min_ev + (f32(b - 1u) / 62.0) * ev_range;
+        weighted_ev += bin_ev * kept;
+        kept_sum += kept;
+      }
+      cum += cnt;
+    }
+    if (kept_sum > 1e-4) {
+      let mean_ev = clamp(weighted_ev / kept_sum, min_ev, max_ev);
+      target_lum = exp2(mean_ev);
+    }
+  }
+
+  var adapted = target_lum;
+  if (mode == 1u && prev.w > 0.5) {
+    let prev_log = log2(max(prev.x, 1e-5));
+    let target_log = log2(max(target_lum, 1e-5));
+    let speed = select(params.ev_params.w, params.ev_params.z, target_log > prev_log);
+    let alpha = 1.0 - exp(-params.adapt_params.x * max(speed, 0.0));
+    adapted = exp2(prev_log + (target_log - prev_log) * alpha);
+  }
+  let mul = (0.18 / max(adapted, 1e-5)) * manual_mul;
+  curr_exposure = vec4f(adapted, mul, target_lum, 1.0);
+}
+""");
+
     private static readonly ShaderSource BloomPrefilterShader = ShaderSource.RawShader(
         "icicle.bloom.prefilter",
         """
 struct BloomParams {
   threshold: f32,
   knee: f32,
-  _pad0: f32,
+  fallback_exposure: f32,
   _pad1: f32,
 }
 @group(0) @binding(0) var<uniform> params: BloomParams;
 @group(0) @binding(1) var src_tex: texture_2d<f32>;
 @group(0) @binding(2) var lin_sampler: sampler;
+@group(0) @binding(3) var<uniform> exposure: vec4f;
 
 @fragment fn fs(in: Fullscreen) -> @location(0) vec4f {
   let texel = 1.0 / vec2f(textureDimensions(src_tex));
-  let c = (
+  var c = (
     textureSampleLevel(src_tex, lin_sampler, in.uv + vec2f(-0.5, -0.5) * texel, 0.0).rgb +
     textureSampleLevel(src_tex, lin_sampler, in.uv + vec2f( 0.5, -0.5) * texel, 0.0).rgb +
     textureSampleLevel(src_tex, lin_sampler, in.uv + vec2f(-0.5,  0.5) * texel, 0.0).rgb +
     textureSampleLevel(src_tex, lin_sampler, in.uv + vec2f( 0.5,  0.5) * texel, 0.0).rgb
   ) * 0.25;
+  let exp_mul = select(params.fallback_exposure, exposure.y, exposure.w > 0.5);
+  c = min(max(c, vec3f(0.0)), vec3f(65504.0)) * exp_mul;
   let br = max(c.r, max(c.g, c.b));
   let knee = max(params.threshold * params.knee, 1e-4);
   let soft = clamp(br - params.threshold + knee, 0.0, 2.0 * knee);
@@ -132,6 +260,7 @@ struct PostUniforms {
 @group(0) @binding(1) var scene: texture_2d<f32>;
 @group(0) @binding(2) var bloom_tex: texture_2d<f32>;
 @group(0) @binding(3) var lin_sampler: sampler;
+@group(0) @binding(4) var<uniform> exposure: vec4f;
 """ + TonemapCommonWgsl + """
 fn aces_filmic(x: vec3f) -> vec3f {
   let a = 2.51;
@@ -170,13 +299,12 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
   let dims = textureDimensions(scene);
   let px = min(vec2u(in.uv * vec2f(dims)), dims - vec2u(1u));
   let s = textureLoad(scene, px, 0);
-  var rgb = s.rgb;
+  let exp_mul = select(post.tone_params.x, exposure.y, exposure.w > 0.5);
+  var rgb = s.rgb * exp_mul;
 
   if (has_bloom && post.tone_params.y > 0.0) {
     rgb += textureSampleLevel(bloom_tex, lin_sampler, in.uv, 0.0).rgb * post.tone_params.y;
   }
-
-  rgb *= post.tone_params.x;
 
   let tm = u32(post.tone_params.z + 0.5);
   if (tm == 1u) {
@@ -212,6 +340,31 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
         GpuBlendOperation.Add,
         GpuBlendFactor.One,
         GpuBlendFactor.One);
+
+    private sealed class ManualExposureBuffer(GpuSession session) : IDisposable
+    {
+        public IGpuBuffer Buffer { get; } = session.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "icicle.exposure.manual",
+            Size = 16,
+            Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst,
+        });
+        private float _lastMul = float.NaN;
+
+        public void WriteIfChanged(GpuSession session, float exposureMul)
+        {
+            if (_lastMul == exposureMul) return;
+            _lastMul = exposureMul;
+            Span<float> data = stackalloc float[4] { 0.18f, exposureMul, 0.18f, 1.0f };
+            session.Device.Queue.WriteBuffer(Buffer, 0, MemoryMarshal.AsBytes(data));
+        }
+
+        public void Dispose()
+        {
+            Buffer.Destroy();
+            Buffer.Dispose();
+        }
+    }
 
     private static readonly ConditionalWeakTable<GpuSession, IGpuSampler> SamplerBySession = new();
 
@@ -285,6 +438,134 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                 var sampler = LinearSampler(session);
                 var vw = upscaled.HasValue ? (uint)view.Viewport.Width : (view.RenderSize?.Width ?? (uint)view.Viewport.Width);
                 var vh = upscaled.HasValue ? (uint)view.Viewport.Height : (view.RenderSize?.Height ?? (uint)view.Viewport.Height);
+                var manualExposureMul = MathF.Pow(2f, post.Exposure);
+                GraphBuffer exposureBuf;
+
+                if (post.AutoExposure && vw > 0u && vh > 0u)
+                {
+                    var minEv = MathF.Min(post.AutoExposureMinEv, post.AutoExposureMaxEv);
+                    var maxEv = MathF.Max(post.AutoExposureMaxEv, minEv + 0.01f);
+                    var evRange = maxEv - minEv;
+                    var dt = MathF.Max(frame?.DeltaTime ?? 0f, 0f);
+                    var expHist = graph.History("icicle.autoExposure", new GraphBufferDescriptor(16));
+                    var mode = !graph.Advances && expHist.HasState
+                        ? 2f
+                        : (!expHist.HasState || dt <= 0f ? 0f : 1f);
+
+                    Span<float> aeFloats = stackalloc float[8]
+                    {
+                        minEv,
+                        1f / evRange,
+                        post.AutoExposureSpeedUp,
+                        post.AutoExposureSpeedDown,
+                        dt,
+                        manualExposureMul,
+                        mode,
+                        evRange,
+                    };
+                    var aeParams = graph.UploadBuffer<float>("icicle.autoExposure.params", aeFloats);
+                    var histBuf = graph.CreateBuffer("icicle.autoExposure.hist", new GraphBufferDescriptor(256));
+
+                    graph.CopyPass(
+                        "auto_exposure_clear",
+                        new PassDeclaration { Writes = [GraphAccess.Write(histBuf, GraphBufferUsage.CopyDst)] },
+                        (enc, r) => enc.ClearBuffer(r.Buffer(histBuf)));
+
+                    var histPipe = session.Pipelines.Compute(
+                        "icicle.autoExposure.histogram",
+                        new ComputePipelineRequest(
+                            static () => AutoExposureHistogramShader,
+                            new ComputePipelineState
+                            {
+                                Label = "icicle.autoExposure.histogram",
+                                Layout = null,
+                                Compute = new ComputeStageState { EntryPoint = "cs" },
+                            }));
+
+                    var gx = (vw + 15u) / 16u;
+                    var gy = (vh + 15u) / 16u;
+                    graph.ComputePass(
+                        "auto_exposure_histogram",
+                        new PassDeclaration
+                        {
+                            Reads =
+                            [
+                                GraphAccess.Read(aeParams, GraphBufferUsage.Uniform),
+                                GraphAccess.Read(scene, GraphTextureUsage.Sampled),
+                            ],
+                            Writes = [GraphAccess.Write(histBuf, GraphBufferUsage.Storage)],
+                        },
+                        (pass, r) =>
+                        {
+                            var pipeline = histPipe.Pipeline;
+                            if (pipeline is null) return;
+                            pass.SetPipeline(pipeline);
+                            var bg = r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
+                            {
+                                Layout = pipeline.GetBindGroupLayout(0),
+                                Entries =
+                                [
+                                    GpuBindGroupEntry.FromBuffer(0, r.Buffer(aeParams)),
+                                    GpuBindGroupEntry.FromTextureView(1, r.Texture(scene).CreateView()),
+                                    GpuBindGroupEntry.FromBuffer(2, r.Buffer(histBuf)),
+                                ],
+                            }));
+                            pass.SetBindGroup(0, bg);
+                            pass.DispatchWorkgroups(gx, gy, 1u);
+                        });
+
+                    var adaptPipe = session.Pipelines.Compute(
+                        "icicle.autoExposure.adapt",
+                        new ComputePipelineRequest(
+                            static () => AutoExposureAdaptShader,
+                            new ComputePipelineState
+                            {
+                                Label = "icicle.autoExposure.adapt",
+                                Layout = null,
+                                Compute = new ComputeStageState { EntryPoint = "cs" },
+                            }));
+
+                    graph.ComputePass(
+                        "auto_exposure_adapt",
+                        new PassDeclaration
+                        {
+                            Reads =
+                            [
+                                GraphAccess.Read(aeParams, GraphBufferUsage.Uniform),
+                                GraphAccess.Read(histBuf, GraphBufferUsage.Storage),
+                                GraphAccess.Read(expHist.Previous, GraphBufferUsage.Storage),
+                            ],
+                            Writes = [GraphAccess.Write(expHist.Current, GraphBufferUsage.Storage)],
+                        },
+                        (pass, r) =>
+                        {
+                            var pipeline = adaptPipe.Pipeline;
+                            if (pipeline is null) return;
+                            pass.SetPipeline(pipeline);
+                            var bg = r.TrackTransient(r.Device.CreateBindGroup(new GpuBindGroupDescriptor
+                            {
+                                Layout = pipeline.GetBindGroupLayout(0),
+                                Entries =
+                                [
+                                    GpuBindGroupEntry.FromBuffer(0, r.Buffer(aeParams)),
+                                    GpuBindGroupEntry.FromBuffer(1, r.Buffer(histBuf)),
+                                    GpuBindGroupEntry.FromBuffer(2, r.Buffer(expHist.Previous)),
+                                    GpuBindGroupEntry.FromBuffer(3, r.Buffer(expHist.Current)),
+                                ],
+                            }));
+                            pass.SetBindGroup(0, bg);
+                            pass.DispatchWorkgroups(1u, 1u, 1u);
+                        });
+
+                    exposureBuf = expHist.Current;
+                }
+                else
+                {
+                    var manualSlot = graph.PerView("icicle.exposure.manual", () => new ManualExposureBuffer(session));
+                    manualSlot.WriteIfChanged(session, manualExposureMul);
+                    exposureBuf = graph.ImportBuffer("icicle.exposure", manualSlot.Buffer);
+                }
+
                 var wantBloom = post.BloomEnabled && post.BloomIntensity > 0f && vw >= 4u && vh >= 4u;
                 var bloomOutput = scene;
 
@@ -305,7 +586,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                         h = Math.Max(1u, h / 2u);
                     }
 
-                    Span<float> bloomFloats = stackalloc float[4] { post.BloomThreshold, post.BloomKnee, 0f, 0f };
+                    Span<float> bloomFloats = stackalloc float[4] { post.BloomThreshold, post.BloomKnee, manualExposureMul, 0f };
                     var prefilterParams = graph.UploadBuffer<float>("icicle.bloom.params", bloomFloats);
 
                     FullscreenPass.Add(graph, session, new FullscreenPassSpec
@@ -324,6 +605,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                             [0] = GraphAccess.Read(prefilterParams, GraphBufferUsage.Uniform),
                             [1] = GraphAccess.Read(scene, GraphTextureUsage.Sampled),
                             [2] = FullscreenBinding.Of(sampler),
+                            [3] = GraphAccess.Read(exposureBuf, GraphBufferUsage.Uniform),
                         },
                     });
 
@@ -381,7 +663,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
 
                 Span<float> postFloats = stackalloc float[8]
                 {
-                    MathF.Pow(2f, post.Exposure),
+                    manualExposureMul,
                     wantBloom ? post.BloomIntensity : 0f,
                     TonemapIndex(post.Tonemap),
                     0f,
@@ -422,6 +704,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                         [1] = GraphAccess.Read(scene, GraphTextureUsage.Sampled),
                         [2] = GraphAccess.Read(bloomOutput, GraphTextureUsage.Sampled),
                         [3] = FullscreenBinding.Of(sampler),
+                        [4] = GraphAccess.Read(exposureBuf, GraphBufferUsage.Uniform),
                     },
                 });
             });

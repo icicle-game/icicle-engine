@@ -72,7 +72,7 @@ fn set_time(seconds: f32) {
             ["./pbr.wesl"] = """
 import icicle_pbr_params::Params;
 import icicle::shading::{SurfaceInput, LightSample};
-import icicle::gi::{irradiance, specular_indirect};
+import icicle::gi::{irradiance, specular_indirect, has_env};
 import icicle_texture::sample;
 
 const pi = 3.14159265;
@@ -139,9 +139,27 @@ fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
   return (diffuse + d * vis * f) * l.color * l.shadow * ndl_c;
 }
 
+fn env_brdf_approx(spec_f0: vec3f, roughness: f32, ndv: f32) -> vec3f {
+  let c0 = vec4f(-1.0, -0.0275, -0.572, 0.022);
+  let c1 = vec4f(1.0, 0.0425, 1.04, -0.04);
+  let r = roughness * c0 + c1;
+  let a004 = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
+  let ab = vec2f(-1.04, 1.04) * a004 + r.zw;
+  return max(spec_f0 * ab.x + saturate(50.0 * spec_f0.g) * ab.y, vec3f(0.0));
+}
+
 fn indirect(s: Surface, v: vec3f) -> vec3f {
+  let base_f0 = f0(s);
+  let spec = specular_indirect(reflect(-v, s.n), s.roughness);
+  if (has_env()) {
+    let ndv = saturate(dot(s.n, v));
+    let brdf = env_brdf_approx(base_f0, s.roughness, ndv);
+    let kd = (1.0 - min(brdf, vec3f(1.0))) * (1.0 - s.metallic);
+    let diffuse = s.albedo * kd * irradiance(s.n);
+    return (diffuse + brdf * spec) * s.occlusion;
+  }
   let diffuse = s.albedo * (1.0 - s.metallic) * irradiance(s.n);
-  return (diffuse + f0(s) * specular_indirect(reflect(-v, s.n), s.roughness)) * s.occlusion;
+  return (diffuse + base_f0 * spec) * s.occlusion;
 }
 
 fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
