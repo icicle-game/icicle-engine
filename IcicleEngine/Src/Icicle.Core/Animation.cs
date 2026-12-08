@@ -1603,6 +1603,193 @@ public static class AnimationPlugin
         }
     }
 
+    private sealed class EntityRestPose
+    {
+        public readonly uint[] Words;
+        public ulong Mask0;
+        public ulong[]? ExtraMask;
+        public ulong Touched0;
+        public ulong[]? ExtraTouched;
+        public int Count;
+
+        public EntityRestPose(int strideWords)
+        {
+            Words = new uint[strideWords];
+            if (strideWords > 64)
+            {
+                var extra = (strideWords - 1) >> 6;
+                ExtraMask = new ulong[extra];
+                ExtraTouched = new ulong[extra];
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void BeginFrame()
+        {
+            Touched0 = 0UL;
+            if (ExtraTouched is not null) Array.Clear(ExtraTouched);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void CaptureAndTouch(int wordOffset, uint rawWord)
+        {
+            if (wordOffset < 64)
+            {
+                var bit = 1UL << wordOffset;
+                if ((Mask0 & bit) == 0UL)
+                {
+                    Words[wordOffset] = rawWord;
+                    Mask0 |= bit;
+                    Count++;
+                }
+                Touched0 |= bit;
+            }
+            else
+            {
+                var idx = (wordOffset >> 6) - 1;
+                var bit = 1UL << (wordOffset & 63);
+                if ((ExtraMask![idx] & bit) == 0UL)
+                {
+                    Words[wordOffset] = rawWord;
+                    ExtraMask[idx] |= bit;
+                    Count++;
+                }
+                ExtraTouched![idx] |= bit;
+            }
+        }
+
+        public void RestoreAllTo(Span<uint> cWords, int cBase)
+        {
+            var bits = Mask0;
+            while (bits != 0UL)
+            {
+                var w = BitOperations.TrailingZeroCount(bits);
+                cWords[cBase + w] = Words[w];
+                bits &= bits - 1UL;
+            }
+            if (ExtraMask is not null)
+            {
+                for (var i = 0; i < ExtraMask.Length; i++)
+                {
+                    bits = ExtraMask[i];
+                    var baseOff = (i + 1) << 6;
+                    while (bits != 0UL)
+                    {
+                        var w = baseOff + BitOperations.TrailingZeroCount(bits);
+                        cWords[cBase + w] = Words[w];
+                        bits &= bits - 1UL;
+                    }
+                }
+            }
+        }
+
+        public bool EvictUntouched()
+        {
+            Mask0 &= Touched0;
+            var count = BitOperations.PopCount(Mask0);
+            if (ExtraMask is not null)
+            {
+                for (var i = 0; i < ExtraMask.Length; i++)
+                {
+                    ExtraMask[i] &= ExtraTouched![i];
+                    count += BitOperations.PopCount(ExtraMask[i]);
+                }
+            }
+            Count = count;
+            return count == 0;
+        }
+    }
+
+    private sealed class ComponentRestPoseStore
+    {
+        private readonly ConcurrentDictionary<Entity, EntityRestPose> _entries = new();
+        private int _count;
+
+        public bool HasEntries => Volatile.Read(ref _count) > 0;
+
+        public bool TryGet(Entity entity, out EntityRestPose? pose) => _entries.TryGetValue(entity, out pose);
+
+        public EntityRestPose GetOrAdd(Entity entity, int strideWords)
+        {
+            if (_entries.TryGetValue(entity, out var existing)) return existing;
+            var created = new EntityRestPose(strideWords);
+            if (_entries.TryAdd(entity, created))
+            {
+                Interlocked.Increment(ref _count);
+                return created;
+            }
+            return _entries[entity];
+        }
+
+        public void Remove(Entity entity)
+        {
+            if (_entries.TryRemove(entity, out _))
+                Interlocked.Decrement(ref _count);
+        }
+
+        public void PruneDead(World world, ComponentDefinition component, List<Entity> scratch)
+        {
+            if (!HasEntries) return;
+            scratch.Clear();
+            foreach (var kv in _entries)
+            {
+                if (!world.TryLocate(kv.Key, out var arch, out _, out _) ||
+                    !arch.Has(AnimationComponents.AnimationTarget) ||
+                    !arch.Has(component))
+                {
+                    scratch.Add(kv.Key);
+                }
+            }
+            for (var i = 0; i < scratch.Count; i++)
+                Remove(scratch[i]);
+        }
+    }
+
+    private sealed class WorldRestPoseCache
+    {
+        private readonly ConcurrentDictionary<ComponentDefinition, ComponentRestPoseStore> _byComponent = new();
+        private readonly List<Entity> _pruneScratch = [];
+
+        public ComponentRestPoseStore GetStore(ComponentDefinition component) =>
+            _byComponent.GetOrAdd(component, static _ => new ComponentRestPoseStore());
+
+        public void PruneDead(World world)
+        {
+            if (_byComponent.IsEmpty) return;
+            foreach (var (comp, store) in _byComponent)
+            {
+                if (store.HasEntries) store.PruneDead(world, comp, _pruneScratch);
+            }
+        }
+    }
+
+    private static readonly ConditionalWeakTable<World, WorldRestPoseCache> RestPoseCaches = new();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void MarkChannelWords(SchemaField sf, int start, int stride, ref ulong mask0, Span<ulong> extraMask)
+    {
+        var field = sf.Field;
+        var fieldBase = sf.WordOffset;
+        if (field.Element is null)
+        {
+            if (fieldBase < 64) mask0 |= 1UL << fieldBase;
+            else extraMask[(fieldBase >> 6) - 1] |= 1UL << (fieldBase & 63);
+            return;
+        }
+        for (var i = 0; i < stride; i++)
+        {
+            var w = fieldBase + field.ItemWordOffset(start + i);
+            if (w < 64) mask0 |= 1UL << w;
+            else extraMask[(w >> 6) - 1] |= 1UL << (w & 63);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool HasWordBit(int wordOffset, ulong mask0, ReadOnlySpan<ulong> extraMask) =>
+        wordOffset < 64
+            ? (mask0 & (1UL << wordOffset)) != 0UL
+            : (extraMask[(wordOffset >> 6) - 1] & (1UL << (wordOffset & 63))) != 0UL;
+
     [ThreadStatic]
     private static BlendScratch? t_blendScratch;
 
@@ -1769,6 +1956,9 @@ public static class AnimationPlugin
         },
         run: static ctx =>
         {
+            if (RestPoseCaches.TryGetValue(ctx.InternalWorld, out var restCache))
+                restCache.PruneDead(ctx.InternalWorld);
+
             var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
             var assets = ctx.Resource<AssetStore>("assets");
             var finished = ctx.MessagesWriter("finished");
@@ -1919,56 +2109,92 @@ public static class AnimationPlugin
         {
             if (dur <= 0f) return 0f;
 
-            var nextT = rawNext % dur;
-            if (nextT < 0f) nextT += dur;
+            var rawNextD = (double)curT + (double)speed * (double)dt;
+            float nextT;
 
-            if (canEmit)
+            if (speed > 0f && dt > 0f)
             {
-                var evList = clip.Events;
-                if (speed > 0f)
+                if (rawNextD < dur)
                 {
-                    if (rawNext < dur)
+                    nextT = (float)rawNextD;
+                    if (nextT < 0f) nextT = 0f;
+                    if (nextT < dur)
                     {
-                        EmitForwardRange(evList, curT, rawNext, includeUpper: false, player, clipHandle, slot, layer, events);
+                        if (canEmit)
+                            EmitForwardRange(clip.Events, curT, nextT, includeUpper: false, player, clipHandle, slot, layer, events);
+                        return nextT;
                     }
-                    else
-                    {
-                        var wraps = (int)Math.Floor((double)rawNext / dur);
-                        var endT = (float)(rawNext - (double)wraps * dur);
-                        if (endT < 0f) endT = 0f;
-                        if (endT >= dur) { endT -= dur; wraps++; }
-                        // Keep wrap count bounded on pathological dt.
-                        var fullCycles = Math.Min(Math.Max(0, wraps - 1), 1024);
-
-                        EmitForwardRange(evList, curT, dur, includeUpper: true, player, clipHandle, slot, layer, events);
-                        for (var c = 0; c < fullCycles; c++)
-                            EmitForwardRange(evList, 0f, dur, includeUpper: true, player, clipHandle, slot, layer, events);
-                        if (endT > 0f)
-                            EmitForwardRange(evList, 0f, endT, includeUpper: false, player, clipHandle, slot, layer, events);
-                    }
+                    nextT = 0f;
+                    if (canEmit)
+                        EmitForwardRange(clip.Events, curT, dur, includeUpper: true, player, clipHandle, slot, layer, events);
+                    return nextT;
                 }
                 else
                 {
-                    if (rawNext >= 0f)
-                    {
-                        EmitReverseRange(evList, rawNext, curT, includeLower: false, player, clipHandle, slot, layer, events);
-                    }
-                    else
-                    {
-                        var wraps = (int)Math.Ceiling((double)(-rawNext) / dur);
-                        var endT = (float)(rawNext + (double)wraps * dur);
-                        if (endT < 0f) endT = 0f;
-                        if (endT >= dur) endT = 0f;
-                        var fullCycles = Math.Min(Math.Max(0, wraps - 1), 1024);
+                    var wrapsD = Math.Floor(rawNextD / dur);
+                    nextT = (float)(rawNextD - wrapsD * dur);
+                    if (nextT < 0f) nextT = 0f;
+                    if (nextT >= dur) { nextT = 0f; wrapsD += 1.0; }
 
-                        EmitReverseRange(evList, 0f, curT, includeLower: true, player, clipHandle, slot, layer, events);
+                    if (canEmit)
+                    {
+                        var evList = clip.Events;
+                        // Keep wrap count bounded on pathological dt.
+                        var fullCycles = wrapsD > 1025.0 ? 1024 : Math.Max(0, (int)wrapsD - 1);
+                        EmitForwardRange(evList, curT, dur, includeUpper: true, player, clipHandle, slot, layer, events);
                         for (var c = 0; c < fullCycles; c++)
-                            EmitReverseRange(evList, 0f, dur, includeLower: true, player, clipHandle, slot, layer, events);
-                        EmitReverseRange(evList, endT, dur, includeLower: false, player, clipHandle, slot, layer, events);
+                            EmitForwardRange(evList, 0f, dur, includeUpper: true, player, clipHandle, slot, layer, events);
+                        if (nextT > 0f)
+                            EmitForwardRange(evList, 0f, nextT, includeUpper: false, player, clipHandle, slot, layer, events);
                     }
+                    return nextT;
                 }
             }
 
+            if (speed < 0f && dt > 0f)
+            {
+                if (rawNextD >= 0.0)
+                {
+                    if (rawNextD >= dur)
+                    {
+                        nextT = (float)(rawNextD % dur);
+                        if (nextT < 0f) nextT = 0f;
+                        if (nextT >= dur) nextT = MathF.BitDecrement(dur);
+                    }
+                    else
+                    {
+                        nextT = (float)rawNextD;
+                        if (nextT < 0f) nextT = 0f;
+                        if (nextT >= dur) nextT = MathF.BitDecrement(dur);
+                    }
+                    if (canEmit)
+                        EmitReverseRange(clip.Events, nextT, curT, includeLower: false, player, clipHandle, slot, layer, events);
+                    return nextT;
+                }
+                else
+                {
+                    var wrapsD = Math.Ceiling(-rawNextD / dur);
+                    nextT = (float)(rawNextD + wrapsD * dur);
+                    if (nextT < 0f) nextT = 0f;
+                    if (nextT >= dur) nextT = MathF.BitDecrement(dur);
+
+                    if (canEmit)
+                    {
+                        var evList = clip.Events;
+                        var fullCycles = wrapsD > 1025.0 ? 1024 : Math.Max(0, (int)wrapsD - 1);
+                        EmitReverseRange(evList, 0f, curT, includeLower: true, player, clipHandle, slot, layer, events);
+                        for (var c = 0; c < fullCycles; c++)
+                            EmitReverseRange(evList, 0f, dur, includeLower: true, player, clipHandle, slot, layer, events);
+                        if (nextT < dur)
+                            EmitReverseRange(evList, nextT, dur, includeLower: false, player, clipHandle, slot, layer, events);
+                    }
+                    return nextT;
+                }
+            }
+
+            nextT = curT % dur;
+            if (nextT < 0f) nextT += dur;
+            if (nextT >= dur) nextT = 0f;
             return nextT;
         }
 
@@ -2269,6 +2495,12 @@ public static class AnimationPlugin
         bool isAdditive,
         ReadOnlySpan<uint> cWords,
         int cBase,
+        int cStride,
+        Entity entity,
+        ComponentRestPoseStore compStore,
+        ref EntityRestPose? entityRest,
+        ulong baseMask0,
+        ReadOnlySpan<ulong> baseExtraMask,
         Span<float> tmpBaseSmall,
         Span<float> tmpLayerSmall,
         Span<float> tmpRefSmall)
@@ -2285,21 +2517,107 @@ public static class AnimationPlugin
             if (isAdditive && le.IsInteger) continue;
 
             var stride = le.Stride;
+            var field = le.Field.Field;
+            var fieldWordBase = le.Field.WordOffset;
+            for (var k = 0; k < stride; k++)
+            {
+                var wOff = field.Element is null ? fieldWordBase : fieldWordBase + field.ItemWordOffset(le.Start + k);
+                if (!HasWordBit(wOff, baseMask0, baseExtraMask))
+                {
+                    entityRest ??= compStore.GetOrAdd(entity, cStride);
+                    entityRest.CaptureAndTouch(wOff, cWords[cBase + wOff]);
+                }
+            }
+
             var baseEntries = baseScratch.Entries;
             var baseIdx = -1;
             var baseSubOffset = 0;
+            var hasPartialOverlap = false;
+            var leEnd = le.Start + stride;
             for (var bi = 0; bi < baseEntries.Count; bi++)
             {
                 ref readonly var ex = ref CollectionsMarshal.AsSpan(baseEntries)[bi];
-                if (ReferenceEquals(ex.Field, le.Field) && ex.Start <= le.Start && le.Start + stride <= ex.Start + ex.Stride)
+                if (!ReferenceEquals(ex.Field, le.Field)) continue;
+                var exEnd = ex.Start + ex.Stride;
+                if (ex.Start <= le.Start && leEnd <= exEnd)
                 {
                     baseIdx = bi;
                     baseSubOffset = le.Start - ex.Start;
                     break;
                 }
+                if (ex.Start < leEnd && le.Start < exEnd)
+                {
+                    hasPartialOverlap = true;
+                }
             }
 
-            if (baseIdx < 0)
+            if (baseIdx < 0 && hasPartialOverlap)
+            {
+                // Merge any overlapping scalar/sub-range entries on the same field into one covering range.
+                var unionStart = le.Start;
+                var unionEnd = leEnd;
+                bool expanded;
+                do
+                {
+                    expanded = false;
+                    for (var bi = 0; bi < baseEntries.Count; bi++)
+                    {
+                        ref readonly var ex = ref CollectionsMarshal.AsSpan(baseEntries)[bi];
+                        if (!ReferenceEquals(ex.Field, le.Field)) continue;
+                        var exEnd = ex.Start + ex.Stride;
+                        if (ex.Start < unionEnd && unionStart < exEnd)
+                        {
+                            if (ex.Start < unionStart) { unionStart = ex.Start; expanded = true; }
+                            if (exEnd > unionEnd) { unionEnd = exEnd; expanded = true; }
+                        }
+                    }
+                } while (expanded);
+
+                var unionStride = unionEnd - unionStart;
+                float[]? rentedUnion = null;
+                Span<float> unionVals = unionStride <= 4
+                    ? tmpBaseSmall[..unionStride]
+                    : (rentedUnion = ArrayPool<float>.Shared.Rent(unionStride)).AsSpan(0, unionStride);
+                try
+                {
+                    ReadCurrentFieldValues(cWords, cBase, le.Field, unionStart, unionVals);
+                    for (var bi = 0; bi < baseEntries.Count; bi++)
+                    {
+                        ref readonly var ex = ref CollectionsMarshal.AsSpan(baseEntries)[bi];
+                        if (!ReferenceEquals(ex.Field, le.Field)) continue;
+                        if (ex.Start < unionEnd && unionStart < ex.Start + ex.Stride)
+                            ReadEntrySlice(in ex, baseScratch, unionVals.Slice(ex.Start - unionStart, ex.Stride));
+                    }
+
+                    for (var bi = baseEntries.Count - 1; bi >= 0; bi--)
+                    {
+                        ref readonly var ex = ref CollectionsMarshal.AsSpan(baseEntries)[bi];
+                        if (ReferenceEquals(ex.Field, le.Field) && ex.Start < unionEnd && unionStart < ex.Start + ex.Stride)
+                            baseEntries.RemoveAt(bi);
+                    }
+
+                    var merged = new BlendEntry
+                    {
+                        Field = le.Field,
+                        Start = unionStart,
+                        Stride = unionStride,
+                        IsRotation = le.IsRotation,
+                        IsInteger = le.IsInteger,
+                        WeightSum = 1f,
+                        BestWeight = 1f,
+                        PoolOffset = unionStride <= 4 ? -1 : baseScratch.Alloc(unionStride),
+                    };
+                    WriteEntrySlice(ref merged, baseScratch, unionVals);
+                    baseIdx = baseEntries.Count;
+                    baseEntries.Add(merged);
+                    baseSubOffset = le.Start - unionStart;
+                }
+                finally
+                {
+                    if (rentedUnion is not null) ArrayPool<float>.Shared.Return(rentedUnion);
+                }
+            }
+            else if (baseIdx < 0)
             {
                 var seeded = new BlendEntry
                 {
@@ -2509,6 +2827,7 @@ public static class AnimationPlugin
                 var layersQuery = ctx.Query("layers");
                 var controllersQuery = ctx.Query("controllers");
                 var assets = ctx.Resource<AssetStore>("assets");
+                var compStore = RestPoseCaches.GetOrCreateValue(ctx.InternalWorld).GetStore(component);
 
                 ctx.Query("targets").ForEachChunk((chunk, from, to) =>
                 {
@@ -2516,10 +2835,17 @@ public static class AnimationPlugin
                         !chunk.TryGetColumn(component, out var cCol))
                         return;
 
+                    var entities = chunk.Entities;
                     var tWords = tCol.Words;
                     var tStride = tCol.StrideWords;
                     var cWords = cCol.Words;
                     var cStride = cCol.StrideWords;
+                    var baseExtraLen = cStride > 64 ? (cStride - 1) >> 6 : 0;
+                    Span<ulong> baseExtraMask = baseExtraLen == 0
+                        ? Span<ulong>.Empty
+                        : baseExtraLen <= 16
+                            ? stackalloc ulong[baseExtraLen]
+                            : new ulong[baseExtraLen];
                     var pLoc = new RowLocation();
                     var lLoc = new RowLocation();
                     var ctrlLoc = new RowLocation();
@@ -2552,7 +2878,15 @@ public static class AnimationPlugin
                         var playerEntity = new Entity(
                             (tWords[pAt] ^ TargetPlayerMask0) |
                             ((ulong)(tWords[pAt + 1] ^ TargetPlayerMask1) << 32));
-                        if (playerEntity.IsNone) continue;
+                        if (playerEntity.IsNone)
+                        {
+                            if (compStore.HasEntries && compStore.TryGet(entities[row], out var orphanedRest))
+                            {
+                                orphanedRest!.RestoreAllTo(cWords, row * cStride);
+                                compStore.Remove(entities[row]);
+                            }
+                            continue;
+                        }
 
                         if (playerEntity != lastPlayer)
                         {
@@ -2636,14 +2970,31 @@ public static class AnimationPlugin
                             }
                         }
 
-                        if (activeCount == 0 && !hasActiveLayers) continue;
+                        var entity = entities[row];
+                        var cBase = row * cStride;
+                        EntityRestPose? entityRest = null;
+                        var hasCachedRest = compStore.HasEntries && compStore.TryGet(entity, out entityRest);
+
+                        if (activeCount == 0 && !hasActiveLayers)
+                        {
+                            if (hasCachedRest)
+                            {
+                                entityRest!.RestoreAllTo(cWords, cBase);
+                                compStore.Remove(entity);
+                            }
+                            continue;
+                        }
 
                         var targetId = tWords[tBase + TargetIdOff];
-                        var cBase = row * cStride;
 
                         // Unchanged fast path: single active base clip and no overlay layers.
                         if (!hasActiveLayers && activeCount == 1)
                         {
+                            if (hasCachedRest)
+                            {
+                                entityRest!.RestoreAllTo(cWords, cBase);
+                                compStore.Remove(entity);
+                            }
                             if (!baseMaps[0]!.TryGetValue(targetId, out var channels)) continue;
                             var time = slotTimes[0];
                             for (var ci = 0; ci < channels.Length; ci++)
@@ -2682,6 +3033,12 @@ public static class AnimationPlugin
                             continue;
                         }
 
+                        if (hasCachedRest)
+                        {
+                            entityRest!.RestoreAllTo(cWords, cBase);
+                            entityRest.BeginFrame();
+                        }
+
                         var baseScratch = t_blendScratch ??= new BlendScratch();
                         if (activeCount > 0)
                         {
@@ -2700,6 +3057,15 @@ public static class AnimationPlugin
 
                         if (hasActiveLayers)
                         {
+                            ulong baseMask0 = 0UL;
+                            if (baseExtraLen > 0) baseExtraMask.Clear();
+                            var baseSpan = CollectionsMarshal.AsSpan(baseScratch.Entries);
+                            for (var bi = 0; bi < baseSpan.Length; bi++)
+                            {
+                                ref readonly var be = ref baseSpan[bi];
+                                MarkChannelWords(be.Field, be.Start, be.Stride, ref baseMask0, baseExtraMask);
+                            }
+
                             var layerScratch = t_layerScratch ??= new BlendScratch();
                             BlendScratch? refScratch = null;
                             for (var l = 0; l < AnimationComponents.MaxOverlayLayers; l++)
@@ -2739,11 +3105,20 @@ public static class AnimationPlugin
                                     isAdditive,
                                     cWords,
                                     cBase,
+                                    cStride,
+                                    entity,
+                                    compStore,
+                                    ref entityRest,
+                                    baseMask0,
+                                    baseExtraMask,
                                     tmpBaseSmall,
                                     tmpLayerSmall,
                                     tmpRefSmall);
                             }
                         }
+
+                        if (entityRest is not null && entityRest.EvictUntouched())
+                            compStore.Remove(entity);
 
                         FlushScratchToColumns(baseScratch, cWords, cBase, sampleSmall);
                     }

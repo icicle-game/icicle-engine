@@ -1270,8 +1270,7 @@ public static class AnimationGraphRuntime
                     var nextPlayer = ReconcilePlayer(player, desired[..desiredCount], resetTimesOnSwitch);
                     pCol.Set(row, in nextPlayer);
 
-                    if (graph.OverlayLayers.Count > 0 &&
-                        layersQuery.Locate(entities[row], ref lLoc) &&
+                    if (layersQuery.Locate(entities[row], ref lLoc) &&
                         lLoc.Chunk is not null &&
                         lLoc.Chunk.TryGetColumn(AnimationComponents.AnimationLayers, out var lCol))
                     {
@@ -1434,11 +1433,19 @@ public static class AnimationGraphRuntime
             var slotStart = l * AnimationComponents.OverlaySlotsPerLayer;
             if (l >= layerCount)
             {
+                words[baseW + AnimationComponents.AlStateIndexOff + l] =
+                    unchecked((uint)-1) ^ AnimationComponents.AlStateIndexMask[l];
+                words[baseW + AnimationComponents.AlNextStateIndexOff + l] =
+                    unchecked((uint)-1) ^ AnimationComponents.AlNextStateIndexMask[l];
+                words[baseW + AnimationComponents.AlStateTimeOff + l] = 0u;
+                words[baseW + AnimationComponents.AlTransTimeOff + l] = 0u;
+                words[baseW + AnimationComponents.AlTransDurOff + l] = 0u;
                 words[baseW + AnimationComponents.AlLayerWeightOff + l] =
                     FieldSchema.FloatToCanonicalBits(0f) ^ AnimationComponents.AlLayerWeightMask[l];
                 for (var s = 0; s < AnimationComponents.OverlaySlotsPerLayer; s++)
                 {
                     words[baseW + AnimationComponents.AlClipOff + slotStart + s] = 0u;
+                    words[baseW + AnimationComponents.AlTimeOff + slotStart + s] = 0u;
                     words[baseW + AnimationComponents.AlWeightOff + slotStart + s] = 0u;
                 }
                 continue;
@@ -1666,8 +1673,20 @@ public static class AnimationGraphRuntime
                 return 1;
             }
 
-            output[0] = new DesiredSlot(lo.ClipHandle, (1f - t) * scale, state.Speed * lo.Speed, mode);
-            output[1] = new DesiredSlot(hi.ClipHandle, t * scale, state.Speed * hi.Speed, mode);
+            var w0 = (1f - t) * scale;
+            var w1 = t * scale;
+            var s0 = state.Speed * lo.Speed;
+            var s1 = state.Speed * hi.Speed;
+            if (lo.ClipHandle == hi.ClipHandle)
+            {
+                var wSum = w0 + w1;
+                var blendedSpeed = wSum > 0f ? (s0 * w0 + s1 * w1) / wSum : s0;
+                output[0] = new DesiredSlot(lo.ClipHandle, wSum, blendedSpeed, mode);
+                return 1;
+            }
+
+            output[0] = new DesiredSlot(lo.ClipHandle, w0, s0, mode);
+            output[1] = new DesiredSlot(hi.ClipHandle, w1, s1, mode);
             return 2;
         }
 
@@ -1735,12 +1754,34 @@ public static class AnimationGraphRuntime
         if (sum <= 0.0) return 0;
 
         var invSum = scale / sum;
+        var outCount = 0;
         for (var i = 0; i < topCount; i++)
         {
             var c = children[topIdx[i]];
-            output[i] = new DesiredSlot(c.ClipHandle, (float)(topW[i] * invSum), state.Speed * c.Speed, mode);
+            var w = (float)(topW[i] * invSum);
+            var sp = state.Speed * c.Speed;
+            var existing = -1;
+            for (var j = 0; j < outCount; j++)
+            {
+                if (output[j].ClipHandle == c.ClipHandle)
+                {
+                    existing = j;
+                    break;
+                }
+            }
+            if (existing >= 0)
+            {
+                var prev = output[existing];
+                var newW = prev.Weight + w;
+                var blendedSpeed = newW > 0f ? (prev.Speed * prev.Weight + sp * w) / newW : prev.Speed;
+                output[existing] = new DesiredSlot(c.ClipHandle, newW, blendedSpeed, mode);
+            }
+            else
+            {
+                output[outCount++] = new DesiredSlot(c.ClipHandle, w, sp, mode);
+            }
         }
-        return topCount;
+        return outCount;
     }
 
     private static (bool HasDuration, float Duration) ComputeStateDuration(
@@ -1852,13 +1893,37 @@ public static class AnimationGraphRuntime
         Span<float> weights = stackalloc float[4];
         Span<uint> modes = stackalloc uint[4];
 
-        for (var i = 0; i < desired.Length && i < 4; i++)
+        var outCount = 0;
+        for (var i = 0; i < desired.Length; i++)
         {
             var d = desired[i];
-            clips[i] = d.ClipHandle;
-            speeds[i] = d.Speed;
-            weights[i] = d.Weight;
-            modes[i] = d.PlayerMode;
+            if (d.ClipHandle == 0u || d.Weight <= 0f) continue;
+
+            var existing = -1;
+            for (var j = 0; j < outCount; j++)
+            {
+                if (clips[j] == d.ClipHandle)
+                {
+                    existing = j;
+                    break;
+                }
+            }
+
+            if (existing >= 0)
+            {
+                var prevW = weights[existing];
+                var newW = prevW + d.Weight;
+                speeds[existing] = newW > 0f ? (speeds[existing] * prevW + d.Speed * d.Weight) / newW : speeds[existing];
+                weights[existing] = newW;
+                if (d.Weight > prevW) modes[existing] = d.PlayerMode;
+                continue;
+            }
+
+            if (outCount >= 4) break;
+            clips[outCount] = d.ClipHandle;
+            speeds[outCount] = d.Speed;
+            weights[outCount] = d.Weight;
+            modes[outCount] = d.PlayerMode;
 
             var time = 0f;
             if (!resetTimes)
@@ -1872,7 +1937,8 @@ public static class AnimationGraphRuntime
                     }
                 }
             }
-            times[i] = time;
+            times[outCount] = time;
+            outCount++;
         }
 
         return new AnimationPlayerData(

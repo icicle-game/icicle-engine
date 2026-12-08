@@ -48,6 +48,7 @@ public sealed class InspectorPanel : IEditorPanel
     private const string VisibilityComponent = "icicle.Visibility";
     private const string MeshRendererComponent = "icicle.MeshRenderer";
     private const string SceneInstanceComponent = "icicle.SceneInstance";
+    private const string SubSceneComponent = "icicle.SubScene";
     private const string SceneOverridesComponent = "icicle.SceneOverrides";
 
     private static readonly FrozenSet<string> HiddenComponents =
@@ -204,10 +205,24 @@ public sealed class InspectorPanel : IEditorPanel
     private string? _addFromNodeId;
     private Func<Task>? _pendingDrag;
     private Task? _pumpingDrag;
+    private EntityIndex? _seenIndex;
     private int _version;
     private (string? Asset, Selection<string>? Selection, bool Locked) _frameTarget;
 
-    public int Version => _version;
+    public int Version
+    {
+        get
+        {
+            var current = _options.World().LastIndex;
+            if (!ReferenceEquals(current, _seenIndex))
+            {
+                _seenIndex = current;
+                _stale = true;
+                _version++;
+            }
+            return _version;
+        }
+    }
     public bool IsLocked => _locked is not null;
 
     public InspectorPanel(InspectorPanelOptions options)
@@ -306,6 +321,13 @@ public sealed class InspectorPanel : IEditorPanel
             _locked = (ReferenceEquals(world, _options.Main) ? _mainLock : null) ?? LockElsewhere(_locked);
             _mainLock = ReferenceEquals(world, _options.Main) ? null : was;
             _inspectedApp = world;
+            _seenIndex = world.LastIndex;
+            _stale = true;
+            Invalidate();
+        }
+        else if (!ReferenceEquals(world.LastIndex, _seenIndex))
+        {
+            _seenIndex = world.LastIndex;
             _stale = true;
             Invalidate();
         }
@@ -392,6 +414,7 @@ public sealed class InspectorPanel : IEditorPanel
         }
         finally
         {
+            _seenIndex = app.LastIndex;
             _reading = false;
             Invalidate();
         }
@@ -975,18 +998,29 @@ public sealed class InspectorPanel : IEditorPanel
         return childSid;
     }
 
+    private static bool IsEditableSceneInstanceRoot(EntityIndex idx, ulong entity)
+    {
+        var comps = idx.ComponentsOf(entity);
+        return comps.Contains(SceneInstanceComponent, StringComparer.Ordinal) &&
+               !comps.Contains(SubSceneComponent, StringComparer.Ordinal);
+    }
+
     private string? InstanceRootIdOf(string entityId, EntityIndex? idx, Dictionary<string, Dictionary<string, JsonNode?>>? dataMap = null)
     {
         if (idx is not null && idx.EntityOf(entityId) is { } e)
         {
             var root = idx.Promoted(e);
-            if (root != e) return idx.IdOf(root);
-            if (idx.ComponentsOf(e).Contains(SceneInstanceComponent, StringComparer.Ordinal))
-                return idx.IdOf(e);
+            if (root != e)
+                return IsEditableSceneInstanceRoot(idx, root) ? idx.IdOf(root) : null;
+            return IsEditableSceneInstanceRoot(idx, e) ? idx.IdOf(e) : null;
         }
         var map = dataMap ?? _data;
-        if (map.TryGetValue(entityId, out var comps) && comps.ContainsKey(SceneInstanceComponent))
+        if (map.TryGetValue(entityId, out var comps) &&
+            comps.ContainsKey(SceneInstanceComponent) &&
+            !comps.ContainsKey(SubSceneComponent))
+        {
             return entityId;
+        }
         return null;
     }
 
@@ -1010,6 +1044,17 @@ public sealed class InspectorPanel : IEditorPanel
         Dictionary<string, Dictionary<string, JsonNode?>> dataMap)
     {
         var idx = app.LastIndex;
+        if (idx is null && !sel.IsEmpty)
+        {
+            try
+            {
+                idx = await app.IndexAsync();
+            }
+            catch (Exception ex)
+            {
+                EditorAsync.ReportIfUnexpected("inspector.index", ex);
+            }
+        }
         var roots = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var id in sel.Ids)
@@ -1121,8 +1166,10 @@ public sealed class InspectorPanel : IEditorPanel
         var inEditMode = ReferenceEquals(_options.World(), _options.Main);
         foreach (var id in sel.Ids)
         {
-            if (idx.EntityOf(id) is not { } e || idx.Promoted(e) == e) continue;
-            if (!inEditMode || DerivedRelativePath(idx, e) is null)
+            if (idx.EntityOf(id) is not { } e) continue;
+            var root = idx.Promoted(e);
+            if (root == e) continue;
+            if (!inEditMode || !IsEditableSceneInstanceRoot(idx, root) || DerivedRelativePath(idx, e) is null)
                 return true;
         }
         return false;
@@ -1133,10 +1180,15 @@ public sealed class InspectorPanel : IEditorPanel
         var idx = _options.World().LastIndex;
         foreach (var id in sel.Ids)
         {
+            if (idx is not null && idx.EntityOf(id) is { } e)
+            {
+                var root = idx.Promoted(e);
+                if (!IsEditableSceneInstanceRoot(idx, root)) continue;
+            }
             var rootId = InstanceRootIdOf(id, idx);
             if (rootId is not null && _overrides.TryGetValue(rootId, out var info) && info.HasOverrides)
                 return true;
-            if (_data.TryGetValue(id, out var comps))
+            if (_data.TryGetValue(id, out var comps) && !comps.ContainsKey(SubSceneComponent))
             {
                 if (comps.ContainsKey(SceneOverridesComponent))
                     return true;
@@ -1159,9 +1211,11 @@ public sealed class InspectorPanel : IEditorPanel
         foreach (var id in sel.Ids)
         {
             if (idx.EntityOf(id) is not { } e) continue;
+            var root = idx.Promoted(e);
+            if (root == e || !IsEditableSceneInstanceRoot(idx, root)) continue;
             var relPath = DerivedRelativePath(idx, e);
             if (relPath is null) continue;
-            var rootId = idx.IdOf(idx.Promoted(e));
+            var rootId = idx.IdOf(root);
             if (_overrides.TryGetValue(rootId, out var info) &&
                 info.ComponentsByRelPath.TryGetValue(relPath, out var overriddenComps) &&
                 overriddenComps.Contains(componentId))

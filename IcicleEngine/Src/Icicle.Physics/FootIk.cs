@@ -111,12 +111,24 @@ public static class FootIk
                     var m = gCol.Floats;
                     var footPos = new Vector3(m[b + 3], m[b + 7], m[b + 11]);
 
+                    if (!IsFinite(in footPos) ||
+                        !float.IsFinite(foot.RayOriginOffset) ||
+                        !float.IsFinite(foot.RayDistance) ||
+                        !float.IsFinite(foot.FootHeightOffset) ||
+                        !float.IsFinite(foot.MaxWeight) ||
+                        foot.MaxWeight <= 0f)
+                    {
+                        var invalid = ik with { Weight = 0f };
+                        ikCol.Set(row, in invalid);
+                        continue;
+                    }
+
                     var origin = footPos + Vector3.UnitY * MathF.Max(0f, foot.RayOriginOffset);
                     var maxDist = MathF.Max(0.01f, foot.RayDistance);
                     var filter = new PhysicsQueryFilter(foot.LayerMask);
                     var hit = queries.Raycast(origin, -Vector3.UnitY, maxDist, filter);
 
-                    if (hit.HasValue)
+                    if (hit.HasValue && IsFinite(hit.Value.Point))
                     {
                         var targetPos = hit.Value.Point + Vector3.UnitY * MathF.Max(0f, foot.FootHeightOffset);
                         var updated = ik with
@@ -135,4 +147,7 @@ public static class FootIk
                 }
             });
         });
+
+    private static bool IsFinite(in Vector3 v) =>
+        float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 }

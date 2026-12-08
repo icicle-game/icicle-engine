@@ -343,4 +343,64 @@ public sealed class AnimationEventTests
         Assert.Equal(1u, (uint)evs[0]["layer"]!);
         Assert.Equal(1u, (uint)evs[0]["slot"]!);
     }
+
+    [Fact]
+    public async Task ReverseLoopTinyStepFromZeroNeverBurstsInteriorEventsOrDoubleFiresBoundary()
+    {
+        var targetId = AnimationCodec.TargetId("Part");
+        var clip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
+            Duration: 1f,
+            Events:
+            [
+                new AnimationEventData(0.0f, "zero"),
+                new AnimationEventData(0.25f, "q1"),
+                new AnimationEventData(0.5f, "half"),
+                new AnimationEventData(0.75f, "q3"),
+                new AnimationEventData(1.0f, "full"),
+            ]);
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/rev.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(clip)),
+        });
+
+        await using var app = CreateApp(mem);
+        await app.StartAsync();
+        var h = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/rev.anim");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationPlayer.Init(
+                new AnimationPlayerData(h, 0u, 0u, 0u, default, new(-1f, 1f, 1f, 1f), new(1f, 0f, 0f, 0f), default, 0u, 0u, 0u, 0u)));
+
+        long cursor = 0;
+
+        // Tiny reverse step from t=0: rawNext = -1e-8f wraps to dur - 1e-8f.
+        // Must NOT burst interior events (q3/half/q1), and next time must remain strictly inside [0, dur).
+        app.Step(1e-8);
+        var step1 = DrainEvents(app.World, ref cursor).Select(m => (string)m["name"]!).ToList();
+        Assert.DoesNotContain("q1", step1);
+        Assert.DoesNotContain("half", step1);
+        Assert.DoesNotContain("q3", step1);
+
+        var tAfterTiny = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["time"]!)[0];
+        Assert.True(tAfterTiny >= 0f && tAfterTiny < 1f, $"Expected nextT in [0, 1), got {tAfterTiny}");
+
+        // Second tiny reverse step must NOT double-fire any boundary event.
+        app.Step(1e-8);
+        var step2 = DrainEvents(app.World, ref cursor).Select(m => (string)m["name"]!).ToList();
+        Assert.Empty(step2);
+
+        // Follow-up reverse step across second half of clip fires q3 and half, never duplicating full or zero.
+        app.Step(0.5);
+        var step3 = DrainEvents(app.World, ref cursor).Select(m => (string)m["name"]!).ToList();
+        Assert.Equal(["q3", "half"], step3);
+
+        // Combined across the half-cycle: zero and full each fired exactly once!
+        var combined = step1.Concat(step2).Concat(step3).ToList();
+        Assert.Equal(1, combined.Count(n => n == "zero"));
+        Assert.Equal(1, combined.Count(n => n == "full"));
+    }
 }

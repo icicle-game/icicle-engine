@@ -1256,4 +1256,153 @@ public sealed class InspectorPanelTests
         var playPl = FindNodeByKey(tree.FindKey("card-icicle.PointLight")!.Node, "icicle.PointLight/intensity")!;
         Assert.True(playPl.Children![1].States?.Disabled == true);
     }
+
+    [Fact]
+    public async Task InspectorPanelLastIndexUpdateBumpsVersionAndSubSceneDerivedChildrenStayReadOnly()
+    {
+        var includeHierarchy = false;
+        var entityComps = new Dictionary<string, JsonObject>(StringComparer.Ordinal)
+        {
+            ["zone"] = new JsonObject
+            {
+                ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(0, 0, 0) },
+                ["icicle.SubScene"] = new JsonObject { ["scene"] = "icicle.scene:assets/zone.scene" },
+            },
+            ["zone/crate"] = new JsonObject
+            {
+                ["icicle.Transform"] = new JsonObject { ["translation"] = new JsonArray(1, 2, 3) },
+                ["icicle.PointLight"] = new JsonObject { ["intensity"] = 8.0 },
+            },
+        };
+
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, p) =>
+        {
+            switch (method)
+            {
+                case "world.hierarchy":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["entities"] = includeHierarchy
+                            ? new JsonArray(
+                                (JsonNode)new JsonObject
+                                {
+                                    ["entity"] = 10,
+                                    ["parent"] = null,
+                                    ["sceneId"] = "zone",
+                                    ["sceneInstance"] = true,
+                                    ["components"] = new JsonArray("icicle.SubScene", "icicle.Transform"),
+                                },
+                                (JsonNode)new JsonObject
+                                {
+                                    ["entity"] = 11,
+                                    ["parent"] = 10,
+                                    ["sceneId"] = "zone/crate",
+                                    ["sceneInstance"] = false,
+                                    ["components"] = new JsonArray("icicle.PointLight", "icicle.Transform"),
+                                })
+                            : new JsonArray(
+                                (JsonNode)new JsonObject
+                                {
+                                    ["entity"] = 11,
+                                    ["parent"] = null,
+                                    ["sceneId"] = "zone/crate",
+                                    ["sceneInstance"] = false,
+                                    ["components"] = new JsonArray("icicle.PointLight", "icicle.Transform"),
+                                }),
+                    });
+                case "registry.schema":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["components"] = new JsonObject
+                        {
+                            ["icicle.Transform"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["properties"] = new JsonObject
+                                {
+                                    ["translation"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" }, ["minItems"] = 3, ["maxItems"] = 3 },
+                                },
+                            },
+                            ["icicle.PointLight"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["properties"] = new JsonObject
+                                {
+                                    ["intensity"] = new JsonObject { ["type"] = "number", ["default"] = 1.0 },
+                                },
+                            },
+                            ["icicle.SubScene"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["properties"] = new JsonObject
+                                {
+                                    ["scene"] = new JsonObject { ["type"] = "string", ["x-icicle"] = new JsonObject { ["asset"] = "icicle.scene" } },
+                                },
+                            },
+                        },
+                        ["resources"] = new JsonObject(),
+                    });
+                case "world.get_components":
+                {
+                    var key = p!["entity"]!.GetValueKind() == System.Text.Json.JsonValueKind.String
+                        ? p["entity"]!.GetValue<string>()
+                        : $"#{p["entity"]!.GetValue<ulong>()}";
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["components"] = entityComps.TryGetValue(key, out var c) ? c.DeepClone() : new JsonObject(),
+                    });
+                }
+                default:
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+            }
+        };
+
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var cat = new AssetCatalogue(main);
+        UiSurface? surface = null;
+        var fields = new EditorFields(new FieldsOptions(() => { }, () => surface));
+        var panel = new InspectorPanel(new InspectorPanelOptions(
+            Main: main,
+            Assets: cat,
+            World: () => main,
+            Selection: () => sel.Current,
+            Asset: () => null,
+            Fields: fields,
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            Surface: () => surface,
+            Rebuild: () => { },
+            Now: () => 0.0,
+            SceneName: _ => "main.scene"));
+
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+
+        var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Inspector);
+        surface = surf;
+
+        // 1. Initial build BEFORE hierarchy includes SubScene parent (zone/crate appears top-level).
+        sel.Set(["zone/crate"], "zone/crate");
+        await panel.RefreshAsync();
+        CorePanelTestHarness.BuildTwoFrames(tree);
+        var versionBeforeIndexUpdate = panel.Version;
+
+        // 2. Hierarchy updates asynchronously so zone/crate is now a derived child of icicle.SubScene "zone".
+        // Building the memoized tree WITHOUT calling RefreshAsync first must bump Version and NEVER throw BuildBoundary staleness!
+        includeHierarchy = true;
+        main.Cache.Forget();
+        await main.IndexAsync();
+        Assert.True(panel.Version > versionBeforeIndexUpdate, "Updating World().LastIndex must bump InspectorPanel.Version.");
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        // 3. Derived child of icicle.SubScene must stay READ-ONLY even in Edit Mode with a stable SceneId!
+        var plCard = tree.FindKey("card-icicle.PointLight")!;
+        Assert.NotNull(plCard);
+        var intensityRow = FindNodeByKey(plCard.Node, "icicle.PointLight/intensity")!;
+        Assert.True(intensityRow.Children![1].States?.Disabled == true, "SubScene derived child fields must be disabled (read-only).");
+        Assert.Null(tree.FindKey("add-component"));
+        Assert.False((await registry.RunAsync("inspector.revert-override", null, CommandSource.Protocol)).Ok);
+    }
 }

@@ -494,6 +494,187 @@ public sealed class AnimGraphTests
         Assert.Null(harness.Tree.FindKey("trigger:jump"));
     }
 
+    [Fact]
+    public async Task AnimGraphPanelStateAndLayerRenamePreservesPlacesSelectionAndUndoRedo()
+    {
+        static UiTextInput FindFieldInput(UiTree tree, string fieldKey)
+        {
+            var row = tree.FindKey(fieldKey);
+            Assert.NotNull(row);
+            static UiTextInput? Walk(UiNode n)
+            {
+                if (n.TextInput is { } ti) return ti;
+                if (n.Children is not null)
+                {
+                    foreach (var c in n.Children)
+                    {
+                        if (Walk(c) is { } found) return found;
+                    }
+                }
+                return null;
+            }
+            var input = Walk(row!.Node);
+            Assert.NotNull(input);
+            return input!;
+        }
+
+        var harness = CreateHarness(
+            initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
+            {
+                ["anims/hero.animgraph"] = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim"),
+            });
+
+        await harness.Panel.OpenedAsync();
+        Assert.True((await harness.Registry.RunAsync("animgraph.open", new JsonObject { ["path"] = "anims/hero.animgraph" })).Ok);
+        await harness.WaitUntilAsync(() => harness.Tree.FindKey("node:idle") is not null);
+
+        // Add state "run" (auto-selected) and move it to a custom canvas position.
+        Assert.True((await harness.Registry.RunAsync("animgraph.add-state", new JsonObject { ["name"] = "run", ["kind"] = "clip" })).Ok);
+        Assert.True((await harness.Registry.RunAsync("animgraph.move-node", new JsonObject
+        {
+            ["state"] = "run",
+            ["x"] = 410,
+            ["y"] = 180,
+        })).Ok);
+        harness.PumpFrames(2);
+        Assert.Equal(new AnimVec2(410.0, 180.0), harness.Panel.GetNodePosition("run"));
+
+        // Preview-phase (Drag) edits on state name must NOT mutate the document, clear selection, or unmount the textbox!
+        await harness.Panel.EditStateNameAsync(0, "base", "run", new FieldEdit<string>(FieldPhase.Drag, _ => "s"));
+        harness.PumpFrames(2);
+        Assert.Contains(harness.Graph("anims/hero.animgraph").States, s => s.Name == "run");
+        Assert.NotNull(harness.Tree.FindKey("ag/state/0/run/name"));
+        await harness.Panel.EditStateNameAsync(0, "base", "run", new FieldEdit<string>(FieldPhase.Cancel, static s => s));
+        harness.PumpFrames(2);
+
+        // Rename "run" -> "sprint" via the sidebar state name text input.
+        var stateInput = FindFieldInput(harness.Tree, "ag/state/0/run/name");
+        stateInput.OnSubmit!.Invoke("sprint");
+        await harness.WaitUntilAsync(() => harness.Graph("anims/hero.animgraph").States.Any(s => s.Name == "sprint"));
+        harness.PumpFrames(2);
+
+        // Renamed state must keep its canvas position, stay selected, and update the persisted store.
+        Assert.Equal(new AnimVec2(410.0, 180.0), harness.Panel.GetNodePosition("sprint"));
+        Assert.NotNull(harness.Tree.FindKey("ag/state/0/sprint/name"));
+        var storeAfterRename = AnimGraphModel.ParseStore(harness.Store.Text);
+        Assert.Equal(new AnimVec2(410.0, 180.0), storeAfterRename.Places["anims/hero.animgraph"]["base"]["sprint"]);
+        Assert.False(storeAfterRename.Places["anims/hero.animgraph"]["base"].ContainsKey("run"));
+
+        // Undo must restore both state name and its moved canvas position & selection!
+        await harness.Main.Undo.UndoAsync();
+        harness.PumpFrames(2);
+        Assert.Contains(harness.Graph("anims/hero.animgraph").States, s => s.Name == "run");
+        Assert.Equal(new AnimVec2(410.0, 180.0), harness.Panel.GetNodePosition("run"));
+        Assert.NotNull(harness.Tree.FindKey("ag/state/0/run/name"));
+        var storeAfterUndo = AnimGraphModel.ParseStore(harness.Store.Text);
+        Assert.Equal(new AnimVec2(410.0, 180.0), storeAfterUndo.Places["anims/hero.animgraph"]["base"]["run"]);
+        Assert.False(storeAfterUndo.Places["anims/hero.animgraph"]["base"].ContainsKey("sprint"));
+
+        // Redo must re-apply both state name and its moved canvas position & selection!
+        await harness.Main.Undo.RedoAsync();
+        harness.PumpFrames(2);
+        Assert.Contains(harness.Graph("anims/hero.animgraph").States, s => s.Name == "sprint");
+        Assert.Equal(new AnimVec2(410.0, 180.0), harness.Panel.GetNodePosition("sprint"));
+        Assert.NotNull(harness.Tree.FindKey("ag/state/0/sprint/name"));
+
+        // Add an overlay layer, move its state, rename the layer, and verify Undo/Redo restores layer places!
+        harness.Tree.FindKey("animgraph-add-layer")!.Node.OnClick?.Invoke(default!);
+        await harness.WaitUntilAsync(() => harness.Panel.ActiveLayer == 1 && harness.Graph("anims/hero.animgraph").Layers.Count == 1);
+        harness.PumpFrames(2);
+
+        var origLayerName = harness.Graph("anims/hero.animgraph").Layers[0].Name;
+        var layerState = harness.Graph("anims/hero.animgraph").Layers[0].States[0].Name;
+        Assert.True((await harness.Registry.RunAsync("animgraph.move-node", new JsonObject
+        {
+            ["state"] = layerState,
+            ["x"] = 520,
+            ["y"] = 260,
+            ["layer"] = 1,
+        })).Ok);
+        harness.PumpFrames(2);
+        Assert.Equal(new AnimVec2(520.0, 260.0), harness.Panel.GetNodePosition(layerState));
+
+        var layerInput = FindFieldInput(harness.Tree, "ag/layer/1/name");
+        layerInput.OnSubmit!.Invoke("upper_body");
+        await harness.WaitUntilAsync(() => harness.Graph("anims/hero.animgraph").Layers[0].Name == "upper_body");
+        harness.PumpFrames(2);
+        Assert.Equal(new AnimVec2(520.0, 260.0), harness.Panel.GetNodePosition(layerState));
+
+        await harness.Main.Undo.UndoAsync();
+        harness.PumpFrames(2);
+        Assert.Equal(origLayerName, harness.Graph("anims/hero.animgraph").Layers[0].Name);
+        Assert.Equal(new AnimVec2(520.0, 260.0), harness.Panel.GetNodePosition(layerState));
+        var storeAfterLayerUndo = AnimGraphModel.ParseStore(harness.Store.Text);
+        Assert.Equal(new AnimVec2(520.0, 260.0), storeAfterLayerUndo.Places["anims/hero.animgraph"][origLayerName][layerState]);
+
+        await harness.Main.Undo.RedoAsync();
+        harness.PumpFrames(2);
+        Assert.Equal("upper_body", harness.Graph("anims/hero.animgraph").Layers[0].Name);
+        Assert.Equal(new AnimVec2(520.0, 260.0), harness.Panel.GetNodePosition(layerState));
+    }
+
+    [Fact]
+    public async Task AnimGraphPanelPlayModeParsesIntegerEntityIdFromControllerState()
+    {
+        var graph = AnimGraphModel.DefaultGraph("icicle.animationClip:anims/idle.anim");
+        (graph, _) = AnimGraphModel.WithAddedState(graph, 0, "run");
+        (graph, _) = AnimGraphModel.WithAddedTransition(graph, 0, "idle", "run", 0.25f);
+
+        var playing = true;
+        var nowMs = 0.0;
+        var runtimeState = new JsonObject
+        {
+            ["entity"] = 4294967297UL,
+            ["graph"] = "icicle.animationGraph:anims/hero.animgraph",
+            ["ready"] = true,
+            ["enabled"] = true,
+            ["state"] = "idle",
+            ["stateIndex"] = 0,
+            ["stateTime"] = 0.4,
+            ["nextState"] = "run",
+            ["nextStateIndex"] = 1,
+            ["transitioning"] = true,
+            ["transitionTime"] = 0.15,
+            ["transitionDuration"] = 0.25,
+            ["transitionProgress"] = 0.6,
+            ["parameters"] = new JsonObject(),
+        };
+
+        var harness = CreateHarness(
+            initialGraphs: new Dictionary<string, AnimationGraphData>(StringComparer.Ordinal)
+            {
+                ["anims/hero.animgraph"] = graph,
+            },
+            entityControllers: new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["hero"] = "icicle.animationGraph:anims/hero.animgraph",
+            },
+            isPlaying: () => playing,
+            now: () => nowMs,
+            onRpc: (method, _) => method == "animation.controller_state"
+                ? (true, runtimeState.DeepClone())
+                : (false, null));
+
+        await harness.Panel.OpenedAsync();
+        harness.Selection.Set(SelectionOps.Of(["hero"], "hero", StringComparer.Ordinal));
+        await harness.WaitUntilAsync(() =>
+        {
+            nowMs += 100.0;
+            return harness.Tree.FindKey("progress:run") is not null;
+        });
+        harness.PumpFrames(2);
+
+        // Changing only the integer entity ID in animation.controller_state must be parsed and bump panel Version.
+        var versionBefore = harness.Panel.Version;
+        runtimeState["entity"] = 4294967298UL;
+        await harness.WaitUntilAsync(() =>
+        {
+            nowMs += 100.0;
+            return harness.Panel.Version > versionBefore;
+        });
+        harness.PumpFrames(2);
+    }
+
     private sealed class AnimGraphHarness
     {
         public required AppSession Main { get; init; }

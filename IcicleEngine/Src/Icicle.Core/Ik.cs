@@ -388,7 +388,7 @@ public static class IkRuntime
                 for (var row = from; row < to; row++)
                 {
                     var d = col.Get<TwoBoneIkData>(row);
-                    if (!d.Enabled || d.Weight <= 0f || d.RootJoint.IsNone || d.MidJoint.IsNone || d.EndJoint.IsNone)
+                    if (!d.Enabled || !float.IsFinite(d.Weight) || d.Weight <= 0f || d.RootJoint.IsNone || d.MidJoint.IsNone || d.EndJoint.IsNone)
                         continue;
                     var depth = HierarchyDepth(d.RootJoint, parents, ref pLoc);
                     work.Add(new TwoBoneWork(depth, entities[row], d));
@@ -414,6 +414,7 @@ public static class IkRuntime
             for (var i = 0; i < work.Count; i++)
             {
                 var d = work[i].Data;
+                if (!float.IsFinite(d.Weight)) continue;
                 var weight = Math.Clamp(d.Weight, 0f, 1f);
                 if (weight <= 0f) continue;
 
@@ -421,10 +422,14 @@ public static class IkRuntime
                     !TryGetWorldPosition(globals, d.MidJoint, ref gLoc, out var pMid) ||
                     !TryGetWorldPosition(globals, d.EndJoint, ref gLoc, out var pEnd))
                     continue;
+                if (!IsFinite(in pRoot) || !IsFinite(in pMid) || !IsFinite(in pEnd))
+                    continue;
 
                 var target = !d.TargetEntity.IsNone && TryGetWorldPosition(globals, d.TargetEntity, ref gLoc, out var tEntPos)
                     ? tEntPos
                     : d.TargetPos;
+                if (!IsFinite(in target)) continue;
+
                 var pole = !d.PoleEntity.IsNone && TryGetWorldPosition(globals, d.PoleEntity, ref gLoc, out var pEntPos)
                     ? pEntPos
                     : d.PolePos;
@@ -433,11 +438,12 @@ public static class IkRuntime
                 var vB = pEnd - pMid;
                 double lenA = vA.Length();
                 double lenB = vB.Length();
-                if (lenA < 1e-6 || lenB < 1e-6) continue;
+                if (!double.IsFinite(lenA) || !double.IsFinite(lenB) || lenA < 1e-6 || lenB < 1e-6) continue;
 
                 var curDirA = new Vector3((float)(vA.X / lenA), (float)(vA.Y / lenA), (float)(vA.Z / lenA));
                 var vT = target - pRoot;
                 double rawDist = vT.Length();
+                if (!double.IsFinite(rawDist)) continue;
                 var dirT = rawDist > 1e-6
                     ? new Vector3((float)(vT.X / rawDist), (float)(vT.Y / rawDist), (float)(vT.Z / rawDist))
                     : curDirA;
@@ -447,18 +453,33 @@ public static class IkRuntime
                 if (minDist > maxDist) minDist = maxDist = lenA + lenB;
                 var clampedDist = Math.Clamp(rawDist, minDist, maxDist);
 
-                // Resolve bend plane perpendicular to dirT oriented toward pole vector.
-                var vPole = pole - pRoot;
-                var polePerp = vPole - Vector3.Dot(vPole, dirT) * dirT;
+                // Resolve bend plane perpendicular to dirT oriented toward pole vector; fall back cleanly on non-finite pole.
                 Vector3 bendDir;
-                if (polePerp.LengthSquared() > 1e-10f)
+                var hasPole = false;
+                if (IsFinite(in pole))
                 {
-                    bendDir = Vector3.Normalize(polePerp);
+                    var vPole = pole - pRoot;
+                    var polePerp = vPole - Vector3.Dot(vPole, dirT) * dirT;
+                    var polePerpSq = polePerp.LengthSquared();
+                    if (float.IsFinite(polePerpSq) && polePerpSq > 1e-10f)
+                    {
+                        bendDir = Vector3.Normalize(polePerp);
+                        hasPole = true;
+                    }
+                    else
+                    {
+                        bendDir = default;
+                    }
                 }
                 else
                 {
+                    bendDir = default;
+                }
+                if (!hasPole)
+                {
                     var curPerp = vA - Vector3.Dot(vA, dirT) * dirT;
-                    bendDir = curPerp.LengthSquared() > 1e-10f
+                    var curPerpSq = curPerp.LengthSquared();
+                    bendDir = float.IsFinite(curPerpSq) && curPerpSq > 1e-10f
                         ? Vector3.Normalize(curPerp)
                         : DeterministicOrthogonal(dirT);
                 }
@@ -536,7 +557,7 @@ public static class IkRuntime
                 for (var row = from; row < to; row++)
                 {
                     var d = col.Get<FabrikIkData>(row);
-                    if (!d.Enabled || d.Weight <= 0f || d.EndJoint.IsNone) continue;
+                    if (!d.Enabled || !float.IsFinite(d.Weight) || d.Weight <= 0f || d.EndJoint.IsNone) continue;
                     var bones = Math.Clamp((int)d.ChainLength, MinFabrikChainLength, MaxFabrikChainLength);
                     var chainRoot = d.EndJoint;
                     for (var b = 0; b < bones; b++)
@@ -572,6 +593,7 @@ public static class IkRuntime
             for (var wi = 0; wi < work.Count; wi++)
             {
                 var d = work[wi].Data;
+                if (!float.IsFinite(d.Weight)) continue;
                 var weight = Math.Clamp(d.Weight, 0f, 1f);
                 if (weight <= 0f) continue;
 
@@ -600,7 +622,7 @@ public static class IkRuntime
                 var valid = true;
                 for (var j = 0; j < jointCount; j++)
                 {
-                    if (!TryGetWorldPosition(globals, chain[j], ref gLoc, out pos[j]))
+                    if (!TryGetWorldPosition(globals, chain[j], ref gLoc, out pos[j]) || !IsFinite(in pos[j]))
                     {
                         valid = false;
                         break;
@@ -612,18 +634,20 @@ public static class IkRuntime
                 for (var b = 0; b < boneCount; b++)
                 {
                     var len = Vector3.Distance(pos[b], pos[b + 1]);
-                    if (len < 1e-6f) { valid = false; break; }
+                    if (!float.IsFinite(len) || len < 1e-6f) { valid = false; break; }
                     lengths[b] = len;
                     totalLength += len;
                 }
-                if (!valid) continue;
+                if (!valid || !float.IsFinite(totalLength)) continue;
 
                 var target = !d.TargetEntity.IsNone && TryGetWorldPosition(globals, d.TargetEntity, ref gLoc, out var tEntPos)
                     ? tEntPos
                     : d.TargetPos;
+                if (!IsFinite(in target)) continue;
                 var rootOrigin = pos[0];
                 var toTarget = target - rootOrigin;
                 var distToTarget = toTarget.Length();
+                if (!float.IsFinite(distToTarget)) continue;
                 var fallbackDir = boneCount > 0 ? Vector3.Normalize(pos[1] - pos[0]) : Vector3.UnitY;
 
                 if (distToTarget >= totalLength)
@@ -634,7 +658,7 @@ public static class IkRuntime
                 }
                 else
                 {
-                    var tol = Math.Clamp(d.Tolerance, 0.0001f, 1f);
+                    var tol = float.IsFinite(d.Tolerance) ? Math.Clamp(d.Tolerance, 0.0001f, 1f) : 0.001f;
                     var tolSq = tol * tol;
                     var maxIters = Math.Clamp((int)d.Iterations, 1, 32);
 
@@ -705,4 +729,7 @@ public static class IkRuntime
                 }
             }
         });
+
+    private static bool IsFinite(in Vector3 v) =>
+        float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 }
