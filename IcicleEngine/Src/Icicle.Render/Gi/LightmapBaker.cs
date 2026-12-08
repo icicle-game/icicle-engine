@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Icicle.Gpu;
 using Icicle.Render.Pools;
 using Icicle.Render.Textures;
 
@@ -537,9 +538,11 @@ public static class LightmapBaker
         if (!double.IsFinite(v)) v = 0.0;
         if (tex.Levels.Count == 0 || tex.Width <= 0 || tex.Height <= 0)
             return (1.0, 1.0, 1.0);
-        var pixels = tex.Levels[0];
         var w = tex.Width;
         var h = tex.Height;
+        var pixels = tex.EffectiveFormat.IsCompressed()
+            ? BlockTextureCodec.Decode(tex.Levels[0], w, h, tex.EffectiveFormat)
+            : tex.Levels[0];
         if (pixels.Length < w * h * 4)
             return (1.0, 1.0, 1.0);
 
@@ -832,6 +835,18 @@ public static class LightmapBaker
         var sortedInstances = input.Instances.OrderBy(static i => i.Id).ToArray();
         var allTris = new List<WorldTriangle>();
         var materialsList = new List<BakeMaterial>();
+        var decodedTextures = new Dictionary<BakedTexture, BakedTexture>(ReferenceEqualityComparer.Instance);
+        BakedTexture? EnsureDecodedMip0(BakedTexture? tex)
+        {
+            if (tex is null || !tex.EffectiveFormat.IsCompressed() || tex.Levels.Count == 0)
+                return tex;
+            if (decodedTextures.TryGetValue(tex, out var cached))
+                return cached;
+            var rgba0 = BlockTextureCodec.Decode(tex.Levels[0], tex.Width, tex.Height, tex.EffectiveFormat);
+            var decoded = tex with { Format = GpuTextureFormat.Undefined, Levels = [rgba0] };
+            decodedTextures[tex] = decoded;
+            return decoded;
+        }
         var instanceArea = new Dictionary<ulong, double>();
         var instanceBounds = new Dictionary<ulong, double[]>();
         var instanceTris = new Dictionary<ulong, List<WorldTriangle>>();
@@ -865,8 +880,8 @@ public static class LightmapBaker
                     ? new BakeMaterial(
                         Math.Max(0.0, sm.Albedo.R), Math.Max(0.0, sm.Albedo.G), Math.Max(0.0, sm.Albedo.B),
                         Math.Max(0.0, sm.Emissive.R), Math.Max(0.0, sm.Emissive.G), Math.Max(0.0, sm.Emissive.B),
-                        sm.BaseColorTexture,
-                        sm.EmissiveTexture,
+                        EnsureDecodedMip0(sm.BaseColorTexture),
+                        EnsureDecodedMip0(sm.EmissiveTexture),
                         sm.UvScale.X, sm.UvScale.Y,
                         sm.UvOffset.X, sm.UvOffset.Y,
                         sm.DoubleSided)

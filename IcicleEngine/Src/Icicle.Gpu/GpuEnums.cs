@@ -719,6 +719,42 @@ public static class GpuEnumExtensions
         GpuTextureFormat.Depth24PlusStencil8 or
         GpuTextureFormat.Depth32FloatStencil8;
 
+    public static bool IsCompressed(this GpuTextureFormat format) =>
+        format is >= GpuTextureFormat.Bc1RgbaUnorm and <= GpuTextureFormat.Astc12x12UnormSrgb;
+
+    public static bool IsSrgb(this GpuTextureFormat format) => format is
+        GpuTextureFormat.Rgba8UnormSrgb or
+        GpuTextureFormat.Bgra8UnormSrgb or
+        GpuTextureFormat.Bc1RgbaUnormSrgb or
+        GpuTextureFormat.Bc2RgbaUnormSrgb or
+        GpuTextureFormat.Bc3RgbaUnormSrgb or
+        GpuTextureFormat.Bc7RgbaUnormSrgb or
+        GpuTextureFormat.Etc2Rgb8UnormSrgb or
+        GpuTextureFormat.Etc2Rgb8A1UnormSrgb or
+        GpuTextureFormat.Etc2Rgba8UnormSrgb or
+        GpuTextureFormat.Astc4x4UnormSrgb or
+        GpuTextureFormat.Astc5x4UnormSrgb or
+        GpuTextureFormat.Astc5x5UnormSrgb or
+        GpuTextureFormat.Astc6x5UnormSrgb or
+        GpuTextureFormat.Astc6x6UnormSrgb or
+        GpuTextureFormat.Astc8x5UnormSrgb or
+        GpuTextureFormat.Astc8x6UnormSrgb or
+        GpuTextureFormat.Astc8x8UnormSrgb or
+        GpuTextureFormat.Astc10x5UnormSrgb or
+        GpuTextureFormat.Astc10x6UnormSrgb or
+        GpuTextureFormat.Astc10x8UnormSrgb or
+        GpuTextureFormat.Astc10x10UnormSrgb or
+        GpuTextureFormat.Astc12x10UnormSrgb or
+        GpuTextureFormat.Astc12x12UnormSrgb;
+
+    public static string? RequiredCompressionFeature(this GpuTextureFormat format) => format switch
+    {
+        >= GpuTextureFormat.Bc1RgbaUnorm and <= GpuTextureFormat.Bc7RgbaUnormSrgb => "texture-compression-bc",
+        >= GpuTextureFormat.Etc2Rgb8Unorm and <= GpuTextureFormat.EacRg11Snorm => "texture-compression-etc2",
+        >= GpuTextureFormat.Astc4x4Unorm and <= GpuTextureFormat.Astc12x12UnormSrgb => "texture-compression-astc",
+        _ => null,
+    };
+
     public static string ToWebGpuString(this GpuLoadOp op) => op switch
     {
         GpuLoadOp.Clear => "clear",

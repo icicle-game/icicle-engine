@@ -31,7 +31,7 @@ public sealed class ImageImporterTests
             p => source.ReadAsync(p));
 
         Assert.Equal("icicle.image", ImageImporter.Definition.Id);
-        Assert.Equal(4, ImageImporter.Definition.Version);
+        Assert.Equal(5, ImageImporter.Definition.Version);
         Assert.True(result.Assets.TryGetValue("", out byte[]? bakedBytes));
 
         BakedTexture tex = BakedTextureCodec.Decode(bakedBytes);

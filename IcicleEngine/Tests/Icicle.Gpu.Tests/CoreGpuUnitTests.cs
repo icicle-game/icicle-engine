@@ -315,4 +315,31 @@ public sealed class CoreGpuUnitTests
         Assert.Contains("4", text, StringComparison.Ordinal);
         Assert.DoesNotContain("after-dispose", text, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(GpuTextureFormat.Undefined, false, false, null)]
+    [InlineData(GpuTextureFormat.Rgba8Unorm, false, false, null)]
+    [InlineData(GpuTextureFormat.Rgba8UnormSrgb, false, true, null)]
+    [InlineData(GpuTextureFormat.Bgra8UnormSrgb, false, true, null)]
+    [InlineData(GpuTextureFormat.Depth32Float, false, false, null)]
+    [InlineData(GpuTextureFormat.Bc1RgbaUnorm, true, false, "texture-compression-bc")]
+    [InlineData(GpuTextureFormat.Bc1RgbaUnormSrgb, true, true, "texture-compression-bc")]
+    [InlineData(GpuTextureFormat.Bc3RgbaUnormSrgb, true, true, "texture-compression-bc")]
+    [InlineData(GpuTextureFormat.Bc4RUnorm, true, false, "texture-compression-bc")]
+    [InlineData(GpuTextureFormat.Bc5RgSnorm, true, false, "texture-compression-bc")]
+    [InlineData(GpuTextureFormat.Bc7RgbaUnorm, true, false, "texture-compression-bc")]
+    [InlineData(GpuTextureFormat.Bc7RgbaUnormSrgb, true, true, "texture-compression-bc")]
+    [InlineData(GpuTextureFormat.Etc2Rgb8Unorm, true, false, "texture-compression-etc2")]
+    [InlineData(GpuTextureFormat.Etc2Rgba8UnormSrgb, true, true, "texture-compression-etc2")]
+    [InlineData(GpuTextureFormat.EacRg11Snorm, true, false, "texture-compression-etc2")]
+    [InlineData(GpuTextureFormat.Astc4x4Unorm, true, false, "texture-compression-astc")]
+    [InlineData(GpuTextureFormat.Astc4x4UnormSrgb, true, true, "texture-compression-astc")]
+    [InlineData(GpuTextureFormat.Astc12x12UnormSrgb, true, true, "texture-compression-astc")]
+    public void TextureFormatHelpersClassifyCompressionSrgbAndRequiredFeature(
+        GpuTextureFormat format, bool expectedCompressed, bool expectedSrgb, string? expectedFeature)
+    {
+        Assert.Equal(expectedCompressed, format.IsCompressed());
+        Assert.Equal(expectedSrgb, format.IsSrgb());
+        Assert.Equal(expectedFeature, format.RequiredCompressionFeature());
+    }
 }

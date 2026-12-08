@@ -55,6 +55,7 @@ public static class RenderAssets
         "icicle.texture",
         decode: static (bytes, _) => BakedTextureCodec.Decode(bytes),
         look: new AssetLook("Texture", "texture", "texture"),
+        bakedVersion: 2,
         encode: static tex => BakedTextureCodec.Encode(tex));
 
     public static AssetKindDefinition Material { get; } = AssetKindDefinition.DefineSync<MaterialData>(
