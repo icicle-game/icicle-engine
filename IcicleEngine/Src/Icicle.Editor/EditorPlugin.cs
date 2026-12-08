@@ -392,7 +392,10 @@ public static class EditorPlugin
                     rebuildFields();
                 },
                 Surface: () => _ui,
-                Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field)))));
+                Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))),
+                LabelPercent: 38.0,
+                MinLabelWidth: 108.0,
+                MaxLabelWidth: 168.0));
 
             _gallery = new FieldGalleryPanel(_sharedFields, PanelRebuild(PanelIds.FieldGallery));
 

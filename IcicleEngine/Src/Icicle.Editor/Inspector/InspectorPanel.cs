@@ -54,9 +54,12 @@ public sealed class InspectorPanel : IEditorPanel
 
     private enum OwnerKind { Component, Resource, Material }
 
-    private sealed record FieldOwner(OwnerKind Kind, string Id, IReadOnlyList<string> Entities);
+    private sealed record FieldOwner(OwnerKind Kind, string Id, IReadOnlyList<string> Entities, string? SchemaId = null)
+    {
+        public string SchemaOwnerId => SchemaId ?? Id;
+    }
 
-    private sealed record BoundField(string Key, string Label, FieldOwner Owner, string[] Path, JsonNode? Default);
+    private sealed record BoundField(string Key, string Label, SchemaField Field, FieldOwner Owner, string[] Path, JsonNode? Default);
 
     private sealed record LockTarget(Selection<string>? Entities, string? Asset);
 
@@ -409,13 +412,16 @@ public sealed class InspectorPanel : IEditorPanel
                 var fields = InspectorSchema.FieldsOf(schema);
                 if (fields.IsEmpty) continue;
                 var owner = new FieldOwner(OwnerKind.Resource, id, []);
+                var title = InspectorSchema.ComponentTitle(id, ctx.Messages, out var localized);
                 cards.Add(BuildCard(
                     ctx,
                     id,
-                    InspectorSchema.ComponentTitle(id),
+                    title,
                     IconName.Resource,
                     () => fields.Select(f => BuildFieldNode(ctx, f, owner, [f.Key], readOnly: false)).ToArray(),
-                    menu: null));
+                    menu: null,
+                    tooltip: new UiTooltip(title, Data: [id]),
+                    titleVerbatim: !localized));
             }
         }
         else
@@ -427,16 +433,19 @@ public sealed class InspectorPanel : IEditorPanel
                 var schema = _componentSchemas![id];
                 var owner = new FieldOwner(OwnerKind.Component, id, sel.Ids);
                 var overridden = hasOverrides && string.Equals(id, SceneInstanceComponent, StringComparison.Ordinal);
+                var title = InspectorSchema.ComponentTitle(id, ctx.Messages, out var localized);
                 cards.Add(BuildCard(
                     ctx,
                     id,
-                    InspectorSchema.ComponentTitle(id),
+                    title,
                     Icons.ComponentIcon(id),
                     () => InspectorSchema.FieldsOf(schema)
                         .Select(f => BuildFieldNode(ctx, f, owner, [f.Key], readOnly: isDerivedSelection))
                         .ToArray(),
                     menu: isDerivedSelection ? null : BuildCardMenu(id),
-                    highlighted: overridden));
+                    tooltip: new UiTooltip(title, Data: [id]),
+                    highlighted: overridden,
+                    titleVerbatim: !localized));
             }
             if (ShownMaterial() is { } mat)
             {
@@ -559,12 +568,12 @@ public sealed class InspectorPanel : IEditorPanel
                         var meta = s["x-icicle"] as JsonObject;
                         if (present.Contains(id) || HiddenComponents.Contains(id) || IsTrue(meta?["derived"]) || IsTrue(meta?["object"]))
                             continue;
-                        var title = InspectorSchema.ComponentTitle(id);
                         items.Add(new QuickPickItem<JsonObject>(
                             Id: id,
                             Value: new JsonObject { ["component"] = id },
-                            Label: _ => title,
-                            Icon: Icons.ComponentIcon(id)));
+                            Label: m => InspectorSchema.ComponentTitle(id, m, out _),
+                            Icon: Icons.ComponentIcon(id),
+                            Keys: _ => id));
                     }
                 }
                 var (picked, value) = await ctx.QuickPickAsync(new QuickPickSpec<JsonObject>(
@@ -641,8 +650,7 @@ public sealed class InspectorPanel : IEditorPanel
                 var text = JsonNodeHelpers.TryGetString(resp?["text"], out var t) ? t : string.Empty;
                 _copied = new CopiedComponent(comp, text);
                 _options.Surface()?.Copy(text);
-                var title = InspectorSchema.ComponentTitle(comp);
-                ctx.Status(m => m.Format(I18nKeys.InspectorCopied, ("name", title)));
+                ctx.Status(m => m.Format(I18nKeys.InspectorCopied, ("name", InspectorSchema.ComponentTitle(comp, m, out _))));
                 return new JsonObject { ["text"] = text };
             })
         {
@@ -742,7 +750,7 @@ public sealed class InspectorPanel : IEditorPanel
                 var f = ResolveField(args);
                 if (f is not { } found) return Task.FromResult<JsonNode?>(null);
                 var val = ReadUniformDisplayValue(found.Bound, found.Shape);
-                return Task.FromResult<JsonNode?>(CopyWithReceipt(ctx, found.Bound.Label, FormatDisplayText(val)));
+                return Task.FromResult<JsonNode?>(CopyWithReceipt(ctx, found.Bound, FormatDisplayText(val)));
             })
         {
             Icon = IconName.Copy,
@@ -780,7 +788,7 @@ public sealed class InspectorPanel : IEditorPanel
                 var f = ResolveField(args);
                 if (f is not { } found) return Task.FromResult<JsonNode?>(null);
                 var full = $"{found.Bound.Owner.Id}.{string.Join('.', found.Bound.Path)}";
-                return Task.FromResult<JsonNode?>(CopyWithReceipt(ctx, found.Bound.Label, full));
+                return Task.FromResult<JsonNode?>(CopyWithReceipt(ctx, found.Bound, full));
             })
         {
             Icon = IconName.Copy,
@@ -987,7 +995,9 @@ public sealed class InspectorPanel : IEditorPanel
         FieldEdit<JsonNode?> edit,
         IUndoRecorder? into = null)
     {
-        UndoLabel label = m => m.Format(I18nKeys.InspectorChange, ("field", bound.Label));
+        UndoLabel label = m => m.Format(
+            I18nKeys.InspectorChange,
+            ("field", InspectorSchema.FieldLabel(bound.Owner.SchemaOwnerId, bound.Field, m, out _)));
         if (bound.Owner.Kind == OwnerKind.Material)
         {
             var doc = _materials.At(bound.Owner.Id);
@@ -1041,10 +1051,11 @@ public sealed class InspectorPanel : IEditorPanel
 
     private UiNode BuildFieldNode(BuildContext ctx, SchemaField f, FieldOwner owner, string[] path, bool readOnly)
     {
-        var node = BuildFieldControl(ctx, f, owner, path, readOnly);
+        var displayLabel = InspectorSchema.FieldLabel(owner.SchemaOwnerId, f, ctx.Messages, out var localized);
+        var node = BuildFieldControl(ctx, f, displayLabel, localized, owner, path, readOnly);
         if (f.Shape is GroupFieldShape) return node;
         var key = $"{owner.Id}/{string.Join('/', path)}";
-        var bound = new BoundField(key, f.Label, owner, path, f.Default);
+        var bound = new BoundField(key, displayLabel, f, owner, path, f.Default);
         _shownFields[key] = (bound, f.Shape);
 
         IReadOnlyList<MenuEntry> MenuEntries()
@@ -1080,10 +1091,19 @@ public sealed class InspectorPanel : IEditorPanel
         };
     }
 
-    private UiNode BuildFieldControl(BuildContext ctx, SchemaField f, FieldOwner owner, string[] path, bool readOnly)
+    private UiNode BuildFieldControl(
+        BuildContext ctx,
+        SchemaField f,
+        string displayLabel,
+        bool localized,
+        FieldOwner owner,
+        string[] path,
+        bool readOnly)
     {
         var key = $"{owner.Id}/{string.Join('/', path)}";
-        var bound = new BoundField(key, f.Label, owner, path, f.Default);
+        var bound = new BoundField(key, displayLabel, f, owner, path, f.Default);
+        var labelTooltip = new UiTooltip(displayLabel, Description: f.Description, Data: [f.Key]);
+        var labelVerbatim = !localized;
         var disabled = readOnly ? ctx.Messages.Get(I18nKeys.InspectorNotEditable) : null;
         var ids = OwnerIds(owner);
         var shownValues = ids.Select(id => ToDisplay(f.Shape, ValueAt(owner, path, f.Default, id))).ToList();
@@ -1099,10 +1119,10 @@ public sealed class InspectorPanel : IEditorPanel
                     : FieldValue<double>.Of(d);
                 double? def = JsonNodeHelpers.TryGetDouble(defShown, out var dd) ? dd : null;
                 return _options.Fields.Number(ctx, new NumberFieldSpec(
-                    key, f.Label, val,
+                    key, displayLabel, val,
                     e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetDouble(cur, out var cv) ? cv : 0.0)))), "inspector.edit_number"),
-                    num.Spec, def, disabled));
+                    num.Spec, def, disabled, labelTooltip, labelVerbatim));
             }
             case VectorFieldShape or RotationFieldShape:
             {
@@ -1139,13 +1159,15 @@ public sealed class InspectorPanel : IEditorPanel
                     })
                     : null;
                 return _options.Fields.Vector(ctx, new VectorFieldSpec(
-                    key, f.Label, elemVals,
+                    key, displayLabel, elemVals,
                     e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
                         e.Phase, cur => DoubleArrayNode(e.Apply(ReadDoubleArray(cur, n) ?? new double[n])))), "inspector.edit_vector"),
                     f.Shape is VectorFieldShape v ? v.Spec : new NumberSpec(Unit: "°"),
                     defArr,
                     disabled,
-                    lockSpec));
+                    lockSpec,
+                    LabelTooltip: labelTooltip,
+                    LabelVerbatim: labelVerbatim));
             }
             case ColorFieldShape:
             {
@@ -1158,7 +1180,7 @@ public sealed class InspectorPanel : IEditorPanel
                     ? new UiColor(da[0], da[1], da[2], da[3])
                     : null;
                 return _options.Fields.Color(ctx, new ColorFieldSpec(
-                    key, f.Label, cval,
+                    key, displayLabel, cval,
                     e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
                         e.Phase, cur =>
                         {
@@ -1167,7 +1189,9 @@ public sealed class InspectorPanel : IEditorPanel
                             return DoubleArrayNode([next.R, next.G, next.B, next.A]);
                         })), "inspector.edit_color"),
                     DefaultValue: defColor,
-                    Disabled: disabled));
+                    Disabled: disabled,
+                    LabelTooltip: labelTooltip,
+                    LabelVerbatim: labelVerbatim));
             }
             case EnumFieldShape en:
             {
@@ -1176,11 +1200,11 @@ public sealed class InspectorPanel : IEditorPanel
                     : FieldValue<string>.Of(s);
                 var def = JsonNodeHelpers.TryGetString(defShown, out var ds) ? ds : null;
                 return _options.Fields.Dropdown(ctx, new DropdownFieldSpec(
-                    key, f.Label, val,
+                    key, displayLabel, val,
                     en.Options.Select(static o => new DropdownOption(o, o)).ToArray(),
                     e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetString(cur, out var cs) ? cs : string.Empty)))), "inspector.edit_enum"),
-                    def, disabled));
+                    def, disabled, labelTooltip, labelVerbatim));
             }
             case BoolFieldShape:
             {
@@ -1189,10 +1213,10 @@ public sealed class InspectorPanel : IEditorPanel
                     : FieldValue<bool>.Of(b);
                 var hasDef = JsonNodeHelpers.TryGetBool(defShown, out var db);
                 return _options.Fields.Checkbox(ctx, new FieldSpec<bool>(
-                    key, f.Label, val,
+                    key, displayLabel, val,
                     e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetBool(cur, out var cb) && cb)))), "inspector.edit_bool"),
-                    hasDef, db, disabled));
+                    hasDef, db, disabled, labelTooltip, labelVerbatim));
             }
             case StringFieldShape:
             {
@@ -1201,10 +1225,10 @@ public sealed class InspectorPanel : IEditorPanel
                     : FieldValue<string>.Of(s);
                 var def = JsonNodeHelpers.TryGetString(defShown, out var ds) ? ds : null;
                 return _options.Fields.Text(ctx, new TextFieldSpec(
-                    key, f.Label, val,
+                    key, displayLabel, val,
                     e => EditorAsync.Track(EditJsonAsync(bound, f.Shape, new FieldEdit<JsonNode?>(
                         e.Phase, cur => JsonValue.Create(e.Apply(JsonNodeHelpers.TryGetString(cur, out var cs) ? cs : string.Empty)))), "inspector.edit_string"),
-                    DefaultValue: def, Disabled: disabled));
+                    DefaultValue: def, Disabled: disabled, LabelTooltip: labelTooltip, LabelVerbatim: labelVerbatim));
             }
             case AssetFieldShape af:
             {
@@ -1217,7 +1241,7 @@ public sealed class InspectorPanel : IEditorPanel
                 var thumbImg = thumbRef is null ? null : _thumbnails.Get(thumbRef)?.ToImageSource();
                 return _options.Fields.Asset(ctx, new AssetFieldSpec(
                     Key: key,
-                    Label: f.Label,
+                    Label: displayLabel,
                     Value: isMixed ? FieldValue<string?>.Mixed : FieldValue<string?>.Of(refStr),
                     AssetKind: af.AssetKind,
                     Look: _options.Assets.LookOf(af.AssetKind, ctx.Tokens),
@@ -1233,24 +1257,31 @@ public sealed class InspectorPanel : IEditorPanel
                     Thumbnail: thumbImg,
                     DefaultValue: null,
                     HasDefault: true,
-                    Disabled: disabled));
+                    Disabled: disabled,
+                    LabelTooltip: labelTooltip,
+                    LabelVerbatim: labelVerbatim));
             }
             case GroupFieldShape grp:
-                return BuildGroupNode(ctx, f, grp.Fields, owner, path, readOnly);
+                return BuildGroupNode(ctx, f, displayLabel, localized, labelTooltip, grp.Fields, owner, path, readOnly);
             default:
                 return _options.Fields.Text(ctx, new TextFieldSpec(
-                    key, f.Label,
+                    key, displayLabel,
                     merged.IsMixed || merged.HasElementMix
                         ? FieldValue<string>.Mixed
                         : FieldValue<string>.Of(JsonUtil.ToCompactJson(merged.Uniform)),
                     static _ => { },
-                    Disabled: ctx.Messages.Get(I18nKeys.InspectorNotEditable)));
+                    Disabled: ctx.Messages.Get(I18nKeys.InspectorNotEditable),
+                    LabelTooltip: labelTooltip,
+                    LabelVerbatim: labelVerbatim));
         }
     }
 
     private UiNode BuildGroupNode(
         BuildContext ctx,
         SchemaField f,
+        string displayLabel,
+        bool localized,
+        UiTooltip labelTooltip,
         IReadOnlyList<SchemaField> items,
         FieldOwner owner,
         string[] path,
@@ -1265,7 +1296,8 @@ public sealed class InspectorPanel : IEditorPanel
             {
                 Key = "head",
                 Role = UiRole.Button,
-                Name = f.Label,
+                Name = displayLabel,
+                Tooltip = labelTooltip,
                 States = new UiStates { Expanded = open },
                 Style = new UiStyle
                 {
@@ -1289,7 +1321,7 @@ public sealed class InspectorPanel : IEditorPanel
                     new UiNode
                     {
                         Key = "label",
-                        Text = new UiText(f.Label, EditorControls.TextStyleOf(t.Type.Body), Verbatim: true),
+                        Text = new UiText(displayLabel, EditorControls.TextStyleOf(t.Type.Body), Verbatim: !localized),
                     },
                 ],
             },
@@ -1342,7 +1374,8 @@ public sealed class InspectorPanel : IEditorPanel
         IReadOnlyList<MenuEntry>? menu,
         string? accessibleName = null,
         UiTooltip? tooltip = null,
-        bool highlighted = false)
+        bool highlighted = false,
+        bool titleVerbatim = true)
     {
         var t = ctx.Tokens;
         var open = !_collapsed.Contains(id);
@@ -1381,7 +1414,7 @@ public sealed class InspectorPanel : IEditorPanel
                     {
                         Key = "title",
                         Style = new UiStyle { FlexGrow = 1.0, MinWidth = 0.0, Color = t.Color.Text.Primary },
-                        Text = new UiText(title, EditorControls.TextStyleOf(t.Type.BodyStrong), Verbatim: true),
+                        Text = new UiText(title, EditorControls.TextStyleOf(t.Type.BodyStrong), Verbatim: titleVerbatim),
                     },
                 ],
             },
@@ -1765,7 +1798,7 @@ public sealed class InspectorPanel : IEditorPanel
         var model = models.FirstOrDefault(m => string.Equals(ShortModel(m.Id), ShortModel(docModel), StringComparison.Ordinal));
         var current = model?.Id ?? docModel;
         var props = model?.Schema["properties"] as JsonObject;
-        var owner = new FieldOwner(OwnerKind.Material, path, []);
+        var owner = new FieldOwner(OwnerKind.Material, path, [], SchemaId: ShortModel(current));
         UndoLabel lbl = m => m.Format(I18nKeys.InspectorChange, ("field", m.Get(I18nKeys.InspectorShadingModel)));
 
         var list = new List<UiNode>
@@ -1943,10 +1976,12 @@ public sealed class InspectorPanel : IEditorPanel
         return merged.Uniform;
     }
 
-    private JsonObject CopyWithReceipt(CommandContext ctx, string label, string text)
+    private JsonObject CopyWithReceipt(CommandContext ctx, BoundField bound, string text)
     {
         _options.Surface()?.Copy(text);
-        ctx.Status(m => m.Format(I18nKeys.InspectorCopied, ("name", label)));
+        ctx.Status(m => m.Format(
+            I18nKeys.InspectorCopied,
+            ("name", InspectorSchema.FieldLabel(bound.Owner.SchemaOwnerId, bound.Field, m, out _))));
         return new JsonObject { ["text"] = text };
     }
 

@@ -1,9 +1,12 @@
+using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Fields;
+using Icicle.Editor.I18n;
 using Icicle.Editor.Inspector;
+using Icicle.Editor.Palette;
 using Icicle.Editor.Selection;
 using Icicle.UI;
 using Xunit;
@@ -480,5 +483,512 @@ public sealed class InspectorPanelTests
         Assert.Equal(cap, InspectorPanel.EulerCacheCount);
         Assert.True(InspectorPanel.TryGetCachedEuler(firstQuat, out _));
         Assert.False(InspectorPanel.TryGetCachedEuler(secondQuat, out _));
+    }
+
+    [Fact]
+    public void InspectorSchemaLocalizesBuiltInComponentsFieldsAndParsesDescriptionsWithCustomFallback()
+    {
+        // Built-in component and state resource titles localize in zh-CN and en-US.
+        Assert.Equal("全局光照", InspectorSchema.ComponentTitle("icicle.GlobalIllumination", MessageCatalog.ZhCn, out var giZhLoc));
+        Assert.True(giZhLoc);
+        Assert.Equal("Global Illumination", InspectorSchema.ComponentTitle("icicle.GlobalIllumination", MessageCatalog.EnUs, out var giEnLoc));
+        Assert.True(giEnLoc);
+        Assert.Equal("点光源", InspectorSchema.ComponentTitle("icicle.PointLight", MessageCatalog.ZhCn, out var plZhLoc));
+        Assert.True(plZhLoc);
+
+        // Custom game component falls back to humanized title with localized == false.
+        Assert.Equal("Custom Comp", InspectorSchema.ComponentTitle("game.CustomComp", MessageCatalog.ZhCn, out var customCompLoc));
+        Assert.False(customCompLoc);
+
+        // Description parsing + shared, owner-scoped, and fallback field labels.
+        var schema = new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["relocationEnabled"] = new JsonObject { ["type"] = "boolean", ["description"] = "Relocate probes away from geometry." },
+                ["debugProbeRadius"] = new JsonObject { ["type"] = "number" },
+                ["target"] = new JsonObject { ["type"] = "string" },
+                ["myCustomProp"] = new JsonObject { ["type"] = "number", ["description"] = "Custom game property." },
+            },
+        };
+        var fields = InspectorSchema.FieldsOf(schema);
+        var reloc = fields.First(f => f.Key == "relocationEnabled");
+        var probe = fields.First(f => f.Key == "debugProbeRadius");
+        var target = fields.First(f => f.Key == "target");
+        var custom = fields.First(f => f.Key == "myCustomProp");
+
+        Assert.Equal("Relocate probes away from geometry.", reloc.Description);
+        Assert.Null(probe.Description);
+        Assert.Equal("Custom game property.", custom.Description);
+
+        Assert.Equal("探针重定位", InspectorSchema.FieldLabel("icicle.GlobalIllumination", reloc, MessageCatalog.ZhCn, out var relocLoc));
+        Assert.True(relocLoc);
+        Assert.Equal("Probe Relocation", InspectorSchema.FieldLabel("icicle.GlobalIllumination", reloc, MessageCatalog.EnUs, out _));
+        Assert.Equal("调试探针半径", InspectorSchema.FieldLabel("icicle.GlobalIllumination", probe, MessageCatalog.ZhCn, out var probeLoc));
+        Assert.True(probeLoc);
+
+        // Owner-scoped override ("icicle.Camera.target") takes precedence over shared ("target").
+        Assert.Equal("渲染目标", InspectorSchema.FieldLabel("icicle.Camera", target, MessageCatalog.ZhCn, out var camTargetLoc));
+        Assert.True(camTargetLoc);
+        Assert.Equal("目标", InspectorSchema.FieldLabel("icicle.NavAgent", target, MessageCatalog.ZhCn, out var navTargetLoc));
+        Assert.True(navTargetLoc);
+
+        // Custom field falls back to humanized label with localized == false.
+        Assert.Equal("My Custom Prop", InspectorSchema.FieldLabel("game.CustomComp", custom, MessageCatalog.ZhCn, out var customFieldLoc));
+        Assert.False(customFieldLoc);
+    }
+
+    private sealed class CapturingServices(
+        ISelectionStore selection,
+        Func<string, string, JsonObject?, Task<JsonNode?>> call) : IEditorServices
+    {
+        public List<Func<MessageCatalog, string>> StatusReceipts { get; } = [];
+        public object? LastQuickPickSpec { get; private set; }
+        public ISelectionStore Selection => selection;
+        public string World => "default";
+        public Task<JsonNode?> CallAsync(string appId, string method, JsonObject? parameters = null) =>
+            call(appId, method, parameters);
+        public Task<(bool Picked, T? Value)> QuickPickAsync<T>(QuickPickSpec<T> spec)
+        {
+            LastQuickPickSpec = spec;
+            return Task.FromResult((false, default(T)));
+        }
+        public Task<string?> InputBoxAsync(InputBoxSpec spec) => Task.FromResult<string?>(null);
+        public void Status(Func<MessageCatalog, string> receipt) => StatusReceipts.Add(receipt);
+        public void Toast(EditorToast toast) { }
+    }
+
+    private sealed class StubPaletteHost(EditorCommandRegistry registry) : IPaletteHost
+    {
+        public EditorCommandRegistry Registry => registry;
+        public ImmutableArray<string> KeysOf(EditorCommand command) => command.Keys;
+        public IReadOnlyList<string> Recent() => [];
+        public void Run(string commandId) { }
+        public void Rebuild() { }
+        public void Reveal(int index) { }
+        public double? WidthOf(string nodeId) => 360.0;
+        public void Focus(string nodeId) { }
+        public IReadOnlyList<QuickPickItem<Action>> Prefixed(PalettePrefix prefix) => [];
+    }
+
+    private static UiNode? FindNodeByKey(UiNode root, string key)
+    {
+        if (root.Key == key) return root;
+        if (root.Children is null) return null;
+        foreach (var child in root.Children)
+        {
+            var found = FindNodeByKey(child, key);
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    [Fact]
+    public async Task InspectorPanelLocalizesBuiltInsPreservesCustomVerbatimAddsTooltipsAndLocalizesQuickPickStatusAndUndo()
+    {
+        var entityComps = new Dictionary<string, JsonObject>(StringComparer.Ordinal)
+        {
+            ["e1"] = new JsonObject
+            {
+                ["icicle.PointLight"] = new JsonObject { ["intensity"] = 10.0, ["range"] = 12.0 },
+                ["game.CustomComp"] = new JsonObject { ["myCustomProp"] = 42.0 },
+            },
+        };
+
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, p) =>
+        {
+            switch (method)
+            {
+                case "asset.kinds":
+                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetKindsResponse());
+                case "asset.importers":
+                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.DefaultAssetImportersResponse());
+                case "asset.file_changes":
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 1, ["paths"] = new JsonArray() });
+                case "asset.list":
+                    return Task.FromResult<JsonNode?>(CorePanelTestHarness.AssetListResponse(["assets/wood.material"]));
+                case "asset.read":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["json"] = new JsonObject
+                        {
+                            ["shadingModel"] = "icicle.pbr@2",
+                            ["params"] = new JsonObject
+                            {
+                                ["baseColorFactor"] = new JsonArray(1, 1, 1, 1),
+                                ["roughnessFactor"] = 0.4,
+                            },
+                            ["renderState"] = new JsonObject
+                            {
+                                ["alphaMode"] = "opaque",
+                                ["doubleSided"] = false,
+                            },
+                        },
+                        ["version"] = "v1",
+                    });
+                case "render.shading_models":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["models"] = new JsonArray(new JsonObject
+                        {
+                            ["id"] = "icicle.pbr@2",
+                            ["schema"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["properties"] = new JsonObject
+                                {
+                                    ["params"] = new JsonObject
+                                    {
+                                        ["type"] = "object",
+                                        ["properties"] = new JsonObject
+                                        {
+                                            ["baseColorFactor"] = new JsonObject
+                                            {
+                                                ["type"] = "array",
+                                                ["items"] = new JsonObject { ["type"] = "number" },
+                                                ["minItems"] = 4,
+                                                ["maxItems"] = 4,
+                                                ["description"] = "Linear RGBA.",
+                                                ["x-icicle"] = new JsonObject { ["color"] = new JsonObject { ["space"] = "linear" } },
+                                            },
+                                            ["roughnessFactor"] = new JsonObject { ["type"] = "number", ["minimum"] = 0, ["maximum"] = 1 },
+                                        },
+                                    },
+                                    ["renderState"] = new JsonObject
+                                    {
+                                        ["type"] = "object",
+                                        ["properties"] = new JsonObject
+                                        {
+                                            ["alphaMode"] = new JsonObject { ["enum"] = new JsonArray("opaque", "mask"), ["default"] = "opaque" },
+                                            ["doubleSided"] = new JsonObject { ["type"] = "boolean", ["default"] = false },
+                                        },
+                                    },
+                                },
+                            },
+                        }),
+                    });
+                case "registry.schema":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["components"] = new JsonObject
+                        {
+                            ["icicle.PointLight"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["properties"] = new JsonObject
+                                {
+                                    ["intensity"] = new JsonObject { ["type"] = "number", ["default"] = 1.0 },
+                                    ["range"] = new JsonObject { ["type"] = "number", ["default"] = 10.0, ["description"] = "Light attenuation radius." },
+                                },
+                            },
+                            ["icicle.Camera"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["properties"] = new JsonObject(),
+                            },
+                            ["game.CustomComp"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["properties"] = new JsonObject
+                                {
+                                    ["myCustomProp"] = new JsonObject { ["type"] = "number", ["default"] = 0.0, ["description"] = "Custom game value." },
+                                },
+                            },
+                            ["game.OtherComp"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["properties"] = new JsonObject(),
+                            },
+                        },
+                        ["resources"] = new JsonObject
+                        {
+                            ["icicle.GlobalIllumination"] = new JsonObject
+                            {
+                                ["type"] = "object",
+                                ["x-icicle"] = new JsonObject { ["state"] = true, ["object"] = false },
+                                ["properties"] = new JsonObject
+                                {
+                                    ["relocationEnabled"] = new JsonObject { ["type"] = "boolean", ["default"] = true, ["description"] = "Moves probes out of geometry." },
+                                    ["debugProbeRadius"] = new JsonObject { ["type"] = "number", ["default"] = 0.15 },
+                                },
+                            },
+                        },
+                    });
+                case "world.get_resources":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["resources"] = new JsonObject
+                        {
+                            ["icicle.GlobalIllumination"] = new JsonObject
+                            {
+                                ["relocationEnabled"] = true,
+                                ["debugProbeRadius"] = 0.15,
+                            },
+                        },
+                    });
+                case "world.get_components":
+                {
+                    var key = p!["entity"]!.GetValue<string>();
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["components"] = entityComps.TryGetValue(key, out var c) ? c.DeepClone() : new JsonObject(),
+                    });
+                }
+                case "scene.copy_components":
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["text"] = "{}" });
+                case "world.apply":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["inverse"] = new JsonArray(new JsonObject { ["op"] = "mutate", ["entity"] = "e1" }),
+                    });
+                default:
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+            }
+        };
+
+        var sel = new SelectionModel();
+        string? selectedAsset = null;
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var cat = new AssetCatalogue(main);
+        await cat.PullAsync();
+
+        var fields = new EditorFields(new FieldsOptions(() => { }, () => null));
+        var panel = new InspectorPanel(new InspectorPanelOptions(
+            Main: main,
+            Assets: cat,
+            World: () => main,
+            Selection: () => sel.Current,
+            Asset: () => selectedAsset,
+            Fields: fields,
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            Surface: () => null,
+            Rebuild: () => { },
+            Now: () => 0.0,
+            Preferences: new CorePanelTestHarness.MemoryPreferences(),
+            SceneName: _ => "main.scene"));
+
+        var services = new CapturingServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+
+        var tokens = CorePanelTestHarness.DefaultTokens();
+        BuildContext Ctx(MessageCatalog m) => new(tokens, m, id => new UiTooltip(id));
+
+        // 1. Scene Resource localization (icicle.GlobalIllumination) in zh-CN, en-US, and en-XA.
+        await panel.RefreshAsync();
+        var zhScene = panel.Build(Ctx(MessageCatalog.ZhCn));
+        var giCard = FindNodeByKey(zhScene, "card-icicle.GlobalIllumination")!;
+        var giTitle = FindNodeByKey(giCard, "title")!;
+        Assert.Equal("全局光照", giTitle.Text!.PlainText);
+        Assert.False(giTitle.Text.Verbatim);
+
+        var relocRow = FindNodeByKey(giCard, "icicle.GlobalIllumination/relocationEnabled")!;
+        var relocLabel = FindNodeByKey(relocRow, "label")!;
+        var relocText = FindNodeByKey(relocLabel, "text")!;
+        Assert.Equal("探针重定位", relocText.Text!.PlainText);
+        Assert.False(relocText.Text.Verbatim);
+        Assert.NotNull(relocLabel.Tooltip);
+        Assert.Equal("探针重定位", relocLabel.Tooltip!.Title);
+        Assert.Equal("Moves probes out of geometry.", relocLabel.Tooltip.Description);
+        Assert.Equal(["relocationEnabled"], relocLabel.Tooltip.Data);
+
+        var probeRow = FindNodeByKey(giCard, "icicle.GlobalIllumination/debugProbeRadius")!;
+        Assert.Equal("调试探针半径", FindNodeByKey(probeRow, "text")!.Text!.PlainText);
+
+        var enScene = panel.Build(Ctx(MessageCatalog.EnUs));
+        Assert.Equal("Global Illumination", FindNodeByKey(FindNodeByKey(enScene, "card-icicle.GlobalIllumination")!, "title")!.Text!.PlainText);
+        Assert.Equal("Probe Relocation", FindNodeByKey(FindNodeByKey(enScene, "icicle.GlobalIllumination/relocationEnabled")!, "text")!.Text!.PlainText);
+
+        var xaScene = panel.Build(Ctx(MessageCatalog.EnXa));
+        var xaTitle = FindNodeByKey(FindNodeByKey(xaScene, "card-icicle.GlobalIllumination")!, "title")!;
+        Assert.StartsWith("［", xaTitle.Text!.PlainText);
+        Assert.False(xaTitle.Text.Verbatim);
+
+        // 2. Entity with built-in Component + Custom game Component.
+        sel.Set(["e1"], "e1");
+        await panel.RefreshAsync();
+        var zhEntity = panel.Build(Ctx(MessageCatalog.ZhCn));
+
+        var plCard = FindNodeByKey(zhEntity, "card-icicle.PointLight")!;
+        var plTitle = FindNodeByKey(plCard, "title")!;
+        Assert.Equal("点光源", plTitle.Text!.PlainText);
+        Assert.False(plTitle.Text.Verbatim);
+
+        var rangeRow = FindNodeByKey(plCard, "icicle.PointLight/range")!;
+        var rangeLabel = FindNodeByKey(rangeRow, "label")!;
+        Assert.Equal("照射范围", FindNodeByKey(rangeLabel, "text")!.Text!.PlainText);
+        Assert.False(FindNodeByKey(rangeLabel, "text")!.Text!.Verbatim);
+        Assert.Equal("照射范围", rangeLabel.Tooltip!.Title);
+        Assert.Equal("Light attenuation radius.", rangeLabel.Tooltip.Description);
+        Assert.Equal(["range"], rangeLabel.Tooltip.Data);
+
+        var customCard = FindNodeByKey(zhEntity, "card-game.CustomComp")!;
+        var customTitle = FindNodeByKey(customCard, "title")!;
+        Assert.Equal("Custom Comp", customTitle.Text!.PlainText);
+        Assert.True(customTitle.Text.Verbatim);
+
+        var customRow = FindNodeByKey(customCard, "game.CustomComp/myCustomProp")!;
+        var customLabel = FindNodeByKey(customRow, "label")!;
+        var customText = FindNodeByKey(customLabel, "text")!;
+        Assert.Equal("My Custom Prop", customText.Text!.PlainText);
+        Assert.True(customText.Text.Verbatim);
+        Assert.Equal("My Custom Prop", customLabel.Tooltip!.Title);
+        Assert.Equal("Custom game value.", customLabel.Tooltip.Description);
+        Assert.Equal(["myCustomProp"], customLabel.Tooltip.Data);
+
+        // 3. inspector.add-component QuickPick has localized labels, raw IDs in Keys, and is searchable by both.
+        await registry.RunAsync("inspector.add-component", null, CommandSource.Button, interactive: true);
+        var pickSpec = Assert.IsType<QuickPickSpec<JsonObject>>(services.LastQuickPickSpec);
+        var camItem = pickSpec.Items.Single(i => i.Id == "icicle.Camera");
+        Assert.Equal("相机", camItem.Label(MessageCatalog.ZhCn));
+        Assert.Equal("Camera", camItem.Label(MessageCatalog.EnUs));
+        Assert.Equal("icicle.Camera", camItem.Keys!(MessageCatalog.ZhCn));
+        var otherItem = pickSpec.Items.Single(i => i.Id == "game.OtherComp");
+        Assert.Equal("Other Comp", otherItem.Label(MessageCatalog.ZhCn));
+        Assert.Equal("game.OtherComp", otherItem.Keys!(MessageCatalog.ZhCn));
+
+        var palette = new CommandPalette(new StubPaletteHost(registry));
+        _ = palette.QuickPickAsync(pickSpec);
+        var palNode = palette.Node(Ctx(MessageCatalog.ZhCn))!;
+        var inputField = FindNodeByKey(palNode, "field")!;
+        inputField.TextInput!.OnChange!("icicle.Camera");
+        palette.Node(Ctx(MessageCatalog.ZhCn));
+        Assert.Equal("icicle.Camera", palette.Highlight);
+
+        inputField.TextInput.OnChange!("相机");
+        palette.Node(Ctx(MessageCatalog.ZhCn));
+        Assert.Equal("icicle.Camera", palette.Highlight);
+        palette.Dismiss();
+
+        // 4. inspector.copy-component status receipt & field edit undo label localize dynamically.
+        Assert.True((await registry.RunAsync("inspector.copy-component", new JsonObject { ["component"] = "icicle.PointLight" }, CommandSource.Protocol)).Ok);
+        var receipt = services.StatusReceipts.Last();
+        Assert.Equal("已复制 点光源", receipt(MessageCatalog.ZhCn));
+        Assert.Equal("Copied Point Light", receipt(MessageCatalog.EnUs));
+
+        // Trigger an interactive field edit (ArrowUp step) so EditJsonAsync opens its own localized UndoGroup.
+        var rangeCell = rangeRow.Children![1];
+        rangeCell.OnKeyDown!(new UiKeyEvent("r", "ArrowUp", "ArrowUp", InputModifier.None, false, "Up", () => { }));
+        await Task.Delay(50);
+        Assert.NotNull(main.Undo.UndoLabel);
+        Assert.Equal("更改 照射范围", main.Undo.UndoLabel!(MessageCatalog.ZhCn));
+        Assert.Equal("Change Range", main.Undo.UndoLabel(MessageCatalog.EnUs));
+
+        // 5. Material params & renderState group localize in zh-CN.
+        sel.Clear();
+        selectedAsset = "assets/wood.material";
+        panel.Frame();
+        await Task.Delay(50);
+        panel.Frame();
+        var zhMat = panel.Build(Ctx(MessageCatalog.ZhCn));
+        var baseColorRow = FindNodeByKey(zhMat, "assets/wood.material/params/baseColorFactor")!;
+        Assert.Equal("基础颜色", FindNodeByKey(baseColorRow, "text")!.Text!.PlainText);
+        Assert.False(FindNodeByKey(baseColorRow, "text")!.Text!.Verbatim);
+        Assert.Equal(["baseColorFactor"], FindNodeByKey(baseColorRow, "label")!.Tooltip!.Data);
+
+        var roughRow = FindNodeByKey(zhMat, "assets/wood.material/params/roughnessFactor")!;
+        Assert.Equal("粗糙度", FindNodeByKey(roughRow, "text")!.Text!.PlainText);
+
+        var rsGroup = FindNodeByKey(zhMat, "assets/wood.material/renderState")!;
+        var rsHead = FindNodeByKey(rsGroup, "head")!;
+        Assert.Equal("渲染状态", FindNodeByKey(rsHead, "label")!.Text!.PlainText);
+        Assert.False(FindNodeByKey(rsHead, "label")!.Text!.Verbatim);
+        Assert.Equal(["renderState"], rsHead.Tooltip!.Data);
+
+        // Expand renderState group and verify its children localize too.
+        rsHead.OnClick!(new UiPointerEvent("h", "h", null, 0, 0, 0, InputModifier.None, 1, () => { }, _ => { }));
+        var zhMatOpen = panel.Build(Ctx(MessageCatalog.ZhCn));
+        var alphaRow = FindNodeByKey(zhMatOpen, "assets/wood.material/renderState/alphaMode")!;
+        Assert.Equal("透明模式", FindNodeByKey(alphaRow, "text")!.Text!.PlainText);
+        Assert.False(FindNodeByKey(alphaRow, "text")!.Text!.Verbatim);
+    }
+
+    [Fact]
+    public async Task InspectorPanelResponsiveLabelWidthAdaptsAcrossResizesWithoutBuildBoundaryStaleness()
+    {
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, _) => method switch
+        {
+            "registry.schema" => Task.FromResult<JsonNode?>(new JsonObject
+            {
+                ["components"] = new JsonObject(),
+                ["resources"] = new JsonObject
+                {
+                    ["icicle.GlobalIllumination"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["x-icicle"] = new JsonObject { ["state"] = true, ["object"] = false },
+                        ["properties"] = new JsonObject
+                        {
+                            ["debugProbeRadius"] = new JsonObject { ["type"] = "number", ["default"] = 0.15 },
+                        },
+                    },
+                },
+            }),
+            "world.get_resources" => Task.FromResult<JsonNode?>(new JsonObject
+            {
+                ["resources"] = new JsonObject
+                {
+                    ["icicle.GlobalIllumination"] = new JsonObject { ["debugProbeRadius"] = 0.15 },
+                },
+            }),
+            _ => Task.FromResult<JsonNode?>(new JsonObject()),
+        };
+
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var fields = new EditorFields(new FieldsOptions(
+            () => { },
+            () => null,
+            LabelPercent: 38.0,
+            MinLabelWidth: 108.0,
+            MaxLabelWidth: 168.0));
+        var panel = new InspectorPanel(new InspectorPanelOptions(
+            Main: main,
+            Assets: new AssetCatalogue(main),
+            World: () => main,
+            Selection: () => sel.Current,
+            Asset: () => null,
+            Fields: fields,
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            Surface: () => null,
+            Rebuild: () => { },
+            Now: () => 0.0,
+            SceneName: _ => "main.scene"));
+        await panel.RefreshAsync();
+
+        var tokens = CorePanelTestHarness.DefaultTokens();
+        var msg = MessageCatalog.ZhCn;
+        var tree = new UiTree(
+            ui =>
+            {
+                var ctx = new BuildContext(tokens, msg, id => new UiTooltip(id), ui);
+                var body = ui.Memo("panel:inspector", [tokens, msg, panel.Version], () => panel.Build(ctx));
+                return new UiNode
+                {
+                    Key = "root",
+                    Style = new UiStyle { Width = DimensionValue.Percent(100), Height = DimensionValue.Percent(100), FlexDirection = FlexDirection.Column },
+                    Children = [body],
+                };
+            },
+            width: 240,
+            height: 400);
+        tree.CheckBoundaries = true;
+
+        double MeasureAt(double width)
+        {
+            tree.Width = width;
+            tree.Invalidate();
+            tree.Build();
+            tree.Layout();
+            return tree.FindKey("label")!.Width;
+        }
+
+        // Width changes must adapt label width purely at layout time without tripping CheckBoundaries.
+        Assert.Equal(108.0, MeasureAt(240.0), 1);
+        Assert.Equal(136.8, MeasureAt(360.0), 1);
+        Assert.Equal(168.0, MeasureAt(520.0), 1);
     }
 }
