@@ -842,6 +842,329 @@ public sealed class RenderGpuTests
         Assert.InRange(bounds[1], 0.99f, 1.01f);
         Assert.True(bounds[3] > 0.6f);
     }
+
+    private sealed class ActionFrameFeature(string id, Action<IGraphBuilder> setup, IReadOnlyList<string>? after = null) : IFrameFeature
+    {
+        public string Id { get; } = id;
+        public IReadOnlyList<string>? Before => null;
+        public IReadOnlyList<string>? After { get; } = after;
+        public void Setup(IGraphBuilder graph) => setup(graph);
+    }
+
+    [Fact]
+    public async Task DeformerTracksPreviousPositionsAcrossFramesAndPreservesThemOnRedraw()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var geometry = new GeometryPool(session);
+        using var instances = new InstancePool(session);
+
+        var quad = Primitives.CreateQuad(1f, 1f);
+        var vCount = quad.Positions.Length / 3;
+        var ibm = new float[16];
+        ibm[0] = ibm[5] = ibm[10] = ibm[15] = 1f;
+        var joints = new ushort[vCount * 4];
+        var weights = new ushort[vCount * 4];
+        for (var v = 0; v < vCount; v++) weights[v * 4] = 65535;
+        var offsets = new uint[vCount + 1];
+        for (var v = 0; v <= vCount; v++) offsets[v] = (uint)v;
+        var morphTargets = new byte[vCount];
+        var morphPos = new float[vCount * 3];
+        var morphNorm = new float[vCount * 3];
+        for (var v = 0; v < vCount; v++) morphPos[v * 3 + 1] = 2.0f;
+
+        var baked = BakedMesh.FromMeshData(quad) with
+        {
+            Skin = new BakedSkin { Joints = ["j0"], InverseBindMatrices = ibm, SkeletonIndices = [0u] },
+            Joints = joints,
+            Weights = weights,
+            MorphDeltas = new BakedMorphDeltas
+            {
+                Offsets = offsets,
+                Targets = morphTargets,
+                Positions = morphPos,
+                Normals = morphNorm,
+            },
+        };
+        var geomMesh = geometry.Add(baked with { Deform = Deformer.BuildDeformData(baked)! });
+
+        using var deformer = new Deformer(session, geometry, instances);
+        var entity = new Entity(202ul);
+        var regionBase = deformer.Place(entity, geomMesh);
+        Assert.NotNull(regionBase);
+
+        var slot = instances.Allocate(entity.Raw, 1);
+        instances.Write(slot, new InstanceRecord
+        {
+            World = ViewMath.Identity3x4,
+            Bounds = [0f, 0f, 0f, 0.5f],
+            FirstCluster = 0u,
+            ClusterCount = 1u,
+            Material = 0u,
+            Flags = InstancePool.FlagDeformed,
+            DeformVertexBase = regionBase.Value,
+            StaticVertexBase = (uint)geomMesh.StaticVertexBase,
+        });
+
+        using var prevReadback = session.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "test.prevDeform.rb",
+            Size = (ulong)(vCount * 12),
+            Usage = GpuBufferUsage.CopyDst | GpuBufferUsage.CopySrc,
+        });
+        var sawPrevPublished = false;
+        var copyPrev = new ActionFrameFeature(
+            "test.copyPrev",
+            g =>
+            {
+                var prev = g.TryPublished<GraphBuffer>(PublishedResources.PrevDeformPositions);
+                sawPrevPublished = prev.HasValue;
+                if (!prev.HasValue) return;
+                var dst = g.ImportBuffer("prev-rb", prevReadback);
+                g.CopyPass(
+                    "copy-prev",
+                    new PassDeclaration
+                    {
+                        Reads = [GraphAccess.Read(prev.Value, GraphBufferUsage.CopySrc)],
+                        Writes = [GraphAccess.Write(dst, GraphBufferUsage.CopyDst)],
+                    },
+                    (enc, r) => enc.CopyBufferToBuffer(r.Buffer(prev.Value), 0, r.Buffer(dst), 0, (ulong)(vCount * 12)));
+                g.Output(dst);
+            },
+            after: ["icicle.deform"]);
+
+        await deformer.ReadyAsync();
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [.. deformer.Features, copyPrev] });
+
+        async Task<(float[] Curr, float[] Prev)> ReadBothAsync()
+        {
+            var headerBytes = await session.ReadBufferAsync(geometry.Buffer, 0, 48);
+            var posStreamBase = MemoryMarshal.Cast<byte, uint>(headerBytes.AsSpan())[0];
+            var currBytes = await session.ReadBufferAsync(geometry.Buffer, (ulong)(posStreamBase + regionBase.Value * 3u) * 4ul, (ulong)(vCount * 12));
+            var prevBytes = await session.ReadBufferAsync(prevReadback, 0, (ulong)(vCount * 12));
+            return (
+                MemoryMarshal.Cast<byte, float>(currBytes.AsSpan()).ToArray(),
+                MemoryMarshal.Cast<byte, float>(prevBytes.AsSpan()).ToArray());
+        }
+
+        // Frame 1 (advancing): joint X = +2.0, morph Y = +0.5 -> init_prev writes Frame 1 into both curr and prev.
+        float[] jointFrame1 = [1, 0, 0, 2, 0, 1, 0, 0, 0, 0, 1, 0];
+        deformer.Pose(new DeformFrame(
+            jointFrame1,
+            [0.25f],
+            new Dictionary<Entity, DeformPose> { [entity] = new DeformPose(ViewMath.Identity3x4, Joints: 0u, Weights: 0u) }));
+        graph.Render([], new RenderFrameOptions { Advances = true });
+        Assert.True(sawPrevPublished, "Expected icicle.deform to publish icicle.prevDeformPositions.");
+        var (curr1, prev1) = await ReadBothAsync();
+        for (var v = 0; v < vCount; v++)
+        {
+            Assert.InRange(curr1[v * 3 + 0], quad.Positions[v * 3 + 0] + 1.99f, quad.Positions[v * 3 + 0] + 2.01f);
+            Assert.InRange(curr1[v * 3 + 1], quad.Positions[v * 3 + 1] + 0.49f, quad.Positions[v * 3 + 1] + 0.51f);
+            Assert.InRange(prev1[v * 3 + 0], quad.Positions[v * 3 + 0] + 1.99f, quad.Positions[v * 3 + 0] + 2.01f);
+            Assert.InRange(prev1[v * 3 + 1], quad.Positions[v * 3 + 1] + 0.49f, quad.Positions[v * 3 + 1] + 0.51f);
+        }
+
+        // Frame 2 (advancing): joint X = +5.0, morph Y = +1.5 -> prev saves Frame 1, curr becomes Frame 2.
+        float[] jointFrame2 = [1, 0, 0, 5, 0, 1, 0, 0, 0, 0, 1, 0];
+        deformer.Pose(new DeformFrame(
+            jointFrame2,
+            [0.75f],
+            new Dictionary<Entity, DeformPose> { [entity] = new DeformPose(ViewMath.Identity3x4, Joints: 0u, Weights: 0u) }));
+        graph.Render([], new RenderFrameOptions { Advances = true });
+        var (curr2, prev2) = await ReadBothAsync();
+        for (var v = 0; v < vCount; v++)
+        {
+            Assert.InRange(curr2[v * 3 + 0], quad.Positions[v * 3 + 0] + 4.99f, quad.Positions[v * 3 + 0] + 5.01f);
+            Assert.InRange(curr2[v * 3 + 1], quad.Positions[v * 3 + 1] + 1.49f, quad.Positions[v * 3 + 1] + 1.51f);
+            Assert.InRange(prev2[v * 3 + 0], quad.Positions[v * 3 + 0] + 1.99f, quad.Positions[v * 3 + 0] + 2.01f);
+            Assert.InRange(prev2[v * 3 + 1], quad.Positions[v * 3 + 1] + 0.49f, quad.Positions[v * 3 + 1] + 0.51f);
+        }
+
+        // Redraw (Advances = false): must NOT overwrite prev positions with Frame 2.
+        graph.Render([], new RenderFrameOptions { Advances = false });
+        var (currRedraw, prevRedraw) = await ReadBothAsync();
+        for (var v = 0; v < vCount; v++)
+        {
+            Assert.InRange(currRedraw[v * 3 + 0], quad.Positions[v * 3 + 0] + 4.99f, quad.Positions[v * 3 + 0] + 5.01f);
+            Assert.InRange(prevRedraw[v * 3 + 0], quad.Positions[v * 3 + 0] + 1.99f, quad.Positions[v * 3 + 0] + 2.01f);
+            Assert.InRange(prevRedraw[v * 3 + 1], quad.Positions[v * 3 + 1] + 0.49f, quad.Positions[v * 3 + 1] + 0.51f);
+        }
+
+        // Free and re-place: range allocator reuses the freed previous-position region.
+        deformer.Free(entity);
+        instances.Free(entity.Raw);
+        var entity2 = new Entity(203ul);
+        var region2 = deformer.Place(entity2, geomMesh);
+        Assert.NotNull(region2);
+        var slot2 = instances.Allocate(entity2.Raw, 1);
+        instances.Write(slot2, new InstanceRecord
+        {
+            World = ViewMath.Identity3x4,
+            Bounds = [0f, 0f, 0f, 0.5f],
+            FirstCluster = 0u,
+            ClusterCount = 1u,
+            Material = 0u,
+            Flags = InstancePool.FlagDeformed,
+            DeformVertexBase = region2.Value,
+            StaticVertexBase = (uint)geomMesh.StaticVertexBase,
+        });
+        deformer.Pose(new DeformFrame(
+            jointFrame2,
+            [0.75f],
+            new Dictionary<Entity, DeformPose> { [entity2] = new DeformPose(ViewMath.Identity3x4, Joints: 0u, Weights: 0u) }));
+        graph.Render([], new RenderFrameOptions { Advances = true });
+        var prev2ReusedBytes = await session.ReadBufferAsync(prevReadback, 0, (ulong)(vCount * 12));
+        var prev2Reused = MemoryMarshal.Cast<byte, float>(prev2ReusedBytes.AsSpan());
+        for (var v = 0; v < vCount; v++)
+        {
+            Assert.InRange(prev2Reused[v * 3 + 0], quad.Positions[v * 3 + 0] + 4.99f, quad.Positions[v * 3 + 0] + 5.01f);
+            Assert.InRange(prev2Reused[v * 3 + 1], quad.Positions[v * 3 + 1] + 1.49f, quad.Positions[v * 3 + 1] + 1.51f);
+        }
+    }
+
+    [Fact]
+    public async Task ScreenOverlayAppliesSetScreenLayoutOnRedrawWindowRemovalAndDeviceLoss()
+    {
+        static int CountGreenTextPixels(ReadOnlySpan<byte> rgba, int width, int yStart, int yEnd, int xStart = 0, int xEnd = -1)
+        {
+            var maxX = xEnd < 0 ? width : xEnd;
+            var count = 0;
+            for (var y = yStart; y < yEnd; y++)
+            {
+                for (var x = xStart; x < maxX; x++)
+                {
+                    var i = (y * width + x) * 4;
+                    if (rgba[i + 1] > 100 && rgba[i] < 40 && rgba[i + 2] < 40) count++;
+                }
+            }
+            return count;
+        }
+
+        const int width = 192;
+        const int height = 128;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            var rpc = new InspectionServer(app).CreateDirectTransport();
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+
+            await rpc.CallNodeAsync("render.set_window_size", new JsonObject { ["width"] = width, ["height"] = height });
+
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "orthographic"), ("scaling", "fixedHeight"), ("height", 10f), ("near", 0.1f), ("far", 20f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", "icicle.2d"), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            await rpc.CallNodeAsync("screen.print", new JsonObject
+            {
+                ["text"] = "HELLO",
+                ["duration"] = null,
+                ["color"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)1.0, (JsonNode?)0.0 },
+            });
+
+            app.Step(1.0 / 60.0);
+            await Renderer.StateOf(app).ScreenOverlay!.ReadyAsync();
+            await rpc.CallNodeAsync("render.ready");
+            app.Step(1.0 / 60.0);
+
+            var mainTexBefore = Renderer.StateOf(app).Windows.GetOrThrow("main").LastTarget!;
+            var beforeBytes = await Renderer.StateOf(app).Session.ReadTextureAsync(mainTexBefore);
+            Assert.True(CountGreenTextPixels(beforeBytes, width, 0, 40) > 10, "Default screen inset should draw text near top.");
+            Assert.Equal(0, CountGreenTextPixels(beforeBytes, width, 48, height));
+
+            // Paused App: render.set_screen_layout requests a redraw and moves pixels on Redraw() without stepping.
+            var stepBefore = app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value;
+            var redrawsBefore = redraw.Requests;
+            await rpc.CallNodeAsync("render.set_screen_layout", new JsonObject
+            {
+                ["window"] = "main",
+                ["inset"] = new JsonObject { ["top"] = 48.0, ["left"] = 24.0 },
+            });
+            Assert.True(redraw.Requests > redrawsBefore, "render.set_screen_layout should request a redraw.");
+
+            Assert.True(app.Redraw());
+            Assert.Equal(stepBefore, app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value);
+
+            var mainTexAfter = Renderer.StateOf(app).Windows.GetOrThrow("main").LastTarget!;
+            var afterBytes = await Renderer.StateOf(app).Session.ReadTextureAsync(mainTexAfter);
+            Assert.Equal(0, CountGreenTextPixels(afterBytes, width, 0, 40));
+            Assert.Equal(0, CountGreenTextPixels(afterBytes, width, 0, height, 0, 24));
+            Assert.True(CountGreenTextPixels(afterBytes, width, 48, height, 24, width) > 10, "Shifted text should render at y >= 48, x >= 24.");
+
+            await rpc.CallNodeAsync("render.screenshot", new JsonObject { ["path"] = "shot/screen-layout-main.png", ["messages"] = true });
+            var mainShot = host.Images["shot/screen-layout-main.png"];
+            Assert.Equal(0, CountGreenTextPixels(mainShot.Pixels, width, 0, 40));
+            Assert.True(CountGreenTextPixels(mainShot.Pixels, width, 48, height, 24, width) > 10);
+
+            // render.remove_window clears that window's custom layout so a newly added window with the same id uses defaults.
+            JsonObject AuxOverride() => new()
+            {
+                ["window"] = "aux",
+                ["override"] = new JsonObject
+                {
+                    ["transform"] = new JsonObject
+                    {
+                        ["translation"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)5.0 },
+                        ["rotation"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)1.0 },
+                    },
+                    ["projection"] = new JsonObject { ["kind"] = "orthographic", ["scaling"] = "fixedHeight", ["height"] = 10.0, ["near"] = 0.1, ["far"] = 20.0 },
+                },
+            };
+
+            await rpc.CallNodeAsync("render.add_window", new JsonObject { ["window"] = "aux", ["width"] = width, ["height"] = height });
+            await rpc.CallNodeAsync("render.set_view_override", AuxOverride());
+            await rpc.CallNodeAsync("render.set_screen_layout", new JsonObject
+            {
+                ["window"] = "aux",
+                ["inset"] = new JsonObject { ["top"] = 48.0 },
+            });
+            app.Redraw();
+            await rpc.CallNodeAsync("render.screenshot", new JsonObject { ["window"] = "aux", ["path"] = "shot/aux-shifted.png", ["messages"] = true });
+            var auxShifted = host.Images["shot/aux-shifted.png"];
+            Assert.Equal(0, CountGreenTextPixels(auxShifted.Pixels, width, 0, 40));
+            Assert.True(CountGreenTextPixels(auxShifted.Pixels, width, 48, height) > 10);
+
+            await rpc.CallNodeAsync("render.remove_window", new JsonObject { ["window"] = "aux" });
+            await rpc.CallNodeAsync("render.add_window", new JsonObject { ["window"] = "aux", ["width"] = width, ["height"] = height });
+            await rpc.CallNodeAsync("render.set_view_override", AuxOverride());
+            app.Redraw();
+            await rpc.CallNodeAsync("render.screenshot", new JsonObject { ["window"] = "aux", ["path"] = "shot/aux-reset.png", ["messages"] = true });
+            var auxReset = host.Images["shot/aux-reset.png"];
+            Assert.True(CountGreenTextPixels(auxReset.Pixels, width, 0, 40) > 10, "Removed and re-added window should reset to default inset.");
+            Assert.Equal(0, CountGreenTextPixels(auxReset.Pixels, width, 48, height));
+
+            // GPU device-loss rebuild preserves screen layouts on surviving windows.
+            var first = Renderer.Of(app);
+            first.Session.Device.Destroy();
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (!first.Rebuilding && DateTime.UtcNow < deadline) await Task.Delay(5);
+            var consumed = 0;
+            while ((ReferenceEquals(Renderer.Of(app), first) || Renderer.Of(app).Rebuilding) && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(5);
+                if (redraw.Requests == consumed) continue;
+                consumed = redraw.Requests;
+                app.Step(1.0 / 60.0);
+            }
+            Assert.Equal(2, Renderer.Of(app).Session.Generation);
+            app.Step(1.0 / 60.0);
+            await rpc.CallNodeAsync("render.screenshot", new JsonObject { ["path"] = "shot/after-device-loss.png", ["messages"] = true });
+            var rebuiltShot = host.Images["shot/after-device-loss.png"];
+            Assert.Equal(0, CountGreenTextPixels(rebuiltShot.Pixels, width, 0, 40));
+            Assert.Equal(0, CountGreenTextPixels(rebuiltShot.Pixels, width, 0, height, 0, 24));
+            Assert.True(CountGreenTextPixels(rebuiltShot.Pixels, width, 48, height, 24, width) > 10, "Screen layout should survive GPU device-loss rebuild.");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
 }
 
 [Collection("RenderLlvmpipeGpu")]

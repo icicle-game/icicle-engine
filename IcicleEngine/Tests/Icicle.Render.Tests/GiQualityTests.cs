@@ -1,0 +1,992 @@
+using System.Numerics;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Gpu;
+using Icicle.Render.Extract;
+using Icicle.Render.ForwardPlus;
+using Icicle.Render.Gi;
+using Icicle.Render.Materials;
+using Icicle.Render.Pools;
+using Icicle.Render.Textures;
+using Icicle.Render.VisibilityBuffer;
+using Icicle.WebGpu.Native;
+
+namespace Icicle.Render.Tests;
+
+[Collection("RenderLlvmpipeGpu")]
+public sealed class GiQualityTests
+{
+    private sealed class TestGpuHost(IGpu gpu) : IRenderHost
+    {
+        public string Name => "test-gpu-gi-quality";
+        public bool SharedMemory => false;
+        public bool Threads => false;
+        public bool CanBlock => true;
+        public int CoreBudget => 2;
+        public IGpu Gpu { get; } = gpu;
+        public string GpuBackend => "vulkan-llvmpipe";
+        public Dictionary<string, RgbaImage> Images { get; } = new(StringComparer.Ordinal);
+
+        public Func<string, RgbaImage, Task> WriteImageAsync => (path, image) =>
+        {
+            Images[path] = image;
+            return Task.CompletedTask;
+        };
+    }
+
+    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
+    {
+        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
+            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
+        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
+    }
+
+    private static JsonArray Vec(params double[] values)
+    {
+        var arr = new JsonArray();
+        foreach (var v in values) arr.Add((JsonNode?)JsonValue.Create(v));
+        return arr;
+    }
+
+    private static float[] LookAtRotationQuat(Vector3 eye, Vector3 target)
+    {
+        var fwd = Vector3.Normalize(target - eye);
+        var up = Vector3.UnitY;
+        var right = Vector3.Normalize(Vector3.Cross(fwd, up));
+        var trueUp = Vector3.Cross(right, fwd);
+        // Right-handed camera basis: +X right, +Y up, -Z forward.
+        var m = new Matrix4x4(
+            right.X, right.Y, right.Z, 0f,
+            trueUp.X, trueUp.Y, trueUp.Z, 0f,
+            -fwd.X, -fwd.Y, -fwd.Z, 0f,
+            0f, 0f, 0f, 1f);
+        var q = Quaternion.CreateFromRotationMatrix(m);
+        return [q.X, q.Y, q.Z, q.W];
+    }
+
+    private static (double R, double G, double B) AverageRegionRgb(RgbaImage img, int x0, int y0, int x1, int y1)
+    {
+        double sr = 0, sg = 0, sb = 0;
+        var count = 0;
+        for (var y = y0; y <= y1; y++)
+        {
+            for (var x = x0; x <= x1; x++)
+            {
+                var i = (y * img.Width + x) * 4;
+                sr += img.Pixels[i];
+                sg += img.Pixels[i + 1];
+                sb += img.Pixels[i + 2];
+                count++;
+            }
+        }
+        return count > 0 ? (sr / count, sg / count, sb / count) : (0, 0, 0);
+    }
+
+    private static void AssertNoFailedPipelines(App app)
+    {
+        foreach (var (key, pipe) in Renderer.Of(app).Session.Pipelines.Entries())
+        {
+            Assert.True(
+                pipe.Status != PipelineStatus.Failed,
+                $"Pipeline {key} failed: {string.Join("; ", pipe.Diagnostics.Select(d => d.Message))}");
+        }
+    }
+
+    [Fact]
+    public async Task DdgiThinWallSuppressesLightLeakIntoDarkEnclosedRoomWhileBrightRoomStaysLit()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, GiPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 64, ["height"] = 64 });
+
+            var boxMesh = app.Assets.Create("icicle.mesh:tw_box", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+            var whiteMat = app.Assets.Create("icicle.material:tw_white", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(0.85, 0.85, 0.85, 1.0),
+                    ["roughnessFactor"] = JsonValue.Create(0.95),
+                    ["metallicFactor"] = JsonValue.Create(0.0),
+                }));
+            var brightEmissiveMat = app.Assets.Create("icicle.material:tw_emissive", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(0.1, 0.1, 0.1, 1.0),
+                    ["roughnessFactor"] = JsonValue.Create(1.0),
+                    ["emissiveFactor"] = Vec(16.0, 0.0, 0.0),
+                }));
+
+            // Zero sun and zero sky/ground ambient so all illumination comes strictly from DDGI.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f)));
+            app.World.Spawn(
+                LightingComponents.SkyEnvironment.Init(
+                    ("mode", "solid"),
+                    ("zenithColor", new[] { 0f, 0f, 0f }),
+                    ("horizonColor", new[] { 0f, 0f, 0f }),
+                    ("groundColor", new[] { 0f, 0f, 0f }),
+                    ("ambientIntensity", 0f)));
+            app.World.Spawn(
+                LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
+
+            void SpawnWall(float[] pos, float[] scale, uint mat) =>
+                app.World.Spawn(
+                    CoreComponents.Transform.Init(("translation", pos), ("scale", scale)),
+                    MeshRendererComponents.MeshRenderer.Init(("mesh", boxMesh), ("material", mat)));
+
+            // Thin separating wall at x = 0.4 (thickness 0.4m, sitting between bright probes at x = 0 and dark probes at x = 1).
+            // Plus a thin floor-wall junction block so corner probes deactivate and JFA-fallback diagonally (> 1.01 cells).
+            SpawnWall([0.4f, 1.5f, 0f], [0.4f, 4.0f, 7.0f], whiteMat);
+
+            // Sealed dark room on x in [+0.6, +3.5], y in [0, 3.0], z in [-3, +3].
+            SpawnWall([0f, -0.25f, 0f], [8.0f, 0.5f, 7.0f], whiteMat);   // shared floor
+            SpawnWall([0f, 3.25f, 0f], [8.0f, 0.5f, 7.0f], whiteMat);    // shared ceiling
+            SpawnWall([3.75f, 1.5f, 0f], [0.5f, 4.0f, 7.0f], whiteMat);  // dark room back wall
+            SpawnWall([0f, 1.5f, -3.25f], [8.0f, 4.0f, 0.5f], whiteMat); // side wall -Z
+            SpawnWall([0f, 1.5f, 3.25f], [8.0f, 4.0f, 0.5f], whiteMat);  // side wall +Z
+
+            // Bright room emissive wall at x = -2.2 facing the thin wall.
+            SpawnWall([-2.2f, 1.5f, 0f], [0.5f, 3.5f, 6.0f], brightEmissiveMat);
+
+            // Camera inside dark room looking down at the dark floor + dark side of the thin wall (x = 0.6..1.2, y = 0..1).
+            var darkEye = new Vector3(2.2f, 1.4f, 0f);
+            var darkTarget = new Vector3(0.65f, 0.15f, 0f);
+            var cam = app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { darkEye.X, darkEye.Y, darkEye.Z }),
+                    ("rotation", LookAtRotationQuat(darkEye, darkTarget))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            app.World.InsertResource(
+                GiPlugin.GlobalIllumination,
+                ("enabled", 1u),
+                ("preset", "low"),
+                ("hysteresis", 0.4f),
+                ("giIntensity", 1.0f),
+                ("bounceIntensity", 0.5f));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            for (var i = 0; i < 12; i++) app.Step(1.0 / 60.0);
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"WebGPU validation error: {err?.Message}");
+            AssertNoFailedPipelines(app);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "dark_side.png" });
+            var darkImg = host.Images["dark_side.png"];
+            var darkCenter = AverageRegionRgb(darkImg, 16, 16, 47, 47);
+            byte darkMaxR = 0;
+            for (var i = 0; i < darkImg.Pixels.Length; i += 4)
+                if (darkImg.Pixels[i] > darkMaxR) darkMaxR = darkImg.Pixels[i];
+
+            // Move camera into the bright room looking at the bright side of the thin wall (x = 0.2) and bright floor.
+            var brightEye = new Vector3(-1.4f, 1.2f, 1.4f);
+            var brightTarget = new Vector3(0.2f, 0.8f, 0f);
+            app.World.Insert(
+                cam,
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { brightEye.X, brightEye.Y, brightEye.Z }),
+                    ("rotation", LookAtRotationQuat(brightEye, brightTarget))));
+            for (var i = 0; i < 12; i++) app.Step(1.0 / 60.0);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "bright_side.png" });
+            var brightImg = host.Images["bright_side.png"];
+            var brightCenter = AverageRegionRgb(brightImg, 16, 16, 47, 47);
+
+            // Bright side of thin wall must be strongly lit red by DDGI from the emissive wall.
+            Assert.True(
+                brightCenter.R > 120.0 && brightCenter.R > brightCenter.B * 2.5,
+                $"Expected bright side of thin wall to be strongly red-lit by DDGI, got RGB=({brightCenter.R:F1}, {brightCenter.G:F1}, {brightCenter.B:F1}).");
+
+            // Dark room behind thin wall must suppress cross-wall DDGI leakage dramatically.
+            Assert.True(
+                darkCenter.R < 3.0 && darkMaxR < 10,
+                $"Expected dark side behind thin wall to stay dark (avg R < 3, max R < 10), got avg RGB=({darkCenter.R:F1}, {darkCenter.G:F1}, {darkCenter.B:F1}), maxR={darkMaxR} vs bright R={brightCenter.R:F1}.");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task DdgiDynamicPointAndSpotLightsProduceIndirectBounceOnForwardPlusAndVisibilityBuffer()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin, GiPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 48, ["height"] = 48 });
+
+            var boxMesh = app.Assets.Create("icicle.mesh:dl_box", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+            var whiteMat = app.Assets.Create("icicle.material:dl_white", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(0.85, 0.85, 0.85, 1.0),
+                    ["roughnessFactor"] = JsonValue.Create(0.95),
+                    ["metallicFactor"] = JsonValue.Create(0.0),
+                }));
+
+            // Zero primary sun and zero ambient sky/ground so ONLY dynamic PointLight/SpotLight DDGI bounce can light Wall B.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f)));
+            app.World.Spawn(
+                LightingComponents.SkyEnvironment.Init(
+                    ("mode", "solid"),
+                    ("zenithColor", new[] { 0f, 0f, 0f }),
+                    ("horizonColor", new[] { 0f, 0f, 0f }),
+                    ("groundColor", new[] { 0f, 0f, 0f }),
+                    ("ambientIntensity", 0f)));
+            app.World.Spawn(
+                LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
+
+            void SpawnWall(float[] pos, float[] scale) =>
+                app.World.Spawn(
+                    CoreComponents.Transform.Init(("translation", pos), ("scale", scale)),
+                    MeshRendererComponents.MeshRenderer.Init(("mesh", boxMesh), ("material", whiteMat)));
+
+            // Wall A at x = -2.0 (directly hit by PointLight & SpotLight).
+            SpawnWall([-2.25f, 1.5f, 0f], [0.5f, 4.0f, 6.0f]);
+            // Wall B at x = +1.6 (strictly outside both lights' ranges -> zero direct light!).
+            SpawnWall([1.85f, 1.5f, 0f], [0.5f, 4.0f, 6.0f]);
+            // Floor and ceiling enclosing bounce energy.
+            SpawnWall([0f, -0.25f, 0f], [6.0f, 0.5f, 6.0f]);
+            SpawnWall([0f, 3.25f, 0f], [6.0f, 0.5f, 6.0f]);
+
+            // Red PointLight at (-1.0, 1.2, 0) with range 2.3m (reaches Wall A at x=-2.0, cannot reach Wall B at x=+1.6).
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { -1.0f, 1.2f, 0f })),
+                LightingComponents.PointLight.Init(
+                    ("color", new[] { 1f, 0f, 0f }),
+                    ("intensity", 45f),
+                    ("range", 2.3f)));
+
+            // Green SpotLight at (-0.8, 2.0, 0) aimed at Wall A (-2.0, 1.0, 0) with range 2.3m (out of range & facing away from Wall B).
+            var spotEye = new Vector3(-0.8f, 2.0f, 0f);
+            var spotTarget = new Vector3(-2.0f, 1.0f, 0f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { spotEye.X, spotEye.Y, spotEye.Z }),
+                    ("rotation", LookAtRotationQuat(spotEye, spotTarget))),
+                LightingComponents.SpotLight.Init(
+                    ("color", new[] { 0f, 1f, 0f }),
+                    ("intensity", 60f),
+                    ("range", 2.3f),
+                    ("innerAngle", 0.5f),
+                    ("outerAngle", 0.9f)));
+
+            // Camera looking directly at indirectly-lit Wall B (x = +1.6).
+            var camEye = new Vector3(-0.1f, 1.2f, 0f);
+            var camTarget = new Vector3(1.6f, 1.2f, 0f);
+            var cam = app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
+                    ("rotation", LookAtRotationQuat(camEye, camTarget))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            app.World.InsertResource(
+                GiPlugin.GlobalIllumination,
+                ("enabled", 1u),
+                ("preset", "test"),
+                ("hysteresis", 0.4f),
+                ("giIntensity", 1.5f),
+                ("bounceIntensity", 0.5f));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            for (var i = 0; i < 10; i++) app.Step(1.0 / 60.0);
+            var errFp = await device.PopErrorScopeAsync();
+            Assert.True(errFp is null, $"Forward+ WebGPU validation error: {errFp?.Message}");
+            AssertNoFailedPipelines(app);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "dyn_fp.png" });
+            var fpRgb = AverageRegionRgb(host.Images["dyn_fp.png"], 12, 12, 35, 35);
+
+            // Switch to VisibilityBuffer and verify zero validation errors + matching indirect bounce.
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+            device.PushErrorScope(GpuErrorFilter.Validation);
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            for (var i = 0; i < 4; i++) app.Step(1.0 / 60.0);
+            var errVb = await device.PopErrorScopeAsync();
+            Assert.True(errVb is null, $"VisibilityBuffer WebGPU validation error: {errVb?.Message}");
+            AssertNoFailedPipelines(app);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "dyn_vb.png" });
+            var vbRgb = AverageRegionRgb(host.Images["dyn_vb.png"], 12, 12, 35, 35);
+
+            // Both red (PointLight) and green (SpotLight) must produce clear DDGI indirect bounce on Wall B.
+            Assert.True(
+                fpRgb.R > 40.0 && fpRgb.G > 30.0 && fpRgb.B < 5.0,
+                $"Expected Forward+ DDGI dynamic bounce RGB with R>40, G>30, B<5, got ({fpRgb.R:F1}, {fpRgb.G:F1}, {fpRgb.B:F1}).");
+            Assert.True(
+                vbRgb.R > 40.0 && vbRgb.G > 30.0 && vbRgb.B < 5.0,
+                $"Expected VisibilityBuffer DDGI dynamic bounce RGB with R>40, G>30, B<5, got ({vbRgb.R:F1}, {vbRgb.G:F1}, {vbRgb.B:F1}).");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    private static float[] BoxMatrix(float tx, float ty, float tz, float sx, float sy, float sz) =>
+        [sx, 0f, 0f, tx, 0f, sy, 0f, ty, 0f, 0f, sz, tz];
+
+    private static (double MeanR, double MeanG, double MeanB, double NonZeroFrac, double StdDevR) SampleBoxTopFaceStats(
+        LightmapBakeResult result,
+        ulong instanceId)
+    {
+        var alloc = result.Allocations[instanceId];
+        var atlas = result.Atlases[alloc.Atlas];
+        var size = atlas.Size;
+        var rx = (int)Math.Round(alloc.St.OffsetU * size);
+        var ry = (int)Math.Round(alloc.St.OffsetV * size);
+        var cs = alloc.WidthPx;
+        // Primitives.CreateBox places face 4 (+Y top face) at col = 1, row = 1 in UV1: u in [1/3, 2/3], v in [0.5, 1.0].
+        var u0 = rx + (int)Math.Ceiling((1.0 / 3.0 + 0.05) * cs);
+        var u1 = rx + (int)Math.Floor((2.0 / 3.0 - 0.05) * cs);
+        var v0 = ry + (int)Math.Ceiling((0.5 + 0.08) * cs);
+        var v1 = ry + (int)Math.Floor((1.0 - 0.08) * cs);
+        var vals = new List<double>();
+        double sr = 0, sg = 0, sb = 0;
+        var nonZero = 0;
+        for (var y = v0; y <= v1; y++)
+        {
+            for (var x = u0; x <= u1; x++)
+            {
+                var o = (y * size + x) * 3;
+                double r = atlas.Linear[o], g = atlas.Linear[o + 1], b = atlas.Linear[o + 2];
+                sr += r; sg += g; sb += b;
+                vals.Add(r);
+                if (r > 1e-4) nonZero++;
+            }
+        }
+        var n = Math.Max(1, vals.Count);
+        var meanR = sr / n;
+        double varSum = 0;
+        foreach (var v in vals) varSum += (v - meanR) * (v - meanR);
+        return (meanR, sg / n, sb / n, (double)nonZero / n, Math.Sqrt(varSum / n));
+    }
+
+    [Fact]
+    public void LightmapBakerEmissiveStripNeeIlluminatesCornellBoxAtZeroAndOneBounceWithCastShadowTrueAndFalse()
+    {
+        var box = Primitives.CreateBox(0.5f, 0.5f, 0.5f);
+
+        LightmapBakeInput BuildCornell(int bounces, bool stripCastShadow) => new()
+        {
+            Instances =
+            [
+                // Floor (id = 1)
+                new LightmapBakeInstance { Id = 1, Mesh = box, World = BoxMatrix(0f, -0.1f, 0f, 4.2f, 0.2f, 4.2f), Albedo = (0.8f, 0.8f, 0.8f), ReceiveLightmap = true },
+                // Ceiling
+                new LightmapBakeInstance { Id = 2, Mesh = box, World = BoxMatrix(0f, 4.1f, 0f, 4.2f, 0.2f, 4.2f), Albedo = (0.8f, 0.8f, 0.8f), ReceiveLightmap = false },
+                // Left wall (red)
+                new LightmapBakeInstance { Id = 3, Mesh = box, World = BoxMatrix(-2.1f, 2.0f, 0f, 0.2f, 4.2f, 4.2f), Albedo = (0.85f, 0.1f, 0.1f), ReceiveLightmap = false },
+                // Right wall (blue)
+                new LightmapBakeInstance { Id = 4, Mesh = box, World = BoxMatrix(2.1f, 2.0f, 0f, 0.2f, 4.2f, 4.2f), Albedo = (0.1f, 0.1f, 0.85f), ReceiveLightmap = false },
+                // Back & front walls
+                new LightmapBakeInstance { Id = 5, Mesh = box, World = BoxMatrix(0f, 2.0f, -2.1f, 4.2f, 4.2f, 0.2f), Albedo = (0.8f, 0.8f, 0.8f), ReceiveLightmap = false },
+                new LightmapBakeInstance { Id = 6, Mesh = box, World = BoxMatrix(0f, 2.0f, 2.1f, 4.2f, 4.2f, 0.2f), Albedo = (0.8f, 0.8f, 0.8f), ReceiveLightmap = false },
+                // Thin emissive ceiling strip mounted flush with the ceiling (bottom face at y = 3.96, area = 0.8 * 0.15 = 0.12 m^2)
+                new LightmapBakeInstance
+                {
+                    Id = 7,
+                    Mesh = box,
+                    World = BoxMatrix(0f, 3.99f, 0f, 0.8f, 0.06f, 0.15f),
+                    Albedo = (0f, 0f, 0f),
+                    Emissive = (25f, 25f, 25f),
+                    CastShadow = stripCastShadow,
+                    ReceiveLightmap = false,
+                },
+            ],
+            SkyColor = (0f, 0f, 0f),
+            GroundColor = (0f, 0f, 0f),
+            Settings = new LightmapBakeSettings
+            {
+                AtlasSize = 128,
+                TexelsPerUnit = 6f,
+                Samples = 32,
+                Bounces = bounces,
+                BakeDirect = false,
+                ProbeSpacing = 1.2f,
+                Denoise = false,
+            },
+        };
+
+        // 1. bounces = 0 must still evaluate direct emissive NEE smoothly with low variance.
+        var bake0 = LightmapBaker.Bake(BuildCornell(bounces: 0, stripCastShadow: true));
+        var floor0 = SampleBoxTopFaceStats(bake0, 1);
+        Assert.True(floor0.MeanR > 0.02, $"Expected bounces=0 emissive NEE floor MeanR > 0.02, got {floor0.MeanR:F5}.");
+        Assert.True(floor0.NonZeroFrac >= 0.99, $"Expected bounces=0 floor NonZeroFrac >= 0.99, got {floor0.NonZeroFrac:F3}.");
+        Assert.True(floor0.StdDevR / floor0.MeanR < 0.45, $"Expected low-variance bounces=0 emissive NEE (CV < 0.45), got CV={floor0.StdDevR / floor0.MeanR:F3}.");
+
+        var probeCenter0 = LightmapBaker.SampleProbeGrid(bake0.Probes!, (0f, 2.0f, 0f));
+        Assert.True(probeCenter0.Irradiance.R > 0.02f, $"Expected bounces=0 center probe R > 0.02, got {probeCenter0.Irradiance.R:F5}.");
+
+        // 2. bounces = 1 adds colored wall bounce on top of direct emissive NEE, and is bit-exact deterministic.
+        var bake1A = LightmapBaker.Bake(BuildCornell(bounces: 1, stripCastShadow: true));
+        var bake1B = LightmapBaker.Bake(BuildCornell(bounces: 1, stripCastShadow: true));
+        Assert.Equal(bake1A.Atlases[0].Linear, bake1B.Atlases[0].Linear);
+        Assert.Equal(bake1A.Probes!.Irradiance, bake1B.Probes!.Irradiance);
+
+        var floor1 = SampleBoxTopFaceStats(bake1A, 1);
+        Assert.True(floor1.MeanR > floor0.MeanR * 1.1, $"Expected bounces=1 floor MeanR ({floor1.MeanR:F5}) > bounces=0 ({floor0.MeanR:F5}) * 1.1.");
+        Assert.True(floor1.NonZeroFrac >= 0.99, $"Expected bounces=1 floor NonZeroFrac >= 0.99, got {floor1.NonZeroFrac:F3}.");
+        Assert.True(floor1.StdDevR / floor1.MeanR < 0.45, $"Expected low-variance bounces=1 floor (CV < 0.45), got CV={floor1.StdDevR / floor1.MeanR:F3}.");
+
+        var probeLeft = LightmapBaker.SampleProbeGrid(bake1A.Probes!, (-1.3f, 1.5f, 0f));
+        var probeRight = LightmapBaker.SampleProbeGrid(bake1A.Probes!, (1.3f, 1.5f, 0f));
+        Assert.True(probeLeft.Irradiance.R > probeLeft.Irradiance.B * 1.12f, $"Expected left probe near red wall to tint red, got {probeLeft.Irradiance}.");
+        Assert.True(probeRight.Irradiance.B > probeRight.Irradiance.R * 1.12f, $"Expected right probe near blue wall to tint blue, got {probeRight.Irradiance}.");
+
+        // 3. castShadow = false emissive strip still emits light into texels & probes, without casting shadows on analytical lights.
+        var bakeNoShadow = LightmapBaker.Bake(BuildCornell(bounces: 1, stripCastShadow: false));
+        var floorNoShadow = SampleBoxTopFaceStats(bakeNoShadow, 1);
+        Assert.True(floorNoShadow.MeanR > 0.03, $"Expected castShadow=false emissive strip to illuminate floor (MeanR > 0.03), got {floorNoShadow.MeanR:F5}.");
+        var probeNoShadow = LightmapBaker.SampleProbeGrid(bakeNoShadow.Probes!, (0f, 2.0f, 0f));
+        Assert.True(probeNoShadow.Irradiance.R > 0.02f, $"Expected castShadow=false emissive strip to illuminate center probe (R > 0.02), got {probeNoShadow.Irradiance.R:F5}.");
+
+        // Verify a castShadow=false emissive blocker does NOT shadow a direct sun light onto the floor.
+        var shadowCheck = LightmapBaker.Bake(new LightmapBakeInput
+        {
+            Instances =
+            [
+                new LightmapBakeInstance { Id = 1, Mesh = box, World = BoxMatrix(0f, -0.1f, 0f, 2.0f, 0.2f, 2.0f), Albedo = (1f, 1f, 1f), ReceiveLightmap = true },
+                new LightmapBakeInstance { Id = 2, Mesh = box, World = BoxMatrix(0f, 1.5f, 0f, 4.0f, 0.1f, 4.0f), Albedo = (0f, 0f, 0f), Emissive = (0.01f, 0.01f, 0.01f), CastShadow = false, ReceiveLightmap = false },
+            ],
+            DirectionalLights = [new LightmapDirectionalLight((0f, 1f, 0f), (3.14159f, 3.14159f, 3.14159f), CastShadows: true)],
+            SkyColor = (0f, 0f, 0f),
+            GroundColor = (0f, 0f, 0f),
+            Settings = new LightmapBakeSettings { AtlasSize = 64, TexelsPerUnit = 6f, Samples = 8, Bounces = 0, BakeDirect = true, Denoise = false },
+        });
+        var floorDirect = SampleBoxTopFaceStats(shadowCheck, 1);
+        Assert.True(floorDirect.MeanR > 0.9, $"Expected castShadow=false emissive mesh NOT to block direct sun (MeanR > 0.9), got {floorDirect.MeanR:F4}.");
+    }
+
+    private static BakedTexture SolidRgbaTexture(byte r, byte g, byte b, byte a, TextureColorSpace cs)
+    {
+        var pixels = new byte[2 * 2 * 4];
+        for (var i = 0; i < pixels.Length; i += 4)
+        {
+            pixels[i] = r;
+            pixels[i + 1] = g;
+            pixels[i + 2] = b;
+            pixels[i + 3] = a;
+        }
+        return new BakedTexture
+        {
+            ColorSpace = cs,
+            Usage = TextureUsage.Wrap,
+            Sampler = SamplerKind.LinearRepeat,
+            SourceSize = (2, 2),
+            Width = 2,
+            Height = 2,
+            Levels = [pixels],
+        };
+    }
+
+    private static BakedMesh BuildTwoSectionBoxMesh(string mat0Ref, string mat1Ref, Vector3 offset0, Vector3 offset1)
+    {
+        var boxA = Primitives.CreateBox(0.4f, 0.2f, 0.4f);
+        var boxB = Primitives.CreateBox(0.4f, 0.2f, 0.4f);
+        var vCountA = boxA.Positions.Length / 3;
+        var vCountB = boxB.Positions.Length / 3;
+
+        var positions = new float[(vCountA + vCountB) * 3];
+        for (var i = 0; i < vCountA; i++)
+        {
+            positions[i * 3] = boxA.Positions[i * 3] + offset0.X;
+            positions[i * 3 + 1] = boxA.Positions[i * 3 + 1] + offset0.Y;
+            positions[i * 3 + 2] = boxA.Positions[i * 3 + 2] + offset0.Z;
+        }
+        for (var i = 0; i < vCountB; i++)
+        {
+            var dst = (vCountA + i) * 3;
+            positions[dst] = boxB.Positions[i * 3] + offset1.X;
+            positions[dst + 1] = boxB.Positions[i * 3 + 1] + offset1.Y;
+            positions[dst + 2] = boxB.Positions[i * 3 + 2] + offset1.Z;
+        }
+
+        var normals = new float[boxA.Normals.Length + boxB.Normals.Length];
+        Array.Copy(boxA.Normals, 0, normals, 0, boxA.Normals.Length);
+        Array.Copy(boxB.Normals, 0, normals, boxA.Normals.Length, boxB.Normals.Length);
+
+        var attrs = new uint[boxA.Attributes.Length + boxB.Attributes.Length];
+        Array.Copy(boxA.Attributes, 0, attrs, 0, boxA.Attributes.Length);
+        Array.Copy(boxB.Attributes, 0, attrs, boxA.Attributes.Length, boxB.Attributes.Length);
+
+        var clusterVerts = new uint[boxA.ClusterVertices.Length + boxB.ClusterVertices.Length];
+        Array.Copy(boxA.ClusterVertices, 0, clusterVerts, 0, boxA.ClusterVertices.Length);
+        for (var i = 0; i < boxB.ClusterVertices.Length; i++)
+            clusterVerts[boxA.ClusterVertices.Length + i] = boxB.ClusterVertices[i] + (uint)vCountA;
+
+        var clusterTris = new byte[boxA.ClusterTriangles.Length + boxB.ClusterTriangles.Length];
+        Array.Copy(boxA.ClusterTriangles, 0, clusterTris, 0, boxA.ClusterTriangles.Length);
+        Array.Copy(boxB.ClusterTriangles, 0, clusterTris, boxA.ClusterTriangles.Length, boxB.ClusterTriangles.Length);
+
+        var clustersA = boxA.Clusters.Length / 4;
+        var clustersB = boxB.Clusters.Length / 4;
+        var clusters = new uint[(clustersA + clustersB) * 4];
+        Array.Copy(boxA.Clusters, 0, clusters, 0, boxA.Clusters.Length);
+        for (var c = 0; c < clustersB; c++)
+        {
+            var src = c * 4;
+            var dst = (clustersA + c) * 4;
+            clusters[dst] = boxB.Clusters[src] + (uint)boxA.ClusterVertices.Length;
+            clusters[dst + 1] = boxB.Clusters[src + 1] + (uint)boxA.ClusterTriangles.Length;
+            clusters[dst + 2] = boxB.Clusters[src + 2];
+            clusters[dst + 3] = boxB.Clusters[src + 3];
+        }
+
+        var clusterBounds = new float[boxA.ClusterBounds.Length + boxB.ClusterBounds.Length];
+        Array.Copy(boxA.ClusterBounds, 0, clusterBounds, 0, boxA.ClusterBounds.Length);
+        Array.Copy(boxB.ClusterBounds, 0, clusterBounds, boxA.ClusterBounds.Length, boxB.ClusterBounds.Length);
+
+        var sec0 = new MeshSection(0, clustersA);
+        var sec1 = new MeshSection(clustersA, clustersB);
+        var bSec0 = new BakedMeshSection(mat0Ref, 0, clustersA);
+        var bSec1 = new BakedMeshSection(mat1Ref, clustersA, clustersB);
+        return new BakedMesh
+        {
+            Bounds = [-3f, -1f, -3f, 3f, 3f, 3f],
+            Sections = [sec0, sec1],
+            BakedSections = [bSec0, bSec1],
+            Clusters = clusters,
+            ClusterBounds = clusterBounds,
+            ClusterVertices = clusterVerts,
+            ClusterTriangles = clusterTris,
+            Positions = positions,
+            Normals = normals,
+            Attributes = attrs,
+        };
+    }
+
+    [Fact]
+    public async Task LightmapPluginBakesUnlitTexturedAndMultiSectionEntitiesFromWorld()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 48, ["height"] = 48 });
+
+            var boxMesh = app.Assets.Create("icicle.mesh:lm4_box", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+            var greenTexRef = "icicle.texture:lm4_green_srgb";
+            app.Assets.Create(greenTexRef, SolidRgbaTexture(0, 255, 0, 255, TextureColorSpace.Srgb));
+            var blueTexRef = "icicle.texture:lm4_blue_srgb";
+            app.Assets.Create(blueTexRef, SolidRgbaTexture(0, 0, 255, 255, TextureColorSpace.Srgb));
+
+            var whiteMat = app.Assets.Create("icicle.material:lm4_white", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(0.9, 0.9, 0.9, 1.0),
+                }));
+
+            // Unlit luminous ceiling panel driven by baseColorFactor * baseColorTexture (pure green!).
+            var unlitGreenMat = app.Assets.Create("icicle.material:lm4_unlit_green", MaterialData.Create(
+                BuiltInShadingModels.Unlit,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(18.0, 18.0, 18.0, 1.0),
+                    ["baseColorTexture"] = JsonValue.Create(greenTexRef),
+                }));
+
+            // Two-section mesh: Section 0 = dark non-emissive PBR, Section 1 = blue textured PBR emissive.
+            const string sec0MatRef = "icicle.material:lm4_sec0_dark";
+            const string sec1MatRef = "icicle.material:lm4_sec1_blue_emit";
+            app.Assets.Create(sec0MatRef, MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(0.2, 0.05, 0.05, 1.0),
+                }));
+            app.Assets.Create(sec1MatRef, MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(0.0, 0.0, 0.0, 1.0),
+                    ["emissiveFactor"] = Vec(18.0, 18.0, 18.0),
+                    ["emissiveTexture"] = JsonValue.Create(blueTexRef),
+                }));
+            var multiMesh = app.Assets.Create(
+                "icicle.mesh:lm4_multi",
+                BuildTwoSectionBoxMesh(sec0MatRef, sec1MatRef, new Vector3(-1.2f, 2.0f, 0f), new Vector3(1.2f, 2.0f, 0f)));
+
+            // Zero sun & zero sky ambient so ONLY unlit panel (green) + section 1 emissive (blue) illuminate the floor.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f)));
+            app.World.Spawn(
+                LightingComponents.SkyEnvironment.Init(
+                    ("mode", "solid"),
+                    ("zenithColor", new[] { 0f, 0f, 0f }),
+                    ("horizonColor", new[] { 0f, 0f, 0f }),
+                    ("groundColor", new[] { 0f, 0f, 0f }),
+                    ("ambientIntensity", 0f)));
+
+            var floor = app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, -0.1f, 0f }), ("scale", new[] { 4f, 0.2f, 4f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", boxMesh), ("material", whiteMat)),
+                LightmapPlugin.LightmapStatic.Init(("castShadow", 1u), ("receiveLightmap", 1u)));
+
+            // Unlit green panel (castShadow = 0) at x = -0.8, y = 2.0.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { -0.8f, 2.0f, 0f }), ("scale", new[] { 0.8f, 0.2f, 0.8f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", boxMesh), ("material", unlitGreenMat)),
+                LightmapPlugin.LightmapStatic.Init(("castShadow", 0u), ("receiveLightmap", 0u)));
+
+            // Multi-section entity using mesh's own BakedSections materials (material = 0u!).
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", multiMesh), ("material", 0u)),
+                LightmapPlugin.LightmapStatic.Init(("castShadow", 1u), ("receiveLightmap", 0u)));
+
+            var camEye = new Vector3(0f, 2.5f, 4.5f);
+            var camTarget = new Vector3(0f, 0f, 0f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
+                    ("rotation", LookAtRotationQuat(camEye, camTarget))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            app.Step(1.0 / 60.0);
+
+            var status = LightmapPlugin.BakeFromWorld(app.World, new LightmapBakeOverrides
+            {
+                AtlasSize = 64,
+                Samples = 32,
+                Bounces = 0,
+                TexelsPerUnit = 6f,
+                ProbeSpacing = 1.5f,
+                BakeDirect = false,
+                Denoise = false,
+            });
+            Assert.True(status.AtlasCount >= 1);
+            Assert.True(status.BakedTexels > 0);
+
+            var store = app.World.GetObjectResource<LightmapRuntimeStore>(LightmapPlugin.RuntimeResource);
+            Assert.NotNull(store);
+            var bakedAlloc = app.World.Get(floor, LightmapPlugin.BakedLightmap);
+            Assert.NotNull(bakedAlloc);
+            var st = (float[])bakedAlloc!["st"]!;
+            var atlas = store!.Atlases[(int)(uint)bakedAlloc["atlas"]!];
+
+            // Compute floor chart linear mean RGB (top face).
+            var rx = (int)Math.Round(st[2] * atlas.Size);
+            var ry = (int)Math.Round(st[3] * atlas.Size);
+            var cs = (int)Math.Round(st[0] * atlas.Size);
+            var u0 = rx + (int)Math.Ceiling((1.0 / 3.0 + 0.05) * cs);
+            var u1 = rx + (int)Math.Floor((2.0 / 3.0 - 0.05) * cs);
+            var v0 = ry + (int)Math.Ceiling((0.5 + 0.08) * cs);
+            var v1 = ry + (int)Math.Floor((1.0 - 0.08) * cs);
+            double sr = 0, sg = 0, sb = 0;
+            var n = 0;
+            for (var y = v0; y <= v1; y++)
+            {
+                for (var x = u0; x <= u1; x++)
+                {
+                    var o = (y * atlas.Size + x) * 3;
+                    sr += atlas.Linear[o];
+                    sg += atlas.Linear[o + 1];
+                    sb += atlas.Linear[o + 2];
+                    n++;
+                }
+            }
+            double meanR = sr / Math.Max(1, n), meanG = sg / Math.Max(1, n), meanB = sb / Math.Max(1, n);
+
+            // Floor must receive green from icicle.unlit textured panel AND blue from Section 1 textured emissive, with ~0 red!
+            Assert.True(
+                meanG > 0.05 && meanB > 0.05 && meanR < 0.01,
+                $"Expected floor lightmap to receive green (unlit textured) and blue (section 1 textured emissive) with ~0 red, got RGB=({meanR:F4}, {meanG:F4}, {meanB:F4}).");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public void LightmapBakerDecodesSrgbEmissiveAndAlbedoTexturesAndIsBitExactDeterministic()
+    {
+        var box = Primitives.CreateBox(0.5f, 0.5f, 0.5f);
+        var srgbMidGreen = SolidRgbaTexture(0, 128, 0, 255, TextureColorSpace.Srgb);
+        var linearMidGreen = SolidRgbaTexture(0, 128, 0, 255, TextureColorSpace.Linear);
+        var srgbRedAlbedo = SolidRgbaTexture(255, 0, 0, 255, TextureColorSpace.Srgb);
+
+        LightmapBakeResult BakeEmissiveTex(BakedTexture tex) => LightmapBaker.Bake(new LightmapBakeInput
+        {
+            Instances =
+            [
+                new LightmapBakeInstance { Id = 1, Mesh = box, World = BoxMatrix(0f, -0.1f, 0f, 3f, 0.2f, 3f), Albedo = (1f, 1f, 1f), ReceiveLightmap = true },
+                new LightmapBakeInstance
+                {
+                    Id = 2,
+                    Mesh = box,
+                    World = BoxMatrix(0f, 2.0f, 0f, 0.8f, 0.1f, 0.8f),
+                    SectionMaterials =
+                    [
+                        new LightmapBakeMaterial
+                        {
+                            Albedo = (0f, 0f, 0f),
+                            Emissive = (20f, 20f, 20f),
+                            EmissiveTexture = tex,
+                        },
+                    ],
+                    ReceiveLightmap = false,
+                },
+            ],
+            SkyColor = (0f, 0f, 0f),
+            GroundColor = (0f, 0f, 0f),
+            Settings = new LightmapBakeSettings { AtlasSize = 64, TexelsPerUnit = 6f, Samples = 16, Bounces = 0, Denoise = false },
+        });
+
+        var srgbBakeA = BakeEmissiveTex(srgbMidGreen);
+        var srgbBakeB = BakeEmissiveTex(srgbMidGreen);
+        var linBake = BakeEmissiveTex(linearMidGreen);
+
+        // Bit-exact determinism across repeated textured bakes.
+        Assert.Equal(srgbBakeA.Atlases[0].Linear, srgbBakeB.Atlases[0].Linear);
+        Assert.Equal(srgbBakeA.Atlases[0].Rgbm, srgbBakeB.Atlases[0].Rgbm);
+        Assert.Equal(srgbBakeA.Probes!.Irradiance, srgbBakeB.Probes!.Irradiance);
+
+        var srgbStats = SampleBoxTopFaceStats(srgbBakeA, 1);
+        var linStats = SampleBoxTopFaceStats(linBake, 1);
+        Assert.True(srgbStats.MeanG > 0.02 && srgbStats.MeanR < 1e-5 && srgbStats.MeanB < 1e-5,
+            $"Expected pure green textured emissive irradiance, got RGB=({srgbStats.MeanR:F5}, {srgbStats.MeanG:F5}, {srgbStats.MeanB:F5}).");
+        var ratio = srgbStats.MeanG / linStats.MeanG;
+        // Exact sRGB(128/255) / (128/255) = 0.21586 / 0.50196 = 0.4300.
+        Assert.InRange(ratio, 0.40, 0.46);
+
+        // Textured baseColorTexture bounce: sunlit white-factor wall with red sRGB texture bounces red light onto the floor.
+        var albedoBounce = LightmapBaker.Bake(new LightmapBakeInput
+        {
+            Instances =
+            [
+                // Floor receiving indirect bounce (bakeDirect = false, so direct sun is excluded).
+                new LightmapBakeInstance { Id = 1, Mesh = box, World = BoxMatrix(0f, -0.1f, 0f, 3f, 0.2f, 3f), Albedo = (0.9f, 0.9f, 0.9f), ReceiveLightmap = true },
+                // Wall facing +X, lit directly by +X directional light, tinted purely red via baseColorTexture.
+                new LightmapBakeInstance
+                {
+                    Id = 2,
+                    Mesh = box,
+                    World = BoxMatrix(-1.2f, 1.5f, 0f, 0.2f, 3f, 3f),
+                    SectionMaterials =
+                    [
+                        new LightmapBakeMaterial
+                        {
+                            Albedo = (1f, 1f, 1f),
+                            BaseColorTexture = srgbRedAlbedo,
+                        },
+                    ],
+                    ReceiveLightmap = false,
+                },
+            ],
+            DirectionalLights = [new LightmapDirectionalLight((1f, 0.1f, 0f), (6f, 6f, 6f), CastShadows: true)],
+            SkyColor = (0f, 0f, 0f),
+            GroundColor = (0f, 0f, 0f),
+            Settings = new LightmapBakeSettings { AtlasSize = 64, TexelsPerUnit = 6f, Samples = 32, Bounces = 1, BakeDirect = false, Denoise = false },
+        });
+        var bounceStats = SampleBoxTopFaceStats(albedoBounce, 1);
+        Assert.True(
+            bounceStats.MeanR > 0.08 && bounceStats.MeanG < 0.005 && bounceStats.MeanB < 0.005,
+            $"Expected pure red bounce from baseColorTexture wall, got RGB=({bounceStats.MeanR:F4}, {bounceStats.MeanG:F4}, {bounceStats.MeanB:F4}).");
+    }
+
+    [Fact]
+    public async Task LightmapPluginAppliesToonBlendAndPerSectionMaterialOverrides()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            var world = app.World;
+            var assets = app.Assets;
+            world.InsertObjectResource(SceneLightingResources.SceneLighting, new Lighting([1f, 0.1f, 0f], [6f, 6f, 6f], [0f, 0f, 0f], [0f, 0f, 0f]));
+
+            var boxH = assets.Create("icicle.mesh:toon_box", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+            var whiteMatH = assets.Create("icicle.material:toon_white", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = Vec(1.0, 1.0, 1.0, 1.0) }));
+
+            // Toon wall: base = red (1, 0, 0), shade = blue (0, 0, 1) => 0.7 * base + 0.3 * shade = (0.7, 0, 0.3).
+            const string sec0Ref = "icicle.material:toon_sec0";
+            const string sec1Ref = "icicle.material:toon_sec1_orig";
+            assets.Create(sec0Ref, MaterialData.Create(
+                BuiltInShadingModels.Toon,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(1.0, 0.0, 0.0, 1.0),
+                    ["shadeColorFactor"] = Vec(0.0, 0.0, 1.0, 1.0),
+                }));
+            var sec1OrigH = assets.Create(sec1Ref, MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = Vec(0.0, 0.0, 0.0, 1.0) }));
+            var sec1OverrideH = assets.Create("icicle.material:toon_sec1_override", MaterialData.Create(
+                BuiltInShadingModels.Unlit,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal) { ["baseColorFactor"] = Vec(0.0, 20.0, 0.0, 1.0) }));
+
+            var multiH = assets.Create(
+                "icicle.mesh:toon_multi",
+                BuildTwoSectionBoxMesh(sec0Ref, sec1Ref, new Vector3(-1.2f, 1.2f, 0f), new Vector3(0f, 2.0f, 0f)));
+
+            var floor = world.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, -0.1f, 0f }), ("scale", new[] { 3f, 0.2f, 3f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", boxH), ("material", whiteMatH)),
+                LightmapPlugin.LightmapStatic.Init(("castShadow", 1u), ("receiveLightmap", 1u)));
+
+            world.Spawn(
+                CoreComponents.Transform.Init(),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", multiH), ("material", 0u)),
+                MeshRendererComponents.MaterialOverrides.Init(
+                    ("from", new uint[] { sec1OrigH, 0, 0, 0, 0, 0, 0, 0 }),
+                    ("to", new uint[] { sec1OverrideH, 0, 0, 0, 0, 0, 0, 0 })),
+                LightmapPlugin.LightmapStatic.Init(("castShadow", 1u), ("receiveLightmap", 0u)));
+
+            app.Step(1.0 / 60.0);
+
+            LightmapPlugin.BakeFromWorld(world, new LightmapBakeOverrides
+            {
+                AtlasSize = 64,
+                Samples = 32,
+                Bounces = 1,
+                TexelsPerUnit = 6f,
+                BakeDirect = false,
+                Denoise = false,
+            });
+
+            var store = world.GetObjectResource<LightmapRuntimeStore>(LightmapPlugin.RuntimeResource)!;
+            var baked = world.Get(floor, LightmapPlugin.BakedLightmap)!;
+            var st = (float[])baked["st"]!;
+            var atlas = store.Atlases[(int)(uint)baked["atlas"]!];
+            var rx = (int)Math.Round(st[2] * atlas.Size);
+            var ry = (int)Math.Round(st[3] * atlas.Size);
+            var cs = (int)Math.Round(st[0] * atlas.Size);
+            var u0 = rx + (int)Math.Ceiling((1.0 / 3.0 + 0.05) * cs);
+            var u1 = rx + (int)Math.Floor((2.0 / 3.0 - 0.05) * cs);
+            var v0 = ry + (int)Math.Ceiling((0.5 + 0.08) * cs);
+            var v1 = ry + (int)Math.Floor((1.0 - 0.08) * cs);
+            double sr = 0, sg = 0, sb = 0;
+            var n = 0;
+            for (var y = v0; y <= v1; y++)
+            {
+                for (var x = u0; x <= u1; x++)
+                {
+                    var o = (y * atlas.Size + x) * 3;
+                    sr += atlas.Linear[o];
+                    sg += atlas.Linear[o + 1];
+                    sb += atlas.Linear[o + 2];
+                    n++;
+                }
+            }
+            double meanR = sr / Math.Max(1, n), meanG = sg / Math.Max(1, n), meanB = sb / Math.Max(1, n);
+
+            // Section 0 (toon) bounces R:B ~ 7:3; Section 1 (overridden to green unlit) illuminates G strongly!
+            Assert.True(
+                meanR > 0.01 && meanB > 0.003 && meanR > meanB * 1.5 && meanG > 0.05,
+                $"Expected toon R>B>0 bounce and MaterialOverrides green unlit G>0.05, got RGB=({meanR:F4}, {meanG:F4}, {meanB:F4}).");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public void LightmapBakerGuardsNonFiniteUv0WithoutNanPoisoning()
+    {
+        var box = Primitives.CreateBox(0.5f, 0.5f, 0.5f);
+        var badAttrs = (uint[])box.Attributes.Clone();
+        var vCount = box.Positions.Length / 3;
+        for (var v = 0; v < vCount; v++)
+        {
+            badAttrs[v * 3] = BitConverter.SingleToUInt32Bits((v % 3) switch
+            {
+                0 => float.NaN,
+                1 => float.PositiveInfinity,
+                _ => float.NegativeInfinity,
+            });
+            badAttrs[v * 3 + 1] = BitConverter.SingleToUInt32Bits((v % 2) == 0 ? float.NaN : float.PositiveInfinity);
+        }
+        var badUvBox = box with { Attributes = badAttrs };
+
+        var repeatTex = SolidRgbaTexture(0, 200, 0, 255, TextureColorSpace.Linear) with
+        {
+            Usage = TextureUsage.Wrap,
+            Sampler = SamplerKind.LinearRepeat,
+        };
+        var clampTex = SolidRgbaTexture(0, 200, 0, 255, TextureColorSpace.Linear) with
+        {
+            Usage = TextureUsage.Wrap,
+            Sampler = SamplerKind.LinearClamp,
+        };
+
+        foreach (var tex in new[] { repeatTex, clampTex })
+        {
+            var result = LightmapBaker.Bake(new LightmapBakeInput
+            {
+                Instances =
+                [
+                    new LightmapBakeInstance { Id = 1, Mesh = box, World = BoxMatrix(0f, -0.1f, 0f, 3f, 0.2f, 3f), Albedo = (0.9f, 0.9f, 0.9f), ReceiveLightmap = true },
+                    new LightmapBakeInstance
+                    {
+                        Id = 2,
+                        Mesh = badUvBox,
+                        World = BoxMatrix(0f, 2.0f, 0f, 1.2f, 0.1f, 1.2f),
+                        SectionMaterials =
+                        [
+                            new LightmapBakeMaterial
+                            {
+                                Albedo = (0.8f, 0.8f, 0.8f),
+                                BaseColorTexture = tex,
+                                Emissive = (18f, 18f, 18f),
+                                EmissiveTexture = tex,
+                            },
+                        ],
+                        ReceiveLightmap = false,
+                    },
+                ],
+                SkyColor = (0f, 0f, 0f),
+                GroundColor = (0f, 0f, 0f),
+                Settings = new LightmapBakeSettings { AtlasSize = 64, TexelsPerUnit = 6f, Samples = 16, Bounces = 1, Denoise = false },
+            });
+
+            Assert.All(result.Atlases[0].Linear, v => Assert.True(float.IsFinite(v), "Non-finite UV0 must not poison lightmap linear texels with NaN/Inf."));
+            Assert.All(result.Probes!.Irradiance, v => Assert.True(float.IsFinite(v), "Non-finite UV0 must not poison light probe irradiance with NaN/Inf."));
+
+            var stats = SampleBoxTopFaceStats(result, 1);
+            Assert.True(stats.MeanG > 0.05 && double.IsFinite(stats.MeanG), $"Expected clean finite green irradiance from guarded non-finite UV0, got {stats}");
+        }
+    }
+}

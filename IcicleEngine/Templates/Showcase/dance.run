@@ -2,6 +2,17 @@ format = "icicle.run@1"
 
 [[steps]]
 frame = 30
+call = "animation.controller_state"
+
+[steps.params]
+entity = "dancer"
+
+[steps.expect]
+state = "sway"
+transitioning = false
+
+[[steps]]
+frame = 30
 call = "world.get_components"
 
 [steps.params]
@@ -24,12 +35,47 @@ weights = [{ "$approx" = [1, 0.001] }, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 
 [[steps]]
 frame = 30
-call = "world.apply"
+call = "animation.controller_set_param"
 
 [steps.params]
-ops = [
-  { op = "mutate", entity = "dancer", components = { "icicle.AnimationPlayer" = { clip = { 1 = "icicle.animationClip:bbtatkkre9#animation/Hop" }, time = { 1 = 0 }, weight = { 0 = 0, 1 = 1 } } } },
-]
+entity = "dancer"
+name = "hop"
+value = true
+
+[[steps]]
+frame = 35
+call = "animation.controller_state"
+
+[steps.params]
+entity = "dancer"
+
+[steps.expect]
+state = "sway"
+nextState = "hop"
+transitioning = true
+transitionProgress = { "$approx" = [0.5556, 0.02] }
+
+[[steps]]
+frame = 35
+call = "world.get_components"
+
+[steps.params]
+entity = "dancer"
+components = ["icicle.AnimationPlayer"]
+
+[steps.expect.components."icicle.AnimationPlayer"]
+weight = [{ "$approx" = [0.4444, 0.02] }, { "$approx" = [0.5556, 0.02] }, 0, 0]
+
+[[steps]]
+frame = 45
+call = "animation.controller_state"
+
+[steps.params]
+entity = "dancer"
+
+[steps.expect]
+state = "hop"
+transitioning = false
 
 [[steps]]
 frame = 45

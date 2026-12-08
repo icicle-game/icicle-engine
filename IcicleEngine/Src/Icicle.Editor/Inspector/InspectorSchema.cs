@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Fields;
+using Icicle.Editor.I18n;
 
 namespace Icicle.Editor.Inspector;
 
@@ -26,7 +27,8 @@ public sealed record SchemaField(
     string Key,
     string Label,
     JsonNode? Default,
-    FieldShape Shape);
+    FieldShape Shape,
+    string? Description = null);
 
 /// <summary>Merged result across a multi-entity selection (uniform JSON value, per-element mixed array, or wholly mixed).</summary>
 public readonly record struct MergedValue
@@ -86,6 +88,44 @@ public static class InspectorSchema
         return Humanize(dot >= 0 ? id[(dot + 1)..] : id);
     }
 
+    /// <summary>Resolves a Component or Resource title from <paramref name="messages"/>, falling back to <see cref="ComponentTitle(string)"/>.</summary>
+    public static string ComponentTitle(string id, MessageCatalog? messages, out bool localized)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        if (messages is not null && messages.TryGet("components", id, out var found))
+        {
+            localized = true;
+            return found;
+        }
+        localized = false;
+        return ComponentTitle(id);
+    }
+
+    /// <summary>
+    /// Resolves a field label from <paramref name="messages"/> using owner-scoped (<c>ownerId.key</c>)
+    /// then shared (<c>key</c>) lookup, falling back to <see cref="SchemaField.Label"/>.
+    /// </summary>
+    public static string FieldLabel(string ownerId, SchemaField field, MessageCatalog? messages, out bool localized)
+    {
+        ArgumentNullException.ThrowIfNull(ownerId);
+        ArgumentNullException.ThrowIfNull(field);
+        if (messages is not null)
+        {
+            if (ownerId.Length > 0 && messages.TryGet("inspectorFields", $"{ownerId}.{field.Key}", out var scoped))
+            {
+                localized = true;
+                return scoped;
+            }
+            if (messages.TryGet("inspectorFields", field.Key, out var shared))
+            {
+                localized = true;
+                return shared;
+            }
+        }
+        localized = false;
+        return field.Label;
+    }
+
     /// <summary>Parses the top-level <c>properties</c> of a Component, Resource, or Material schema in declared order.</summary>
     public static ImmutableArray<SchemaField> FieldsOf(JsonObject schema)
     {
@@ -97,7 +137,10 @@ public static class InspectorSchema
         {
             if (node is not JsonObject propObj) continue;
             var label = JsonNodeHelpers.TryGetString(propObj["title"], out var title) ? title : Humanize(key);
-            builder.Add(new SchemaField(key, label, ZeroOf(propObj), ShapeOf(propObj)));
+            var description = JsonNodeHelpers.TryGetString(propObj["description"], out var desc) && desc.Length > 0
+                ? desc
+                : null;
+            builder.Add(new SchemaField(key, label, ZeroOf(propObj), ShapeOf(propObj), description));
         }
         return builder.MoveToImmutable();
     }

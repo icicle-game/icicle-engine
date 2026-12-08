@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Editor.Vfx;
+using Icicle.Render.Particles;
 
 namespace Icicle.Editor.Tests;
 
@@ -157,5 +158,31 @@ public sealed class VfxGraphModelTests
         Assert.Equal(5, curve.Length);
         Assert.Equal("w1", VfxGraphModel.WireAt([("w1", curve)], new VfxVec2(100, 2), tolerance: 5.0));
         Assert.Null(VfxGraphModel.WireAt([("w1", curve)], new VfxVec2(100, 20), tolerance: 5.0));
+    }
+
+    [Fact]
+    public void DefaultDocumentRoundTripsThroughTomlVfxAssetAndBuildsValidGraph()
+    {
+        var doc = VfxGraphModel.DefaultDocument();
+        Assert.Equal(VfxAsset.FormatV1, doc["format"]?.GetValue<string>());
+        var emitters = VfxGraphModel.EmittersOf(doc);
+        var emitter = Assert.Single(emitters);
+        Assert.Equal("emitter_0", emitter["name"]?.GetValue<string>());
+
+        var toml = VfxGraphModel.ToToml(doc);
+        Assert.Contains("format = \"icicle.vfx@1\"", toml, StringComparison.Ordinal);
+        Assert.Contains("[[emitters]]", toml, StringComparison.Ordinal);
+
+        var reparsed = VfxGraphModel.ParseToml(toml);
+        Assert.True(JsonUtil.DeepEquals(doc, reparsed));
+
+        var effect = VfxAsset.ParseToml(toml);
+        Assert.Equal(VfxAsset.FormatV1, effect.Format);
+        Assert.Single(effect.Emitters);
+        Assert.Equal("emitter_0", effect.Emitters[0].Name);
+
+        var graph = VfxGraphModel.BuildGraph(reparsed);
+        Assert.Equal(["0:spawn", "0:shape", "0:forces", "0:output"], graph.Nodes.Select(static n => n.Id).ToArray());
+        Assert.Equal(3, graph.Wires.Length);
     }
 }

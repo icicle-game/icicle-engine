@@ -956,7 +956,7 @@ public sealed class RenderOptimizationTests
         for (var i = 0; i < alive; i++) particleWords[i * 16 + 3] = (i * 37 % alive) / 10f; // distinct ages
         var lists = new uint[3 * cap];
         for (var i = 0; i < alive; i++) lists[cap + i] = (uint)i;
-        var config = new uint[640 / 4];
+        var config = new uint[ParticleSimulator.EmitterConfigBytes / 4];
         config[12] = 0u; // pool.x particle base
         config[13] = cap; // pool.y capacity
         var counters = new uint[16];

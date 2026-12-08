@@ -2822,6 +2822,18 @@ public sealed class UiTree
                 opacity);
             TextRun.PaintTextLayout(list, atlas, laid, s, left, top, color, clip);
         }
+        if (field is not null && input!.ImeComposing && !string.IsNullOrEmpty(input.ImePreedit))
+        {
+            var preStart = Math.Clamp(input.Caret, 0, raw.Length);
+            var preEnd = Math.Clamp(preStart + input.ImePreedit.Length, preStart, raw.Length);
+            var underline = WithOpacity(baseColor with { A = baseColor.A * 0.72 }, opacity);
+            var rects = field.SelectionRects(preStart, preEnd);
+            for (var i = 0; i < rects.Count; i++)
+            {
+                var r = rects[i];
+                list.Rect(UiPaint.SnapRect(left + r.X, top + r.Y + r.Height - 1.0, r.Width, 1.0, s), Radii.Zero, underline, clip);
+            }
+        }
         if (field is not null && input!.CaretVisible)
         {
             var caretAt = field.CaretRect(input.Caret + (input.ImeComposing ? input.ImeCursor : 0));

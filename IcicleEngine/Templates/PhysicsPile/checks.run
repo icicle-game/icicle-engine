@@ -25,6 +25,14 @@ messages = [
 ]
 
 [[steps]]
+frame = 10
+call = "audio.status"
+
+[steps.expect]
+listener = { gain = 1 }
+loadedClips = 0
+
+[[steps]]
 frame = 30
 call = "world.write_messages"
 
@@ -64,3 +72,11 @@ call = "physics.stats"
 [steps.expect]
 bodies = 1003
 activeBodies = { "$gte" = 60 }
+
+[[steps]]
+frame = 120
+call = "audio.status"
+
+[steps.expect]
+listener = { gain = 1 }
+loadedClips = 1

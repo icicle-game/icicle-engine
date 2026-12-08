@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -17,54 +18,126 @@ public sealed record WorldHashResult(string Hash, IReadOnlyList<string> Uncovere
 /// </summary>
 public static class WorldHasher
 {
-    public static WorldCoverage GetCoverage(IRegistry registry)
+    private sealed class CachedCoverage(
+        WorldCoverage coverage,
+        ComponentDefinition[] components,
+        ResourceDefinition[] resources,
+        bool hasAssetStore)
     {
-        var comps = registry.GetEntries(ComponentDefinition.Kind).Select(e => e.Value).Where(static c => !c.IsDerived).ToList();
-        var ress = registry.GetEntries(ResourceDefinition.Kind).Select(e => e.Value).Where(static r => r.IsState).ToList();
-
-        var coveredComps = comps.Where(static c => !c.IsObject || c.Serializer is not null)
-            .OrderBy(static c => c.Id, StringComparer.Ordinal)
-            .ToArray();
-        var coveredRes = ress.Where(static r => !r.IsObject || r.Serializer is not null)
-            .OrderBy(static r => r.Id, StringComparer.Ordinal)
-            .ToArray();
-
-        var uncovered = comps.Where(static c => c.IsObject && c.Serializer is null).Select(static c => c.Id)
-            .Concat(ress.Where(static r => r.IsObject && r.Serializer is null).Select(static r => r.Id))
-            .OrderBy(static id => id, StringComparer.Ordinal)
-            .ToArray();
-
-        return new WorldCoverage(coveredComps, coveredRes, uncovered);
+        public readonly WorldCoverage Coverage = coverage;
+        public readonly ComponentDefinition[] Components = components;
+        public readonly ResourceDefinition[] Resources = resources;
+        public readonly bool HasAssetStore = hasAssetStore;
     }
 
-    private sealed class WordWriter(Func<uint, string>? assetRefResolver)
+    private static readonly ConditionalWeakTable<IRegistry, CachedCoverage> CoverageCache = new();
+
+    [ThreadStatic]
+    private static HashScratch? _scratch;
+
+    public static WorldCoverage GetCoverage(IRegistry registry)
+    {
+        ArgumentNullException.ThrowIfNull(registry);
+        return GetCachedCoverage(registry).Coverage;
+    }
+
+    private static CachedCoverage GetCachedCoverage(IRegistry registry) =>
+        CoverageCache.GetValue(registry, static reg => BuildCoverage(reg));
+
+    private static CachedCoverage BuildCoverage(IRegistry registry)
+    {
+        var compEntries = registry.GetEntries(ComponentDefinition.Kind);
+        var resEntries = registry.GetEntries(ResourceDefinition.Kind);
+
+        var compCount = 0;
+        var uncoveredCount = 0;
+        for (var i = 0; i < compEntries.Count; i++)
+        {
+            var c = compEntries[i].Value;
+            if (c.IsDerived) continue;
+            if (!c.IsObject || c.Serializer is not null) compCount++;
+            else uncoveredCount++;
+        }
+
+        var resCount = 0;
+        var hasAssetStore = false;
+        var assetStoreId = AssetStore.Resource.Id;
+        for (var i = 0; i < resEntries.Count; i++)
+        {
+            var entry = resEntries[i];
+            if (string.Equals(entry.Id, assetStoreId, StringComparison.Ordinal)) hasAssetStore = true;
+            var r = entry.Value;
+            if (!r.IsState) continue;
+            if (!r.IsObject || r.Serializer is not null) resCount++;
+            else uncoveredCount++;
+        }
+
+        var coveredComps = compCount == 0 ? [] : new ComponentDefinition[compCount];
+        var coveredRes = resCount == 0 ? [] : new ResourceDefinition[resCount];
+        var uncovered = uncoveredCount == 0 ? [] : new string[uncoveredCount];
+
+        var ci = 0;
+        var ui = 0;
+        for (var i = 0; i < compEntries.Count; i++)
+        {
+            var c = compEntries[i].Value;
+            if (c.IsDerived) continue;
+            if (!c.IsObject || c.Serializer is not null) coveredComps[ci++] = c;
+            else uncovered[ui++] = c.Id;
+        }
+
+        var ri = 0;
+        for (var i = 0; i < resEntries.Count; i++)
+        {
+            var r = resEntries[i].Value;
+            if (!r.IsState) continue;
+            if (!r.IsObject || r.Serializer is not null) coveredRes[ri++] = r;
+            else uncovered[ui++] = r.Id;
+        }
+
+        if (coveredComps.Length > 1)
+            coveredComps.AsSpan().Sort(static (a, b) => string.CompareOrdinal(a.Id, b.Id));
+        if (coveredRes.Length > 1)
+            coveredRes.AsSpan().Sort(static (a, b) => string.CompareOrdinal(a.Id, b.Id));
+        if (uncovered.Length > 1)
+            Array.Sort(uncovered, StringComparer.Ordinal);
+
+        return new CachedCoverage(
+            new WorldCoverage(coveredComps, coveredRes, uncovered),
+            coveredComps,
+            coveredRes,
+            hasAssetStore);
+    }
+
+    private sealed class WordWriter
     {
         private uint[] _buf = new uint[1024];
         private readonly List<string> _refs = [];
         public int Length { get; private set; }
+        public uint[] Buffer => _buf;
 
+        public void Reset() => Length = 0;
+
+        public void ClearRefs() => _refs.Clear();
+
+        public ReadOnlySpan<uint> WrittenSpan => _buf.AsSpan(0, Length);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private int Reserve(int count)
         {
-            if (Length + count > _buf.Length)
-            {
-                Array.Resize(ref _buf, Math.Max(_buf.Length * 2, Length + count));
-            }
             var at = Length;
-            Array.Clear(_buf, at, count);
-            Length += count;
+            var needed = at + count;
+            if (needed > _buf.Length)
+            {
+                var next = _buf.Length * 2;
+                if (next < needed) next = needed;
+                Array.Resize(ref _buf, next);
+            }
+            Length = needed;
             return at;
         }
 
-        public uint[] CopySince(int from)
-        {
-            var len = Length - from;
-            var copy = new uint[len];
-            Array.Copy(_buf, from, copy, 0, len);
-            return copy;
-        }
-
-        public ReadOnlySpan<uint> SpanSince(int from) => _buf.AsSpan(from, Length - from);
-
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteU32(uint value)
         {
             var at = Reserve(1);
@@ -75,16 +148,22 @@ public static class WorldHasher
         {
             var byteCount = Encoding.UTF8.GetByteCount(text);
             WriteU32((uint)byteCount);
-            var wordCount = (byteCount + 3) / 4;
+            if (byteCount == 0) return;
+            var wordCount = (byteCount + 3) >> 2;
             var at = Reserve(wordCount);
-            if (byteCount > 0)
-            {
-                var dst = MemoryMarshal.AsBytes(_buf.AsSpan(at, wordCount));
-                Encoding.UTF8.GetBytes(text, dst);
-            }
+            _buf[at + wordCount - 1] = 0;
+            var dst = MemoryMarshal.AsBytes(_buf.AsSpan(at, wordCount));
+            Encoding.UTF8.GetBytes(text, dst);
         }
 
-        public void WriteComponentFromSlot(ComponentDefinition c, Chunk chunk, int slot, int row, Func<Entity, Entity> mapEntity)
+        public void WriteComponentForRecord(
+            ComponentDefinition c,
+            Chunk chunk,
+            int slot,
+            int row,
+            HashScratch scratch,
+            AssetStore? store,
+            Func<uint, string>? resolver)
         {
             if (c.IsObject)
             {
@@ -96,10 +175,15 @@ public static class WorldHasher
             if (c.IsTag) return;
             var col = chunk.GetColumn(slot);
             var stride = col.StrideWords;
-            WritePodWords(c.Schema, col.Words.Slice(row * stride, stride), mapEntity);
+            WritePodWords(c.Schema, col.Words.Slice(row * stride, stride), scratch, store, resolver, forResource: false);
         }
 
-        public void WriteResourceFromWorld(ResourceDefinition r, World world, Func<Entity, Entity> mapEntity)
+        public void WriteResourceForHash(
+            ResourceDefinition r,
+            World world,
+            HashScratch scratch,
+            AssetStore? store,
+            Func<uint, string>? resolver)
         {
             if (r.IsObject)
             {
@@ -108,10 +192,16 @@ public static class WorldHasher
                 WriteText(JsonUtil.ToCompactJson(json));
                 return;
             }
-            WritePodWords(r.Schema, world.GetResourceWords(r), mapEntity);
+            WritePodWords(r.Schema, world.GetResourceWords(r), scratch, store, resolver, forResource: true);
         }
 
-        private void WritePodWords(ComponentSchema schema, ReadOnlySpan<uint> srcWords, Func<Entity, Entity> mapEntity)
+        private void WritePodWords(
+            ComponentSchema schema,
+            ReadOnlySpan<uint> srcWords,
+            HashScratch scratch,
+            AssetStore? store,
+            Func<uint, string>? resolver,
+            bool forResource)
         {
             var stride = schema.StrideWords;
             var at = Reserve(stride);
@@ -124,6 +214,7 @@ public static class WorldHasher
 
             var refs = _refs;
             refs.Clear();
+            var cls = forResource ? scratch.Cls : null;
             for (var i = 0; i < leaves.Length; i++)
             {
                 var leaf = leaves[i];
@@ -132,231 +223,745 @@ public static class WorldHasher
                 {
                     var lo = _buf[off] ^ leaf.Mask0;
                     var hi = _buf[off + 1] ^ leaf.Mask1;
-                    var mapped = mapEntity(new Entity(lo | ((ulong)hi << 32)));
-                    _buf[off] = (uint)(mapped.Raw & 0xFFFF_FFFFUL) ^ leaf.Mask0;
-                    _buf[off + 1] = (uint)(mapped.Raw >> 32) ^ leaf.Mask1;
+                    var idx = scratch.LookupEntity(new Entity(lo | ((ulong)hi << 32)));
+                    if (forResource)
+                    {
+                        var mapped = idx >= 0 ? new Entity((ulong)(uint)cls![idx]) : Entity.None;
+                        _buf[off] = (uint)(mapped.Raw & 0xFFFF_FFFFUL) ^ leaf.Mask0;
+                        _buf[off + 1] = (uint)(mapped.Raw >> 32) ^ leaf.Mask1;
+                    }
+                    else
+                    {
+                        scratch.AddTarget(idx);
+                        _buf[off] = leaf.Mask0;
+                        _buf[off + 1] = leaf.Mask1;
+                    }
                 }
                 else
                 {
                     var handle = _buf[off] ^ leaf.Mask0;
-                    if (handle == 0u)
-                    {
-                        refs.Add(string.Empty);
-                    }
-                    else if (assetRefResolver is not null)
-                    {
-                        refs.Add(assetRefResolver(handle) ?? string.Empty);
-                    }
-                    else
-                    {
-                        throw new InvalidOperationException(
-                            $"WorldHasher encountered non-zero Asset handle {handle} without an assetRefResolver.");
-                    }
+                    refs.Add(ResolveAssetHandle(handle, store, resolver));
                     _buf[off] = leaf.Mask0;
                 }
             }
-            for (var i = 0; i < refs.Count; i++) WriteText(refs[i]);
-            refs.Clear();
+            if (refs.Count > 0)
+            {
+                for (var i = 0; i < refs.Count; i++) WriteText(refs[i]);
+                refs.Clear();
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static string ResolveAssetHandle(uint handle, AssetStore? store, Func<uint, string>? resolver)
+        {
+            if (handle == 0u) return string.Empty;
+            if (resolver is not null) return resolver(handle) ?? string.Empty;
+            if (store is not null) return store.ResolveCanonicalForHash(handle) ?? string.Empty;
+            throw new InvalidOperationException(
+                $"WorldHasher encountered non-zero Asset handle {handle} without an assetRefResolver.");
+        }
+    }
+
+    private sealed class HashScratch
+    {
+        public (uint Link, int Rank)[] WalkStack = new (uint, int)[64];
+
+        public Entity[] Entities = [];
+        public int[] Ranks = [];
+        public int EntityCount;
+
+        public int[] EntityToIdx = [];
+        public ulong[] EntityRaw = [];
+        public int[] EntityMark = [];
+        public int EntityMapStamp;
+        public int EntityMapLen;
+
+        public int[] ArchStamp = [];
+        public int[] ArchSlotOffset = [];
+        public int[] ArchSlotCount = [];
+        public (int CovIdx, int ArchSlot)[] ArchSlots = [];
+        public int ArchSlotsLen;
+        public int CurrentArchStamp;
+
+        public readonly WordWriter RecordWriter = new();
+        public readonly WordWriter HashWriter = new();
+        public int[] RecordOffsets = new int[1];
+        public int[] TargetOffsets = new int[1];
+        public int[] TargetData = [];
+        public int TargetDataLen;
+
+        public int[] Order = [];
+        public int[] Pos = [];
+        public int[] Cls = [];
+        public int[] Size = [];
+        public int[] Mark = [];
+        public int[] ClassMark = [];
+        public int[] ClassHead = [];
+        public int[] ClassTail = [];
+        public int[] NodeNext = [];
+        public int[] TouchedClasses = [];
+        public int[] SplitNodes = [];
+        public int[] ChangedA = [];
+        public int[] ChangedB = [];
+        public int[] SigOffset = [];
+        public int[] SigLength = [];
+        public long[] SigBuf = [];
+        public int Wave;
+
+        public int[] NbrOffsets = new int[1];
+        public int[] NbrCursor = [];
+        public int[] NbrData = [];
+        public int[] IncOffsets = new int[1];
+        public int[] IncCursor = [];
+        public int[] IncFrom = [];
+        public int[] IncLeaf = [];
+
+        public void ReleaseReferences()
+        {
+            RecordWriter.ClearRefs();
+            HashWriter.ClearRefs();
+        }
+
+        public void PrepareEntityMap(int nextEntityIndex)
+        {
+            EntityMapLen = nextEntityIndex;
+            if (nextEntityIndex > EntityToIdx.Length)
+            {
+                var next = NextCap(EntityToIdx.Length, nextEntityIndex);
+                EntityToIdx = new int[next];
+                EntityRaw = new ulong[next];
+                EntityMark = new int[next];
+            }
+            if (EntityMapStamp == int.MaxValue)
+            {
+                Array.Clear(EntityMark, 0, EntityMark.Length);
+                EntityMapStamp = 0;
+            }
+            EntityMapStamp++;
+        }
+
+        public void PrepareArchetypeTable(int archetypeCount)
+        {
+            ArchSlotsLen = 0;
+            if (archetypeCount > ArchStamp.Length)
+            {
+                var next = NextCap(ArchStamp.Length, archetypeCount);
+                ArchStamp = new int[next];
+                ArchSlotOffset = new int[next];
+                ArchSlotCount = new int[next];
+            }
+            if (CurrentArchStamp == int.MaxValue)
+            {
+                Array.Clear(ArchStamp, 0, ArchStamp.Length);
+                CurrentArchStamp = 0;
+            }
+            CurrentArchStamp++;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void AddArchSlot(int covIdx, int archSlot)
+        {
+            if (ArchSlotsLen >= ArchSlots.Length)
+            {
+                Array.Resize(ref ArchSlots, NextCap(ArchSlots.Length, ArchSlotsLen + 1));
+            }
+            ArchSlots[ArchSlotsLen++] = (covIdx, archSlot);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void AddCovered(Entity e, int rank)
+        {
+            var i = EntityCount;
+            if (i >= Entities.Length)
+            {
+                var next = NextCap(Entities.Length, i + 1);
+                Array.Resize(ref Entities, next);
+                Array.Resize(ref Ranks, next);
+            }
+            Entities[i] = e;
+            Ranks[i] = rank;
+            EntityCount = i + 1;
+
+            var idx = e.Index;
+            if (idx >= (uint)EntityToIdx.Length)
+            {
+                var next = NextCap(EntityToIdx.Length, (int)idx + 1);
+                Array.Resize(ref EntityToIdx, next);
+                Array.Resize(ref EntityRaw, next);
+                Array.Resize(ref EntityMark, next);
+            }
+            if ((int)idx >= EntityMapLen) EntityMapLen = (int)idx + 1;
+            EntityToIdx[idx] = i;
+            EntityRaw[idx] = e.Raw;
+            EntityMark[idx] = EntityMapStamp;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int LookupEntity(Entity e)
+        {
+            var idx = e.Index;
+            if (idx < (uint)EntityMapLen && EntityMark[idx] == EntityMapStamp && EntityRaw[idx] == e.Raw)
+            {
+                return EntityToIdx[idx];
+            }
+            return -1;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void AddTarget(int targetIdx)
+        {
+            if (TargetDataLen >= TargetData.Length)
+            {
+                Array.Resize(ref TargetData, NextCap(TargetData.Length, TargetDataLen + 1));
+            }
+            TargetData[TargetDataLen++] = targetIdx;
+        }
+
+        public void EnsureNodeCapacity(int n)
+        {
+            var nPlus1 = n + 1;
+            if (nPlus1 > RecordOffsets.Length)
+            {
+                var next = NextCap(RecordOffsets.Length, nPlus1);
+                RecordOffsets = new int[next];
+                TargetOffsets = new int[next];
+                NbrOffsets = new int[next];
+                IncOffsets = new int[next];
+            }
+            if (n > Order.Length)
+            {
+                var next = NextCap(Order.Length, n);
+                Order = new int[next];
+                Pos = new int[next];
+                Cls = new int[next];
+                Size = new int[next];
+                Mark = new int[next];
+                ClassMark = new int[next];
+                ClassHead = new int[next];
+                ClassTail = new int[next];
+                NodeNext = new int[next];
+                TouchedClasses = new int[next];
+                SplitNodes = new int[next];
+                ChangedA = new int[next];
+                ChangedB = new int[next];
+                SigOffset = new int[next];
+                SigLength = new int[next];
+                NbrCursor = new int[next];
+                IncCursor = new int[next];
+            }
+        }
+
+        public void EnsureEdgeCapacity(int nbrTotal, int incTotal)
+        {
+            if (nbrTotal > NbrData.Length)
+            {
+                NbrData = new int[NextCap(NbrData.Length, nbrTotal)];
+            }
+            if (incTotal > IncFrom.Length)
+            {
+                var next = NextCap(IncFrom.Length, incTotal);
+                IncFrom = new int[next];
+                IncLeaf = new int[next];
+            }
+        }
+
+        public long[] EnsureSigCapacity(int needed)
+        {
+            Array.Resize(ref SigBuf, NextCap(SigBuf.Length, needed));
+            return SigBuf;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int NextCap(int current, int needed)
+        {
+            var next = current == 0 ? 16 : current * 2;
+            return next < needed ? needed : next;
+        }
+    }
+
+    private readonly struct RecordNodeComparer(uint[] recBuf, int[] recOffsets) : IComparer<int>
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Compare(int a, int b)
+        {
+            var aOff = recOffsets[a];
+            var aLen = recOffsets[a + 1] - aOff;
+            var bOff = recOffsets[b];
+            var bLen = recOffsets[b + 1] - bOff;
+            var min = aLen < bLen ? aLen : bLen;
+            if (min == 0) return aLen - bLen;
+            ref var aRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(recBuf), aOff);
+            ref var bRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(recBuf), bOff);
+            for (var i = 0; i < min; i++)
+            {
+                var va = Unsafe.Add(ref aRef, i);
+                var vb = Unsafe.Add(ref bRef, i);
+                if (va != vb) return va < vb ? -1 : 1;
+            }
+            return aLen - bLen;
+        }
+    }
+
+    private readonly struct SigNodeComparer(long[] sigBuf, int[] sigOffset, int[] sigLength) : IComparer<int>
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public int Compare(int a, int b)
+        {
+            var aLen = sigLength[a];
+            var bLen = sigLength[b];
+            var min = aLen < bLen ? aLen : bLen;
+            if (min == 0) return aLen - bLen;
+            ref var aRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(sigBuf), sigOffset[a]);
+            ref var bRef = ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(sigBuf), sigOffset[b]);
+            for (var i = 0; i < min; i++)
+            {
+                var va = Unsafe.Add(ref aRef, i);
+                var vb = Unsafe.Add(ref bRef, i);
+                if (va != vb) return va < vb ? -1 : 1;
+            }
+            return aLen - bLen;
         }
     }
 
     internal static (List<Entity> Entities, List<int> Ranks) CollectCovered(World world)
     {
-        var entities = new List<Entity>();
-        var ranks = new List<int>();
-        var stack = new Stack<(IReadOnlyList<Entity> Siblings, int Index)>();
-        stack.Push((world.Roots(), 0));
-        while (stack.Count > 0)
+        var scratch = _scratch;
+        _scratch = null;
+        scratch ??= new HashScratch();
+        try
         {
-            var (siblings, rank) = stack.Pop();
-            if (rank >= siblings.Count) continue;
-            stack.Push((siblings, rank + 1));
-            var e = siblings[rank];
-            entities.Add(e);
-            ranks.Add(rank);
-            if (world.TryLocate(e, out var arch, out _, out _) && !arch.HasSceneInstance)
+            CollectCoveredInto(world, scratch);
+            var n = scratch.EntityCount;
+            var entities = new List<Entity>(n);
+            var ranks = new List<int>(n);
+            for (var i = 0; i < n; i++)
             {
-                var children = world.Children(e);
-                if (children.Count > 0) stack.Push((children, 0));
+                entities.Add(scratch.Entities[i]);
+                ranks.Add(scratch.Ranks[i]);
+            }
+            return (entities, ranks);
+        }
+        finally
+        {
+            _scratch = scratch;
+        }
+    }
+
+    private static void CollectCoveredInto(World world, HashScratch scratch)
+    {
+        scratch.EntityCount = 0;
+        scratch.PrepareEntityMap((int)world.NextEntityIndex);
+
+        var firstRoot = world.FirstRootLink;
+        if (firstRoot == 0) return;
+
+        var stack = scratch.WalkStack;
+        var sp = 0;
+        stack[sp++] = (firstRoot, 0);
+        while (sp > 0)
+        {
+            var (link, rank) = stack[--sp];
+            var idx = link - 1;
+            var next = world.NextSiblingLink(idx);
+            if (next != 0)
+            {
+                if (sp >= stack.Length)
+                {
+                    Array.Resize(ref stack, stack.Length * 2);
+                    scratch.WalkStack = stack;
+                }
+                stack[sp++] = (next, rank + 1);
+            }
+            var alive = world.TryGetLocationByIndex(idx, out var gen, out var arch, out _, out _);
+            scratch.AddCovered(Entity.FromParts(idx, gen), rank);
+            if (alive && !arch!.HasSceneInstance)
+            {
+                var firstChild = world.FirstChildLink(idx);
+                if (firstChild != 0)
+                {
+                    if (sp >= stack.Length)
+                    {
+                        Array.Resize(ref stack, stack.Length * 2);
+                        scratch.WalkStack = stack;
+                    }
+                    stack[sp++] = (firstChild, 0);
+                }
             }
         }
-        return (entities, ranks);
     }
 
-    private static int CompareU32(uint[] a, uint[] b)
+    private static void CanonicalOrder(HashScratch scratch)
     {
-        var n = Math.Min(a.Length, b.Length);
-        for (var i = 0; i < n; i++)
-        {
-            if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
-        }
-        return a.Length.CompareTo(b.Length);
-    }
+        var n = scratch.EntityCount;
+        if (n == 0) return;
 
-    private static int CompareI64(long[] a, long[] b)
-    {
-        var n = Math.Min(a.Length, b.Length);
-        for (var i = 0; i < n; i++)
-        {
-            if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
-        }
-        return a.Length.CompareTo(b.Length);
-    }
+        var recBuf = scratch.RecordWriter.Buffer;
+        var recOffsets = scratch.RecordOffsets;
+        var targetOffsets = scratch.TargetOffsets;
+        var targetData = scratch.TargetData;
 
-    private static (int[] Order, int[] Position) CanonicalOrder(uint[][] records, int[][] targets)
-    {
-        var n = records.Length;
-        var order = new int[n];
+        var order = scratch.Order;
+        var pos = scratch.Pos;
+        var cls = scratch.Cls;
+        var size = scratch.Size;
+
         for (var i = 0; i < n; i++) order[i] = i;
-        Array.Sort(order, (a, b) => CompareU32(records[a], records[b]));
+        if (n > 1)
+        {
+            order.AsSpan(0, n).Sort(new RecordNodeComparer(recBuf, recOffsets));
+        }
 
-        var cls = new int[n];
-        var size = new int[n];
+        Array.Clear(size, 0, n);
+        var hasDuplicate = false;
+        var prevNode = 0;
+        var prevOff = 0;
+        var prevLen = 0;
         for (var p = 0; p < n; p++)
         {
             var i = order[p];
-            var same = p > 0 && CompareU32(records[order[p - 1]], records[i]) == 0;
-            var c = same ? cls[order[p - 1]] : p;
+            var curOff = recOffsets[i];
+            var curLen = recOffsets[i + 1] - curOff;
+            var same = p > 0 && recBuf.AsSpan(prevOff, prevLen).SequenceEqual(recBuf.AsSpan(curOff, curLen));
+            if (same) hasDuplicate = true;
+            var c = same ? cls[prevNode] : p;
             cls[i] = c;
             size[c]++;
+            pos[i] = p;
+            prevNode = i;
+            prevOff = curOff;
+            prevLen = curLen;
         }
+        if (!hasDuplicate) return;
 
         long maxLeaves = 1;
-        for (var i = 0; i < n; i++)
-        {
-            if (targets[i].Length > maxLeaves) maxLeaves = targets[i].Length;
-        }
+        var nbrCursor = scratch.NbrCursor;
+        var incCursor = scratch.IncCursor;
+        Array.Clear(nbrCursor, 0, n);
+        Array.Clear(incCursor, 0, n);
 
-        var incoming = new List<int>[n];
-        var neighbors = new List<int>[n];
+        // Pass 1: count CSR degrees and maxLeaves.
         for (var i = 0; i < n; i++)
         {
-            incoming[i] = [];
-            neighbors[i] = [];
-        }
-        for (var i = 0; i < n; i++)
-        {
-            var to = targets[i];
-            for (var leaf = 0; leaf < to.Length; leaf++)
+            var tStart = targetOffsets[i];
+            var tEnd = targetOffsets[i + 1];
+            var tLen = tEnd - tStart;
+            if (tLen > maxLeaves) maxLeaves = tLen;
+            for (var k = tStart; k < tEnd; k++)
             {
-                var t = to[leaf];
+                var t = targetData[k];
                 if (t < 0) continue;
-                neighbors[i].Add(t);
-                incoming[t].Add(i);
-                incoming[t].Add(leaf);
-                neighbors[t].Add(i);
+                nbrCursor[i]++;
+                nbrCursor[t]++;
+                incCursor[t]++;
             }
         }
 
-        long[] Signature(int i)
+        var nbrOffsets = scratch.NbrOffsets;
+        var incOffsets = scratch.IncOffsets;
+        var nbSum = 0;
+        var incSum = 0;
+        for (var i = 0; i < n; i++)
         {
-            var to = targets[i];
-            var inc = incoming[i];
-            var incCount = inc.Count / 2;
-            var sig = new long[to.Length + incCount];
-            for (var k = 0; k < to.Length; k++) sig[k] = to[k] < 0 ? -1L : cls[to[k]];
-            for (var k = 0; k < incCount; k++)
+            nbrOffsets[i] = nbSum;
+            var nbDeg = nbrCursor[i];
+            nbrCursor[i] = nbSum;
+            nbSum += nbDeg;
+
+            incOffsets[i] = incSum;
+            var incDeg = incCursor[i];
+            incCursor[i] = incSum;
+            incSum += incDeg;
+        }
+        nbrOffsets[n] = nbSum;
+        incOffsets[n] = incSum;
+
+        scratch.EnsureEdgeCapacity(nbSum, incSum);
+        var nbrData = scratch.NbrData;
+        var incFrom = scratch.IncFrom;
+        var incLeaf = scratch.IncLeaf;
+
+        // Pass 2: fill CSR adjacency in exact insertion order.
+        for (var i = 0; i < n; i++)
+        {
+            var tStart = targetOffsets[i];
+            var tEnd = targetOffsets[i + 1];
+            for (var k = tStart; k < tEnd; k++)
             {
-                sig[to.Length + k] = cls[inc[k * 2]] * maxLeaves + inc[k * 2 + 1];
+                var t = targetData[k];
+                if (t < 0) continue;
+                nbrData[nbrCursor[i]++] = t;
+                var ic = incCursor[t]++;
+                incFrom[ic] = i;
+                incLeaf[ic] = k - tStart;
+                nbrData[nbrCursor[t]++] = i;
             }
-            if (incCount > 1) Array.Sort(sig, to.Length, incCount);
-            return sig;
         }
 
-        var mark = new int[n];
-        Array.Fill(mark, -1);
-        var wave = 0;
-        var pos = new int[n];
-        void Place(int i, int p)
-        {
-            order[p] = i;
-            pos[i] = p;
-        }
-        for (var p = 0; p < n; p++) Place(order[p], p);
+        var mark = scratch.Mark;
+        var classMark = scratch.ClassMark;
+        var classHead = scratch.ClassHead;
+        var classTail = scratch.ClassTail;
+        var nodeNext = scratch.NodeNext;
+        var touchedClasses = scratch.TouchedClasses;
+        var splitNodes = scratch.SplitNodes;
+        var changed = scratch.ChangedA;
+        var nextChanged = scratch.ChangedB;
+        var sigOffset = scratch.SigOffset;
+        var sigLength = scratch.SigLength;
+        var sigBuf = scratch.SigBuf;
+        var wave = scratch.Wave;
 
-        void Split(int s, List<int> touched, List<int> changed)
+        void Refine(int changedCount)
         {
-            var tail = s + size[s];
-            foreach (var y in touched)
+            while (changedCount > 0)
             {
-                tail--;
-                Place(order[tail], pos[y]);
-                Place(y, tail);
-            }
-            var sigs = new Dictionary<int, long[]>(touched.Count);
-            foreach (var i in touched) sigs[i] = Signature(i);
-            touched.Sort((a, b) => CompareI64(sigs[a], sigs[b]));
-
-            var start = s;
-            for (var k = 0; k < touched.Count; k++)
-            {
-                var i = touched[k];
-                var p = tail + k;
-                Place(i, p);
-                if (p > s && (k == 0 || CompareI64(sigs[touched[k - 1]], sigs[i]) != 0)) start = p;
-                size[start] = start == p ? 1 : size[start] + 1;
-                if (start != s)
+                if (wave == int.MaxValue)
                 {
-                    cls[i] = start;
-                    changed.Add(i);
+                    Array.Clear(mark, 0, mark.Length);
+                    Array.Clear(classMark, 0, classMark.Length);
+                    wave = 0;
                 }
-            }
-            if (tail > s) size[s] = tail - s;
-        }
-
-        void Refine(List<int> changed)
-        {
-            while (changed.Count > 0)
-            {
                 wave++;
-                var touched = new Dictionary<int, List<int>>();
-                foreach (var x in changed)
+
+                var touchedClassCount = 0;
+                for (var ci = 0; ci < changedCount; ci++)
                 {
-                    foreach (var y in neighbors[x])
+                    var x = changed[ci];
+                    var nbStart = nbrOffsets[x];
+                    var nbEnd = nbrOffsets[x + 1];
+                    for (var ni = nbStart; ni < nbEnd; ni++)
                     {
+                        var y = nbrData[ni];
                         if (mark[y] == wave) continue;
-                        mark[y] = wave;
                         var s = cls[y];
-                        if (!touched.TryGetValue(s, out var list))
+                        if (size[s] <= 1) continue;
+                        mark[y] = wave;
+                        nodeNext[y] = -1;
+                        if (classMark[s] != wave)
                         {
-                            list = [];
-                            touched[s] = list;
+                            classMark[s] = wave;
+                            classHead[s] = y;
+                            classTail[s] = y;
+                            touchedClasses[touchedClassCount++] = s;
                         }
-                        list.Add(y);
+                        else
+                        {
+                            nodeNext[classTail[s]] = y;
+                            classTail[s] = y;
+                        }
                     }
                 }
-                changed = [];
-                var sortedClasses = touched.Keys.ToArray();
-                Array.Sort(sortedClasses);
-                foreach (var s in sortedClasses)
+
+                if (touchedClassCount > 1)
                 {
-                    if (size[s] > 1) Split(s, touched[s], changed);
+                    touchedClasses.AsSpan(0, touchedClassCount).Sort();
                 }
+
+                var nextChangedCount = 0;
+                for (var ti = 0; ti < touchedClassCount; ti++)
+                {
+                    var s = touchedClasses[ti];
+                    var sSize = size[s];
+                    if (sSize <= 1) continue;
+
+                    var head = classHead[s];
+                    if (nodeNext[head] < 0)
+                    {
+                        // Fast path: unique touched node in class s splits cleanly to tail.
+                        var tail = s + sSize - 1;
+                        var displaced = order[tail];
+                        var py = pos[head];
+                        order[py] = displaced;
+                        pos[displaced] = py;
+                        order[tail] = head;
+                        pos[head] = tail;
+                        size[s] = tail - s;
+                        size[tail] = 1;
+                        cls[head] = tail;
+                        nextChanged[nextChangedCount++] = head;
+                        continue;
+                    }
+
+                    var splitTail = s + sSize;
+                    var touchedCount = 0;
+                    for (var y = head; y >= 0; y = nodeNext[y])
+                    {
+                        splitNodes[touchedCount++] = y;
+                        splitTail--;
+                        var displaced = order[splitTail];
+                        var py = pos[y];
+                        order[py] = displaced;
+                        pos[displaced] = py;
+                        order[splitTail] = y;
+                        pos[y] = splitTail;
+                    }
+
+                    var sigPos = 0;
+                    for (var k = 0; k < touchedCount; k++)
+                    {
+                        var i = splitNodes[k];
+                        var tStart = targetOffsets[i];
+                        var tLen = targetOffsets[i + 1] - tStart;
+                        var incStart = incOffsets[i];
+                        var incLen = incOffsets[i + 1] - incStart;
+                        var totalLen = tLen + incLen;
+                        if (sigPos + totalLen > sigBuf.Length)
+                        {
+                            sigBuf = scratch.EnsureSigCapacity(sigPos + totalLen);
+                        }
+                        sigOffset[i] = sigPos;
+                        sigLength[i] = totalLen;
+                        for (var j = 0; j < tLen; j++)
+                        {
+                            var t = targetData[tStart + j];
+                            sigBuf[sigPos + j] = t < 0 ? -1L : cls[t];
+                        }
+                        var incDst = sigPos + tLen;
+                        for (var j = 0; j < incLen; j++)
+                        {
+                            sigBuf[incDst + j] = cls[incFrom[incStart + j]] * maxLeaves + incLeaf[incStart + j];
+                        }
+                        if (incLen > 1)
+                        {
+                            sigBuf.AsSpan(incDst, incLen).Sort();
+                        }
+                        sigPos += totalLen;
+                    }
+
+                    splitNodes.AsSpan(0, touchedCount).Sort(new SigNodeComparer(sigBuf, sigOffset, sigLength));
+
+                    var start = s;
+                    var pSigOff = 0;
+                    var pSigLen = 0;
+                    for (var k = 0; k < touchedCount; k++)
+                    {
+                        var i = splitNodes[k];
+                        var p = splitTail + k;
+                        order[p] = i;
+                        pos[i] = p;
+                        var cSigOff = sigOffset[i];
+                        var cSigLen = sigLength[i];
+                        if (p > s && (k == 0 || !sigBuf.AsSpan(pSigOff, pSigLen).SequenceEqual(sigBuf.AsSpan(cSigOff, cSigLen))))
+                        {
+                            start = p;
+                        }
+                        size[start] = start == p ? 1 : size[start] + 1;
+                        if (start != s)
+                        {
+                            cls[i] = start;
+                            nextChanged[nextChangedCount++] = i;
+                        }
+                        pSigOff = cSigOff;
+                        pSigLen = cSigLen;
+                    }
+                    if (splitTail > s) size[s] = splitTail - s;
+                }
+
+                (changed, nextChanged) = (nextChanged, changed);
+                changedCount = nextChangedCount;
             }
         }
 
-        var initial = new List<int>(n);
-        for (var i = 0; i < n; i++) initial.Add(i);
-        Refine(initial);
+        for (var i = 0; i < n; i++) changed[i] = i;
+        Refine(n);
 
         for (var s = 0; s < n;)
         {
-            if (size[s] == 1)
+            var sSize = size[s];
+            if (sSize == 1)
             {
                 s++;
                 continue;
             }
-            var end = s + size[s] - 1;
+            var end = s + sSize - 1;
             var x = order[s];
-            Place(order[end], s);
-            Place(x, end);
+            var moved = order[end];
+            order[s] = moved;
+            pos[moved] = s;
+            order[end] = x;
+            pos[x] = end;
             size[s] = end - s;
             size[end] = 1;
             cls[x] = end;
-            Refine([x]);
+            changed[0] = x;
+            Refine(1);
         }
 
-        return (order, cls);
+        scratch.Wave = wave;
+    }
+
+    private static void ComputeCore(
+        World world,
+        CachedCoverage cached,
+        AssetStore? store,
+        Func<uint, string>? resolver,
+        HashScratch scratch)
+    {
+        CollectCoveredInto(world, scratch);
+        var n = scratch.EntityCount;
+        scratch.EnsureNodeCapacity(n);
+        scratch.PrepareArchetypeTable(world.Archetypes.Count);
+
+        var writer = scratch.RecordWriter;
+        writer.Reset();
+        scratch.TargetDataLen = 0;
+
+        var covComps = cached.Components;
+        var entities = scratch.Entities;
+        var ranks = scratch.Ranks;
+        var recOffsets = scratch.RecordOffsets;
+        var targetOffsets = scratch.TargetOffsets;
+        var archStampArr = scratch.ArchStamp;
+        var archSlotOff = scratch.ArchSlotOffset;
+        var archSlotCnt = scratch.ArchSlotCount;
+        var archStamp = scratch.CurrentArchStamp;
+
+        recOffsets[0] = 0;
+        targetOffsets[0] = 0;
+
+        for (var i = 0; i < n; i++)
+        {
+            var e = entities[i];
+            if (!world.TryGetLocationByIndex(e.Index, out _, out var arch, out var chunk, out var row))
+            {
+                throw new InvalidOperationException($"Entity {e} is not alive.");
+            }
+            var archId = arch!.Id;
+            if (archStampArr[archId] != archStamp)
+            {
+                archStampArr[archId] = archStamp;
+                var start = scratch.ArchSlotsLen;
+                var cnt = 0;
+                for (var ci = 0; ci < covComps.Length; ci++)
+                {
+                    if (arch.TryGetSlot(covComps[ci], out var slot))
+                    {
+                        scratch.AddArchSlot(ci, slot);
+                        cnt++;
+                    }
+                }
+                archSlotOff[archId] = start;
+                archSlotCnt[archId] = cnt;
+            }
+
+            var slotStart = archSlotOff[archId];
+            var slotCount = archSlotCnt[archId];
+            var archSlots = scratch.ArchSlots;
+
+            writer.WriteU32((uint)slotCount);
+            for (var k = 0; k < slotCount; k++)
+            {
+                var (ci, slot) = archSlots[slotStart + k];
+                writer.WriteU32((uint)ci);
+                writer.WriteComponentForRecord(covComps[ci], chunk!, slot, row, scratch, store, resolver);
+            }
+            writer.WriteU32((uint)ranks[i]);
+
+            recOffsets[i + 1] = writer.Length;
+            targetOffsets[i + 1] = scratch.TargetDataLen;
+        }
+
+        CanonicalOrder(scratch);
     }
 
     internal sealed record CanonicalSnapshot(
@@ -371,54 +976,65 @@ public static class WorldHasher
 
     internal static CanonicalSnapshot ComputeCanonical(World world, Func<uint, string>? assetRefResolver = null)
     {
-        var resolver = assetRefResolver;
-        if (resolver is null && AssetStore.Of(world) is { } store)
-            resolver = store.ResolveCanonicalForHash;
+        ArgumentNullException.ThrowIfNull(world);
+        var cached = GetCachedCoverage(world.Registry);
+        var store = assetRefResolver is null && cached.HasAssetStore
+            ? world.GetObjectResource<AssetStore>(AssetStore.Resource)
+            : null;
+        var resolver = assetRefResolver ?? (store is not null ? store.ResolveCanonicalForHash : null);
 
-        var cov = GetCoverage(world.Registry);
-        var (entities, ranks) = CollectCovered(world);
-        var entityIndex = new Dictionary<Entity, int>(entities.Count);
-        for (var i = 0; i < entities.Count; i++) entityIndex[entities[i]] = i;
-
-        var writer = new WordWriter(resolver);
-        var records = new uint[entities.Count][];
-        var targets = new int[entities.Count][];
-
-        var ownIndices = new List<int>(cov.Components.Count);
-        var to = new List<int>();
-        Entity MapRef(Entity t)
+        var scratch = _scratch;
+        _scratch = null;
+        scratch ??= new HashScratch();
+        try
         {
-            to.Add(entityIndex.TryGetValue(t, out var idx) ? idx : -1);
-            return default;
-        }
+            ComputeCore(world, cached, store, assetRefResolver, scratch);
 
-        for (var i = 0; i < entities.Count; i++)
+            var n = scratch.EntityCount;
+            var entities = new List<Entity>(n);
+            var entityIndex = new Dictionary<Entity, int>(n);
+            var records = new uint[n][];
+            var targets = new int[n][];
+            var recBuf = scratch.RecordWriter.Buffer;
+            var recOff = scratch.RecordOffsets;
+            var tgtData = scratch.TargetData;
+            var tgtOff = scratch.TargetOffsets;
+
+            for (var i = 0; i < n; i++)
+            {
+                var e = scratch.Entities[i];
+                entities.Add(e);
+                entityIndex[e] = i;
+
+                var rStart = recOff[i];
+                var rLen = recOff[i + 1] - rStart;
+                var rec = new uint[rLen];
+                Array.Copy(recBuf, rStart, rec, 0, rLen);
+                records[i] = rec;
+
+                var tStart = tgtOff[i];
+                var tLen = tgtOff[i + 1] - tStart;
+                if (tLen == 0)
+                {
+                    targets[i] = [];
+                }
+                else
+                {
+                    var tgt = new int[tLen];
+                    Array.Copy(tgtData, tStart, tgt, 0, tLen);
+                    targets[i] = tgt;
+                }
+            }
+
+            var order = n == 0 ? [] : scratch.Order.AsSpan(0, n).ToArray();
+            var position = n == 0 ? [] : scratch.Cls.AsSpan(0, n).ToArray();
+            return new CanonicalSnapshot(cached.Coverage, entities, entityIndex, records, targets, order, position, resolver);
+        }
+        finally
         {
-            var e = entities[i];
-            var (arch, chunk, row) = world.LocateOrThrow(e);
-            ownIndices.Clear();
-            for (var ci = 0; ci < cov.Components.Count; ci++)
-            {
-                if (arch.Has(cov.Components[ci])) ownIndices.Add(ci);
-            }
-            to.Clear();
-
-            var from = writer.Length;
-            writer.WriteU32((uint)ownIndices.Count);
-            for (var oi = 0; oi < ownIndices.Count; oi++)
-            {
-                var ci = ownIndices[oi];
-                var c = cov.Components[ci];
-                writer.WriteU32((uint)ci);
-                writer.WriteComponentFromSlot(c, chunk, arch.GetSlot(c), row, MapRef);
-            }
-            writer.WriteU32((uint)ranks[i]);
-            records[i] = writer.CopySince(from);
-            targets[i] = to.Count == 0 ? [] : [.. to];
+            scratch.ReleaseReferences();
+            _scratch = scratch;
         }
-
-        var (order, position) = CanonicalOrder(records, targets);
-        return new CanonicalSnapshot(cov, entities, entityIndex, records, targets, order, position, resolver);
     }
 
     /// <summary>
@@ -429,50 +1045,79 @@ public static class WorldHasher
     public static WorldHashResult Compute(World world, Func<uint, string>? assetRefResolver = null)
     {
         ArgumentNullException.ThrowIfNull(world);
-        var snap = ComputeCanonical(world, assetRefResolver);
-        var cov = snap.Coverage;
-        var entities = snap.Entities;
-        var entityIndex = snap.EntityIndex;
-        var records = snap.Records;
-        var targets = snap.Targets;
-        var order = snap.Order;
-        var position = snap.Position;
-        var writer = new WordWriter(snap.Resolver);
-        uint RankOf(int t) => t < 0 ? unchecked((uint)Entity.None.Raw) : (uint)position[t];
-        Entity ResourceEntityRank(Entity e) =>
-            entityIndex.TryGetValue(e, out var idx) ? new Entity((ulong)position[idx]) : Entity.None;
+        var cached = GetCachedCoverage(world.Registry);
+        var store = assetRefResolver is null && cached.HasAssetStore
+            ? world.GetObjectResource<AssetStore>(AssetStore.Resource)
+            : null;
 
-        var hasher = Fnv1a.CreateHasher64();
-        void Feed(ReadOnlySpan<uint> words) => hasher.Update(MemoryMarshal.AsBytes(words));
-
-        var hdrFrom = writer.Length;
-        writer.WriteU32((uint)cov.Components.Count);
-        foreach (var c in cov.Components)
+        var scratch = _scratch;
+        _scratch = null;
+        scratch ??= new HashScratch();
+        try
         {
-            writer.WriteText(c.Id);
-            writer.WriteU32((uint)c.Version);
-        }
-        writer.WriteU32((uint)entities.Count);
-        Feed(writer.SpanSince(hdrFrom));
+            ComputeCore(world, cached, store, assetRefResolver, scratch);
 
-        foreach (var i in order)
+            var n = scratch.EntityCount;
+            var covComps = cached.Components;
+            var covRes = cached.Resources;
+            var writer = scratch.HashWriter;
+            var hasher = Fnv1a.CreateHasher64();
+
+            writer.Reset();
+            writer.WriteU32((uint)covComps.Length);
+            for (var ci = 0; ci < covComps.Length; ci++)
+            {
+                var c = covComps[ci];
+                writer.WriteText(c.Id);
+                writer.WriteU32((uint)c.Version);
+            }
+            writer.WriteU32((uint)n);
+            hasher.Update(MemoryMarshal.AsBytes(writer.WrittenSpan));
+
+            var order = scratch.Order;
+            var cls = scratch.Cls;
+            var recBuf = scratch.RecordWriter.Buffer;
+            var recOff = scratch.RecordOffsets;
+            var tgtData = scratch.TargetData;
+            var tgtOff = scratch.TargetOffsets;
+            var noneRank = unchecked((uint)Entity.None.Raw);
+
+            for (var oi = 0; oi < n; oi++)
+            {
+                var i = order[oi];
+                var rStart = recOff[i];
+                hasher.Update(MemoryMarshal.AsBytes(recBuf.AsSpan(rStart, recOff[i + 1] - rStart)));
+                var tStart = tgtOff[i];
+                var tEnd = tgtOff[i + 1];
+                if (tStart < tEnd)
+                {
+                    writer.Reset();
+                    for (var k = tStart; k < tEnd; k++)
+                    {
+                        var t = tgtData[k];
+                        writer.WriteU32(t < 0 ? noneRank : (uint)cls[t]);
+                    }
+                    hasher.Update(MemoryMarshal.AsBytes(writer.WrittenSpan));
+                }
+            }
+
+            writer.Reset();
+            writer.WriteU32((uint)covRes.Length);
+            for (var ri = 0; ri < covRes.Length; ri++)
+            {
+                var r = covRes[ri];
+                writer.WriteText(r.Id);
+                writer.WriteU32((uint)r.Version);
+                writer.WriteResourceForHash(r, world, scratch, store, assetRefResolver);
+            }
+            hasher.Update(MemoryMarshal.AsBytes(writer.WrittenSpan));
+
+            return new WorldHashResult(hasher.Digest(), cached.Coverage.Uncovered);
+        }
+        finally
         {
-            Feed(records[i]);
-            var tFrom = writer.Length;
-            foreach (var t in targets[i]) writer.WriteU32(RankOf(t));
-            Feed(writer.SpanSince(tFrom));
+            scratch.ReleaseReferences();
+            _scratch = scratch;
         }
-
-        var resFrom = writer.Length;
-        writer.WriteU32((uint)cov.Resources.Count);
-        foreach (var r in cov.Resources)
-        {
-            writer.WriteText(r.Id);
-            writer.WriteU32((uint)r.Version);
-            writer.WriteResourceFromWorld(r, world, ResourceEntityRank);
-        }
-        Feed(writer.SpanSince(resFrom));
-
-        return new WorldHashResult(hasher.Digest(), cov.Uncovered);
     }
 }

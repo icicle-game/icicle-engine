@@ -52,7 +52,9 @@ public sealed record FieldSpec<T>(
     Action<FieldEdit<T>> OnEdit,
     bool HasDefault = false,
     T DefaultValue = default!,
-    string? Disabled = null);
+    string? Disabled = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public sealed record NumberFieldSpec(
     string Key,
@@ -61,7 +63,9 @@ public sealed record NumberFieldSpec(
     Action<FieldEdit<double>> OnEdit,
     NumberSpec? Number = null,
     double? DefaultValue = null,
-    string? Disabled = null);
+    string? Disabled = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public sealed record VectorLockSpec(bool On, Action OnToggle);
 
@@ -74,7 +78,9 @@ public sealed record VectorFieldSpec(
     double[]? DefaultValue = null,
     string? Disabled = null,
     VectorLockSpec? Lock = null,
-    IReadOnlyList<string>? Axes = null);
+    IReadOnlyList<string>? Axes = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public sealed record TextFieldSpec(
     string Key,
@@ -83,7 +89,9 @@ public sealed record TextFieldSpec(
     Action<FieldEdit<string>> OnEdit,
     string? Placeholder = null,
     string? DefaultValue = null,
-    string? Disabled = null);
+    string? Disabled = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public sealed record DropdownOption(string Value, string Label);
 
@@ -94,7 +102,9 @@ public sealed record DropdownFieldSpec(
     IReadOnlyList<DropdownOption> Options,
     Action<FieldEdit<string>> OnEdit,
     string? DefaultValue = null,
-    string? Disabled = null);
+    string? Disabled = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public sealed record ColorFieldSpec(
     string Key,
@@ -103,7 +113,9 @@ public sealed record ColorFieldSpec(
     Action<FieldEdit<UiColor>> OnEdit,
     ColorFormat Format = ColorFormat.Hex,
     UiColor? DefaultValue = null,
-    string? Disabled = null);
+    string? Disabled = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public sealed record SliderFieldSpec(
     string Key,
@@ -114,7 +126,9 @@ public sealed record SliderFieldSpec(
     Action<FieldEdit<double>> OnEdit,
     NumberSpec? Number = null,
     double? DefaultValue = null,
-    string? Disabled = null);
+    string? Disabled = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public sealed record AssetFieldSpec(
     string Key,
@@ -129,7 +143,9 @@ public sealed record AssetFieldSpec(
     Action<string>? OnPaste = null,
     string? DefaultValue = null,
     bool HasDefault = false,
-    string? Disabled = null);
+    string? Disabled = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public sealed record EntityFieldSpec(
     string Key,
@@ -139,7 +155,9 @@ public sealed record EntityFieldSpec(
     Action<FieldEdit<string?>> OnEdit,
     string? DefaultValue = null,
     bool HasDefault = false,
-    string? Disabled = null);
+    string? Disabled = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public sealed record FlagOption(string Label, long Mask);
 
@@ -150,7 +168,9 @@ public sealed record FlagsFieldSpec(
     IReadOnlyList<FlagOption> Options,
     Action<FieldEdit<long>> OnEdit,
     long? DefaultValue = null,
-    string? Disabled = null);
+    string? Disabled = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public readonly record struct CurvePoint(double Time, double Value);
 
@@ -160,14 +180,19 @@ public sealed record CurveFieldSpec(
     FieldValue<IReadOnlyList<CurvePoint>> Value,
     Action<FieldEdit<IReadOnlyList<CurvePoint>>> OnEdit,
     double Height = 48.0,
-    string? Disabled = null);
+    string? Disabled = null,
+    UiTooltip? LabelTooltip = null,
+    bool LabelVerbatim = false);
 
 public sealed record FieldsOptions(
     Action Rebuild,
     Func<UiSurface?> Surface,
     double LabelWidth = 100.0,
     Action<string>? Reverted = null,
-    Action<string, UiAnchorTarget, Action<UiColor>, UiColor>? OpenColorPicker = null);
+    Action<string, UiAnchorTarget, Action<UiColor>, UiColor>? OpenColorPicker = null,
+    double? LabelPercent = null,
+    double? MinLabelWidth = null,
+    double? MaxLabelWidth = null);
 
 /// <summary>
 /// Full suite of Inspector property field widgets (Bool/Checkbox/Toggle, Int, Float/Number, String/Text,
@@ -244,7 +269,7 @@ public sealed class EditorFields
         };
         return FieldRow(ctx, spec.Key, spec.Label, box, modified && !disabled,
             spec.DefaultValue is not null ? () => spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
-            spec.Disabled);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode Int(BuildContext ctx, NumberFieldSpec spec) =>
@@ -263,7 +288,7 @@ public sealed class EditorFields
         var control = BuildNumberCell(ctx, spec.Key, spec.Label, spec.Value, nspec, disabled, spec.Disabled, axisLabel: null, axisColor: null, spec.OnEdit);
         return FieldRow(ctx, spec.Key, spec.Label, control, modified && !disabled,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double>(FieldPhase.Set, _ => d)) : null,
-            spec.Disabled);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode Vec2(BuildContext ctx, VectorFieldSpec spec) => Vector(ctx, spec);
@@ -348,7 +373,7 @@ public sealed class EditorFields
         };
         return FieldRow(ctx, spec.Key, spec.Label, rowControl, modified && !disabled,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double[]>(FieldPhase.Set, _ => (double[])d.Clone())) : null,
-            spec.Disabled, labelExtra);
+            spec.Disabled, labelExtra, spec.LabelTooltip, spec.LabelVerbatim);
     }
 
     /// <summary>Edits a unit quaternion <c>[x, y, z, w]</c> via XYZ Euler angles in degrees.</summary>
@@ -359,7 +384,9 @@ public sealed class EditorFields
         FieldValue<double[]> value,
         Action<FieldEdit<double[]>> onEdit,
         double[]? defaultValue = null,
-        string? disabled = null)
+        string? disabled = null,
+        UiTooltip? labelTooltip = null,
+        bool labelVerbatim = false)
     {
         FieldValue<double>[] eulerVals;
         if (value.IsMixed || value.Value.Length < 4)
@@ -383,7 +410,9 @@ public sealed class EditorFields
             })),
             Number: new NumberSpec(Unit: "°"),
             DefaultValue: defEuler,
-            Disabled: disabled));
+            Disabled: disabled,
+            LabelTooltip: labelTooltip,
+            LabelVerbatim: labelVerbatim));
     }
 
     public UiNode Checkbox(BuildContext ctx, FieldSpec<bool> spec)
@@ -434,7 +463,7 @@ public sealed class EditorFields
         };
         return FieldRow(ctx, spec.Key, spec.Label, box, modified && !disabled,
             spec.HasDefault ? () => spec.OnEdit(new FieldEdit<bool>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
-            spec.Disabled);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode Toggle(BuildContext ctx, FieldSpec<bool> spec)
@@ -451,7 +480,7 @@ public sealed class EditorFields
             disabled ? new UiTooltip(spec.Label, Reason: spec.Disabled) : null));
         return FieldRow(ctx, spec.Key, spec.Label, sw, modified && !disabled,
             spec.HasDefault ? () => spec.OnEdit(new FieldEdit<bool>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
-            spec.Disabled);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode Dropdown(BuildContext ctx, DropdownFieldSpec spec)
@@ -553,7 +582,7 @@ public sealed class EditorFields
         };
         return FieldRow(ctx, spec.Key, spec.Label, trigger, modified && !disabled,
             spec.DefaultValue is not null ? () => spec.OnEdit(new FieldEdit<string>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
-            spec.Disabled);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode Slider(BuildContext ctx, SliderFieldSpec spec)
@@ -653,7 +682,7 @@ public sealed class EditorFields
         };
         return FieldRow(ctx, spec.Key, spec.Label, rowControl, modified && !disabled,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<double>(FieldPhase.Set, _ => d)) : null,
-            spec.Disabled);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode Color(BuildContext ctx, ColorFieldSpec spec)
@@ -766,7 +795,7 @@ public sealed class EditorFields
         };
         return FieldRow(ctx, spec.Key, spec.Label, control, modified && !disabled,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<UiColor>(FieldPhase.Set, _ => d)) : null,
-            spec.Disabled);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode Asset(BuildContext ctx, AssetFieldSpec spec)
@@ -888,7 +917,7 @@ public sealed class EditorFields
         };
         return FieldRow(ctx, spec.Key, spec.Label, btn, modified && !disabled,
             spec.HasDefault ? () => spec.OnEdit(new FieldEdit<string?>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
-            spec.Disabled);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode EntityRef(BuildContext ctx, EntityFieldSpec spec)
@@ -947,7 +976,7 @@ public sealed class EditorFields
         };
         return FieldRow(ctx, spec.Key, spec.Label, btn, modified && !disabled,
             spec.HasDefault ? () => spec.OnEdit(new FieldEdit<string?>(FieldPhase.Set, _ => spec.DefaultValue)) : null,
-            spec.Disabled);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode Flags(BuildContext ctx, FlagsFieldSpec spec)
@@ -998,7 +1027,7 @@ public sealed class EditorFields
         };
         return FieldRow(ctx, spec.Key, spec.Label, wrap, modified && !disabled,
             spec.DefaultValue is { } d ? () => spec.OnEdit(new FieldEdit<long>(FieldPhase.Set, _ => d)) : null,
-            spec.Disabled);
+            spec.Disabled, labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     public UiNode Curve(BuildContext ctx, CurveFieldSpec spec)
@@ -1041,7 +1070,8 @@ public sealed class EditorFields
                 Overflow = OverflowMode.Clip,
             },
         };
-        return FieldRow(ctx, spec.Key, spec.Label, canvas, modified: false, onReset: null, spec.Disabled);
+        return FieldRow(ctx, spec.Key, spec.Label, canvas, modified: false, onReset: null, spec.Disabled,
+            labelTooltip: spec.LabelTooltip, labelVerbatim: spec.LabelVerbatim);
     }
 
     /// <summary>Converts unit quaternion <c>[x, y, z, w]</c> to XYZ Euler angles in degrees.</summary>
@@ -1294,7 +1324,9 @@ public sealed class EditorFields
         bool modified,
         Action? onReset,
         string? disabledReason,
-        UiNode? labelExtra = null)
+        UiNode? labelExtra = null,
+        UiTooltip? labelTooltip = null,
+        bool labelVerbatim = false)
     {
         var t = ctx.Tokens;
         var labelKids = new List<UiNode>(2)
@@ -1302,7 +1334,7 @@ public sealed class EditorFields
             new()
             {
                 Key = "text",
-                Text = new UiText(label, EditorControls.TextStyleOf(modified ? t.Type.BodyStrong : t.Type.Body)),
+                Text = new UiText(label, EditorControls.TextStyleOf(modified ? t.Type.BodyStrong : t.Type.Body), Verbatim: labelVerbatim),
                 Style = new UiStyle
                 {
                     FlexGrow = 1,
@@ -1336,9 +1368,14 @@ public sealed class EditorFields
                 new UiNode
                 {
                     Key = "label",
+                    Tooltip = labelTooltip,
                     Style = new UiStyle
                     {
-                        Width = _options.LabelWidth,
+                        Width = _options.LabelPercent is { } pct
+                            ? DimensionValue.Percent(pct)
+                            : _options.LabelWidth,
+                        MinWidth = _options.LabelPercent.HasValue ? _options.MinLabelWidth : null,
+                        MaxWidth = _options.LabelPercent.HasValue ? _options.MaxLabelWidth : null,
                         FlexShrink = 0,
                         FlexDirection = FlexDirection.Row,
                         AlignItems = AlignItems.Center,

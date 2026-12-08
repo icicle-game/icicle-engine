@@ -92,7 +92,7 @@ public sealed class ParticleSimulator : IDisposable
     private const int ParticleBytes = 64;
     private const int EmitterCounterBytes = 64;
     public const int EmitterIndirectBytes = 64;
-    private const int EmitterConfigBytes = 640;
+    public const int EmitterConfigBytes = 656;
     private const int ForceFieldBytes = 64;
     private const int SubEmitterEventBytes = 48;
     public const int MaxForceFields = 64;
@@ -233,6 +233,7 @@ public sealed class ParticleSimulator : IDisposable
           color_curve_t: array<vec4f, 2>,
           color_curve_rgba: array<vec4f, 8>,
           extra_params: vec4f,
+          volumetric_params: vec4f,
         }
 
         fn pcg_hash(v: u32) -> u32 {
@@ -2004,6 +2005,11 @@ public sealed class ParticleSimulator : IDisposable
         outF32[o + 157] = em.Render.Ribbon?.UvMode == "tile" ? 1f : 0f;
         outF32[o + 158] = p.Elapsed;
         outF32[o + 159] = em.TopoDepth;
+
+        outF32[o + 160] = (float)em.Render.Density;
+        outF32[o + 161] = (float)em.Render.Anisotropy;
+        outF32[o + 162] = (float)em.Render.SelfShadow;
+        outF32[o + 163] = em.Render.Volumetric ? 1f : 0f;
     }
 
     private static uint ShapeIndex(string kind) => kind switch

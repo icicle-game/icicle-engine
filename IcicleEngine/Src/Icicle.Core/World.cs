@@ -1434,6 +1434,9 @@ public sealed unsafe class World : IHierarchy, IDisposable
         }
     }
 
+    internal uint FirstRootLink => _firstRoot;
+    internal uint NextEntityIndex => _nextIndex;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal uint FirstChildLink(uint entityIndex) => _locations[entityIndex].FirstChild;
 

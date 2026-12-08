@@ -168,14 +168,17 @@ fn probe_ray_dir(ray_idx: u32, ray_count: u32, grid_coord: vec3i) -> vec3f {
 import icicle_ddgi_common::{
   DdgiUniforms,
   ddgi_probe_is_active,
+  ddgi_cascade_origin,
+  ddgi_toroidal_slot,
   ddgi_slot_to_grid,
+  ddgi_atlas_uv,
   ddgi_select_cascade_ex,
-  ddgi_sample_cascade_ex,
   ddgi_probes,
 };
 import icicle_ddgi_sdf::{
   GlobalSdfUniforms,
   global_sdf_select_cascade,
+  sample_global_sdf,
   sample_global_sdf_cascade,
   trace_global_sdf_shadow,
 };
@@ -193,6 +196,23 @@ import icicle_instance_sdf::instance_sdf;
 @group(0) @binding(9) var<storage, read_write> rays: array<vec4f>;
 @group(0) @binding(10) var global_nearest: texture_3d<u32>;
 @group(0) @binding(11) var<storage, read> instances: array<Instance>;
+
+struct DdgiLight {
+  pos_range: vec4f,
+  dir_kind: vec4f,
+  color_inner: vec4f,
+  spot_outer: vec4f,
+}
+
+struct DdgiLightBuffer {
+  count: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
+  lights: array<DdgiLight>,
+}
+
+@group(0) @binding(13) var<storage, read> scene_lights: DdgiLightBuffer;
 
 const no_instance = 0u;
 
@@ -310,7 +330,7 @@ fn hit_surface(cascade: u32, p: vec3f, instance: u32) -> HitSurface {
 }
 
 const pi = 3.14159265359;
-""" + RayDirWesl + """
+""" + DdgiBinding.DdgiCageWesl + RayDirWesl + """
 @compute @workgroup_size(64) fn trace(@builtin(global_invocation_id) id: vec3u) {
   let rays_per_probe = ddgi.info.y;
   let probes_per_cascade = ddgi.grid_dims.w;
@@ -359,21 +379,69 @@ const pi = 3.14159265359;
   let surf = hit_surface(hit.cascade, hit_pos, hit.instance);
   let albedo = surf.albedo;
 
+  let shadow_origin = hit_pos + n_hit * (0.75 * voxel);
   let sun_dir = normalize(ddgi.sun_direction.xyz);
   let ndl = max(dot(n_hit, sun_dir), 0.0);
   var sun_vis = 0.0;
-  if (ndl > 0.0) {
+  if (ndl > 0.0 && any(ddgi.sun_color.rgb > vec3f(0.0))) {
     sun_vis = trace_global_sdf_shadow(
       global_sdf,
       sdf_sampler,
       sdf_cfg,
-      hit_pos + n_hit * (0.75 * voxel),
+      shadow_origin,
       sun_dir,
       max_dist,
       32u,
     );
   }
-  let direct = (ddgi.sun_color.rgb * ndl * sun_vis) / pi;
+  var direct = (ddgi.sun_color.rgb * ndl * sun_vis) / pi;
+
+  // Evaluate dynamic lights (extra directionals + all point & spot lights; primary sun is excluded by extraction).
+  let dyn_count = min(scene_lights.count, min(256u, arrayLength(&scene_lights.lights)));
+  for (var li = 0u; li < dyn_count; li++) {
+    let gl = scene_lights.lights[li];
+    let kind = u32(gl.dir_kind.w + 0.5);
+    var l_dir = gl.dir_kind.xyz;
+    var l_rad = gl.color_inner.rgb;
+    var l_max_t = max_dist;
+    if (kind != 0u) {
+      let to_light = gl.pos_range.xyz - hit_pos;
+      let dist_sq = dot(to_light, to_light);
+      let range = max(gl.pos_range.w, 1e-4);
+      if (dist_sq >= range * range) { continue; }
+      let dist = sqrt(dist_sq);
+      l_dir = to_light / max(dist, 1e-5);
+      let ratio = dist / range;
+      let ratio2 = ratio * ratio;
+      let win = max(0.0, 1.0 - ratio2 * ratio2);
+      var atten = (win * win) / (dist_sq + 0.01);
+      if (kind == 2u) {
+        let cos_theta = dot(-l_dir, gl.dir_kind.xyz);
+        let cos_outer = gl.spot_outer.x;
+        let cos_inner = max(gl.color_inner.w, cos_outer + 1e-4);
+        let cone = saturate((cos_theta - cos_outer) / (cos_inner - cos_outer));
+        if (cone <= 0.0) { continue; }
+        atten *= cone * cone;
+      }
+      l_rad *= atten;
+      l_max_t = max(dist - voxel, 0.0);
+    }
+    let l_ndl = dot(n_hit, l_dir);
+    if (l_ndl <= 0.0 || !any(l_rad > vec3f(0.0))) { continue; }
+    var l_vis = 1.0;
+    if (l_max_t > 0.0) {
+      l_vis = trace_global_sdf_shadow(
+        global_sdf,
+        sdf_sampler,
+        sdf_cfg,
+        shadow_origin,
+        l_dir,
+        l_max_t,
+        16u,
+      );
+    }
+    direct += (l_rad * l_ndl * l_vis) / pi;
+  }
 
   var indirect = vec3f(0.0);
   let bounce = ddgi.tuning.z;
@@ -384,6 +452,9 @@ const pi = 3.14159265359;
       prev_irradiance,
       prev_distance,
       ddgi_sampler,
+      sdf_cfg,
+      global_sdf,
+      sdf_sampler,
       prev_c,
       hit_pos,
       n_hit,
@@ -915,6 +986,8 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
     private readonly IGpuSampler _sdfSampler;
     private readonly IGpuSampler _ddgiSampler;
     private readonly IGpuBuffer _uniformBuffer;
+    private readonly GrowableBuffer _lightsBuffer;
+    private byte[]? _lastLightsRef;
     private GiPreset _preset;
     private GiPresetSpec _spec;
     private float[] _cascadeRadii;
@@ -993,7 +1066,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
             [
                 C(0, buf: uBuf), C(1, buf: uBuf), C(2, tex: t3f), C(3, tex: t3f), C(4, smp: filt),
                 C(5, tex: t2af), C(6, tex: t2af), C(7, smp: filt), C(8, buf: rBuf), C(9, buf: wBuf),
-                C(10, tex: t3u), C(11, buf: rBuf), C(12, buf: rBuf),
+                C(10, tex: t3u), C(11, buf: rBuf), C(12, buf: rBuf), C(13, buf: rBuf),
             ],
         });
         _updateLayout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
@@ -1076,6 +1149,10 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
             Size = DdgiBinding.UniformBytes,
             Usage = GpuBufferUsage.Uniform | GpuBufferUsage.CopyDst,
         });
+        _lightsBuffer = new GrowableBuffer(session, "icicle.ddgiLights", GpuBufferUsage.Storage | GpuBufferUsage.CopyDst);
+        _lightsBuffer.Grow((ulong)SceneLightingResources.EmptyLightsBuffer.Length);
+        device.Queue.WriteBuffer(_lightsBuffer.Buffer, 0, SceneLightingResources.EmptyLightsBuffer);
+        _lastLightsRef = SceneLightingResources.EmptyLightsBuffer;
         _res = CreateProbeBuffers(_spec);
     }
 
@@ -1262,8 +1339,20 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
         if (graph.Advances) _frameIndex = state.FrameIndex;
         WriteUniforms(grids, state.FrameIndex, prev);
 
+        var lightsSrc = _frame.Lights is { Length: >= 80 } rawLights
+            ? rawLights
+            : SceneLightingResources.EmptyLightsBuffer;
+        if (!ReferenceEquals(lightsSrc, _lastLightsRef))
+        {
+            if (_lightsBuffer.Size < (ulong)lightsSrc.Length)
+                _lightsBuffer.Grow((ulong)lightsSrc.Length);
+            _session.Device.Queue.WriteBuffer(_lightsBuffer.Buffer, 0, lightsSrc);
+            _lastLightsRef = lightsSrc;
+        }
+
         var uniforms = graph.ImportBuffer(PublishedResources.DdgiUniforms, _uniformBuffer);
         var rays = graph.ImportBuffer("icicle.ddgiRays", _res.Rays);
+        var lightsBuf = graph.ImportBuffer("icicle.ddgiLights", _lightsBuffer.Buffer);
 
         var probeGroups = (uint)((_res.TotalProbes + 63) / 64);
         var totalRays = _res.TotalProbes * _spec.RaysPerProbe;
@@ -1379,6 +1468,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
                     GraphAccess.Read(irrad.Previous, GraphTextureUsage.Sampled),
                     GraphAccess.Read(dist.Previous, GraphTextureUsage.Sampled),
                     GraphAccess.Read(probeHist.Current, GraphBufferUsage.Storage),
+                    GraphAccess.Read(lightsBuf, GraphBufferUsage.Storage),
                 ],
                 Writes = [GraphAccess.Write(rays, GraphBufferUsage.Storage)],
             },
@@ -1403,6 +1493,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
                         GpuBindGroupEntry.FromTextureView(10, r.Texture(nearTex).CreateView()),
                         GpuBindGroupEntry.FromBuffer(11, r.Buffer(instBuf)),
                         GpuBindGroupEntry.FromBuffer(12, r.Buffer(meshSdfBuf)),
+                        GpuBindGroupEntry.FromBuffer(13, r.Buffer(lightsBuf)),
                     ],
                 }));
                 pass.SetPipeline(traceP!);
@@ -1471,6 +1562,7 @@ fn local_to_probe_index(cascade: u32, local_coord: vec3i) -> u32 {
         _jfaStepBuffers.Clear();
         _uniformBuffer.Destroy();
         _uniformBuffer.Dispose();
+        _lightsBuffer.Dispose();
         _traceLayout.Dispose();
         _updateLayout.Dispose();
         _relocateLayout.Dispose();

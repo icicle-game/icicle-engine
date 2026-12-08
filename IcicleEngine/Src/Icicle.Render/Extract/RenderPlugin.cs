@@ -853,6 +853,15 @@ public static partial class RenderPlugin
                     ["fogDensity"] = post.FogDensity,
                     ["vignetteIntensity"] = post.VignetteIntensity,
                     ["vignetteSmoothness"] = post.VignetteSmoothness,
+                    ["autoExposure"] = post.AutoExposure,
+                    ["autoExposureMinEv"] = post.AutoExposureMinEv,
+                    ["autoExposureMaxEv"] = post.AutoExposureMaxEv,
+                    ["autoExposureSpeedUp"] = post.AutoExposureSpeedUp,
+                    ["autoExposureSpeedDown"] = post.AutoExposureSpeedDown,
+                    ["aoEnabled"] = post.AoEnabled,
+                    ["aoRadius"] = post.AoRadius,
+                    ["aoIntensity"] = post.AoIntensity,
+                    ["aoPower"] = post.AoPower,
                 };
             }
             return obj;
@@ -877,7 +886,8 @@ public static partial class RenderPlugin
                 MotionVectorsFeature.FeatureId,
                 static ctx => MotionVectorsFeature.Create(
                     ctx.Session,
-                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
+                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit,
+                    () => ctx.World.GetObjectResource<Deform.Deformer>(DeformExtractPlugin.DeformerResource))),
             RenderFeatureEntry.Define(
                 UpscaleFeature.FeatureId,
                 static ctx => UpscaleFeature.Create(
@@ -900,6 +910,12 @@ public static partial class RenderPlugin
             PathsMethod,
             LightingInfoMethod,
             RenderFeatureEntry.Define("icicle.image", static ctx => ImageTargets.CreateCopyFeature(() => ctx.World.GetObjectResource<Renderer>(Renderer.Resource)!.Pages)),
+            RenderFeatureEntry.Define(
+                AoFeature.FeatureId,
+                static ctx => AoFeature.Create(
+                    ctx.Session,
+                    SceneLightingResources.FromWorld(ctx.World),
+                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
             RenderFeatureEntry.Define(SkyFeature.FeatureId, static ctx => SkyFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             RenderFeatureEntry.Define(CompositeFeature.FeatureId, static ctx => CompositeFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             SetWindowSizeMethod,
@@ -1028,12 +1044,12 @@ public static partial class RenderPlugin
                     paths,
                     windows,
                     featureIds,
-                    CreateGraph)
+                    CreateGraph,
+                    screenLayouts)
                 {
                     ScreenOverlay = new ScreenOverlay(session, world, screenText, screenLayouts),
                     IsStale = () => !string.Equals(feed.Cursor, steppedCursor, StringComparison.Ordinal),
                 };
-                foreach (var (k, v) in screenLayouts) state.ScreenLayouts[k] = v;
 
                 var renderer = new Renderer(session, pages, textures, state, async setup =>
                 {

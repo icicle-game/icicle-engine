@@ -152,6 +152,13 @@ public static class VfxGraphModel
         },
     });
 
+    /// <summary>Returns a canonical minimal <c>icicle.vfx@1</c> document with a single default emitter.</summary>
+    public static JsonObject DefaultDocument() => new()
+    {
+        ["format"] = "icicle.vfx@1",
+        ["emitters"] = new JsonArray((JsonNode)new JsonObject { ["name"] = "emitter_0" }),
+    };
+
     /// <summary>Parses a <c>.vfx</c> TOML document into a mutable-copy-safe <see cref="JsonObject"/>.</summary>
     public static JsonObject ParseToml(string text) => TomlCodec.Parse(text);
 

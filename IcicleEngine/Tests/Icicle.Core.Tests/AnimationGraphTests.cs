@@ -1,0 +1,945 @@
+using System.Text;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+
+namespace Icicle.Core.Tests;
+
+public sealed class AnimationGraphTests
+{
+    private static App CreateApp(AppMode mode = AppMode.Play, MemoryAssetSource? source = null, params PluginDefinition[] extraPlugins)
+    {
+        var plugins = new List<PluginRef>
+        {
+            TransformPlugin.Instance,
+            AnimationPlugin.Instance,
+            InspectionPlugin.Instance,
+        };
+        if (source is not null)
+            plugins.Add(new PluginDefinition("test.assets", register: [source]));
+        foreach (var p in extraPlugins) plugins.Add(p);
+        return App.Create(new AppOptions(Plugins: plugins, Mode: mode));
+    }
+
+    [Fact]
+    public void AnimGraphTomlRoundtripsSingleClip1DAnd2DBlendTreesAndTransitions()
+    {
+        var toml = """
+            id = "a1b2c3d4e5"
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+            default = 0.25
+
+            [[parameters]]
+            name = "crouch"
+            type = "bool"
+            default = true
+
+            [[parameters]]
+            name = "jump"
+            type = "trigger"
+
+            [[parameters]]
+            name = "moveX"
+            type = "float"
+
+            [[parameters]]
+            name = "moveY"
+            type = "float"
+
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+            speed = 1.0
+            mode = "loop"
+
+            [[states]]
+            name = "locomotion"
+            blendType = "1d"
+            param = "speed"
+            mode = "loop"
+            speed = 1.25
+
+            [[states.children]]
+            clip = "icicle.animationClip:anims/walk.anim"
+            threshold = 0.0
+            speed = 1.0
+
+            [[states.children]]
+            clip = "anims/run.anim"
+            threshold = 1.0
+            speed = 1.5
+
+            [[states]]
+            name = "strafe"
+            blendType = "2d"
+            paramX = "moveX"
+            paramY = "moveY"
+            mode = "clamp"
+
+            [[states.children]]
+            clip = "anims/fwd.anim"
+            x = 0.0
+            y = 1.0
+
+            [[states.children]]
+            clip = "anims/right.anim"
+            x = 1.0
+            y = 0.0
+
+            [[transitions]]
+            from = "idle"
+            to = "locomotion"
+            duration = 0.25
+            exitTime = 0.5
+            conditions = [
+              { param = "speed", op = "gt", value = 0.1 },
+              { param = "crouch", op = "eq", value = false },
+            ]
+
+            [[transitions]]
+            from = "*"
+            to = "strafe"
+            duration = 0.1
+            conditions = [
+              { param = "jump", op = "set" },
+            ]
+            """;
+
+        var parsed = AnimationGraphCodec.FromToml(toml, "test.animgraph");
+        Assert.Equal("idle", parsed.DefaultState);
+        Assert.Equal(5, parsed.Parameters.Count);
+        Assert.Equal(AnimationParameterType.Float, parsed.Parameters[0].Type);
+        Assert.Equal(0.25f, parsed.Parameters[0].DefaultValue, 4);
+        Assert.Equal(AnimationParameterType.Bool, parsed.Parameters[1].Type);
+        Assert.Equal(1f, parsed.Parameters[1].DefaultValue, 4);
+        Assert.Equal(AnimationParameterType.Trigger, parsed.Parameters[2].Type);
+        Assert.Equal(0f, parsed.Parameters[2].DefaultValue, 4);
+
+        Assert.Equal(3, parsed.States.Count);
+        Assert.Equal(AnimationStateKind.Clip, parsed.States[0].Kind);
+        Assert.Equal("icicle.animationClip:anims/idle.anim", parsed.States[0].Clip);
+        Assert.Equal(AnimationStateKind.Blend1D, parsed.States[1].Kind);
+        Assert.Equal("speed", parsed.States[1].Param);
+        Assert.Equal(2, parsed.States[1].Children.Count);
+        Assert.Equal(AnimationStateKind.Blend2D, parsed.States[2].Kind);
+        Assert.Equal("moveX", parsed.States[2].ParamX);
+        Assert.Equal("moveY", parsed.States[2].ParamY);
+        Assert.Equal(AnimationStateMode.Clamp, parsed.States[2].Mode);
+
+        Assert.Equal(2, parsed.Transitions.Count);
+        Assert.Equal("idle", parsed.Transitions[0].From);
+        Assert.Equal("locomotion", parsed.Transitions[0].To);
+        Assert.Equal(0.25f, parsed.Transitions[0].Duration, 4);
+        Assert.Equal(0.5f, parsed.Transitions[0].ExitTime);
+        Assert.Equal("*", parsed.Transitions[1].From);
+        Assert.Equal(AnimationConditionOp.Set, parsed.Transitions[1].Conditions[0].Op);
+
+        var emitted = AnimationGraphCodec.ToToml(parsed);
+        var reparsed = AnimationGraphCodec.FromToml(emitted, "roundtrip.animgraph");
+        Assert.Equal(parsed.DefaultState, reparsed.DefaultState);
+        Assert.Equal(parsed.Parameters.Count, reparsed.Parameters.Count);
+        Assert.Equal(parsed.States.Count, reparsed.States.Count);
+        Assert.Equal(parsed.Transitions.Count, reparsed.Transitions.Count);
+        Assert.Equal(emitted, AnimationGraphCodec.ToToml(reparsed));
+    }
+
+    [Theory]
+    [InlineData("format = \"icicle.animationGraph@2\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"")]
+    [InlineData("format = \"icicle.animationGraph@1\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"missing\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"\n[[states]]\nname = \"idle\"\nclip = \"b.anim\"")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"*\"\nclip = \"a.anim\"")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[parameters]]\nname = \"p\"\ntype = \"float\"\n[[parameters]]\nname = \"p\"\ntype = \"bool\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"icicle.texture:foo.png\"")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"\n[[transitions]]\nfrom = \"idle\"\nto = \"nope\"\nduration = 0.2")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"\n[[transitions]]\nfrom = \"nope\"\nto = \"idle\"\nduration = 0.2")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"\n[[transitions]]\nfrom = \"idle\"\nto = \"idle\"\nduration = -0.1")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"\n[[transitions]]\nfrom = \"idle\"\nto = \"idle\"\nexitTime = 1.5")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"blend\"\n[[states]]\nname = \"blend\"\nblendType = \"1d\"\nparam = \"missing\"\n[[states.children]]\nclip = \"a.anim\"\nthreshold = 0.0")]
+    [InlineData("format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"\n[[transitions]]\nfrom = \"idle\"\nto = \"idle\"\nconditions = [{ param = \"missing\", op = \"gt\", value = 0.5 }]")]
+    public void AnimGraphFromTomlRejectsInvalidGraphsFailClosed(string invalidToml)
+    {
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(invalidToml, "bad.animgraph"));
+    }
+
+    [Fact]
+    public void AnimGraphRejectsMoreThanEightParameters()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("format = \"icicle.animationGraph@1\"");
+        sb.AppendLine("defaultState = \"idle\"");
+        for (var i = 0; i < 9; i++)
+            sb.AppendLine($"[[parameters]]\nname = \"p{i}\"\ntype = \"float\"");
+        sb.AppendLine("[[states]]\nname = \"idle\"\nclip = \"a.anim\"");
+
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(sb.ToString(), "too-many.animgraph"));
+    }
+
+    [Fact]
+    public async Task AssetStoreLoadsAnimGraphAndPreloadsReferencedClips()
+    {
+        var targetId = AnimationCodec.TargetId("Node");
+        var clipA = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f], AnimationInterpolation.Linear)],
+            Duration: 1f);
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+            """;
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/idle.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(clipA)),
+            ["anims/hero.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem);
+        await app.StartAsync();
+
+        Assert.Equal(".animgraph", AssetSuffixes.AnimGraph);
+        var graphHandle = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/hero.animgraph");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var graph = app.Assets.GetData<AnimationGraph>(graphHandle);
+        Assert.NotNull(graph);
+        Assert.Equal(0, graph.DefaultStateIndex);
+        Assert.Single(graph.States);
+        Assert.True(graph.States[0].ClipHandle != 0u);
+        Assert.NotNull(app.Assets.GetData<AnimationClip>(graph.States[0].ClipHandle));
+    }
+
+    private static ComponentDefinition CreateLevelComponent() =>
+        ComponentDefinition.Define(
+            "game.Level",
+            ComponentSchema.Create(("value", FieldSchema.F32.Default(0f).Animatable())));
+
+    private static byte[] ConstantClipBytes(uint targetId, float value, float duration = 1f) =>
+        Encoding.UTF8.GetBytes(AnimationCodec.ToToml(new AnimationClipData(
+            [new AnimationChannelData(targetId, "game.Level.value", [0f, duration], [value, value], AnimationInterpolation.Linear)],
+            Duration: duration)));
+
+    [Fact]
+    public async Task AnimationControllerEvaluatesConditionsTriggersExitTimeCrossfadeAndAnyState()
+    {
+        var levelComp = CreateLevelComponent();
+        var targetId = AnimationCodec.TargetId("Part");
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+            default = 0.0
+
+            [[parameters]]
+            name = "jump"
+            type = "trigger"
+
+            [[parameters]]
+            name = "hurt"
+            type = "trigger"
+
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+            mode = "loop"
+
+            [[states]]
+            name = "run"
+            clip = "anims/run.anim"
+            mode = "loop"
+
+            [[states]]
+            name = "jump"
+            clip = "anims/jump.anim"
+            mode = "once"
+
+            [[states]]
+            name = "hurt"
+            clip = "anims/hurt.anim"
+            mode = "once"
+
+            [[transitions]]
+            from = "idle"
+            to = "run"
+            duration = 1.0
+            conditions = [{ param = "speed", op = "gt", value = 0.5 }]
+
+            [[transitions]]
+            from = "run"
+            to = "jump"
+            duration = 0.0
+            conditions = [{ param = "jump", op = "set" }]
+
+            [[transitions]]
+            from = "jump"
+            to = "idle"
+            duration = 0.0
+            exitTime = 0.8
+
+            [[transitions]]
+            from = "*"
+            to = "hurt"
+            duration = 0.0
+            conditions = [{ param = "hurt", op = "set" }]
+            """;
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/idle.anim"] = ConstantClipBytes(targetId, 10f, 1f),
+            ["anims/run.anim"] = ConstantClipBytes(targetId, 20f, 1f),
+            ["anims/jump.anim"] = ConstantClipBytes(targetId, 30f, 1f),
+            ["anims/hurt.anim"] = ConstantClipBytes(targetId, 99f, 1f),
+            ["anims/hero.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem, new PluginDefinition("game.level", register: [levelComp]));
+        await app.StartAsync();
+
+        var graphHandle = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/hero.animgraph");
+        await app.Assets.SettledAsync();
+
+        // Spawning AnimationController automatically adds RequiredComponent AnimationPlayer.
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", graphHandle)));
+        Assert.NotNull(app.World.Get(root, AnimationComponents.AnimationPlayer));
+
+        var part = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            CoreComponents.ChildOf.Init(("parent", root)),
+            AnimationComponents.AnimationTarget.Init(("id", targetId)),
+            levelComp.Init(("value", 0f)));
+
+        // Step 1 initializes defaultState = "idle" (value 10).
+        app.Step(0.1);
+        Assert.Equal(10f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+        var ctrl = app.World.Get(root, AnimationComponents.AnimationController)!;
+        Assert.Equal(0, (int)ctrl["stateIndex"]!);
+        Assert.Equal(-1, (int)ctrl["nextStateIndex"]!);
+
+        // Set speed = 1.0 -> smooth crossfade idle(10) -> run(20) over 1.0s.
+        app.World.Insert(root, AnimationComponents.AnimationController.Init(
+            ("graph", graphHandle),
+            ("stateIndex", 0),
+            ("nextStateIndex", -1),
+            ("stateTime", (float)ctrl["stateTime"]!),
+            ("param0", 1.0f)));
+
+        // Halfway through 1.0s crossfade: exact 50/50 blend => 15.0.
+        app.Step(0.5);
+        Assert.Equal(15f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+        ctrl = app.World.Get(root, AnimationComponents.AnimationController)!;
+        Assert.Equal(0, (int)ctrl["stateIndex"]!);
+        Assert.Equal(1, (int)ctrl["nextStateIndex"]!);
+
+        // Finish crossfade -> settled at run (20.0).
+        app.Step(0.5);
+        Assert.Equal(20f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+        ctrl = app.World.Get(root, AnimationComponents.AnimationController)!;
+        Assert.Equal(1, (int)ctrl["stateIndex"]!);
+        Assert.Equal(-1, (int)ctrl["nextStateIndex"]!);
+
+        // Fire trigger "jump" (param1 = 1) -> immediate switch to jump (30.0) & trigger auto-consumed!
+        ctrl["param1"] = 1f;
+        app.World.Insert(root, AnimationComponents.AnimationController, ctrl);
+        app.Step(0.4);
+        Assert.Equal(30f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+        ctrl = app.World.Get(root, AnimationComponents.AnimationController)!;
+        Assert.Equal(2, (int)ctrl["stateIndex"]!);
+        Assert.Equal(0f, (float)ctrl["param1"]!, 4); // trigger consumed
+
+        // Still below exitTime 0.8 (stateTime == 0.4 -> advances to 0.7 -> still jump).
+        app.Step(0.3);
+        Assert.Equal(2, (int)app.World.Get(root, AnimationComponents.AnimationController)!["stateIndex"]!);
+        Assert.Equal(30f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+
+        // Next step crosses 0.8 (stateTime reaches 0.9), and following step sees stateTime >= 0.8 -> exits to idle!
+        app.Step(0.2);
+        app.Step(0.1);
+        Assert.Equal(0, (int)app.World.Get(root, AnimationComponents.AnimationController)!["stateIndex"]!);
+        Assert.Equal(10f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+
+        // Any-state "*" transition fires from idle on "hurt" trigger (param2 = 1) and consumes trigger.
+        ctrl = app.World.Get(root, AnimationComponents.AnimationController)!;
+        ctrl["param0"] = 0f;
+        ctrl["param2"] = 1f;
+        app.World.Insert(root, AnimationComponents.AnimationController, ctrl);
+        app.Step(0.1);
+        ctrl = app.World.Get(root, AnimationComponents.AnimationController)!;
+        Assert.Equal(3, (int)ctrl["stateIndex"]!);
+        Assert.Equal(0f, (float)ctrl["param2"]!, 4);
+        Assert.Equal(99f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+    }
+
+    [Fact]
+    public async Task AnimationControllerSkipsInEditModeAndHonorsEnabledFlag()
+    {
+        var levelComp = CreateLevelComponent();
+        var targetId = AnimationCodec.TargetId("Part");
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+            """;
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/idle.anim"] = ConstantClipBytes(targetId, 42f, 1f),
+            ["anims/hero.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        await using var editApp = CreateApp(AppMode.Edit, mem, new PluginDefinition("game.level", register: [levelComp]));
+        await editApp.StartAsync();
+        var ghEdit = editApp.Assets.Load($"{AnimationGraphCodec.KindId}:anims/hero.animgraph");
+        await editApp.Assets.SettledAsync();
+        var rootEdit = editApp.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", ghEdit)));
+        editApp.Step(0.1);
+        Assert.Equal(-1, (int)editApp.World.Get(rootEdit, AnimationComponents.AnimationController)!["stateIndex"]!);
+
+        await using var playApp = CreateApp(AppMode.Play, mem, new PluginDefinition("game.level", register: [levelComp]));
+        await playApp.StartAsync();
+        var ghPlay = playApp.Assets.Load($"{AnimationGraphCodec.KindId}:anims/hero.animgraph");
+        await playApp.Assets.SettledAsync();
+        var rootPlay = playApp.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", ghPlay), ("enabled", 0u)));
+        playApp.Step(0.1);
+        Assert.Equal(-1, (int)playApp.World.Get(rootPlay, AnimationComponents.AnimationController)!["stateIndex"]!);
+    }
+
+    [Fact]
+    public async Task BlendTree1DInterpolatesLinearlyClampsEndsAndCrossfadesBetweenBlendTrees()
+    {
+        var levelComp = CreateLevelComponent();
+        var targetId = AnimationCodec.TargetId("Part");
+        // Intentionally out-of-order thresholds to verify deterministic sorting.
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "locomotion"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+
+            [[parameters]]
+            name = "crouch"
+            type = "bool"
+
+            [[states]]
+            name = "locomotion"
+            blendType = "1d"
+            param = "speed"
+
+            [[states.children]]
+            clip = "anims/sprint.anim"
+            threshold = 3.0
+
+            [[states.children]]
+            clip = "anims/idle.anim"
+            threshold = 0.0
+
+            [[states.children]]
+            clip = "anims/run.anim"
+            threshold = 1.0
+
+            [[states]]
+            name = "crouchTree"
+            blendType = "1d"
+            param = "speed"
+
+            [[states.children]]
+            clip = "anims/cwalk.anim"
+            threshold = 0.0
+
+            [[states.children]]
+            clip = "anims/crun.anim"
+            threshold = 1.0
+
+            [[transitions]]
+            from = "locomotion"
+            to = "crouchTree"
+            duration = 1.0
+            conditions = [{ param = "crouch", op = "eq", value = true }]
+            """;
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/idle.anim"] = ConstantClipBytes(targetId, 0f),
+            ["anims/run.anim"] = ConstantClipBytes(targetId, 10f),
+            ["anims/sprint.anim"] = ConstantClipBytes(targetId, 30f),
+            ["anims/cwalk.anim"] = ConstantClipBytes(targetId, 50f),
+            ["anims/crun.anim"] = ConstantClipBytes(targetId, 70f),
+            ["anims/blend1d.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem, new PluginDefinition("game.level", register: [levelComp]));
+        await app.StartAsync();
+
+        var graphHandle = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/blend1d.animgraph");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", graphHandle), ("param0", -1f)));
+        var part = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            CoreComponents.ChildOf.Init(("parent", root)),
+            AnimationComponents.AnimationTarget.Init(("id", targetId)),
+            levelComp.Init(("value", -99f)));
+
+        void SetParams(float speed, float crouch)
+        {
+            var c = app.World.Get(root, AnimationComponents.AnimationController)!;
+            c["param0"] = speed;
+            c["param1"] = crouch;
+            app.World.Insert(root, AnimationComponents.AnimationController, c);
+        }
+
+        // Below min threshold (-1.0) clamps to idle (0.0).
+        app.Step(0.05);
+        Assert.Equal(0f, (float)app.World.Get(part, levelComp)!["value"]!, 3);
+
+        // Midpoint speed = 0.5 => 0.5*0 + 0.5*10 = 5.0.
+        SetParams(0.5f, 0f);
+        app.Step(0.05);
+        Assert.Equal(5f, (float)app.World.Get(part, levelComp)!["value"]!, 3);
+
+        // speed = 1.5 (25% between 1.0 and 3.0) => 0.75*10 + 0.25*30 = 15.0.
+        SetParams(1.5f, 0f);
+        app.Step(0.05);
+        Assert.Equal(15f, (float)app.World.Get(part, levelComp)!["value"]!, 3);
+
+        // Above max threshold (10.0) clamps to sprint (30.0).
+        SetParams(10f, 0f);
+        app.Step(0.05);
+        Assert.Equal(30f, (float)app.World.Get(part, levelComp)!["value"]!, 3);
+
+        // BlendTree-to-BlendTree crossfade at speed = 0.5 (locomotion=5.0 -> crouchTree=60.0) over 1.0s.
+        SetParams(0.5f, 1f);
+        app.Step(0.5);
+        var player = app.World.Get(root, AnimationComponents.AnimationPlayer)!;
+        var weights = AnimationCodec.ToFloatArray(player["weight"]!);
+        Assert.Equal(1f, weights[0] + weights[1] + weights[2] + weights[3], 4);
+        Assert.Equal(32.5f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+
+        // Complete transition => crouchTree (60.0).
+        app.Step(0.5);
+        Assert.Equal(60f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+        Assert.Equal(1, (int)app.World.Get(root, AnimationComponents.AnimationController)!["stateIndex"]!);
+    }
+
+    [Fact]
+    public async Task BlendTree2DComputesDeterministicNormalizedTopKWeightsAcrossQuadrants()
+    {
+        var levelComp = CreateLevelComponent();
+        var targetId = AnimationCodec.TargetId("Part");
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "strafe"
+
+            [[parameters]]
+            name = "x"
+            type = "float"
+
+            [[parameters]]
+            name = "y"
+            type = "float"
+
+            [[states]]
+            name = "strafe"
+            blendType = "2d"
+            paramX = "x"
+            paramY = "y"
+
+            [[states.children]]
+            clip = "anims/north.anim"
+            x = 0.0
+            y = 1.0
+
+            [[states.children]]
+            clip = "anims/east.anim"
+            x = 1.0
+            y = 0.0
+
+            [[states.children]]
+            clip = "anims/south.anim"
+            x = 0.0
+            y = -1.0
+
+            [[states.children]]
+            clip = "anims/west.anim"
+            x = -1.0
+            y = 0.0
+
+            [[states.children]]
+            clip = "anims/far.anim"
+            x = 2.0
+            y = 2.0
+            """;
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/north.anim"] = ConstantClipBytes(targetId, 10f),
+            ["anims/east.anim"] = ConstantClipBytes(targetId, 20f),
+            ["anims/south.anim"] = ConstantClipBytes(targetId, 30f),
+            ["anims/west.anim"] = ConstantClipBytes(targetId, 40f),
+            ["anims/far.anim"] = ConstantClipBytes(targetId, 50f),
+            ["anims/blend2d.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem, new PluginDefinition("game.level", register: [levelComp]));
+        await app.StartAsync();
+
+        var graphHandle = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/blend2d.animgraph");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", graphHandle)));
+        var part = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            CoreComponents.ChildOf.Init(("parent", root)),
+            AnimationComponents.AnimationTarget.Init(("id", targetId)),
+            levelComp.Init(("value", 0f)));
+
+        void SetXY(float x, float y)
+        {
+            var c = app.World.Get(root, AnimationComponents.AnimationController)!;
+            c["param0"] = x;
+            c["param1"] = y;
+            app.World.Insert(root, AnimationComponents.AnimationController, c);
+        }
+
+        // Origin (0,0): top-4 are the 4 cardinal clips with equal 0.25 weights => 25.0.
+        app.Step(0.05);
+        var weights = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["weight"]!);
+        Assert.Equal(1f, weights.Sum(), 4);
+        Assert.Equal(25f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+
+        // Exact child (1,0): single slot with weight 1.0 => 20.0.
+        SetXY(1f, 0f);
+        app.Step(0.05);
+        weights = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["weight"]!);
+        Assert.Equal(1f, weights[0], 4);
+        Assert.Equal(0f, weights[1], 4);
+        Assert.Equal(20f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+
+        // NE quadrant (0.5, 0.5): distSq = [0.5, 0.5, 2.5, 2.5, 4.5] => top-4 inv-distSq normalized => 88/4.8 = 18.3333.
+        SetXY(0.5f, 0.5f);
+        app.Step(0.05);
+        weights = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["weight"]!);
+        Assert.Equal(1f, weights.Sum(), 4);
+        Assert.Equal(88f / 4.8f, (float)app.World.Get(part, levelComp)!["value"]!, 2);
+    }
+
+    [Fact]
+    public async Task AnimationControllerIsDeterministicAcrossRunsAndSurvivesSceneRoundtrip()
+    {
+        var targetId = AnimationCodec.TargetId("Part");
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+            default = 0.0
+
+            [[parameters]]
+            name = "hop"
+            type = "bool"
+            default = false
+
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+
+            [[states]]
+            name = "hop"
+            clip = "anims/hop.anim"
+
+            [[transitions]]
+            from = "idle"
+            to = "hop"
+            duration = 0.4
+            conditions = [{ param = "hop", op = "eq", value = true }]
+            """;
+
+        byte[] MakeTransformClip(float x0, float x1) =>
+            Encoding.UTF8.GetBytes(AnimationCodec.ToToml(new AnimationClipData(
+                [new AnimationChannelData(targetId, "translation", [0f, 1f], [x0, 0f, 0f, x1, 0f, 0f], AnimationInterpolation.Linear)],
+                Duration: 1f)));
+
+        MemoryAssetSource MakeSource() => new("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/idle.anim"] = MakeTransformClip(0f, 2f),
+            ["anims/hop.anim"] = MakeTransformClip(10f, 14f),
+            ["anims/hero.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        async Task<(List<string> Hashes, string MidSceneToml)> RunSequence()
+        {
+            await using var app = CreateApp(AppMode.Play, MakeSource());
+            await app.StartAsync();
+            var gh = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/hero.animgraph");
+            await app.Assets.SettledAsync();
+
+            var root = app.World.Spawn(
+                CoreComponents.SceneId.Init("hero"),
+                CoreComponents.Transform.Init(),
+                AnimationComponents.AnimationController.Init(("graph", gh)));
+            app.World.Spawn(
+                CoreComponents.SceneId.Init("part"),
+                CoreComponents.Transform.Init(),
+                CoreComponents.ChildOf.Init(("parent", root)),
+                AnimationComponents.AnimationTarget.Init(("id", targetId)));
+
+            var client = new ProtocolClient(app.Inspection!.CreateHandler());
+            var hashes = new List<string>();
+            app.Step(0.1);
+            hashes.Add(WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
+
+            await client.CallAsync("animation.controller_set_param", new JsonObject
+            {
+                ["entity"] = "hero",
+                ["name"] = "hop",
+                ["value"] = true,
+            });
+            app.Step(0.2); // Mid-crossfade (50%)
+            hashes.Add(WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
+            var midSceneToml = SceneCodec.SceneText(SceneCodec.SaveScene(app.World).Scene, app.Registry);
+
+            app.Step(0.2); // Complete crossfade
+            hashes.Add(WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
+            app.Step(0.1);
+            hashes.Add(WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash);
+            return (hashes, midSceneToml);
+        }
+
+        var (hashesA, midSceneToml) = await RunSequence();
+        var (hashesB, _) = await RunSequence();
+        Assert.Equal(hashesA, hashesB);
+
+        // Resume from mid-crossfade saved Scene TOML and verify identical final WorldHash.
+        await using var resumed = CreateApp(AppMode.Play, MakeSource());
+        await resumed.StartAsync();
+        SceneCodec.LoadScene(resumed.World, SceneCodec.ParseScene(midSceneToml), SceneLoadMode.Replace);
+        await resumed.Assets.SettledAsync();
+        resumed.Assets.ApplyPending();
+        Assert.Equal(hashesA[1], WorldHasher.Compute(resumed.World, resumed.Assets.ResolveCanonicalForHash).Hash);
+        resumed.Step(0.2);
+        Assert.Equal(hashesA[2], WorldHasher.Compute(resumed.World, resumed.Assets.ResolveCanonicalForHash).Hash);
+        resumed.Step(0.1);
+        Assert.Equal(hashesA[3], WorldHasher.Compute(resumed.World, resumed.Assets.ResolveCanonicalForHash).Hash);
+    }
+
+    [Fact]
+    public async Task AnimationControllerInspectionMethodsSetParametersAndReportState()
+    {
+        var levelComp = CreateLevelComponent();
+        var targetId = AnimationCodec.TargetId("Part");
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+            default = 0.25
+
+            [[parameters]]
+            name = "armed"
+            type = "bool"
+            default = false
+
+            [[parameters]]
+            name = "attack"
+            type = "trigger"
+
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+
+            [[states]]
+            name = "swing"
+            clip = "anims/swing.anim"
+            mode = "once"
+
+            [[transitions]]
+            from = "idle"
+            to = "swing"
+            duration = 0.5
+            conditions = [
+              { param = "armed", op = "eq", value = true },
+              { param = "attack", op = "set" },
+            ]
+            """;
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/idle.anim"] = ConstantClipBytes(targetId, 1f),
+            ["anims/swing.anim"] = ConstantClipBytes(targetId, 9f),
+            ["anims/hero.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem, new PluginDefinition("game.level", register: [levelComp]));
+        await app.StartAsync();
+        var gh = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/hero.animgraph");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.SceneId.Init("hero"),
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", gh)));
+        var plain = app.World.Spawn(CoreComponents.SceneId.Init("plain"), CoreComponents.Transform.Init());
+        app.Step(0.05);
+
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var st0 = (JsonObject)(await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!;
+        Assert.True(st0["ready"]!.GetValue<bool>());
+        Assert.Equal("idle", st0["state"]!.GetValue<string>());
+        Assert.False(st0["transitioning"]!.GetValue<bool>());
+        Assert.Equal(0.25, st0["parameters"]!["speed"]!.GetValue<double>(), 4);
+        Assert.False(st0["parameters"]!["armed"]!.GetValue<bool>());
+
+        await client.CallAsync("animation.controller_set_param", new JsonObject
+        {
+            ["entity"] = "hero",
+            ["name"] = "speed",
+            ["value"] = 2.5,
+        });
+        await client.CallAsync("animation.controller_set_param", new JsonObject
+        {
+            ["entity"] = "hero",
+            ["name"] = "armed",
+            ["value"] = true,
+        });
+        // Omitting value on trigger parameter fires it.
+        await client.CallAsync("animation.controller_set_param", new JsonObject
+        {
+            ["entity"] = "hero",
+            ["name"] = "attack",
+        });
+
+        app.Step(0.25); // 50% of 0.5s crossfade
+        var stMid = (JsonObject)(await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!;
+        Assert.Equal("idle", stMid["state"]!.GetValue<string>());
+        Assert.Equal("swing", stMid["nextState"]!.GetValue<string>());
+        Assert.True(stMid["transitioning"]!.GetValue<bool>());
+        Assert.Equal(0.5, stMid["transitionProgress"]!.GetValue<double>(), 3);
+        Assert.Equal(2.5, stMid["parameters"]!["speed"]!.GetValue<double>(), 4);
+        Assert.True(stMid["parameters"]!["armed"]!.GetValue<bool>());
+        Assert.False(stMid["parameters"]!["attack"]!.GetValue<bool>()); // consumed
+
+        app.Step(0.25); // Finish crossfade
+        var stDone = (JsonObject)(await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!;
+        Assert.Equal("swing", stDone["state"]!.GetValue<string>());
+        Assert.Null(stDone["nextState"]);
+        Assert.False(stDone["transitioning"]!.GetValue<bool>());
+
+        // Error cases
+        await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("animation.controller_set_param", new JsonObject
+        {
+            ["entity"] = "hero",
+            ["name"] = "nonexistent",
+            ["value"] = 1.0,
+        }));
+        await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("animation.controller_state", new JsonObject
+        {
+            ["entity"] = "plain",
+        }));
+    }
+
+    [Fact]
+    public async Task AnimGraphRejectsSinglePrecisionOverflowInCodecAndSetParam()
+    {
+        var overflowSpeedToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+            speed = 1e40
+            """;
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(overflowSpeedToml, "overflow-speed.animgraph"));
+
+        var overflowThresholdToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "locomotion"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+
+            [[states]]
+            name = "locomotion"
+            blendType = "1d"
+            param = "speed"
+
+            [[states.children]]
+            clip = "anims/run.anim"
+            threshold = -1e40
+            """;
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(overflowThresholdToml, "overflow-threshold.animgraph"));
+
+        var validGraphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+            default = 0.5
+
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+            """;
+        var targetId = AnimationCodec.TargetId("Part");
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/idle.anim"] = ConstantClipBytes(targetId, 1f),
+            ["anims/hero.animgraph"] = Encoding.UTF8.GetBytes(validGraphToml),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem);
+        await app.StartAsync();
+        var gh = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/hero.animgraph");
+        await app.Assets.SettledAsync();
+
+        app.World.Spawn(
+            CoreComponents.SceneId.Init("hero"),
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", gh)));
+        app.Step(0.05);
+
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var err = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("animation.controller_set_param", new JsonObject
+        {
+            ["entity"] = "hero",
+            ["name"] = "speed",
+            ["value"] = 1e40,
+        }));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
+
+        var st = (JsonObject)(await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!;
+        Assert.Equal(0.5, st["parameters"]!["speed"]!.GetValue<double>(), 4);
+    }
+}

@@ -104,7 +104,11 @@ public sealed record VfxRenderConfig(
     double VelocityStretch,
     double MinStretchLength,
     VfxRibbonConfig? Ribbon,
-    bool CastShadow);
+    bool CastShadow,
+    bool Volumetric = false,
+    double Density = 1.0,
+    double Anisotropy = 0.35,
+    double SelfShadow = 0.5);
 
 public sealed record VfxEmitter(
     string Name,
@@ -416,7 +420,11 @@ public static class VfxAsset
                 ReadNum(issues, rn?["velocityStretch"], $"{p}.render.velocityStretch", 0.1, 0.0),
                 ReadNum(issues, rn?["minStretchLength"], $"{p}.render.minStretchLength", 0.02, 0.0),
                 ribbon,
-                ReadBool(issues, rn?["castShadow"], $"{p}.render.castShadow", false));
+                ReadBool(issues, rn?["castShadow"], $"{p}.render.castShadow", false),
+                ReadBool(issues, rn?["volumetric"], $"{p}.render.volumetric", false),
+                ReadNum(issues, rn?["density"], $"{p}.render.density", 1.0, 0.0, 100.0),
+                ReadNum(issues, rn?["anisotropy"], $"{p}.render.anisotropy", 0.35, -0.9, 0.9),
+                ReadNum(issues, rn?["selfShadow"], $"{p}.render.selfShadow", 0.5, 0.0, 4.0));
 
             parsed.Add(new VfxEmitter(
                 name,
@@ -564,6 +572,10 @@ public static class VfxAsset
                 };
             }
             renderObj["castShadow"] = e.Render.CastShadow;
+            renderObj["volumetric"] = e.Render.Volumetric;
+            renderObj["density"] = e.Render.Density;
+            renderObj["anisotropy"] = e.Render.Anisotropy;
+            renderObj["selfShadow"] = e.Render.SelfShadow;
 
             emittersArr.Add((JsonNode?)new JsonObject
             {
@@ -1066,6 +1078,10 @@ public static class VfxAsset
                                     },
                                 },
                                 ["castShadow"] = new JsonObject { ["type"] = "boolean" },
+                                ["volumetric"] = new JsonObject { ["type"] = "boolean" },
+                                ["density"] = new JsonObject { ["type"] = "number", ["minimum"] = 0 },
+                                ["anisotropy"] = new JsonObject { ["type"] = "number", ["minimum"] = -0.9, ["maximum"] = 0.9 },
+                                ["selfShadow"] = new JsonObject { ["type"] = "number", ["minimum"] = 0 },
                             },
                         },
                     },

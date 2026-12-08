@@ -69,6 +69,15 @@ public sealed record PostProcessSettings
     public float FogDensity { get; init; } = 0.015f;
     public float VignetteIntensity { get; init; }
     public float VignetteSmoothness { get; init; } = 0.5f;
+    public bool AutoExposure { get; init; }
+    public float AutoExposureMinEv { get; init; } = -4f;
+    public float AutoExposureMaxEv { get; init; } = 6f;
+    public float AutoExposureSpeedUp { get; init; } = 3f;
+    public float AutoExposureSpeedDown { get; init; } = 1.5f;
+    public bool AoEnabled { get; init; }
+    public float AoRadius { get; init; } = 0.75f;
+    public float AoIntensity { get; init; } = 1f;
+    public float AoPower { get; init; } = 1.5f;
 }
 
 /// <summary>Extracted dynamic light buffer, sky, and post-processing snapshot populated during Extract.</summary>
@@ -89,6 +98,7 @@ public interface IFrameInputs
 {
     Lighting Lighting { get; }
     float Time { get; }
+    float DeltaTime => 0f;
     byte[]? Lights { get; }
     bool CastShadows { get; }
     float? ShadowDistance { get; }
@@ -101,6 +111,7 @@ public sealed class StaticFrameInputs : IFrameInputs
 {
     public Lighting Lighting { get; set; } = Lighting.Default;
     public float Time { get; set; }
+    public float DeltaTime { get; set; }
     public byte[]? Lights { get; set; }
     public bool CastShadows { get; set; } = true;
     public float? ShadowDistance { get; set; }
@@ -140,6 +151,15 @@ public static class SceneLightingResources
             {
                 var words = world.GetResourceWords(CoreResources.Time);
                 return words.Length > 1 ? BitConverter.UInt32BitsToSingle(words[1]) : 0f;
+            }
+        }
+
+        public float DeltaTime
+        {
+            get
+            {
+                var words = world.GetResourceWords(CoreResources.Time);
+                return words.Length > 0 ? BitConverter.UInt32BitsToSingle(words[0]) : 0f;
             }
         }
 

@@ -2,6 +2,7 @@ id = "hac6k7xyb3"
 format = "icicle.scene@1"
 
 [components]
+"icicle.AnimationController" = 1
 "icicle.AnimationPlayer" = 1
 "icicle.Camera" = 1
 "icicle.Collider" = 1
@@ -162,6 +163,9 @@ translation = [-1.35, 0.65, 0.0]
 
 [[entities]]
 id = "dancer"
+
+[entities.components."icicle.AnimationController"]
+graph = "icicle.animationGraph:f6n8yrzhvy"
 
 [entities.components."icicle.AnimationPlayer"]
 clip = ["icicle.animationClip:bbtatkkre9#animation/Sway", "", "", ""]

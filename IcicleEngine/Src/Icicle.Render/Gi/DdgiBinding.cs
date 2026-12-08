@@ -454,7 +454,7 @@ fn near_field(
 }
 """;
 
-    private const string DdgiHelpersWesl = """
+    private const string DdgiBaseHelpersWesl = """
 struct DdgiUniforms {
   info: vec4u,
   grid_dims: vec4u,
@@ -580,7 +580,9 @@ fn ddgi_cascade_edge_blend(cfg: DdgiUniforms, cascade: u32, world_pos: vec3f) ->
   let d = ddgi_sd_round_box(world_pos - center, inner_ext, 0.0);
   return saturate(d / max(margin, 1e-4));
 }
+""";
 
+    public const string DdgiCageWesl = """
 struct DdgiCage {
   slots: array<vec2u, 8>,
   weights: array<f32, 8>,
@@ -591,6 +593,9 @@ fn ddgi_cage(
   cfg: DdgiUniforms,
   dist_tex: texture_2d_array<f32>,
   samp: sampler,
+  g_sdf_cfg: GlobalSdfUniforms,
+  g_sdf_tex: texture_3d<f32>,
+  g_sdf_samp: sampler,
   cascade: u32,
   world_pos: vec3f,
   normal: vec3f,
@@ -609,6 +614,15 @@ fn ddgi_cage(
   let base_local = vec3i(floor(grid_f));
   let alpha = grid_f - vec3f(base_local);
 
+  var sdf_ci = g_sdf_cfg.info.x;
+  var sdf_voxel = 0.0;
+  if (g_sdf_cfg.info.x > 0u) {
+    sdf_ci = global_sdf_select_cascade(g_sdf_cfg, p_bias, 0.5);
+    if (sdf_ci < g_sdf_cfg.info.x) {
+      sdf_voxel = g_sdf_cfg.cascades[sdf_ci].w;
+    }
+  }
+
   var cage: DdgiCage;
   for (var k = 0u; k < 8u; k++) {
     let off = vec3i(i32(k & 1u), i32((k >> 1u) & 1u), i32((k >> 2u) & 1u));
@@ -620,13 +634,13 @@ fn ddgi_cage(
 
     var sample_col = col;
     var sample_row = row;
-    var use_cheb = true;
+    var fb_atten = 1.0;
     var probe_pos = vec3f(g_coord) * spacing + p_state.xyz;
     if (!ddgi_probe_is_active(p_state.w)) {
       if (p_state.w >= 2.5) { continue; }
       sample_col = u32(round(p_state.x));
       sample_row = u32(round(p_state.y));
-      use_cheb = p_state.z <= 1.01;
+      fb_atten = 1.0 / max(p_state.z, 1.0);
       let fb_slot = vec3i(i32(sample_col % u32(dims.x)), i32(sample_row), i32(sample_col / u32(dims.x)));
       let fb_grid = ddgi_slot_to_grid(fb_slot, min_grid, dims);
       let fb_state = ddgi_probes[cascade * cfg.grid_dims.w + sample_row * cols + sample_col];
@@ -641,17 +655,26 @@ fn ddgi_cage(
     let dir_biased = to_biased / max(dist_biased, 1e-5);
 
     let wrap = (dot(normal, dir_unbiased) + 1.0) * 0.5;
-    var w = wrap * wrap + 0.2;
+    var w = (wrap * wrap + 0.2) * fb_atten;
 
-    if (use_cheb) {
-      let dist_uv = ddgi_atlas_uv(sample_col, sample_row, cols, rows, 16u, -dir_biased);
-      let moments = textureSampleLevel(dist_tex, samp, dist_uv, cascade, 0.0).rg;
-      if (dist_biased > moments.x) {
-        let variance = abs(moments.y - moments.x * moments.x);
-        let diff = dist_biased - moments.x;
-        let v = variance / max(variance + diff * diff, 1e-5);
-        w *= max(v * v * v, 0.05);
+    // Always test Chebyshev visibility against the actual sampled probe's moments, including JFA fallbacks.
+    let dist_uv = ddgi_atlas_uv(sample_col, sample_row, cols, rows, 16u, -dir_biased);
+    let moments = textureSampleLevel(dist_tex, samp, dist_uv, cascade, 0.0).rg;
+    if (dist_biased > moments.x) {
+      let variance = abs(moments.y - moments.x * moments.x);
+      let diff = dist_biased - moments.x;
+      let v = variance / max(variance + diff * diff, 1e-5);
+      w *= v * v * v;
+    }
+
+    // Reject probes whose segment from p_bias crosses solid geometry in the already-bound Global SDF.
+    if (w > 1e-4 && sdf_voxel > 0.0 && dist_biased > sdf_voxel) {
+      let min_margin = -0.25 * sdf_voxel;
+      var min_sdf = sample_global_sdf(g_sdf_tex, g_sdf_samp, g_sdf_cfg, mix(p_bias, probe_pos, 0.35));
+      if (min_sdf > min_margin) {
+        min_sdf = min(min_sdf, sample_global_sdf(g_sdf_tex, g_sdf_samp, g_sdf_cfg, mix(p_bias, probe_pos, 0.65)));
       }
+      w *= smoothstep(min_margin, 0.0, min_sdf);
     }
 
     if (w < 0.2) {
@@ -681,7 +704,7 @@ fn ddgi_cage_irradiance(
     let uv = ddgi_atlas_uv(cage.slots[k].x, cage.slots[k].y, cols, cfg.grid_dims.y, 8u, dir);
     sum += cage.weights[k] * max(textureSampleLevel(irrad_tex, samp, uv, cascade, 0.0).rgb, vec3f(0.0));
   }
-  return sum / max(cage.weight_sum, 1e-9);
+  return sum / max(cage.weight_sum, 1e-6);
 }
 
 fn ddgi_sample_cascade_ex(
@@ -689,6 +712,9 @@ fn ddgi_sample_cascade_ex(
   irrad_tex: texture_2d_array<f32>,
   dist_tex: texture_2d_array<f32>,
   samp: sampler,
+  g_sdf_cfg: GlobalSdfUniforms,
+  g_sdf_tex: texture_3d<f32>,
+  g_sdf_samp: sampler,
   cascade: u32,
   world_pos: vec3f,
   normal: vec3f,
@@ -696,8 +722,10 @@ fn ddgi_sample_cascade_ex(
   sample_dir: vec3f,
   use_prev: bool,
 ) -> vec4f {
-  let cage = ddgi_cage(cfg, dist_tex, samp, cascade, world_pos, normal, view_dir, use_prev);
-  if (cage.weight_sum <= 0.0) { return vec4f(0.0); }
+  let cage = ddgi_cage(
+    cfg, dist_tex, samp, g_sdf_cfg, g_sdf_tex, g_sdf_samp, cascade, world_pos, normal, view_dir, use_prev,
+  );
+  if (cage.weight_sum <= 1e-6) { return vec4f(0.0); }
   return vec4f(ddgi_cage_irradiance(cfg, irrad_tex, samp, cage, cascade, sample_dir), 1.0);
 }
 
@@ -706,6 +734,9 @@ fn ddgi_sample_cascade(
   irrad_tex: texture_2d_array<f32>,
   dist_tex: texture_2d_array<f32>,
   samp: sampler,
+  g_sdf_cfg: GlobalSdfUniforms,
+  g_sdf_tex: texture_3d<f32>,
+  g_sdf_samp: sampler,
   cascade: u32,
   world_pos: vec3f,
   normal: vec3f,
@@ -713,24 +744,28 @@ fn ddgi_sample_cascade(
   sample_dir: vec3f,
 ) -> vec4f {
   return ddgi_sample_cascade_ex(
-    cfg, irrad_tex, dist_tex, samp, cascade, world_pos, normal, view_dir, sample_dir, false,
+    cfg, irrad_tex, dist_tex, samp, g_sdf_cfg, g_sdf_tex, g_sdf_samp,
+    cascade, world_pos, normal, view_dir, sample_dir, false,
   );
 }
 """;
 
-    public const string DdgiCommonWesl = DdgiHelpersWesl + """
+    public const string DdgiCommonWesl = DdgiBaseHelpersWesl + """
 
 @group(constants::ddgi_probes_group) @binding(constants::ddgi_probes_binding)
 var<storage, read> ddgi_probes: array<vec4f>;
 """;
 
     public const string GiModuleWesl = """
+import icicle_texture::sample_level;
 import package::global_sdf::{
   GlobalSdfUniforms,
+  global_sdf_select_cascade,
+  sample_global_sdf,
   NearField,
   near_field,
 };
-""" + DdgiHelpersWesl + """
+""" + DdgiBaseHelpersWesl + DdgiCageWesl + """
 
 @group(3) @binding(0) var<uniform> ddgi: DdgiUniforms;
 @group(3) @binding(1) var ddgi_irradiance: texture_2d_array<f32>;
@@ -740,6 +775,8 @@ import package::global_sdf::{
 @group(3) @binding(5) var<uniform> gi_sdf_cfg: GlobalSdfUniforms;
 @group(3) @binding(6) var gi_sdf: texture_3d<f32>;
 @group(3) @binding(7) var gi_surface: texture_3d<f32>;
+
+const ENV_RGBM_MAX = 32.0;
 
 var<private> gi_sky: vec3f;
 var<private> gi_ground: vec3f;
@@ -751,6 +788,9 @@ var<private> gi_has_lightmap: bool;
 var<private> gi_lightmap_rgb: vec3f;
 var<private> gi_lightmap_hybrid: bool;
 var<private> gi_lightmap_direct: bool;
+var<private> gi_env_handle: u32;
+var<private> gi_env_max_mip: f32;
+var<private> gi_env_intensity: f32;
 
 var<private> gi_ready: bool;
 var<private> gi_cascade: u32;
@@ -767,7 +807,20 @@ fn set_hemisphere(sky_color: vec3f, ground_color: vec3f) {
   gi_has_lightmap = false;
   gi_lightmap_hybrid = false;
   gi_lightmap_direct = false;
+  gi_env_handle = 0u;
+  gi_env_max_mip = 0.0;
+  gi_env_intensity = 0.0;
   gi_ready = false;
+}
+
+fn set_env(handle: u32, max_mip: f32, intensity: f32) {
+  gi_env_handle = handle;
+  gi_env_max_mip = max_mip;
+  gi_env_intensity = intensity;
+}
+
+fn has_env() -> bool {
+  return gi_env_handle != 0u;
 }
 
 fn set_lightmap_irradiance(rgb: vec3f, hybrid: bool, baked_direct: bool) {
@@ -807,12 +860,14 @@ fn prepare_gi() {
   gi_blend = 1.0;
   if (gi_cascade >= ddgi.info.x) { return; }
   gi_cage = ddgi_cage(
-    ddgi, ddgi_distance, ddgi_sampler, gi_cascade, gi_world_pos, gi_normal, gi_view, false,
+    ddgi, ddgi_distance, ddgi_sampler, gi_sdf_cfg, gi_sdf, ddgi_sampler,
+    gi_cascade, gi_world_pos, gi_normal, gi_view, false,
   );
   gi_blend = ddgi_cascade_edge_blend(ddgi, gi_cascade, gi_world_pos);
-  if (gi_blend > 0.0 && gi_cascade + 1u < ddgi.info.x) {
+  if ((gi_blend > 0.0 || gi_cage.weight_sum <= 1e-6) && gi_cascade + 1u < ddgi.info.x) {
     gi_cage_outer = ddgi_cage(
-      ddgi, ddgi_distance, ddgi_sampler, gi_cascade + 1u, gi_world_pos, gi_normal, gi_view, false,
+      ddgi, ddgi_distance, ddgi_sampler, gi_sdf_cfg, gi_sdf, ddgi_sampler,
+      gi_cascade + 1u, gi_world_pos, gi_normal, gi_view, false,
     );
   }
   if (!gi_near_wanted) { return; }
@@ -821,11 +876,17 @@ fn prepare_gi() {
 
 fn probe_irradiance(dir: vec3f) -> vec3f {
   let hemi = mix(gi_ground, gi_sky, saturate(dir.y * 0.5 + 0.5));
-  if (gi_cage.weight_sum <= 0.0) { return hemi; }
+  if (gi_cage.weight_sum <= 1e-6) {
+    if (gi_cage_outer.weight_sum > 1e-6) {
+      return ddgi.params.w
+        * ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage_outer, gi_cascade + 1u, dir);
+    }
+    return hemi;
+  }
   let inner = ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage, gi_cascade, dir) * ddgi.params.w;
   if (gi_blend <= 0.0) { return inner; }
   var outer = hemi;
-  if (gi_cage_outer.weight_sum > 0.0) {
+  if (gi_cage_outer.weight_sum > 1e-6) {
     outer = ddgi.params.w
       * ddgi_cage_irradiance(ddgi, ddgi_irradiance, ddgi_sampler, gi_cage_outer, gi_cascade + 1u, dir);
   }
@@ -849,7 +910,22 @@ fn irradiance(dir: vec3f) -> vec3f {
   return dynamic_irradiance(dir);
 }
 
+fn sample_env(dir: vec3f, roughness: f32) -> vec3f {
+  let oct = ddgi_oct_encode(normalize(dir)) * 0.5 + 0.5;
+  let lod = saturate(roughness) * gi_env_max_mip;
+  let rgbm = sample_level(gi_env_handle, oct, lod);
+  return rgbm.rgb * (rgbm.a * ENV_RGBM_MAX) * gi_env_intensity;
+}
+
 fn specular_indirect(reflect_dir: vec3f, roughness: f32) -> vec3f {
+  if (gi_env_handle != 0u) {
+    let env_rad = sample_env(reflect_dir, roughness);
+    if (gi_force_hemisphere) { return env_rad; }
+    if (!gi_ready) { prepare_gi(); }
+    let probe_rad = probe_irradiance(reflect_dir);
+    let vis = 1.0 - gi_near.blocked;
+    return mix(probe_rad * mix(1.0, 0.85, roughness), env_rad, vis);
+  }
   let base = dynamic_irradiance(reflect_dir);
   if (gi_force_hemisphere) { return base; }
   return base * mix(1.0, 0.85, roughness);

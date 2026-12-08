@@ -392,7 +392,10 @@ public static class EditorPlugin
                     rebuildFields();
                 },
                 Surface: () => _ui,
-                Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field)))));
+                Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))),
+                LabelPercent: 38.0,
+                MinLabelWidth: 108.0,
+                MaxLabelWidth: 168.0));
 
             _gallery = new FieldGalleryPanel(_sharedFields, PanelRebuild(PanelIds.FieldGallery));
 
@@ -445,11 +448,16 @@ public static class EditorPlugin
                 Toast: AddToast,
                 Rebuild: rebuildThemeEditor));
 
+            var rebuildVfxGraph = PanelRebuild(PanelIds.VfxGraph);
             _vfxGraph = new VfxGraphPanel(new VfxGraphOptions(
                 Main: _main,
                 Assets: _assets,
                 Fields: new EditorFields(new FieldsOptions(
-                    Rebuild: PanelRebuild(PanelIds.VfxGraph),
+                    Rebuild: () =>
+                    {
+                        _vfxGraph?.Invalidate();
+                        rebuildVfxGraph();
+                    },
                     Surface: () => _ui,
                     Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))))),
                 Menus: _menus,
@@ -457,12 +465,17 @@ public static class EditorPlugin
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
                 Status: SetStatus,
                 Toast: AddToast,
-                Rebuild: PanelRebuild(PanelIds.VfxGraph),
+                Rebuild: rebuildVfxGraph,
                 Now: Now,
                 Store: projectVfxGraph,
                 PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
                 RefFromTextAsync: _assets.RefFromAsync,
-                AssetMenuEntries: (_, reference) => AssetReferenceMenu.Entries(_assets.ShownDetailed(reference), reference)));
+                AssetMenuEntries: (_, reference) => AssetReferenceMenu.Entries(_assets.ShownDetailed(reference), reference),
+                Selection: () => _selection.Current,
+                Playing: () => _play.State != PlayState.Stopped,
+                Game: _game,
+                RelistAssets: _assets.RelistAsync,
+                AssetsDir: () => _assetBrowser.AssetsDir));
 
             _profiler = new ProfilerPanel(new ProfilerOptions(
                 World: CurrentWorld,
@@ -1081,7 +1094,10 @@ public static class EditorPlugin
         private void HandleAppChanged(AppSession app, IReadOnlyList<string> gone, IReadOnlySet<string>? components)
         {
             if (ReferenceEquals(app, _main))
+            {
                 _timeline.Changed(components);
+                _vfxGraph.Changed(components);
+            }
 
             if (ReferenceEquals(app, CurrentWorld()))
             {

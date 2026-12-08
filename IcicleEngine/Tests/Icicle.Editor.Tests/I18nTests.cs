@@ -1,4 +1,11 @@
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
 using Icicle.Editor.I18n;
+using Icicle.Editor.Inspector;
+using Icicle.Render.Extract;
+using Icicle.Render.Materials;
+using Icicle.UI;
 
 namespace Icicle.Editor.Tests;
 
@@ -13,7 +20,7 @@ public sealed class I18nTests
         ("dock", 36),
         ("menus", 10),
         ("commands", 195),
-        ("descriptions", 207),
+        ("descriptions", 208),
         ("settings", 54),
         ("palette", 7),
         ("categories", 17),
@@ -29,11 +36,13 @@ public sealed class I18nTests
         ("inspector", 25),
         ("timeline", 16),
         ("assets", 59),
-        ("assetTypes", 10),
-        ("vfx", 27),
+        ("assetTypes", 11),
+        ("vfx", 33),
         ("vfxNodes", 5),
         ("vfxPins", 5),
         ("vfxParams", 54),
+        ("components", 69),
+        ("inspectorFields", 279),
     ];
 
     [Fact]
@@ -64,15 +73,15 @@ public sealed class I18nTests
     }
 
     [Fact]
-    public void EnUsAndZhCnHaveExact28SectionsAnd1106IsomorphicEntries()
+    public void EnUsAndZhCnHaveExact30SectionsAnd1462IsomorphicEntries()
     {
         var en = MessageCatalog.EnUs;
         var zh = MessageCatalog.ZhCn;
 
-        Assert.Equal(28, en.Sections.Count);
-        Assert.Equal(28, zh.Sections.Count);
-        Assert.Equal(1106, en.TotalCount);
-        Assert.Equal(1106, zh.TotalCount);
+        Assert.Equal(30, en.Sections.Count);
+        Assert.Equal(30, zh.Sections.Count);
+        Assert.Equal(1462, en.TotalCount);
+        Assert.Equal(1462, zh.TotalCount);
         Assert.Equal<string>(ExpectedSections.Select(static s => s.Section), en.SectionOrder);
         Assert.Equal<string>(en.SectionOrder, zh.SectionOrder);
 
@@ -181,7 +190,7 @@ public sealed class I18nTests
         var xa = MessageCatalog.EnXa;
         Assert.Equal("［Íðļé汉汉］", xa.Get("shell", "idle"));
         Assert.Equal("［Importing 3 of 12汉汉汉汉汉汉］", xa.Format("shell", "importing", ("done", 3), ("total", 12)));
-        Assert.Equal(1106, xa.TotalCount);
+        Assert.Equal(1462, xa.TotalCount);
 
         // Zero-arg function messages are wrapped without accenting, matching catalog semantics.
         var invalidMode = xa.Format("themeDiagnostics", "invalid-mode");
@@ -311,5 +320,88 @@ public sealed class I18nTests
         }
 
         Assert.Throws<KeyNotFoundException>(() => MessageCatalog.EnUs.Get("missing.key"));
+    }
+
+    [Fact]
+    public void BuiltInInspectorComponentsAndFieldsLocalizeWithoutBannedTermsAndFallBackForCustom()
+    {
+        var en = MessageCatalog.EnUs;
+        var zh = MessageCatalog.ZhCn;
+        var xa = MessageCatalog.EnXa;
+
+        foreach (var sec in new[] { "components", "inspectorFields" })
+        {
+            foreach (var key in en.KeyOrder(sec))
+            {
+                var enText = en.Get(sec, key);
+                var banned = TermsAndCase.FindBannedTerms(enText);
+                Assert.True(banned.IsEmpty, $"Banned term(s) [{string.Join(", ", banned)}] in {sec}.{key} = \"{enText}\"");
+            }
+        }
+
+        // Verify all registered built-in visible components, state resources, and shading-model fields resolve as localized.
+        var app = App.Assemble([InspectionPlugin.Instance, RenderPlugins.Default, UiPlugin.Plugin]);
+        var hidden = new HashSet<string>(StringComparer.Ordinal) { "icicle.SceneId", "icicle.ChildOf", "icicle.Visibility" };
+
+        foreach (var entry in app.Registry.GetEntries(ComponentDefinition.Kind))
+        {
+            var def = entry.Value;
+            if (def.IsDerived || def.IsObject || hidden.Contains(def.Id)) continue;
+            var enTitle = InspectorSchema.ComponentTitle(def.Id, en, out var enLoc);
+            var zhTitle = InspectorSchema.ComponentTitle(def.Id, zh, out var zhLoc);
+            var xaTitle = InspectorSchema.ComponentTitle(def.Id, xa, out var xaLoc);
+            Assert.True(enLoc && zhLoc && xaLoc, $"Missing component localization for {def.Id}");
+            Assert.NotEmpty(enTitle);
+            Assert.NotEmpty(zhTitle);
+            Assert.StartsWith("［", xaTitle);
+
+            foreach (var field in InspectorSchema.FieldsOf(def.ToJsonSchema()))
+            {
+                _ = InspectorSchema.FieldLabel(def.Id, field, zh, out var fLoc);
+                Assert.True(fLoc, $"Missing field localization for {def.Id}.{field.Key}");
+            }
+        }
+
+        foreach (var entry in app.Registry.GetEntries(ResourceDefinition.Kind))
+        {
+            var def = entry.Value;
+            if (def.IsObject || !def.IsState) continue;
+            _ = InspectorSchema.ComponentTitle(def.Id, zh, out var resLoc);
+            Assert.True(resLoc, $"Missing resource localization for {def.Id}");
+            foreach (var field in InspectorSchema.FieldsOf(def.Schema.ToJsonSchema(def.Id)))
+            {
+                _ = InspectorSchema.FieldLabel(def.Id, field, zh, out var fLoc);
+                Assert.True(fLoc, $"Missing resource field localization for {def.Id}.{field.Key}");
+            }
+        }
+
+        foreach (var model in BuiltInShadingModels.All)
+        {
+            var schema = MaterialCodec.JsonSchemaOf(model);
+            var props = schema["properties"]!.AsObject();
+            if (props["params"] is JsonObject paramsSchema)
+            {
+                foreach (var field in InspectorSchema.FieldsOf(paramsSchema))
+                {
+                    _ = InspectorSchema.FieldLabel(model.Id, field, zh, out var fLoc);
+                    Assert.True(fLoc, $"Missing material param localization for {model.Id}.{field.Key}");
+                }
+            }
+            if (props["renderState"] is JsonObject rsSchema)
+            {
+                foreach (var field in InspectorSchema.FieldsOf(rsSchema))
+                {
+                    _ = InspectorSchema.FieldLabel(model.Id, field, zh, out var fLoc);
+                    Assert.True(fLoc, $"Missing renderState localization for {model.Id}.{field.Key}");
+                }
+            }
+        }
+
+        // Custom game components and fields fall back to humanized English with localized == false.
+        Assert.Equal("Custom Comp", InspectorSchema.ComponentTitle("game.CustomComp", zh, out var customCompLoc));
+        Assert.False(customCompLoc);
+        var customField = new Inspector.SchemaField("myCustomProp", "My Custom Prop", null, new NumberFieldShape(Fields.NumberSpec.Default));
+        Assert.Equal("My Custom Prop", InspectorSchema.FieldLabel("game.CustomComp", customField, zh, out var customFieldLoc));
+        Assert.False(customFieldLoc);
     }
 }

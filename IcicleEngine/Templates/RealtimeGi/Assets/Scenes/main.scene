@@ -7,7 +7,9 @@ format = "icicle.scene@1"
 "icicle.Camera" = 1
 "icicle.ChildOf" = 1
 "icicle.MeshRenderer" = 1
+"icicle.PostProcess" = 1
 "icicle.Projection" = 1
+"icicle.SkyEnvironment" = 1
 "icicle.Transform" = 1
 
 [resourceVersions]
@@ -41,6 +43,31 @@ far = 100.0
 [entities.components."icicle.Transform"]
 translation = [0.0, 2.1, 5.0]
 rotation = [-0.075, 0.0, 0.0, 0.997184]
+
+[[entities]]
+id = "environment"
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "procedural"
+zenithColor = [0.16, 0.34, 0.72]
+horizonColor = [0.58, 0.70, 0.86]
+groundColor = [0.12, 0.11, 0.10]
+sunDiscSize = 0.02
+sunDiscIntensity = 16.0
+ambientIntensity = 0.75
+
+[entities.components."icicle.PostProcess"]
+tonemap = "pbrNeutral"
+exposure = 0.0
+bloomEnabled = 1
+bloomThreshold = 1.2
+bloomIntensity = 0.25
+bloomKnee = 0.5
+autoExposure = 1
+autoExposureMinEv = -4.0
+autoExposureMaxEv = 6.0
+autoExposureSpeedUp = 3.0
+autoExposureSpeedDown = 1.5
 
 [[entities]]
 id = "room"

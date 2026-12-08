@@ -421,8 +421,6 @@ public sealed class TexturePages : IDisposable
         var pages = _pages[group];
         var layer = pages.Free.Count > 0 ? pages.Free[^1] : pages.Used;
         var page = Reserve(group, layer + 1, budgeted: true);
-        if (pages.Free.Count > 0) pages.Free.RemoveAt(pages.Free.Count - 1);
-        else pages.Used++;
 
         for (var mip = 0; mip < texture.Levels.Count; mip++)
         {
@@ -433,6 +431,9 @@ public sealed class TexturePages : IDisposable
                 new GpuTexelCopyBufferLayout { BytesPerRow = 4u * size },
                 new GpuExtent3D(size, size, 1));
         }
+
+        if (pages.Free.Count > 0) pages.Free.RemoveAt(pages.Free.Count - 1);
+        else pages.Used++;
         return new TextureTableEntry(group, layer, texture.Sampler);
     }
 
@@ -720,6 +721,31 @@ public sealed class TexturePages : IDisposable
         {
             var tag = i == groupCount - 1 ? "default" : $"case {i}u";
             sb.AppendLine($"    {tag}: {{ return sample_page(page_group_{i}, entry.z, at, entry.y, dx, dy); }}");
+        }
+        sb.AppendLine("  }");
+        sb.AppendLine("}");
+        sb.AppendLine();
+        sb.AppendLine("fn sample_page_level(page: texture_2d_array<f32>, kind: u32, uv: vec2f, layer: u32, lod: f32) -> vec4f {");
+        sb.AppendLine("  switch kind {");
+        for (var i = 0; i < SamplerKindExtensions.All.Length; i++)
+        {
+            var tag = i == SamplerKindExtensions.All.Length - 1 ? "default" : $"case {i}u";
+            var name = SamplerKindExtensions.All[i].ToWgslName();
+            sb.AppendLine($"    {tag}: {{ return textureSampleLevel(page, {name}, uv, layer, lod); }}");
+        }
+        sb.AppendLine("  }");
+        sb.AppendLine("}");
+        sb.AppendLine();
+        sb.AppendLine("fn sample_level(handle: u32, uv: vec2f, lod: f32) -> vec4f {");
+        sb.AppendLine("  if (handle == 0u) { return vec4f(1.0); }");
+        sb.AppendLine("  let entry = texture_table[2u * handle];");
+        sb.AppendLine("  let rect = bitcast<vec4f>(texture_table[2u * handle + 1u]);");
+        sb.AppendLine("  let at = rect.xy + uv * rect.zw;");
+        sb.AppendLine("  switch entry.x {");
+        for (var i = 0; i < groupCount; i++)
+        {
+            var tag = i == groupCount - 1 ? "default" : $"case {i}u";
+            sb.AppendLine($"    {tag}: {{ return sample_page_level(page_group_{i}, entry.z, at, entry.y, lod); }}");
         }
         sb.AppendLine("  }");
         sb.AppendLine("}");

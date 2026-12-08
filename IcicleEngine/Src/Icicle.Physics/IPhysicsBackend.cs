@@ -34,6 +34,78 @@ public interface IPhysicsQueries
     }
     Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null);
 
+    /// <summary>Evaluates a batch of 3D nearest-hit raycasts, writing each hit or <see langword="null"/> to <paramref name="results"/> and returning total hits.</summary>
+    int RaycastBatch(ReadOnlySpan<RaycastRequest> requests, Span<QueryHit?> results)
+    {
+        if (requests.IsEmpty) return 0;
+        if (results.Length < requests.Length)
+            throw new ArgumentException($"Result span length ({results.Length}) is smaller than request count ({requests.Length}).", nameof(results));
+        var hits = 0;
+        for (var i = 0; i < requests.Length; i++)
+        {
+            ref readonly var r = ref requests[i];
+            var hit = Raycast(r.Origin, r.Direction, r.MaxDistance, new PhysicsQueryFilter(r.LayerMask, IncludeSensors: r.IncludeSensors));
+            results[i] = hit;
+            if (hit.HasValue) hits++;
+        }
+        return hits;
+    }
+
+    /// <summary>Evaluates a batch of 3D nearest-hit shape casts, writing each hit or <see langword="null"/> to <paramref name="results"/> and returning total hits.</summary>
+    int ShapeCastBatch(ReadOnlySpan<ShapeCastRequest> requests, Span<QueryHit?> results)
+    {
+        if (requests.IsEmpty) return 0;
+        if (results.Length < requests.Length)
+            throw new ArgumentException($"Result span length ({results.Length}) is smaller than request count ({requests.Length}).", nameof(results));
+        var hits = 0;
+        for (var i = 0; i < requests.Length; i++)
+        {
+            ref readonly var r = ref requests[i];
+            var shape = r.Shape;
+            var pose = r.Pose;
+            var hit = ShapeCast(in shape, in pose, r.Direction, r.MaxDistance, new PhysicsQueryFilter(r.LayerMask, IncludeSensors: r.IncludeSensors));
+            results[i] = hit;
+            if (hit.HasValue) hits++;
+        }
+        return hits;
+    }
+
+    /// <summary>
+    /// Evaluates a batch of 3D shape overlaps into a flat CSR entity buffer (pass empty <paramref name="entities"/> for a count-only pass)
+    /// and returns total overlapping entities across all requests.
+    /// </summary>
+    int OverlapShapeBatch(
+        ReadOnlySpan<OverlapShapeRequest> requests,
+        Span<Entity> entities,
+        Span<int> offsets = default,
+        Span<int> counts = default)
+    {
+        if (requests.IsEmpty) return 0;
+        if (!offsets.IsEmpty && offsets.Length < requests.Length)
+            throw new ArgumentException($"Offset span length ({offsets.Length}) is smaller than request count ({requests.Length}).", nameof(offsets));
+        if (!counts.IsEmpty && counts.Length < requests.Length)
+            throw new ArgumentException($"Count span length ({counts.Length}) is smaller than request count ({requests.Length}).", nameof(counts));
+        var total = 0;
+        var written = 0;
+        for (var i = 0; i < requests.Length; i++)
+        {
+            ref readonly var r = ref requests[i];
+            var shape = r.Shape;
+            var pose = r.Pose;
+            var hits = OverlapShape(in shape, in pose, new PhysicsQueryFilter(r.LayerMask, IncludeSensors: r.IncludeSensors));
+            if (!offsets.IsEmpty) offsets[i] = total;
+            if (!counts.IsEmpty) counts[i] = hits.Length;
+            if (hits.Length > 0 && written < entities.Length)
+            {
+                var copy = Math.Min(hits.Length, entities.Length - written);
+                hits.AsSpan(0, copy).CopyTo(entities.Slice(written, copy));
+                written += copy;
+            }
+            total += hits.Length;
+        }
+        return total;
+    }
+
     QueryHit2D? Raycast2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null);
     QueryHit2D[] RaycastAll2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null);
     QueryHit2D? ShapeCast2D(in QueryShape2D shape, in QueryPose2D pose, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null);

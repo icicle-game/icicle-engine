@@ -25,6 +25,26 @@ public sealed class DirtyBitset
         if (word > MaxWord) MaxWord = word;
     }
 
+    internal uint[] EnsureCapacityAndGetBits(int slotCount)
+    {
+        if (slotCount <= 0) return _bits;
+        var neededWords = ((slotCount - 1) >>> 5) + 1;
+        if (neededWords > _bits.Length)
+        {
+            var next = new uint[Math.Max(neededWords * 2, 16)];
+            _bits.CopyTo(next, 0);
+            _bits = next;
+        }
+        return _bits;
+    }
+
+    internal void MergeDirtyRange(int minWord, int maxWord)
+    {
+        if (maxWord < minWord) return;
+        if (minWord < MinWord) MinWord = minWord;
+        if (maxWord > MaxWord) MaxWord = maxWord;
+    }
+
     public void Clear()
     {
         if (MaxWord >= MinWord)

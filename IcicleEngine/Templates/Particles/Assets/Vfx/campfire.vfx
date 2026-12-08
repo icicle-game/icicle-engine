@@ -135,3 +135,7 @@ texture = "icicle.texture:xt3e13zqgm"
 softParticleFade = 0.55
 lit = true
 sortMode = "byDistance"
+volumetric = true
+density = 1.35
+anisotropy = 0.45
+selfShadow = 0.6

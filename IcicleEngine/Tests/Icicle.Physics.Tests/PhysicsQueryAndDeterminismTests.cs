@@ -426,4 +426,564 @@ public sealed class PhysicsQueryAndDeterminismTests
             bridge.WorldDestroy(world);
         }
     }
+
+    [Fact]
+    public void PhysicsQueriesResource_IsThreadSafeOnNativeAndConflictsWithPhysicsStepSystems()
+    {
+        Assert.Equal(!OperatingSystem.IsBrowser(), PhysicsResources.Queries.ThreadSafe);
+
+        var readerA = SystemDefinition.Define(
+            "test.physics.queryReaderA",
+            on: CoreSchedules.FixedUpdate,
+            paramsMap: new() { ["queries"] = SystemParam.Res(PhysicsResources.Queries) },
+            run: static _ => { });
+        var readerB = SystemDefinition.Define(
+            "test.physics.queryReaderB",
+            on: CoreSchedules.FixedUpdate,
+            paramsMap: new() { ["queries"] = SystemParam.Res(PhysicsResources.Queries) },
+            run: static _ => { });
+
+        var accessA = SystemAccess.Of(readerA);
+        var accessB = SystemAccess.Of(readerB);
+        Assert.Equal(OperatingSystem.IsBrowser(), accessA.Pinned);
+        Assert.False(accessA.ConflictsWith(accessB));
+
+        foreach (var stepSys in new[] { PhysicsStep.PrepareSystem, PhysicsStep.StepSystem, PhysicsStep.WritebackSystem })
+        {
+            var stepAccess = SystemAccess.Of(stepSys);
+            Assert.False(stepAccess.Exclusive);
+            Assert.True(stepAccess.ConflictsWith(accessA), $"Expected {stepSys.Id} to conflict with Res(PhysicsResources.Queries).");
+        }
+    }
+
+    [Fact]
+    public async Task ParallelExecutor_ConcurrentPhysicsQuerySystems_StayDeterministicWithoutScratchCorruption()
+    {
+        const int readerCount = 6;
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var observedThreads = new System.Collections.Concurrent.ConcurrentDictionary<int, byte>();
+        var invocations = new int[readerCount];
+        var fixedEntities = new Entity[10];
+        var ready = false;
+        var systems = new SystemDefinition[readerCount];
+
+        for (var r = 0; r < readerCount; r++)
+        {
+            var readerIndex = r;
+            systems[r] = SystemDefinition.Define(
+                $"test.physics.concurrentReader.{readerIndex}",
+                on: CoreSchedules.FixedUpdate,
+                after: readerIndex < readerCount - 1 ? [PhysicsPlugin.PhysicsSetId] : null,
+                paramsMap: new() { ["queries"] = SystemParam.Res(PhysicsResources.Queries) },
+                run: ctx =>
+                {
+                    if (!Volatile.Read(ref ready)) return;
+                    if (!ctx.TryResource<IPhysicsQueries>("queries", out var q)) return;
+                    observedThreads[Environment.CurrentManagedThreadId] = 1;
+
+                    var localList = new List<Entity>(16);
+                    var excludeCount = 1 + (readerIndex % 4);
+                    var excludes = new Entity[excludeCount];
+                    for (var i = 0; i < excludeCount; i++)
+                        excludes[i] = fixedEntities[i];
+
+                    for (var iter = 0; iter < 16; iter++)
+                    {
+                        var allHits = q.RaycastAll(new Vector3(-5f, 0f, 0f), Vector3.UnitX, 40f, new PhysicsQueryFilter(Mask: 1u));
+                        if (allHits.Length != fixedEntities.Length)
+                        {
+                            failures.Enqueue($"Reader {readerIndex} RaycastAll len={allHits.Length}, expected {fixedEntities.Length}");
+                            return;
+                        }
+                        for (var i = 0; i < fixedEntities.Length; i++)
+                        {
+                            if (allHits[i].Entity != fixedEntities[i])
+                            {
+                                failures.Enqueue($"Reader {readerIndex} RaycastAll[{i}]={allHits[i].Entity}, expected {fixedEntities[i]}");
+                                return;
+                            }
+                        }
+
+                        var filteredHits = q.RaycastAll(new Vector3(-5f, 0f, 0f), Vector3.UnitX, 40f, new PhysicsQueryFilter(Mask: 1u, Exclude: excludes));
+                        if (filteredHits.Length != fixedEntities.Length - excludeCount)
+                        {
+                            failures.Enqueue($"Reader {readerIndex} filtered RaycastAll len={filteredHits.Length}");
+                            return;
+                        }
+
+                        var ovShape = QueryShape.Box(20f, 2f, 2f);
+                        var ovPose = QueryPose.At(new Vector3(10f, 0f, 0f));
+                        var ovArr = q.OverlapShape(in ovShape, in ovPose, new PhysicsQueryFilter(Mask: 1u, Exclude: excludes));
+                        var ovCount = q.OverlapShape(in ovShape, in ovPose, localList, new PhysicsQueryFilter(Mask: 1u, Exclude: excludes));
+                        if (ovArr.Length != fixedEntities.Length - excludeCount || ovCount != ovArr.Length)
+                        {
+                            failures.Enqueue($"Reader {readerIndex} OverlapShape mismatch arr={ovArr.Length} list={ovCount}");
+                            return;
+                        }
+                        for (var i = 0; i < ovArr.Length; i++)
+                        {
+                            if (ovArr[i] != localList[i] || ovArr[i] != fixedEntities[excludeCount + i])
+                            {
+                                failures.Enqueue($"Reader {readerIndex} OverlapShape[{i}] corrupted");
+                                return;
+                            }
+                        }
+
+                        var bodies = q.GetBodies();
+                        if (bodies.Length < fixedEntities.Length)
+                        {
+                            failures.Enqueue($"Reader {readerIndex} GetBodies len={bodies.Length}");
+                            return;
+                        }
+                    }
+
+                    Interlocked.Increment(ref invocations[readerIndex]);
+                });
+        }
+
+        var plugin = new PluginDefinition(
+            "test.physics.concurrentReaders",
+            requires: [PhysicsPlugin.Instance],
+            register: systems);
+
+        await using var app = App.Create(new AppOptions(
+            Plugins:
+            [
+                TransformPlugin.Instance,
+                VolumePlugin.Instance,
+                (JoltPhysicsPlugin.Instance, new JsonObject { ["workerThreads"] = 0 }),
+                plugin,
+            ],
+            Host: new MultithreadedHost(coreBudget: 4),
+            ExecutorMode: ExecutorMode.Parallel,
+            Workers: 4));
+        await app.StartAsync();
+
+        var w = app.World;
+        for (var i = 0; i < fixedEntities.Length; i++)
+        {
+            fixedEntities[i] = w.Spawn(
+                CoreComponents.Transform.Init(("translation", Vec3(i * 2.5f, 0f, 0f))),
+                PhysicsComponents.RigidBody.Init(("kind", "static")),
+                PhysicsComponents.Collider.Init(("shape", "box"), ("halfExtents", Vec3(0.4f, 0.8f, 0.8f)), ("layers", 1u)));
+        }
+        // Spawn dynamic bodies on layer 2 so PhysicsStep mutates Jolt every tick while readers query layer 1.
+        for (var i = 0; i < 4; i++)
+        {
+            w.Spawn(
+                CoreComponents.Transform.Init(("translation", Vec3(i * 2f, 10f + i, 5f))),
+                PhysicsComponents.RigidBody.Init(("kind", "dynamic")),
+                PhysicsComponents.Collider.Init(("shape", "sphere"), ("radius", 0.4f), ("layers", 2u)));
+        }
+
+        // First step syncs bodies into Jolt before readers observe all static boxes.
+        app.Step(1.0 / 60.0);
+        Volatile.Write(ref ready, true);
+
+        for (var step = 0; step < 20; step++)
+            app.Step(1.0 / 60.0);
+
+        Assert.Empty(failures);
+        for (var r = 0; r < readerCount; r++)
+            Assert.Equal(20, invocations[r]);
+        if (!OperatingSystem.IsBrowser() && Environment.ProcessorCount > 1)
+            Assert.True(observedThreads.Count > 1, "Expected concurrent physics query readers to fan out across worker threads.");
+    }
+
+    [Fact]
+    public void BatchQueries_SmallAndLargeParallelBatches_MatchSingleQueriesBitForBit()
+    {
+        using var world = JoltPhysicsBackend.Shared.CreateWorld();
+
+        var sensor = Entity.FromParts(5u, 1u);
+        var tieHigh = Entity.FromParts(25u, 1u);
+        var tieLow = Entity.FromParts(15u, 1u);
+        var layer2 = Entity.FromParts(30u, 1u);
+        var planar2d = Entity.FromParts(40u, 1u);
+
+        var baseDesc = new RigidBodyDesc(
+            Kind: RigidBodyKind.Static,
+            IsPlanar: false,
+            Position: Vector3.Zero,
+            Rotation: Quaternion.Identity,
+            LinearVelocity: Vector3.Zero,
+            AngularVelocity: Vector3.Zero,
+            Mass: 0f,
+            Flags: RigidBodyFlags.None,
+            Dynamic: BodyDynamicProperties.Default,
+            Surface: SurfaceMaterial.Default,
+            Shape3D: QueryShape.Box(0.5f, 1f, 1f));
+
+        world.CreateBody(sensor, baseDesc with
+        {
+            Position = new Vector3(2f, 0f, 0f),
+            Surface = SurfaceMaterial.Default with { Flags = ColliderFlags.Sensor },
+        });
+        world.CreateBody(tieHigh, baseDesc with { Position = new Vector3(5f, 0f, 0f) });
+        world.CreateBody(tieLow, baseDesc with { Position = new Vector3(5f, 0f, 0f) });
+        world.CreateBody(layer2, baseDesc with
+        {
+            Position = new Vector3(8f, 0f, 0f),
+            Surface = SurfaceMaterial.Default with { Layers = new CollisionLayers(2u, PhysicsConstants.AllLayers) },
+            Shape3D = QueryShape.Sphere(0.75f),
+        });
+        world.CreateBody(planar2d, baseDesc with
+        {
+            IsPlanar = true,
+            Position = new Vector3(1f, 0f, 0f),
+            Shape3D = default,
+            Shape2D = QueryShape2D.Circle(1f),
+        });
+
+        for (var i = 0; i < 24; i++)
+        {
+            var e = Entity.FromParts((uint)(100 + i), 1u);
+            var x = -6f + (i % 6) * 2.4f;
+            var y = 1.5f + (i / 6) * 1.6f;
+            var z = ((i & 1) == 0 ? -2.2f : 2.2f);
+            var shape = (i % 4) switch
+            {
+                0 => QueryShape.Box(0.45f, 0.45f, 0.45f),
+                1 => QueryShape.Sphere(0.5f),
+                2 => QueryShape.Capsule(0.3f, 0.35f),
+                _ => QueryShape.Cylinder(0.35f, 0.45f),
+            };
+            world.CreateBody(e, baseDesc with
+            {
+                Position = new Vector3(x, y, z),
+                Surface = SurfaceMaterial.Default with { Layers = new CollisionLayers((i % 3 == 0) ? 2u : 1u, PhysicsConstants.AllLayers) },
+                Shape3D = shape,
+            });
+        }
+        world.Step(1f / 60f);
+
+        // Empty batches and undersized output validation.
+        Assert.Equal(0, world.RaycastBatch(ReadOnlySpan<RaycastRequest>.Empty, Span<QueryHit?>.Empty));
+        Assert.Equal(0, world.ShapeCastBatch(ReadOnlySpan<ShapeCastRequest>.Empty, Span<QueryHit?>.Empty));
+        Assert.Equal(0, world.OverlapShapeBatch(ReadOnlySpan<OverlapShapeRequest>.Empty, Span<Entity>.Empty));
+
+        var oneRay = new[] { new RaycastRequest(Vector3.Zero, Vector3.UnitX, 20f) };
+        Assert.Throws<ArgumentException>(() => world.RaycastBatch(oneRay, Span<QueryHit?>.Empty));
+
+        var oneCast = new[] { new ShapeCastRequest(QueryShape.Sphere(0.4f), QueryPose.Identity, Vector3.UnitX, 20f) };
+        Assert.Throws<ArgumentException>(() => world.ShapeCastBatch(oneCast, Span<QueryHit?>.Empty));
+
+        var twoOverlaps = new[]
+        {
+            new OverlapShapeRequest(QueryShape.Sphere(1f), QueryPose.Identity),
+            new OverlapShapeRequest(QueryShape.Sphere(1f), QueryPose.Identity),
+        };
+        Assert.Throws<ArgumentException>(() => world.OverlapShapeBatch(twoOverlaps, Span<Entity>.Empty, offsets: new int[1], counts: new int[2]));
+        Assert.Throws<ArgumentException>(() => world.OverlapShapeBatch(twoOverlaps, Span<Entity>.Empty, offsets: new int[2], counts: new int[1]));
+
+        // Sensor include/exclude + layer mask + ConvexHull fallback in small batch.
+        var hull = QueryShape.ConvexHull([
+            new(-0.4f, -0.4f, -0.4f), new(0.4f, -0.4f, -0.4f),
+            new(0f, 0.4f, -0.4f), new(0f, 0f, 0.4f),
+        ]);
+        var smallRays = new RaycastRequest[]
+        {
+            new(Vector3.Zero, Vector3.UnitX, 20f, IncludeSensors: true),
+            new(Vector3.Zero, Vector3.UnitX, 20f, IncludeSensors: false),
+            new(Vector3.Zero, Vector3.UnitX, 20f, LayerMask: 2u, IncludeSensors: true),
+            new(Vector3.Zero, Vector3.Zero, 20f),
+            new(new Vector3(float.NaN, 0f, 0f), Vector3.UnitX, 20f),
+            new(Vector3.Zero, Vector3.UnitX, -1f),
+            new(Vector3.Zero, Vector3.UnitX, 20f, LayerMask: 0u),
+        };
+        var smallRayOut = new QueryHit?[smallRays.Length];
+        Assert.Equal(3, world.RaycastBatch(smallRays, smallRayOut));
+        Assert.Equal(sensor, smallRayOut[0]!.Value.Entity);
+        Assert.Equal(tieLow, smallRayOut[1]!.Value.Entity);
+        Assert.Equal(layer2, smallRayOut[2]!.Value.Entity);
+        for (var i = 3; i < smallRays.Length; i++) Assert.Null(smallRayOut[i]);
+
+        var smallCasts = new ShapeCastRequest[]
+        {
+            new(QueryShape.Sphere(0.4f), QueryPose.Identity, Vector3.UnitX, 20f, IncludeSensors: true),
+            new(QueryShape.Sphere(0.4f), QueryPose.Identity, Vector3.UnitX, 20f, IncludeSensors: false),
+            new(hull, QueryPose.Identity, Vector3.UnitX, 20f, LayerMask: 2u),
+            new(QueryShape.Sphere(0.4f), QueryPose.Identity, -Vector3.UnitX, 20f),
+        };
+        var smallCastOut = new QueryHit?[smallCasts.Length];
+        Assert.Equal(3, world.ShapeCastBatch(smallCasts, smallCastOut));
+        Assert.Equal(sensor, smallCastOut[0]!.Value.Entity);
+        Assert.Equal(tieLow, smallCastOut[1]!.Value.Entity);
+        Assert.Equal(layer2, smallCastOut[2]!.Value.Entity);
+        Assert.Null(smallCastOut[3]);
+
+        var smallOverlaps = new OverlapShapeRequest[]
+        {
+            new(QueryShape.Box(10f, 1.5f, 1.5f), QueryPose.At(new Vector3(5f, 0f, 0f)), IncludeSensors: true),
+            new(QueryShape.Box(10f, 1.5f, 1.5f), QueryPose.At(new Vector3(5f, 0f, 0f)), IncludeSensors: false),
+            new(hull, QueryPose.At(new Vector3(8f, 0f, 0f)), LayerMask: 2u),
+        };
+        var smallOffsets = new int[smallOverlaps.Length];
+        var smallCounts = new int[smallOverlaps.Length];
+        var smallEnts = new Entity[16];
+        var smallTotal = world.OverlapShapeBatch(smallOverlaps, smallEnts, smallOffsets, smallCounts);
+        Assert.Equal(8, smallTotal); // 4 (with sensor) + 3 (without sensor) + 1 (hull on layer2)
+        Assert.Equal([sensor, tieLow, tieHigh, layer2], smallEnts.AsSpan(smallOffsets[0], smallCounts[0]).ToArray());
+        Assert.Equal([tieLow, tieHigh, layer2], smallEnts.AsSpan(smallOffsets[1], smallCounts[1]).ToArray());
+        Assert.Equal([layer2], smallEnts.AsSpan(smallOffsets[2], smallCounts[2]).ToArray());
+
+        // Large batches (>= 128) trigger parallel chunking on Native and must match single queries bit-for-bit.
+        const int n = 160;
+        var rayReqs = new RaycastRequest[n];
+        var castReqs = new ShapeCastRequest[n];
+        var ovReqs = new OverlapShapeRequest[n];
+        for (var i = 0; i < n; i++)
+        {
+            var angle = i * 0.21f;
+            var y = (i % 7) * 1.1f;
+            var origin = new Vector3(MathF.Cos(angle) * 10f, y, MathF.Sin(angle) * 10f);
+            var target = new Vector3(MathF.Sin(angle * 2f) * 3f, y * 0.6f, MathF.Cos(angle * 2f) * 3f);
+            var dir = (i % 19 == 0) ? Vector3.Zero : Vector3.Normalize(target - origin);
+            var mask = (i % 5) switch { 0 => 1u, 1 => 2u, 2 => 0u, _ => PhysicsConstants.AllLayers };
+            rayReqs[i] = new RaycastRequest(origin, dir, 22f, LayerMask: mask, IncludeSensors: true);
+
+            var shape = (i % 4) switch
+            {
+                0 => QueryShape.Sphere(0.45f),
+                1 => QueryShape.Box(0.4f, 0.4f, 0.4f),
+                2 => QueryShape.Capsule(0.25f, 0.3f),
+                _ => QueryShape.Cylinder(0.3f, 0.35f),
+            };
+            var rot = Quaternion.CreateFromYawPitchRoll(angle * 0.3f, angle * 0.15f, 0f);
+            castReqs[i] = new ShapeCastRequest(shape, new QueryPose(origin, rot), dir, 22f, LayerMask: mask, IncludeSensors: true);
+
+            var ovShape = (i % 4) switch
+            {
+                0 => QueryShape.Sphere(1.8f),
+                1 => QueryShape.Box(1.5f, 1.5f, 1.5f),
+                2 => QueryShape.Capsule(1.1f, 0.9f),
+                _ => QueryShape.Cylinder(1.2f, 1.0f),
+            };
+            var ovPos = new Vector3(-5f + (i % 10) * 1.2f, (i % 6) * 1.0f, -3f + ((i / 10) % 6) * 1.2f);
+            ovReqs[i] = new OverlapShapeRequest(ovShape, new QueryPose(ovPos, rot), LayerMask: mask, IncludeSensors: true);
+        }
+
+        var rayResults = new QueryHit?[n];
+        var batchRayHits = world.RaycastBatch(rayReqs, rayResults);
+        var expectedRayHits = 0;
+        for (var i = 0; i < n; i++)
+        {
+            var expected = world.Raycast(rayReqs[i].Origin, rayReqs[i].Direction, rayReqs[i].MaxDistance, new PhysicsQueryFilter(rayReqs[i].LayerMask));
+            if (expected.HasValue) expectedRayHits++;
+            AssertHitBitIdentical(expected, rayResults[i]);
+        }
+        Assert.Equal(expectedRayHits, batchRayHits);
+
+        var castResults = new QueryHit?[n];
+        var batchCastHits = world.ShapeCastBatch(castReqs, castResults);
+        var expectedCastHits = 0;
+        for (var i = 0; i < n; i++)
+        {
+            var shape = castReqs[i].Shape;
+            var pose = castReqs[i].Pose;
+            var expected = world.ShapeCast(in shape, in pose, castReqs[i].Direction, castReqs[i].MaxDistance, new PhysicsQueryFilter(castReqs[i].LayerMask));
+            if (expected.HasValue) expectedCastHits++;
+            AssertHitBitIdentical(expected, castResults[i]);
+        }
+        Assert.Equal(expectedCastHits, batchCastHits);
+
+        var expectedOverlaps = new Entity[n][];
+        var expectedTotal = 0;
+        for (var i = 0; i < n; i++)
+        {
+            var shape = ovReqs[i].Shape;
+            var pose = ovReqs[i].Pose;
+            expectedOverlaps[i] = world.OverlapShape(in shape, in pose, new PhysicsQueryFilter(ovReqs[i].LayerMask));
+            expectedTotal += expectedOverlaps[i].Length;
+        }
+        Assert.True(expectedTotal > 10, $"Expected > 10 overlap hits for large batch test, got {expectedTotal}.");
+
+        // Count-only (no offsets/counts and with offsets/counts).
+        Assert.Equal(expectedTotal, world.OverlapShapeBatch(ovReqs, Span<Entity>.Empty));
+        var ovOffsets = new int[n];
+        var ovCounts = new int[n];
+        Assert.Equal(expectedTotal, world.OverlapShapeBatch(ovReqs, Span<Entity>.Empty, ovOffsets, ovCounts));
+
+        // Full CSR output.
+        var fullEnts = new Entity[expectedTotal + 8];
+        Assert.Equal(expectedTotal, world.OverlapShapeBatch(ovReqs, fullEnts, ovOffsets, ovCounts));
+        var running = 0;
+        for (var i = 0; i < n; i++)
+        {
+            Assert.Equal(running, ovOffsets[i]);
+            Assert.Equal(expectedOverlaps[i].Length, ovCounts[i]);
+            Assert.Equal(expectedOverlaps[i], fullEnts.AsSpan(ovOffsets[i], ovCounts[i]).ToArray());
+            running += expectedOverlaps[i].Length;
+        }
+
+        // Truncated entity_cap on large parallel batch matches first cap elements of full CSR output.
+        var truncCap = expectedTotal / 2;
+        var truncEnts = new Entity[truncCap];
+        var truncOffsets = new int[n];
+        var truncCounts = new int[n];
+        Assert.Equal(expectedTotal, world.OverlapShapeBatch(ovReqs, truncEnts, truncOffsets, truncCounts));
+        Assert.Equal(ovOffsets, truncOffsets);
+        Assert.Equal(ovCounts, truncCounts);
+        Assert.Equal(fullEnts.AsSpan(0, truncCap).ToArray(), truncEnts);
+
+        static void AssertHitBitIdentical(QueryHit? expected, QueryHit? actual)
+        {
+            Assert.Equal(expected.HasValue, actual.HasValue);
+            if (!expected.HasValue) return;
+            var e = expected.Value;
+            var a = actual!.Value;
+            Assert.Equal(e.Entity, a.Entity);
+            Assert.Equal(BitConverter.SingleToInt32Bits(e.Distance), BitConverter.SingleToInt32Bits(a.Distance));
+            Assert.Equal(BitConverter.SingleToInt32Bits(e.Point.X), BitConverter.SingleToInt32Bits(a.Point.X));
+            Assert.Equal(BitConverter.SingleToInt32Bits(e.Point.Y), BitConverter.SingleToInt32Bits(a.Point.Y));
+            Assert.Equal(BitConverter.SingleToInt32Bits(e.Point.Z), BitConverter.SingleToInt32Bits(a.Point.Z));
+            Assert.Equal(BitConverter.SingleToInt32Bits(e.Normal.X), BitConverter.SingleToInt32Bits(a.Normal.X));
+            Assert.Equal(BitConverter.SingleToInt32Bits(e.Normal.Y), BitConverter.SingleToInt32Bits(a.Normal.Y));
+            Assert.Equal(BitConverter.SingleToInt32Bits(e.Normal.Z), BitConverter.SingleToInt32Bits(a.Normal.Z));
+        }
+    }
+
+    [Fact]
+    public void PhysicsQueries_DefaultBatchImplementations_FallbackToSingleQueries()
+    {
+        IPhysicsQueries queries = new StubPhysicsQueries();
+
+        var rayReqs = new[]
+        {
+            new RaycastRequest(Vector3.Zero, Vector3.UnitX, 10f, LayerMask: 1u, IncludeSensors: true),
+            new RaycastRequest(Vector3.Zero, Vector3.UnitX, 10f, LayerMask: 1u, IncludeSensors: false),
+            new RaycastRequest(Vector3.Zero, Vector3.UnitX, 10f, LayerMask: 0u),
+        };
+        var rayOut = new QueryHit?[3];
+        Assert.Equal(2, queries.RaycastBatch(rayReqs, rayOut));
+        Assert.Equal(new Entity(11u), rayOut[0]!.Value.Entity);
+        Assert.Equal(new Entity(111u), rayOut[1]!.Value.Entity);
+        Assert.Null(rayOut[2]);
+
+        var castReqs = new[]
+        {
+            new ShapeCastRequest(QueryShape.Sphere(0.5f), QueryPose.Identity, Vector3.UnitX, 10f, LayerMask: 1u, IncludeSensors: true),
+            new ShapeCastRequest(QueryShape.Sphere(0.5f), QueryPose.Identity, Vector3.UnitX, 10f, LayerMask: 1u, IncludeSensors: false),
+            new ShapeCastRequest(QueryShape.Sphere(0.5f), QueryPose.Identity, Vector3.UnitX, 10f, LayerMask: 0u),
+        };
+        var castOut = new QueryHit?[3];
+        Assert.Equal(2, queries.ShapeCastBatch(castReqs, castOut));
+        Assert.Equal(new Entity(22u), castOut[0]!.Value.Entity);
+        Assert.Equal(new Entity(122u), castOut[1]!.Value.Entity);
+        Assert.Null(castOut[2]);
+
+        var ovReqs = new[]
+        {
+            new OverlapShapeRequest(QueryShape.Sphere(1f), QueryPose.Identity, LayerMask: 1u, IncludeSensors: true),
+            new OverlapShapeRequest(QueryShape.Sphere(1f), QueryPose.Identity, LayerMask: 1u, IncludeSensors: false),
+        };
+        var ents = new Entity[3];
+        var offs = new int[2];
+        var cnts = new int[2];
+        Assert.Equal(3, queries.OverlapShapeBatch(ovReqs, ents, offs, cnts));
+        Assert.Equal([0, 2], offs);
+        Assert.Equal([2, 1], cnts);
+        Assert.Equal([new Entity(3u), new Entity(4u), new Entity(4u)], ents);
+    }
+
+    [Fact]
+    public void ConvexHullBatchQueries_RespectIncludeSensorsFalse()
+    {
+        using var world = new JoltPhysicsWorld(new PhysicsWorldOptions(MaxBodies: 32, WorkerThreads: 1));
+        var sensor = Entity.FromParts(10u, 1u);
+        var solid = Entity.FromParts(20u, 1u);
+
+        var baseDesc = new RigidBodyDesc(
+            Kind: RigidBodyKind.Static,
+            IsPlanar: false,
+            Position: Vector3.Zero,
+            Rotation: Quaternion.Identity,
+            LinearVelocity: Vector3.Zero,
+            AngularVelocity: Vector3.Zero,
+            Mass: 0f,
+            Flags: RigidBodyFlags.None,
+            Dynamic: BodyDynamicProperties.Default,
+            Surface: SurfaceMaterial.Default,
+            Shape3D: QueryShape.Box(0.5f, 1f, 1f));
+
+        world.CreateBody(sensor, baseDesc with
+        {
+            Position = new Vector3(2f, 0f, 0f),
+            Surface = SurfaceMaterial.Default with { Flags = ColliderFlags.Sensor },
+        });
+        world.CreateBody(solid, baseDesc with { Position = new Vector3(5f, 0f, 0f) });
+        world.Step(1f / 60f);
+
+        var castHull = QueryShape.ConvexHull([
+            new(-0.4f, -0.4f, -0.4f), new(0.4f, -0.4f, -0.4f),
+            new(0f, 0.4f, -0.4f), new(0f, 0f, 0.4f),
+        ]);
+        var castReqs = new ShapeCastRequest[]
+        {
+            new(castHull, QueryPose.Identity, Vector3.UnitX, 20f, IncludeSensors: true),
+            new(castHull, QueryPose.Identity, Vector3.UnitX, 20f, IncludeSensors: false),
+        };
+        var castOut = new QueryHit?[2];
+        Assert.Equal(2, world.ShapeCastBatch(castReqs, castOut));
+        Assert.Equal(sensor, castOut[0]!.Value.Entity);
+        Assert.Equal(solid, castOut[1]!.Value.Entity);
+
+        var overlapHull = QueryShape.ConvexHull([
+            new(-3f, -1.5f, -1.5f), new(3f, -1.5f, -1.5f),
+            new(-3f, 1.5f, -1.5f), new(3f, 1.5f, -1.5f),
+            new(-3f, -1.5f, 1.5f), new(3f, -1.5f, 1.5f),
+            new(-3f, 1.5f, 1.5f), new(3f, 1.5f, 1.5f),
+        ]);
+        var ovReqs = new OverlapShapeRequest[]
+        {
+            new(overlapHull, QueryPose.At(new Vector3(3.5f, 0f, 0f)), IncludeSensors: true),
+            new(overlapHull, QueryPose.At(new Vector3(3.5f, 0f, 0f)), IncludeSensors: false),
+        };
+        var ovEnts = new Entity[8];
+        var ovOffsets = new int[2];
+        var ovCounts = new int[2];
+        Assert.Equal(3, world.OverlapShapeBatch(ovReqs, ovEnts, ovOffsets, ovCounts));
+        Assert.Equal([sensor, solid], ovEnts.AsSpan(ovOffsets[0], ovCounts[0]).ToArray());
+        Assert.Equal([solid], ovEnts.AsSpan(ovOffsets[1], ovCounts[1]).ToArray());
+
+        // Single queries also honor PhysicsQueryFilter.IncludeSensors = false.
+        var noSensors = new PhysicsQueryFilter(IncludeSensors: false);
+        Assert.Equal(solid, world.Raycast(Vector3.Zero, Vector3.UnitX, 20f, noSensors)!.Value.Entity);
+        Assert.Equal([solid], world.RaycastAll(Vector3.Zero, Vector3.UnitX, 20f, noSensors).Select(static h => h.Entity).ToArray());
+        Assert.Equal(solid, world.ShapeCast(in castHull, QueryPose.Identity, Vector3.UnitX, 20f, noSensors)!.Value.Entity);
+        Assert.Equal([solid], world.OverlapShape(in overlapHull, QueryPose.At(new Vector3(3.5f, 0f, 0f)), noSensors));
+        Assert.Equal([sensor], world.OverlapPoint(new Vector3(2f, 0f, 0f)));
+        Assert.Empty(world.OverlapPoint(new Vector3(2f, 0f, 0f), noSensors));
+    }
+
+    private sealed class StubPhysicsQueries : IPhysicsQueries
+    {
+        public QueryHit? Raycast(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
+        {
+            if ((filter?.Mask ?? PhysicsConstants.AllLayers) == 0u) return null;
+            var id = (filter?.IncludeSensors ?? true) ? 11u : 111u;
+            return new QueryHit(new Entity(id), 1f, Vector3.UnitX, -Vector3.UnitX);
+        }
+        public QueryHit[] RaycastAll(Vector3 origin, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null) => [];
+        public QueryHit? ShapeCast(in QueryShape shape, in QueryPose pose, Vector3 direction, float maxDistance, PhysicsQueryFilter? filter = null)
+        {
+            if ((filter?.Mask ?? PhysicsConstants.AllLayers) == 0u) return null;
+            var id = (filter?.IncludeSensors ?? true) ? 22u : 122u;
+            return new QueryHit(new Entity(id), 2f, Vector3.UnitX, -Vector3.UnitX);
+        }
+        public Entity[] OverlapShape(in QueryShape shape, in QueryPose pose, PhysicsQueryFilter? filter = null)
+        {
+            if ((filter?.Mask ?? PhysicsConstants.AllLayers) == 0u) return [];
+            return (filter?.IncludeSensors ?? true) ? [new Entity(3u), new Entity(4u)] : [new Entity(4u)];
+        }
+        public Entity[] OverlapPoint(Vector3 point, PhysicsQueryFilter? filter = null) => [];
+        public QueryHit2D? Raycast2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null) => null;
+        public QueryHit2D[] RaycastAll2D(Vector2 origin, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null) => [];
+        public QueryHit2D? ShapeCast2D(in QueryShape2D shape, in QueryPose2D pose, Vector2 direction, float maxDistance, PhysicsQueryFilter? filter = null) => null;
+        public Entity[] OverlapShape2D(in QueryShape2D shape, in QueryPose2D pose, PhysicsQueryFilter? filter = null) => [];
+        public Entity[] OverlapPoint2D(Vector2 point, PhysicsQueryFilter? filter = null) => [];
+        public PhysicsBodyInfo? GetBody(Entity entity) => null;
+        public PhysicsBodyInfo[] GetBodies() => [];
+        public PhysicsStats GetStats() => default;
+    }
 }

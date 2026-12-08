@@ -31,6 +31,7 @@ public static class DrawShaders
 fn shade(s: model::Surface, input: SurfaceInput, v: vec3f) -> vec3f {
   set_hemisphere(view.sky.rgb, view.ground.rgb);
   set_gi_context(input.position, normalize(input.normal), v);
+  set_env(view.mode.y, view.env.x, view.env.y);
   let lm_tex = instances[input.instance].lightmap_texture;
   let lm_params = instances[input.instance].lightmap_params;
   if (lm_tex != 0u || (lm_params & 1u) != 0u) {
@@ -331,7 +332,7 @@ import icicle_draw::{view, instances, vertex, outward, surface_input, sun_shadow
 import icicle_draw::lightmap::apply_instance_lightmap;
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, VertexInput, LightSample, light_directional, outline_world, outline_screen};
-import icicle::gi::{set_hemisphere, set_gi_context, lightmap_has_direct};
+import icicle::gi::{set_hemisphere, set_gi_context, set_env, lightmap_has_direct};
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
 """ + AlphaTest + "\n" + Shade + """
 

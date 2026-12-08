@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Gi;
@@ -538,5 +540,98 @@ public sealed class AdvancedRenderUnitTests
             Assert.InRange(d.Y, 1u, 65535u);
             Assert.True((ulong)d.X * d.Y >= (1u << 25) / 512u, "a dispatch must still cover every 512-entry block");
         });
+    }
+
+    [Fact]
+    public void VfxAsset_VolumetricSmokeFieldsDefaultParseValidateAndRoundTrip()
+    {
+        const string defaultToml = """
+            format = "icicle.vfx@1"
+            [[emitters]]
+            name = "plain"
+            capacity = 32
+            [emitters.render]
+            mode = "billboard"
+            """;
+        var plain = VfxAsset.ParseToml(defaultToml);
+        Assert.False(plain.Emitters[0].Render.Volumetric);
+        Assert.Equal(1.0, plain.Emitters[0].Render.Density, 5);
+        Assert.Equal(0.35, plain.Emitters[0].Render.Anisotropy, 5);
+        Assert.Equal(0.5, plain.Emitters[0].Render.SelfShadow, 5);
+
+        const string volToml = """
+            format = "icicle.vfx@1"
+            [[emitters]]
+            name = "smoke"
+            capacity = 64
+            [emitters.render]
+            mode = "billboard"
+            blend = "alpha"
+            lit = true
+            volumetric = true
+            density = 1.8
+            anisotropy = 0.6
+            selfShadow = 0.75
+            """;
+        var parsed = VfxAsset.ParseToml(volToml);
+        var rn = parsed.Emitters[0].Render;
+        Assert.True(rn.Volumetric);
+        Assert.Equal(1.8, rn.Density, 5);
+        Assert.Equal(0.6, rn.Anisotropy, 5);
+        Assert.Equal(0.75, rn.SelfShadow, 5);
+
+        var emitted = VfxAsset.EmitToml(parsed);
+        var reparsed = VfxAsset.ParseToml(emitted);
+        Assert.True(JsonNode.DeepEquals(VfxAsset.Write(parsed), VfxAsset.Write(reparsed)));
+
+        const string invalidToml = """
+            format = "icicle.vfx@1"
+            [[emitters]]
+            name = "bad_vol"
+            capacity = 16
+            [emitters.render]
+            mode = "billboard"
+            volumetric = true
+            density = -0.5
+            anisotropy = 0.99
+            selfShadow = -0.1
+            """;
+        var ex = Assert.Throws<VfxException>(() => VfxAsset.ParseToml(invalidToml));
+        Assert.Contains(ex.Issues, static i => i.Path == "emitters[0].render.density");
+        Assert.Contains(ex.Issues, static i => i.Path == "emitters[0].render.anisotropy");
+        Assert.Contains(ex.Issues, static i => i.Path == "emitters[0].render.selfShadow");
+    }
+
+    [Fact]
+    public void ParticleRendererShader_UsesOrderedSmoothstepEdgesAndMasksRibbonVolumetricNormal()
+    {
+        var smoothstepLiteral = new Regex(
+            @"smoothstep\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,",
+            RegexOptions.CultureInvariant);
+
+        var matchedAny = false;
+        foreach (var (path, source) in ParticleRenderer.Library.Modules)
+        {
+            foreach (Match m in smoothstepLiteral.Matches(source))
+            {
+                matchedAny = true;
+                var edge0 = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+                var edge1 = double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+                Assert.True(edge0 < edge1, $"Inverted WGSL smoothstep({edge0}, {edge1}, ...) in {path}");
+            }
+        }
+        Assert.True(matchedAny, "Expected smoothstep literal in ParticleRenderer shader library.");
+
+        var libSrc = ParticleRenderer.Library.Modules["./lib.wesl"];
+        Assert.Contains("let nx = select(p_quad.x, 0.0, is_ribbon);", libSrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("let sphere_n = normalize(view.camera_right.xyz * p_quad.x", libSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DdgiCageShader_SamplesGlobalSdfAcrossCascadeBoundariesAndLinksCleanly()
+    {
+        Assert.Contains("sample_global_sdf(g_sdf_tex, g_sdf_samp, g_sdf_cfg,", DdgiBinding.DdgiCageWesl, StringComparison.Ordinal);
+        Assert.DoesNotContain("sample_global_sdf_cascade(", DdgiBinding.DdgiCageWesl, StringComparison.Ordinal);
+        Assert.Contains("sample_global_sdf,", DdgiBinding.GiModuleWesl, StringComparison.Ordinal);
     }
 }

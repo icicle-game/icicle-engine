@@ -50,8 +50,6 @@ public static class Game
     private const float SphereRadius = 0.25f;
     private const float Gap = 0.008f;
     private const uint DynamicBodyKind = 1u;
-    [ThreadStatic]
-    private static List<Entity>? _overlapScratch;
 
     private readonly record struct TierSpec(string Name, uint Bodies, int QueriesPerStep, float CameraDist, float CameraHeight);
 
@@ -103,6 +101,9 @@ public static class Game
         public uint PendingAutoSalvos;
         public double? LastMs;
         public double FrameMs;
+        public RaycastRequest[] RayRequests = [];
+        public QueryHit?[] RayResults = [];
+        public OverlapShapeRequest[] OverlapRequests = [];
     }
 
     private static readonly ObjectResourceDefinition<RuntimeState> RuntimeRes =
@@ -451,7 +452,12 @@ public static class Game
             var phase = tick * 0.13f;
             var ringRadius = Tiers[rt.BuiltTier].CameraDist * 0.55f;
 
-            uint rayHits = 0u;
+            if (rt.RayRequests.Length < rayCount)
+            {
+                rt.RayRequests = new RaycastRequest[rayCount];
+                rt.RayResults = new QueryHit?[rayCount];
+            }
+            var maxDist = ringRadius * 2f;
             for (var i = 0; i < rayCount; i++)
             {
                 var a = phase + (i / (float)Math.Max(1, rayCount)) * MathF.PI * 2f;
@@ -459,11 +465,12 @@ public static class Game
                 var origin = new Vector3(MathF.Cos(a) * ringRadius, y, MathF.Sin(a) * ringRadius);
                 var target = new Vector3(MathF.Sin(a * 2f) * 1.5f, MathF.Max(0.1f, y * 0.45f), MathF.Cos(a * 2f) * 1.5f);
                 var dir = Vector3.Normalize(target - origin);
-                if (queries.Raycast(origin, dir, ringRadius * 2f).HasValue) rayHits++;
+                rt.RayRequests[i] = new RaycastRequest(origin, dir, maxDist);
             }
+            var rayHits = (uint)queries.RaycastBatch(rt.RayRequests.AsSpan(0, rayCount), rt.RayResults.AsSpan(0, rayCount));
 
-            uint overlapHits = 0u;
-            var overlapResults = _overlapScratch ??= new List<Entity>(64);
+            if (rt.OverlapRequests.Length < overlapCount)
+                rt.OverlapRequests = new OverlapShapeRequest[overlapCount];
             var sphereShape = QueryShape.Sphere(1.5f);
             var boxShape = QueryShape.Box(0.85f, 0.85f, 0.85f);
             for (var i = 0; i < overlapCount; i++)
@@ -471,11 +478,9 @@ public static class Game
                 var a = -phase + (i / (float)Math.Max(1, overlapCount)) * MathF.PI * 2f;
                 var r = (i % 5) * 2.4f;
                 var pose = QueryPose.At(new Vector3(MathF.Cos(a) * r, 0.7f + (i % 6) * 0.85f, MathF.Sin(a) * r));
-                var hitCount = (i & 1) == 0
-                    ? queries.OverlapShape(in sphereShape, in pose, overlapResults)
-                    : queries.OverlapShape(in boxShape, in pose, overlapResults);
-                overlapHits += (uint)hitCount;
+                rt.OverlapRequests[i] = new OverlapShapeRequest((i & 1) == 0 ? sphereShape : boxShape, pose);
             }
+            var overlapHits = (uint)queries.OverlapShapeBatch(rt.OverlapRequests.AsSpan(0, overlapCount), Span<Entity>.Empty);
 
             var words = ctx.ResourceWords("state");
             words[3] += (uint)count;

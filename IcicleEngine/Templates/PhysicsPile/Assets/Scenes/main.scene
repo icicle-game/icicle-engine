@@ -2,6 +2,7 @@ id = "jd5jtew29q"
 format = "icicle.scene@1"
 
 [components]
+"icicle.AudioListener" = 1
 "icicle.Camera" = 1
 "icicle.Collider" = 1
 "icicle.MeshRenderer" = 1
@@ -12,6 +13,8 @@ format = "icicle.scene@1"
 
 [[entities]]
 id = "camera"
+
+[entities.components."icicle.AudioListener"]
 
 [entities.components."icicle.Camera"]
 clearColor = [0.5, 0.62, 0.67, 1.0]
@@ -41,6 +44,7 @@ shape = "cylinder"
 radius = 15.0
 halfHeight = 0.5
 friction = 0.6
+flags = 2
 
 [entities.components."icicle.RigidBody"]
 kind = "static"
@@ -56,6 +60,7 @@ cube = "icicle.mesh:fj0ktb2wze#mesh/Cube"
 plank = "icicle.mesh:fj0ktb2wze#mesh/Plank"
 ball = "icicle.mesh:fj0ktb2wze#mesh/Ball"
 ballMaterial = "icicle.material:sjmz2prwf6"
+impactSound = "icicle.audio:nw8mw0kp80"
 materials = [
   "icicle.material:cybajvx5rx",
   "icicle.material:tcwejrh40m",

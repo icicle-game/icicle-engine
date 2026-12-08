@@ -265,7 +265,7 @@ internal sealed class RendererState : IDisposable
     public GraphSnapshot? Snapshot { get; set; }
     public ScreenOverlay? ScreenOverlay { get; set; }
     public Func<bool>? IsStale { get; set; }
-    public Dictionary<string, ScreenLayout> ScreenLayouts { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, ScreenLayout> ScreenLayouts { get; }
     public IReadOnlyDictionary<int, IGpuTexture> Images => _images;
     public ThumbnailTextureCache ThumbnailTextures { get; } = new();
 
@@ -282,7 +282,8 @@ internal sealed class RendererState : IDisposable
         Dictionary<string, RenderPath> paths,
         WindowManager windows,
         IReadOnlyList<string> features,
-        Func<RenderGraph> createGraph)
+        Func<RenderGraph> createGraph,
+        Dictionary<string, ScreenLayout> screenLayouts)
     {
         Session = session;
         Pages = pages;
@@ -293,6 +294,7 @@ internal sealed class RendererState : IDisposable
         Windows = windows;
         Features = features;
         _createGraph = createGraph;
+        ScreenLayouts = screenLayouts;
     }
 
     public IcicleError LostError() =>

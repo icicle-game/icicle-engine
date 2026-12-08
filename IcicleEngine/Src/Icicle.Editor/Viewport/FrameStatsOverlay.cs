@@ -94,6 +94,21 @@ public sealed class FrameStatsOverlay
         };
     }
 
+    /// <summary>Builds <c>render.set_screen_layout</c> parameters with explicit logical edge insets.</summary>
+    public static JsonObject ScreenLayout(double scale, string window, double top, double right, double bottom, double left) =>
+        new()
+        {
+            ["window"] = window,
+            ["scale"] = scale,
+            ["inset"] = new JsonObject
+            {
+                ["top"] = top,
+                ["right"] = right,
+                ["bottom"] = bottom,
+                ["left"] = left,
+            },
+        };
+
     /// <summary>Once per frame: polls while <paramref name="shown"/>, and holds GPU pass timing while the <c>gpu</c> table is shown.</summary>
     public void Frame(double now, bool shown)
     {

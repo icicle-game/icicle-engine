@@ -224,7 +224,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let sigma = sqrt(variance);
 
   let center_reactive = textureLoad(src_reactive, center_clamped, 0).r;
-  let reactive = max(center_reactive, max_reactive * 0.5);
+  let reactive = saturate(max(center_reactive, max_reactive * 0.5));
   let mv_len = length(mv_display);
   let depth_edge = saturate((best_depth - min_depth) * 16.0);
   let motion_factor = saturate(mv_len * 0.25);
@@ -233,8 +233,8 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
     motion_factor + reactive + disocclusion + motion_factor * depth_edge * 0.35,
   );
   let gamma = mix(2.0, 0.65, dynamic_factor);
-  let box_min = clamp(mu - sigma * gamma, min_yc, max_yc);
-  let box_max = clamp(mu + sigma * gamma, min_yc, max_yc);
+  let box_min = clamp(mu - sigma * gamma, min(min_yc, mu), mu);
+  let box_max = clamp(mu + sigma * gamma, mu, max(max_yc, mu));
   let clipped_yc = clip_aabb(hist_yc, mu, box_min, box_max);
 
   let clip_delta = length(clipped_yc - hist_yc) / max(length(sigma) + 0.04, 0.04);
@@ -249,7 +249,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let clip_boost = mix(0.04, 0.28, saturate(motion_factor + reactive + disocclusion));
   alpha = max(alpha, saturate(max(clip_delta - 0.15, 0.0) * clip_boost));
   alpha = max(alpha, disocclusion * 0.92);
-  alpha = mix(alpha, 0.92, reactive);
+  alpha = mix(alpha, 1.0, reactive);
 
   let clipped_tone = max(ycocg_to_rgb(clipped_yc), vec3f(0.0));
   let curr_tone = karis_forward(curr_rgb);

@@ -273,6 +273,97 @@ public sealed class FieldsPaletteSettingsTests
     }
 
     [Fact]
+    public void EditorFieldsResponsiveLabelWidthClampsAcrossWidthsWhilePreservingFixedLabelWidth()
+    {
+        var ctx = MakeCtx();
+        var responsive = new EditorFields(new FieldsOptions(
+            () => { },
+            () => null,
+            LabelPercent: 38.0,
+            MinLabelWidth: 108.0,
+            MaxLabelWidth: 168.0));
+        var fixedFields = new EditorFields(new FieldsOptions(
+            () => { },
+            () => null,
+            LabelWidth: 200.0));
+
+        double LayoutLabelWidth(EditorFields f, double containerWidth)
+        {
+            var tree = new UiTree(
+                _ => new UiNode
+                {
+                    Key = "root",
+                    Style = new UiStyle { Width = DimensionValue.Percent(100), Height = 60, FlexDirection = FlexDirection.Column },
+                    Children =
+                    [
+                        f.Number(ctx, new NumberFieldSpec("radius", "Debug Probe Radius", 0.15, _ => { })),
+                    ],
+                },
+                width: containerWidth,
+                height: 60);
+            tree.Build();
+            tree.Layout();
+            var labelLayout = tree.FindKey("label")!;
+            return labelLayout.Width;
+        }
+
+        // Narrow: 38% of 240 = 91.2 -> clamped to min 108
+        Assert.Equal(108.0, LayoutLabelWidth(responsive, 240.0), 1);
+        // Medium: 38% of 360 = 136.8 -> proportional between 108 and 168
+        Assert.Equal(136.8, LayoutLabelWidth(responsive, 360.0), 1);
+        // Wide: 38% of 520 = 197.6 -> clamped to max 168
+        Assert.Equal(168.0, LayoutLabelWidth(responsive, 520.0), 1);
+
+        // Fixed callers (e.g. SettingsModal with LabelWidth: 200) keep exact pixel width regardless of container width.
+        Assert.Equal(200.0, LayoutLabelWidth(fixedFields, 240.0), 1);
+        Assert.Equal(200.0, LayoutLabelWidth(fixedFields, 520.0), 1);
+    }
+
+    [Fact]
+    public void EditorFieldsLabelTooltipAttachesToLabelAndTriggersOnHover()
+    {
+        var ctx = MakeCtx();
+        var tip = new UiTooltip("Probe Relocation", Description: "Shifts probes out of geometry.", Data: ["relocationEnabled"]);
+        UiSurface? surf = null;
+        var fields = new EditorFields(new FieldsOptions(() => { }, () => surf));
+
+        var tree = new UiTree(
+            _ => new UiNode
+            {
+                Key = "root",
+                Style = new UiStyle { Width = 360, Height = 60, FlexDirection = FlexDirection.Column },
+                Children =
+                [
+                    fields.Checkbox(ctx, new FieldSpec<bool>(
+                        "relocationEnabled",
+                        "Probe Relocation",
+                        true,
+                        _ => { },
+                        LabelTooltip: tip,
+                        LabelVerbatim: true)),
+                ],
+            },
+            width: 360,
+            height: 60);
+        surf = new UiSurface(tree, new UiSurfaceOptions(Now: () => 0.0));
+        tree.Build();
+        tree.Layout();
+
+        var labelBox = tree.FindKey("label")!;
+        var textBox = tree.FindKey("text")!;
+        Assert.Equal(tip, labelBox.Node.Tooltip);
+        Assert.True(textBox.Node.Text!.Verbatim);
+
+        // Hovering over the label text resolves the tooltip anchored on "label".
+        surf.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, textBox.X + 4.0, textBox.Y + textBox.Height * 0.5, 0, 0));
+        Assert.Equal(labelBox.Id, surf.State.TooltipId);
+
+        // Hovering over empty space inside "label" also resolves the same tooltip.
+        surf.Dispatch(new PointerInputEvent("main", PointerPhase.Move, 0, labelBox.X + labelBox.Width - 2.0, labelBox.Y + labelBox.Height * 0.5, 0, 0));
+        Assert.Equal(labelBox.Id, surf.State.TooltipId);
+    }
+
+    [Fact]
     public async Task CommandPaletteSupportsRankingPrefixesQuickPickAndInputBox()
     {
         var selection = new SelectionModel();

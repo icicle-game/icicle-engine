@@ -5,6 +5,8 @@ format = "icicle.scene@1"
 "game.Spin" = 1
 "icicle.Camera" = 1
 "icicle.MeshRenderer" = 1
+"icicle.PostProcess" = 1
+"icicle.SkyEnvironment" = 1
 "icicle.Transform" = 1
 
 [resourceVersions]
@@ -50,3 +52,32 @@ speed = 0.8
 
 [entities.components."icicle.MeshRenderer"]
 mesh = "icicle.mesh:w97938tygd#mesh/Cube"
+
+[[entities]]
+id = "environment"
+
+[entities.components."icicle.SkyEnvironment"]
+mode = "procedural"
+zenithColor = [0.16, 0.34, 0.72]
+horizonColor = [0.62, 0.76, 0.92]
+groundColor = [0.14, 0.12, 0.10]
+sunDiscSize = 0.02
+sunDiscIntensity = 20.0
+ambientIntensity = 1.0
+
+[entities.components."icicle.PostProcess"]
+tonemap = "pbrNeutral"
+exposure = 0.0
+bloomEnabled = 1
+bloomThreshold = 1.1
+bloomIntensity = 0.25
+bloomKnee = 0.5
+autoExposure = 1
+autoExposureMinEv = -4.0
+autoExposureMaxEv = 6.0
+autoExposureSpeedUp = 3.0
+autoExposureSpeedDown = 1.5
+aoEnabled = 1
+aoRadius = 0.75
+aoIntensity = 1.0
+aoPower = 1.5

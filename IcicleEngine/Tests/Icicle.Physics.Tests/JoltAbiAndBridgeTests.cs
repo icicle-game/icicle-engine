@@ -135,13 +135,14 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(32, Off<IjWorldStats>(nameof(IjWorldStats.Characters)));
         Assert.Equal(36, Off<IjWorldStats>(nameof(IjWorldStats.Joints)));
 
-        Assert.Equal(40, Marshal.SizeOf<IjRayQuery>());
+        Assert.Equal(44, Marshal.SizeOf<IjRayQuery>());
         Assert.Equal(0, Off<IjRayQuery>(nameof(IjRayQuery.OriginX)));
         Assert.Equal(12, Off<IjRayQuery>(nameof(IjRayQuery.DirectionX)));
         Assert.Equal(24, Off<IjRayQuery>(nameof(IjRayQuery.MaxDistance)));
         Assert.Equal(28, Off<IjRayQuery>(nameof(IjRayQuery.IsPlanar)));
         Assert.Equal(32, Off<IjRayQuery>(nameof(IjRayQuery.Mask)));
         Assert.Equal(36, Off<IjRayQuery>(nameof(IjRayQuery.NearestOnly)));
+        Assert.Equal(40, Off<IjRayQuery>(nameof(IjRayQuery.ExcludeSensors)));
 
         Assert.Equal(80, Marshal.SizeOf<IjShapeCastQuery>());
         Assert.Equal(0, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.ShapeKind)));
@@ -154,7 +155,7 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(44, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.RotationX)));
         Assert.Equal(60, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.DirectionX)));
         Assert.Equal(72, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.MaxDistance)));
-        Assert.Equal(76, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.Pad0)));
+        Assert.Equal(76, Off<IjShapeCastQuery>(nameof(IjShapeCastQuery.ExcludeSensors)));
 
         Assert.Equal(64, Marshal.SizeOf<IjOverlapShapeQuery>());
         Assert.Equal(0, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.ShapeKind)));
@@ -165,7 +166,9 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(28, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.HalfHeight)));
         Assert.Equal(32, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.PositionX)));
         Assert.Equal(44, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.RotationX)));
-        Assert.Equal(60, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.Pad0)));
+        Assert.Equal(60, Off<IjOverlapShapeQuery>(nameof(IjOverlapShapeQuery.ExcludeSensors)));
+
+        Assert.Equal(4u, JoltAbi.AbiVersion);
 
         Assert.Equal(40, Marshal.SizeOf<IjQueryHit>());
         Assert.Equal(0, Off<IjQueryHit>(nameof(IjQueryHit.EntityRaw)));
@@ -173,6 +176,44 @@ public sealed class JoltAbiAndBridgeTests
         Assert.Equal(12, Off<IjQueryHit>(nameof(IjQueryHit.PointX)));
         Assert.Equal(24, Off<IjQueryHit>(nameof(IjQueryHit.NormalX)));
         Assert.Equal(36, Off<IjQueryHit>(nameof(IjQueryHit.Pad0)));
+
+        Assert.Equal(24, Marshal.SizeOf<IjShapeDesc>());
+        Assert.Equal(0, Off<IjShapeDesc>(nameof(IjShapeDesc.Kind)));
+        Assert.Equal(4, Off<IjShapeDesc>(nameof(IjShapeDesc.HalfExtentsX)));
+        Assert.Equal(16, Off<IjShapeDesc>(nameof(IjShapeDesc.Radius)));
+        Assert.Equal(20, Off<IjShapeDesc>(nameof(IjShapeDesc.HalfHeight)));
+
+        Assert.Equal(36, Marshal.SizeOf<IjRaycastRequest>());
+        Assert.Equal(0, Off<IjRaycastRequest>(nameof(IjRaycastRequest.OriginX)));
+        Assert.Equal(12, Off<IjRaycastRequest>(nameof(IjRaycastRequest.DirX)));
+        Assert.Equal(24, Off<IjRaycastRequest>(nameof(IjRaycastRequest.MaxDistance)));
+        Assert.Equal(28, Off<IjRaycastRequest>(nameof(IjRaycastRequest.LayerMask)));
+        Assert.Equal(32, Off<IjRaycastRequest>(nameof(IjRaycastRequest.IncludeSensors)));
+        Assert.Equal(33, Off<IjRaycastRequest>(nameof(IjRaycastRequest.IsPlanar)));
+        Assert.Equal(34, Off<IjRaycastRequest>(nameof(IjRaycastRequest.Pad0)));
+        Assert.Equal(35, Off<IjRaycastRequest>(nameof(IjRaycastRequest.Pad1)));
+
+        Assert.Equal(76, Marshal.SizeOf<IjShapeCastRequest>());
+        Assert.Equal(0, Off<IjShapeCastRequest>(nameof(IjShapeCastRequest.Shape)));
+        Assert.Equal(24, Off<IjShapeCastRequest>(nameof(IjShapeCastRequest.PosX)));
+        Assert.Equal(36, Off<IjShapeCastRequest>(nameof(IjShapeCastRequest.RotX)));
+        Assert.Equal(52, Off<IjShapeCastRequest>(nameof(IjShapeCastRequest.DirX)));
+        Assert.Equal(64, Off<IjShapeCastRequest>(nameof(IjShapeCastRequest.MaxDistance)));
+        Assert.Equal(68, Off<IjShapeCastRequest>(nameof(IjShapeCastRequest.LayerMask)));
+        Assert.Equal(72, Off<IjShapeCastRequest>(nameof(IjShapeCastRequest.IncludeSensors)));
+        Assert.Equal(73, Off<IjShapeCastRequest>(nameof(IjShapeCastRequest.IsPlanar)));
+        Assert.Equal(74, Off<IjShapeCastRequest>(nameof(IjShapeCastRequest.Pad0)));
+        Assert.Equal(75, Off<IjShapeCastRequest>(nameof(IjShapeCastRequest.Pad1)));
+
+        Assert.Equal(60, Marshal.SizeOf<IjOverlapShapeRequest>());
+        Assert.Equal(0, Off<IjOverlapShapeRequest>(nameof(IjOverlapShapeRequest.Shape)));
+        Assert.Equal(24, Off<IjOverlapShapeRequest>(nameof(IjOverlapShapeRequest.PosX)));
+        Assert.Equal(36, Off<IjOverlapShapeRequest>(nameof(IjOverlapShapeRequest.RotX)));
+        Assert.Equal(52, Off<IjOverlapShapeRequest>(nameof(IjOverlapShapeRequest.LayerMask)));
+        Assert.Equal(56, Off<IjOverlapShapeRequest>(nameof(IjOverlapShapeRequest.IncludeSensors)));
+        Assert.Equal(57, Off<IjOverlapShapeRequest>(nameof(IjOverlapShapeRequest.IsPlanar)));
+        Assert.Equal(58, Off<IjOverlapShapeRequest>(nameof(IjOverlapShapeRequest.Pad0)));
+        Assert.Equal(59, Off<IjOverlapShapeRequest>(nameof(IjOverlapShapeRequest.Pad1)));
     }
 
     [Fact]
@@ -278,6 +319,105 @@ public sealed class JoltAbiAndBridgeTests
     }
 
     [Fact]
+    public void NativeBridge_BatchQueries_ValidateSpansAndReturnDeterministicResults()
+    {
+        var bridge = NativeJoltBridge.Shared;
+        Assert.Equal(4u, bridge.Version());
+        var world = bridge.WorldCreate(32u, 128u, 64u, 0, 4u, 2u);
+        try
+        {
+            var sensor = new IjBodyDesc
+            {
+                EntityRaw = 10u,
+                Kind = 0u,
+                ColliderFlags = (uint)ColliderFlags.Sensor,
+                LayerMembership = 1u,
+                LayerFilter = uint.MaxValue,
+                ShapeKind = 0u,
+                PositionX = 3f,
+                RotationW = 1f,
+                HalfExtentsX = 0.5f,
+                HalfExtentsY = 1f,
+                HalfExtentsZ = 1f,
+            };
+            var solidLayer1 = sensor with { EntityRaw = 20u, ColliderFlags = 0u, PositionX = 6f };
+            var solidLayer2 = sensor with { EntityRaw = 30u, ColliderFlags = 0u, LayerMembership = 2u, PositionX = 9f };
+            Assert.NotEqual(JoltAbi.InvalidHandle, bridge.BodyCreate(world, in sensor, default, 0u));
+            Assert.NotEqual(JoltAbi.InvalidHandle, bridge.BodyCreate(world, in solidLayer1, default, 0u));
+            Assert.NotEqual(JoltAbi.InvalidHandle, bridge.BodyCreate(world, in solidLayer2, default, 0u));
+            bridge.WorldStep(world, 1f / 60f, 1);
+
+            // Empty batches succeed with 0.
+            Assert.Equal(0u, bridge.QueryRaycastBatch(world, default, default, default));
+            Assert.Equal(0u, bridge.QueryShapeCastBatch(world, default, default, default));
+            Assert.Equal(0u, bridge.QueryOverlapShapeBatch(world, default, default, default, default));
+
+            var rayReqs = new IjRaycastRequest[]
+            {
+                new() { DirX = 1f, MaxDistance = 20f, LayerMask = uint.MaxValue, IncludeSensors = 1 },
+                new() { DirX = 1f, MaxDistance = 20f, LayerMask = uint.MaxValue, IncludeSensors = 0 },
+                new() { DirX = 1f, MaxDistance = 20f, LayerMask = 2u, IncludeSensors = 1 },
+                new() { DirX = 0f, MaxDistance = 20f, LayerMask = uint.MaxValue, IncludeSensors = 1 },
+            };
+            var hits = new IjQueryHit[rayReqs.Length];
+            var flags = new byte[rayReqs.Length];
+            Assert.Throws<ArgumentException>(() => bridge.QueryRaycastBatch(world, rayReqs, hits.AsSpan(0, 2), flags));
+            Assert.Throws<ArgumentException>(() => bridge.QueryRaycastBatch(world, rayReqs, hits, flags.AsSpan(0, 2)));
+
+            Assert.Equal(3u, bridge.QueryRaycastBatch(world, rayReqs, hits, flags));
+            Assert.Equal(new byte[] { 1, 1, 1, 0 }, flags);
+            Assert.Equal(10u, hits[0].EntityRaw);
+            Assert.Equal(20u, hits[1].EntityRaw);
+            Assert.Equal(30u, hits[2].EntityRaw);
+
+            var scReqs = new IjShapeCastRequest[]
+            {
+                new() { Shape = new IjShapeDesc { Kind = 1u, Radius = 0.5f }, RotW = 1f, DirX = 1f, MaxDistance = 20f, LayerMask = uint.MaxValue, IncludeSensors = 1 },
+                new() { Shape = new IjShapeDesc { Kind = 1u, Radius = 0.5f }, RotW = 1f, DirX = 1f, MaxDistance = 20f, LayerMask = uint.MaxValue, IncludeSensors = 0 },
+                new() { Shape = new IjShapeDesc { Kind = 1u, Radius = 0.5f }, RotW = 1f, DirX = 1f, MaxDistance = 20f, LayerMask = 2u, IncludeSensors = 1 },
+                new() { Shape = new IjShapeDesc { Kind = 1u, Radius = 0.5f }, RotW = 1f, DirX = -1f, MaxDistance = 20f, LayerMask = uint.MaxValue, IncludeSensors = 1 },
+            };
+            Assert.Throws<ArgumentException>(() => bridge.QueryShapeCastBatch(world, scReqs, hits.AsSpan(0, 1), flags));
+            Assert.Equal(3u, bridge.QueryShapeCastBatch(world, scReqs, hits, flags));
+            Assert.Equal(new byte[] { 1, 1, 1, 0 }, flags);
+            Assert.Equal(10u, hits[0].EntityRaw);
+            Assert.Equal(20u, hits[1].EntityRaw);
+            Assert.Equal(30u, hits[2].EntityRaw);
+
+            var ovReqs = new IjOverlapShapeRequest[]
+            {
+                new() { Shape = new IjShapeDesc { Kind = 0u, HalfExtentsX = 12f, HalfExtentsY = 2f, HalfExtentsZ = 2f }, PosX = 5f, RotW = 1f, LayerMask = uint.MaxValue, IncludeSensors = 1 },
+                new() { Shape = new IjShapeDesc { Kind = 0u, HalfExtentsX = 12f, HalfExtentsY = 2f, HalfExtentsZ = 2f }, PosX = 5f, RotW = 1f, LayerMask = uint.MaxValue, IncludeSensors = 0 },
+                new() { Shape = new IjShapeDesc { Kind = 0u, HalfExtentsX = 12f, HalfExtentsY = 2f, HalfExtentsZ = 2f }, PosX = 5f, RotW = 1f, LayerMask = 2u, IncludeSensors = 1 },
+            };
+            var offsets = new uint[ovReqs.Length];
+            var counts = new uint[ovReqs.Length];
+            var entities = new ulong[8];
+
+            Assert.Throws<ArgumentException>(() => bridge.QueryOverlapShapeBatch(world, ovReqs, entities, offsets.AsSpan(0, 1), counts));
+            Assert.Throws<ArgumentException>(() => bridge.QueryOverlapShapeBatch(world, ovReqs, entities, offsets, counts.AsSpan(0, 1)));
+
+            // Count-only fast path (entity_cap == 0) returns exact total, offsets, and counts.
+            Assert.Equal(6u, bridge.QueryOverlapShapeBatch(world, ovReqs, default, offsets, counts));
+            Assert.Equal(new uint[] { 0u, 3u, 5u }, offsets);
+            Assert.Equal(new uint[] { 3u, 2u, 1u }, counts);
+
+            // Truncated buffer returns full total and writes first entity_cap elements in CSR order.
+            var small = new ulong[4];
+            Assert.Equal(6u, bridge.QueryOverlapShapeBatch(world, ovReqs, small, offsets, counts));
+            Assert.Equal(new ulong[] { 10u, 20u, 30u, 20u }, small);
+
+            // Full CSR output.
+            Assert.Equal(6u, bridge.QueryOverlapShapeBatch(world, ovReqs, entities, offsets, counts));
+            Assert.Equal(new ulong[] { 10u, 20u, 30u, 20u, 30u, 30u }, entities.AsSpan(0, 6).ToArray());
+        }
+        finally
+        {
+            bridge.WorldDestroy(world);
+        }
+    }
+
+    [Fact]
     public void JoltPhysicsWorld_RejectsABridgeWithAnotherAbiVersion_BeforeCreatingAWorld()
     {
         var bridge = new RecordingJoltBridge { VersionValue = JoltAbi.AbiVersion + 1u };
@@ -328,6 +468,9 @@ public sealed class JoltAbiAndBridgeTests
         public uint QueryRaycast(uint world, in IjRayQuery query, ReadOnlySpan<ulong> excludeEntities, Span<IjQueryHit> hits) { QueryCalls++; return 0u; }
         public bool QueryShapeCast(uint world, in IjShapeCastQuery query, ReadOnlySpan<float> hullVerts, uint hullVertCount, ReadOnlySpan<ulong> excludeEntities, out IjQueryHit hit) { QueryCalls++; hit = default; return false; }
         public uint QueryOverlapShape(uint world, in IjOverlapShapeQuery query, ReadOnlySpan<float> hullVerts, uint hullVertCount, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities) { QueryCalls++; return 0u; }
-        public uint QueryOverlapPoint(uint world, float px, float py, float pz, uint isPlanar, uint mask, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities) { QueryCalls++; return 0u; }
+        public uint QueryOverlapPoint(uint world, float px, float py, float pz, uint isPlanar, uint mask, uint includeSensors, ReadOnlySpan<ulong> excludeEntities, Span<ulong> entities) { QueryCalls++; return 0u; }
+        public uint QueryRaycastBatch(uint world, ReadOnlySpan<IjRaycastRequest> requests, Span<IjQueryHit> hits, Span<byte> hitFlags) { Interlocked.Increment(ref QueryCalls); hitFlags[..requests.Length].Clear(); return 0u; }
+        public uint QueryShapeCastBatch(uint world, ReadOnlySpan<IjShapeCastRequest> requests, Span<IjQueryHit> hits, Span<byte> hitFlags) { Interlocked.Increment(ref QueryCalls); hitFlags[..requests.Length].Clear(); return 0u; }
+        public uint QueryOverlapShapeBatch(uint world, ReadOnlySpan<IjOverlapShapeRequest> requests, Span<ulong> entities, Span<uint> offsets, Span<uint> counts) { Interlocked.Increment(ref QueryCalls); if (!offsets.IsEmpty) offsets[..requests.Length].Clear(); if (!counts.IsEmpty) counts[..requests.Length].Clear(); return 0u; }
     }
 }

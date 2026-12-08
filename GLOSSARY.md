@@ -768,7 +768,15 @@ _Avoid_: Animated node, Binding, Bone target
 
 **Animation Player**:
 挂在 Entity 上、同时以各自的时间、速度和权重播放少量 Animation Clip 的 Component；它驱动绑定到它的 Animation Target。
-_Avoid_: Animator, Animation controller, Mixer, State machine
+_Avoid_: Animator, Mixer, State machine（状态机由 Animation Controller 承担）
+
+**Animation Graph**:
+声明参数、状态（单个 Animation Clip 或 1D/2D 混合树）与确定性过渡条件的动画状态机 Asset。
+_Avoid_: Animator controller, Blend tree asset, State machine graph
+
+**Animation Controller**:
+挂在 Entity 上、持有 Animation Graph 引用、当前状态、过渡进度与参数值的 Component；它按确定性规则驱动同一个 Entity 上的 Animation Player。
+_Avoid_: Animator, State machine component, Animation player（那是底层的片段播放组件）
 
 **Pose Preview**:
 Edit Mode 里写进所选 Scene Instance 派生子树的临时姿态，分两层：Animation Clip 在某一秒的采样，以及 VRM Expression 的预览权重。每个 App 至多一个；结束时还原它写过、之后没有被改写的字段项；不经过 Animation Player，也不进 Scene 和 Undo。

@@ -615,22 +615,40 @@ public sealed class CommandPalette
     private static List<Row> BuildPickRows(IReadOnlyList<QuickPickEntry> entries, string typed, MessageCatalog msg)
     {
         var matched = new List<(ItemRow Row, double Score, string? Group, bool Separator)>();
+        var checkEnglish = !string.IsNullOrWhiteSpace(typed) && !ReferenceEquals(msg, MessageCatalog.EnUs);
         foreach (var entry in entries)
         {
             var lbl = entry.Label(msg);
+            var keys = entry.Keys?.Invoke(msg);
             var m = FuzzyMatch.Match(typed, lbl);
-            if (m is null) continue;
+            FuzzyMatch? enMatch = null;
+            FuzzyMatch? keyMatch = null;
+            FuzzyMatch? idMatch = null;
+            if (m is null)
+            {
+                if (checkEnglish)
+                    enMatch = FuzzyMatch.Match(typed, entry.Label(MessageCatalog.EnUs));
+                if (enMatch is null && keys is not null)
+                    keyMatch = FuzzyMatch.Match(typed, keys);
+                if (enMatch is null && keyMatch is null)
+                    idMatch = FuzzyMatch.Match(typed, entry.Id);
+            }
+            if (m is null && enMatch is null && keyMatch is null && idMatch is null) continue;
+            var score = m is not null ? m.Score
+                : enMatch is not null ? enMatch.Score - 1.0
+                : keyMatch is not null ? keyMatch.Score - 2.0
+                : idMatch!.Score - 3.0;
             var row = new ItemRow(
                 Id: entry.Id,
                 Label: lbl,
                 Name: lbl,
-                Positions: m.Positions,
+                Positions: m?.Positions ?? [],
                 Icon: entry.Icon,
-                Keys: entry.Keys?.Invoke(msg),
+                Keys: keys,
                 Disabled: entry.DisabledReason?.Invoke(msg),
                 Tooltip: entry.Tooltip?.Invoke(msg),
                 Value: entry.Value);
-            matched.Add((row, m.Score, entry.Group?.Invoke(msg), entry.Separator));
+            matched.Add((row, score, entry.Group?.Invoke(msg), entry.Separator));
         }
 
         if (!string.IsNullOrWhiteSpace(typed))

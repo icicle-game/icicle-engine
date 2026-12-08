@@ -429,4 +429,332 @@ public sealed class SpatialInputAndWorldHashTests
         Assert.Equal("da51ab5385f2c1ea", result.Hash);
         Assert.Empty(result.Uncovered);
     }
+
+    [Fact]
+    public void WorldHashMatchesReferenceDigestsAcrossComplexGraphsAndPermutations()
+    {
+        var val = ComponentDefinition.Define("game.Val", ComponentSchema.Create(("v", FieldSchema.I32)));
+        var link = ComponentDefinition.Define("game.Link", ComponentSchema.Create(("to", FieldSchema.EntityRef)));
+        var pairLink = ComponentDefinition.Define("game.PairLink", ComponentSchema.Create(
+            ("a", FieldSchema.EntityRef),
+            ("b", FieldSchema.EntityRef)));
+        var triLink = ComponentDefinition.Define("game.TriLink", ComponentSchema.Create(
+            ("n0", FieldSchema.EntityRef),
+            ("n1", FieldSchema.EntityRef),
+            ("n2", FieldSchema.EntityRef)));
+        var mesh = ComponentDefinition.Define("game.Mesh", ComponentSchema.Create(("h", FieldSchema.AssetRef("icicle.mesh"))));
+        var inst = ComponentDefinition.DefineTag("game.Inst", sceneInstance: true);
+        var label = ComponentDefinition.DefineObject<string>(
+            "game.Label",
+            serializer: new ValueSerializer<string>(s => JsonValue.Create(s), j => j?.GetValue<string>() ?? ""));
+        var score = ResourceDefinition.Define("game.Score", ComponentSchema.Create(("pts", FieldSchema.I32)));
+        var focus = ResourceDefinition.Define("game.Focus", ComponentSchema.Create(("target", FieldSchema.EntityRef)));
+
+        IRegistry MakeReg()
+        {
+            var rb = new RegistryBuilder();
+            rb.Add("icicle.app", ComponentDefinition.Kind, CoreComponents.ChildOf);
+            rb.Add("icicle.app", ComponentDefinition.Kind, CoreComponents.SceneId);
+            rb.Add("game", ComponentDefinition.Kind, val);
+            rb.Add("game", ComponentDefinition.Kind, link);
+            rb.Add("game", ComponentDefinition.Kind, pairLink);
+            rb.Add("game", ComponentDefinition.Kind, triLink);
+            rb.Add("game", ComponentDefinition.Kind, mesh);
+            rb.Add("game", ComponentDefinition.Kind, inst);
+            rb.Add("game", ComponentDefinition.Kind, label);
+            rb.Add("game", ResourceDefinition.Kind, score);
+            rb.Add("game", ResourceDefinition.Kind, focus);
+            return rb.Build();
+        }
+
+        // 1. Empty world with state resource.
+        using var wEmpty = new World(MakeReg());
+        wEmpty.InsertResource(score, ("pts", 7));
+        wEmpty.InsertResource(focus, ("target", Entity.None));
+        var hEmpty = WorldHasher.Compute(wEmpty).Hash;
+
+        // 2. Symmetric roots + hierarchical children + paired cyclic PeerLink rings (plus churned permutation).
+        string BuildSymmetricHierarchy(bool churnAndReverse)
+        {
+            using var w = new World(MakeReg());
+            if (churnAndReverse)
+            {
+                for (var j = 0; j < 23; j++)
+                {
+                    var dead = w.Spawn(val.Init(("v", j)));
+                    w.Despawn(dead);
+                }
+            }
+            var roots = new Entity[16];
+            for (var r = 0; r < roots.Length; r++)
+            {
+                var logical = churnAndReverse ? roots.Length - 1 - r : r;
+                roots[logical] = w.Spawn(val.Init(("v", logical >> 1)));
+            }
+            if (churnAndReverse)
+            {
+                // Restore identical root sibling order after reversed creation.
+                for (var r = roots.Length - 2; r >= 0; r--)
+                    w.Reorder(roots[r], before: roots[r + 1]);
+            }
+            for (var r = 0; r < roots.Length; r++)
+            {
+                var kids = new Entity[8];
+                for (var k = 0; k < kids.Length; k++)
+                {
+                    kids[k] = w.Spawn(
+                        val.Init(("v", (r & 3) * 10)),
+                        CoreComponents.ChildOf.Init(("parent", roots[r])));
+                }
+                for (var k = 0; k < kids.Length; k += 2)
+                {
+                    w.Insert(kids[k], link.Init(("to", kids[k + 1])));
+                    w.Insert(kids[k + 1], link.Init(("to", kids[k])));
+                }
+            }
+            w.InsertResource(focus, ("target", roots[0]));
+            var h1 = WorldHasher.Compute(w).Hash;
+            var h2 = WorldHasher.Compute(w).Hash;
+            Assert.Equal(h1, h2);
+            return h1;
+        }
+        var hSymA = BuildSymmetricHierarchy(churnAndReverse: false);
+        var hSymB = BuildSymmetricHierarchy(churnAndReverse: true);
+        Assert.Equal(hSymA, hSymB);
+
+        // 3. 1-WL equivalent graphs: C3+C3 vs C6 (with 2-leaf PairLink bidirectional cycle edges).
+        string BuildCycleGraph(int[][] adj, bool churn)
+        {
+            using var w = new World(MakeReg());
+            w.InsertResource(focus, ("target", Entity.None));
+            if (churn)
+            {
+                for (var j = 0; j < 11; j++)
+                {
+                    var d = w.Spawn();
+                    w.Despawn(d);
+                }
+            }
+            var nodes = new Entity[adj.Length];
+            for (var i = 0; i < adj.Length; i++) nodes[i] = w.Spawn(val.Init(("v", 1)));
+            for (var i = 0; i < adj.Length; i++)
+                w.Insert(nodes[i], pairLink.Init(("a", nodes[adj[i][0]]), ("b", nodes[adj[i][1]])));
+            return WorldHasher.Compute(w).Hash;
+        }
+        var hTwoTriangles = BuildCycleGraph([[1, 2], [2, 0], [0, 1], [4, 5], [5, 3], [3, 4]], churn: false);
+        var hTwoTrianglesChurn = BuildCycleGraph([[1, 2], [2, 0], [0, 1], [4, 5], [5, 3], [3, 4]], churn: true);
+        var hHexagon = BuildCycleGraph([[1, 5], [2, 0], [3, 1], [4, 2], [5, 3], [0, 4]], churn: false);
+        Assert.Equal(hTwoTriangles, hTwoTrianglesChurn);
+        Assert.NotEqual(hTwoTriangles, hHexagon);
+
+        // 4. Asymmetric 3-regular 1-WL-uniform Frucht graph (12 vertices, trivial automorphism group).
+        int[][] fruchtEdges =
+        [
+            [1, 6, 7],
+            [0, 2, 7],
+            [1, 3, 8],
+            [2, 4, 9],
+            [3, 5, 9],
+            [4, 6, 10],
+            [5, 0, 10],
+            [0, 1, 11],
+            [2, 9, 11],
+            [3, 4, 8],
+            [5, 6, 11],
+            [7, 8, 10],
+        ];
+        using var wFrucht = new World(MakeReg());
+        wFrucht.InsertResource(focus, ("target", Entity.None));
+        var fNodes = new Entity[fruchtEdges.Length];
+        for (var i = 0; i < fruchtEdges.Length; i++) fNodes[i] = wFrucht.Spawn(val.Init(("v", 5)));
+        for (var i = 0; i < fruchtEdges.Length; i++)
+        {
+            wFrucht.Insert(fNodes[i], triLink.Init(
+                ("n0", fNodes[fruchtEdges[i][0]]),
+                ("n1", fNodes[fruchtEdges[i][1]]),
+                ("n2", fNodes[fruchtEdges[i][2]])));
+        }
+        var hFrucht = WorldHasher.Compute(wFrucht).Hash;
+
+        // 5. 4-level hierarchy with identical values across levels + sparse cross-links (triggers multi-wave & partial splits).
+        using var wMultiWave = new World(MakeReg());
+        wMultiWave.InsertResource(focus, ("target", Entity.None));
+        var d3Nodes = new List<Entity>();
+        for (var r = 0; r < 6; r++)
+        {
+            var root = wMultiWave.Spawn(val.Init(("v", 1)));
+            for (var c1 = 0; c1 < 3; c1++)
+            {
+                var n1 = wMultiWave.Spawn(val.Init(("v", 2)), CoreComponents.ChildOf.Init(("parent", root)));
+                for (var c2 = 0; c2 < 3; c2++)
+                {
+                    var n2 = wMultiWave.Spawn(val.Init(("v", 3)), CoreComponents.ChildOf.Init(("parent", n1)));
+                    for (var c3 = 0; c3 < 2; c3++)
+                    {
+                        var n3 = wMultiWave.Spawn(val.Init(("v", 4)), CoreComponents.ChildOf.Init(("parent", n2)));
+                        d3Nodes.Add(n3);
+                    }
+                }
+            }
+        }
+        // Sparse cross-links touching single and small subsets of otherwise identical deep classes.
+        wMultiWave.Insert(d3Nodes[0], pairLink.Init(("a", d3Nodes[17]), ("b", d3Nodes[35])));
+        wMultiWave.Insert(d3Nodes[5], link.Init(("to", d3Nodes[0])));
+        wMultiWave.Insert(d3Nodes[17], link.Init(("to", d3Nodes[17]))); // self-loop
+        var hMultiWave = WorldHasher.Compute(wMultiWave).Hash;
+
+        // 6. Deep hierarchy + sibling reorder + SceneInstance exclusion + self-loop + dead ref + Object component + Resource EntityRef + AssetRef.
+        using var wDeep = new World(MakeReg());
+        var deadRef = wDeep.Spawn(val.Init(("v", 999)));
+        wDeep.Despawn(deadRef);
+        var chainRoot = wDeep.Spawn(val.Init(("v", 0)), label.Init("root"), mesh.Init(("h", 5u)));
+        var cur = chainRoot;
+        for (var depth = 1; depth <= 64; depth++)
+        {
+            cur = wDeep.Spawn(
+                val.Init(("v", depth)),
+                CoreComponents.ChildOf.Init(("parent", cur)));
+        }
+        // Self-loop + dead ref + Entity.None + SceneInstance subtree.
+        wDeep.Insert(cur, pairLink.Init(("a", cur), ("b", deadRef)));
+        wDeep.Insert(chainRoot, pairLink.Init(("a", Entity.None), ("b", cur)));
+        var sibA = wDeep.Spawn(val.Init(("v", 100)), CoreComponents.ChildOf.Init(("parent", chainRoot)));
+        var sibB = wDeep.Spawn(val.Init(("v", 200)), CoreComponents.ChildOf.Init(("parent", chainRoot)));
+        wDeep.Reorder(sibB, before: sibA);
+        var excludedParent = wDeep.Spawn(inst.Init(), CoreComponents.ChildOf.Init(("parent", chainRoot)));
+        wDeep.Spawn(val.Init(("v", 777)), CoreComponents.ChildOf.Init(("parent", excludedParent)));
+        wDeep.InsertResource(score, ("pts", 42));
+        wDeep.InsertResource(focus, ("target", cur));
+        Assert.Throws<InvalidOperationException>(() => WorldHasher.Compute(wDeep));
+        string DeepResolver(uint h) => h == 5u ? "icicle.mesh:deep" : "";
+        var hDeep = WorldHasher.Compute(wDeep, DeepResolver).Hash;
+        var detail = SceneCodec.GetWorldDetail(wFrucht);
+        Assert.Equal(12, detail.Entities.Count);
+
+        Assert.Equal("726cf199fa6679e1", hEmpty);
+        Assert.Equal("868814a053ed0c2e", hSymA);
+        Assert.Equal("5bd8f561ddcf4ab5", hTwoTriangles);
+        Assert.Equal("69716d81fa27ed75", hHexagon);
+        Assert.Equal("a13a7836b4ae967a", hFrucht);
+        Assert.Equal("09c5b4eaa71522ab", hMultiWave);
+        Assert.Equal("1ea48db537f52eaa", hDeep);
+        Assert.Equal("667671bcd12f3441", detail.Entities[0].Hash);
+        Assert.Equal("b06c76455c35efff", detail.Entities[^1].Hash);
+    }
+
+    [Fact]
+    public void WorldHashComputeAllocatesNearZeroInSteadyState()
+    {
+        var pos = ComponentDefinition.Define("game.Pos", ComponentSchema.Create(
+            ("x", FieldSchema.F32), ("y", FieldSchema.F32), ("z", FieldSchema.F32), ("w", FieldSchema.F32)));
+        var peer = ComponentDefinition.Define("game.Peer", ComponentSchema.Create(("target", FieldSchema.EntityRef)));
+
+        var rb = new RegistryBuilder();
+        rb.Add("icicle.app", ComponentDefinition.Kind, CoreComponents.ChildOf);
+        rb.Add("game", ComponentDefinition.Kind, pos);
+        rb.Add("game", ComponentDefinition.Kind, peer);
+        using var world = new World(rb.Build());
+
+        const int rootCount = 128;
+        const int childrenPerRoot = 15; // 128 * 16 = 2,048 entities
+        var roots = new Entity[rootCount];
+        for (var r = 0; r < rootCount; r++)
+        {
+            roots[r] = world.Spawn(pos.Init(("x", (float)(r >> 1)), ("y", 0f), ("z", -(float)(r >> 1)), ("w", 1f)));
+        }
+        var kids = new Entity[childrenPerRoot];
+        for (var r = 0; r < rootCount; r++)
+        {
+            var sym = (r & 7) * 0.5f;
+            for (var k = 0; k < childrenPerRoot; k++)
+            {
+                kids[k] = world.Spawn(
+                    pos.Init(("x", sym), ("y", 1f), ("z", sym), ("w", 1f)),
+                    peer.Init(),
+                    CoreComponents.ChildOf.Init(("parent", roots[r])));
+            }
+            for (var k = 0; k + 1 < childrenPerRoot; k += 2)
+            {
+                world.Insert(kids[k], peer.Init(("target", kids[k + 1])));
+                world.Insert(kids[k + 1], peer.Init(("target", kids[k])));
+            }
+        }
+
+        // Warmup once to populate cached coverage and thread-local scratch buffers.
+        var expected = WorldHasher.Compute(world).Hash;
+        Assert.Equal("109632868b24b9e8", expected);
+
+        // Average across multiple calls so a single 8 KiB TLAB quantum boundary cannot skew the measurement.
+        const int iterations = 32;
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        for (var iter = 0; iter < iterations; iter++)
+        {
+            var result = WorldHasher.Compute(world);
+            Assert.Equal(expected, result.Hash);
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        var bytesPerCall = allocated / (double)iterations;
+        Assert.True(bytesPerCall < 1024.0, $"Expected steady-state WorldHasher.Compute allocation < 1024 B/call, got {bytesPerCall:F1} B/call ({allocated} B over {iterations} calls).");
+    }
+
+    [Fact]
+    public async Task WorldHashSupportsReentrantResolverAndConcurrentThreads()
+    {
+        var val = ComponentDefinition.Define("game.Val", ComponentSchema.Create(("v", FieldSchema.I32)));
+        var link = ComponentDefinition.Define("game.Link", ComponentSchema.Create(("to", FieldSchema.EntityRef)));
+        var mesh = ComponentDefinition.Define("game.Mesh", ComponentSchema.Create(("h", FieldSchema.AssetRef("icicle.mesh"))));
+
+        IRegistry MakeReg()
+        {
+            var rb = new RegistryBuilder();
+            rb.Add("icicle.app", ComponentDefinition.Kind, CoreComponents.ChildOf);
+            rb.Add("game", ComponentDefinition.Kind, val);
+            rb.Add("game", ComponentDefinition.Kind, link);
+            rb.Add("game", ComponentDefinition.Kind, mesh);
+            return rb.Build();
+        }
+
+        using var wOuter = new World(MakeReg());
+        var o1 = wOuter.Spawn(val.Init(("v", 1)), mesh.Init(("h", 9u)));
+        var o2 = wOuter.Spawn(val.Init(("v", 2)), link.Init(("to", o1)), CoreComponents.ChildOf.Init(("parent", o1)));
+        wOuter.Insert(o1, link.Init(("to", o2)));
+
+        using var wInner = new World(MakeReg());
+        var i1 = wInner.Spawn(val.Init(("v", 33)));
+        var i2 = wInner.Spawn(val.Init(("v", 44)), link.Init(("to", i1)));
+        wInner.Insert(i1, link.Init(("to", i2)));
+
+        var expectedOuter = WorldHasher.Compute(wOuter, h => h == 9u ? "icicle.mesh:outer" : "").Hash;
+        var expectedInner = WorldHasher.Compute(wInner).Hash;
+
+        // Reentrant call from inside assetRefResolver on the same thread.
+        string? observedInner = null;
+        var reentrantOuter = WorldHasher.Compute(wOuter, h =>
+        {
+            observedInner = WorldHasher.Compute(wInner).Hash;
+            return h == 9u ? "icicle.mesh:outer" : "";
+        }).Hash;
+        Assert.Equal(expectedInner, observedInner);
+        Assert.Equal(expectedOuter, reentrantOuter);
+
+        // Concurrent hashing of two distinct worlds across threads.
+        using var barrier = new Barrier(2);
+        var t1 = Task.Run(() =>
+        {
+            barrier.SignalAndWait();
+            for (var iter = 0; iter < 32; iter++)
+            {
+                Assert.Equal(expectedOuter, WorldHasher.Compute(wOuter, h => h == 9u ? "icicle.mesh:outer" : "").Hash);
+            }
+        });
+        var t2 = Task.Run(() =>
+        {
+            barrier.SignalAndWait();
+            for (var iter = 0; iter < 32; iter++)
+            {
+                Assert.Equal(expectedInner, WorldHasher.Compute(wInner).Hash);
+            }
+        });
+        await Task.WhenAll(t1, t2);
+    }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Numerics;
+using Icicle.Audio;
 using Icicle.Core;
 using Icicle.Physics;
 using Icicle.Physics.Jolt;
@@ -32,9 +33,13 @@ public static class Game
     private const int MaxBalls = 20;
     private const double LaunchSpeed = 32.0;
     private const uint DynamicBodyKind = 1u;
+    private const float MinImpactSpeed = 2.0f;
+    private const double GlobalAudioCooldown = 0.05;
+    private const double EntityAudioCooldown = 0.12;
 
     private static readonly uint[] Counts = [100u, 250u, 500u, 1000u, 1500u, 2000u];
     private static readonly int RigidBodyKindOff = PhysicsComponents.RigidBody.Schema.GetField("kind").WordOffset;
+    private static readonly int VelocityLinearOff = PhysicsComponents.Velocity.Schema.GetField("linear").WordOffset;
 
     /// <summary>How many blocks stand on the table, and what they and the balls look like.</summary>
     public static ComponentDefinition Pile { get; } = ComponentDefinition.Define(
@@ -45,6 +50,7 @@ public static class Game
             ("plank", FieldSchema.AssetRef("icicle.mesh")),
             ("ball", FieldSchema.AssetRef("icicle.mesh")),
             ("ballMaterial", FieldSchema.AssetRef("icicle.material")),
+            ("impactSound", FieldSchema.AssetRef(AudioAssets.AssetKindId)),
             ("materials", FieldSchema.Array(FieldSchema.AssetRef("icicle.material"), Colors))));
 
     /// <summary>Marks a block of the pile.</summary>
@@ -84,6 +90,15 @@ public static class Game
 
     private static readonly ObjectResourceDefinition<ConsoleState> ConsoleRes =
         ResourceDefinition.DefineObject<ConsoleState>("pile.Console", state: false);
+
+    private sealed class CollisionAudioState
+    {
+        public double LastGlobalTime = -1.0;
+        public readonly Dictionary<ulong, double> EntityCooldowns = [];
+    }
+
+    private static readonly ObjectResourceDefinition<CollisionAudioState> AudioStateRes =
+        ResourceDefinition.DefineObject<CollisionAudioState>("pile.CollisionAudio", state: false);
 
     private readonly record struct Placed(bool IsPlank, double X, double Y, double Z, double Turn, int Color);
 
@@ -409,7 +424,8 @@ public static class Game
                             ("shape", "sphere"),
                             ("radius", 0.5f),
                             ("density", 2400f),
-                            ("friction", 0.5f)),
+                            ("friction", 0.5f),
+                            ("flags", (uint)ColliderFlags.Events)),
                         PhysicsComponents.Velocity.Init(("linear", linear)),
                         Ball.Init(new BallComponent { Serial = serial }));
                 }
@@ -446,6 +462,108 @@ public static class Game
                     }
                 }
             });
+        });
+
+    private static readonly SystemDefinition CollisionAudioSystem = SystemDefinition.Define(
+        "pile.collisionAudio",
+        on: CoreSchedules.PostUpdate,
+        before: [AudioPlugin.StepSystemId],
+        edit: EditPolicy.Skip,
+        pinned: true,
+        paramsMap: new()
+        {
+            ["collisions"] = SystemParam.ReadMessages(PhysicsMessages.CollisionStarted),
+            ["resets"] = SystemParam.ReadMessages(Reset),
+            ["time"] = SystemParam.Res(CoreResources.Time),
+            ["mixer"] = SystemParam.Res(AudioResources.AudioMixer),
+            ["runtime"] = SystemParam.Res(AudioResources.AudioRuntime),
+            ["assets"] = SystemParam.Res(CoreResources.Assets),
+            ["state"] = SystemParam.Res(AudioStateRes),
+            ["piles"] = SystemParam.Query([QueryTerm.Read(Pile)]),
+            ["velocities"] = SystemParam.Query([QueryTerm.Read(PhysicsComponents.Velocity)]),
+        },
+        run: static ctx =>
+        {
+            var audioState = ctx.Resource<CollisionAudioState>("state");
+            var reset = false;
+            foreach (var _ in ctx.MessagesReader("resets").Read()) reset = true;
+            if (reset)
+            {
+                audioState.LastGlobalTime = -1.0;
+                audioState.EntityCooldowns.Clear();
+            }
+
+            var collisions = ctx.MessagesReader("collisions");
+            var (cFrom, cTo) = collisions.Window;
+            if (cFrom >= cTo)
+            {
+                collisions.MarkIteratedElsewhere();
+                return;
+            }
+
+            uint clipHandle = 0u;
+            ctx.Query("piles").ForEach((_, prow) =>
+            {
+                if (clipHandle == 0u) clipHandle = prow.GetField<uint>(Pile, "impactSound");
+            });
+
+            var elapsed = (double)BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[1]);
+            if (clipHandle == 0u || elapsed - audioState.LastGlobalTime < GlobalAudioCooldown)
+            {
+                foreach (var _ in collisions.Read()) { }
+                return;
+            }
+
+            var velocities = ctx.Query("velocities");
+            var loc = new RowLocation();
+            Vector3 ReadLinear(Entity e)
+            {
+                if (!e.IsNone &&
+                    velocities.Locate(e, ref loc) &&
+                    loc.Chunk is not null &&
+                    loc.Chunk.TryGetColumn(PhysicsComponents.Velocity, out var vCol))
+                {
+                    var vb = loc.Row * vCol.StrideWords + VelocityLinearOff;
+                    var f = vCol.Floats;
+                    return new Vector3(f[vb], f[vb + 1], f[vb + 2]);
+                }
+                return Vector3.Zero;
+            }
+
+            var bestSpeed = 0f;
+            var bestA = Entity.None;
+            var bestB = Entity.None;
+            foreach (var msg in collisions.Read())
+            {
+                var a = (Entity)msg["a"]!;
+                var b = (Entity)msg["b"]!;
+                if (audioState.EntityCooldowns.TryGetValue(a.Raw, out var ta) && elapsed - ta < EntityAudioCooldown) continue;
+                if (audioState.EntityCooldowns.TryGetValue(b.Raw, out var tb) && elapsed - tb < EntityAudioCooldown) continue;
+
+                var speed = Vector3.Distance(ReadLinear(a), ReadLinear(b));
+                if (speed >= MinImpactSpeed && speed > bestSpeed)
+                {
+                    bestSpeed = speed;
+                    bestA = a;
+                    bestB = b;
+                }
+            }
+
+            if (bestSpeed < MinImpactSpeed) return;
+
+            var assets = ctx.Resource<AssetStore>("assets");
+            if (assets.GetData<AudioClip>(clipHandle) is null) return;
+
+            var mixer = AudioMixerData.FromRecord(ctx.ReadResource("mixer"));
+            var runtime = ctx.Resource<AudioRuntime>("runtime");
+            var gain = Math.Clamp((bestSpeed - MinImpactSpeed) / 14f, 0.15f, 1.0f);
+            var pitch = 0.88f + ((bestA.Raw % 7u) * 0.04f);
+            var opts = new TransientPlayOptions(assets, mixer, clipHandle, AudioBuses.Sfx, gain, pitch, Loop: false, Offset: 0f);
+            runtime.PlayTransient(in opts);
+
+            audioState.LastGlobalTime = elapsed;
+            audioState.EntityCooldowns[bestA.Raw] = elapsed;
+            audioState.EntityCooldowns[bestB.Raw] = elapsed;
         });
 
     private static readonly SystemDefinition HudSystem = SystemDefinition.Define(
@@ -485,11 +603,11 @@ public static class Game
     /// </summary>
     public static IPlugin CreatePlugin() => new PluginDefinition(
         "pile",
-        requires: [RenderPlugins.Default, PhysicsPlugin.Instance, JoltPhysicsPlugin.Instance, HostInputPlugin.Instance],
+        requires: [RenderPlugins.Default, PhysicsPlugin.Instance, JoltPhysicsPlugin.Instance, AudioPlugin.Instance, HostInputPlugin.Instance],
         register:
         [
-            Pile, Block, Ball, Launch, Reset, Built, ConsoleRes,
-            InputSystem, BuildSystem, LaunchSystem, FallSystem, HudSystem,
+            Pile, Block, Ball, Launch, Reset, Built, ConsoleRes, AudioStateRes,
+            InputSystem, BuildSystem, LaunchSystem, FallSystem, CollisionAudioSystem, HudSystem,
         ],
         startSync: static (ctx, _) =>
         {
@@ -506,6 +624,7 @@ public static class Game
                 Now = () => ctx.Host.Now(),
             };
             ctx.World.InsertObjectResource(ConsoleRes, console);
+            ctx.World.InsertObjectResource(AudioStateRes, new CollisionAudioState());
             ctx.OnStep(() =>
             {
                 if (!console.Began.HasValue) return;

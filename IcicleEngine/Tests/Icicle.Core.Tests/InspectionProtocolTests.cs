@@ -555,7 +555,9 @@ public sealed class InspectionProtocolTests
         Assert.NotNull(await client.CallAsync("world.query", new JsonObject { ["with"] = new JsonArray("icicle.Transform") }));
         Assert.NotNull(await client.CallAsync("world.detail"));
         Assert.NotNull(await client.CallAsync("world.resources"));
-        Assert.NotNull(await client.CallAsync("asset.list"));
+        var assetList = (JsonObject)(await client.CallAsync("asset.list"))!;
+        var listedFiles = Assert.IsType<JsonArray>(assetList["files"]);
+        Assert.Contains(listedFiles, static f => string.Equals(f?["path"]?.GetValue<string>(), "scripts/hello.cs", StringComparison.Ordinal));
         Assert.NotNull(await client.CallAsync("asset.ids"));
         Assert.NotNull(await client.CallAsync("input.send", new JsonObject
         {

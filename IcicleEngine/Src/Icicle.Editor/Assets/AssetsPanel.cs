@@ -155,6 +155,9 @@ public sealed partial class AssetsPanel : IEditorPanel
     /// <summary>Folder where new/imported assets go by default.</summary>
     public string Folder() => Home();
 
+    /// <summary>Configured Project assets directory when reported by the host.</summary>
+    public string? AssetsDir => _dirs?.Assets;
+
     /// <summary>Currently selected asset and folder paths.</summary>
     public IReadOnlyList<string> Selected() => _selection.Ids;
 

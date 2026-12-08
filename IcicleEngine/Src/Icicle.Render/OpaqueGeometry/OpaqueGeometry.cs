@@ -109,6 +109,7 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly Dictionary<string, CachedPipeline<IGpuRenderPipeline>> _pipelines = new(StringComparer.Ordinal);
     private readonly GrowableBuffer _bases;
     private readonly SharedLights _sharedLights;
+    private readonly EnvMapCache _envCache;
     private ShaderSource? _errorColor;
     private int[] _drawOrder = [];
     private int[] _cachedCapacities = [];
@@ -138,6 +139,7 @@ public sealed class OpaqueGeometry : IDisposable
         _pages = options.Pages;
         _views = options.Views;
         _frame = options.Frame;
+        _envCache = EnvMapCache.ForSession(_session, _pages, _textures);
         _path = path;
         _shadowMapSize = options.ShadowMapSize;
         _shadowDistance = options.ShadowDistance;
@@ -445,9 +447,29 @@ public sealed class OpaqueGeometry : IDisposable
         WriteBases();
         var lighting = _frame.Lighting;
         var matrices = MatricesOf(view);
+        uint envHandle = 0u;
+        float envMaxMip = 0f;
+        float envIntensity = 0f;
+        if (_frame.Sky is { } sky)
+        {
+            (envHandle, envMaxMip, envIntensity) = _envCache.Resolve(sky, lighting);
+        }
+        else
+        {
+            _envCache.Release();
+        }
         var uniforms = graph.UploadBuffer(
             PublishedResources.View,
-            ViewUniform.Pack(view, matrices, lighting, GetViewMode(view.Id), _frame.Time, !_frame.CastShadows));
+            ViewUniform.Pack(
+                view,
+                matrices,
+                lighting,
+                GetViewMode(view.Id),
+                _frame.Time,
+                skipShadow: !_frame.CastShadows,
+                envTextureHandle: envHandle,
+                envMaxMip: envMaxMip,
+                envIntensity: envIntensity));
 
         var lightsSrc = _frame.Lights ?? SceneLightingResources.EmptyLightsBuffer;
         if (!ReferenceEquals(lightsSrc, _sharedLights.LastRef))
