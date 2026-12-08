@@ -12,6 +12,7 @@ public static class PublishedResources
     public const string DrawBuckets = "icicle.drawBuckets";
     public const string VisibleClusters = "icicle.visibleClusters";
     public const string ShadowMap = "icicle.shadowMap";
+    public const string LocalShadows = "icicle.localShadows";
     public const string SceneDepth = "icicle.sceneDepth";
     public const string SceneNormal = "icicle.sceneNormal";
     public const string SceneAo = "icicle.sceneAo";

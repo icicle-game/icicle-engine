@@ -1414,6 +1414,7 @@
     "intensity": "强度",
     "castShadows": "投射阴影",
     "shadowDistance": "阴影距离",
+    "shadowBias": "阴影偏移",
     "range": "照射范围",
     "innerAngle": "内锥角",
     "outerAngle": "外锥角",

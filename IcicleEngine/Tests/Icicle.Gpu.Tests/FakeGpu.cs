@@ -247,9 +247,13 @@ internal sealed class FakeGpuTexture(GpuTextureDescriptor desc) : IGpuTexture
     public GpuTextureFormat Format { get; } = desc.Format;
     public GpuTextureUsage Usage { get; } = desc.Usage;
     public bool Destroyed { get; private set; }
+    public List<GpuTextureViewDescriptor?> CreatedViews { get; } = [];
 
-    public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null) =>
-        new FakeSimpleResource(descriptor?.Label ?? string.Empty);
+    public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null)
+    {
+        CreatedViews.Add(descriptor);
+        return new FakeSimpleResource(descriptor?.Label ?? string.Empty);
+    }
 
     public void Destroy() => Destroyed = true;
     public void Dispose() => Destroy();

@@ -1,6 +1,18 @@
+using System.Numerics;
 using Icicle.Core;
 
 namespace Icicle.Render.Extract;
+
+/// <summary>Local PointLight (6 cube-face tiles) or SpotLight (1 tile) shadow caster with its allocated atlas tile span.</summary>
+public readonly record struct LocalShadowCaster(
+    uint Kind,
+    Vector3 Position,
+    Vector3 Direction,
+    float Range,
+    float OuterAngle,
+    float ShadowBias,
+    int TileBase,
+    int TileCount);
 
 /// <summary>Primary directional sun and hemisphere sky/ground ambient lighting.</summary>
 public sealed record Lighting(
@@ -91,6 +103,7 @@ public sealed record ExtractedLightingData
     public float? ShadowDistance { get; init; }
     public SkySettings? Sky { get; init; }
     public PostProcessSettings? PostProcess { get; init; }
+    public IReadOnlyList<LocalShadowCaster> LocalShadowCasters { get; init; } = [];
 }
 
 /// <summary>Live per-frame lighting and clock accessor passed into Render Features.</summary>
@@ -104,6 +117,7 @@ public interface IFrameInputs
     float? ShadowDistance { get; }
     SkySettings? Sky { get; }
     PostProcessSettings? PostProcess { get; }
+    IReadOnlyList<LocalShadowCaster> LocalShadowCasters => [];
 }
 
 /// <summary>Simple immutable <see cref="IFrameInputs"/> for standalone / offscreen studios and tests.</summary>
@@ -117,6 +131,7 @@ public sealed class StaticFrameInputs : IFrameInputs
     public float? ShadowDistance { get; set; }
     public SkySettings? Sky { get; set; }
     public PostProcessSettings? PostProcess { get; set; }
+    public IReadOnlyList<LocalShadowCaster> LocalShadowCasters { get; set; } = [];
 }
 
 /// <summary>Scene lighting resources surviving GPU device loss (<c>state: false</c>).</summary>
@@ -168,5 +183,7 @@ public static class SceneLightingResources
         public float? ShadowDistance => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.ShadowDistance;
         public SkySettings? Sky => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.Sky;
         public PostProcessSettings? PostProcess => world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.PostProcess;
+        public IReadOnlyList<LocalShadowCaster> LocalShadowCasters =>
+            world.GetObjectResource<ExtractedLightingData>(ExtractedLighting)?.LocalShadowCasters ?? [];
     }
 }

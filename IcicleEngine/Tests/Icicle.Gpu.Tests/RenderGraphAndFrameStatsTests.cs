@@ -549,4 +549,74 @@ public sealed class RenderGraphAndFrameStatsTests
             Assert.Equal(1, snap.Passes.Single(p => p.Id == "v/consume").Draws);
         }
     }
+
+    [Fact]
+    public void MultiLayerDepthAttachmentsClearIndependentlyAndCreateSingleLayerD2Views()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new(8, 8),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        uint secondPassLayer = 1u;
+        var feature = new ViewFeatureStub("shadow", (g, v) =>
+        {
+            var depthArray = g.CreateTexture("shadowMap", new GraphTextureDescriptor
+            {
+                Format = GpuTextureFormat.Depth32Float,
+                Size = [16u, 16u, 2u],
+                ClearDepth = 0f,
+            });
+            g.RasterPass("layer0", new RasterPassDeclaration { Depth = depthArray }, (p, _) => p.Draw(3));
+            g.RasterPass("layer1a", new RasterPassDeclaration { Depth = depthArray, DepthArrayLayer = secondPassLayer }, (p, _) => p.Draw(3));
+            g.RasterPass("layer1b", new RasterPassDeclaration { Depth = depthArray, DepthArrayLayer = secondPassLayer }, (p, _) => p.Draw(3));
+            g.RasterPass("consume", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads = [GraphAccess.Read(depthArray, GraphTextureUsage.Sampled)],
+            }, (p, _) => p.Draw(3));
+        });
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        var view = new RenderView("v", new RenderPath("p", ["shadow"]), target);
+
+        graph.Render([view]);
+        var snap1 = graph.Snapshot();
+
+        var layer0Att = snap1.Passes.Single(p => p.Id == "v/layer0").Accesses.Single(a => a.Usage == "attachment");
+        var layer1aAtt = snap1.Passes.Single(p => p.Id == "v/layer1a").Accesses.Single(a => a.Usage == "attachment");
+        var layer1bAtt = snap1.Passes.Single(p => p.Id == "v/layer1b").Accesses.Single(a => a.Usage == "attachment");
+
+        Assert.Equal(GpuLoadOp.Clear, layer0Att.Load);
+        Assert.Equal(GpuStoreOp.Store, layer0Att.Store);
+        Assert.Equal(GpuLoadOp.Clear, layer1aAtt.Load);
+        Assert.Equal(GpuStoreOp.Store, layer1aAtt.Store);
+        Assert.Equal(GpuLoadOp.Load, layer1bAtt.Load);
+        Assert.Equal(GpuStoreOp.Store, layer1bAtt.Store);
+
+        var depthTex = device.AllTextures.Single(t => t.Label == "v/shadowMap");
+        Assert.Equal(2u, depthTex.DepthOrArrayLayers);
+        Assert.Equal(3, depthTex.CreatedViews.Count);
+        Assert.Equal(GpuTextureViewDimension.D2, depthTex.CreatedViews[0]?.Dimension);
+        Assert.Equal(0u, depthTex.CreatedViews[0]?.BaseArrayLayer);
+        Assert.Equal(1u, depthTex.CreatedViews[0]?.ArrayLayerCount);
+        Assert.Equal(1u, depthTex.CreatedViews[0]?.MipLevelCount);
+        Assert.Equal(GpuTextureViewDimension.D2, depthTex.CreatedViews[1]?.Dimension);
+        Assert.Equal(1u, depthTex.CreatedViews[1]?.BaseArrayLayer);
+        Assert.Equal(1u, depthTex.CreatedViews[1]?.ArrayLayerCount);
+        Assert.Equal(1u, depthTex.CreatedViews[2]?.BaseArrayLayer);
+
+        // Changing DepthArrayLayer invalidates cached shape & hash and changes layer1a to Load (same layer 0 as layer0).
+        secondPassLayer = 0u;
+        graph.Render([view]);
+        var snap2 = graph.Snapshot();
+        Assert.NotEqual(snap1.Hash, snap2.Hash);
+        var layer1aAfter = snap2.Passes.Single(p => p.Id == "v/layer1a").Accesses.Single(a => a.Usage == "attachment");
+        Assert.Equal(GpuLoadOp.Load, layer1aAfter.Load);
+    }
 }

@@ -12,12 +12,15 @@ public readonly record struct PackedLight(
     Vector3 Direction,
     Vector3 Color,
     float CosInner,
-    float CosOuter);
+    float CosOuter,
+    uint ShadowSlot = 0u,
+    float ShadowBias = 0f);
 
 /// <summary>Light, sky, and post-processing ECS components plus deterministic extraction with <see cref="VolumeMath"/> blending.</summary>
 public static class LightingComponents
 {
     public const int MaxDynamicLights = 256;
+    public const int MaxLocalShadowTiles = 64;
     public const uint KindDirectional = 0u;
     public const uint KindPoint = 1u;
     public const uint KindSpot = 2u;
@@ -39,7 +42,9 @@ public static class LightingComponents
         ComponentSchema.Create(
             ("color", FieldSchema.Vec3f.Color().Default(new[] { 1f, 1f, 1f }).Animatable()),
             ("intensity", FieldSchema.F32.Default(10f).Bounds(0, 10000).Animatable()),
-            ("range", FieldSchema.F32.Default(10f).Bounds(0.01, 1000).Animatable())),
+            ("range", FieldSchema.F32.Default(10f).Bounds(0.01, 1000).Animatable()),
+            ("castShadows", FieldSchema.U32.Default(0u)),
+            ("shadowBias", FieldSchema.F32.Default(0.002f).Bounds(0, 0.1))),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
     public static ComponentDefinition SpotLight { get; } = ComponentDefinition.Define(
@@ -49,7 +54,9 @@ public static class LightingComponents
             ("intensity", FieldSchema.F32.Default(20f).Bounds(0, 10000).Animatable()),
             ("range", FieldSchema.F32.Default(15f).Bounds(0.01, 1000).Animatable()),
             ("innerAngle", FieldSchema.F32.Default(0.35f).Bounds(0, 1.55).Animatable()),
-            ("outerAngle", FieldSchema.F32.Default(0.55f).Bounds(0.01, 1.56).Animatable())),
+            ("outerAngle", FieldSchema.F32.Default(0.55f).Bounds(0.01, 1.56).Animatable()),
+            ("castShadows", FieldSchema.U32.Default(0u)),
+            ("shadowBias", FieldSchema.F32.Default(0.002f).Bounds(0, 0.1))),
         requires: [CoreComponents.Transform, VisibilityComponents.InheritedVisibility]);
 
     public static ComponentDefinition SkyEnvironment { get; } = ComponentDefinition.Define(
@@ -142,6 +149,10 @@ public static class LightingComponents
     private static readonly uint PointIntensityMask = PointLight.Schema.GetField("intensity").Field.Mask![0];
     private static readonly int PointRangeOff = PointLight.Schema.GetField("range").WordOffset;
     private static readonly uint PointRangeMask = PointLight.Schema.GetField("range").Field.Mask![0];
+    private static readonly int PointCastShadowsOff = PointLight.Schema.GetField("castShadows").WordOffset;
+    private static readonly uint PointCastShadowsMask = PointLight.Schema.GetField("castShadows").Field.Mask![0];
+    private static readonly int PointShadowBiasOff = PointLight.Schema.GetField("shadowBias").WordOffset;
+    private static readonly uint PointShadowBiasMask = PointLight.Schema.GetField("shadowBias").Field.Mask![0];
 
     private static readonly int SpotColorOff = SpotLight.Schema.GetField("color").WordOffset;
     private static readonly uint[] SpotColorMask = SpotLight.Schema.GetField("color").Field.Mask!;
@@ -153,6 +164,10 @@ public static class LightingComponents
     private static readonly uint SpotInnerMask = SpotLight.Schema.GetField("innerAngle").Field.Mask![0];
     private static readonly int SpotOuterOff = SpotLight.Schema.GetField("outerAngle").WordOffset;
     private static readonly uint SpotOuterMask = SpotLight.Schema.GetField("outerAngle").Field.Mask![0];
+    private static readonly int SpotCastShadowsOff = SpotLight.Schema.GetField("castShadows").WordOffset;
+    private static readonly uint SpotCastShadowsMask = SpotLight.Schema.GetField("castShadows").Field.Mask![0];
+    private static readonly int SpotShadowBiasOff = SpotLight.Schema.GetField("shadowBias").WordOffset;
+    private static readonly uint SpotShadowBiasMask = SpotLight.Schema.GetField("shadowBias").Field.Mask![0];
 
     private static readonly int SkyModeOff = SkyEnvironment.Schema.GetField("mode").WordOffset;
     private static readonly int SkyZenithOff = SkyEnvironment.Schema.GetField("zenithColor").WordOffset;
@@ -261,8 +276,77 @@ public static class LightingComponents
             f32[b + 10] = l.Color.Z;
             f32[b + 11] = l.CosInner;
             f32[b + 12] = l.CosOuter;
+            f32[b + 13] = BitConverter.UInt32BitsToSingle(l.ShadowSlot);
+            f32[b + 14] = l.ShadowSlot != 0u ? l.ShadowBias : 0f;
         }
         return bytes;
+    }
+
+    /// <summary>Returns the adaptive square atlas grid dimension (2, 4, or 8) for up to 64 tiles, or 0 when empty.</summary>
+    public static int AdaptiveLocalShadowGrid(int totalTiles) => totalTiles switch
+    {
+        <= 0 => 0,
+        <= 4 => 2,
+        <= 16 => 4,
+        _ => 8,
+    };
+
+    /// <summary>Computes a Reversed-Z right-handed perspective clip-from-world matrix (near->1, far->0) for a SpotLight shadow tile.</summary>
+    public static float[] SpotLightClipFromWorld(Vector3 position, Vector3 emitDirection, float range, float outerAngle)
+    {
+        var fovY = Math.Clamp(2.0 * outerAngle, 0.02, Math.PI - 0.02);
+        var near = Math.Clamp(range * 0.005, 0.02, 0.25);
+        var far = Math.Max((double)range, near + 0.1);
+        var fwd = NormalizeOr(emitDirection, -Vector3.UnitY);
+        var upHint = MathF.Abs(fwd.Y) > 0.99f ? Vector3.UnitZ : Vector3.UnitY;
+        return PerspectiveLookClipFromWorld(position, fwd, upHint, fovY, near, far);
+    }
+
+    /// <summary>Computes a Reversed-Z perspective clip-from-world matrix for one PointLight cube face (0:+X, 1:-X, 2:+Y, 3:-Y, 4:+Z, 5:-Z) with 1-texel border expansion.</summary>
+    public static float[] PointLightFaceClipFromWorld(Vector3 position, float range, int faceIndex, int tilePx)
+    {
+        var (fwd, upHint) = faceIndex switch
+        {
+            0 => (Vector3.UnitX, Vector3.UnitY),
+            1 => (-Vector3.UnitX, Vector3.UnitY),
+            2 => (Vector3.UnitY, Vector3.UnitZ),
+            3 => (-Vector3.UnitY, -Vector3.UnitZ),
+            4 => (Vector3.UnitZ, Vector3.UnitY),
+            _ => (-Vector3.UnitZ, Vector3.UnitY),
+        };
+        var fovY = 2.0 * Math.Atan(1.0 + 2.0 / Math.Max(4, tilePx));
+        var near = Math.Clamp(range * 0.005, 0.02, 0.25);
+        var far = Math.Max((double)range, near + 0.1);
+        return PerspectiveLookClipFromWorld(position, fwd, upHint, fovY, near, far);
+    }
+
+    private static float[] PerspectiveLookClipFromWorld(
+        Vector3 position,
+        Vector3 forward,
+        Vector3 upHint,
+        double fovY,
+        double near,
+        double far)
+    {
+        var back = -forward;
+        var right = NormalizeOr(Vector3.Cross(forward, upHint), Vector3.UnitX);
+        var up = Vector3.Cross(back, right);
+
+        var y = 1.0 / Math.Tan(fovY * 0.5);
+        var pz = near / (far - near);
+        var pw = (near * far) / (far - near);
+
+        var tx = -((double)right.X * position.X + (double)right.Y * position.Y + (double)right.Z * position.Z);
+        var ty = -((double)up.X * position.X + (double)up.Y * position.Y + (double)up.Z * position.Z);
+        var tz = -((double)back.X * position.X + (double)back.Y * position.Y + (double)back.Z * position.Z);
+
+        return
+        [
+            (float)(y * right.X), (float)(y * up.X), (float)(pz * back.X), -back.X,
+            (float)(y * right.Y), (float)(y * up.Y), (float)(pz * back.Y), -back.Y,
+            (float)(y * right.Z), (float)(y * up.Z), (float)(pz * back.Z), -back.Z,
+            (float)(y * tx),      (float)(y * ty),   (float)(pz * tz + pw), (float)(-tz),
+        ];
     }
 
     public static SkySettings BlendSky(SkySettings a, SkySettings b, float w)
@@ -511,7 +595,7 @@ public static class LightingComponents
         }
 
         // 5. Dynamic lights (extra directional + point + spot)
-        var dyn = new List<(ulong Entity, PackedLight Light)>();
+        var dyn = new List<(ulong Entity, PackedLight Light, bool CastShadows, float OuterAngle, float ShadowBias)>();
         for (var i = 1; i < dirs.Count; i++)
         {
             var d = dirs[i];
@@ -522,7 +606,7 @@ public static class LightingComponents
                 d.Toward,
                 d.Color * d.Intensity,
                 1f,
-                1f)));
+                1f), false, 0f, 0f));
         }
         world.Query(PointLightQuerySpec).ForEachChunk((chunk, from, to) =>
         {
@@ -551,6 +635,8 @@ public static class LightingComponents
                 var range = ReadF32(plWords, pb + PointRangeOff, PointRangeMask);
                 if (intensity <= 0f || range <= 0f) continue;
                 var col = ReadVec3(plWords, pb + PointColorOff, PointColorMask);
+                var ptCastShadows = (plWords[pb + PointCastShadowsOff] ^ PointCastShadowsMask) != 0u;
+                var ptBias = MathF.Max(0f, ReadF32(plWords, pb + PointShadowBiasOff, PointShadowBiasMask));
                 var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
                 dyn.Add((e.Raw, new PackedLight(
                     KindPoint,
@@ -559,7 +645,7 @@ public static class LightingComponents
                     -Vector3.UnitY,
                     col * intensity,
                     1f,
-                    1f)));
+                    1f), ptCastShadows, 0f, ptBias));
             }
         });
         world.Query(SpotLightQuerySpec).ForEachChunk((chunk, from, to) =>
@@ -591,6 +677,8 @@ public static class LightingComponents
                 var col = ReadVec3(slWords, sb + SpotColorOff, SpotColorMask);
                 var innerAngle = ReadF32(slWords, sb + SpotInnerOff, SpotInnerMask);
                 var outerAngle = ReadF32(slWords, sb + SpotOuterOff, SpotOuterMask);
+                var spCastShadows = (slWords[sb + SpotCastShadowsOff] ^ SpotCastShadowsMask) != 0u;
+                var spBias = MathF.Max(0f, ReadF32(slWords, sb + SpotShadowBiasOff, SpotShadowBiasMask));
                 var inner = MathF.Min(innerAngle, outerAngle);
                 var outer = MathF.Max(outerAngle, inner + 1e-4f);
                 var m = ReadMatrixSpan(true, gtFloats, gtStride, hasTf, tfCol, row, matScratch);
@@ -602,13 +690,14 @@ public static class LightingComponents
                     emitDir,
                     col * intensity,
                     MathF.Cos(inner),
-                    MathF.Cos(outer))));
+                    MathF.Cos(outer)), spCastShadows, outer, spBias));
             }
         });
 
         dyn.Sort(static (a, b) => a.Entity.CompareTo(b.Entity));
         var count = Math.Min(dyn.Count, MaxDynamicLights);
         byte[] lightBuf;
+        List<LocalShadowCaster>? castersList = null;
         if (count == 0)
         {
             lightBuf = SceneLightingResources.EmptyLightsBuffer;
@@ -623,9 +712,34 @@ public static class LightingComponents
             span.Clear();
             MemoryMarshal.Cast<byte, uint>(span[..16])[0] = (uint)count;
             var f32 = MemoryMarshal.Cast<byte, float>(span[16..]);
+            var nextTile = 0;
             for (var i = 0; i < count; i++)
             {
-                var l = dyn[i].Light;
+                var entry = dyn[i];
+                var l = entry.Light;
+                uint shadowSlot = 0u;
+                float shadowBias = 0f;
+                if (entry.CastShadows && (l.Kind == KindPoint || l.Kind == KindSpot))
+                {
+                    var needed = l.Kind == KindPoint ? 6 : 1;
+                    if (nextTile + needed <= MaxLocalShadowTiles)
+                    {
+                        var tileBase = nextTile;
+                        nextTile += needed;
+                        shadowSlot = (uint)(tileBase + 1);
+                        shadowBias = entry.ShadowBias;
+                        castersList ??= [];
+                        castersList.Add(new LocalShadowCaster(
+                            l.Kind,
+                            l.Position,
+                            l.Direction,
+                            l.Range,
+                            entry.OuterAngle,
+                            entry.ShadowBias,
+                            tileBase,
+                            needed));
+                    }
+                }
                 var b = i * 16;
                 f32[b] = l.Position.X;
                 f32[b + 1] = l.Position.Y;
@@ -640,10 +754,26 @@ public static class LightingComponents
                 f32[b + 10] = l.Color.Z;
                 f32[b + 11] = l.CosInner;
                 f32[b + 12] = l.CosOuter;
+                f32[b + 13] = BitConverter.UInt32BitsToSingle(shadowSlot);
+                f32[b + 14] = shadowBias;
             }
             lightBuf = previous is not null && span.SequenceEqual(previous.Lights)
                 ? previous.Lights
                 : span.ToArray();
+        }
+
+        IReadOnlyList<LocalShadowCaster> localCasters;
+        if (castersList is null || castersList.Count == 0)
+        {
+            localCasters = [];
+        }
+        else if (previous is not null && SameCasters(previous.LocalShadowCasters, castersList))
+        {
+            localCasters = previous.LocalShadowCasters;
+        }
+        else
+        {
+            localCasters = castersList.ToArray();
         }
 
         return new ExtractedLightingData
@@ -656,7 +786,19 @@ public static class LightingComponents
             ShadowDistance = shadowDistance,
             Sky = sky,
             PostProcess = post,
+            LocalShadowCasters = localCasters,
         };
+    }
+
+    internal static bool SameCasters(IReadOnlyList<LocalShadowCaster> a, IReadOnlyList<LocalShadowCaster> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
     }
 
     private static float ReadF32(ReadOnlySpan<uint> words, int at, uint mask) =>
@@ -867,7 +1009,8 @@ public static class LightingPlugin
         Same(a.Lighting.Sky, b.Lighting.Sky) &&
         Same(a.Lighting.Ground, b.Lighting.Ground) &&
         a.Lights.AsSpan().SequenceEqual(b.Lights) &&
-        a with { Lighting = b.Lighting, Lights = b.Lights, Sky = b.Sky, PostProcess = b.PostProcess } == b &&
+        LightingComponents.SameCasters(a.LocalShadowCasters, b.LocalShadowCasters) &&
+        a with { Lighting = b.Lighting, Lights = b.Lights, Sky = b.Sky, PostProcess = b.PostProcess, LocalShadowCasters = b.LocalShadowCasters } == b &&
         (a.Sky is null || b.Sky is null
             ? a.Sky is null && b.Sky is null
             : Same(a.Sky.ZenithColor, b.Sky.ZenithColor) &&

@@ -1414,6 +1414,7 @@
     "intensity": "Intensity",
     "castShadows": "Cast Shadows",
     "shadowDistance": "Shadow Distance",
+    "shadowBias": "Shadow Bias",
     "range": "Range",
     "innerAngle": "Inner Angle",
     "outerAngle": "Outer Angle",

@@ -421,6 +421,151 @@ public sealed class LightingExtractTests
         Assert.Equal(Vector3.UnitY, DirAt(bytes, 3));
     }
 
+    [Fact]
+    public async Task LocalShadowAllocationEncodesSlotAndBias_Enforces64TileCap_AndBuildsReversedZMatrices()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var world = app.World;
+
+        // Default PointLight + SpotLight have castShadows == 0 -> empty LocalShadowCasters and zeroed spot_outer.yz.
+        var defaultPoint = world.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 1f, 2f, 3f })),
+            LightingComponents.PointLight.Init());
+        var defaultSpot = world.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { -1f, 4f, 0f })),
+            LightingComponents.SpotLight.Init());
+        app.Step(1.0 / 60.0);
+
+        var idleExtracted = LightingComponents.ExtractFromWorld(world);
+        Assert.Empty(idleExtracted.LocalShadowCasters);
+        for (var i = 0; i < idleExtracted.LightCount; i++)
+        {
+            var off = 16 + i * 64;
+            Assert.Equal(0u, BitConverter.ToUInt32(idleExtracted.Lights, off + 52)); // spot_outer.y
+            Assert.Equal(0f, BitConverter.ToSingle(idleExtracted.Lights, off + 56)); // spot_outer.z
+        }
+
+        // Enable shadows on SpotLight (1 tile) and PointLight (6 tiles) with custom shadowBias.
+        world.Insert(defaultPoint, LightingComponents.PointLight.Init(
+            ("intensity", 12f),
+            ("range", 10f),
+            ("castShadows", 1u),
+            ("shadowBias", 0.004f)));
+        world.Insert(defaultSpot, LightingComponents.SpotLight.Init(
+            ("intensity", 18f),
+            ("range", 15f),
+            ("outerAngle", 0.6f),
+            ("castShadows", 1u),
+            ("shadowBias", 0.003f)));
+        app.Step(1.0 / 60.0);
+
+        var extracted = world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!;
+        Assert.Equal(2, extracted.LocalShadowCasters.Count);
+        // defaultPoint has lower entity Raw than defaultSpot -> point gets tiles [0..5] (slot=1), spot gets tile [6] (slot=7).
+        Assert.True(defaultPoint.Raw < defaultSpot.Raw);
+        Assert.Equal(LightingComponents.KindPoint, extracted.LocalShadowCasters[0].Kind);
+        Assert.Equal(0, extracted.LocalShadowCasters[0].TileBase);
+        Assert.Equal(6, extracted.LocalShadowCasters[0].TileCount);
+        Assert.Equal(0.004f, extracted.LocalShadowCasters[0].ShadowBias, 6);
+        Assert.Equal(LightingComponents.KindSpot, extracted.LocalShadowCasters[1].Kind);
+        Assert.Equal(6, extracted.LocalShadowCasters[1].TileBase);
+        Assert.Equal(1, extracted.LocalShadowCasters[1].TileCount);
+        Assert.Equal(0.003f, extracted.LocalShadowCasters[1].ShadowBias, 6);
+
+        // Verify packed spot_outer.yz matches tileBase + 1 and bias.
+        Assert.Equal(1u, BitConverter.ToUInt32(extracted.Lights, 16 + 0 * 64 + 52));
+        Assert.Equal(0.004f, BitConverter.ToSingle(extracted.Lights, 16 + 0 * 64 + 56), 6);
+        Assert.Equal(7u, BitConverter.ToUInt32(extracted.Lights, 16 + 1 * 64 + 52));
+        Assert.Equal(0.003f, BitConverter.ToSingle(extracted.Lights, 16 + 1 * 64 + 56), 6);
+
+        // Idle step with active local shadow casters must not replace ExtractedLightingData or bump World.Revision.
+        var rev = world.Revision;
+        app.Step(1.0 / 60.0);
+        Assert.Same(extracted, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
+        Assert.Equal(rev, world.Revision);
+
+        // Changing shadowBias must replace ExtractedLightingData.
+        world.Insert(defaultSpot, LightingComponents.SpotLight.Init(
+            ("intensity", 18f),
+            ("range", 15f),
+            ("outerAngle", 0.6f),
+            ("castShadows", 1u),
+            ("shadowBias", 0.006f)));
+        app.Step(1.0 / 60.0);
+        Assert.NotSame(extracted, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
+
+        // Adaptive grid thresholds.
+        Assert.Equal(0, LightingComponents.AdaptiveLocalShadowGrid(0));
+        Assert.Equal(2, LightingComponents.AdaptiveLocalShadowGrid(1));
+        Assert.Equal(2, LightingComponents.AdaptiveLocalShadowGrid(4));
+        Assert.Equal(4, LightingComponents.AdaptiveLocalShadowGrid(5));
+        Assert.Equal(4, LightingComponents.AdaptiveLocalShadowGrid(16));
+        Assert.Equal(8, LightingComponents.AdaptiveLocalShadowGrid(17));
+        Assert.Equal(8, LightingComponents.AdaptiveLocalShadowGrid(64));
+
+        // Verify Reversed-Z SpotLight projection matrix: near -> z=1, far -> z=0, straight-down direction non-degenerate.
+        var spotPos = new Vector3(0f, 5f, 0f);
+        var spotDir = -Vector3.UnitY;
+        const float spotRange = 15f;
+        var spotNear = Math.Clamp(spotRange * 0.005f, 0.02f, 0.25f);
+        var spotMat = LightingComponents.SpotLightClipFromWorld(spotPos, spotDir, spotRange, 0.6f);
+        var ndcNear = Icicle.Render.ForwardPlus.ViewMath.Project(spotMat, spotPos + spotDir * spotNear);
+        var ndcFar = Icicle.Render.ForwardPlus.ViewMath.Project(spotMat, spotPos + spotDir * spotRange);
+        Assert.Equal(0f, ndcNear.X, 4);
+        Assert.Equal(0f, ndcNear.Y, 4);
+        Assert.Equal(1f, ndcNear.Z, 4);
+        Assert.Equal(0f, ndcFar.X, 4);
+        Assert.Equal(0f, ndcFar.Y, 4);
+        Assert.Equal(0f, ndcFar.Z, 4);
+
+        // Verify all 6 PointLight cube-face Reversed-Z matrices + 1-texel border expansion on 45-degree edge.
+        Vector3[] faceAxes = [Vector3.UnitX, -Vector3.UnitX, Vector3.UnitY, -Vector3.UnitY, Vector3.UnitZ, -Vector3.UnitZ];
+        var ptPos = new Vector3(2f, 3f, -1f);
+        const float ptRange = 10f;
+        var ptNear = Math.Clamp(ptRange * 0.005f, 0.02f, 0.25f);
+        for (var face = 0; face < 6; face++)
+        {
+            var m = LightingComponents.PointLightFaceClipFromWorld(ptPos, ptRange, face, 512);
+            var pNear = Icicle.Render.ForwardPlus.ViewMath.Project(m, ptPos + faceAxes[face] * ptNear);
+            var pFar = Icicle.Render.ForwardPlus.ViewMath.Project(m, ptPos + faceAxes[face] * ptRange);
+            Assert.Equal(0f, pNear.X, 4);
+            Assert.Equal(0f, pNear.Y, 4);
+            Assert.Equal(1f, pNear.Z, 4);
+            Assert.Equal(0f, pFar.Z, 4);
+
+            // 45-degree edge along an orthogonal axis must stay strictly inside |ndc| < 1 due to 1-texel expansion.
+            var ortho = face < 2 ? Vector3.UnitY : Vector3.UnitX;
+            var edgeNdc = Icicle.Render.ForwardPlus.ViewMath.Project(m, ptPos + (faceAxes[face] + ortho) * 2f);
+            Assert.True(MathF.Abs(edgeNdc.X) < 1f && MathF.Abs(edgeNdc.Y) < 1f,
+                $"Face {face} 45-degree edge must sit inside [-1, 1], got ({edgeNdc.X}, {edgeNdc.Y}).");
+        }
+
+        // Deterministic 64-tile cap: spawn 10 more PointLights (total 11 PointLights = 66 tiles) + 2 SpotLights.
+        for (var k = 0; k < 10; k++)
+        {
+            world.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { (float)k, 2f, 0f })),
+                LightingComponents.PointLight.Init(("intensity", 5f), ("range", 8f), ("castShadows", 1u)));
+        }
+        world.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 3f, 2f })),
+            LightingComponents.SpotLight.Init(("intensity", 5f), ("range", 8f), ("castShadows", 1u)));
+        app.Step(1.0 / 60.0);
+
+        var capped = LightingComponents.ExtractFromWorld(world);
+        var totalTiles = capped.LocalShadowCasters.Sum(static c => c.TileCount);
+        Assert.True(totalTiles <= LightingComponents.MaxLocalShadowTiles,
+            $"Total tiles {totalTiles} must never exceed {LightingComponents.MaxLocalShadowTiles}.");
+        // 1 Point (6) + 1 Spot (1) + 9 Points (54) + 1 Spot (1) = 62 tiles; 11th Point (would need 6 -> 67 > 64) skipped!
+        Assert.Equal(62, totalTiles);
+        Assert.Equal(12, capped.LocalShadowCasters.Count);
+        // The skipped 11th PointLight (index 11 in sorted entity order) must have shadow_slot == 0 in the packed buffer.
+        Assert.Equal(0u, BitConverter.ToUInt32(capped.Lights, 16 + 11 * 64 + 52));
+        // The trailing SpotLight (index 12) fits into tile 61 (shadow_slot = 62).
+        Assert.Equal(62u, BitConverter.ToUInt32(capped.Lights, 16 + 12 * 64 + 52));
+    }
+
     private sealed class MinimalCpuHost : IHost
     {
         public string Name => "test-cpu";

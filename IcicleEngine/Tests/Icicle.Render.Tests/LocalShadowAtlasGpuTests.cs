@@ -1,0 +1,610 @@
+using System.Numerics;
+using System.Text.Json.Nodes;
+using Icicle.Core;
+using Icicle.Core.Protocol;
+using Icicle.Gpu;
+using Icicle.Render.Extract;
+using Icicle.Render.ForwardPlus;
+using Icicle.Render.Gi;
+using Icicle.Render.Materials;
+using Icicle.Render.Particles;
+using Icicle.Render.Pools;
+using Icicle.Render.VisibilityBuffer;
+using Icicle.WebGpu.Native;
+
+namespace Icicle.Render.Tests;
+
+[Collection("RenderLlvmpipeGpu")]
+public sealed class LocalShadowAtlasGpuTests
+{
+    private sealed class TestGpuHost(IGpu gpu) : IRenderHost
+    {
+        public string Name => "test-gpu-local-shadow";
+        public bool SharedMemory => false;
+        public bool Threads => false;
+        public bool CanBlock => true;
+        public int CoreBudget => 2;
+        public IGpu Gpu { get; } = gpu;
+        public string GpuBackend => "vulkan-llvmpipe";
+        public Dictionary<string, RgbaImage> Images { get; } = new(StringComparer.Ordinal);
+
+        public Func<string, RgbaImage, Task> WriteImageAsync => (path, image) =>
+        {
+            Images[path] = image;
+            return Task.CompletedTask;
+        };
+    }
+
+    private static async Task<JsonNode?> CallRpcAsync(App app, string methodId, JsonObject? parameters = null)
+    {
+        var entry = app.Registry.GetEntry(InspectionMethodDefinition.Kind, methodId)
+            ?? throw new InvalidOperationException($"RPC method \"{methodId}\" is not registered.");
+        return await entry.Value.InvokeAsync(parameters ?? new JsonObject(), new InspectionContext(app, new InspectionConnection()));
+    }
+
+    private static JsonArray Vec(params double[] values)
+    {
+        var arr = new JsonArray();
+        foreach (var v in values) arr.Add((JsonNode?)JsonValue.Create(v));
+        return arr;
+    }
+
+    private static double RegionMeanLuma(RgbaImage img, int x0, int y0, int x1, int y1)
+    {
+        double sum = 0;
+        var n = 0;
+        for (var y = y0; y <= y1; y++)
+        {
+            for (var x = x0; x <= x1; x++)
+            {
+                var i = (y * img.Width + x) * 4;
+                sum += 0.2126 * img.Pixels[i] + 0.7152 * img.Pixels[i + 1] + 0.0722 * img.Pixels[i + 2];
+                n++;
+            }
+        }
+        return sum / n;
+    }
+
+    private static void AssertNoFailedPipelines(App app)
+    {
+        var renderer = Renderer.Of(app);
+        foreach (var (key, pipe) in renderer.Session.Pipelines.Entries())
+        {
+            Assert.True(
+                pipe.Status != PipelineStatus.Failed,
+                $"Pipeline {key} failed: {string.Join("; ", pipe.Diagnostics.Select(d => d.Message))}");
+        }
+    }
+
+    private static float[] LookAtRotationQuat(Vector3 eye, Vector3 target)
+    {
+        var z = Vector3.Normalize(eye - target);
+        var up = MathF.Abs(z.Y) > 0.99f ? Vector3.UnitZ : Vector3.UnitY;
+        var x = Vector3.Normalize(Vector3.Cross(up, z));
+        var y = Vector3.Cross(z, x);
+        var m = new Matrix4x4(
+            x.X, x.Y, x.Z, 0f,
+            y.X, y.Y, y.Z, 0f,
+            z.X, z.Y, z.Z, 0f,
+            0f, 0f, 0f, 1f);
+        var q = Quaternion.CreateFromRotationMatrix(m);
+        return [q.X, q.Y, q.Z, q.W];
+    }
+
+    private static uint CreateMatteWhiteMaterial(App app, string id) =>
+        app.Assets.Create(id, MaterialData.Create(
+            BuiltInShadingModels.Pbr,
+            new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+            {
+                ["baseColorFactor"] = Vec(0.9, 0.9, 0.9, 1.0),
+                ["metallicFactor"] = JsonValue.Create(0.0),
+                ["roughnessFactor"] = JsonValue.Create(0.95),
+            }));
+
+    [Fact]
+    public async Task ZeroLocalShadowCasters_EmitsZeroLocalShadowPasses_AndSingleLayerShadowMap_OnBoth3dPaths()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 64, ["height"] = 64 });
+            var box = app.Assets.Create("icicle.mesh:ls_zero_box", BakedMesh.FromMeshData(Primitives.CreateBox(1f, 1f, 1f)));
+            var mat = CreateMatteWhiteMaterial(app, "icicle.material:ls_zero_mat");
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", box), ("material", mat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 4f, 0f }), ("rotation", LookAtRotationQuat(new(0, 4, 0), Vector3.Zero))),
+                LightingComponents.SpotLight.Init(("intensity", 25f), ("range", 12f)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 2f, 3f, 2f })),
+                LightingComponents.PointLight.Init(("intensity", 15f), ("range", 12f)));
+
+            var cam = app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 2f, 5f }), ("rotation", LookAtRotationQuat(new(0, 2, 5), Vector3.Zero))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+
+            foreach (var pathId in new[] { ForwardPlusRenderer.PathId, VisibilityBufferRenderer.PathId })
+            {
+                app.World.Insert(cam, CameraComponents.Camera.Init(("path", pathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+                app.Step(1.0 / 60.0);
+                await CallRpcAsync(app, "render.ready");
+                app.Step(1.0 / 60.0);
+
+                var snap = (JsonObject?)await CallRpcAsync(app, "render.graph_snapshot");
+                var passes = snap!["passes"]!.AsArray().Select(p => p!["id"]!.GetValue<string>()).ToArray();
+                Assert.DoesNotContain(passes, id => id.Contains("localShadow", StringComparison.OrdinalIgnoreCase));
+
+                var shadowRes = snap["resources"]!.AsArray()
+                    .Select(r => r!.AsObject())
+                    .Single(r => r["name"]!.GetValue<string>().EndsWith("/icicle.shadowMap", StringComparison.Ordinal));
+                var sizeArr = shadowRes["size"]!.AsArray();
+                Assert.Equal(2, sizeArr.Count); // 1-layer 2D depth map when 0 local casters
+                AssertNoFailedPipelines(app);
+            }
+
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"WebGPU validation error: {err?.Message}");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId)]
+    [InlineData(VisibilityBufferRenderer.PathId)]
+    public async Task SpotLightShadow_DarkensBlockedFloor_AndDisablingCastShadowsRemovesShadowAndPass(string pathId)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            const int size = 64;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
+
+            var floorMesh = app.Assets.Create("icicle.mesh:ls_spot_floor", BakedMesh.FromMeshData(Primitives.CreateBox(16f, 0.2f, 16f)));
+            var blockerMesh = app.Assets.Create("icicle.mesh:ls_spot_blocker", BakedMesh.FromMeshData(Primitives.CreateBox(1.5f, 0.8f, 2.5f)));
+            var whiteMat = CreateMatteWhiteMaterial(app, "icicle.material:ls_spot_white");
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, -0.1f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", floorMesh), ("material", whiteMat)));
+            // Blocker sits over the left half of the floor (x = -1.6), casting a shadow onto the floor around x = -2.2.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { -1.6f, 1.8f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", blockerMesh), ("material", whiteMat)));
+
+            // Zero sun & zero ambient so ONLY the SpotLight illuminates the floor.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("zenithColor", new[] { 0f, 0f, 0f }),
+                ("horizonColor", new[] { 0f, 0f, 0f }),
+                ("groundColor", new[] { 0f, 0f, 0f }),
+                ("ambientIntensity", 0f)));
+            app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
+
+            var spotPos = new Vector3(0f, 6.0f, 0f);
+            var spot = app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { spotPos.X, spotPos.Y, spotPos.Z }),
+                    ("rotation", LookAtRotationQuat(spotPos, Vector3.Zero))),
+                LightingComponents.SpotLight.Init(
+                    ("color", new[] { 1f, 1f, 1f }),
+                    ("intensity", 90f),
+                    ("range", 18f),
+                    ("innerAngle", 0.7f),
+                    ("outerAngle", 0.95f),
+                    ("castShadows", 1u)));
+
+            // Camera looks obliquely at the floor from front-low so the blocker is above the lower floor strip we sample.
+            var camEye = new Vector3(0f, 2.4f, 5.5f);
+            var camTarget = new Vector3(0f, 0f, -1.2f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
+                    ("rotation", LookAtRotationQuat(camEye, camTarget))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", pathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            var snapOn = (JsonObject?)await CallRpcAsync(app, "render.graph_snapshot");
+            var passesOn = snapOn!["passes"]!.AsArray().Select(p => p!["id"]!.GetValue<string>()).ToArray();
+            var expectedPass = pathId == VisibilityBufferRenderer.PathId ? "visLocalShadow" : "localShadow";
+            Assert.Contains(passesOn, id => id.EndsWith($"/{expectedPass}", StringComparison.Ordinal));
+            var shadowResOn = snapOn["resources"]!.AsArray()
+                .Select(r => r!.AsObject())
+                .Single(r => r["name"]!.GetValue<string>().EndsWith("/icicle.shadowMap", StringComparison.Ordinal));
+            Assert.Equal(3, shadowResOn["size"]!.AsArray().Count);
+            Assert.Equal(2UL, shadowResOn["size"]!.AsArray()[2]!.GetValue<ulong>());
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "spot_on.png" });
+            var imgOn = host.Images["spot_on.png"];
+            // Lower half shows floor: left side (under blocker) is shadowed, right side (symmetric +X) is directly lit.
+            var shadowedOn = RegionMeanLuma(imgOn, 8, 42, 18, 52);
+            var litOn = RegionMeanLuma(imgOn, 45, 42, 55, 52);
+            Assert.True(litOn > 80.0 && litOn > shadowedOn * 3.0 + 40.0,
+                $"[{pathId}] Expected SpotLight shadow to darken blocked floor: shadowed={shadowedOn:F1}, lit={litOn:F1}.");
+
+            // Turning castShadows = 0 removes both the localShadow pass and the shadow on the floor.
+            app.World.Insert(spot, LightingComponents.SpotLight.Init(
+                ("color", new[] { 1f, 1f, 1f }),
+                ("intensity", 90f),
+                ("range", 18f),
+                ("innerAngle", 0.7f),
+                ("outerAngle", 0.95f),
+                ("castShadows", 0u)));
+            app.Step(1.0 / 60.0);
+            app.Step(1.0 / 60.0);
+
+            var snapOff = (JsonObject?)await CallRpcAsync(app, "render.graph_snapshot");
+            var passesOff = snapOff!["passes"]!.AsArray().Select(p => p!["id"]!.GetValue<string>()).ToArray();
+            Assert.DoesNotContain(passesOff, id => id.Contains("localShadow", StringComparison.OrdinalIgnoreCase));
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "spot_off.png" });
+            var imgOff = host.Images["spot_off.png"];
+            var unshadowedLeft = RegionMeanLuma(imgOff, 8, 42, 18, 52);
+            var unshadowedRight = RegionMeanLuma(imgOff, 45, 42, 55, 52);
+            Assert.True(unshadowedLeft > shadowedOn + 60.0 && Math.Abs(unshadowedLeft - unshadowedRight) < 15.0,
+                $"[{pathId}] Expected disabling castShadows to restore symmetric lighting: left={unshadowedLeft:F1}, right={unshadowedRight:F1}, prevShadow={shadowedOn:F1}.");
+
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"[{pathId}] WebGPU validation error: {err?.Message}");
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId)]
+    [InlineData(VisibilityBufferRenderer.PathId)]
+    public async Task PointLightShadow_DarkensDistinctCubeFaces_WithoutCrossTileBleeding(string pathId)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            const int size = 64;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
+
+            var wallMesh = app.Assets.Create("icicle.mesh:ls_pt_wall", BakedMesh.FromMeshData(Primitives.CreateBox(8f, 5f, 0.2f)));
+            var sideWallMesh = app.Assets.Create("icicle.mesh:ls_pt_side_wall", BakedMesh.FromMeshData(Primitives.CreateBox(0.2f, 5f, 8f)));
+            var blockerMesh = app.Assets.Create("icicle.mesh:ls_pt_blocker", BakedMesh.FromMeshData(Primitives.CreateBox(0.35f, 0.35f, 0.35f)));
+            var whiteMat = CreateMatteWhiteMaterial(app, "icicle.material:ls_pt_white");
+
+            // -Z wall (Face 5) front face at z = -4.0; 0.7m cube at (0, 2, -1.8) casts ~1.9m shadow at wall center while sides stay lit.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 2f, -4.2f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", wallMesh), ("material", whiteMat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 2f, -1.8f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", blockerMesh), ("material", whiteMat)));
+
+            // +X wall (Face 0) front face at x = +4.0; 0.7m cube at (+1.8, 2, 0) casts ~1.9m shadow at wall center while sides stay lit.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 4.2f, 2f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", sideWallMesh), ("material", whiteMat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 1.8f, 2f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", blockerMesh), ("material", whiteMat)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("zenithColor", new[] { 0f, 0f, 0f }),
+                ("horizonColor", new[] { 0f, 0f, 0f }),
+                ("groundColor", new[] { 0f, 0f, 0f }),
+                ("ambientIntensity", 0f)));
+            app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 2f, 0f })),
+                LightingComponents.PointLight.Init(
+                    ("color", new[] { 1f, 1f, 1f }),
+                    ("intensity", 60f),
+                    ("range", 14f),
+                    ("castShadows", 1u)));
+
+            // View 1: look at -Z wall (Face 5) from slightly above blocker so center shadow & lit side are both visible.
+            var cam = app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { 0f, 3.6f, -0.4f }),
+                    ("rotation", LookAtRotationQuat(new(0f, 3.6f, -0.4f), new(0f, 2f, -4f)))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 2.2f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", pathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "pt_neg_z.png" });
+
+            var negZ = host.Images["pt_neg_z.png"];
+            var negZShadow = RegionMeanLuma(negZ, 28, 28, 36, 36);
+            var negZLit = RegionMeanLuma(negZ, 4, 24, 12, 34);
+            Assert.True(negZLit > 70.0 && negZLit > negZShadow * 3.0 + 35.0,
+                $"[{pathId}] Expected PointLight -Z face shadow on back wall: shadow={negZShadow:F1}, lit={negZLit:F1}.");
+
+            // View 2: look at +X wall (Face 0) from slightly above blocker so center shadow & lit side are both visible.
+            app.World.Insert(cam, CoreComponents.Transform.Init(
+                ("translation", new[] { 0.4f, 3.6f, 0f }),
+                ("rotation", LookAtRotationQuat(new(0.4f, 3.6f, 0f), new(4f, 2f, 0f)))));
+            app.Step(1.0 / 60.0);
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "pt_pos_x.png" });
+
+            var posX = host.Images["pt_pos_x.png"];
+            var posXShadow = RegionMeanLuma(posX, 28, 28, 36, 36);
+            var posXLit = RegionMeanLuma(posX, 4, 24, 12, 34);
+            Assert.True(posXLit > 70.0 && posXLit > posXShadow * 3.0 + 35.0,
+                $"[{pathId}] Expected PointLight +X face shadow on side wall: shadow={posXShadow:F1}, lit={posXLit:F1}.");
+
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"[{pathId}] WebGPU validation error: {err?.Message}");
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId)]
+    [InlineData(VisibilityBufferRenderer.PathId)]
+    public async Task TranslucentBlendGlass_DoesNotCastHardOpaqueLocalShadow(string pathId)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            const int size = 64;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
+
+            var floorMesh = app.Assets.Create("icicle.mesh:ls_glass_floor", BakedMesh.FromMeshData(Primitives.CreateBox(16f, 0.2f, 16f)));
+            var panelMesh = app.Assets.Create("icicle.mesh:ls_glass_panel", BakedMesh.FromMeshData(Primitives.CreateBox(2.5f, 0.2f, 2.5f)));
+            var whiteMat = CreateMatteWhiteMaterial(app, "icicle.material:ls_glass_white");
+            var blendGlassMat = app.Assets.Create("icicle.material:ls_glass_blend", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(0.2, 0.6, 1.0, 0.35),
+                    ["metallicFactor"] = JsonValue.Create(0.0),
+                    ["roughnessFactor"] = JsonValue.Create(0.1),
+                },
+                new RenderState { AlphaMode = AlphaMode.Blend, DoubleSided = true }));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, -0.1f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", floorMesh), ("material", whiteMat)));
+
+            // Place a large AlphaMode.Blend glass panel directly between the overhead SpotLight and the floor center.
+            var glass = app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 3.2f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", panelMesh), ("material", blendGlassMat)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("zenithColor", new[] { 0f, 0f, 0f }),
+                ("horizonColor", new[] { 0f, 0f, 0f }),
+                ("groundColor", new[] { 0f, 0f, 0f }),
+                ("ambientIntensity", 0f)));
+            app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
+
+            var spotPos = new Vector3(0f, 6.0f, 0f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { spotPos.X, spotPos.Y, spotPos.Z }),
+                    ("rotation", LookAtRotationQuat(spotPos, Vector3.Zero))),
+                LightingComponents.SpotLight.Init(
+                    ("color", new[] { 1f, 1f, 1f }),
+                    ("intensity", 80f),
+                    ("range", 18f),
+                    ("innerAngle", 0.6f),
+                    ("outerAngle", 0.9f),
+                    ("castShadows", 1u)));
+
+            // Camera stays low below the glass (y = 1.6) looking directly at the floor center (0, 0, 0).
+            var camEye = new Vector3(0f, 1.6f, 3.8f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
+                    ("rotation", LookAtRotationQuat(camEye, Vector3.Zero))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", pathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "with_glass.png" });
+            var floorWithGlass = RegionMeanLuma(host.Images["with_glass.png"], 24, 24, 40, 40);
+
+            // Swap the glass to opaque -> now it MUST cast a dark hard shadow (proving geometry is directly in the light beam!).
+            app.World.Insert(glass, MeshRendererComponents.MeshRenderer.Init(("mesh", panelMesh), ("material", whiteMat)));
+            app.Step(1.0 / 60.0);
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "with_opaque.png" });
+            var floorWithOpaque = RegionMeanLuma(host.Images["with_opaque.png"], 24, 24, 40, 40);
+
+            Assert.True(floorWithGlass > 100.0 && floorWithGlass > floorWithOpaque * 3.0 + 60.0,
+                $"[{pathId}] Expected AlphaMode.Blend glass not to cast hard local shadow (glass={floorWithGlass:F1}, opaque={floorWithOpaque:F1}).");
+
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"[{pathId}] WebGPU validation error: {err?.Message}");
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task VisibilityBuffer_WithDdgi_BlendGlass_LocalShadows_AndLitParticles_ZeroValidationErrors()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin, GiPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 48, ["height"] = 48 });
+
+            var floorMesh = app.Assets.Create("icicle.mesh:ls_stress_floor", BakedMesh.FromMeshData(Primitives.CreateBox(12f, 0.2f, 12f)));
+            var boxMesh = app.Assets.Create("icicle.mesh:ls_stress_box", BakedMesh.FromMeshData(Primitives.CreateBox(1f, 1f, 1f)));
+            var whiteMat = CreateMatteWhiteMaterial(app, "icicle.material:ls_stress_white");
+            var glassMat = app.Assets.Create("icicle.material:ls_stress_glass", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(0.2, 0.5, 0.9, 0.35),
+                    ["metallicFactor"] = JsonValue.Create(0.0),
+                    ["roughnessFactor"] = JsonValue.Create(0.1),
+                },
+                new RenderState { AlphaMode = AlphaMode.Blend, DoubleSided = true }));
+            var litFx = app.Assets.Create("icicle.vfx:ls_stress_lit_fx", VfxAsset.ParseToml("""
+                format = "icicle.vfx@1"
+                [[emitters]]
+                name = "smoke"
+                capacity = 16
+                duration = 5.0
+                looping = true
+                [emitters.spawn]
+                rate = 0.0
+                [[emitters.spawn.bursts]]
+                time = 0.0
+                count = 4
+                cycles = 1
+                interval = 1.0
+                [emitters.shape]
+                kind = "point"
+                [emitters.init]
+                lifetime = [5.0, 5.0]
+                speed = [0.0, 0.0]
+                size = [0.8, 0.8]
+                rotation = [0.0, 0.0]
+                angularVelocity = [0.0, 0.0]
+                color = [1.0, 1.0, 1.0, 0.8]
+                [emitters.render]
+                mode = "billboard"
+                blend = "alpha"
+                lit = true
+                sortMode = "none"
+                """));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, -0.1f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", floorMesh), ("material", whiteMat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { -1.2f, 0.8f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", boxMesh), ("material", whiteMat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 1.0f, 1.0f, 0.5f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", boxMesh), ("material", glassMat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 1.2f, -0.5f })),
+                ParticlePlugin.ParticleSystem.Init(("effect", litFx), ("seed", 7u)));
+
+            // Sun + SpotLight(castShadows=1) + PointLight(castShadows=1) + DDGI + Blend Glass + Lit Particles simultaneously!
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 2f), ("castShadows", 1u)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { 0f, 5f, 0f }),
+                    ("rotation", LookAtRotationQuat(new(0f, 5f, 0f), Vector3.Zero))),
+                LightingComponents.SpotLight.Init(("intensity", 40f), ("range", 15f), ("castShadows", 1u)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 2.5f, 2.5f, 1.5f })),
+                LightingComponents.PointLight.Init(("intensity", 30f), ("range", 12f), ("castShadows", 1u)));
+
+            app.World.InsertResource(
+                GiPlugin.GlobalIllumination,
+                ("enabled", 1u),
+                ("preset", "test"),
+                ("hysteresis", 0.5f),
+                ("giIntensity", 1.0f),
+                ("bounceIntensity", 0.5f));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { 0f, 3.0f, 5.5f }),
+                    ("rotation", LookAtRotationQuat(new(0f, 3.0f, 5.5f), Vector3.Zero))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", VisibilityBufferRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            for (var i = 0; i < 4; i++) app.Step(1.0 / 60.0);
+
+            var snap = (JsonObject?)await CallRpcAsync(app, "render.graph_snapshot");
+            var passes = snap!["passes"]!.AsArray().Select(p => p!["id"]!.GetValue<string>()).ToArray();
+            Assert.Contains(passes, id => id.EndsWith("/visLocalShadow", StringComparison.Ordinal));
+            Assert.Contains(passes, id => id.EndsWith("/visResolve", StringComparison.Ordinal));
+            Assert.Contains(passes, id => id.EndsWith("/visTransparent", StringComparison.Ordinal));
+            Assert.Contains(passes, id => id.EndsWith("/particles.render", StringComparison.Ordinal));
+
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"WebGPU Core limit stress validation error: {err?.Message}");
+            AssertNoFailedPipelines(app);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "stress.png" });
+            var mean = RegionMeanLuma(host.Images["stress.png"], 8, 8, 40, 40);
+            Assert.True(mean > 15.0, $"Expected non-black stress frame, got mean luma {mean:F1}.");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+}

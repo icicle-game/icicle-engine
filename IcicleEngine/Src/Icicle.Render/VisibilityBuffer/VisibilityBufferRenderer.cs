@@ -200,7 +200,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
   );
   lit += model::direct(s, sun, v);
   for (var li = 0u; li < tile_count; li += 1u) {
-    let l = icicle_draw::eval_dynamic_light(tile_lights[li], input.position);
+    let l = icicle_draw::eval_dynamic_light(tile_lights[li], input.position, input.normal);
     if (any(l.color > vec3f(0.0))) {
       lit += model::direct(s, l, v);
     }

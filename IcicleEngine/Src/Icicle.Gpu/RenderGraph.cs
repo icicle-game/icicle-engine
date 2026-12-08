@@ -121,6 +121,7 @@ public sealed record RasterPassDeclaration : PassDeclaration
     public IReadOnlyList<GraphTexture>? Color { get; init; }
     public GraphTexture? Depth { get; init; }
     public bool DepthReadOnly { get; init; }
+    public uint? DepthArrayLayer { get; init; }
 }
 
 public interface IPassResources
@@ -394,6 +395,7 @@ public sealed class RenderGraph : IDisposable
         public readonly List<int> Color = [];
         public int? Depth;
         public bool DepthReadOnly;
+        public uint? DepthArrayLayer;
         public Delegate? Execute;
         public int UploadTarget = -1;
         public int UploadStart;
@@ -449,7 +451,8 @@ public sealed class RenderGraph : IDisposable
         AccessNode[] Accesses,
         int[] Color,
         int? Depth,
-        bool DepthReadOnly);
+        bool DepthReadOnly,
+        uint? DepthArrayLayer);
 
     private sealed class HistoryPair
     {
@@ -735,6 +738,7 @@ public sealed class RenderGraph : IDisposable
         }
         node.Depth = null;
         node.DepthReadOnly = false;
+        node.DepthArrayLayer = null;
         node.Execute = null;
         node.UploadTarget = -1;
         node.UploadStart = 0;
@@ -958,6 +962,8 @@ public sealed class RenderGraph : IDisposable
         }
 
         var ops = new AttachmentOp?[passCount][];
+        HashSet<(int Resource, uint Layer)>? seenDepthLayer = null;
+        bool[]? nonDepthTouched = null;
         for (var i = 0; i < passCount; i++)
         {
             var p = passes[i];
@@ -973,16 +979,45 @@ public sealed class RenderGraph : IDisposable
             }
             if (p.Depth is { } di)
             {
+                var node = resources[di];
+                var multiLayer = p.DepthArrayLayer.HasValue || (node.SizeLength > 2 && node.Size2 > 1);
+                var isFirstDepth = false;
+                if (live[i])
+                {
+                    if (multiLayer)
+                    {
+                        seenDepthLayer ??= [];
+                        var touchedWhole = nonDepthTouched is not null && nonDepthTouched[di];
+                        isFirstDepth = seenDepthLayer.Add((di, p.DepthArrayLayer ?? 0u)) && !touchedWhole;
+                    }
+                    else
+                    {
+                        isFirstDepth = first[di] == i;
+                    }
+                }
                 if (p.DepthReadOnly)
                 {
                     passOps[p.Color.Count] = null;
                 }
                 else
                 {
-                    var node = resources[di];
-                    var clears = first[di] == i && (node.Kind != GraphResourceKind.Imported || node.ClearDepth.HasValue || node.ClearColor.HasValue);
+                    var clears = isFirstDepth && (node.Kind != GraphResourceKind.Imported || node.ClearDepth.HasValue || node.ClearColor.HasValue);
                     var keeps = lastUse[di] > i || node.Output || node.Kind != GraphResourceKind.Transient;
                     passOps[p.Color.Count] = new AttachmentOp(clears ? GpuLoadOp.Clear : GpuLoadOp.Load, keeps ? GpuStoreOp.Store : GpuStoreOp.Discard);
+                }
+            }
+            if (live[i])
+            {
+                for (var a = 0; a < p.Accesses.Count; a++)
+                {
+                    var acc = p.Accesses[a];
+                    if (p.Depth == acc.Resource && acc.Usage == "attachment") continue;
+                    var r = resources[acc.Resource];
+                    if (r.Type == GraphResourceType.Texture && r.Format is { } rf && rf.HasDepth())
+                    {
+                        nonDepthTouched ??= new bool[resCount];
+                        nonDepthTouched[acc.Resource] = true;
+                    }
                 }
             }
             ops[i] = passOps;
@@ -1421,9 +1456,19 @@ public sealed class RenderGraph : IDisposable
             var node = resources[di];
             var tex = (IGpuTexture)objects[di]!;
             var fmt = node.Format!.Value;
-            var view = (node.MipLevelCount ?? 1u) > 1u
-                ? tex.CreateView(new GpuTextureViewDescriptor { BaseMipLevel = 0, MipLevelCount = 1 })
-                : tex.CreateView();
+            var isMultiLayer = p.DepthArrayLayer.HasValue || (node.SizeLength > 2 && node.Size2 > 1);
+            var view = isMultiLayer
+                ? tex.CreateView(new GpuTextureViewDescriptor
+                {
+                    Dimension = GpuTextureViewDimension.D2,
+                    BaseMipLevel = 0,
+                    MipLevelCount = 1,
+                    BaseArrayLayer = p.DepthArrayLayer ?? 0u,
+                    ArrayLayerCount = 1,
+                })
+                : (node.MipLevelCount ?? 1u) > 1u
+                    ? tex.CreateView(new GpuTextureViewDescriptor { BaseMipLevel = 0, MipLevelCount = 1 })
+                    : tex.CreateView();
             transients.Add(view);
             if (p.DepthReadOnly)
             {
@@ -1558,6 +1603,7 @@ public sealed class RenderGraph : IDisposable
                 !string.Equals(pa.View, pb.View, StringComparison.Ordinal) ||
                 pa.Depth != pb.Depth ||
                 pa.DepthReadOnly != pb.DepthReadOnly ||
+                pa.DepthArrayLayer != pb.DepthArrayLayer ||
                 pa.Accesses.Length != pb.Accesses.Count ||
                 !IntListEqual(pa.Color, pb.Color))
             {
@@ -1599,7 +1645,7 @@ public sealed class RenderGraph : IDisposable
         {
             var p = frame.Passes[i];
             passes[i] = new PassShape(
-                p.Id, p.Kind, p.Feature, p.View, [.. p.Accesses], [.. p.Color], p.Depth, p.DepthReadOnly);
+                p.Id, p.Kind, p.Feature, p.View, [.. p.Accesses], [.. p.Color], p.Depth, p.DepthReadOnly, p.DepthArrayLayer);
         }
         return new FrameShape
         {
@@ -1704,6 +1750,7 @@ public sealed class RenderGraph : IDisposable
             w.WriteEndArray();
             if (p.Depth is { } d) w.WriteNumber("depth", d);
             if (p.DepthReadOnly) w.WriteBoolean("depthReadOnly", true);
+            if (p.DepthArrayLayer is { } dal) w.WriteNumber("depthArrayLayer", dal);
             w.WriteEndObject();
         }
         w.WriteEndArray();
@@ -2100,6 +2147,7 @@ public sealed class RenderGraph : IDisposable
             pass.View = _scopeId;
             pass.Depth = hasDepth ? rd!.Depth!.Value.Index : null;
             pass.DepthReadOnly = depthReadOnly;
+            pass.DepthArrayLayer = hasDepth ? rd!.DepthArrayLayer : null;
             pass.Execute = execute;
 
             for (var i = 0; i < colorCount; i++)
