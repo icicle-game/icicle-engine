@@ -22,7 +22,8 @@ public sealed record OpenedProject(
     ILayoutStore? VfxGraph = null,
     ILayoutStore? Assets = null,
     IRecoveryStore? Recovery = null,
-    string? CodeDir = null);
+    string? CodeDir = null,
+    ILayoutStore? AnimGraph = null);
 
 /// <summary>Parameters for creating a new project from <see cref="Template"/> at <c>&lt;Location&gt;/&lt;Name&gt;</c>.</summary>
 public sealed record NewProject(string Template, string Name, string Location);

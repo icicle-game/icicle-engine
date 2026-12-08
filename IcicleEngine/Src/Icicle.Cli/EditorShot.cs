@@ -457,6 +457,30 @@ public static class EditorShot
             },
             ["animate"] = static (editor, _, _, ct) =>
                 RunCommandAsync(editor, "layout.apply", new JsonObject { ["id"] = "animate" }, ct),
+            ["anim-graph"] = async (editor, main, _, ct) =>
+            {
+                await RunCommandAsync(editor, "layout.apply", new JsonObject { ["id"] = "animate" }, ct).ConfigureAwait(false);
+                var paths = (await FilesOfAsync(main, ct).ConfigureAwait(false))
+                    .Where(p => p.EndsWith(AssetSuffixes.AnimGraph, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (paths.Count == 0)
+                    throw new IcicleError(IcicleErrorCodes.InvalidInput, "The \"anim-graph\" state needs a Project with a .animgraph asset.");
+
+                await RunCommandAsync(editor, "animgraph.open", new JsonObject { ["path"] = paths[0] }, ct).ConfigureAwait(false);
+                static JsonObject? FindStateNode(IReadOnlyList<JsonObject> nodes) =>
+                    nodes.FirstOrDefault(n => TryStr(n["id"], out var id) && id.Contains("/node:", StringComparison.Ordinal));
+                for (var i = 0; i < 100; i++)
+                {
+                    await main.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+                    await editor.CallAsync("app.step", new JsonObject(), ct).ConfigureAwait(false);
+                    var (_, flat) = await ReadUiTreeAsync(editor, ct).ConfigureAwait(false);
+                    if (FindStateNode(flat) is not null) break;
+                    await Task.Delay(10, ct).ConfigureAwait(false);
+                }
+                await editor.CallAsync("app.step", new JsonObject { ["frames"] = 3 }, ct).ConfigureAwait(false);
+                var (x, y) = await CenterOfAsync(editor, "group", FindStateNode, ct).ConfigureAwait(false);
+                await SendInputAsync(editor, [Pointer("down", x, y), Pointer("up", x, y)], ct).ConfigureAwait(false);
+            },
             ["vfx"] = static (editor, _, _, ct) =>
                 RunCommandAsync(editor, "layout.apply", new JsonObject { ["id"] = "vfx" }, ct),
             ["vfx-graph"] = async (editor, main, _, ct) =>
@@ -896,6 +920,7 @@ public static class EditorShot
         Directory.CreateDirectory(Path.Combine(dir, "assets", "scenes"));
         Directory.CreateDirectory(Path.Combine(dir, "assets", "meshes"));
         Directory.CreateDirectory(Path.Combine(dir, "assets", "textures"));
+        Directory.CreateDirectory(Path.Combine(dir, "assets", "animations"));
 
         File.WriteAllText(Path.Combine(dir, ProjectManifestCodec.FileName), """
             format = "icicle.project@2"
@@ -916,6 +941,45 @@ public static class EditorShot
 
         File.WriteAllBytes(Path.Combine(dir, "assets", "meshes", "cube.glb"), BuildUnitCubeGlb());
         File.WriteAllBytes(Path.Combine(dir, "assets", "textures", "checker.png"), BuildCheckerPng());
+        File.WriteAllText(Path.Combine(dir, "assets", "animations", "idle.anim"), """
+            duration = 1.0
+
+            [targetPaths]
+            "0" = "root"
+
+            [[channels]]
+            target = 0
+            path = "translation"
+            interpolation = "linear"
+            times = [0.0, 1.0]
+            values = [0.0, 0.0, 0.0, 0.0, 0.25, 0.0]
+            """, Utf8NoBom);
+        File.WriteAllText(Path.Combine(dir, "assets", "animations", "hero.animgraph"), """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[parameters]]
+            name = "speed"
+            type = "float"
+
+            [[states]]
+            name = "idle"
+            clip = "icicle.animationClip:assets/animations/idle.anim"
+
+            [[states]]
+            name = "run"
+            clip = "icicle.animationClip:assets/animations/idle.anim"
+            speed = 1.5
+
+            [[transitions]]
+            from = "idle"
+            to = "run"
+            duration = 0.2
+            [[transitions.conditions]]
+            param = "speed"
+            op = "gt"
+            value = 0.2
+            """, Utf8NoBom);
 
         File.WriteAllText(Path.Combine(dir, "assets", "scenes", "main.scene"), """
             format = "icicle.scene@1"

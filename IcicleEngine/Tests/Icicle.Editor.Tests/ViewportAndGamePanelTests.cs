@@ -1618,8 +1618,8 @@ public sealed class ViewportAndGamePanelTests
             .ToArray();
 
         Assert.Equal(expected, actual);
-        // 23 assets + 17 hierarchy/entity + 10 inspector + 36 tool/viewport + 3 game + 3 dnd = 92
-        Assert.Equal(92, actual.Length);
+        // 23 assets + 17 hierarchy/entity + 13 inspector + 36 tool/viewport + 3 game + 3 dnd = 95
+        Assert.Equal(95, actual.Length);
     }
 
     private static string FindEnUsJson()

@@ -48,6 +48,7 @@ public sealed class InspectorPanel : IEditorPanel
     private const string VisibilityComponent = "icicle.Visibility";
     private const string MeshRendererComponent = "icicle.MeshRenderer";
     private const string SceneInstanceComponent = "icicle.SceneInstance";
+    private const string SceneOverridesComponent = "icicle.SceneOverrides";
 
     private static readonly FrozenSet<string> HiddenComponents =
         new[] { "icicle.SceneId", "icicle.ChildOf", VisibilityComponent }.ToFrozenSet(StringComparer.Ordinal);
@@ -64,6 +65,12 @@ public sealed class InspectorPanel : IEditorPanel
     private sealed record LockTarget(Selection<string>? Entities, string? Asset);
 
     private sealed record CopiedComponent(string Component, string Text);
+
+    private sealed record InstanceOverrideInfo(
+        string InstanceId,
+        bool HasOverrides,
+        Dictionary<string, HashSet<string>> ComponentsByRelPath,
+        ImmutableArray<string> StaleTargets);
 
     private sealed class DelegateFieldTarget<T, TStart, TNext>(
         string key,
@@ -183,6 +190,7 @@ public sealed class InspectorPanel : IEditorPanel
     private LockTarget? _mainLock;
     private AppSession? _inspectedApp;
     private Dictionary<string, Dictionary<string, JsonNode?>> _data = new(StringComparer.Ordinal);
+    private Dictionary<string, InstanceOverrideInfo> _overrides = new(StringComparer.Ordinal);
     private Dictionary<string, JsonNode?> _resources = new(StringComparer.Ordinal);
     private Dictionary<string, (BoundField Bound, FieldShape Shape)> _shownFields = new(StringComparer.Ordinal);
     private ImmutableArray<string> _shownIds;
@@ -339,7 +347,10 @@ public sealed class InspectorPanel : IEditorPanel
             {
                 var resObj = await app.CallAsync("world.get_resources", new JsonObject()) as JsonObject;
                 if (since == _writes)
+                {
                     _resources = ParseValueMap(resObj?["resources"]);
+                    _overrides = new Dictionary<string, InstanceOverrideInfo>(StringComparer.Ordinal);
+                }
             }
             else
             {
@@ -364,6 +375,7 @@ public sealed class InspectorPanel : IEditorPanel
                         if (ok) map[id] = vals;
                     }
                     _data = map;
+                    _overrides = await FetchOverridesAsync(app, sel, map);
                 }
             }
 
@@ -426,23 +438,31 @@ public sealed class InspectorPanel : IEditorPanel
         }
         else
         {
-            var isDerivedSelection = IsSelectionDerived(sel);
+            var isReadOnly = IsSelectionReadOnly(sel);
             var hasOverrides = HasSceneInstanceOverrides(sel);
             foreach (var id in ShownComponents())
             {
                 var schema = _componentSchemas![id];
                 var owner = new FieldOwner(OwnerKind.Component, id, sel.Ids);
-                var overridden = hasOverrides && string.Equals(id, SceneInstanceComponent, StringComparison.Ordinal);
+                var isInstanceCard = string.Equals(id, SceneInstanceComponent, StringComparison.Ordinal);
+                var isCompOverridden = IsComponentOverridden(sel, id);
+                var overridden = (hasOverrides && isInstanceCard) || isCompOverridden;
                 var title = InspectorSchema.ComponentTitle(id, ctx.Messages, out var localized);
                 cards.Add(BuildCard(
                     ctx,
                     id,
                     title,
                     Icons.ComponentIcon(id),
-                    () => InspectorSchema.FieldsOf(schema)
-                        .Select(f => BuildFieldNode(ctx, f, owner, [f.Key], readOnly: isDerivedSelection))
-                        .ToArray(),
-                    menu: isDerivedSelection ? null : BuildCardMenu(id),
+                    () =>
+                    {
+                        var body = InspectorSchema.FieldsOf(schema)
+                            .Select(f => BuildFieldNode(ctx, f, owner, [f.Key], readOnly: isReadOnly))
+                            .ToList();
+                        if (isInstanceCard && hasOverrides && !isReadOnly)
+                            body.Add(BuildSceneOverridesActions(ctx));
+                        return body;
+                    },
+                    menu: isReadOnly ? null : BuildCardMenu(id, isCompOverridden, hasOverrides),
                     tooltip: new UiTooltip(title, Data: [id]),
                     highlighted: overridden,
                     titleVerbatim: !localized));
@@ -462,7 +482,7 @@ public sealed class InspectorPanel : IEditorPanel
             }
         }
 
-        if (!none && !IsSelectionDerived(sel))
+        if (!none && !IsSelectionReadOnly(sel))
             cards.Add(BuildAddComponentButton(ctx));
 
         return new UiNode
@@ -795,6 +815,110 @@ public sealed class InspectorPanel : IEditorPanel
             Palette = false,
             ParamsSchema = (JsonObject)fieldArgs.DeepClone(),
         });
+
+        var optionalComponentArgs = JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject>
+        {
+            ["component"] = JsonSchemaValidator.StringSchema(),
+        });
+
+        Func<MessageCatalog, string>? NeedsInstanceOverrides(CommandContext ctx) =>
+            NeedsTarget(ctx) ?? (!HasSceneInstanceOverrides(Target()) || !ReferenceEquals(_options.World(), _options.Main)
+                ? static m => m.Get(I18nKeys.InspectorRequiresOverrides)
+                : null);
+
+        commands.Register(new EditorCommand(
+            Id: "inspector.revert-override",
+            Title: static m => m.Get(I18nKeys.CommandsInspectorRevertOverride),
+            Run: async (ctx, args) =>
+            {
+                var sel = Target();
+                var comp = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["component"], out var c) && c.Length > 0
+                    ? c
+                    : null;
+                _writes++;
+                foreach (var entityId in sel.Ids)
+                {
+                    var req = new JsonObject { ["entity"] = entityId };
+                    if (comp is not null) req["component"] = comp;
+                    await ctx.CallAsync(ctx.World, "scene.instance_revert_override", req);
+                }
+                ctx.Status(static m => m.Get(I18nKeys.InspectorRevertedOverride));
+                _stale = true;
+                Invalidate();
+                return null;
+            })
+        {
+            Icon = IconName.Reset,
+            Palette = false,
+            ParamsSchema = (JsonObject)optionalComponentArgs.DeepClone(),
+            Enabled = NeedsInstanceOverrides,
+        });
+
+        commands.Register(new EditorCommand(
+            Id: "inspector.revert-all-overrides",
+            Title: static m => m.Get(I18nKeys.CommandsInspectorRevertAllOverrides),
+            Run: async (ctx, _) =>
+            {
+                var roots = InstanceRootsOf(Target());
+                _writes++;
+                foreach (var rootId in roots)
+                {
+                    await ctx.CallAsync(ctx.World, "scene.instance_revert_override", new JsonObject
+                    {
+                        ["entity"] = rootId,
+                    });
+                }
+                ctx.Status(static m => m.Get(I18nKeys.InspectorRevertedAllOverrides));
+                _stale = true;
+                Invalidate();
+                return null;
+            })
+        {
+            Icon = IconName.Reset,
+            Enabled = NeedsInstanceOverrides,
+        });
+
+        commands.Register(new EditorCommand(
+            Id: "inspector.apply-overrides-to-source",
+            Title: static m => m.Get(I18nKeys.CommandsInspectorApplyOverridesToSource),
+            Run: async (ctx, args) =>
+            {
+                var sel = Target();
+                var comp = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["component"], out var c) && c.Length > 0
+                    ? c
+                    : null;
+                _writes++;
+                if (comp is not null)
+                {
+                    foreach (var entityId in sel.Ids)
+                    {
+                        await ctx.CallAsync(ctx.World, "scene.instance_apply_to_source", new JsonObject
+                        {
+                            ["entity"] = entityId,
+                            ["component"] = comp,
+                        });
+                    }
+                }
+                else
+                {
+                    foreach (var rootId in InstanceRootsOf(sel))
+                    {
+                        await ctx.CallAsync(ctx.World, "scene.instance_apply_to_source", new JsonObject
+                        {
+                            ["entity"] = rootId,
+                        });
+                    }
+                }
+                ctx.Status(static m => m.Get(I18nKeys.InspectorAppliedToSource));
+                _stale = true;
+                Invalidate();
+                return null;
+            })
+        {
+            Icon = IconName.Save,
+            ParamsSchema = (JsonObject)optionalComponentArgs.DeepClone(),
+            Enabled = NeedsInstanceOverrides,
+        });
     }
 
     private CommandContext? Context() => _registry?.CreateContext(CommandSource.Button, interactive: true);
@@ -834,6 +958,150 @@ public sealed class InspectorPanel : IEditorPanel
         return null;
     }
 
+    private static string? DerivedRelativePath(EntityIndex idx, ulong entity)
+    {
+        var root = idx.Promoted(entity);
+        if (root == entity) return null;
+        var childSid = idx.SceneIdOf(entity);
+        if (string.IsNullOrEmpty(childSid)) return null;
+        var rootSid = idx.SceneIdOf(root);
+        if (!string.IsNullOrEmpty(rootSid) &&
+            childSid.StartsWith(rootSid, StringComparison.Ordinal) &&
+            childSid.Length > rootSid.Length &&
+            childSid[rootSid.Length] == '/')
+        {
+            return childSid[(rootSid.Length + 1)..];
+        }
+        return childSid;
+    }
+
+    private string? InstanceRootIdOf(string entityId, EntityIndex? idx, Dictionary<string, Dictionary<string, JsonNode?>>? dataMap = null)
+    {
+        if (idx is not null && idx.EntityOf(entityId) is { } e)
+        {
+            var root = idx.Promoted(e);
+            if (root != e) return idx.IdOf(root);
+            if (idx.ComponentsOf(e).Contains(SceneInstanceComponent, StringComparer.Ordinal))
+                return idx.IdOf(e);
+        }
+        var map = dataMap ?? _data;
+        if (map.TryGetValue(entityId, out var comps) && comps.ContainsKey(SceneInstanceComponent))
+            return entityId;
+        return null;
+    }
+
+    private List<string> InstanceRootsOf(Selection<string> sel)
+    {
+        var idx = _options.World().LastIndex;
+        var roots = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in sel.Ids)
+        {
+            var rootId = InstanceRootIdOf(id, idx);
+            if (rootId is not null && seen.Add(rootId))
+                roots.Add(rootId);
+        }
+        return roots;
+    }
+
+    private async Task<Dictionary<string, InstanceOverrideInfo>> FetchOverridesAsync(
+        AppSession app,
+        Selection<string> sel,
+        Dictionary<string, Dictionary<string, JsonNode?>> dataMap)
+    {
+        var idx = app.LastIndex;
+        var roots = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in sel.Ids)
+        {
+            var rootId = InstanceRootIdOf(id, idx, dataMap);
+            if (rootId is not null && seen.Add(rootId))
+                roots.Add(rootId);
+        }
+        var result = new Dictionary<string, InstanceOverrideInfo>(StringComparer.Ordinal);
+        if (roots.Count == 0) return result;
+
+        var fetched = await Task.WhenAll(roots.Select(async rootId =>
+        {
+            try
+            {
+                var resp = await app.CallAsync("scene.instance_overrides", new JsonObject { ["entity"] = rootId }) as JsonObject;
+                if (resp is not null && resp.ContainsKey("hasOverrides"))
+                    return ParseOverrideInfo(rootId, resp);
+            }
+            catch (Exception ex)
+            {
+                EditorAsync.ReportIfUnexpected("inspector.instance_overrides", ex);
+            }
+
+            if (dataMap.TryGetValue(rootId, out var comps))
+            {
+                if (comps.TryGetValue(SceneOverridesComponent, out var ovNode) && ovNode is JsonObject ovObj)
+                    return ParseOverrideObject(rootId, ovObj);
+                if (comps.TryGetValue(SceneInstanceComponent, out var siNode) && siNode is JsonObject siObj &&
+                    siObj["overrides"] is JsonObject legacy && legacy.Count > 0)
+                {
+                    return new InstanceOverrideInfo(rootId, HasOverrides: true, new Dictionary<string, HashSet<string>>(StringComparer.Ordinal), []);
+                }
+            }
+            return new InstanceOverrideInfo(rootId, HasOverrides: false, new Dictionary<string, HashSet<string>>(StringComparer.Ordinal), []);
+        }));
+
+        foreach (var info in fetched)
+            result[info.InstanceId] = info;
+        return result;
+    }
+
+    private static InstanceOverrideInfo ParseOverrideInfo(string rootId, JsonObject resp)
+    {
+        var hasOverrides = JsonNodeHelpers.TryGetBool(resp["hasOverrides"], out var ho) && ho;
+        var stale = ImmutableArray.CreateBuilder<string>();
+        if (resp["staleTargets"] is JsonArray staleArr)
+        {
+            foreach (var item in staleArr)
+            {
+                if (JsonNodeHelpers.TryGetString(item, out var s)) stale.Add(s);
+            }
+        }
+        var parsed = resp["overrides"] is JsonObject ovObj
+            ? ParseOverrideObject(rootId, ovObj)
+            : new InstanceOverrideInfo(rootId, hasOverrides, new Dictionary<string, HashSet<string>>(StringComparer.Ordinal), []);
+        return parsed with { HasOverrides = hasOverrides || parsed.HasOverrides, StaleTargets = stale.ToImmutable() };
+    }
+
+    private static InstanceOverrideInfo ParseOverrideObject(string rootId, JsonObject ovObj)
+    {
+        var byPath = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        if (ovObj["entities"] is JsonObject entitiesObj)
+        {
+            foreach (var (relPath, node) in entitiesObj)
+            {
+                if (node is not JsonObject entOv) continue;
+                var comps = new HashSet<string>(StringComparer.Ordinal);
+                if (entOv["set"] is JsonObject setObj)
+                {
+                    foreach (var (cid, _) in setObj) comps.Add(cid);
+                }
+                if (entOv["add"] is JsonObject addObj)
+                {
+                    foreach (var (cid, _) in addObj) comps.Add(cid);
+                }
+                if (entOv["remove"] is JsonArray remArr)
+                {
+                    foreach (var item in remArr)
+                    {
+                        if (JsonNodeHelpers.TryGetString(item, out var cid)) comps.Add(cid);
+                    }
+                }
+                if (comps.Count > 0) byPath[relPath] = comps;
+            }
+        }
+        var hasAny = byPath.Count > 0 ||
+            (ovObj["removedEntities"] is JsonArray ra && ra.Count > 0) ||
+            (ovObj["addedEntities"] is JsonArray aa && aa.Count > 0);
+        return new InstanceOverrideInfo(rootId, hasAny, byPath, []);
+    }
+
     private bool IsSelectionDerived(Selection<string> sel)
     {
         var idx = _options.World().LastIndex;
@@ -846,15 +1114,57 @@ public sealed class InspectorPanel : IEditorPanel
         return false;
     }
 
-    private bool HasSceneInstanceOverrides(Selection<string> sel)
+    private bool IsSelectionReadOnly(Selection<string> sel)
     {
+        var idx = _options.World().LastIndex;
+        if (idx is null) return false;
+        var inEditMode = ReferenceEquals(_options.World(), _options.Main);
         foreach (var id in sel.Ids)
         {
-            if (_data.TryGetValue(id, out var comps) &&
-                comps.TryGetValue(SceneInstanceComponent, out var node) &&
-                node is JsonObject obj &&
-                obj["overrides"] is JsonObject ov &&
-                ov.Count > 0)
+            if (idx.EntityOf(id) is not { } e || idx.Promoted(e) == e) continue;
+            if (!inEditMode || DerivedRelativePath(idx, e) is null)
+                return true;
+        }
+        return false;
+    }
+
+    private bool HasSceneInstanceOverrides(Selection<string> sel)
+    {
+        var idx = _options.World().LastIndex;
+        foreach (var id in sel.Ids)
+        {
+            var rootId = InstanceRootIdOf(id, idx);
+            if (rootId is not null && _overrides.TryGetValue(rootId, out var info) && info.HasOverrides)
+                return true;
+            if (_data.TryGetValue(id, out var comps))
+            {
+                if (comps.ContainsKey(SceneOverridesComponent))
+                    return true;
+                if (comps.TryGetValue(SceneInstanceComponent, out var node) &&
+                    node is JsonObject obj &&
+                    obj["overrides"] is JsonObject ov &&
+                    ov.Count > 0)
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private bool IsComponentOverridden(Selection<string> sel, string componentId)
+    {
+        var idx = _options.World().LastIndex;
+        if (idx is null) return false;
+        foreach (var id in sel.Ids)
+        {
+            if (idx.EntityOf(id) is not { } e) continue;
+            var relPath = DerivedRelativePath(idx, e);
+            if (relPath is null) continue;
+            var rootId = idx.IdOf(idx.Promoted(e));
+            if (_overrides.TryGetValue(rootId, out var info) &&
+                info.ComponentsByRelPath.TryGetValue(relPath, out var overriddenComps) &&
+                overriddenComps.Contains(componentId))
             {
                 return true;
             }
@@ -920,6 +1230,8 @@ public sealed class InspectorPanel : IEditorPanel
             var resp = await app.CallAsync("world.apply", new JsonObject { ["ops"] = ops }) as JsonObject;
             if (resp?["inverse"] is JsonArray inv)
                 group.Record(UndoWrite.FromInverse(inv));
+            if (IsSelectionDerived(Target()))
+                _stale = true;
         }
         catch (Exception ex)
         {
@@ -1348,21 +1660,75 @@ public sealed class InspectorPanel : IEditorPanel
             FieldPhase.Set, _ => value is null ? null : JsonValue.Create(value)));
     }
 
-    private IReadOnlyList<MenuEntry> BuildCardMenu(string component)
+    private IReadOnlyList<MenuEntry> BuildCardMenu(string component, bool isComponentOverridden, bool hasInstanceOverrides)
     {
         var args = new JsonObject { ["component"] = component };
         var canPaste = _copied is not null && string.Equals(_copied.Component, component, StringComparison.Ordinal);
-        return
-        [
+        var entries = new List<MenuEntry>
+        {
             new MenuCommand("inspector.reset-component", (JsonObject)args.DeepClone()),
             new MenuCommand("inspector.copy-component", (JsonObject)args.DeepClone()),
             new MenuCommand(
                 "inspector.paste-component-values",
                 (JsonObject)args.DeepClone(),
                 DisabledReason: canPaste ? null : static m => m.Get(I18nKeys.InspectorNoCopiedValues)),
-            MenuEntry.Separator,
-            new MenuCommand("inspector.remove-component", (JsonObject)args.DeepClone()),
-        ];
+        };
+
+        if (isComponentOverridden)
+        {
+            entries.Add(MenuEntry.Separator);
+            entries.Add(new MenuCommand("inspector.revert-override", (JsonObject)args.DeepClone()));
+            entries.Add(new MenuCommand("inspector.apply-overrides-to-source", (JsonObject)args.DeepClone()));
+            entries.Add(new MenuCommand("inspector.revert-all-overrides"));
+        }
+        else if (hasInstanceOverrides && string.Equals(component, SceneInstanceComponent, StringComparison.Ordinal))
+        {
+            entries.Add(MenuEntry.Separator);
+            entries.Add(new MenuCommand("inspector.apply-overrides-to-source"));
+            entries.Add(new MenuCommand("inspector.revert-all-overrides"));
+        }
+
+        entries.Add(MenuEntry.Separator);
+        entries.Add(new MenuCommand("inspector.remove-component", (JsonObject)args.DeepClone()));
+        return entries;
+    }
+
+    private UiNode BuildSceneOverridesActions(BuildContext ctx)
+    {
+        var t = ctx.Tokens;
+        var msg = ctx.Messages;
+        return new UiNode
+        {
+            Key = "scene-overrides-actions",
+            Style = new UiStyle
+            {
+                FlexDirection = FlexDirection.Row,
+                AlignItems = AlignItems.Center,
+                Gap = 6.0,
+                Padding = new Edges(4.0, t.Size.Pad.Panel, 4.0, t.Size.Pad.Panel),
+            },
+            Children =
+            [
+                EditorControls.Button(t, new ButtonSpec(
+                    Key: "apply-to-source",
+                    Label: msg.Get(I18nKeys.CommandsInspectorApplyOverridesToSource),
+                    OnClick: _ => EditorAsync.Track(
+                        _registry?.RunAsync("inspector.apply-overrides-to-source", null, CommandSource.Button, interactive: false),
+                        "cmd:inspector.apply-overrides-to-source"),
+                    Variant: ButtonVariant.Secondary,
+                    Icon: IconName.Save,
+                    Tooltip: ctx.CommandTooltip("inspector.apply-overrides-to-source"))),
+                EditorControls.Button(t, new ButtonSpec(
+                    Key: "revert-all",
+                    Label: msg.Get(I18nKeys.CommandsInspectorRevertAllOverrides),
+                    OnClick: _ => EditorAsync.Track(
+                        _registry?.RunAsync("inspector.revert-all-overrides", null, CommandSource.Button, interactive: false),
+                        "cmd:inspector.revert-all-overrides"),
+                    Variant: ButtonVariant.Secondary,
+                    Icon: IconName.Reset,
+                    Tooltip: ctx.CommandTooltip("inspector.revert-all-overrides"))),
+            ],
+        };
     }
 
     private UiNode BuildCard(

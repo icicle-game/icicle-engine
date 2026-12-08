@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.AnimGraph;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Dock;
 using Icicle.Editor.Fields;
@@ -1330,11 +1331,12 @@ public sealed class TimelineAndVfxPanelTests
         new Profiler.ProfilerPanel(new Profiler.ProfilerOptions(() => main, () => false, () => { })).Register(registry);
         new TimelinePanel(new TimelineOptions(main, assets, game, () => selection.Current, () => false, () => null, _ => { }, () => { }, () => { })).Register(registry);
         new VfxGraphPanel(new VfxGraphOptions(main, assets, fields, menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
+        new AnimGraphPanel(new AnimGraphOptions(main, assets, fields, menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
 
         var registered = registry.List().Select(static c => c.Id).OrderBy(static id => id, StringComparer.Ordinal).ToArray();
-        Assert.Equal(36, registered.Length);
+        Assert.Equal(44, registered.Length);
 
-        var prefixes = new[] { "console.", "profiler.", "timeline.", "vfx." };
+        var prefixes = new[] { "console.", "profiler.", "timeline.", "vfx.", "animgraph." };
         foreach (var id in registered)
             Assert.True(MessageCatalog.EnUs.TryGet("descriptions", id, out var desc) && !string.IsNullOrWhiteSpace(desc), $"Missing description for {id}");
 
@@ -1343,5 +1345,155 @@ public sealed class TimelineAndVfxPanelTests
             .OrderBy(static id => id, StringComparer.Ordinal)
             .ToArray();
         Assert.Equal(described, registered);
+    }
+
+    [Fact]
+    public async Task TimelinePanelPreservesAnimationEventsLosslesslyAcrossKeyframeEdits()
+    {
+        var selection = new SelectionModel();
+        selection.Set(SelectionOps.Of(["hero"]));
+
+        var assets = new FakeAssetCatalogue();
+        assets.Add(TimelinePanel.ClipKind, "anims/walk.anim", "ev12345678");
+
+        var initialEvents = new JsonArray(
+            (JsonNode)new JsonObject
+            {
+                ["time"] = 0.25,
+                ["name"] = "footstep",
+                ["payload"] = "left",
+                ["value"] = 1.5,
+            },
+            (JsonNode)new JsonObject
+            {
+                ["time"] = 0.75,
+                ["name"] = "hit",
+            });
+
+        var files = new Dictionary<string, JsonObject>(StringComparer.Ordinal)
+        {
+            ["anims/walk.anim"] = new JsonObject
+            {
+                ["duration"] = 1.0,
+                ["targetPaths"] = new JsonObject { ["0"] = "Root/Hips" },
+                ["channels"] = new JsonArray(
+                    (JsonNode)new JsonObject
+                    {
+                        ["target"] = 0,
+                        ["path"] = "translation",
+                        ["interpolation"] = "linear",
+                        ["times"] = new JsonArray(0.0, 1.0),
+                        ["values"] = new JsonArray(0.0, 0.0, 0.0, 0.0, 2.0, 0.0),
+                    }),
+                ["events"] = initialEvents.DeepClone(),
+            },
+        };
+        var generation = 1L;
+        JsonObject? writtenClip = null;
+
+        var main = CreateSession("main", selection, (method, p) =>
+        {
+            switch (method)
+            {
+                case "world.get_components":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["sceneId"] = "hero",
+                        ["entity"] = 1,
+                        ["components"] = new JsonObject
+                        {
+                            ["icicle.AnimationPlayer"] = new JsonObject
+                            {
+                                ["clip"] = new JsonArray("icicle.animationClip:anims/walk.anim"),
+                                ["weight"] = new JsonArray(1.0),
+                            },
+                        },
+                    });
+                case "asset.load":
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+                case "asset.info":
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["ref"] = p!["ref"]!.DeepClone(),
+                        ["pending"] = false,
+                        ["generation"] = generation,
+                    });
+                case "asset.read":
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["json"] = files[p!["path"]!.GetValue<string>()].DeepClone() });
+                case "asset.write":
+                {
+                    var wPath = p!["path"]!.GetValue<string>();
+                    writtenClip = (JsonObject)p["json"]!.DeepClone();
+                    files[wPath] = (JsonObject)writtenClip.DeepClone();
+                    generation++;
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["reloaded"] = new JsonArray(
+                            (JsonNode)new JsonObject { ["ref"] = $"{TimelinePanel.ClipKind}:{wPath}", ["generation"] = generation }),
+                    });
+                }
+                case "animation.clip_channels":
+                {
+                    var doc = (JsonObject)files["anims/walk.anim"].DeepClone();
+                    if (p!["at"] is not null && doc["channels"] is JsonArray ca && ca[0] is JsonObject ch0)
+                        ch0["value"] = new JsonArray(0.0, 1.0, 0.0);
+                    return Task.FromResult<JsonNode?>(doc);
+                }
+                default:
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+            }
+        });
+
+        var game = CreateSession("play", selection, (_, _) => Task.FromResult<JsonNode?>(new JsonObject()));
+        var services = new TestServices(selection, main);
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        var panel = new TimelinePanel(new TimelineOptions(
+            Main: main,
+            Assets: assets,
+            Game: game,
+            Selection: () => selection.Current,
+            Playing: () => false,
+            Surface: () => null,
+            Toast: _ => { },
+            Rebuild: () => { },
+            RequestFrame: () => { }));
+        panel.Register(registry);
+
+        await WaitUntilAsync(() =>
+        {
+            panel.Frame(0.0);
+            return panel.State().Clip is not null;
+        });
+
+        // Wait until clip document is decoded and ready, then add a keyframe at t = 0.5.
+        await registry.RunAsync("timeline.seek", new JsonObject { ["time"] = 0.5 });
+        await WaitUntilAsync(() =>
+        {
+            panel.Frame(0.0);
+            return registry.Get("timeline.add-key")!.Enabled!(registry.CreateContext(CommandSource.Protocol, false)) is null;
+        });
+
+        var added = await registry.RunAsync("timeline.add-key");
+        Assert.True(added.Ok, added.Message);
+        Assert.NotNull(writtenClip);
+
+        // Keyframe was inserted AND every authored [[events]] entry is preserved identically.
+        var channels = writtenClip!["channels"]!.AsArray();
+        Assert.Equal(3, channels[0]!.AsObject()["times"]!.AsArray().Count);
+
+        var preservedEvents = writtenClip["events"] as JsonArray;
+        Assert.NotNull(preservedEvents);
+        Assert.True(JsonNode.DeepEquals(initialEvents, preservedEvents), $"Expected events {initialEvents}, got {preservedEvents}");
+
+        // Round-trip through AnimationCodec TOML to confirm valid [[events]] emission.
+        var parsedClip = AnimationCodec.FromJson(writtenClip, "anims/walk.anim");
+        Assert.NotNull(parsedClip.Events);
+        Assert.Equal(2, parsedClip.Events!.Count);
+        Assert.Equal("footstep", parsedClip.Events[0].Name);
+        Assert.Equal("left", parsedClip.Events[0].Payload);
+        Assert.Equal(1.5f, parsedClip.Events[0].Value);
+        Assert.Equal("hit", parsedClip.Events[1].Name);
+        var toml = AnimationCodec.ToToml(parsedClip);
+        Assert.Contains("[[events]]", toml, StringComparison.Ordinal);
     }
 }

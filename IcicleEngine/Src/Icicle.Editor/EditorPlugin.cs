@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
+using Icicle.Editor.AnimGraph;
 using Icicle.Editor.Assets;
 using Icicle.Editor.Commands;
 using Icicle.Editor.Console;
@@ -49,10 +50,11 @@ public sealed record EditorPluginOptions(
     ILayoutStore? VfxGraph = null,
     ILayoutStore? Assets = null,
     Func<string, IGpuTexture?>? ThumbnailTexture = null,
-    string? CodeDir = null);
+    string? CodeDir = null,
+    ILayoutStore? AnimGraph = null);
 
 /// <summary>
-/// The Plugin of the Editor App: assembles all 11 panels, shell chrome, menus, palette,
+/// The Plugin of the Editor App: assembles all 12 panels, shell chrome, menus, palette,
 /// settings modal, Editor commands, and <c>editor.*</c> JSON-RPC inspection methods.
 /// Communicates with hosted Game Apps strictly through <see cref="EditorPluginOptions.Connect"/>.
 /// </summary>
@@ -80,7 +82,8 @@ public static class EditorPlugin
         ILayoutStore? VfxGraph,
         ILayoutStore? Assets,
         IRecoveryStore? Recovery,
-        string? CodeDir = null);
+        string? CodeDir = null,
+        ILayoutStore? AnimGraph = null);
 
     private sealed record NativeWindowState(bool Maximized, bool Fullscreen);
     private sealed record PressedAssetState(string? Active);
@@ -128,6 +131,7 @@ public static class EditorPlugin
         private readonly TimelinePanel _timeline;
         private readonly ThemeEditorPanel _themeEditor;
         private readonly VfxGraphPanel _vfxGraph;
+        private readonly AnimGraphPanel _animGraph;
         private readonly ProfilerPanel _profiler;
         private readonly DockView _dock;
         private readonly LayoutsController _layouts;
@@ -182,10 +186,12 @@ public static class EditorPlugin
                     options.VfxGraph,
                     options.Assets,
                     options.Recovery,
-                    options.CodeDir);
+                    options.CodeDir,
+                    options.AnimGraph);
 
             var projectHierarchy = new DelegatingLayoutStore(() => _opened?.Hierarchy);
             var projectVfxGraph = new DelegatingLayoutStore(() => _opened?.VfxGraph);
+            var projectAnimGraph = new DelegatingLayoutStore(() => _opened?.AnimGraph);
             var projectAssets = new DelegatingLayoutStore(() => _opened?.Assets);
             var projectRecovery = new DelegatingRecoveryStore(() => _opened?.Recovery);
 
@@ -477,6 +483,35 @@ public static class EditorPlugin
                 RelistAssets: _assets.RelistAsync,
                 AssetsDir: () => _assetBrowser.AssetsDir));
 
+            var rebuildAnimGraph = PanelRebuild(PanelIds.AnimGraph);
+            _animGraph = new AnimGraphPanel(new AnimGraphOptions(
+                Main: _main,
+                Assets: _assets,
+                Fields: new EditorFields(new FieldsOptions(
+                    Rebuild: () =>
+                    {
+                        _animGraph?.Invalidate();
+                        rebuildAnimGraph();
+                    },
+                    Surface: () => _ui,
+                    Reverted: field => SetStatus(m => m.Format(I18nKeys.InspectorReverted, ("field", field))))),
+                Menus: _menus,
+                Surface: () => _ui,
+                Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
+                Status: SetStatus,
+                Toast: AddToast,
+                Rebuild: rebuildAnimGraph,
+                Now: Now,
+                Store: projectAnimGraph,
+                PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
+                RefFromTextAsync: _assets.RefFromAsync,
+                AssetMenuEntries: (_, reference) => AssetReferenceMenu.Entries(_assets.ShownDetailed(reference), reference),
+                Selection: () => _selection.Current,
+                Playing: () => _play.State != PlayState.Stopped,
+                Game: _game,
+                RelistAssets: _assets.RelistAsync,
+                AssetsDir: () => _assetBrowser.AssetsDir));
+
             _profiler = new ProfilerPanel(new ProfilerOptions(
                 World: CurrentWorld,
                 IsOpen: () => IsPanelVisible(PanelIds.Profiler),
@@ -490,6 +525,7 @@ public static class EditorPlugin
                 [PanelIds.Inspector] = _inspector,
                 [PanelIds.Assets] = _assetBrowser,
                 [PanelIds.VfxGraph] = _vfxGraph,
+                [PanelIds.AnimGraph] = _animGraph,
                 [PanelIds.Profiler] = _profiler,
                 [PanelIds.Viewport] = _viewport,
                 [PanelIds.Timeline] = _timeline,
@@ -537,6 +573,7 @@ public static class EditorPlugin
             _inspector.Register(_registry);
             _assetBrowser.Register(_registry);
             _vfxGraph.Register(_registry);
+            _animGraph.Register(_registry);
             _profiler.Register(_registry);
             _viewport.Register(_registry);
             _timeline.Register(_registry);
@@ -600,6 +637,7 @@ public static class EditorPlugin
                             _inspector.Frame();
                             _assetBrowser.Frame();
                             _vfxGraph.Frame();
+                            _animGraph.Frame();
                             _profiler.Frame(dt, nowMs);
                             _viewport.Frame(dt, nowMs);
                             _timeline.Frame(dt);
@@ -1097,6 +1135,7 @@ public static class EditorPlugin
             {
                 _timeline.Changed(components);
                 _vfxGraph.Changed(components);
+                _animGraph.Changed(components);
             }
 
             if (ReferenceEquals(app, CurrentWorld()))
@@ -1521,7 +1560,8 @@ public static class EditorPlugin
             return Task.WhenAll(
                 _hierarchy.OpenedAsync(),
                 _assetBrowser.OpenedAsync(),
-                _vfxGraph.OpenedAsync());
+                _vfxGraph.OpenedAsync(),
+                _animGraph.OpenedAsync());
         }
 
         private async Task MoveToAsync(Func<Task<OpenedProject?>> swap)
@@ -1540,7 +1580,7 @@ public static class EditorPlugin
 
             _opened = next is null
                 ? null
-                : new OpenedSlot(next.Path, next.Layout, next.Hierarchy, next.VfxGraph, next.Assets, next.Recovery, next.CodeDir);
+                : new OpenedSlot(next.Path, next.Layout, next.Hierarchy, next.VfxGraph, next.Assets, next.Recovery, next.CodeDir, next.AnimGraph);
             _startedFrom = null;
             _menus.Close();
             _selection.Set(SelectionOps.Empty);
@@ -1711,7 +1751,8 @@ public static class EditorPlugin
                 Timeline: _timeline.State(),
                 Vfx: _vfxGraph.State(),
                 Assets: _assetBrowser.State(),
-                GameView: _gameView.State());
+                GameView: _gameView.State(),
+                AnimGraph: _animGraph.State());
         }
 
         private JsonArray BuildCommandsJson()

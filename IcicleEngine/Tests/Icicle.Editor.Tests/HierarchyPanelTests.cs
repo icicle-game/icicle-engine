@@ -372,4 +372,200 @@ public sealed class HierarchyPanelTests
         Assert.True((await registry.RunAsync("hierarchy.filter", new JsonObject { ["text"] = "beta" }, CommandSource.Protocol)).Ok);
         CorePanelTestHarness.BuildTwoFrames(tree);
     }
+
+    [Fact]
+    public async Task EntityCommandsCreatesSubSceneStreamingSourceAndReflectionProbePresets()
+    {
+        var spawnedOps = new List<JsonObject>();
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, p) =>
+        {
+            if (method == "world.apply")
+            {
+                foreach (var node in p!["ops"]!.AsArray())
+                {
+                    if (node is JsonObject op && op["op"]?.GetValue<string>() == "spawn")
+                        spawnedOps.Add((JsonObject)op.DeepClone());
+                }
+                return Task.FromResult<JsonNode?>(new JsonObject { ["inverse"] = new JsonArray() });
+            }
+            return Task.FromResult<JsonNode?>(new JsonObject());
+        };
+
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        var cmds = new EntityCommands(new EntityCommandOptions(
+            World: () => main,
+            Surface: () => null,
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            AddPoint: () => Task.FromResult(new EntityAddPoint((0, 0), (1, 2, 3)))));
+        cmds.Registered = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "icicle.SubScene",
+            "icicle.StreamingSource",
+            "icicle.ReflectionProbe",
+        };
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        cmds.Register(registry);
+
+        // CreateMenu exposes all three registered presets.
+        var menuKeys = cmds.CreateMenu()
+            .OfType<Menus.MenuCommand>()
+            .Select(static c => c.Key)
+            .ToArray();
+        Assert.Contains("icicle.SubScene", menuKeys);
+        Assert.Contains("icicle.StreamingSource", menuKeys);
+        Assert.Contains("icicle.ReflectionProbe", menuKeys);
+
+        // Sub-Scene includes icicle.SubScene + icicle.Volume + icicle.Transform.
+        var subRes = await registry.RunAsync("entity.create", new JsonObject { ["component"] = "icicle.SubScene" }, CommandSource.Protocol);
+        Assert.True(subRes.Ok, subRes.Message);
+        var subComps = spawnedOps[^1]["components"]!.AsObject();
+        Assert.True(subComps.ContainsKey("icicle.Transform"));
+        Assert.True(subComps.ContainsKey("icicle.Volume"));
+        Assert.True(subComps.ContainsKey("icicle.SubScene"));
+
+        // Streaming Source includes icicle.StreamingSource + icicle.Transform.
+        var srcRes = await registry.RunAsync("entity.create", new JsonObject { ["component"] = "icicle.StreamingSource" }, CommandSource.Protocol);
+        Assert.True(srcRes.Ok, srcRes.Message);
+        var srcComps = spawnedOps[^1]["components"]!.AsObject();
+        Assert.True(srcComps.ContainsKey("icicle.Transform"));
+        Assert.True(srcComps.ContainsKey("icicle.StreamingSource"));
+
+        // Reflection Probe includes icicle.Transform + exact default fields.
+        var probeRes = await registry.RunAsync("entity.create", new JsonObject { ["component"] = "icicle.ReflectionProbe" }, CommandSource.Protocol);
+        Assert.True(probeRes.Ok, probeRes.Message);
+        var probeComps = spawnedOps[^1]["components"]!.AsObject();
+        Assert.True(probeComps.ContainsKey("icicle.Transform"));
+        var probe = probeComps["icicle.ReflectionProbe"]!.AsObject();
+        Assert.Equal([5.0, 5.0, 5.0], probe["halfExtents"]!.AsArray().Select(static n => n!.GetValue<double>()).ToArray());
+        Assert.Equal(1.0, probe["blendDistance"]!.GetValue<double>());
+        Assert.Equal(1, probe["boxProjection"]!.GetValue<int>());
+        Assert.Equal(1.0, probe["intensity"]!.GetValue<double>());
+        Assert.Equal(0, probe["priority"]!.GetValue<int>());
+        Assert.Equal([0.0, 0.0, 0.0], probe["captureOffset"]!.AsArray().Select(static n => n!.GetValue<double>()).ToArray());
+    }
+
+    [Fact]
+    public async Task HierarchyRowsAndPanelShowOverrideBadgeAndInvalidateBoundaryOnOverrideChange()
+    {
+        var hasOverrides = false;
+        var cursor = 1;
+        var pendingOverrideChange = false;
+
+        var rpc = new CorePanelTestHarness.RecordingRpc();
+        rpc.Handler = (_, method, _) =>
+        {
+            switch (method)
+            {
+                case "app.info":
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["instance"] = "inst-1" });
+                case "world.changes":
+                {
+                    var changed = new JsonArray();
+                    if (pendingOverrideChange)
+                    {
+                        pendingOverrideChange = false;
+                        changed.Add((JsonNode)new JsonObject
+                        {
+                            ["entity"] = 1,
+                            ["components"] = new JsonArray("icicle.SceneOverrides"),
+                        });
+                    }
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["cursor"] = $"{cursor++}.0",
+                        ["structural"] = new JsonArray(),
+                        ["changed"] = changed,
+                    });
+                }
+                case "world.hierarchy":
+                {
+                    var instComps = hasOverrides
+                        ? new JsonArray("icicle.SceneInstance", "icicle.SceneOverrides", "icicle.Transform")
+                        : new JsonArray("icicle.SceneInstance", "icicle.Transform");
+                    return Task.FromResult<JsonNode?>(new JsonObject
+                    {
+                        ["entities"] = new JsonArray(
+                            (JsonNode)new JsonObject
+                            {
+                                ["entity"] = 1,
+                                ["parent"] = null,
+                                ["sceneId"] = "hero-inst",
+                                ["sceneInstance"] = true,
+                                ["components"] = instComps,
+                            },
+                            (JsonNode)new JsonObject
+                            {
+                                ["entity"] = 2,
+                                ["parent"] = 1,
+                                ["sceneId"] = "hero-inst/mesh",
+                                ["sceneInstance"] = false,
+                                ["components"] = new JsonArray("icicle.MeshRenderer", "icicle.Transform"),
+                            }),
+                    });
+                }
+                case "log.read":
+                    return Task.FromResult<JsonNode?>(new JsonObject { ["cursor"] = 0, ["records"] = new JsonArray() });
+                default:
+                    return Task.FromResult<JsonNode?>(new JsonObject());
+            }
+        };
+
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions("main", rpc.Connect, sel, () => 0.0));
+        UiSurface? surface = null;
+        var panel = new HierarchyPanel(new HierarchyPanelOptions(
+            Selection: sel,
+            Main: main,
+            Game: main,
+            World: () => main,
+            Surface: () => surface,
+            Menus: new CorePanelTestHarness.StubMenuController(),
+            AddPoint: () => Task.FromResult(new EntityAddPoint((0, 0), (0, 0, 0))),
+            Rebuild: () => { },
+            RequestFrame: () => { },
+            Store: new CorePanelTestHarness.MemoryLayoutStore()));
+        var services = new CorePanelTestHarness.StubServices(sel, (_, m, p) => main.CallAsync(m, p));
+        var registry = new EditorCommandRegistry(() => services, () => main.Undo);
+        panel.Register(registry);
+
+        await panel.OpenedAsync();
+        await main.Cache.PullAsync(force: true);
+        await main.IndexAsync();
+        panel.Frame();
+
+        var (tree, surf) = CorePanelTestHarness.CreateMemoizedSurface(panel, PanelIds.Hierarchy);
+        surface = surf;
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        // Initially no overrides: HasOverrides is false and no override-badge node exists.
+        var initialRows = panel.CurrentRows();
+        Assert.False(initialRows[0].HasOverrides);
+        Assert.Null(tree.FindKey("override-badge"));
+
+        // Add icicle.SceneOverrides via change feed -> WorldCache refreshes hierarchy & HierarchyPanel invalidates cleanly.
+        hasOverrides = true;
+        pendingOverrideChange = true;
+        await main.Cache.PullAsync(force: true);
+        await main.IndexAsync();
+        panel.Frame();
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        var updatedRows = panel.CurrentRows();
+        Assert.True(updatedRows[0].HasOverrides);
+        Assert.NotNull(tree.FindKey("override-badge"));
+
+        // Removing icicle.SceneOverrides clears badge cleanly without stale BuildBoundary.
+        hasOverrides = false;
+        pendingOverrideChange = true;
+        await main.Cache.PullAsync(force: true);
+        await main.IndexAsync();
+        panel.Frame();
+        CorePanelTestHarness.BuildTwoFrames(tree);
+
+        Assert.False(panel.CurrentRows()[0].HasOverrides);
+        Assert.Null(tree.FindKey("override-badge"));
+    }
 }

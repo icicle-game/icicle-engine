@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json.Nodes;
 
 namespace Icicle.Editor.Timeline;
 
@@ -14,7 +15,8 @@ public sealed record ClipChannel(
 public sealed record ClipData(
     double Duration,
     IReadOnlyDictionary<string, string>? TargetPaths,
-    ImmutableArray<ClipChannel> Channels);
+    ImmutableArray<ClipChannel> Channels,
+    JsonArray? Events = null);
 
 /// <summary>Identifies one keyframe by its channel index and key index inside that channel.</summary>
 public readonly record struct KeyRef(int Channel, int Index);
@@ -271,6 +273,10 @@ public static class TimelineKeys
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null) return false;
         if (a.Duration != b.Duration || a.Channels.Length != b.Channels.Length) return false;
+        var aHasEvents = a.Events is { Count: > 0 };
+        var bHasEvents = b.Events is { Count: > 0 };
+        if (aHasEvents != bHasEvents) return false;
+        if (aHasEvents && !JsonNode.DeepEquals(a.Events, b.Events)) return false;
         for (var i = 0; i < a.Channels.Length; i++)
         {
             var ca = a.Channels[i];

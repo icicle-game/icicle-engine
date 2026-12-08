@@ -24,7 +24,7 @@ public sealed class DockAndLayoutsTests
 
         var anim = DockModel.PresetLayout(LayoutPreset.Animate, 1600, 1000);
         var animBottom = DockModel.GroupOf(anim, "timeline")!;
-        Assert.Equal<string>(["timeline", "assets", "console"], animBottom.Panels);
+        Assert.Equal<string>(["timeline", "anim-graph", "assets", "console"], animBottom.Panels);
         Assert.Equal("timeline", animBottom.Active);
         Assert.Equal(340, animBottom.Size);
 

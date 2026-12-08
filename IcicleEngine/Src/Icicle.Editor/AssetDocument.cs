@@ -113,7 +113,10 @@ public sealed class AssetDocument<T>
                 await _options.Main.CallAsync("asset.load", new JsonObject { ["ref"] = Ref });
             var info = await _options.Main.CallAsync("asset.info", new JsonObject { ["ref"] = Ref }) as JsonObject
                 ?? new JsonObject();
-            _loading = JsonNodeHelpers.TryGetBool(info["pending"], out var pend) && pend;
+            _loading = (JsonNodeHelpers.TryGetBool(info["pending"], out var pend) && pend) ||
+                (JsonNodeHelpers.TryGetString(info["state"], out var infoState) &&
+                 (string.Equals(infoState, "pending", StringComparison.Ordinal) ||
+                  string.Equals(infoState, "loading", StringComparison.Ordinal)));
             if (JsonNodeHelpers.TryGetString(info["ref"], out var known) && known.Length > 0)
                 _knownRef = known;
             if (_loading)

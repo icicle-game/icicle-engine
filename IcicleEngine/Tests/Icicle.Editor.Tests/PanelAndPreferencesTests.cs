@@ -9,14 +9,14 @@ namespace Icicle.Editor.Tests;
 public sealed class PanelAndPreferencesTests
 {
     [Fact]
-    public void PanelCatalogDefinesAll11PanelsWithExactSpecs()
+    public void PanelCatalogDefinesAll12PanelsWithExactSpecs()
     {
         Assert.Equal("main", PanelCatalog.EditedApp);
-        Assert.Equal(11, PanelCatalog.All.Length);
+        Assert.Equal(12, PanelCatalog.All.Length);
         Assert.Equal<string>(
             [
                 "hierarchy", "viewport", "game", "inspector", "assets",
-                "console", "timeline", "vfx-graph", "profiler", "theme-editor", "field-gallery",
+                "console", "timeline", "anim-graph", "vfx-graph", "profiler", "theme-editor", "field-gallery",
             ],
             PanelCatalog.All.Select(static p => p.Id));
 
@@ -54,7 +54,7 @@ public sealed class PanelAndPreferencesTests
         Assert.False(PanelCatalog.IsKnown("nonexistent"));
         Assert.Equal(1, PanelCatalog.All.Count(static p => !p.Closable));
         Assert.Equal(2, PanelCatalog.All.Count(static p => p.Bare));
-        Assert.Equal(3, PanelCatalog.All.Count(static p => p.FollowsPlay));
+        Assert.Equal(4, PanelCatalog.All.Count(static p => p.FollowsPlay));
     }
 
     [Fact]
