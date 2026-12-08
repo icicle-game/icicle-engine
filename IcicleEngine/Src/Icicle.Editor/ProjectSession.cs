@@ -171,6 +171,8 @@ public sealed class ProjectController
             ["physics-pile"] = ("templatePhysicsPile", "templateHintPhysicsPile"),
             ["hello"] = ("templateHello", "templateHintHello"),
             ["ui-upscale"] = ("templateUiUpscale", "templateHintUiUpscale"),
+            ["world-streaming"] = ("templateWorldStreaming", "templateHintWorldStreaming"),
+            ["character-rig"] = ("templateCharacterRig", "templateHintCharacterRig"),
             ["stress-ecs-geometry"] = ("templateStressEcsGeometry", "templateHintStressEcsGeometry"),
             ["stress-particles"] = ("templateStressParticles", "templateHintStressParticles"),
             ["stress-physics"] = ("templateStressPhysics", "templateHintStressPhysics"),

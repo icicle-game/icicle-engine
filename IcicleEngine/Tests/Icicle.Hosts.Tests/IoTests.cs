@@ -910,6 +910,7 @@ public sealed class IoTests : IDisposable
             "project.icicle",
             "Physics.csproj",
             "Src/Game.cs",
+            "Assets/Animations/hero.animgraph",
             "bin/Release/p.dll",
             "obj/Release/p.cache",
             "scripts/tool.cs",
@@ -961,8 +962,12 @@ public sealed class IoTests : IDisposable
 
         var gitattributes = await File.ReadAllTextAsync(Path.Combine(destParticles, ".gitattributes"));
         Assert.Contains("project.icicle text eol=lf linguist-language=TOML\n", gitattributes, StringComparison.Ordinal);
+        Assert.Contains("*.animgraph text eol=lf linguist-language=TOML\n", gitattributes, StringComparison.Ordinal);
         Assert.Contains("*.import text eol=lf linguist-language=TOML -merge\n", gitattributes, StringComparison.Ordinal);
         Assert.Contains("*.uid text eol=lf linguist-language=TOML -merge\n", gitattributes, StringComparison.Ordinal);
+
+        var vsCodeSettings = await File.ReadAllTextAsync(Path.Combine(destParticles, ".vscode", "settings.json"));
+        Assert.Contains("\"*.animgraph\": \"toml\"", vsCodeSettings, StringComparison.Ordinal);
 
         var gitignore = await File.ReadAllTextAsync(Path.Combine(destParticles, ".gitignore"));
         Assert.Contains(".icicle/\n", gitignore, StringComparison.Ordinal);
@@ -977,8 +982,9 @@ public sealed class IoTests : IDisposable
         var okPhysics = await ProjectTemplateCopier.CopyProjectTemplateAsync(roots, "physics", destPhysics);
         Assert.True(okPhysics.IsOk);
         Assert.Equal(
-            [".gitattributes", ".gitignore", ".vscode", "Src", "out-physics.csproj", "project.icicle"],
+            [".gitattributes", ".gitignore", ".vscode", "Assets", "Src", "out-physics.csproj", "project.icicle"],
             new DirectoryInfo(destPhysics).GetFileSystemInfos().Select(e => e.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.True(File.Exists(Path.Combine(destPhysics, "Assets", "Animations", "hero.animgraph")));
         var generatedCsproj = await File.ReadAllTextAsync(Path.Combine(destPhysics, "out-physics.csproj"));
         Assert.Contains("<TargetFramework>net11.0</TargetFramework>", generatedCsproj, StringComparison.Ordinal);
         Assert.Contains("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>", generatedCsproj, StringComparison.Ordinal);

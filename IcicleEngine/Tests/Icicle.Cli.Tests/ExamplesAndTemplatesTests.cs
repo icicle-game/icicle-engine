@@ -28,6 +28,8 @@ public sealed class ExamplesAndTemplatesTests
         { "Templates/Swarm", "st7v2ewyhr" },
         { "Templates/UiUpscale", "zrjyjqbm9p" },
         { "Templates/VirtualGeometry", "e832kyftpd" },
+        { "Templates/WorldStreaming", "ws7m2k9p4a" },
+        { "Templates/CharacterRig", "cr7m2k9p4a" },
     };
 
     private static string RepoRoot()

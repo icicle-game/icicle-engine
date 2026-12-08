@@ -1,0 +1,31 @@
+id = "ws5d1e2f4b"
+format = "icicle.scene@1"
+base = "icicle.scene:ws5d1e2f3a"
+
+[components]
+"icicle.MeshRenderer" = 1
+"icicle.Transform" = 1
+
+[overrides.versions]
+"icicle.MeshRenderer" = 1
+"icicle.Transform" = 1
+
+[overrides.entities.roof.set."icicle.MeshRenderer"]
+material = "icicle.material:ws4a1b2c6g"
+
+[overrides.entities.roof.set."icicle.Transform"]
+scale = [2.7, 0.36, 2.7]
+
+[overrides.entities.beacon.set."icicle.MeshRenderer"]
+material = "icicle.material:ws4a1b2c6g"
+
+[[entities]]
+id = "spire"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c6g"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 3.1, 0.0]
+scale = [0.24, 1.2, 0.24]

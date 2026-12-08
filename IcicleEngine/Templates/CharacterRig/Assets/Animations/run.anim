@@ -1,0 +1,64 @@
+id = "cr5a1b2c5f"
+duration = 1.0
+
+[targetPaths]
+"173357292" = "LowerBody/LegL_Thigh"
+"1822097830" = "LowerBody/LegR_Thigh"
+"1912725493" = "UpperBody/Chest"
+"2082503393" = "UpperBody/ArmL_Upper"
+"3220306567" = "UpperBody/Spine"
+"3537553655" = "Hips"
+
+[[channels]]
+target = 3537553655
+path = "translation"
+interpolation = "linear"
+times = [0.0, 0.25, 0.5, 0.75, 1.0]
+values = [0.0, 1.02, 0.0, 0.0, 1.08, 0.0, 0.0, 1.02, 0.0, 0.0, 1.08, 0.0, 0.0, 1.02, 0.0]
+
+[[channels]]
+target = 3220306567
+path = "rotation"
+interpolation = "linear"
+times = [0.0, 1.0]
+values = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+
+[[channels]]
+target = 1912725493
+path = "translation"
+interpolation = "linear"
+times = [0.0, 1.0]
+values = [0.0, 0.28, 0.0, 0.0, 0.28, 0.0]
+
+[[channels]]
+target = 173357292
+path = "rotation"
+interpolation = "linear"
+times = [0.0, 0.25, 0.5, 0.75, 1.0]
+values = [0.0, 0.0, 0.0, 1.0, 0.173648, 0.0, 0.0, 0.984808, 0.0, 0.0, 0.0, 1.0, -0.173648, 0.0, 0.0, 0.984808, 0.0, 0.0, 0.0, 1.0]
+
+[[channels]]
+target = 1822097830
+path = "rotation"
+interpolation = "linear"
+times = [0.0, 0.25, 0.5, 0.75, 1.0]
+values = [0.0, 0.0, 0.0, 1.0, -0.173648, 0.0, 0.0, 0.984808, 0.0, 0.0, 0.0, 1.0, 0.173648, 0.0, 0.0, 0.984808, 0.0, 0.0, 0.0, 1.0]
+
+[[channels]]
+target = 2082503393
+path = "rotation"
+interpolation = "linear"
+times = [0.0, 0.5, 1.0]
+values = [0.0, 0.0, 0.5, 0.866025, 0.0, 0.0, 0.21644, 0.976296, 0.0, 0.0, 0.5, 0.866025]
+
+[[events]]
+time = 0.20
+name = "footstep"
+payload = "left"
+value = 2.0
+
+[[events]]
+time = 0.70
+name = "footstep"
+payload = "right"
+value = 2.0

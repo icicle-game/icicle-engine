@@ -71,6 +71,8 @@ public static class StartScreenView
             ["physics-pile"] = IconName.RigidBody,
             ["hello"] = IconName.Game,
             ["ui-upscale"] = IconName.Viewport,
+            ["world-streaming"] = IconName.Scene,
+            ["character-rig"] = IconName.Skeleton,
             ["stress-ecs-geometry"] = IconName.Model,
             ["stress-particles"] = IconName.Vfx,
             ["stress-physics"] = IconName.RigidBody,

@@ -120,6 +120,7 @@ public static partial class Launch
         "3d", "2d", "virtual-geometry", "realtime-gi", "particles",
         "glass-and-shadows", "pbr-env-probes",
         "showcase", "crowd", "orrery", "swarm", "physics-pile", "hello", "ui-upscale",
+        "world-streaming", "character-rig",
         "stress-ecs-geometry", "stress-particles", "stress-physics",
         "stress-sprites", "stress-gi-lighting", "stress-ui-animation",
     ];

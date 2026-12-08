@@ -1,0 +1,125 @@
+format = "icicle.run@1"
+
+[[steps]]
+frame = 2
+call = "render.ready"
+
+[[steps]]
+frame = 16
+call = "world.read_messages"
+
+[steps.params]
+message = "icicle.AnimationEvent"
+
+[steps.expect]
+messages = [
+  { name = "footstep", payload = "left", layer = 0 },
+]
+
+[[steps]]
+frame = 60
+call = "animation.controller_state"
+
+[steps.params]
+entity = "character"
+
+[steps.expect]
+ready = true
+state = "locomotion"
+transitioning = false
+parameters = { speed = 0.5, waving = true, upperWeight = 1.0, breathWeight = 1.0 }
+layers = [
+  { name = "upperBody", blendMode = "override", state = "wave", weight = 1.0 },
+  { name = "breathing", blendMode = "additive", state = "breathe", weight = 1.0 },
+]
+
+[[steps]]
+frame = 60
+call = "world.get_components"
+
+[steps.params]
+entity = "character"
+components = ["rig.EventStats", "rig.IkMetrics"]
+
+[steps.expect.components."rig.EventStats"]
+footstepCount = 2
+waveCount = 1
+totalEvents = 3
+
+[steps.expect.components."rig.IkMetrics"]
+handError = { "$lte" = 0.005 }
+tailError = { "$lte" = 0.005 }
+leftFootY = { "$approx" = [0.15, 0.005] }
+rightFootY = { "$approx" = [0.40, 0.005] }
+
+[[steps]]
+frame = 60
+call = "render.screenshot"
+
+[steps.params]
+name = "char-walk-wave"
+
+[steps.expect]
+likelyBlank = false
+
+[[steps]]
+frame = 60
+call = "animation.controller_set_param"
+
+[steps.params]
+entity = "character"
+name = "speed"
+value = 1.0
+
+[[steps]]
+frame = 60
+call = "animation.controller_set_param"
+
+[steps.params]
+entity = "character"
+name = "waving"
+value = false
+
+[[steps]]
+frame = 90
+call = "animation.controller_state"
+
+[steps.params]
+entity = "character"
+
+[steps.expect]
+ready = true
+state = "locomotion"
+parameters = { speed = 1.0, waving = false }
+layers = [
+  { name = "upperBody", blendMode = "override", state = "rest", weight = 1.0 },
+  { name = "breathing", blendMode = "additive", state = "breathe", weight = 1.0 },
+]
+
+[[steps]]
+frame = 90
+call = "world.get_components"
+
+[steps.params]
+entity = "character"
+components = ["rig.EventStats", "rig.IkMetrics"]
+
+[steps.expect.components."rig.EventStats"]
+footstepCount = { "$gte" = 3 }
+waveCount = 1
+
+[steps.expect.components."rig.IkMetrics"]
+handError = { "$lte" = 0.005 }
+tailError = { "$lte" = 0.005 }
+leftFootY = { "$approx" = [0.15, 0.005] }
+rightFootY = { "$approx" = [0.40, 0.005] }
+
+[[steps]]
+frame = 90
+call = "render.screenshot"
+
+[steps.params]
+name = "char-run-ik"
+
+[steps.expect]
+likelyBlank = false

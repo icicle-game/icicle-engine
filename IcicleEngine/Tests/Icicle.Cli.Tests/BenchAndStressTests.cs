@@ -286,6 +286,8 @@ public sealed class BenchAndStressTests : IDisposable
     [InlineData("particles", "Templates/Particles", "checks.run")]
     [InlineData("glass-and-shadows", "Templates/GlassAndShadows", "checks.run")]
     [InlineData("pbr-env-probes", "Templates/PbrEnvProbes", "checks.run")]
+    [InlineData("world-streaming", "Templates/WorldStreaming", "checks.run")]
+    [InlineData("character-rig", "Templates/CharacterRig", "checks.run")]
     [InlineData("crowd", "Templates/Crowd", "checks.run", "--seed", "7", "--shot", "10:start", "--shot", "120:end")]
     [InlineData("orrery", "Templates/Orrery", "checks.run", "--seed", "7", "--shot", "10:start", "--shot", "120:end")]
     [InlineData("showcase", "Templates/Showcase", "checks.run", "--seed", "7", "--frames", "120", "--shot", "1:start", "--shot", "120:end")]

@@ -1,0 +1,158 @@
+id = "ws6s1t2v3w"
+format = "icicle.scene@1"
+
+[components]
+"icicle.Camera" = 1
+"icicle.ChildOf" = 1
+"icicle.MeshRenderer" = 1
+"icicle.Projection" = 1
+"icicle.SceneInstance" = 1
+"icicle.SceneOverrides" = 1
+"icicle.StreamingSource" = 1
+"icicle.SubScene" = 1
+"icicle.Transform" = 1
+"icicle.Volume" = 1
+"worldstream.Carrier" = 1
+
+[resourceVersions]
+"icicle.WorldStreamingConfig" = 1
+
+[resources."icicle.WorldStreamingConfig"]
+enabled = true
+maxConcurrentLoads = 2
+maxSpawnEntitiesPerStep = 4
+maxDespawnEntitiesPerStep = 2
+editModeStream = false
+
+[[entities]]
+id = "road"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Box"
+material = "icicle.material:ws4a1b2c3d"
+
+[entities.components."icicle.Transform"]
+translation = [34.0, -0.1, 0.0]
+scale = [92.0, 0.2, 16.0]
+
+[[entities]]
+id = "pavilion_standard"
+
+[entities.components."icicle.SceneInstance"]
+scene = "icicle.scene:ws5d1e2f3a"
+
+[entities.components."icicle.Transform"]
+translation = [0.0, 0.0, -4.5]
+
+[[entities]]
+id = "pavilion_override"
+
+[entities.components."icicle.SceneInstance"]
+scene = "icicle.scene:ws5d1e2f4b"
+
+[entities.components."icicle.SceneOverrides".versions]
+"icicle.MeshRenderer" = 1
+"icicle.Transform" = 1
+
+[entities.components."icicle.SceneOverrides".entities.beacon.set."icicle.MeshRenderer"]
+material = "icicle.material:ws4a1b2c7h"
+
+[entities.components."icicle.SceneOverrides".entities.plinth.set."icicle.Transform"]
+scale = [3.0, 0.35, 3.0]
+
+[entities.components."icicle.Transform"]
+translation = [6.0, 0.0, -4.5]
+
+[[entities]]
+id = "district_alpha"
+
+[entities.components."icicle.SubScene"]
+scene = "icicle.scene:ws5d1e2f5c"
+loadRadius = 6.0
+unloadRadius = 10.0
+priority = 2
+pin = false
+cascadeRelease = true
+
+[entities.components."icicle.Transform"]
+translation = [16.0, 0.0, 0.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [3.0, 3.0, 3.0]
+
+[[entities]]
+id = "district_beta"
+
+[entities.components."icicle.SubScene"]
+scene = "icicle.scene:ws5d1e2f6d"
+loadRadius = 6.0
+unloadRadius = 10.0
+priority = 1
+pin = false
+cascadeRelease = true
+
+[entities.components."icicle.Transform"]
+translation = [42.0, 0.0, 0.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [3.0, 3.0, 3.0]
+
+[[entities]]
+id = "district_gamma"
+
+[entities.components."icicle.SubScene"]
+scene = "icicle.scene:ws5d1e2f7e"
+loadRadius = 6.0
+unloadRadius = 10.0
+priority = 0
+pin = false
+cascadeRelease = true
+
+[entities.components."icicle.Transform"]
+translation = [68.0, 0.0, 0.0]
+
+[entities.components."icicle.Volume"]
+shape = "box"
+halfExtents = [3.0, 3.0, 3.0]
+
+[[entities]]
+id = "carrier"
+
+[entities.components."icicle.MeshRenderer"]
+mesh = "icicle.mesh:ws3p8q2v6n#mesh/Sphere"
+material = "icicle.material:ws4a1b2d1n"
+
+[entities.components."icicle.StreamingSource"]
+enabled = true
+weight = 1.0
+radiusScale = 1.0
+
+[entities.components."icicle.Transform"]
+translation = [-2.0, 0.75, 0.0]
+
+[entities.components."worldstream.Carrier"]
+speed = 18.0
+startX = -2.0
+endX = 72.0
+
+[[entities]]
+id = "camera"
+
+[entities.components."icicle.Camera"]
+clearColor = [0.16, 0.24, 0.38, 1.0]
+path = "icicle.forwardPlus"
+
+[entities.components."icicle.ChildOf"]
+parent = "carrier"
+
+[entities.components."icicle.Projection"]
+kind = "perspective"
+fovY = 0.82
+near = 0.2
+far = 160.0
+
+[entities.components."icicle.Transform"]
+translation = [-4.5, 4.6, 10.0]
+rotation = [-0.127261, -0.333103, -0.045427, 0.933158]

@@ -81,6 +81,7 @@ public static class ProjectTemplateCopier
         "*.material text eol=lf linguist-language=TOML\n" +
         "*.vfx text eol=lf linguist-language=TOML\n" +
         "*.anim text eol=lf linguist-language=TOML\n" +
+        "*.animgraph text eol=lf linguist-language=TOML\n" +
         "*.run text eol=lf linguist-language=TOML\n" +
         "*.import text eol=lf linguist-language=TOML -merge\n" +
         "*.uid text eol=lf linguist-language=TOML -merge\n";
@@ -100,6 +101,7 @@ public static class ProjectTemplateCopier
         "    \"*.material\": \"toml\",\n" +
         "    \"*.vfx\": \"toml\",\n" +
         "    \"*.anim\": \"toml\",\n" +
+        "    \"*.animgraph\": \"toml\",\n" +
         "    \"*.run\": \"toml\",\n" +
         "    \"*.import\": \"toml\",\n" +
         "    \"*.uid\": \"toml\"\n" +
