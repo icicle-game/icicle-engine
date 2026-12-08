@@ -168,7 +168,11 @@ public static class WorldHasher
             if (c.IsObject)
             {
                 var value = chunk.GetObjectsBySlot(slot)?[row];
-                var json = value is null ? null : c.Serializer!.Save(value);
+                var json = value is null
+                    ? null
+                    : (ReferenceEquals(c, SceneComponents.SceneOverrides) && value is SceneOverrideSet ov
+                        ? SceneOverrides.ToCanonicalJsonForHash(ov, store, resolver)
+                        : c.Serializer!.Save(value));
                 WriteText(JsonUtil.ToCompactJson(json));
                 return;
             }

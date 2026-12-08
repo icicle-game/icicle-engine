@@ -316,7 +316,9 @@ public static class AssetReferrers
             list.Add(r);
         }
 
-        static bool CompHolds(ComponentDefinition c) => !c.IsObject && c.Schema.Fields.Any(sf => HoldsAsset(sf.Field));
+        static bool CompHolds(ComponentDefinition c) =>
+            ReferenceEquals(c, SceneComponents.SceneOverrides) ||
+            (!c.IsObject && c.Schema.Fields.Any(sf => HoldsAsset(sf.Field)));
 
         var entities = new List<Entity>();
         foreach (var arch in world.Archetypes)
@@ -335,6 +337,15 @@ public static class AssetReferrers
             var sceneId = arch.Has(CoreComponents.SceneId) ? world.GetObject<string>(e, CoreComponents.SceneId) : null;
             foreach (var c in arch.Components.Where(CompHolds).OrderBy(static c => c.Id, StringComparer.Ordinal))
             {
+                if (ReferenceEquals(c, SceneComponents.SceneOverrides))
+                {
+                    if (world.GetObject<SceneOverrideSet>(e, SceneComponents.SceneOverrides) is { IsEmpty: false } ov)
+                    {
+                        SceneOverrides.CollectAssetHandles(world, ov, (h, fieldPath) =>
+                            Add(h, new AssetReferrer(Entity: e, SceneId: sceneId, Component: c.Id, Field: fieldPath)));
+                    }
+                    continue;
+                }
                 var rec = world.Get(e, c);
                 foreach (var (field, handles) in ExtractHandles(c.Schema, rec))
                 {

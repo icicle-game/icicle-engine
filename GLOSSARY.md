@@ -1029,8 +1029,16 @@ _Avoid_: Memory limit, VRAM quota, Pool size
 _Avoid_: Preview（那是截图内联返回的缩小图）, Icon, Snapshot
 
 **Scene Instance**:
-引用一个 Scene Asset 的 Entity，它的子树由该 Scene 生成；子树属于派生内容，不随所在的 Scene 保存，所以在 Edit World 里对子树的修改在进入 Play 或重新载入时丢失，子树按 Scene 重新生成。`world.apply` 不让子树里的 Entity 换父项，也不让别的 Entity 挂到 Scene Instance 或它的子树下；撤销一次销毁把子树里的 Entity 放回原处除外。
+引用一个 Scene Asset 的 Entity，它的子树由该 Scene（连同可选的 Scene Overrides）确定性生成；子树本身属于派生内容，不随外层 Scene 保存。经 `world.apply` 或 Component Snippet 粘贴修改子树内 Entity 的组件值时，变更会原地生效并把最小差量记入根 Scene Instance 的 Scene Overrides，进出 Play 或重新载入时保持不变；`world.apply` 仍禁止直接销毁、复制或换父子树内的 Entity（结构增删由 Scene Overrides 显式表达）。
 _Avoid_: Prefab instance, Nested scene, Model
+
+**Scene Overrides**:
+挂在 Scene Instance 根 Entity 上的不可变状态数据（`icicle.SceneOverrides`），按相对 Scene Id 路径确定性地记录对子树实体的组件改写、新增、移除以及实体的级联移除与附加子实体，支持多层嵌套折叠；清空后自动移除组件以还原精确的 World Hash。
+_Avoid_: Prefab overrides, Property overrides, Instance delta
+
+**Scene Variant**:
+通过顶层 `base` 字段继承另一份 Scene Asset、并在其上叠加 `overrides`、附加实体与覆盖 Resource 的 Scene 文件；解析时确定性检测继承环与深度上限，基 Scene 热重载会自动传播到全部派生 Scene Variant 的 Scene Instance。
+_Avoid_: Prefab variant, Child prefab, Inherited level
 
 ### 超分、自绘 UI 与桌面宿主
 

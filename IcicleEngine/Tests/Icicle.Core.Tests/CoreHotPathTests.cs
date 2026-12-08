@@ -601,7 +601,7 @@ public sealed class CoreHotPathTests
 
         var (singleHash, loadedA) = await RunAsync(ExecutorMode.Single, 1);
         var (parallelHash, _) = await RunAsync(ExecutorMode.Parallel, 4);
-        Assert.Equal("90df3c16e80757a1", singleHash);
+        Assert.Equal("c7eb04a7b032d4cd", singleHash);
         Assert.Equal(singleHash, parallelHash);
 
         // Clip record equality/hash code must not drift after populating internal channel cache,

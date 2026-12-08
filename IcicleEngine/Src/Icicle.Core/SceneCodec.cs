@@ -15,13 +15,15 @@ public enum SceneLoadMode
 
 public sealed record SceneEntity(string Id, JsonObject Components);
 
-/// <summary>In-memory representation of an <c>icicle.scene@1</c> document.</summary>
+/// <summary>In-memory representation of an <c>icicle.scene@1</c> document (standalone Scene or Scene Variant).</summary>
 public sealed record SceneDocument(
     string Format,
     IReadOnlyDictionary<string, int> Components,
     IReadOnlyList<SceneEntity> Entities,
     IReadOnlyDictionary<string, int>? ResourceVersions = null,
-    JsonObject? Resources = null)
+    JsonObject? Resources = null,
+    string? Base = null,
+    SceneOverrideSet? Overrides = null)
 {
     public const string CurrentFormat = "icicle.scene@1";
 
@@ -34,8 +36,11 @@ public sealed record SceneDocument(
         var obj = new JsonObject
         {
             ["format"] = Format,
-            ["components"] = comps,
         };
+        if (!string.IsNullOrEmpty(Base))
+            obj["base"] = Base;
+        if (comps.Count > 0 || string.IsNullOrEmpty(Base))
+            obj["components"] = comps;
         if (ResourceVersions is { Count: > 0 } && Resources is not null)
         {
             var rvs = new JsonObject();
@@ -44,16 +49,21 @@ public sealed record SceneDocument(
             obj["resourceVersions"] = rvs;
             obj["resources"] = Resources.DeepClone();
         }
-        var ents = new JsonArray();
-        foreach (var e in Entities)
+        if (Overrides is { IsEmpty: false })
+            obj["overrides"] = Overrides.ToJson();
+        if (Entities.Count > 0 || string.IsNullOrEmpty(Base))
         {
-            ents.Add((JsonNode?)new JsonObject
+            var ents = new JsonArray();
+            foreach (var e in Entities)
             {
-                ["id"] = e.Id,
-                ["components"] = e.Components.DeepClone(),
-            });
+                ents.Add((JsonNode?)new JsonObject
+                {
+                    ["id"] = e.Id,
+                    ["components"] = e.Components.DeepClone(),
+                });
+            }
+            obj["entities"] = ents;
         }
-        obj["entities"] = ents;
         return obj;
     }
 
@@ -61,6 +71,7 @@ public sealed record SceneDocument(
     {
         ArgumentNullException.ThrowIfNull(json);
         var fmt = JsonSchemaValidator.TryGetString(json["format"], out var f) ? f : string.Empty;
+        var baseRef = JsonSchemaValidator.TryGetString(json["base"], out var b) && b.Length > 0 ? b : null;
         var comps = new Dictionary<string, int>(StringComparer.Ordinal);
         if (json["components"] is JsonObject cObj)
         {
@@ -79,6 +90,12 @@ public sealed record SceneDocument(
             }
         }
         var res = json["resources"] as JsonObject;
+        SceneOverrideSet? overrides = null;
+        if (json.TryGetPropertyValue("overrides", out var ovNode) && ovNode is not null)
+        {
+            var parsedOv = SceneOverrideSet.FromJson(ovNode, "overrides");
+            if (!parsedOv.IsEmpty) overrides = parsedOv;
+        }
         var entities = new List<SceneEntity>();
         if (json["entities"] is JsonArray eArr)
         {
@@ -91,9 +108,22 @@ public sealed record SceneDocument(
                 entities.Add(new SceneEntity(id, (JsonObject)ec.DeepClone()));
             }
         }
-        return new SceneDocument(fmt, comps, entities, rvs, res is null ? null : (JsonObject)res.DeepClone());
+        return new SceneDocument(fmt, comps, entities, rvs, res is null ? null : (JsonObject)res.DeepClone(), baseRef, overrides);
     }
 }
+
+public enum SceneResolveStatus
+{
+    Ready,
+    NotReady,
+}
+
+public sealed record ResolvedSceneDocument(
+    SceneResolveStatus Status,
+    JsonObject? Document = null,
+    IReadOnlyList<string>? StaleTargets = null,
+    string? Reason = null,
+    IReadOnlySet<uint>? VariantChainHandles = null);
 
 public sealed record SavedScene(SceneDocument Scene, IReadOnlyList<string> Uncovered);
 
@@ -155,13 +185,20 @@ public static class SceneComponents
         ComponentSchema.Create(("scene", FieldSchema.AssetRef("icicle.scene"))),
         sceneInstance: true);
 
-    /// <summary>Derived tracker recording the last spawned scene handle and monotonic spawn sequence.</summary>
+    /// <summary>Deterministic per-instance overrides recorded on a Scene Instance Entity.</summary>
+    public static ObjectComponentDefinition<SceneOverrideSet> SceneOverrides { get; } = ComponentDefinition.DefineObject<SceneOverrideSet>(
+        "icicle.SceneOverrides",
+        version: 1,
+        serializer: SceneOverrideSet.Serializer);
+
+    /// <summary>Derived tracker recording the last spawned scene handle, monotonic spawn sequence, and override content hash.</summary>
     public static ComponentDefinition SpawnedScene { get; } = ComponentDefinition.Define(
         "icicle.SpawnedScene",
         ComponentSchema.Create(
             ("scene", FieldSchema.U32),
-            ("spawn", FieldSchema.U32)),
-        version: 2,
+            ("spawn", FieldSchema.U32),
+            ("overrideHash", FieldSchema.U32)),
+        version: 3,
         derived: true,
         migrations: new Dictionary<int, Func<JsonNode?, JsonNode?>>
         {
@@ -169,6 +206,12 @@ public static class SceneComponents
             {
                 ["scene"] = (old as JsonObject)?["scene"]?.DeepClone() ?? 0,
                 ["spawn"] = 0,
+            },
+            [2] = static old => new JsonObject
+            {
+                ["scene"] = (old as JsonObject)?["scene"]?.DeepClone() ?? 0,
+                ["spawn"] = (old as JsonObject)?["spawn"]?.DeepClone() ?? 0,
+                ["overrideHash"] = 0,
             },
         });
 
@@ -212,6 +255,15 @@ public static class SceneComponents
                 }
             }
 
+            if (JsonSchemaValidator.TryGetString(raw["base"], out var baseRef) &&
+                baseRef.StartsWith("icicle.scene:", StringComparison.Ordinal))
+            {
+                try { ctx.Load(baseRef); }
+                catch { /* Validation reports invalid references when the scene is actually resolved. */ }
+            }
+
+            Icicle.Core.SceneOverrides.PreloadAssets(raw["overrides"] as JsonObject, comps, PreloadField);
+
             if (raw["entities"] is JsonArray eArr)
             {
                 foreach (var item in eArr)
@@ -219,6 +271,11 @@ public static class SceneComponents
                     if (item is not JsonObject eo || eo["components"] is not JsonObject cv) continue;
                     foreach (var (cid, cval) in cv)
                     {
+                        if (string.Equals(cid, SceneOverrides.Id, StringComparison.Ordinal) && cval is JsonObject ovObj)
+                        {
+                            Icicle.Core.SceneOverrides.PreloadAssets(ovObj, comps, PreloadField);
+                            continue;
+                        }
                         if (!comps.TryGetValue(cid, out var c) || c.IsObject || cval is not JsonObject fobj) continue;
                         foreach (var sf in c.Schema.Fields)
                         {
@@ -291,6 +348,8 @@ public static class SceneCodec
                 if (kind is "loaded" or "reloaded")
                     (renewed ??= []).Add((uint)ev["asset"]!);
             }
+            if (renewed is not null)
+                assets.ExpandSceneDependents(renewed);
 
             // Pre-filter from raw columns so settled instances cost no allocation; the loop below re-checks each candidate.
             List<Entity>? instances = null;
@@ -298,15 +357,19 @@ public static class SceneCodec
             {
                 if (!arch.TryGetSlot(SceneComponents.SceneInstance, out var siSlot)) continue;
                 var hasSpawned = arch.TryGetSlot(SceneComponents.SpawnedScene, out var ssSlot);
+                var hasOverrides = arch.TryGetSlot(SceneComponents.SceneOverrides, out var ovSlot);
                 foreach (var chunk in arch.Chunks)
                 {
                     var si = chunk.GetColumn(siSlot);
                     var ss = hasSpawned ? chunk.GetColumn(ssSlot) : default;
+                    var ovCol = hasOverrides ? chunk.GetObjectsBySlot(ovSlot) : null;
                     for (var row = 0; row < chunk.Length; row++)
                     {
                         var sceneHandle = si.Words[row * si.StrideWords + SceneInstanceSceneWord];
                         var spawnedHandle = hasSpawned ? ss.Words[row * ss.StrideWords + SpawnedSceneSceneWord] : 0u;
-                        if (spawnedHandle == sceneHandle && renewed?.Contains(sceneHandle) != true) continue;
+                        var spawnedOverrideHash = hasSpawned ? ss.Words[row * ss.StrideWords + SpawnedSceneOverrideHashWord] : 0u;
+                        var currentOverrideHash = ovCol is not null && ovCol[row] is SceneOverrideSet ov ? ov.ContentHash : 0u;
+                        if (spawnedHandle == sceneHandle && spawnedOverrideHash == currentOverrideHash && renewed?.Contains(sceneHandle) != true) continue;
                         if (sceneHandle != 0u && assets.GetState(new AssetHandle(sceneHandle)) != AssetState.Ready) continue;
                         (instances ??= []).Add(chunk.Entities[row]);
                     }
@@ -315,6 +378,7 @@ public static class SceneCodec
             if (instances is null) return;
             renewed ??= [];
 
+            var ledger = SceneInstanceLedger.For(world);
             foreach (var e in instances)
             {
                 if (!world.Alive(e)) continue;
@@ -323,40 +387,73 @@ public static class SceneCodec
                 var sceneHandle = (uint)si["scene"]!;
                 var prev = world.Get(e, SceneComponents.SpawnedScene);
                 var spawnedHandle = prev is not null ? (uint)prev["scene"]! : 0u;
+                var prevOverrideHash = prev is not null ? (uint)prev["overrideHash"]! : 0u;
+                var ov = world.GetObject<SceneOverrideSet>(e, SceneComponents.SceneOverrides);
+                var currentOverrideHash = ov?.ContentHash ?? 0u;
                 var info = sceneHandle != 0u ? assets.GetInfo(sceneHandle) : null;
                 var ready = sceneHandle != 0u && info?.State == AssetState.Ready;
 
-                if ((spawnedHandle == sceneHandle && !renewed.Contains(sceneHandle)) ||
+                if ((spawnedHandle == sceneHandle && prevOverrideHash == currentOverrideHash && !renewed.Contains(sceneHandle)) ||
                     (sceneHandle != 0u && !ready))
                 {
                     continue;
                 }
 
-                foreach (var child in world.Children(e))
+                if (!ready)
                 {
-                    if (world.Alive(child)) world.Despawn(child);
+                    DespawnChildren(world, ledger, e);
+                    world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", 0u), ("overrideHash", currentOverrideHash)));
+                    continue;
                 }
-
-                var counter = SpawnCounters.GetOrCreateValue(world);
-                var nextSpawn = ready ? counter.Value + 1u : 0u;
-                world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", nextSpawn)));
-                if (!ready) continue;
 
                 if (IsInsideSameScene(world, e, sceneHandle))
                 {
-                    world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", 0u)));
+                    DespawnChildren(world, ledger, e);
+                    world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", 0u), ("overrideHash", currentOverrideHash)));
                     ctx.Logger.Error($"Scene Instance {e} cannot spawn {info!.Ref}: it is inside an instance of the same Scene.");
                     continue;
                 }
 
-                counter.Value = nextSpawn;
                 try
                 {
                     var sceneData = assets.GetData(sceneHandle);
                     var raw = sceneData as JsonObject
                         ?? (sceneData as SceneDocument)?.ToJson()
                         ?? throw new SceneError("format", "decoded scene asset is invalid");
-                    var spawned = LoadScene(world, raw, SceneLoadMode.Additive, under: e);
+                    var resolved = ResolveSceneDocument(world, raw, selfHandle: sceneHandle);
+                    if (resolved.Status == SceneResolveStatus.NotReady) continue;
+
+                    if (resolved.VariantChainHandles is { Count: > 0 } chain)
+                    {
+                        var cyclicAncestor = false;
+                        foreach (var bh in chain)
+                        {
+                            if (IsInsideSameScene(world, e, bh))
+                            {
+                                cyclicAncestor = true;
+                                break;
+                            }
+                        }
+                        if (cyclicAncestor)
+                        {
+                            DespawnChildren(world, ledger, e);
+                            world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", 0u), ("overrideHash", currentOverrideHash)));
+                            ctx.Logger.Error($"Scene Instance {e} cannot spawn {info!.Ref}: its Variant chain contains an ancestor Scene.");
+                            continue;
+                        }
+                    }
+
+                    var effectiveDoc = ov is { IsEmpty: false }
+                        ? SceneOverrides.ApplyToDocument(world, resolved.Document!, ov)
+                        : resolved.Document!;
+
+                    DespawnChildren(world, ledger, e);
+                    var counter = SpawnCounters.GetOrCreateValue(world);
+                    var nextSpawn = counter.Value + 1u;
+                    world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", nextSpawn), ("overrideHash", currentOverrideHash)));
+                    counter.Value = nextSpawn;
+
+                    var spawned = LoadScene(world, effectiveDoc, SceneLoadMode.Additive, under: e);
                     // Nested instances spawn next Step; an on-demand App only steps again when asked.
                     foreach (var s in spawned)
                     {
@@ -367,7 +464,7 @@ public static class SceneCodec
                 }
                 catch (Exception ex)
                 {
-                    world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", 0u)));
+                    world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", 0u), ("overrideHash", currentOverrideHash)));
                     ctx.Logger.Error($"Scene Instance {e} cannot spawn {info!.Ref}: {ex.Message}");
                 }
             }
@@ -375,6 +472,87 @@ public static class SceneCodec
 
     private static readonly int SceneInstanceSceneWord = SceneComponents.SceneInstance.Schema.GetField("scene").WordOffset;
     private static readonly int SpawnedSceneSceneWord = SceneComponents.SpawnedScene.Schema.GetField("scene").WordOffset;
+    private static readonly int SpawnedSceneOverrideHashWord = SceneComponents.SpawnedScene.Schema.GetField("overrideHash").WordOffset;
+
+    internal static void DespawnChildren(World world, SceneInstanceLedger ledger, Entity parent)
+    {
+        foreach (var child in world.Children(parent))
+        {
+            if (!world.Alive(child)) continue;
+            ledger.RemoveSubtree(world, child);
+            world.Despawn(child);
+        }
+    }
+
+    /// <summary>Updates only <c>overrideHash</c> on an existing <c>icicle.SpawnedScene</c> so steady-state stepping does not respawn.</summary>
+    internal static void SyncSpawnedOverrideHash(World world, Entity instance, uint overrideHash)
+    {
+        if (!world.Alive(instance)) return;
+        var prev = world.Get(instance, SceneComponents.SpawnedScene);
+        if (prev is null) return;
+        var sceneHandle = (uint)prev["scene"]!;
+        var spawnSeq = (uint)prev["spawn"]!;
+        world.Insert(instance, SceneComponents.SpawnedScene.Init(
+            ("scene", sceneHandle),
+            ("spawn", spawnSeq),
+            ("overrideHash", overrideHash)));
+    }
+
+    /// <summary>
+    /// Synchronously validates and respawns an already-spawned ready <see cref="SceneComponents.SceneInstance"/>
+    /// (plus any already-ready nested Scene Instances) after structural <c>icicle.SceneOverrides</c> edits.
+    /// </summary>
+    internal static bool TryRespawnSceneInstance(World world, Entity instance, int depth = 0)
+    {
+        if (depth > MaxVariantDepth || !world.Alive(instance)) return false;
+        var assets = AssetStore.Of(world);
+        if (assets is null) return false;
+        var si = world.Get(instance, SceneComponents.SceneInstance);
+        if (si is null) return false;
+        var sceneHandle = (uint)si["scene"]!;
+        if (sceneHandle == 0u || assets.GetState(new AssetHandle(sceneHandle)) != AssetState.Ready) return false;
+        var prev = world.Get(instance, SceneComponents.SpawnedScene);
+        if (prev is null || (uint)prev["spawn"]! == 0u) return false;
+
+        var ov = world.GetObject<SceneOverrideSet>(instance, SceneComponents.SceneOverrides);
+        var currentOverrideHash = ov?.ContentHash ?? 0u;
+
+        var sceneData = assets.GetData(sceneHandle);
+        var raw = sceneData as JsonObject
+            ?? (sceneData as SceneDocument)?.ToJson()
+            ?? throw new SceneError("format", "decoded scene asset is invalid");
+        var resolved = ResolveSceneDocument(world, raw, selfHandle: sceneHandle);
+        if (resolved.Status != SceneResolveStatus.Ready) return false;
+        var effectiveDoc = ov is { IsEmpty: false }
+            ? SceneOverrides.ApplyToDocument(world, resolved.Document!, ov)
+            : resolved.Document!;
+
+        var ledger = SceneInstanceLedger.For(world);
+        DespawnChildren(world, ledger, instance);
+        var counter = SpawnCounters.GetOrCreateValue(world);
+        var nextSpawn = counter.Value + 1u;
+        counter.Value = nextSpawn;
+        world.Insert(instance, SceneComponents.SpawnedScene.Init(
+            ("scene", sceneHandle),
+            ("spawn", nextSpawn),
+            ("overrideHash", currentOverrideHash)));
+
+        var spawned = LoadScene(world, effectiveDoc, SceneLoadMode.Additive, under: instance);
+        foreach (var child in spawned)
+        {
+            if (world.Get(child, SceneComponents.SceneInstance) is null) continue;
+            var childSi = world.Get(child, SceneComponents.SceneInstance)!;
+            var childHandle = (uint)childSi["scene"]!;
+            if (childHandle == 0u || assets.GetState(new AssetHandle(childHandle)) != AssetState.Ready) continue;
+            if (IsInsideSameScene(world, child, childHandle)) continue;
+            var childOv = world.GetObject<SceneOverrideSet>(child, SceneComponents.SceneOverrides);
+            var childOvHash = childOv?.ContentHash ?? 0u;
+            var childSeq = ++counter.Value;
+            world.Insert(child, SceneComponents.SpawnedScene.Init(("scene", childHandle), ("spawn", childSeq), ("overrideHash", childOvHash)));
+            TryRespawnSceneInstance(world, child, depth + 1);
+        }
+        return true;
+    }
 
     private static bool IsInsideSameScene(World world, Entity e, uint sceneHandle)
     {
@@ -415,8 +593,9 @@ public static class SceneCodec
         if (si is null) return null;
         var sceneHandle = (uint)si["scene"]!;
         if (sceneHandle == 0u) return new SceneInstanceState(e, "unavailable", $"Scene Instance {e} has no Scene.");
+        var ovHash = world.GetObject<SceneOverrideSet>(e, SceneComponents.SceneOverrides)?.ContentHash ?? 0u;
         var spawned = world.Get(e, SceneComponents.SpawnedScene);
-        if (spawned is not null && (uint)spawned["scene"]! == sceneHandle && (uint)spawned["spawn"]! != 0u)
+        if (spawned is not null && (uint)spawned["scene"]! == sceneHandle && (uint)spawned["spawn"]! != 0u && (uint)spawned["overrideHash"]! == ovHash)
             return new SceneInstanceState(e, "ready");
         var info = AssetStore.Of(world)?.GetInfo(sceneHandle);
         if (info is null) return new SceneInstanceState(e, "unavailable", $"Scene handle {sceneHandle} is unknown.");
@@ -424,7 +603,7 @@ public static class SceneCodec
             return new SceneInstanceState(e, "unavailable", $"Scene {info.Ref} failed: {info.Error}");
         if (info.State == AssetState.Released)
             return new SceneInstanceState(e, "unavailable", $"Scene {info.Ref} is released.");
-        if (spawned is not null && (uint)spawned["scene"]! == sceneHandle)
+        if (spawned is not null && (uint)spawned["scene"]! == sceneHandle && (uint)spawned["overrideHash"]! == ovHash)
             return new SceneInstanceState(e, "unavailable", $"Spawning Scene {info.Ref} failed; the log says why.");
         return new SceneInstanceState(e, "loading");
     }
@@ -480,8 +659,17 @@ public static class SceneCodec
             var values = new JsonObject();
             foreach (var c in own)
             {
+                var rawVal = world.GetRaw(e, c);
+                if (ReferenceEquals(c, SceneComponents.SceneOverrides))
+                {
+                    if (rawVal is not SceneOverrideSet ov || ov.IsEmpty) continue;
+                    var canonical = SceneOverrides.Canonicalize(world, ov, $"entities[{i}].components.{c.Id}");
+                    values[c.Id] = canonical.ToJson();
+                    used.Add(c);
+                    continue;
+                }
                 var val = ValueCodec.EncodeSceneComponent(
-                    world, c, world.GetRaw(e, c), $"entities[{i}].components.{c.Id}",
+                    world, c, rawVal, $"entities[{i}].components.{c.Id}",
                     (target, _) => IdOf(target) is { } s ? JsonValue.Create(s) : null);
                 var allDefault = !c.IsObject && val is JsonObject vo && vo.Count == 0;
                 if (allDefault && required.Contains(c)) continue;
@@ -520,6 +708,198 @@ public static class SceneCodec
             cov.Uncovered);
     }
 
+    /// <summary>Maximum inheritance depth allowed for Scene Variant <c>base</c> chains.</summary>
+    public const int MaxVariantDepth = 32;
+
+    /// <summary>
+    /// Deterministically resolves a Scene or Scene Variant (<c>base</c> + <c>overrides</c> + extra <c>entities</c>/<c>resources</c>)
+    /// with cycle detection and depth bounding. Returns <see cref="SceneResolveStatus.NotReady"/> when any ancestor <c>base</c> is still loading.
+    /// </summary>
+    public static ResolvedSceneDocument ResolveSceneDocument(World world, JsonObject raw, uint? selfHandle = null)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(raw);
+
+        var visited = new HashSet<uint>();
+        var chain = new HashSet<uint>();
+        if (selfHandle.HasValue && selfHandle.Value != 0u)
+        {
+            visited.Add(selfHandle.Value);
+            chain.Add(selfHandle.Value);
+        }
+        var stale = new List<string>();
+        var result = ResolveSceneRecursive(world, raw, depth: 0, visited, chain, stale);
+        return result.Status == SceneResolveStatus.NotReady
+            ? result
+            : result with { StaleTargets = stale, VariantChainHandles = chain };
+    }
+
+    private static ResolvedSceneDocument ResolveSceneRecursive(
+        World world,
+        JsonObject doc,
+        int depth,
+        HashSet<uint> visited,
+        HashSet<uint> chain,
+        List<string> staleTargets)
+    {
+        if (!JsonSchemaValidator.TryGetString(doc["format"], out var fmt) || fmt != SceneDocument.CurrentFormat)
+            throw new SceneError("format", $"must be \"{SceneDocument.CurrentFormat}\"");
+
+        var hasBase = doc.TryGetPropertyValue("base", out var baseNode) && baseNode is not null;
+        if (!hasBase)
+        {
+            if (doc.TryGetPropertyValue("overrides", out var strayOv) && strayOv is not null)
+                throw new SceneError("overrides", "requires \"base\" on a Scene Variant");
+            return new ResolvedSceneDocument(SceneResolveStatus.Ready, (JsonObject)doc.DeepClone());
+        }
+
+        if (!JsonSchemaValidator.TryGetString(baseNode, out var baseRef) || baseRef.Length == 0)
+            throw new SceneError("base", "must be an \"icicle.scene\" reference");
+
+        string kind;
+        try
+        {
+            (kind, _) = AssetReference.Parse(baseRef);
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            throw new SceneError("base", ex.Message);
+        }
+        if (!string.Equals(kind, SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal))
+            throw new SceneError("base", $"must be an \"{SceneComponents.SceneAssetKind.Id}\" reference, not \"{baseRef}\"");
+
+        var assets = AssetStore.Of(world)
+            ?? throw new SceneError("base", "cannot resolve Scene Variant base without an AssetStore");
+
+        var baseHandle = assets.Lookup(baseRef) ?? assets.Load(baseRef);
+        if (!visited.Add(baseHandle))
+            throw new SceneError("base", "forms a variant cycle");
+        if (depth >= MaxVariantDepth)
+            throw new SceneError("base", $"exceeds maximum variant depth of {MaxVariantDepth}");
+        chain.Add(baseHandle);
+
+        var info = assets.GetInfo(baseHandle)
+            ?? throw new SceneError("base", $"refers to unknown Scene \"{baseRef}\"");
+        if (info.State == AssetState.Loading)
+            return new ResolvedSceneDocument(SceneResolveStatus.NotReady, Reason: $"Waiting for base Scene {info.Ref}.");
+        if (info.State == AssetState.Failed)
+            throw new SceneError("base", $"base Scene {info.Ref} failed: {info.Error}");
+        if (info.State == AssetState.Released)
+            throw new SceneError("base", $"base Scene {info.Ref} is released");
+
+        var baseData = assets.GetData(baseHandle);
+        var baseRaw = baseData as JsonObject
+            ?? (baseData as SceneDocument)?.ToJson()
+            ?? throw new SceneError("base", $"decoded base Scene {info.Ref} is invalid");
+
+        var resolvedBase = ResolveSceneRecursive(world, baseRaw, depth + 1, visited, chain, staleTargets);
+        visited.Remove(baseHandle);
+        if (resolvedBase.Status == SceneResolveStatus.NotReady)
+            return resolvedBase;
+
+        var merged = resolvedBase.Document!;
+        if (doc.TryGetPropertyValue("overrides", out var ovNode) && ovNode is not null)
+        {
+            var ov = SceneOverrideSet.FromJson(ovNode, "overrides");
+            if (!ov.IsEmpty)
+                merged = SceneOverrides.ApplyToDocument(world, merged, ov, staleTargets, "overrides");
+        }
+
+        MergeVariantExtras(world, merged, doc);
+        merged.Remove("base");
+        merged.Remove("overrides");
+        return new ResolvedSceneDocument(SceneResolveStatus.Ready, merged);
+    }
+
+    private static void MergeVariantExtras(World world, JsonObject merged, JsonObject variantDoc)
+    {
+        var cov = WorldHasher.GetCoverage(world.Registry);
+
+        // Merge top-level variant entities on top of base entities (can parent under base entity IDs).
+        if (variantDoc["entities"] is JsonArray varEnts && varEnts.Count > 0)
+        {
+            var varCompVersions = ValueCodec.ValidateComponentVersions(variantDoc["components"], "components", cov.Components);
+            var outComps = merged["components"] as JsonObject ?? new JsonObject();
+            var outEnts = merged["entities"] as JsonArray ?? new JsonArray();
+
+            var existingIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in outEnts)
+            {
+                if (item is JsonObject eo && JsonSchemaValidator.TryGetString(eo["id"], out var eid))
+                    existingIds.Add(eid);
+            }
+
+            for (var i = 0; i < varEnts.Count; i++)
+            {
+                if (varEnts[i] is not JsonObject eo)
+                    throw new SceneError($"entities[{i}]", "must be an object");
+                if (!JsonSchemaValidator.TryGetString(eo["id"], out var id) ||
+                    !(ValueCodec.IsValidSceneId(id) || ValueCodec.TempSceneIdRegex().IsMatch(id)))
+                {
+                    throw new SceneError($"entities[{i}].id", "must be a Scene Id of [A-Za-z0-9_.:/-] or ~<n>");
+                }
+                if (!existingIds.Add(id))
+                    throw new SceneError($"entities[{i}].id", $"repeats \"{id}\" from base Scene");
+
+                var rawComps = eo["components"] as JsonObject ?? new JsonObject();
+                var migComps = new JsonObject();
+                foreach (var (cid, rawVal) in rawComps)
+                {
+                    if (!varCompVersions.TryGetValue(cid, out var info))
+                        throw new SceneError($"entities[{i}].components.{cid}", "is not in the components table");
+                    var (c, ver) = info;
+                    migComps[cid] = ValueCodec.Migrate(ver, c.Version, c.Migrations, rawVal);
+                    outComps[cid] = c.Version;
+                }
+                outEnts.Add((JsonNode?)new JsonObject
+                {
+                    ["id"] = id,
+                    ["components"] = migComps,
+                });
+            }
+
+            merged["components"] = outComps;
+            merged["entities"] = outEnts;
+        }
+
+        // Merge top-level variant resources on top of base resources.
+        if (variantDoc["resources"] is JsonObject varRes && varRes.Count > 0)
+        {
+            var baseResVersions = ValueCodec.ValidateResourceVersions(merged["resourceVersions"], "resourceVersions", cov.Resources);
+            var varResVersions = ValueCodec.ValidateResourceVersions(variantDoc["resourceVersions"], "resourceVersions", cov.Resources);
+            var outResVers = new JsonObject();
+            var outRes = new JsonObject();
+
+            if (merged["resources"] is JsonObject baseRes)
+            {
+                foreach (var (rid, rVal) in baseRes)
+                {
+                    if (!baseResVersions.TryGetValue(rid, out var info))
+                        throw new SceneError($"resources.{rid}", "is not in the resourceVersions table");
+                    var (r, ver) = info;
+                    outRes[rid] = ValueCodec.Migrate(ver, r.Version, r.Migrations, rVal);
+                    outResVers[rid] = r.Version;
+                }
+            }
+
+            foreach (var (rid, rVal) in varRes)
+            {
+                if (!varResVersions.TryGetValue(rid, out var info))
+                    throw new SceneError($"resources.{rid}", "is not in the resourceVersions table");
+                var (r, ver) = info;
+                var migrated = ValueCodec.Migrate(ver, r.Version, r.Migrations, rVal);
+                if (!r.IsObject && outRes.TryGetPropertyValue(rid, out var existingRes) && existingRes is JsonObject)
+                    outRes[rid] = SceneOverrides.MergePatchWithIndexedArrays(existingRes, migrated);
+                else
+                    outRes[rid] = migrated;
+                outResVers[rid] = r.Version;
+            }
+
+            merged["resourceVersions"] = outResVers;
+            merged["resources"] = outRes;
+        }
+    }
+
     public static IReadOnlyList<Entity> LoadScene(
         World world,
         SceneDocument scene,
@@ -540,6 +920,14 @@ public static class SceneCodec
     {
         ArgumentNullException.ThrowIfNull(world);
         ArgumentNullException.ThrowIfNull(scene);
+
+        if (scene.ContainsKey("base") || scene.ContainsKey("overrides"))
+        {
+            var resolved = ResolveSceneDocument(world, scene, selfHandle: null);
+            if (resolved.Status == SceneResolveStatus.NotReady)
+                throw new SceneError("base", resolved.Reason ?? "base Scene is still loading");
+            scene = resolved.Document!;
+        }
 
         if (!JsonSchemaValidator.TryGetString(scene["format"], out var fmt) || fmt != SceneDocument.CurrentFormat)
             throw new SceneError("format", $"must be \"{SceneDocument.CurrentFormat}\"");
@@ -630,6 +1018,12 @@ public static class SceneCodec
                 if (c.IsObject)
                 {
                     var objVal = c.Serializer!.Load(migrated);
+                    if (ReferenceEquals(c, SceneComponents.SceneOverrides) && objVal is SceneOverrideSet ov)
+                    {
+                        ov = SceneOverrides.Canonicalize(world, ov, path);
+                        if (ov.IsEmpty) continue;
+                        objVal = ov;
+                    }
                     now.Add((c, migrated, null, objVal));
                 }
                 else
@@ -733,6 +1127,7 @@ public static class SceneCodec
 
         if (mode == SceneLoadMode.Replace)
         {
+            SceneInstanceLedger.For(world).Clear();
             var doomed = new List<Entity>();
             foreach (var arch in world.Archetypes)
             {
@@ -775,6 +1170,23 @@ public static class SceneCodec
             }
         }
 
+        if (under.HasValue)
+        {
+            var ledger = SceneInstanceLedger.For(world);
+            var rootOwner = under.Value;
+            var relPrefix = string.Empty;
+            if (SceneInstanceLedger.TryGet(world, under.Value, out var ownerRec))
+            {
+                rootOwner = ownerRec.RootOwner;
+                relPrefix = ownerRec.RelativePath + "/";
+            }
+            for (var i = 0; i < eArr.Count; i++)
+            {
+                var localId = entityIds[i];
+                ledger.Set(spawned[i], new SceneMemberRecord(under.Value, rootOwner, relPrefix + localId, localId));
+            }
+        }
+
         foreach (var (r, decoded, objVal) in resPlans)
         {
             if (r.IsObject) world.InsertObjectResource(r, objVal);
@@ -805,7 +1217,13 @@ public static class SceneCodec
 
         var compVers = TableOf(saved.Select(c => (c.Id, new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = c.Version })));
         var resVers = TableOf(cov.Resources.Select(r => (r.Id, new JsonObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = r.Version })));
-        var compVals = TableOf(saved.Select(c => (c.Id, ValueCodec.SceneValueSchema(c.Schema, c.IsObject, inline))));
+        var baseCompVals = TableOf(saved.Select(c => (c.Id, ValueCodec.SceneValueSchema(c.Schema, c.IsObject, inline))));
+        var overridesSchema = SceneOverrides.JsonSchema(compVers, baseCompVals);
+        var compVals = TableOf(saved.Select(c => (
+            c.Id,
+            ReferenceEquals(c, SceneComponents.SceneOverrides)
+                ? (JsonObject)overridesSchema.DeepClone()
+                : ValueCodec.SceneValueSchema(c.Schema, c.IsObject, inline))));
         var resVals = TableOf(cov.Resources.Select(r => (r.Id, ValueCodec.SceneValueSchema(r.Schema, r.IsObject, inline))));
 
         return new JsonObject
@@ -813,13 +1231,15 @@ public static class SceneCodec
             ["$schema"] = "https://json-schema.org/draft/2020-12/schema",
             ["title"] = SceneDocument.CurrentFormat,
             ["type"] = "object",
-            ["required"] = JsonUtil.StringArray(["format", "components", "entities"]),
+            ["required"] = JsonUtil.StringArray(["format"]),
             ["properties"] = new JsonObject
             {
                 ["format"] = new JsonObject { ["const"] = SceneDocument.CurrentFormat },
+                ["base"] = new JsonObject { ["type"] = "string", ["pattern"] = @"^icicle\.scene:.+$" },
                 ["components"] = compVers,
                 ["resourceVersions"] = resVers,
                 ["resources"] = resVals,
+                ["overrides"] = overridesSchema,
                 ["entities"] = new JsonObject
                 {
                     ["type"] = "array",

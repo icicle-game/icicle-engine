@@ -245,6 +245,27 @@ public static class ComponentSnippet
                 }
             }
 
+            // Validate derived SceneInstance targets before writing.
+            var derivedMembers = new SceneMemberRecord?[targets.Count];
+            for (var t = 0; t < targets.Count; t++)
+            {
+                var target = targets[t];
+                if (!ValueCodec.IsInsideSceneInstance(world, target)) continue;
+                if (!SceneInstanceLedger.TryGet(world, target, out var member) ||
+                    !SceneOverrides.IsValidRelativePath(member.RelativePath))
+                {
+                    throw IcicleError.InvalidParams(
+                        $"entities[{t}]",
+                        $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
+                }
+                foreach (var (c, _) in prepared)
+                {
+                    if (SceneOverrides.IsForbiddenComponent(c))
+                        throw new IcicleError(IcicleErrorCodes.Forbidden, $"Cannot paste \"{c.Id}\" onto Entity {target} inside a Scene Instance subtree.", path: $"entities[{t}]");
+                }
+                derivedMembers[t] = member;
+            }
+
             var toRoot = hasChildOf && (!childOfParent.HasValue || childOfParent.Value.IsNone);
 
             // Commit asset handles and write full component values (clearing omitted fields to defaults).
@@ -276,6 +297,7 @@ public static class ComponentSnippet
                     inverse.Add((JsonNode?)new JsonObject { ["op"] = "insert", ["entity"] = ValueCodec.EncodeEntityId(target), ["components"] = present, ["restore"] = true });
             }
 
+            var pastedComps = prepared.Select(static x => x.Comp).ToArray();
             for (var t = 0; t < targets.Count; t++)
             {
                 var target = targets[t];
@@ -285,6 +307,10 @@ public static class ComponentSnippet
                     world.Insert(target, c, c.IsObject ? vals[t] : vals[0]);
                 }
                 if (toRoot) world.Remove(target, CoreComponents.ChildOf);
+                if (derivedMembers[t] is { } member)
+                {
+                    SceneOverrides.RecordDerivedComponentOverrides(world, member, target, pastedComps, $"entities[{t}]");
+                }
             }
 
             return new PastedSnippet(ids, unresolved, inverse);
