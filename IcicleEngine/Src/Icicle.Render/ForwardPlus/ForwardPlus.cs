@@ -27,6 +27,7 @@ public sealed class ForwardPlusRenderer : IDisposable
             "icicle.ssao",
             "icicle.sky",
             "icicle.motion_vectors",
+            "icicle.transparent",
             "icicle.upscale",
             "icicle.tonemap",
             "icicle.view_mode",
@@ -199,7 +200,8 @@ import icicle_forward_plus::view_mode::neutral_lit;
                     Shadow: "icicle.shadow",
                     Raster: "icicle.prepass",
                     Shade: "icicle.opaque",
-                    Outline: "icicle.outline"),
+                    Outline: "icicle.outline",
+                    Transparent: "icicle.transparent"),
                 Libraries = static models => [BuildLibrary(models)],
                 Raster = new OpaqueRasterSpec(
                     "icicle_forward_plus::prepass",
@@ -295,6 +297,7 @@ import icicle_forward_plus::view_mode::neutral_lit;
             opaque,
             wireframe,
             _opaqueGeometry.OutlineFeature,
+            _opaqueGeometry.TransparentFeature,
         ];
     }
 

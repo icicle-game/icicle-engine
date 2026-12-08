@@ -388,6 +388,83 @@ struct Outline {
 }
 """;
 
+    private const string TransparentImportsWesl = """
+import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, sun_shadow, Varyings};
+import icicle_draw::lightmap::apply_instance_lightmap;
+import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
+import icicle_geometry::{cluster_lod, page_is_resident, no_page_base};
+import icicle_instance_pool::instance_deformed;
+import icicle_material_table::header;
+import icicle::shading::{SurfaceInput, LightSample, light_directional};
+import icicle::gi::{set_hemisphere, set_gi_context, set_env, lightmap_has_direct};
+""";
+
+    private const string TransparentBodyWesl = Shade + """
+
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  let entry = visible[first_visible() + i];
+  let inst = instances[entry.x];
+  if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
+    let local_page = cluster_lod(entry.y).packed_pages & 0xffffu;
+    if (!page_is_resident(inst.page_base + local_page)) {
+      var empty: Varyings;
+      return empty;
+    }
+  }
+  return vertex(v, i, view.clip_from_world);
+}
+
+fn shade_transparent(in: Varyings, front: bool) -> vec4f {
+  let input = surface_input(in, front);
+  let h = header(in.material);
+  let s = model::surface(params::load(h.params), input);
+  let v = normalize(view.camera.xyz - in.world);
+  let mode = view.mode.x;
+  var c: vec4f;
+  if (mode == mode_unlit) {
+    set_hemisphere(vec3f(1.0), vec3f(1.0));
+    c = model::resolve(s, model::indirect(s, v), v);
+  } else if (mode == mode_lighting) {
+    let lit = neutral_lit(
+      input,
+      v,
+      view.sky.rgb,
+      view.ground.rgb,
+      view.sun_direction.xyz,
+      view.sun_color.rgb,
+      sun_shadow(input.position, input.normal),
+    );
+    let a = saturate(model::resolve(s, vec3f(0.0), v).a);
+    return vec4f(max(lit * a, vec3f(0.0)), select(a, 0.0, h.additive));
+  } else {
+    c = model::resolve(s, shade(s, input, v), v);
+  }
+  let a = saturate(c.a);
+  let rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
+  return vec4f(max(rgb, vec3f(0.0)), select(a, 0.0, h.additive));
+}
+
+struct TransparentReactiveOut {
+  @location(0) color: vec4f,
+  @location(1) reactive: vec4f,
+}
+
+@fragment fn fs(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let c = shade_transparent(in, front);
+  if (all(c == vec4f(0.0))) { discard; }
+  return c;
+}
+
+@fragment fn fs_reactive(in: Varyings, @builtin(front_facing) front: bool) -> TransparentReactiveOut {
+  let c = shade_transparent(in, front);
+  if (all(c == vec4f(0.0))) { discard; }
+  let h = header(in.material);
+  let luma = dot(max(c.rgb, vec3f(0.0)), vec3f(0.2126, 0.7152, 0.0722));
+  let reactive = select(saturate(c.a * 0.9 + min(luma, 1.0) * 0.6), 1.0, h.reactive);
+  return TransparentReactiveOut(c, vec4f(reactive, 0.0, 0.0, 1.0));
+}
+""";
+
     public static ShaderLibrary BuildLibrary(IEnumerable<ShadingModelDefinition> models)
     {
         var modules = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -402,6 +479,8 @@ struct Outline {
             modules[$"./shadow/{id}.wesl"] = ModelEntry(model, ShadowEntryWesl);
             if (model.HasFunction("outline_extent") && model.HasFunction("outline_color"))
                 modules[$"./outline/{id}.wesl"] = ModelEntry(model, OutlineEntryWesl);
+            var premul = string.Equals(model.Id, BuiltInShadingModels.Pbr.Id, StringComparison.Ordinal) ? "true" : "false";
+            modules[$"./transparent/{id}.wesl"] = ModelEntry(model, $"{TransparentImportsWesl}const model_resolve_premultiplied = {premul};\n{TransparentBodyWesl}");
         }
         return ShaderLibrary.GetOrAdd("icicle_draw", modules);
     }

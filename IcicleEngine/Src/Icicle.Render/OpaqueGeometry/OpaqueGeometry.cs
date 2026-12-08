@@ -28,7 +28,13 @@ public sealed record OpaqueGeometryOptions
     public IPageFeedbackSink? FeedbackSink { get; init; }
 }
 
-public sealed record OpaquePathFeatures(string Cull, string Shadow, string Raster, string Shade, string Outline);
+public sealed record OpaquePathFeatures(
+    string Cull,
+    string Shadow,
+    string Raster,
+    string Shade,
+    string Outline,
+    string Transparent);
 
 public sealed record OpaqueRasterSpec(
     string Entries,
@@ -71,10 +77,33 @@ public sealed class OpaqueGeometry : IDisposable
     public static readonly MaterialPass ShadowPass = new() { Id = "icicle.shadow", PositionOnly = true };
     public static readonly MaterialPass OpaquePass = new() { Id = "icicle.opaque" };
     public static readonly MaterialPass OutlinePass = new() { Id = "icicle.outline", Requires = ["outline_extent", "outline_color"] };
+    public static readonly MaterialPass TransparentPass = new() { Id = "icicle.transparent", AlphaModes = AlphaModeMask.Blend };
 
-    public static readonly IReadOnlyList<MaterialPass> MaterialPasses = [PrepassPass, ShadowPass, OpaquePass, OutlinePass];
+    public static readonly IReadOnlyList<MaterialPass> MaterialPasses = [PrepassPass, ShadowPass, OpaquePass, OutlinePass, TransparentPass];
 
     private const int OffsetAlignment = 256;
+    private const int TransparentPassIndex = 4;
+
+    private static readonly GpuBlendState PremulBlend = new()
+    {
+        Color = new GpuBlendComponent(GpuBlendOperation.Add, GpuBlendFactor.One, GpuBlendFactor.OneMinusSrcAlpha),
+        Alpha = new GpuBlendComponent(GpuBlendOperation.Add, GpuBlendFactor.One, GpuBlendFactor.OneMinusSrcAlpha),
+    };
+
+    private static readonly GpuBlendState AdditiveBlend = new()
+    {
+        Color = new GpuBlendComponent(GpuBlendOperation.Add, GpuBlendFactor.One, GpuBlendFactor.One),
+        Alpha = new GpuBlendComponent(GpuBlendOperation.Add, GpuBlendFactor.Zero, GpuBlendFactor.One),
+    };
+
+    private static readonly GpuBlendState ReactiveMaxBlend = new()
+    {
+        Color = new GpuBlendComponent(GpuBlendOperation.Max, GpuBlendFactor.One, GpuBlendFactor.One),
+        Alpha = new GpuBlendComponent(GpuBlendOperation.Max, GpuBlendFactor.One, GpuBlendFactor.One),
+    };
+
+    private readonly record struct SortedTransparent(int Slot, int Bucket, uint FirstCluster, uint ClusterCount, float ViewZ);
+    private readonly record struct TransparentRun(CachedPipeline<IGpuRenderPipeline> Pipe, string BucketKey, uint FirstEntry, uint ClusterCount);
 
     private sealed class SharedLights(GrowableBuffer buf, byte[]? lastRef)
     {
@@ -108,8 +137,12 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly Dictionary<string, BucketDraw> _drawn;
     private readonly Dictionary<string, CachedPipeline<IGpuRenderPipeline>> _pipelines = new(StringComparer.Ordinal);
     private readonly GrowableBuffer _bases;
+    private readonly IGpuBuffer? _zeroBucket;
     private readonly SharedLights _sharedLights;
     private readonly EnvMapCache _envCache;
+    private readonly List<(int Slot, int Bucket)> _transparentSlots = [];
+    private readonly List<SortedTransparent> _sortedTransparent = [];
+    private readonly List<TransparentRun> _transparentRuns = [];
     private ShaderSource? _errorColor;
     private int[] _drawOrder = [];
     private int[] _cachedCapacities = [];
@@ -126,6 +159,7 @@ public sealed class OpaqueGeometry : IDisposable
     public IViewFeature ShadowFeature { get; }
     public IViewFeature RasterFeature { get; }
     public IViewFeature OutlineFeature { get; }
+    public IViewFeature TransparentFeature { get; }
 
     public static (uint Width, uint Height) ViewSizeOf(CameraView view) =>
         view.RenderSize ?? ((uint)view.Viewport.Width, (uint)view.Viewport.Height);
@@ -214,10 +248,20 @@ public sealed class OpaqueGeometry : IDisposable
             [ShadowPass.Id] = new("icicle_draw::shadow", [], null),
             [OpaquePass.Id] = new(path.OpaqueEntries, [GpuTextureFormat.Rgba16Float], null),
             [OutlinePass.Id] = new("icicle_draw::outline", [GpuTextureFormat.Rgba16Float, GpuTextureFormat.R32Uint], null),
+            [TransparentPass.Id] = new("icicle_draw::transparent", [GpuTextureFormat.Rgba16Float], null),
         };
 
         _bases = new GrowableBuffer(_session, $"{path.Name}.bases", GpuBufferUsage.Uniform | GpuBufferUsage.Storage | GpuBufferUsage.CopyDst);
         _bases.Grow(2 * OffsetAlignment);
+        if (tier == CapabilityTier.T0)
+        {
+            _zeroBucket = _session.CreateBuffer(new GpuBufferDescriptor
+            {
+                Label = $"{path.Name}.zeroBucket",
+                Size = 16,
+                Usage = GpuBufferUsage.Uniform,
+            });
+        }
 
         _sharedLights = SharedLightsBySession.GetValue(_session, static s =>
         {
@@ -260,6 +304,12 @@ public sealed class OpaqueGeometry : IDisposable
             after: [path.Features.Shade],
             before: ["icicle.tonemap"],
             setup: SetupOutline);
+
+        TransparentFeature = new DelegateViewFeature(
+            path.Features.Transparent,
+            after: [path.Features.Shade, path.Features.Outline, "icicle.ssao", "icicle.sky", "icicle.motion_vectors"],
+            before: ["icicle.particles.render", "icicle.upscale", "icicle.tonemap"],
+            setup: SetupTransparent);
     }
 
     public ViewMode GetViewMode(string viewId) => _views.ModeOf(viewId);
@@ -290,23 +340,39 @@ public sealed class OpaqueGeometry : IDisposable
     }
 
     private static bool IsShaded(string passId) =>
-        passId == OpaquePass.Id || passId == OutlinePass.Id;
+        passId == OpaquePass.Id || passId == OutlinePass.Id || passId == TransparentPass.Id;
 
     private static string ShortPassName(string featureId) =>
         featureId.StartsWith("icicle.", StringComparison.Ordinal) ? featureId[7..] : featureId;
 
-    private CachedPipeline<IGpuRenderPipeline>? PipelineOf(DrawBucketSpec spec)
+    private CachedPipeline<IGpuRenderPipeline>? PipelineOf(DrawBucketSpec spec, bool withReactive = false)
     {
         if (!_drawn.TryGetValue(spec.PassId, out var bd) || bd.Entries is null) return null;
-        var key = $"{_path.KeyPrefix}{spec.Key}";
+        var isTransparent = spec.PassId == TransparentPass.Id;
+        var reactive = isTransparent && withReactive;
+        var key = reactive ? $"{_path.KeyPrefix}{spec.Key}/reactive" : $"{_path.KeyPrefix}{spec.Key}";
         if (_pipelines.TryGetValue(key, out var cached)) return cached;
 
         var isOpaque = spec.PassId == OpaquePass.Id;
         var isOutline = spec.PassId == OutlinePass.Id;
         if (isOpaque) _errorColor ??= LinkModel(bd.Entries, BuiltInShadingModels.PositionOnly.Id);
 
-        var targets = new GpuColorTargetState[bd.Formats.Length];
-        for (var i = 0; i < bd.Formats.Length; i++) targets[i] = new GpuColorTargetState { Format = bd.Formats[i] };
+        GpuColorTargetState[] targets;
+        if (isTransparent)
+        {
+            var colorBlend = spec.Additive ? AdditiveBlend : PremulBlend;
+            targets = reactive
+                ? [
+                    new GpuColorTargetState { Format = GpuTextureFormat.Rgba16Float, Blend = colorBlend },
+                    new GpuColorTargetState { Format = GpuTextureFormat.R8Unorm, Blend = ReactiveMaxBlend },
+                ]
+                : [new GpuColorTargetState { Format = GpuTextureFormat.Rgba16Float, Blend = colorBlend }];
+        }
+        else
+        {
+            targets = new GpuColorTargetState[bd.Formats.Length];
+            for (var i = 0; i < bd.Formats.Length; i++) targets[i] = new GpuColorTargetState { Format = bd.Formats[i] };
+        }
 
         cached = _session.Pipelines.Render(
             $"{key}/{_session.Tier}",
@@ -319,6 +385,7 @@ public sealed class OpaqueGeometry : IDisposable
                         foreach (var (k, v) in bd.Conditions) cond[k] = v;
                     }
                     cond["icicle_alpha_mask"] = spec.AlphaMode == AlphaMode.Mask;
+                    if (isTransparent) cond["icicle_alpha_blend"] = spec.AlphaMode == AlphaMode.Blend;
                     return LinkModel(bd.Entries, spec.ModelId, spec.Switches, cond);
                 },
                 new RenderPipelineState
@@ -326,7 +393,7 @@ public sealed class OpaqueGeometry : IDisposable
                     Label = key,
                     Layout = IsShaded(spec.PassId) ? _shadedLayout : RasterLayout,
                     Vertex = new VertexStageState { EntryPoint = "vs" },
-                    Fragment = new FragmentStageState { EntryPoint = "fs", Targets = targets },
+                    Fragment = new FragmentStageState { EntryPoint = reactive ? "fs_reactive" : "fs", Targets = targets },
                     Primitive = new GpuPrimitiveState
                     {
                         CullMode = isOutline ? GpuCullMode.Front : spec.DoubleSided ? GpuCullMode.None : GpuCullMode.Back,
@@ -334,10 +401,10 @@ public sealed class OpaqueGeometry : IDisposable
                     DepthStencil = new GpuDepthStencilState
                     {
                         Format = GpuTextureFormat.Depth32Float,
-                        DepthWriteEnabled = !isOpaque,
+                        DepthWriteEnabled = !(isOpaque || isTransparent),
                         DepthCompare = isOpaque
                             ? GpuCompareFunction.Equal
-                            : isOutline
+                            : isOutline || isTransparent
                                 ? GpuCompareFunction.GreaterEqual
                                 : GpuCompareFunction.Greater,
                     },
@@ -359,15 +426,33 @@ public sealed class OpaqueGeometry : IDisposable
                 drawnMask |= 1u << p;
         }
         var room = new int[Materials.DrawBuckets.Count];
+        var hasTransparent = false;
         _instances.ForEachMaterialClusters((slot, clusters) =>
         {
             for (var p = 0; p < MaterialPasses.Count; p++)
             {
                 if (((drawnMask >> p) & 1u) == 0u) continue;
                 if (Materials.DrawBucketOf(slot, p) is int b)
+                {
                     room[b] += clusters;
+                    if (p == TransparentPassIndex && clusters > 0) hasTransparent = true;
+                }
             }
         });
+        _transparentSlots.Clear();
+        if (hasTransparent)
+        {
+            var words = _instances.Words;
+            var slotCount = _instances.Length;
+            for (var s = 0; s < slotCount; s++)
+            {
+                var at = s * InstancePool.RecordWords;
+                if (words[at + 17] == 0u) continue;
+                var mat = (int)words[at + 18];
+                if (Materials.DrawBucketOf(mat, TransparentPassIndex) is int b)
+                    _transparentSlots.Add((s, b));
+            }
+        }
         _cachedCapacities = room;
         _cachedInstancesVersion = _instances.ClustersVersion;
         _cachedMaterialsVersion = Materials.BucketsVersion;
@@ -415,7 +500,8 @@ public sealed class OpaqueGeometry : IDisposable
         for (var b = 0; b < count; b++)
         {
             words[stride * b] = total;
-            total += (uint)room[b];
+            if (specs[b].PassId != TransparentPass.Id)
+                total += (uint)room[b];
         }
         for (var b = 0; b < count; b++)
         {
@@ -754,6 +840,195 @@ public sealed class OpaqueGeometry : IDisposable
             ]);
     }
 
+    private void SetupTransparent(IGraphBuilder graph, ViewContext context)
+    {
+        Capacities();
+        if (_transparentSlots.Count == 0) return;
+
+        var viewMode = GetViewMode(context.Id);
+        if (viewMode is not (ViewMode.Lit or ViewMode.Unlit or ViewMode.Lighting or ViewMode.LitWireframe or ViewMode.ReactiveMask))
+            return;
+
+        if (graph.TryPublished<GraphTexture>(PublishedResources.SceneColor) is not { } sceneColor ||
+            graph.TryPublished<GraphTexture>(PublishedResources.SceneDepth) is not { } sceneDepth)
+            return;
+
+        float[] planes;
+        float[] vfw;
+        if (_culled.TryGetValue(context, out var culled))
+        {
+            planes = culled.Frame.CameraPlanes;
+            vfw = culled.Frame.ViewFromWorld;
+        }
+        else
+        {
+            var matrices = MatricesOf(CameraView.FromContext(context));
+            planes = matrices.CameraPlanes;
+            vfw = matrices.ViewFromWorld;
+        }
+
+        var words = _instances.Words;
+        var f32 = MemoryMarshal.Cast<uint, float>(words);
+        _sortedTransparent.Clear();
+        var totalClusters = 0u;
+
+        // shortcut: translucent meshes emit LOD-0 leaf clusters directly; coarse streamed fallback can be added if translucent VG streaming is needed.
+        for (var i = 0; i < _transparentSlots.Count; i++)
+        {
+            var (slot, bucket) = _transparentSlots[i];
+            var at = slot * InstancePool.RecordWords;
+            var rawClusters = words[at + 17];
+            if (rawClusters == 0u) continue;
+            var leafClusters = words[at + 23];
+            var clusterCount = leafClusters > 0u ? leafClusters : rawClusters;
+            var firstCluster = words[at + 16];
+            var isDeformed = (words[at + 19] & InstancePool.FlagDeformed) != 0u;
+
+            var bx = f32[at + 12];
+            var by = f32[at + 13];
+            var bz = f32[at + 14];
+            var wx = f32[at] * bx + f32[at + 1] * by + f32[at + 2] * bz + f32[at + 3];
+            var wy = f32[at + 4] * bx + f32[at + 5] * by + f32[at + 6] * bz + f32[at + 7];
+            var wz = f32[at + 8] * bx + f32[at + 9] * by + f32[at + 10] * bz + f32[at + 11];
+
+            if (!isDeformed)
+            {
+                var sx2 = f32[at] * f32[at] + f32[at + 4] * f32[at + 4] + f32[at + 8] * f32[at + 8];
+                var sy2 = f32[at + 1] * f32[at + 1] + f32[at + 5] * f32[at + 5] + f32[at + 9] * f32[at + 9];
+                var sz2 = f32[at + 2] * f32[at + 2] + f32[at + 6] * f32[at + 6] + f32[at + 10] * f32[at + 10];
+                var radius = f32[at + 15] * MathF.Sqrt(MathF.Max(sx2, MathF.Max(sy2, sz2)));
+                if (radius > 0f)
+                {
+                    var inside = true;
+                    for (var k = 0; k < 6; k++)
+                    {
+                        var p = 4 * k;
+                        if (planes[p] * wx + planes[p + 1] * wy + planes[p + 2] * wz + planes[p + 3] < -radius)
+                        {
+                            inside = false;
+                            break;
+                        }
+                    }
+                    if (!inside) continue;
+                }
+            }
+
+            var viewZ = vfw[2] * wx + vfw[6] * wy + vfw[10] * wz + vfw[14];
+            if (float.IsNaN(viewZ)) viewZ = 0f;
+            _sortedTransparent.Add(new SortedTransparent(slot, bucket, firstCluster, clusterCount, viewZ));
+            totalClusters += clusterCount;
+        }
+
+        if (_sortedTransparent.Count == 0 || totalClusters == 0u) return;
+
+        _sortedTransparent.Sort(static (a, b) =>
+        {
+            var cmp = a.ViewZ.CompareTo(b.ViewZ);
+            return cmp != 0 ? cmp : a.Slot.CompareTo(b.Slot);
+        });
+
+        var reactiveMask = graph.TryPublished<GraphTexture>(PublishedResources.ReactiveMask);
+        var withReactive = reactiveMask is not null;
+        var specs = Materials.DrawBucketSpecs;
+
+        var entries = new uint[checked((int)totalClusters * 2)];
+        _transparentRuns.Clear();
+        var cursor = 0u;
+        for (var i = 0; i < _sortedTransparent.Count; i++)
+        {
+            var item = _sortedTransparent[i];
+            var spec = specs[item.Bucket];
+            var pipe = PipelineOf(spec, withReactive);
+            if (pipe is null) continue;
+
+            var firstEntry = cursor;
+            for (var c = 0u; c < item.ClusterCount; c++)
+            {
+                var o = (int)cursor * 2;
+                entries[o] = (uint)item.Slot;
+                entries[o + 1] = item.FirstCluster + c;
+                cursor++;
+            }
+
+            if (_transparentRuns.Count > 0 && ReferenceEquals(_transparentRuns[^1].Pipe, pipe))
+            {
+                var prev = _transparentRuns[^1];
+                _transparentRuns[^1] = prev with { ClusterCount = prev.ClusterCount + item.ClusterCount };
+            }
+            else
+            {
+                _transparentRuns.Add(new TransparentRun(pipe, spec.Key, firstEntry, item.ClusterCount));
+            }
+        }
+        if (cursor == 0u || _transparentRuns.Count == 0) return;
+
+        var runs = _transparentRuns.ToArray();
+        var passName = ShortPassName(_path.Features.Transparent);
+        var viewBuf = graph.Published<GraphBuffer>(PublishedResources.View);
+        var geomBuf = graph.Published<GraphBuffer>(PublishedResources.GeometryPool);
+        var instBuf = graph.Published<GraphBuffer>(PublishedResources.InstancePool);
+        var matBuf = graph.Published<GraphBuffer>(PublishedResources.Materials);
+        var transVisBuf = graph.UploadBuffer("icicle.transparentVisible", entries.AsSpan(0, (int)cursor * 2));
+        GraphBuffer? zeroBuf = _zeroBucket is not null ? graph.ImportBuffer($"{passName}.zeroBucket", _zeroBucket) : null;
+        var shading = ShadingOf(graph, context, TransparentPass);
+
+        var reads = new List<GraphAccess>
+        {
+            GraphAccess.Read(viewBuf, GraphBufferUsage.Uniform),
+            GraphAccess.Read(geomBuf, GraphBufferUsage.Storage),
+            GraphAccess.Read(instBuf, GraphBufferUsage.Storage),
+            GraphAccess.Read(matBuf, GraphBufferUsage.Storage),
+            GraphAccess.Read(transVisBuf, GraphBufferUsage.Storage),
+        };
+        if (zeroBuf is { } zb) reads.Add(GraphAccess.Read(zb, GraphBufferUsage.Uniform));
+        reads.AddRange(shading.Reads);
+
+        var device = _session.Device;
+        graph.RasterPass(
+            passName,
+            new RasterPassDeclaration
+            {
+                Color = reactiveMask is { } rm ? [sceneColor, rm] : [sceneColor],
+                Depth = sceneDepth,
+                DepthReadOnly = true,
+                Reads = reads,
+            },
+            (enc, r) =>
+            {
+                var bgEntries = new List<GpuBindGroupEntry>
+                {
+                    GpuBindGroupEntry.FromBuffer(0, r.Buffer(viewBuf)),
+                    GpuBindGroupEntry.FromBuffer(1, r.Buffer(geomBuf)),
+                    GpuBindGroupEntry.FromBuffer(2, r.Buffer(instBuf)),
+                    GpuBindGroupEntry.FromBuffer(3, r.Buffer(matBuf)),
+                    GpuBindGroupEntry.FromBuffer(4, r.Buffer(transVisBuf)),
+                };
+                if (zeroBuf is { } zb2)
+                    bgEntries.Add(GpuBindGroupEntry.FromBuffer(5, r.Buffer(zb2), 0, 16));
+                var group0 = r.TrackTransient(device.CreateBindGroup(new GpuBindGroupDescriptor { Layout = _drawLayout, Entries = bgEntries }));
+                if (zeroBuf is not null)
+                {
+                    Span<uint> dynOff = [0u];
+                    enc.SetBindGroup(0, group0, dynOff);
+                }
+                else
+                {
+                    enc.SetBindGroup(0, group0);
+                }
+                shading.Bind(enc, r);
+
+                for (var i = 0; i < runs.Length; i++)
+                {
+                    var run = runs[i];
+                    var pipe = run.Pipe.Pipeline;
+                    if (pipe is null) continue;
+                    r.DrawBucket(run.BucketKey);
+                    enc.SetPipeline(pipe);
+                    enc.Draw(ClusterCuller.VerticesPerCluster, run.ClusterCount, 0, run.FirstEntry);
+                }
+            });
+    }
+
     public DrawBucketState[] GetDrawBuckets()
     {
         var room = Capacities();
@@ -781,6 +1056,11 @@ public sealed class OpaqueGeometry : IDisposable
     {
         _culler.Dispose();
         _bases.Dispose();
+        if (_zeroBucket is not null)
+        {
+            _zeroBucket.Destroy();
+            _zeroBucket.Dispose();
+        }
         _sunShadow.Dispose();
         _drawLayout.Dispose();
         RasterLayout.Dispose();

@@ -521,8 +521,20 @@ fn streamed_cut(
     if (!page_is_resident(self_page)) { return; }
   }
   let mat_h = header(inst.material);
+  let pb = draw_bucket(inst.material, cull.passes.x);
+  let ob = select(no_draw_bucket, draw_bucket(inst.material, cull.passes.w), cull.passes.w != 0xffffffffu);
+  let shb = select(no_draw_bucket, draw_bucket(inst.material, cull.passes.y), cull.passes.y != 0xffffffffu);
+  var has_secondary = false;
+  for (var p = 0u; p < cull.limits.w; p++) {
+    if (((cull.passes.z >> p) & 1u) != 0u && draw_bucket(inst.material, p) != no_draw_bucket) {
+      has_secondary = true;
+      break;
+    }
+  }
+  let has_view_draw = pb != no_draw_bucket || ob != no_draw_bucket || has_secondary;
+  if (!has_view_draw && shb == no_draw_bucket) { return; }
 
-  if ((mask & mask_view) != 0u) {
+  if ((mask & mask_view) != 0u && has_view_draw) {
     var on_cut = false;
     var missing_priority = 0u;
     if (is_streamed) {
@@ -563,10 +575,7 @@ fn streamed_cut(
             }
           }
         }
-        if (cull.passes.w != 0xffffffffu) {
-          let ob = draw_bucket(inst.material, cull.passes.w);
-          if (ob != no_draw_bucket) { append_bucket(ob, slot, c); }
-        }
+        if (ob != no_draw_bucket) { append_bucket(ob, slot, c); }
         let view_fwd = -vec3f(cull.view_from_world[0].z, cull.view_from_world[1].z, cull.view_from_world[2].z);
         let cone_culled = has_cluster_sphere && enable_cone && !mat_h.double_sided &&
           cone_backfacing(cb.cone, cb.sphere, w, cull.camera_pos.xyz, view_fwd, is_ortho);
@@ -599,7 +608,6 @@ fn streamed_cut(
             atomicAdd(&work[stat_pass1], 1u);
             let lvl = min(lod.packed_meta & 0xffu, 7u);
             atomicAdd(&work[stat_lod_base + lvl], 1u);
-            let pb = draw_bucket(inst.material, cull.passes.x);
             if (pb != no_draw_bucket) { append_bucket(pb, slot, c); }
             for (var p = 0u; p < cull.limits.w; p++) {
               if (((cull.passes.z >> p) & 1u) != 0u) {
@@ -613,28 +621,25 @@ fn streamed_cut(
     }
   }
 
-  if ((mask & mask_shadow) != 0u && cull.passes.y != 0xffffffffu) {
-    let shb = draw_bucket(inst.material, cull.passes.y);
-    if (shb != no_draw_bucket) {
-      var sh_cut = false;
-      if (is_streamed) {
-        sh_cut = streamed_cut(
-          lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
-          inst.page_base, child_local, w, scale,
-          cull.camera_pos.xyz, cull.lod_params.z, 0.0, true, cull.lod_params.w, enable_lod,
-        ).x != 0u;
-      } else {
-        sh_cut = is_deformed || !enable_lod || cluster_on_cut(
-          lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
-          w, scale, cull.camera_pos.xyz, cull.lod_params.z, 0.0, true, cull.lod_params.w,
-        );
-      }
-      if (sh_cut) {
-        let has_cluster_sphere = !is_deformed && cb.sphere.w > 0.0;
-        let ws = vec4f(vec4f(cb.sphere.xyz, 1.0) * w, cb.sphere.w * scale);
-        if (!has_cluster_sphere || sphere_inside(cull.shadow_planes, ws)) {
-          append_bucket(shb, slot, c);
-        }
+  if ((mask & mask_shadow) != 0u && shb != no_draw_bucket) {
+    var sh_cut = false;
+    if (is_streamed) {
+      sh_cut = streamed_cut(
+        lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
+        inst.page_base, child_local, w, scale,
+        cull.camera_pos.xyz, cull.lod_params.z, 0.0, true, cull.lod_params.w, enable_lod,
+      ).x != 0u;
+    } else {
+      sh_cut = is_deformed || !enable_lod || cluster_on_cut(
+        lod.lod_sphere, lod.parent_sphere, lod.lod_error, lod.parent_error, lod.packed_meta,
+        w, scale, cull.camera_pos.xyz, cull.lod_params.z, 0.0, true, cull.lod_params.w,
+      );
+    }
+    if (sh_cut) {
+      let has_cluster_sphere = !is_deformed && cb.sphere.w > 0.0;
+      let ws = vec4f(vec4f(cb.sphere.xyz, 1.0) * w, cb.sphere.w * scale);
+      if (!has_cluster_sphere || sphere_inside(cull.shadow_planes, ws)) {
+        append_bucket(shb, slot, c);
       }
     }
   }

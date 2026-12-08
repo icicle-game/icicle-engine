@@ -2,7 +2,17 @@ using Icicle.Core;
 
 namespace Icicle.Render.Materials;
 
-/// <summary>A Material Pass that draws materials partitioned by Draw Bucket (e.g. prepass, shadow, opaque, outline).</summary>
+[Flags]
+public enum AlphaModeMask
+{
+    Opaque = 1,
+    Mask = 2,
+    Blend = 4,
+    OpaqueAndMask = Opaque | Mask,
+    All = Opaque | Mask | Blend,
+}
+
+/// <summary>A Material Pass that draws materials partitioned by Draw Bucket (e.g. prepass, shadow, opaque, outline, transparent).</summary>
 public sealed record MaterialPass : IIdentified, IRegistrable
 {
     public static readonly RegistryKind<MaterialPass> RegistryKind = new("icicle.materialPass", [Verb.Add]);
@@ -10,6 +20,7 @@ public sealed record MaterialPass : IIdentified, IRegistrable
     public required string Id { get; init; }
     public IReadOnlyList<string>? Requires { get; init; }
     public bool PositionOnly { get; init; }
+    public AlphaModeMask AlphaModes { get; init; } = AlphaModeMask.OpaqueAndMask;
 
     public void Apply(IAppBuilder app) => app.Add(RegistryKind, this);
 }
@@ -22,11 +33,22 @@ public sealed record DrawBucketSpec(
     bool PositionOnly,
     IReadOnlyList<string> Switches,
     AlphaMode AlphaMode,
-    bool DoubleSided)
+    bool DoubleSided,
+    bool Additive = false)
 {
     /// <summary>Computes the Draw Bucket spec for (<paramref name="pass"/>, <paramref name="model"/>, <paramref name="material"/>), or null if excluded.</summary>
     public static DrawBucketSpec? Of(MaterialPass pass, ShadingModelDefinition model, MaterialData material)
     {
+        var alphaMode = material.RenderState.AlphaMode;
+        var alphaBit = alphaMode switch
+        {
+            AlphaMode.Opaque => AlphaModeMask.Opaque,
+            AlphaMode.Mask => AlphaModeMask.Mask,
+            AlphaMode.Blend => AlphaModeMask.Blend,
+            _ => default,
+        };
+        if ((pass.AlphaModes & alphaBit) == 0) return null;
+
         if (pass.Requires is not null)
         {
             for (var i = 0; i < pass.Requires.Count; i++)
@@ -37,10 +59,11 @@ public sealed record DrawBucketSpec(
         if (model.Participates is not null && !model.Participates(pass.Id, material.Params))
             return null;
 
-        var alphaMode = material.RenderState.AlphaMode;
         var doubleSided = material.RenderState.DoubleSided;
+        var additive = material.RenderState.Additive;
         var alphaStr = alphaMode.ToWireName();
         var rsKey = doubleSided ? $"{alphaStr},doubleSided" : alphaStr;
+        if (additive) rsKey = $"{rsKey},additive";
         var posOnly = pass.PositionOnly && alphaMode == AlphaMode.Opaque && !model.HasFunction("deform");
         var modelId = posOnly ? "icicle.positionOnly" : model.Id;
 
@@ -67,6 +90,7 @@ public sealed record DrawBucketSpec(
             posOnly,
             switches,
             alphaMode,
-            doubleSided);
+            doubleSided,
+            additive);
     }
 }

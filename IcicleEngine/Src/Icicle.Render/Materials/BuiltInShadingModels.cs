@@ -136,7 +136,9 @@ fn direct(s: Surface, l: LightSample, v: vec3f) -> vec3f {
   let x2 = x * x;
   let f = base_f0 + (1.0 - base_f0) * (x2 * x2 * x);
   let diffuse = (1.0 - f) * (1.0 - s.metallic) * s.albedo / pi;
-  return (diffuse + d * vis * f) * l.color * l.shadow * ndl_c;
+  @if(icicle_alpha_blend) let a_cov = saturate(s.alpha);
+  @if(icicle_alpha_blend) return (diffuse * a_cov + d * vis * f * saturate(a_cov * 20.0)) * l.color * l.shadow * ndl_c;
+  @if(!icicle_alpha_blend) return (diffuse + d * vis * f) * l.color * l.shadow * ndl_c;
 }
 
 fn env_brdf_approx(spec_f0: vec3f, roughness: f32, ndv: f32) -> vec3f {
@@ -151,19 +153,35 @@ fn env_brdf_approx(spec_f0: vec3f, roughness: f32, ndv: f32) -> vec3f {
 fn indirect(s: Surface, v: vec3f) -> vec3f {
   let base_f0 = f0(s);
   let spec = specular_indirect(reflect(-v, s.n), s.roughness);
+  @if(icicle_alpha_blend) let a_cov = saturate(s.alpha);
+  @if(icicle_alpha_blend) let spec_mask = saturate(a_cov * 20.0);
   if (has_env()) {
     let ndv = saturate(dot(s.n, v));
     let brdf = env_brdf_approx(base_f0, s.roughness, ndv);
     let kd = (1.0 - min(brdf, vec3f(1.0))) * (1.0 - s.metallic);
     let diffuse = s.albedo * kd * irradiance(s.n);
-    return (diffuse + brdf * spec) * s.occlusion;
+    @if(icicle_alpha_blend) return (diffuse * a_cov + brdf * spec * spec_mask) * s.occlusion;
+    @if(!icicle_alpha_blend) return (diffuse + brdf * spec) * s.occlusion;
   }
   let diffuse = s.albedo * (1.0 - s.metallic) * irradiance(s.n);
-  return (diffuse + base_f0 * spec) * s.occlusion;
+  @if(icicle_alpha_blend) return (diffuse * a_cov + base_f0 * spec * spec_mask) * s.occlusion;
+  @if(!icicle_alpha_blend) return (diffuse + base_f0 * spec) * s.occlusion;
 }
 
-fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
+@if(!icicle_alpha_blend) fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
   return vec4f(lit + s.emissive, s.alpha);
+}
+@if(icicle_alpha_blend) fn resolve(s: Surface, lit: vec3f, v: vec3f) -> vec4f {
+  let a_cov = saturate(s.alpha);
+  let spec_mask = saturate(a_cov * 20.0);
+  let base_f0 = f0(s);
+  let ndv = saturate(dot(s.n, v));
+  let x = 1.0 - ndv;
+  let x2 = x * x;
+  let fresnel = base_f0 + (1.0 - base_f0) * (x2 * x2 * x);
+  let f_max = max(fresnel.r, max(fresnel.g, fresnel.b));
+  let alpha_eff = saturate(a_cov + (1.0 - a_cov) * f_max * spec_mask);
+  return vec4f(lit + s.emissive * a_cov, alpha_eff);
 }
 
 fn coverage(p: Params, i: SurfaceInput) -> f32 {

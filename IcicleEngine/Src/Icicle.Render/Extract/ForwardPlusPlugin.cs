@@ -129,7 +129,8 @@ public static class ForwardPlusPlugin
                 "icicle.prepass",
                 "icicle.opaque",
                 "icicle.wireframe",
-                "icicle.outline"),
+                "icicle.outline",
+                "icicle.transparent"),
             .. RenderFeatureEntry.FromResource<Deformer>(
                 DeformExtractPlugin.DeformerResource,
                 static d => d.Features,

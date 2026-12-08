@@ -72,17 +72,52 @@ public sealed class MaterialMappersTests
     }
 
     [Fact]
-    public void PbrMapperWarnsAndFallsBackToOpaqueOnBlendAlphaMode()
+    public void PbrMapperMapsBlendAlphaModeWithZeroWarnings()
     {
         var raw = new JsonObject { ["alphaMode"] = "BLEND" };
         var warnings = new List<string>();
         var ctx = new MaterialMapContext(static (_, _) => null, warnings.Add);
 
         JsonObject mapped = MaterialMappers.PbrMaterialMapper.Map(raw, ctx);
+        Assert.Empty(warnings);
+        MaterialData validated = MaterialCodec.Read(mapped, [BuiltInShadingModels.Pbr]);
+        Assert.Equal(AlphaMode.Blend, validated.RenderState.AlphaMode);
+    }
+
+    [Fact]
+    public void PbrMapperWarnsAndFallsBackToOpaqueOnUnknownAlphaMode()
+    {
+        var raw = new JsonObject { ["alphaMode"] = "CUSTOM_UNKNOWN" };
+        var warnings = new List<string>();
+        var ctx = new MaterialMapContext(static (_, _) => null, warnings.Add);
+
+        JsonObject mapped = MaterialMappers.PbrMaterialMapper.Map(raw, ctx);
         Assert.Single(warnings);
-        Assert.Contains("BLEND", warnings[0], StringComparison.Ordinal);
+        Assert.Contains("CUSTOM_UNKNOWN", warnings[0], StringComparison.Ordinal);
         MaterialData validated = MaterialCodec.Read(mapped, [BuiltInShadingModels.Pbr]);
         Assert.Equal(AlphaMode.Opaque, validated.RenderState.AlphaMode);
+    }
+
+    [Fact]
+    public void MToonMapperMapsVrm0TransparentRenderTypeToBlendWithZeroWarnings()
+    {
+        var vrm0Prop = JsonNode.Parse("""
+        {
+          "name": "Glass",
+          "shader": "VRM/MToon",
+          "vectorProperties": { "_Color": [0.8, 0.9, 1.0, 0.35] },
+          "tagMap": { "RenderType": "Transparent" }
+        }
+        """)!.AsObject();
+
+        JsonObject converted = MaterialMappers.ConvertVrm0MToonToGltfMaterial(new JsonObject(), vrm0Prop);
+        var warnings = new List<string>();
+        var ctx = new MaterialMapContext(static (_, _) => null, warnings.Add);
+
+        JsonObject mapped = MaterialMappers.MToonMaterialMapper.Map(converted, ctx);
+        Assert.Empty(warnings);
+        MaterialData validated = MaterialCodec.Read(mapped, [BuiltInShadingModels.Toon]);
+        Assert.Equal(AlphaMode.Blend, validated.RenderState.AlphaMode);
     }
 
     [Fact]

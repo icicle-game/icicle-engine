@@ -31,6 +31,7 @@ public sealed class VisibilityBufferRenderer : IClusterStatsReader, IDisposable
             "icicle.ssao",
             "icicle.sky",
             "icicle.motion_vectors",
+            "icicle.visTransparent",
             "icicle.upscale",
             "icicle.tonemap",
             "icicle.view_mode",
@@ -435,7 +436,8 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
                     Shadow: "icicle.visShadow",
                     Raster: "icicle.visRaster",
                     Shade: "icicle.visResolve",
-                    Outline: "icicle.visOutline"),
+                    Outline: "icicle.visOutline",
+                    Transparent: "icicle.visTransparent"),
                 Libraries = static models => [Barycentrics.Library, BuildLibrary(models)],
                 Raster = new OpaqueRasterSpec(
                     "icicle_vis::raster",
@@ -539,6 +541,7 @@ fn shade_tile(s: model::Surface, input: SurfaceInput, v: vec3f, tile_count: u32)
             _opaqueGeometry.RasterFeature,
             resolve,
             _opaqueGeometry.OutlineFeature,
+            _opaqueGeometry.TransparentFeature,
         ];
     }
 

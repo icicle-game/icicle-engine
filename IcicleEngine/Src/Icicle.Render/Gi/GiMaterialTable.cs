@@ -76,7 +76,9 @@ struct GiMaterial {
         Func<IReadOnlyDictionary<string, JsonNode?>, GiSurfaceMaterial?>? custom = null)
     {
         var p = material.Params;
-        if (custom is not null && custom(p) is { } ov) return ov;
+        var blendFlag = material.RenderState.AlphaMode == AlphaMode.Blend ? 2u : 0u;
+        if (custom is not null && custom(p) is { } ov)
+            return blendFlag != 0u ? ov with { Flags = ov.Flags | blendFlag } : ov;
 
         var uvScale = ReadVec2(p, "uvScale", (1f, 1f));
         var uvOffset = ReadVec2(p, "uvOffset", (0f, 0f));
@@ -89,7 +91,7 @@ struct GiMaterial {
                     BaseColor = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f)),
                     Roughness = ReadFloat(p, "roughnessFactor", 1f),
                     Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
-                    Flags = 0u,
+                    Flags = blendFlag,
                     BaseColorTexture = ReadTex(p, "baseColorTexture", textures),
                     EmissiveTexture = ReadTex(p, "emissiveTexture", textures),
                     UvScale = uvScale,
@@ -104,7 +106,7 @@ struct GiMaterial {
                     BaseColor = (s.R * 0.3f + b.R * 0.7f, s.G * 0.3f + b.G * 0.7f, s.B * 0.3f + b.B * 0.7f),
                     Roughness = 0.9f,
                     Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
-                    Flags = 0u,
+                    Flags = blendFlag,
                     BaseColorTexture = ReadTex(p, "baseColorTexture", textures),
                     EmissiveTexture = ReadTex(p, "emissiveTexture", textures),
                     UvScale = uvScale,
@@ -117,7 +119,7 @@ struct GiMaterial {
                     BaseColor = (0f, 0f, 0f),
                     Roughness = 1f,
                     Emissive = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f)),
-                    Flags = 1u,
+                    Flags = 1u | blendFlag,
                     BaseColorTexture = 0u,
                     EmissiveTexture = ReadTex(p, "baseColorTexture", textures),
                     UvScale = uvScale,
@@ -129,7 +131,7 @@ struct GiMaterial {
                     BaseColor = ReadRgb(p, "baseColorFactor", (0.5f, 0.5f, 0.5f)),
                     Roughness = ReadFloat(p, "roughnessFactor", 0.8f),
                     Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
-                    Flags = 0u,
+                    Flags = blendFlag,
                     BaseColorTexture = ReadTex(p, "baseColorTexture", textures),
                     EmissiveTexture = ReadTex(p, "emissiveTexture", textures),
                     UvScale = uvScale,

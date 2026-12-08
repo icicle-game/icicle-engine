@@ -288,6 +288,7 @@ public static class MaterialMappers
         {
             "OPAQUE" => "opaque",
             "MASK" => "mask",
+            "BLEND" => "blend",
             _ => EmitUnsupportedAlpha(rawMode, ctx),
         };
         double cutoff = TryGetNumber(m["alphaCutoff"], out double c) ? c : 0.5;
