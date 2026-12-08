@@ -5,6 +5,17 @@ using Icicle.Render.Textures;
 
 namespace Icicle.Render.Gi;
 
+public sealed record LightmapBakeMaterial
+{
+    public (float R, float G, float B) Albedo { get; init; } = (0.8f, 0.8f, 0.8f);
+    public (float R, float G, float B) Emissive { get; init; } = (0f, 0f, 0f);
+    public BakedTexture? BaseColorTexture { get; init; }
+    public BakedTexture? EmissiveTexture { get; init; }
+    public (float X, float Y) UvScale { get; init; } = (1f, 1f);
+    public (float X, float Y) UvOffset { get; init; } = (0f, 0f);
+    public bool DoubleSided { get; init; }
+}
+
 public sealed record LightmapBakeInstance
 {
     public required ulong Id { get; init; }
@@ -12,6 +23,7 @@ public sealed record LightmapBakeInstance
     public required float[] World { get; init; }
     public (float R, float G, float B) Albedo { get; init; } = (0.8f, 0.8f, 0.8f);
     public (float R, float G, float B) Emissive { get; init; } = (0f, 0f, 0f);
+    public IReadOnlyList<LightmapBakeMaterial>? SectionMaterials { get; init; }
     public bool CastShadow { get; init; } = true;
     public bool ReceiveLightmap { get; init; } = true;
     public float Scale { get; init; } = 1f;
@@ -108,6 +120,39 @@ public static class LightmapBaker
     private const float RayEps = 1e-4f;
     public const int MaxProbes = 1024;
 
+    private static readonly double[] SrgbToLinearLut = BuildSrgbToLinearLut();
+
+    private static double[] BuildSrgbToLinearLut()
+    {
+        var lut = new double[256];
+        for (var i = 0; i < 256; i++)
+        {
+            var c = i / 255.0;
+            lut[i] = c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        }
+        return lut;
+    }
+
+    private readonly struct BakeMaterial(
+        double ar, double ag, double ab,
+        double er, double eg, double eb,
+        BakedTexture? baseColorTex,
+        BakedTexture? emissiveTex,
+        double uvScaleX, double uvScaleY,
+        double uvOffsetX, double uvOffsetY,
+        bool doubleSided)
+    {
+        public readonly double Ar = ar, Ag = ag, Ab = ab;
+        public readonly double Er = er, Eg = eg, Eb = eb;
+        public readonly BakedTexture? BaseColorTexture = baseColorTex;
+        public readonly BakedTexture? EmissiveTexture = emissiveTex;
+        public readonly double UvScaleX = uvScaleX, UvScaleY = uvScaleY;
+        public readonly double UvOffsetX = uvOffsetX, UvOffsetY = uvOffsetY;
+        public readonly bool DoubleSided = doubleSided;
+        public readonly bool HasAlbedo = ar > 0.0 || ag > 0.0 || ab > 0.0;
+        public readonly bool IsEmissive = er > 0.0 || eg > 0.0 || eb > 0.0;
+    }
+
     // Hot 36-byte float ray-intersection geometry separated from full shading triangle attributes.
     [StructLayout(LayoutKind.Sequential)]
     private readonly struct RayTriangle(
@@ -137,9 +182,11 @@ public static class LightmapBaker
         public readonly double N2x, N2y, N2z;
         public readonly double Fnx, Fny, Fnz;
         public readonly double U0, V0, U1, V1, U2, V2;
-        public readonly double Ar, Ag, Ab;
-        public readonly double Er, Eg, Eb;
+        public readonly double Uv0x0, Uv0y0, Uv0x1, Uv0y1, Uv0x2, Uv0y2;
+        public readonly int MaterialIndex;
+        public readonly double Area;
         public readonly bool CastShadow;
+        public readonly bool IsEmissive;
         public readonly double MinX, MinY, MinZ, MaxX, MaxY, MaxZ;
         public readonly double Cx, Cy, Cz;
 
@@ -152,9 +199,11 @@ public static class LightmapBaker
             double n2x, double n2y, double n2z,
             double fnx, double fny, double fnz,
             double u0, double v0, double u1, double v1, double u2, double v2,
-            double ar, double ag, double ab,
-            double er, double eg, double eb,
+            double uv0x0, double uv0y0, double uv0x1, double uv0y1, double uv0x2, double uv0y2,
+            int materialIndex,
+            double area,
             bool castShadow,
+            bool isEmissive,
             double minX, double minY, double minZ,
             double maxX, double maxY, double maxZ,
             double cx, double cy, double cz)
@@ -167,14 +216,24 @@ public static class LightmapBaker
             N2x = n2x; N2y = n2y; N2z = n2z;
             Fnx = fnx; Fny = fny; Fnz = fnz;
             U0 = u0; V0 = v0; U1 = u1; V1 = v1; U2 = u2; V2 = v2;
-            Ar = ar; Ag = ag; Ab = ab;
-            Er = er; Eg = eg; Eb = eb;
+            Uv0x0 = uv0x0; Uv0y0 = uv0y0;
+            Uv0x1 = uv0x1; Uv0y1 = uv0y1;
+            Uv0x2 = uv0x2; Uv0y2 = uv0y2;
+            MaterialIndex = materialIndex;
+            Area = area;
             CastShadow = castShadow;
+            IsEmissive = isEmissive;
             MinX = minX; MinY = minY; MinZ = minZ;
             MaxX = maxX; MaxY = maxY; MaxZ = maxZ;
             Cx = cx; Cy = cy; Cz = cz;
         }
     }
+
+    private readonly record struct EmissiveTriangle(
+        int TriIndex,
+        double Area,
+        double Prob,
+        double Cdf);
 
     private readonly record struct BvhNode(
         float MinX, float MinY, float MinZ,
@@ -216,16 +275,16 @@ public static class LightmapBaker
         }
     }
 
-    private static (BvhNode[] Nodes, uint[] Order, RayTriangle[] RayTris) BuildBvh(WorldTriangle[] allTris)
+    private static (BvhNode[] Nodes, uint[] Order, RayTriangle[] RayTris, byte[] RayCastShadow) BuildBvh(WorldTriangle[] allTris)
     {
-        var shadowIndices = new List<uint>(allTris.Length);
+        var bvhIndices = new List<uint>(allTris.Length);
         for (var i = 0; i < allTris.Length; i++)
         {
-            if (allTris[i].CastShadow) shadowIndices.Add((uint)i);
+            if (allTris[i].CastShadow || allTris[i].IsEmissive) bvhIndices.Add((uint)i);
         }
-        var order = shadowIndices.ToArray();
+        var order = bvhIndices.ToArray();
         var nodes = new List<BvhNode>();
-        if (order.Length == 0) return ([], order, []);
+        if (order.Length == 0) return ([], order, [], []);
 
         int Build(int first, int count)
         {
@@ -278,6 +337,7 @@ public static class LightmapBaker
 
         Build(0, order.Length);
         var rayTris = new RayTriangle[order.Length];
+        var rayCastShadow = new byte[order.Length];
         for (var i = 0; i < order.Length; i++)
         {
             ref readonly var t = ref allTris[(int)order[i]];
@@ -285,8 +345,9 @@ public static class LightmapBaker
                 (float)t.P0x, (float)t.P0y, (float)t.P0z,
                 (float)t.E1x, (float)t.E1y, (float)t.E1z,
                 (float)t.E2x, (float)t.E2y, (float)t.E2z);
+            rayCastShadow[i] = t.CastShadow ? (byte)1 : (byte)0;
         }
-        return (nodes.ToArray(), order, rayTris);
+        return (nodes.ToArray(), order, rayTris, rayCastShadow);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -331,12 +392,14 @@ public static class LightmapBaker
 
     private static bool TraceBvh(
         RayTriangle[] rayTris,
+        byte[] rayCastShadow,
         BvhNode[] nodes,
         uint[] order,
         double dox, double doy, double doz,
         double ddx, double ddy, double ddz,
         double maxDist,
         bool anyHit,
+        int ignoreTriIndex,
         int[] stack,
         ref RayHit outHit)
     {
@@ -360,6 +423,8 @@ public static class LightmapBaker
                 var end = node.First + node.Count;
                 for (var i = node.First; i < end; i++)
                 {
+                    if (anyHit && rayCastShadow[i] == 0) continue;
+                    if (ignoreTriIndex >= 0 && (int)order[i] == ignoreTriIndex) continue;
                     if (IntersectRayTriangle(in rayTris[i], ox, oy, oz, dx, dy, dz, bestT, out var t, out var u, out var v))
                     {
                         bestT = t;
@@ -396,30 +461,169 @@ public static class LightmapBaker
         return len <= 1e-8 ? (0.0, 1.0, 0.0) : (wx / len, wy / len, wz / len);
     }
 
-    private static uint[] BuildIndicesFromClusters(MeshData mesh)
+    private static (uint[] Indices, int[] TriSections) BuildSectionIndices(MeshData mesh)
     {
-        var clusterCount = mesh.Clusters.Length / 4;
-        var totalTris = 0;
-        for (var c = 0; c < clusterCount; c++) totalTris += (int)mesh.Clusters[c * 4 + 3];
-        var indices = new uint[totalTris * 3];
-        var o = 0;
-        for (var c = 0; c < clusterCount; c++)
+        var maxClusters = mesh.Clusters.Length / 4;
+        if (maxClusters == 0) return ([], []);
+
+        var sections = mesh.Sections;
+        var sectionCount = sections.Count;
+        var ranges = new (int First, int Count)[sectionCount > 0 ? sectionCount : 1];
+        if (sectionCount > 0)
         {
-            var firstVertex = (int)mesh.Clusters[c * 4];
-            var firstTriByte = (int)mesh.Clusters[c * 4 + 1];
-            var triCount = (int)mesh.Clusters[c * 4 + 3];
-            for (var t = 0; t < triCount; t++)
+            for (var s = 0; s < sectionCount; s++)
             {
-                var tb = firstTriByte + t * 3;
-                var k0 = tb < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[tb] : 0;
-                var k1 = tb + 1 < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[tb + 1] : 0;
-                var k2 = tb + 2 < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[tb + 2] : 0;
-                indices[o++] = firstVertex + k0 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[firstVertex + k0] : 0u;
-                indices[o++] = firstVertex + k1 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[firstVertex + k1] : 0u;
-                indices[o++] = firstVertex + k2 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[firstVertex + k2] : 0u;
+                var sec = sections[s];
+                var first = Math.Clamp(sec.FirstCluster, 0, maxClusters);
+                var rawCount = sec.LeafClusterCount is int leaf && leaf > 0
+                    ? Math.Min(leaf, sec.ClusterCount)
+                    : sec.ClusterCount;
+                var count = Math.Clamp(rawCount, 0, maxClusters - first);
+                ranges[s] = (first, count);
             }
         }
-        return indices;
+        else
+        {
+            ranges[0] = (0, maxClusters);
+        }
+
+        var totalTris = 0;
+        for (var s = 0; s < ranges.Length; s++)
+        {
+            var (first, count) = ranges[s];
+            for (var c = first; c < first + count; c++)
+                totalTris += (int)mesh.Clusters[c * 4 + 3];
+        }
+        var indices = new uint[totalTris * 3];
+        var triSections = new int[totalTris];
+        var o = 0;
+        var ti = 0;
+        for (var s = 0; s < ranges.Length; s++)
+        {
+            var (first, count) = ranges[s];
+            for (var c = first; c < first + count; c++)
+            {
+                var firstVertex = (int)mesh.Clusters[c * 4];
+                var firstTriByte = (int)mesh.Clusters[c * 4 + 1];
+                var triCount = (int)mesh.Clusters[c * 4 + 3];
+                for (var t = 0; t < triCount; t++)
+                {
+                    var tb = firstTriByte + t * 3;
+                    var k0 = tb < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[tb] : 0;
+                    var k1 = tb + 1 < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[tb + 1] : 0;
+                    var k2 = tb + 2 < mesh.ClusterTriangles.Length ? mesh.ClusterTriangles[tb + 2] : 0;
+                    indices[o++] = firstVertex + k0 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[firstVertex + k0] : 0u;
+                    indices[o++] = firstVertex + k1 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[firstVertex + k1] : 0u;
+                    indices[o++] = firstVertex + k2 < mesh.ClusterVertices.Length ? mesh.ClusterVertices[firstVertex + k2] : 0u;
+                    triSections[ti++] = s;
+                }
+            }
+        }
+        return (indices, triSections);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (double R, double G, double B) ReadTexelRgb(byte[] pixels, int width, int x, int y, bool isSrgb)
+    {
+        var o = (y * width + x) * 4;
+        if (isSrgb)
+            return (SrgbToLinearLut[pixels[o]], SrgbToLinearLut[pixels[o + 1]], SrgbToLinearLut[pixels[o + 2]]);
+        return (pixels[o] * (1.0 / 255.0), pixels[o + 1] * (1.0 / 255.0), pixels[o + 2] * (1.0 / 255.0));
+    }
+
+    private static (double R, double G, double B) SampleBakedTexture(BakedTexture tex, double u, double v)
+    {
+        if (tex.Levels.Count == 0 || tex.Width <= 0 || tex.Height <= 0)
+            return (1.0, 1.0, 1.0);
+        var pixels = tex.Levels[0];
+        var w = tex.Width;
+        var h = tex.Height;
+        if (pixels.Length < w * h * 4)
+            return (1.0, 1.0, 1.0);
+
+        var isSrgb = tex.ColorSpace == TextureColorSpace.Srgb;
+        var isClamp = tex.Usage == TextureUsage.Atlas || tex.Sampler is SamplerKind.LinearClamp or SamplerKind.NearestClamp;
+        var isNearest = tex.Sampler is SamplerKind.NearestRepeat or SamplerKind.NearestClamp;
+
+        if (isClamp)
+        {
+            u = Math.Clamp(u, 0.0, 1.0);
+            v = Math.Clamp(v, 0.0, 1.0);
+        }
+        else
+        {
+            u -= Math.Floor(u);
+            v -= Math.Floor(v);
+        }
+
+        if (isNearest)
+        {
+            var nx = Math.Clamp((int)Math.Floor(u * w), 0, w - 1);
+            var ny = Math.Clamp((int)Math.Floor(v * h), 0, h - 1);
+            return ReadTexelRgb(pixels, w, nx, ny, isSrgb);
+        }
+
+        var fx = u * w - 0.5;
+        var fy = v * h - 0.5;
+        var ix0 = (int)Math.Floor(fx);
+        var iy0 = (int)Math.Floor(fy);
+        var tx = fx - ix0;
+        var ty = fy - iy0;
+
+        int x0, x1, y0, y1;
+        if (isClamp)
+        {
+            x0 = Math.Clamp(ix0, 0, w - 1);
+            x1 = Math.Clamp(ix0 + 1, 0, w - 1);
+            y0 = Math.Clamp(iy0, 0, h - 1);
+            y1 = Math.Clamp(iy0 + 1, 0, h - 1);
+        }
+        else
+        {
+            x0 = ((ix0 % w) + w) % w;
+            x1 = (x0 + 1) % w;
+            y0 = ((iy0 % h) + h) % h;
+            y1 = (y0 + 1) % h;
+        }
+
+        var c00 = ReadTexelRgb(pixels, w, x0, y0, isSrgb);
+        var c10 = ReadTexelRgb(pixels, w, x1, y0, isSrgb);
+        var c01 = ReadTexelRgb(pixels, w, x0, y1, isSrgb);
+        var c11 = ReadTexelRgb(pixels, w, x1, y1, isSrgb);
+        double w00 = (1.0 - tx) * (1.0 - ty);
+        double w10 = tx * (1.0 - ty);
+        double w01 = (1.0 - tx) * ty;
+        double w11 = tx * ty;
+        return (
+            c00.R * w00 + c10.R * w10 + c01.R * w01 + c11.R * w11,
+            c00.G * w00 + c10.G * w10 + c01.G * w01 + c11.G * w11,
+            c00.B * w00 + c10.B * w10 + c01.B * w01 + c11.B * w11);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (double R, double G, double B) EvalTriangleAlbedo(
+        ref readonly WorldTriangle tri,
+        ref readonly BakeMaterial mat,
+        double b0, double b1, double b2)
+    {
+        if (mat.BaseColorTexture is null) return (mat.Ar, mat.Ag, mat.Ab);
+        var u = (tri.Uv0x0 * b0 + tri.Uv0x1 * b1 + tri.Uv0x2 * b2) * mat.UvScaleX + mat.UvOffsetX;
+        var v = (tri.Uv0y0 * b0 + tri.Uv0y1 * b1 + tri.Uv0y2 * b2) * mat.UvScaleY + mat.UvOffsetY;
+        var t = SampleBakedTexture(mat.BaseColorTexture, u, v);
+        return (mat.Ar * t.R, mat.Ag * t.G, mat.Ab * t.B);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (double R, double G, double B) EvalTriangleEmissive(
+        ref readonly WorldTriangle tri,
+        ref readonly BakeMaterial mat,
+        double b0, double b1, double b2)
+    {
+        if (mat.EmissiveTexture is null) return (mat.Er, mat.Eg, mat.Eb);
+        var u = (tri.Uv0x0 * b0 + tri.Uv0x1 * b1 + tri.Uv0x2 * b2) * mat.UvScaleX + mat.UvOffsetX;
+        var v = (tri.Uv0y0 * b0 + tri.Uv0y1 * b1 + tri.Uv0y2 * b2) * mat.UvScaleY + mat.UvOffsetY;
+        var t = SampleBakedTexture(mat.EmissiveTexture, u, v);
+        return (mat.Er * t.R, mat.Eg * t.G, mat.Eb * t.B);
     }
 
     private static (double Tx, double Ty, double Tz, double Bx, double By, double Bz) OrthonormalBasis(double nx, double ny, double nz)
@@ -625,6 +829,7 @@ public static class LightmapBaker
 
         var sortedInstances = input.Instances.OrderBy(static i => i.Id).ToArray();
         var allTris = new List<WorldTriangle>();
+        var materialsList = new List<BakeMaterial>();
         var instanceArea = new Dictionary<ulong, double>();
         var instanceBounds = new Dictionary<ulong, double[]>();
         var instanceTris = new Dictionary<ulong, List<WorldTriangle>>();
@@ -636,13 +841,40 @@ public static class LightmapBaker
         {
             var mesh = inst.Mesh;
             var m = inst.World;
-            var indices = BuildIndicesFromClusters(mesh);
+            var (indices, triSections) = BuildSectionIndices(mesh);
             if (indices.Length < 3) continue;
             var vertCount = mesh.Positions.Length / 3;
             var uv1 = mesh.Uv1 is { } existingUv1 && existingUv1.Length >= vertCount * 2
                 ? existingUv1
                 : LightmapUv.GenerateBoxChartUv1(mesh.Positions, mesh.Normals, indices);
             var nStride = mesh.Normals.Length >= vertCount * 7 ? 7 : 3;
+            var attrs = mesh.Attributes;
+            var hasUv0 = attrs.Length >= vertCount * 3;
+
+            var secCount = Math.Max(1, mesh.Sections.Count);
+            var secMatIndices = new int[secCount];
+            var secMats = inst.SectionMaterials;
+            for (var secIdx = 0; secIdx < secCount; secIdx++)
+            {
+                var sm = secMats is { Count: > 0 }
+                    ? secMats[Math.Min(secIdx, secMats.Count - 1)]
+                    : null;
+                var bm = sm is not null
+                    ? new BakeMaterial(
+                        Math.Max(0.0, sm.Albedo.R), Math.Max(0.0, sm.Albedo.G), Math.Max(0.0, sm.Albedo.B),
+                        Math.Max(0.0, sm.Emissive.R), Math.Max(0.0, sm.Emissive.G), Math.Max(0.0, sm.Emissive.B),
+                        sm.BaseColorTexture,
+                        sm.EmissiveTexture,
+                        sm.UvScale.X, sm.UvScale.Y,
+                        sm.UvOffset.X, sm.UvOffset.Y,
+                        sm.DoubleSided)
+                    : new BakeMaterial(
+                        Math.Max(0.0, inst.Albedo.R), Math.Max(0.0, inst.Albedo.G), Math.Max(0.0, inst.Albedo.B),
+                        Math.Max(0.0, inst.Emissive.R), Math.Max(0.0, inst.Emissive.G), Math.Max(0.0, inst.Emissive.B),
+                        null, null, 1.0, 1.0, 0.0, 0.0, false);
+                secMatIndices[secIdx] = materialsList.Count;
+                materialsList.Add(bm);
+            }
 
             double m0 = m[0], m1 = m[1], m2 = m[2], m3 = m[3];
             double m4 = m[4], m5 = m[5], m6 = m[6], m7 = m[7];
@@ -678,7 +910,8 @@ public static class LightmapBaker
                 double fz = e1x * e2y - e1y * e2x;
                 var fLen = Math.Sqrt(fx * fx + fy * fy + fz * fz);
                 if (fLen <= 1e-10) continue;
-                areaSum += 0.5 * fLen;
+                var triArea = 0.5 * fLen;
+                areaSum += triArea;
                 double fnx = fx / fLen, fny = fy / fLen, fnz = fz / fLen;
 
                 var (n0x, n0y, n0z) = TransformNormal3x4(m, mesh.Normals[i0 * nStride], mesh.Normals[i0 * nStride + 1], mesh.Normals[i0 * nStride + 2]);
@@ -691,6 +924,21 @@ public static class LightmapBaker
                 if (minX < iMinX) iMinX = minX; if (minY < iMinY) iMinY = minY; if (minZ < iMinZ) iMinZ = minZ;
                 if (maxX > iMaxX) iMaxX = maxX; if (maxY > iMaxY) iMaxY = maxY; if (maxZ > iMaxZ) iMaxZ = maxZ;
 
+                double uv0x0 = 0, uv0y0 = 0, uv0x1 = 0, uv0y1 = 0, uv0x2 = 0, uv0y2 = 0;
+                if (hasUv0)
+                {
+                    uv0x0 = BitConverter.UInt32BitsToSingle(attrs[i0 * 3]);
+                    uv0y0 = BitConverter.UInt32BitsToSingle(attrs[i0 * 3 + 1]);
+                    uv0x1 = BitConverter.UInt32BitsToSingle(attrs[i1 * 3]);
+                    uv0y1 = BitConverter.UInt32BitsToSingle(attrs[i1 * 3 + 1]);
+                    uv0x2 = BitConverter.UInt32BitsToSingle(attrs[i2 * 3]);
+                    uv0y2 = BitConverter.UInt32BitsToSingle(attrs[i2 * 3 + 1]);
+                }
+
+                var secIdx = triSections[i / 3];
+                var matIdx = secMatIndices[Math.Min(secIdx, secMatIndices.Length - 1)];
+                var isEmissive = materialsList[matIdx].IsEmissive;
+
                 var tri = new WorldTriangle(
                     p0x, p0y, p0z, e1x, e1y, e1z, e2x, e2y, e2z,
                     n0x, n0y, n0z, n1x, n1y, n1z, n2x, n2y, n2z,
@@ -698,9 +946,11 @@ public static class LightmapBaker
                     uv1[i0 * 2], uv1[i0 * 2 + 1],
                     uv1[i1 * 2], uv1[i1 * 2 + 1],
                     uv1[i2 * 2], uv1[i2 * 2 + 1],
-                    inst.Albedo.R, inst.Albedo.G, inst.Albedo.B,
-                    inst.Emissive.R, inst.Emissive.G, inst.Emissive.B,
+                    uv0x0, uv0y0, uv0x1, uv0y1, uv0x2, uv0y2,
+                    matIdx,
+                    triArea,
                     inst.CastShadow,
+                    isEmissive,
                     minX, minY, minZ, maxX, maxY, maxZ,
                     (p0x + p1x + p2x) / 3.0, (p0y + p1y + p2y) / 3.0, (p0z + p1z + p2z) / 3.0);
                 allTris.Add(tri);
@@ -718,8 +968,125 @@ public static class LightmapBaker
         }
 
         var allTrisArr = allTris.ToArray();
-        var (nodes, order, rayTris) = BuildBvh(allTrisArr);
+        var materialsArr = materialsList.ToArray();
+        var (nodes, order, rayTris, rayCastShadow) = BuildBvh(allTrisArr);
         var stackLen = Math.Max(64, nodes.Length);
+
+        // Pre-collect emissive triangles into a deterministic area * luminance CDF for direct NEE sampling.
+        var emissiveList = new List<(int TriIndex, double Area, double Power)>();
+        double totalEmissivePower = 0;
+        for (var i = 0; i < allTrisArr.Length; i++)
+        {
+            ref readonly var t = ref allTrisArr[i];
+            if (!t.IsEmissive || t.Area <= 1e-10) continue;
+            ref readonly var mat = ref materialsArr[t.MaterialIndex];
+            var factorLum = 0.2126 * mat.Er + 0.7152 * mat.Eg + 0.0722 * mat.Eb;
+            double lum;
+            if (mat.EmissiveTexture is not null)
+            {
+                var c0 = EvalTriangleEmissive(in t, in mat, 1.0, 0.0, 0.0);
+                var c1 = EvalTriangleEmissive(in t, in mat, 0.0, 1.0, 0.0);
+                var c2 = EvalTriangleEmissive(in t, in mat, 0.0, 0.0, 1.0);
+                var cc = EvalTriangleEmissive(in t, in mat, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0);
+                var avgR = 0.25 * (c0.R + c1.R + c2.R + cc.R);
+                var avgG = 0.25 * (c0.G + c1.G + c2.G + cc.G);
+                var avgB = 0.25 * (c0.B + c1.B + c2.B + cc.B);
+                var texLum = 0.2126 * avgR + 0.7152 * avgG + 0.0722 * avgB;
+                lum = Math.Max(texLum, 0.05 * factorLum);
+            }
+            else
+            {
+                lum = factorLum;
+            }
+            var power = t.Area * lum;
+            if (power <= 1e-10) continue;
+            emissiveList.Add((i, t.Area, power));
+            totalEmissivePower += power;
+        }
+        var emissiveTris = new EmissiveTriangle[emissiveList.Count];
+        if (emissiveList.Count > 0)
+        {
+            double running = 0;
+            for (var i = 0; i < emissiveList.Count; i++)
+            {
+                var (tIdx, area, power) = emissiveList[i];
+                var prob = power / totalEmissivePower;
+                running += prob;
+                emissiveTris[i] = new EmissiveTriangle(tIdx, area, prob, i == emissiveList.Count - 1 ? 1.0 : running);
+            }
+        }
+
+        (double R, double G, double B) SampleEmissiveNee(
+            double px, double py, double pz, double nx, double ny, double nz,
+            bool isProbe, uint seed, int stratum, int strataCount, int[] stack, ref RayHit hit)
+        {
+            if (emissiveTris.Length == 0) return (0.0, 0.0, 0.0);
+            var uTri = stratum >= 0
+                ? (stratum + PcgHash(seed)) / strataCount
+                : PcgHash(seed);
+            var lo = 0;
+            var hi = emissiveTris.Length - 1;
+            while (lo < hi)
+            {
+                var mid = (lo + hi) >> 1;
+                if (uTri <= emissiveTris[mid].Cdf) hi = mid;
+                else lo = mid + 1;
+            }
+            ref readonly var et = ref emissiveTris[lo];
+            ref readonly var tri = ref allTrisArr[et.TriIndex];
+            ref readonly var mat = ref materialsArr[tri.MaterialIndex];
+
+            var r1 = PcgHash(seed ^ 0x9e3779b9u);
+            var r2 = PcgHash(seed ^ 0x85ebca6bu);
+            var su0 = Math.Sqrt(Math.Max(0.0, r1));
+            var b1 = 1.0 - su0;
+            var b2 = r2 * su0;
+            var b0 = 1.0 - b1 - b2;
+
+            double ex = tri.P0x + tri.E1x * b1 + tri.E2x * b2;
+            double ey = tri.P0y + tri.E1y * b1 + tri.E2y * b2;
+            double ez = tri.P0z + tri.E1z * b1 + tri.E2z * b2;
+            double vx = ex - px, vy = ey - py, vz = ez - pz;
+            var d2 = vx * vx + vy * vy + vz * vz;
+            if (d2 <= 1e-8) return (0.0, 0.0, 0.0);
+            var dist = Math.Sqrt(d2);
+            double lx = vx / dist, ly = vy / dist, lz = vz / dist;
+
+            double ndl = 1.0;
+            if (!isProbe)
+            {
+                ndl = nx * lx + ny * ly + nz * lz;
+                if (ndl <= 1e-5) return (0.0, 0.0, 0.0);
+            }
+
+            double enx = tri.N0x * b0 + tri.N1x * b1 + tri.N2x * b2;
+            double eny = tri.N0y * b0 + tri.N1y * b1 + tri.N2y * b2;
+            double enz = tri.N0z * b0 + tri.N1z * b1 + tri.N2z * b2;
+            var enLen = Math.Sqrt(enx * enx + eny * eny + enz * enz);
+            if (enLen > 1e-6) { enx /= enLen; eny /= enLen; enz /= enLen; }
+            else { enx = tri.Fnx; eny = tri.Fny; enz = tri.Fnz; }
+
+            var rawCosEmit = -(enx * lx + eny * ly + enz * lz);
+            var cosEmit = mat.DoubleSided ? Math.Abs(rawCosEmit) : rawCosEmit;
+            if (cosEmit <= 1e-5) return (0.0, 0.0, 0.0);
+
+            double ox = isProbe ? px : px + nx * 2e-3;
+            double oy = isProbe ? py : py + ny * 2e-3;
+            double oz = isProbe ? pz : pz + nz * 2e-3;
+            var shadowMax = dist - 2e-3;
+            if (shadowMax > RayEps && TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, lx, ly, lz, shadowMax, true, et.TriIndex, stack, ref hit))
+                return (0.0, 0.0, 0.0);
+
+            var (er, eg, eb) = EvalTriangleEmissive(in tri, in mat, b0, b1, b2);
+            if (er <= 0.0 && eg <= 0.0 && eb <= 0.0) return (0.0, 0.0, 0.0);
+
+            var rawOmega = (cosEmit * et.Area) / Math.Max(d2, 1e-4);
+            var solidAngle = rawOmega / (1.0 + rawOmega / TwoPi);
+            var scale = isProbe
+                ? (solidAngle / (4.0 * Math.PI)) / et.Prob
+                : (ndl * solidAngle * InvPi) / et.Prob;
+            return (er * scale, eg * scale, eb * scale);
+        }
 
         (double R, double G, double B) EvalDirect(double px, double py, double pz, double nx, double ny, double nz, int[] stack, ref RayHit hit)
         {
@@ -730,7 +1097,7 @@ public static class LightmapBaker
                 double lx = dl.Direction.X, ly = dl.Direction.Y, lz = dl.Direction.Z;
                 var ndl = nx * lx + ny * ly + nz * lz;
                 if (ndl <= 0.0) continue;
-                if (dl.CastShadows && TraceBvh(rayTris, nodes, order, ox, oy, oz, lx, ly, lz, 1e6, true, stack, ref hit))
+                if (dl.CastShadows && TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, lx, ly, lz, 1e6, true, -1, stack, ref hit))
                     continue;
                 var f = ndl * InvPi;
                 dr += dl.Color.R * f; dg += dl.Color.G * f; db += dl.Color.B * f;
@@ -744,7 +1111,7 @@ public static class LightmapBaker
                 double lx = vx / dist, ly = vy / dist, lz = vz / dist;
                 var ndl = nx * lx + ny * ly + nz * lz;
                 if (ndl <= 0.0) continue;
-                if (TraceBvh(rayTris, nodes, order, ox, oy, oz, lx, ly, lz, dist - 2e-3, true, stack, ref hit))
+                if (TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, lx, ly, lz, dist - 2e-3, true, -1, stack, ref hit))
                     continue;
                 var ratio = dist / pl.Range;
                 var r2 = ratio * ratio;
@@ -764,7 +1131,7 @@ public static class LightmapBaker
                 if (ndl <= 0.0) continue;
                 var cosTheta = -(lx * sl.Direction.X + ly * sl.Direction.Y + lz * sl.Direction.Z);
                 if (cosTheta <= sl.CosOuter) continue;
-                if (TraceBvh(rayTris, nodes, order, ox, oy, oz, lx, ly, lz, dist - 2e-3, true, stack, ref hit))
+                if (TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, lx, ly, lz, dist - 2e-3, true, -1, stack, ref hit))
                     continue;
                 var cone = Math.Clamp((cosTheta - sl.CosOuter) / Math.Max(sl.CosInner - sl.CosOuter, 1e-4), 0.0, 1.0);
                 var ratio = dist / sl.Range;
@@ -781,10 +1148,39 @@ public static class LightmapBaker
             double px, double py, double pz, double nx, double ny, double nz,
             uint seedA, int seedB, int rayCount, int[] stack, ref RayHit hit)
         {
-            if (bounces == 0) return EvalHemisphereSky(ny, input.SkyColor, input.GroundColor);
+            if (bounces == 0)
+            {
+                var sky0 = EvalHemisphereSky(ny, input.SkyColor, input.GroundColor);
+                if (emissiveTris.Length == 0) return sky0;
+                double nr = 0, ng = 0, nb = 0;
+                for (var si = 0; si < rayCount; si++)
+                {
+                    var (er, eg, eb) = SampleEmissiveNee(
+                        px, py, pz, nx, ny, nz,
+                        isProbe: false,
+                        seed: HashSeed(seedA, seedB, si, 0),
+                        stratum: si,
+                        strataCount: rayCount,
+                        stack, ref hit);
+                    nr += er; ng += eg; nb += eb;
+                }
+                var inv0 = 1.0 / rayCount;
+                return (sky0.R + nr * inv0, sky0.G + ng * inv0, sky0.B + nb * inv0);
+            }
             double accR = 0, accG = 0, accB = 0;
             for (var si = 0; si < rayCount; si++)
             {
+                if (emissiveTris.Length > 0)
+                {
+                    var (er, eg, eb) = SampleEmissiveNee(
+                        px, py, pz, nx, ny, nz,
+                        isProbe: false,
+                        seed: HashSeed(seedA, seedB, si, 0),
+                        stratum: si,
+                        strataCount: rayCount,
+                        stack, ref hit);
+                    accR += er; accG += eg; accB += eb;
+                }
                 double curPx = px, curPy = py, curPz = pz;
                 double curNx = nx, curNy = ny, curNz = nz;
                 double thrR = 1, thrG = 1, thrB = 1;
@@ -804,7 +1200,7 @@ public static class LightmapBaker
                     double dz = tz * lx + bz * ly + curNz * lz;
                     double ox = curPx + curNx * 2e-3, oy = curPy + curNy * 2e-3, oz = curPz + curNz * 2e-3;
 
-                    if (!TraceBvh(rayTris, nodes, order, ox, oy, oz, dx, dy, dz, 1e6, false, stack, ref hit))
+                    if (!TraceBvh(rayTris, rayCastShadow, nodes, order, ox, oy, oz, dx, dy, dz, 1e6, false, -1, stack, ref hit))
                     {
                         var sky = EvalHemisphereSky(dy, input.SkyColor, input.GroundColor);
                         accR += thrR * sky.R; accG += thrG * sky.G; accB += thrB * sky.B;
@@ -823,13 +1219,30 @@ public static class LightmapBaker
                     else { hnx = hTri.Fnx; hny = hTri.Fny; hnz = hTri.Fnz; }
                     if (hnx * dx + hny * dy + hnz * dz > 0.0) { hnx = -hnx; hny = -hny; hnz = -hnz; }
 
-                    accR += thrR * hTri.Er; accG += thrG * hTri.Eg; accB += thrB * hTri.Eb;
-                    var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, stack, ref hit);
-                    accR += thrR * hTri.Ar * dir.R;
-                    accG += thrG * hTri.Ag * dir.G;
-                    accB += thrB * hTri.Ab * dir.B;
+                    // Emissive illumination is sampled via NEE at each vertex to avoid double-counting.
+                    ref readonly var hMat = ref materialsArr[hTri.MaterialIndex];
+                    if (!hMat.HasAlbedo) break;
+                    var (ar, ag, ab) = EvalTriangleAlbedo(in hTri, in hMat, w0, hu, hv);
+                    if (ar > 0.0 || ag > 0.0 || ab > 0.0)
+                    {
+                        var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, stack, ref hit);
+                        if (emissiveTris.Length > 0)
+                        {
+                            var nee = SampleEmissiveNee(
+                                hx, hy, hz, hnx, hny, hnz,
+                                isProbe: false,
+                                seed: HashSeed(seedA, seedB, si, b + 101),
+                                stratum: -1,
+                                strataCount: 1,
+                                stack, ref hit);
+                            dir = (dir.R + nee.R, dir.G + nee.G, dir.B + nee.B);
+                        }
+                        accR += thrR * ar * dir.R;
+                        accG += thrG * ag * dir.G;
+                        accB += thrB * ab * dir.B;
+                    }
 
-                    thrR *= hTri.Ar; thrG *= hTri.Ag; thrB *= hTri.Ab;
+                    thrR *= ar; thrG *= ag; thrB *= ab;
                     if (thrR + thrG + thrB < 1e-4) break;
                     curPx = hx; curPy = hy; curPz = hz;
                     curNx = hnx; curNy = hny; curNz = hnz;
@@ -1066,11 +1479,22 @@ public static class LightmapBaker
                 double sr = 0, sg = 0, sb = 0;
                 for (var r = 0; r < probeRays; r++)
                 {
+                    if (emissiveTris.Length > 0)
+                    {
+                        var (er, eg, eb) = SampleEmissiveNee(
+                            px, py, pz, 0.0, 1.0, 0.0,
+                            isProbe: true,
+                            seed: HashSeed(0x517cc1b7u, pi, r, 0),
+                            stratum: r,
+                            strataCount: probeRays,
+                            localStack, ref localHit);
+                        sr += er; sg += eg; sb += eb;
+                    }
                     var dy = 1.0 - ((r + 0.5) / probeRays) * 2.0;
                     var rad = Math.Sqrt(Math.Max(0.0, 1.0 - dy * dy));
                     var phi = goldenAngle * r;
                     double dx = Math.Cos(phi) * rad, dz = Math.Sin(phi) * rad;
-                    if (!TraceBvh(rayTris, nodes, order, px, py, pz, dx, dy, dz, 1e6, false, localStack, ref localHit))
+                    if (!TraceBvh(rayTris, rayCastShadow, nodes, order, px, py, pz, dx, dy, dz, 1e6, false, -1, localStack, ref localHit))
                     {
                         var sky = EvalHemisphereSky(dy, input.SkyColor, input.GroundColor);
                         sr += sky.R; sg += sky.G; sb += sky.B;
@@ -1078,12 +1502,37 @@ public static class LightmapBaker
                     }
                     ref readonly var hTri = ref allTrisArr[localHit.TriIndex];
                     double hx = px + dx * localHit.T, hy = py + dy * localHit.T, hz = pz + dz * localHit.T;
-                    double hnx = hTri.Fnx, hny = hTri.Fny, hnz = hTri.Fnz;
+                    double hu = localHit.U, hv = localHit.V, w0 = 1.0 - hu - hv;
+                    double hnx = hTri.N0x * w0 + hTri.N1x * hu + hTri.N2x * hv;
+                    double hny = hTri.N0y * w0 + hTri.N1y * hu + hTri.N2y * hv;
+                    double hnz = hTri.N0z * w0 + hTri.N1z * hu + hTri.N2z * hv;
+                    var nLen = Math.Sqrt(hnx * hnx + hny * hny + hnz * hnz);
+                    if (nLen > 1e-6) { hnx /= nLen; hny /= nLen; hnz /= nLen; }
+                    else { hnx = hTri.Fnx; hny = hTri.Fny; hnz = hTri.Fnz; }
                     if (hnx * dx + hny * dy + hnz * dz > 0.0) { hnx = -hnx; hny = -hny; hnz = -hnz; }
-                    var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, localStack, ref localHit);
-                    sr += hTri.Er + hTri.Ar * dir.R;
-                    sg += hTri.Eg + hTri.Ag * dir.G;
-                    sb += hTri.Eb + hTri.Ab * dir.B;
+                    ref readonly var hMat = ref materialsArr[hTri.MaterialIndex];
+                    if (hMat.HasAlbedo)
+                    {
+                        var (ar, ag, ab) = EvalTriangleAlbedo(in hTri, in hMat, w0, hu, hv);
+                        if (ar > 0.0 || ag > 0.0 || ab > 0.0)
+                        {
+                            var dir = EvalDirect(hx, hy, hz, hnx, hny, hnz, localStack, ref localHit);
+                            if (emissiveTris.Length > 0 && bounces > 0)
+                            {
+                                var nee = SampleEmissiveNee(
+                                    hx, hy, hz, hnx, hny, hnz,
+                                    isProbe: false,
+                                    seed: HashSeed(0x517cc1b7u, pi, r, 101),
+                                    stratum: -1,
+                                    strataCount: 1,
+                                    localStack, ref localHit);
+                                dir = (dir.R + nee.R, dir.G + nee.G, dir.B + nee.B);
+                            }
+                            sr += ar * dir.R;
+                            sg += ag * dir.G;
+                            sb += ab * dir.B;
+                        }
+                    }
                 }
                 var off = pi * 3;
                 data[off] = (float)Math.Clamp(sr / probeRays, 0.0, maxRange);

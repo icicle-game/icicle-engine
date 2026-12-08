@@ -187,39 +187,138 @@ public static class LightmapPlugin
             ? raw switch { uint u => u, int i => (uint)Math.Max(0, i), _ => fallback }
             : fallback;
 
+    private static uint[]? ReadUIntArray(IReadOnlyDictionary<string, object?> rec, string key)
+    {
+        if (!rec.TryGetValue(key, out var raw) || raw is null) return null;
+        if (raw is uint[] ua) return ua;
+        if (raw is object?[] oa)
+        {
+            var r = new uint[oa.Length];
+            for (var i = 0; i < oa.Length; i++)
+                r[i] = oa[i] switch { uint u => u, int v => (uint)Math.Max(0, v), _ => 0u };
+            return r;
+        }
+        return null;
+    }
+
     private static (float X, float Y, float Z) Normalize3(float x, float y, float z, (float X, float Y, float Z) fallback)
     {
         var len = MathF.Sqrt(x * x + y * y + z * z);
         return len > 1e-6f ? (x / len, y / len, z / len) : fallback;
     }
 
-    private static ((float R, float G, float B) Albedo, (float R, float G, float B) Emissive) ReadMaterialColors(
-        AssetStore? assets,
-        uint matHandle,
-        string? fallbackRef)
+    private static (float R, float G, float B) ReadRgb(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float, float) def)
     {
-        var handle = matHandle;
-        if (assets is not null && handle == 0u && !string.IsNullOrEmpty(fallbackRef))
+        if (p.TryGetValue(key, out var n) && n is JsonArray a && a.Count >= 3 &&
+            a[0] is JsonValue v0 && v0.TryGetValue<double>(out var r) &&
+            a[1] is JsonValue v1 && v1.TryGetValue<double>(out var g) &&
+            a[2] is JsonValue v2 && v2.TryGetValue<double>(out var b))
         {
-            handle = assets.Lookup(fallbackRef) ?? 0u;
+            return ((float)r, (float)g, (float)b);
         }
-        var mat = assets is not null && handle != 0u ? assets.GetData(handle) as MaterialData : null;
-        if (mat is null) return ((0.8f, 0.8f, 0.8f), (0f, 0f, 0f));
+        return def;
+    }
 
-        static (float, float, float) ReadRgb(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float, float) def)
+    private static (float X, float Y) ReadVec2(IReadOnlyDictionary<string, JsonNode?> p, string key, (float, float) def)
+    {
+        if (p.TryGetValue(key, out var n) && n is JsonArray a && a.Count >= 2 &&
+            a[0] is JsonValue v0 && v0.TryGetValue<double>(out var x) &&
+            a[1] is JsonValue v1 && v1.TryGetValue<double>(out var y))
         {
-            if (p.TryGetValue(key, out var n) && n is JsonArray a && a.Count >= 3 &&
-                a[0] is JsonValue v0 && v0.TryGetValue<double>(out var r) &&
-                a[1] is JsonValue v1 && v1.TryGetValue<double>(out var g) &&
-                a[2] is JsonValue v2 && v2.TryGetValue<double>(out var b))
-            {
-                return ((float)r, (float)g, (float)b);
-            }
-            return def;
+            return ((float)x, (float)y);
         }
-        return (
-            ReadRgb(mat.Params, "baseColorFactor", (0.8f, 0.8f, 0.8f)),
-            ReadRgb(mat.Params, "emissiveFactor", (0f, 0f, 0f)));
+        return def;
+    }
+
+    private static BakedTexture? ReadBakedTexture(AssetStore? assets, IReadOnlyDictionary<string, JsonNode?> p, string key)
+    {
+        if (assets is null || !p.TryGetValue(key, out var node) || node is not JsonValue v ||
+            !v.TryGetValue<string>(out var texRef) || texRef.Length == 0)
+            return null;
+        return assets.Lookup(texRef) is uint h && h != 0u ? assets.GetData(h) as BakedTexture : null;
+    }
+
+    private static uint ResolveSectionMaterialHandle(
+        AssetStore? assets,
+        uint mrMaterial,
+        string? sectionFallbackRef,
+        uint[]? ovFrom,
+        uint[]? ovTo)
+    {
+        var mh = mrMaterial;
+        if (mh == 0u && assets is not null && !string.IsNullOrEmpty(sectionFallbackRef))
+            mh = assets.Lookup(sectionFallbackRef) ?? 0u;
+        if (ovFrom is not null && ovTo is not null)
+        {
+            var len = Math.Min(ovFrom.Length, ovTo.Length);
+            if (mh != 0u)
+            {
+                for (var k = 0; k < len; k++)
+                {
+                    if (ovFrom[k] != 0u && ovTo[k] != 0u && ovFrom[k] == mh)
+                    {
+                        mh = ovTo[k];
+                        break;
+                    }
+                }
+            }
+            else if (len > 0 && ovFrom[0] == 0u && ovTo[0] != 0u)
+            {
+                mh = ovTo[0];
+            }
+        }
+        return mh;
+    }
+
+    private static LightmapBakeMaterial ReadBakeMaterial(AssetStore? assets, uint matHandle)
+    {
+        var mat = assets is not null && matHandle != 0u ? assets.GetData(matHandle) as MaterialData : null;
+        if (mat is null) return new LightmapBakeMaterial();
+        var p = mat.Params;
+        var uvScale = ReadVec2(p, "uvScale", (1f, 1f));
+        var uvOffset = ReadVec2(p, "uvOffset", (0f, 0f));
+        var doubleSided = mat.RenderState.DoubleSided;
+
+        switch (mat.ShadingModel)
+        {
+            case "icicle.unlit":
+                return new LightmapBakeMaterial
+                {
+                    Albedo = (0f, 0f, 0f),
+                    Emissive = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f)),
+                    BaseColorTexture = null,
+                    EmissiveTexture = ReadBakedTexture(assets, p, "baseColorTexture"),
+                    UvScale = uvScale,
+                    UvOffset = uvOffset,
+                    DoubleSided = doubleSided,
+                };
+            case "icicle.toon":
+            {
+                var b = ReadRgb(p, "baseColorFactor", (1f, 1f, 1f));
+                var s = ReadRgb(p, "shadeColorFactor", (0f, 0f, 0f));
+                return new LightmapBakeMaterial
+                {
+                    Albedo = (s.R * 0.3f + b.R * 0.7f, s.G * 0.3f + b.G * 0.7f, s.B * 0.3f + b.B * 0.7f),
+                    Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
+                    BaseColorTexture = ReadBakedTexture(assets, p, "baseColorTexture"),
+                    EmissiveTexture = ReadBakedTexture(assets, p, "emissiveTexture"),
+                    UvScale = uvScale,
+                    UvOffset = uvOffset,
+                    DoubleSided = doubleSided,
+                };
+            }
+            default:
+                return new LightmapBakeMaterial
+                {
+                    Albedo = ReadRgb(p, "baseColorFactor", (0.8f, 0.8f, 0.8f)),
+                    Emissive = ReadRgb(p, "emissiveFactor", (0f, 0f, 0f)),
+                    BaseColorTexture = ReadBakedTexture(assets, p, "baseColorTexture"),
+                    EmissiveTexture = ReadBakedTexture(assets, p, "emissiveTexture"),
+                    UvScale = uvScale,
+                    UvOffset = uvOffset,
+                    DoubleSided = doubleSided,
+                };
+        }
     }
 
     public static LightmapStatus CurrentStats(World world)
@@ -317,29 +416,30 @@ public static class LightmapPlugin
             var meshH = (uint)mr["mesh"]!;
             if (meshH == 0u || assets?.GetData(meshH) is not BakedMesh baked) return;
             var ls = world.Get(e, LightmapStatic);
-            var firstMat = (uint)mr["material"]!;
-            if (world.Get(e, MeshRendererComponents.MaterialOverrides) is { } ov &&
-                ov["from"] is uint[] from && ov["to"] is uint[] to)
+            var mrMat = (uint)mr["material"]!;
+            uint[]? ovFrom = null;
+            uint[]? ovTo = null;
+            if (world.Get(e, MeshRendererComponents.MaterialOverrides) is { } ov)
             {
-                if (firstMat != 0u)
-                {
-                    var idx = Array.IndexOf(from, firstMat);
-                    if (idx >= 0 && idx < to.Length && to[idx] != 0u) firstMat = to[idx];
-                }
-                else if (to.Length > 0 && to[0] != 0u)
-                {
-                    firstMat = to[0];
-                }
+                ovFrom = ReadUIntArray(ov, "from");
+                ovTo = ReadUIntArray(ov, "to");
             }
-            var fallbackMat = baked.BakedSections.Count > 0 ? baked.BakedSections[0].Material : null;
-            var (albedo, emissive) = ReadMaterialColors(assets, firstMat, fallbackMat);
+            var secCount = Math.Max(1, baked.BakedSections.Count);
+            var sectionMaterials = new LightmapBakeMaterial[secCount];
+            for (var s = 0; s < secCount; s++)
+            {
+                var fallbackRef = s < baked.BakedSections.Count ? baked.BakedSections[s].Material : null;
+                var mh = ResolveSectionMaterialHandle(assets, mrMat, fallbackRef, ovFrom, ovTo);
+                sectionMaterials[s] = ReadBakeMaterial(assets, mh);
+            }
             instances.Add(new LightmapBakeInstance
             {
                 Id = e.Raw,
                 Mesh = baked,
                 World = VolumeMath.MatrixOf(world, e),
-                Albedo = albedo,
-                Emissive = emissive,
+                Albedo = sectionMaterials[0].Albedo,
+                Emissive = sectionMaterials[0].Emissive,
+                SectionMaterials = sectionMaterials,
                 CastShadow = ls is null || GiResources.ReadBool(ls, "castShadow", true),
                 ReceiveLightmap = ls is null || GiResources.ReadBool(ls, "receiveLightmap", true),
                 Scale = ls is not null ? GiResources.ReadFloat(ls, "scale", 1f) : 1f,
