@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
@@ -100,14 +101,17 @@ public sealed class SpritePool : IDisposable
     private IGpuBuffer? _sortedBuffer;
     private IGpuBuffer? _segmentsBuffer;
     private GpuSession? _session;
+    private SpriteExtractScratch? _extractScratch;
 
     public ReadOnlySpan<uint> Records => _words.AsSpan(0, _entities.Count * RecordWords);
     public int SlotCount => _entities.Count;
+    internal DirtyBitset Dirty => _dirty;
+    internal SpriteExtractScratch GetExtractScratch() => _extractScratch ??= new SpriteExtractScratch();
 
     public int? SlotOf(Entity entity) => TryGetSlot(entity, out var s) ? s : null;
     public Entity? EntityOf(int slot) => slot >= 0 && slot < _entities.Count ? _entities[slot] : null;
 
-    private bool TryGetSlot(Entity entity, out int slot)
+    internal bool TryGetSlot(Entity entity, out int slot)
     {
         var idx = entity.Index;
         if (!entity.IsTemporary && idx < (uint)_denseSlots.Length)
@@ -257,6 +261,30 @@ public sealed class SpritePool : IDisposable
         SortKeyValue key)
     {
         var slot = Allocate(entity);
+        if (WriteRecordWords(
+            slot, resolvedTexture, rectWords, rectMask, colorWords, colorMask,
+            resolvedSizeW, resolvedSizeH, anchorWords, anchorMask, flags, resolvedMaterial, transform))
+        {
+            _dirty.MarkDirty(slot);
+        }
+        Sorted.Set(slot, key, resolvedBucket);
+    }
+
+    internal bool WriteRecordWords(
+        int slot,
+        uint resolvedTexture,
+        ReadOnlySpan<uint> rectWords,
+        ReadOnlySpan<uint> rectMask,
+        ReadOnlySpan<uint> colorWords,
+        ReadOnlySpan<uint> colorMask,
+        float resolvedSizeW,
+        float resolvedSizeH,
+        ReadOnlySpan<uint> anchorWords,
+        ReadOnlySpan<uint> anchorMask,
+        uint flags,
+        uint resolvedMaterial,
+        ReadOnlySpan<float> transform)
+    {
         var dst = _words.AsSpan(slot * RecordWords, RecordWords);
         var tfWords = MemoryMarshal.Cast<float, uint>(transform.Slice(0, 12));
         var changed = 0u;
@@ -298,8 +326,7 @@ public sealed class SpritePool : IDisposable
         dst[WordFlags] = flags;
         changed |= dst[27];
         dst[27] = 0u;
-        if (changed != 0u) _dirty.MarkDirty(slot);
-        Sorted.Set(slot, key, resolvedBucket);
+        return changed != 0u;
     }
 
     private void Put(Entity entity, uint material, SortKeyValue key)
@@ -519,7 +546,8 @@ public static class SpriteComponents
 
     public static ResourceDefinition SortingLayers { get; } = ResourceDefinition.DefineObject<IReadOnlyList<SortingLayer>>(
         "icicle.SortingLayers",
-        serializer: new SortingLayersSerializer());
+        serializer: new SortingLayersSerializer(),
+        threadSafe: true);
 
     public static SortKeyValue ComputeSpriteSortKey(
         uint layer,
@@ -562,54 +590,86 @@ public static class SpritePlugin
         after: [TransformPlugin.TransformSetId],
         paramsMap: new()
         {
-            ["sprites"] = SystemParam.Query(
+            ["sprites"] = SystemParam.ParallelQuery(
                 [QueryTerm.Read(SpriteComponents.Sorting), QueryTerm.Read(CoreComponents.GlobalTransform)],
-                new QueryFilter(With: [SpriteComponents.SortKey])),
+                new QueryFilter(With: [SpriteComponents.SortKey]),
+                slicePartitions: 32),
             ["keys"] = SystemParam.Query([QueryTerm.Write(SpriteComponents.SortKey)]),
-            ["world"] = SystemParam.World(),
+            ["layers"] = SystemParam.Res(SpriteComponents.SortingLayers),
         },
         run: static ctx =>
         {
-            var layers = ctx.World.GetObjectResource<IReadOnlyList<SortingLayer>>(SpriteComponents.SortingLayers);
-            var keys = ctx.Query("keys");
-            var loc = default(RowLocation);
-            ctx.Query("sprites").ForEachChunk((chunk, from, to) =>
-            {
-                if (!chunk.TryGetColumn(SpriteComponents.Sorting, out var sCol) ||
-                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol) ||
-                    !chunk.TryGetColumn(SpriteComponents.SortKey, out var kCol))
-                {
-                    return;
-                }
-                var ents = chunk.Entities;
-                var su = sCol.Words;
-                var si = sCol.Ints;
-                var gf = gCol.Floats;
-                var ku = kCol.Words;
-                var sStride = sCol.StrideWords;
-                var gStride = gCol.StrideWords;
-                var kStride = kCol.StrideWords;
-                var stamped = false;
+            var q = ctx.Query("sprites");
+            var slices = ctx.CurrentSlice is { } only ? [only] : q.Slices(32);
+            ComputeKeySlices(ctx, slices);
+        },
+        runSlices: ComputeKeySlices);
 
-                for (var r = from; r < to; r++)
+    private static void ComputeKeySlices(SystemContext ctx, IReadOnlyList<QuerySlice> slices)
+    {
+        ctx.TryResource<IReadOnlyList<SortingLayer>>("layers", out var layers);
+        var layerCount = layers?.Count ?? 0;
+        Span<Vector3> axesBuf = layerCount <= 32 ? stackalloc Vector3[layerCount] : new Vector3[layerCount];
+        for (var i = 0; i < layerCount; i++)
+        {
+            var a = layers![i].Axis;
+            axesBuf[i] = new Vector3(a[0], a[1], a[2]);
+        }
+        ReadOnlySpan<Vector3> axes = axesBuf;
+
+        var keys = ctx.Query("keys");
+        var loc = default(RowLocation);
+        var defaultAxis = new Vector3(0f, 0f, 1f);
+
+        for (var s = 0; s < slices.Count; s++)
+        {
+            var slice = slices[s];
+            var chunk = slice.Chunk;
+            if (!chunk.TryGetColumn(SpriteComponents.Sorting, out var sCol) ||
+                !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol) ||
+                !chunk.TryGetColumn(SpriteComponents.SortKey, out var kCol))
+            {
+                continue;
+            }
+            var ents = chunk.Entities;
+            var su = sCol.Words;
+            var si = sCol.Ints;
+            var gf = gCol.Floats;
+            var ku = kCol.Words;
+            var sStride = sCol.StrideWords;
+            var gStride = gCol.StrideWords;
+            var kStride = kCol.StrideWords;
+            var stamped = false;
+
+            for (var r = slice.From; r < slice.To; r++)
+            {
+                var sBase = r * sStride;
+                var layer = su[sBase + SortingLayerAt];
+                var order = si[sBase + SortingOrderAt];
+                var axis = layer < (uint)axes.Length ? axes[(int)layer] : defaultAxis;
+                var gBase = r * gStride + GlobalMatrixAt;
+                var projection = gf[gBase + 3] * axis.X + gf[gBase + 7] * axis.Y + gf[gBase + 11] * axis.Z;
+                var key = SortKeyPacker.Pack((int)Math.Min(layer, 255u), order, projection);
+                var kBase = r * kStride;
+                if (ku[kBase + SortKeyHiAt] == key.Hi && ku[kBase + SortKeyLoAt] == key.Lo)
+                    continue;
+                if (!stamped)
                 {
-                    var sBase = r * sStride;
-                    var layer = su[sBase + SortingLayerAt];
-                    var order = si[sBase + SortingOrderAt];
-                    var key = SpriteComponents.ComputeSpriteSortKey(layer, order, gf.Slice(r * gStride + GlobalMatrixAt, 12), layers);
-                    var kBase = r * kStride;
-                    if (ku[kBase + SortKeyHiAt] == key.Hi && ku[kBase + SortKeyLoAt] == key.Lo)
-                        continue;
-                    if (!stamped)
-                    {
-                        if (!keys.Locate(ents[r], ref loc)) continue;
-                        stamped = true;
-                    }
-                    ku[kBase + SortKeyHiAt] = key.Hi;
-                    ku[kBase + SortKeyLoAt] = key.Lo;
+                    if (!keys.Locate(ents[r], ref loc)) continue;
+                    stamped = true;
                 }
-            });
-        });
+                ku[kBase + SortKeyHiAt] = key.Hi;
+                ku[kBase + SortKeyLoAt] = key.Lo;
+            }
+        }
+    }
+
+    private const int ParallelExtractThreshold = 4096;
+
+    private static bool CanParallel =>
+        !OperatingSystem.IsBrowser()
+        && RuntimeFeature.IsMultithreadingSupported
+        && Environment.ProcessorCount > 1;
 
     public static SystemDefinition ExtractSystem { get; } = SystemDefinition.Define(
         "icicle.sprite.extract",
@@ -644,118 +704,463 @@ public static class SpritePlugin
                 if (!alive.Has(e)) pool.Free(e);
             }
 
-            var texFn = pool.TextureHandle;
-            var imgFn = pool.ImageHandle;
-            var matFn = pool.MaterialSlot;
-            var bucketFn = pool.DrawBucket;
-            var texSizeFn = pool.TextureSize;
-            var hasLastTex = false;
-            var lastTex = 0u;
-            var lastTexHandle = 0u;
-            var hasLastImg = false;
-            var lastImg = 0u;
-            var lastImgHandle = 0u;
-            var hasLastMat = false;
-            var lastMat = 0u;
-            var lastMatSlot = 0u;
-            var hasLastBucket = false;
-            var lastBucketKey = 0u;
-            var lastBucket = 0;
-            var hasLastTexSize = false;
-            var lastTexSizeKey = 0u;
-            var lastTexW = 0f;
-            var lastTexH = 0f;
+            var chunks = ctx.Query("sprites").Slices(1);
+            var totalRows = 0;
+            for (var i = 0; i < chunks.Count; i++)
+                totalRows += chunks[i].To - chunks[i].From;
 
-            ctx.Query("sprites").ForEachChunk((chunk, from, to) =>
+            if (totalRows >= ParallelExtractThreshold && CanParallel)
+                ExtractParallel(pool, hidden, chunks, totalRows);
+            else
+                ExtractSerial(pool, hidden, chunks);
+
+            pool.Sort();
+        });
+
+    private static void ExtractSerial(SpritePool pool, RenderHiddenState? hidden, IReadOnlyList<QuerySlice> chunks)
+    {
+        var texFn = pool.TextureHandle;
+        var imgFn = pool.ImageHandle;
+        var matFn = pool.MaterialSlot;
+        var bucketFn = pool.DrawBucket;
+        var texSizeFn = pool.TextureSize;
+        var hasLastTex = false;
+        var lastTex = 0u;
+        var lastTexHandle = 0u;
+        var hasLastImg = false;
+        var lastImg = 0u;
+        var lastImgHandle = 0u;
+        var hasLastMat = false;
+        var lastMat = 0u;
+        var lastMatSlot = 0u;
+        var hasLastBucket = false;
+        var lastBucketKey = 0u;
+        var lastBucket = 0;
+        var hasLastTexSize = false;
+        var lastTexSizeKey = 0u;
+        var lastTexW = 0f;
+        var lastTexH = 0f;
+
+        for (var c = 0; c < chunks.Count; c++)
+        {
+            var slice = chunks[c];
+            var chunk = slice.Chunk;
+            if (!chunk.TryGetColumn(SpriteComponents.Sprite, out var spCol) ||
+                !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol) ||
+                !chunk.TryGetColumn(SpriteComponents.SortKey, out var kCol) ||
+                !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var vCol))
             {
-                if (!chunk.TryGetColumn(SpriteComponents.Sprite, out var spCol) ||
-                    !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol) ||
-                    !chunk.TryGetColumn(SpriteComponents.SortKey, out var kCol) ||
-                    !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var vCol))
-                {
-                    return;
-                }
-                var ents = chunk.Entities;
-                var spu = spCol.Words;
-                var spf = spCol.Floats;
-                var gf = gCol.Floats;
-                var ku = kCol.Words;
-                var vu = vCol.Words;
-                var spStride = spCol.StrideWords;
-                var gStride = gCol.StrideWords;
-                var kStride = kCol.StrideWords;
-                var vStride = vCol.StrideWords;
+                continue;
+            }
+            var ents = chunk.Entities;
+            var spu = spCol.Words;
+            var spf = spCol.Floats;
+            var gf = gCol.Floats;
+            var ku = kCol.Words;
+            var vu = vCol.Words;
+            var spStride = spCol.StrideWords;
+            var gStride = gCol.StrideWords;
+            var kStride = kCol.StrideWords;
+            var vStride = vCol.StrideWords;
 
-                for (var r = from; r < to; r++)
+            for (var r = slice.From; r < slice.To; r++)
+            {
+                var entity = ents[r];
+                if (!VisibilityComponents.Drawn(vu[r * vStride + VisStateAt], hidden, entity))
                 {
-                    var entity = ents[r];
-                    if (!VisibilityComponents.Drawn(vu[r * vStride + VisStateAt], hidden, entity))
+                    pool.Free(entity);
+                    continue;
+                }
+                var spBase = r * spStride;
+                var kBase = r * kStride;
+                var isImage = spu[spBase + SpriteSourceAt] == 1u;
+                var texture = spu[spBase + SpriteTextureAt];
+                uint resolvedTex;
+                if (isImage)
+                {
+                    var img = spu[spBase + SpriteImageAt];
+                    if (!hasLastImg || img != lastImg)
+                    {
+                        lastImg = img;
+                        lastImgHandle = imgFn(img);
+                        hasLastImg = true;
+                    }
+                    resolvedTex = lastImgHandle;
+                }
+                else
+                {
+                    if (!hasLastTex || texture != lastTex)
+                    {
+                        lastTex = texture;
+                        lastTexHandle = texFn(texture);
+                        hasLastTex = true;
+                    }
+                    resolvedTex = lastTexHandle;
+                }
+
+                var matHandle = spu[spBase + SpriteMaterialAt];
+                if (!hasLastMat || matHandle != lastMat)
+                {
+                    lastMat = matHandle;
+                    lastMatSlot = matFn(matHandle);
+                    hasLastMat = true;
+                }
+                if (!hasLastBucket || lastMatSlot != lastBucketKey)
+                {
+                    lastBucketKey = lastMatSlot;
+                    lastBucket = bucketFn(lastMatSlot);
+                    hasLastBucket = true;
+                }
+
+                var rectWords = spu.Slice(spBase + SpriteRectAt, 4);
+                var sizeW = spf[spBase + SpriteSizeAt];
+                var sizeH = spf[spBase + SpriteSizeAt + 1];
+                float sw, sh;
+                if (sizeW == 0f && sizeH == 0f)
+                {
+                    if (!hasLastTexSize || texture != lastTexSizeKey)
+                    {
+                        (lastTexW, lastTexH) = texSizeFn(texture);
+                        lastTexSizeKey = texture;
+                        hasLastTexSize = true;
+                    }
+                    sw = lastTexW * BitConverter.UInt32BitsToSingle(rectWords[2] ^ SpriteRectMask[2]);
+                    sh = lastTexH * BitConverter.UInt32BitsToSingle(rectWords[3] ^ SpriteRectMask[3]);
+                }
+                else
+                {
+                    sw = sizeW != 0f ? sizeW : 0f;
+                    sh = sizeH != 0f ? sizeH : 0f;
+                }
+
+                pool.WriteRaw(
+                    entity,
+                    resolvedTexture: resolvedTex,
+                    rectWords: rectWords,
+                    rectMask: SpriteRectMask,
+                    colorWords: spu.Slice(spBase + SpriteColorAt, 4),
+                    colorMask: SpriteColorMask,
+                    resolvedSizeW: sw,
+                    resolvedSizeH: sh,
+                    anchorWords: spu.Slice(spBase + SpriteAnchorAt, 2),
+                    anchorMask: SpriteAnchorMask,
+                    flags: spu[spBase + SpriteFlagsAt],
+                    resolvedMaterial: lastMatSlot,
+                    resolvedBucket: lastBucket,
+                    transform: gf.Slice(r * gStride + GlobalMatrixAt, 12),
+                    key: new SortKeyValue(ku[kBase + SortKeyHiAt], ku[kBase + SortKeyLoAt]));
+            }
+        }
+    }
+
+    private static IReadOnlyList<QuerySlice> SplitChunksContiguous(IReadOnlyList<QuerySlice> chunks, int totalRows, int targetPartitions)
+    {
+        var blockSize = Math.Max(64, (totalRows + targetPartitions - 1) / targetPartitions);
+        var result = new List<QuerySlice>(targetPartitions + chunks.Count);
+        for (var i = 0; i < chunks.Count; i++)
+        {
+            var c = chunks[i];
+            for (var f = c.From; f < c.To; f += blockSize)
+                result.Add(new QuerySlice(c.Archetype, c.Chunk, f, Math.Min(c.To, f + blockSize)));
+        }
+        return result;
+    }
+
+    private static void ExtractParallel(
+        SpritePool pool,
+        RenderHiddenState? hidden,
+        IReadOnlyList<QuerySlice> chunks,
+        int totalRows)
+    {
+        var maxWorkers = Math.Min(Environment.ProcessorCount, 32);
+        var workSlices = chunks.Count >= maxWorkers ? chunks : SplitChunksContiguous(chunks, totalRows, maxWorkers);
+        var partCount = Math.Min(workSlices.Count, maxWorkers);
+
+        var existingSlots = pool.SlotCount;
+        var dirtyBits = pool.Dirty.EnsureCapacityAndGetBits(existingSlots);
+        var sorted = pool.Sorted;
+        var changedBits = sorted.EnsureCapacityAndGetChangedBits(existingSlots);
+        var scratch = pool.GetExtractScratch();
+        var partitions = scratch.PreparePartitions(partCount);
+
+        var texFn = pool.TextureHandle;
+        var imgFn = pool.ImageHandle;
+        var matFn = pool.MaterialSlot;
+        var bucketFn = pool.DrawBucket;
+        var texSizeFn = pool.TextureSize;
+
+        try
+        {
+            Parallel.For(0, partCount, p =>
+            {
+                var sStart = (int)((long)p * workSlices.Count / partCount);
+                var sEnd = (int)((long)(p + 1) * workSlices.Count / partCount);
+                var part = partitions[p];
+                var deferred = part.Deferred;
+
+                var hasLastTex = false;
+                var lastTex = 0u;
+                var lastTexHandle = 0u;
+                var hasLastImg = false;
+                var lastImg = 0u;
+                var lastImgHandle = 0u;
+                var hasLastMat = false;
+                var lastMat = 0u;
+                var lastMatSlot = 0u;
+                var hasLastBucket = false;
+                var lastBucketKey = 0u;
+                var lastBucket = 0;
+                var hasLastTexSize = false;
+                var lastTexSizeKey = 0u;
+                var lastTexW = 0f;
+                var lastTexH = 0f;
+
+                var curDirtyWord = -1;
+                var curDirtyMask = 0u;
+                var minDirtyWord = int.MaxValue;
+                var maxDirtyWord = -1;
+
+                var curChangedWord = -1;
+                var curChangedMask = 0u;
+                var minChangedWord = int.MaxValue;
+                var maxChangedWord = -1;
+                var addedChanged = 0;
+
+                for (var s = sStart; s < sEnd; s++)
+                {
+                    var slice = workSlices[s];
+                    var chunk = slice.Chunk;
+                    if (!chunk.TryGetColumn(SpriteComponents.Sprite, out var spCol) ||
+                        !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol) ||
+                        !chunk.TryGetColumn(SpriteComponents.SortKey, out var kCol) ||
+                        !chunk.TryGetColumn(VisibilityComponents.InheritedVisibility, out var vCol))
+                    {
+                        continue;
+                    }
+                    var ents = chunk.Entities;
+                    var spu = spCol.Words;
+                    var spf = spCol.Floats;
+                    var gf = gCol.Floats;
+                    var ku = kCol.Words;
+                    var vu = vCol.Words;
+                    var spStride = spCol.StrideWords;
+                    var gStride = gCol.StrideWords;
+                    var kStride = kCol.StrideWords;
+                    var vStride = vCol.StrideWords;
+
+                    for (var r = slice.From; r < slice.To; r++)
+                    {
+                        var entity = ents[r];
+                        if (!VisibilityComponents.Drawn(vu[r * vStride + VisStateAt], hidden, entity))
+                        {
+                            if (pool.TryGetSlot(entity, out _))
+                                deferred.Add(new SpriteExtractScratch.DeferredOp(chunk, r, IsFree: true));
+                            continue;
+                        }
+                        if (!pool.TryGetSlot(entity, out var slot))
+                        {
+                            deferred.Add(new SpriteExtractScratch.DeferredOp(chunk, r, IsFree: false));
+                            continue;
+                        }
+
+                        var spBase = r * spStride;
+                        var kBase = r * kStride;
+                        var isImage = spu[spBase + SpriteSourceAt] == 1u;
+                        var texture = spu[spBase + SpriteTextureAt];
+                        uint resolvedTex;
+                        if (isImage)
+                        {
+                            var img = spu[spBase + SpriteImageAt];
+                            if (!hasLastImg || img != lastImg)
+                            {
+                                lastImg = img;
+                                lastImgHandle = scratch.ResolveImg(img, imgFn);
+                                hasLastImg = true;
+                            }
+                            resolvedTex = lastImgHandle;
+                        }
+                        else
+                        {
+                            if (!hasLastTex || texture != lastTex)
+                            {
+                                lastTex = texture;
+                                lastTexHandle = scratch.ResolveTex(texture, texFn);
+                                hasLastTex = true;
+                            }
+                            resolvedTex = lastTexHandle;
+                        }
+
+                        var matHandle = spu[spBase + SpriteMaterialAt];
+                        if (!hasLastMat || matHandle != lastMat)
+                        {
+                            lastMat = matHandle;
+                            lastMatSlot = scratch.ResolveMat(matHandle, matFn);
+                            hasLastMat = true;
+                        }
+                        if (!hasLastBucket || lastMatSlot != lastBucketKey)
+                        {
+                            lastBucketKey = lastMatSlot;
+                            lastBucket = scratch.ResolveBucket(lastMatSlot, bucketFn);
+                            hasLastBucket = true;
+                        }
+
+                        var rectWords = spu.Slice(spBase + SpriteRectAt, 4);
+                        var sizeW = spf[spBase + SpriteSizeAt];
+                        var sizeH = spf[spBase + SpriteSizeAt + 1];
+                        float sw, sh;
+                        if (sizeW == 0f && sizeH == 0f)
+                        {
+                            if (!hasLastTexSize || texture != lastTexSizeKey)
+                            {
+                                (lastTexW, lastTexH) = scratch.ResolveTexSize(texture, texSizeFn);
+                                lastTexSizeKey = texture;
+                                hasLastTexSize = true;
+                            }
+                            sw = lastTexW * BitConverter.UInt32BitsToSingle(rectWords[2] ^ SpriteRectMask[2]);
+                            sh = lastTexH * BitConverter.UInt32BitsToSingle(rectWords[3] ^ SpriteRectMask[3]);
+                        }
+                        else
+                        {
+                            sw = sizeW != 0f ? sizeW : 0f;
+                            sh = sizeH != 0f ? sizeH : 0f;
+                        }
+
+                        if (pool.WriteRecordWords(
+                            slot,
+                            resolvedTexture: resolvedTex,
+                            rectWords: rectWords,
+                            rectMask: SpriteRectMask,
+                            colorWords: spu.Slice(spBase + SpriteColorAt, 4),
+                            colorMask: SpriteColorMask,
+                            resolvedSizeW: sw,
+                            resolvedSizeH: sh,
+                            anchorWords: spu.Slice(spBase + SpriteAnchorAt, 2),
+                            anchorMask: SpriteAnchorMask,
+                            flags: spu[spBase + SpriteFlagsAt],
+                            resolvedMaterial: lastMatSlot,
+                            transform: gf.Slice(r * gStride + GlobalMatrixAt, 12)))
+                        {
+                            var dw = slot >>> 5;
+                            var db = 1u << (slot & 31);
+                            if (dw == curDirtyWord)
+                            {
+                                curDirtyMask |= db;
+                            }
+                            else
+                            {
+                                if (curDirtyMask != 0u)
+                                {
+                                    Interlocked.Or(ref dirtyBits[curDirtyWord], curDirtyMask);
+                                    if (curDirtyWord < minDirtyWord) minDirtyWord = curDirtyWord;
+                                    if (curDirtyWord > maxDirtyWord) maxDirtyWord = curDirtyWord;
+                                }
+                                curDirtyWord = dw;
+                                curDirtyMask = db;
+                            }
+                        }
+
+                        var key = new SortKeyValue(ku[kBase + SortKeyHiAt], ku[kBase + SortKeyLoAt]);
+                        if (sorted.WriteEntryUnchecked(slot, key, lastBucket))
+                        {
+                            var cw = slot >>> 5;
+                            var cb = 1u << (slot & 31);
+                            if (cw == curChangedWord)
+                            {
+                                curChangedMask |= cb;
+                            }
+                            else
+                            {
+                                if (curChangedMask != 0u)
+                                {
+                                    var prev = Interlocked.Or(ref changedBits[curChangedWord], curChangedMask);
+                                    addedChanged += BitOperations.PopCount(curChangedMask & ~prev);
+                                    if (curChangedWord < minChangedWord) minChangedWord = curChangedWord;
+                                    if (curChangedWord > maxChangedWord) maxChangedWord = curChangedWord;
+                                }
+                                curChangedWord = cw;
+                                curChangedMask = cb;
+                            }
+                        }
+                    }
+                }
+
+                if (curDirtyMask != 0u)
+                {
+                    Interlocked.Or(ref dirtyBits[curDirtyWord], curDirtyMask);
+                    if (curDirtyWord < minDirtyWord) minDirtyWord = curDirtyWord;
+                    if (curDirtyWord > maxDirtyWord) maxDirtyWord = curDirtyWord;
+                }
+                if (curChangedMask != 0u)
+                {
+                    var prev = Interlocked.Or(ref changedBits[curChangedWord], curChangedMask);
+                    addedChanged += BitOperations.PopCount(curChangedMask & ~prev);
+                    if (curChangedWord < minChangedWord) minChangedWord = curChangedWord;
+                    if (curChangedWord > maxChangedWord) maxChangedWord = curChangedWord;
+                }
+
+                part.MinDirtyWord = minDirtyWord;
+                part.MaxDirtyWord = maxDirtyWord;
+                part.MinChangedWord = minChangedWord;
+                part.MaxChangedWord = maxChangedWord;
+                part.AddedChanged = addedChanged;
+            });
+
+            for (var p = 0; p < partCount; p++)
+            {
+                var part = partitions[p];
+                pool.Dirty.MergeDirtyRange(part.MinDirtyWord, part.MaxDirtyWord);
+                sorted.MergeChangedRange(part.MinChangedWord, part.MaxChangedWord, part.AddedChanged);
+            }
+
+            // Replay frees and allocations strictly in partition & row order to preserve free-list slot determinism.
+            for (var p = 0; p < partCount; p++)
+            {
+                var deferred = partitions[p].Deferred;
+                for (var i = 0; i < deferred.Count; i++)
+                {
+                    var op = deferred[i];
+                    var chunk = op.Chunk;
+                    var r = op.Row;
+                    var entity = chunk.Entities[r];
+                    if (op.IsFree)
                     {
                         pool.Free(entity);
                         continue;
                     }
-                    var spBase = r * spStride;
-                    var kBase = r * kStride;
+                    if (!chunk.TryGetColumn(SpriteComponents.Sprite, out var spCol) ||
+                        !chunk.TryGetColumn(CoreComponents.GlobalTransform, out var gCol) ||
+                        !chunk.TryGetColumn(SpriteComponents.SortKey, out var kCol))
+                    {
+                        continue;
+                    }
+                    var spu = spCol.Words;
+                    var spf = spCol.Floats;
+                    var gf = gCol.Floats;
+                    var ku = kCol.Words;
+                    var spBase = r * spCol.StrideWords;
+                    var kBase = r * kCol.StrideWords;
                     var isImage = spu[spBase + SpriteSourceAt] == 1u;
                     var texture = spu[spBase + SpriteTextureAt];
-                    uint resolvedTex;
-                    if (isImage)
-                    {
-                        var img = spu[spBase + SpriteImageAt];
-                        if (!hasLastImg || img != lastImg)
-                        {
-                            lastImg = img;
-                            lastImgHandle = imgFn(img);
-                            hasLastImg = true;
-                        }
-                        resolvedTex = lastImgHandle;
-                    }
-                    else
-                    {
-                        if (!hasLastTex || texture != lastTex)
-                        {
-                            lastTex = texture;
-                            lastTexHandle = texFn(texture);
-                            hasLastTex = true;
-                        }
-                        resolvedTex = lastTexHandle;
-                    }
-
-                    var matHandle = spu[spBase + SpriteMaterialAt];
-                    if (!hasLastMat || matHandle != lastMat)
-                    {
-                        lastMat = matHandle;
-                        lastMatSlot = matFn(matHandle);
-                        hasLastMat = true;
-                    }
-                    if (!hasLastBucket || lastMatSlot != lastBucketKey)
-                    {
-                        lastBucketKey = lastMatSlot;
-                        lastBucket = bucketFn(lastMatSlot);
-                        hasLastBucket = true;
-                    }
-
+                    var resolvedTex = isImage
+                        ? scratch.ResolveImg(spu[spBase + SpriteImageAt], imgFn)
+                        : scratch.ResolveTex(texture, texFn);
+                    var resolvedMat = scratch.ResolveMat(spu[spBase + SpriteMaterialAt], matFn);
+                    var resolvedBucket = scratch.ResolveBucket(resolvedMat, bucketFn);
                     var rectWords = spu.Slice(spBase + SpriteRectAt, 4);
                     var sizeW = spf[spBase + SpriteSizeAt];
                     var sizeH = spf[spBase + SpriteSizeAt + 1];
                     float sw, sh;
                     if (sizeW == 0f && sizeH == 0f)
                     {
-                        if (!hasLastTexSize || texture != lastTexSizeKey)
-                        {
-                            (lastTexW, lastTexH) = texSizeFn(texture);
-                            lastTexSizeKey = texture;
-                            hasLastTexSize = true;
-                        }
-                        sw = lastTexW * BitConverter.UInt32BitsToSingle(rectWords[2] ^ SpriteRectMask[2]);
-                        sh = lastTexH * BitConverter.UInt32BitsToSingle(rectWords[3] ^ SpriteRectMask[3]);
+                        var (tw, th) = scratch.ResolveTexSize(texture, texSizeFn);
+                        sw = tw * BitConverter.UInt32BitsToSingle(rectWords[2] ^ SpriteRectMask[2]);
+                        sh = th * BitConverter.UInt32BitsToSingle(rectWords[3] ^ SpriteRectMask[3]);
                     }
                     else
                     {
                         sw = sizeW != 0f ? sizeW : 0f;
                         sh = sizeH != 0f ? sizeH : 0f;
                     }
-
                     pool.WriteRaw(
                         entity,
                         resolvedTexture: resolvedTex,
@@ -768,14 +1173,18 @@ public static class SpritePlugin
                         anchorWords: spu.Slice(spBase + SpriteAnchorAt, 2),
                         anchorMask: SpriteAnchorMask,
                         flags: spu[spBase + SpriteFlagsAt],
-                        resolvedMaterial: lastMatSlot,
-                        resolvedBucket: lastBucket,
-                        transform: gf.Slice(r * gStride + GlobalMatrixAt, 12),
+                        resolvedMaterial: resolvedMat,
+                        resolvedBucket: resolvedBucket,
+                        transform: gf.Slice(r * gCol.StrideWords + GlobalMatrixAt, 12),
                         key: new SortKeyValue(ku[kBase + SortKeyHiAt], ku[kBase + SortKeyLoAt]));
                 }
-            });
-            pool.Sort();
-        });
+            }
+        }
+        finally
+        {
+            scratch.Clear(partCount);
+        }
+    }
 
     public static PluginDefinition Plugin { get; } = new(
         "icicle.sprite",
@@ -801,4 +1210,104 @@ public static class SpritePlugin
             ctx.World.InsertObjectResource(SpritePool.Resource, new SpritePool());
             return ValueTask.CompletedTask;
         });
+}
+
+internal sealed class SpriteExtractScratch
+{
+    internal readonly record struct DeferredOp(Chunk Chunk, int Row, bool IsFree);
+
+    internal sealed class PartitionState
+    {
+        public int MinDirtyWord = int.MaxValue;
+        public int MaxDirtyWord = -1;
+        public int MinChangedWord = int.MaxValue;
+        public int MaxChangedWord = -1;
+        public int AddedChanged;
+        public readonly List<DeferredOp> Deferred = [];
+    }
+
+    private readonly Lock _gate = new();
+    private readonly Dictionary<uint, uint> _tex = [];
+    private readonly Dictionary<uint, uint> _img = [];
+    private readonly Dictionary<uint, uint> _mat = [];
+    private readonly Dictionary<uint, int> _bucket = [];
+    private readonly Dictionary<uint, (float Width, float Height)> _texSize = [];
+    private PartitionState[] _partitions = [];
+
+    public PartitionState[] PreparePartitions(int count)
+    {
+        if (_partitions.Length < count)
+        {
+            var prev = _partitions.Length;
+            Array.Resize(ref _partitions, count);
+            for (var i = prev; i < count; i++) _partitions[i] = new PartitionState();
+        }
+        for (var i = 0; i < count; i++)
+        {
+            var p = _partitions[i];
+            p.MinDirtyWord = int.MaxValue;
+            p.MaxDirtyWord = -1;
+            p.MinChangedWord = int.MaxValue;
+            p.MaxChangedWord = -1;
+            p.AddedChanged = 0;
+            p.Deferred.Clear();
+        }
+        return _partitions;
+    }
+
+    public uint ResolveTex(uint key, Func<uint, uint> fn)
+    {
+        lock (_gate)
+        {
+            if (!_tex.TryGetValue(key, out var v)) _tex[key] = v = fn(key);
+            return v;
+        }
+    }
+
+    public uint ResolveImg(uint key, Func<uint, uint> fn)
+    {
+        lock (_gate)
+        {
+            if (!_img.TryGetValue(key, out var v)) _img[key] = v = fn(key);
+            return v;
+        }
+    }
+
+    public uint ResolveMat(uint key, Func<uint, uint> fn)
+    {
+        lock (_gate)
+        {
+            if (!_mat.TryGetValue(key, out var v)) _mat[key] = v = fn(key);
+            return v;
+        }
+    }
+
+    public int ResolveBucket(uint key, Func<uint, int> fn)
+    {
+        lock (_gate)
+        {
+            if (!_bucket.TryGetValue(key, out var v)) _bucket[key] = v = fn(key);
+            return v;
+        }
+    }
+
+    public (float Width, float Height) ResolveTexSize(uint key, Func<uint, (float Width, float Height)> fn)
+    {
+        lock (_gate)
+        {
+            if (!_texSize.TryGetValue(key, out var v)) _texSize[key] = v = fn(key);
+            return v;
+        }
+    }
+
+    public void Clear(int activePartitions)
+    {
+        _tex.Clear();
+        _img.Clear();
+        _mat.Clear();
+        _bucket.Clear();
+        _texSize.Clear();
+        for (var i = 0; i < activePartitions; i++)
+            _partitions[i].Deferred.Clear();
+    }
 }
