@@ -842,6 +842,150 @@ public sealed class RenderGpuTests
         Assert.InRange(bounds[1], 0.99f, 1.01f);
         Assert.True(bounds[3] > 0.6f);
     }
+
+    [Fact]
+    public async Task ScreenOverlayAppliesSetScreenLayoutOnRedrawWindowRemovalAndDeviceLoss()
+    {
+        static int CountGreenTextPixels(ReadOnlySpan<byte> rgba, int width, int yStart, int yEnd, int xStart = 0, int xEnd = -1)
+        {
+            var maxX = xEnd < 0 ? width : xEnd;
+            var count = 0;
+            for (var y = yStart; y < yEnd; y++)
+            {
+                for (var x = xStart; x < maxX; x++)
+                {
+                    var i = (y * width + x) * 4;
+                    if (rgba[i + 1] > 100 && rgba[i] < 40 && rgba[i + 2] < 40) count++;
+                }
+            }
+            return count;
+        }
+
+        const int width = 192;
+        const int height = 128;
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [InspectionPlugin.Instance, RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            var rpc = new InspectionServer(app).CreateDirectTransport();
+            var redraw = new CountingRedraw();
+            app.World.InsertObjectResource<IRedrawRequest>(CoreResources.RedrawRequest, redraw);
+
+            await rpc.CallNodeAsync("render.set_window_size", new JsonObject { ["width"] = width, ["height"] = height });
+
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "orthographic"), ("scaling", "fixedHeight"), ("height", 10f), ("near", 0.1f), ("far", 20f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", "icicle.2d"), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            await rpc.CallNodeAsync("screen.print", new JsonObject
+            {
+                ["text"] = "HELLO",
+                ["duration"] = null,
+                ["color"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)1.0, (JsonNode?)0.0 },
+            });
+
+            app.Step(1.0 / 60.0);
+            await Renderer.StateOf(app).ScreenOverlay!.ReadyAsync();
+            await rpc.CallNodeAsync("render.ready");
+            app.Step(1.0 / 60.0);
+
+            var mainTexBefore = Renderer.StateOf(app).Windows.GetOrThrow("main").LastTarget!;
+            var beforeBytes = await Renderer.StateOf(app).Session.ReadTextureAsync(mainTexBefore);
+            Assert.True(CountGreenTextPixels(beforeBytes, width, 0, 40) > 10, "Default screen inset should draw text near top.");
+            Assert.Equal(0, CountGreenTextPixels(beforeBytes, width, 48, height));
+
+            // Paused App: render.set_screen_layout requests a redraw and moves pixels on Redraw() without stepping.
+            var stepBefore = app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value;
+            var redrawsBefore = redraw.Requests;
+            await rpc.CallNodeAsync("render.set_screen_layout", new JsonObject
+            {
+                ["window"] = "main",
+                ["inset"] = new JsonObject { ["top"] = 48.0, ["left"] = 24.0 },
+            });
+            Assert.True(redraw.Requests > redrawsBefore, "render.set_screen_layout should request a redraw.");
+
+            Assert.True(app.Redraw());
+            Assert.Equal(stepBefore, app.World.GetObjectResource<StepNumber>(CoreResources.StepNumber)!.Value);
+
+            var mainTexAfter = Renderer.StateOf(app).Windows.GetOrThrow("main").LastTarget!;
+            var afterBytes = await Renderer.StateOf(app).Session.ReadTextureAsync(mainTexAfter);
+            Assert.Equal(0, CountGreenTextPixels(afterBytes, width, 0, 40));
+            Assert.Equal(0, CountGreenTextPixels(afterBytes, width, 0, height, 0, 24));
+            Assert.True(CountGreenTextPixels(afterBytes, width, 48, height, 24, width) > 10, "Shifted text should render at y >= 48, x >= 24.");
+
+            await rpc.CallNodeAsync("render.screenshot", new JsonObject { ["path"] = "shot/screen-layout-main.png", ["messages"] = true });
+            var mainShot = host.Images["shot/screen-layout-main.png"];
+            Assert.Equal(0, CountGreenTextPixels(mainShot.Pixels, width, 0, 40));
+            Assert.True(CountGreenTextPixels(mainShot.Pixels, width, 48, height, 24, width) > 10);
+
+            // render.remove_window clears that window's custom layout so a newly added window with the same id uses defaults.
+            JsonObject AuxOverride() => new()
+            {
+                ["window"] = "aux",
+                ["override"] = new JsonObject
+                {
+                    ["transform"] = new JsonObject
+                    {
+                        ["translation"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)5.0 },
+                        ["rotation"] = new JsonArray { (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)0.0, (JsonNode?)1.0 },
+                    },
+                    ["projection"] = new JsonObject { ["kind"] = "orthographic", ["scaling"] = "fixedHeight", ["height"] = 10.0, ["near"] = 0.1, ["far"] = 20.0 },
+                },
+            };
+
+            await rpc.CallNodeAsync("render.add_window", new JsonObject { ["window"] = "aux", ["width"] = width, ["height"] = height });
+            await rpc.CallNodeAsync("render.set_view_override", AuxOverride());
+            await rpc.CallNodeAsync("render.set_screen_layout", new JsonObject
+            {
+                ["window"] = "aux",
+                ["inset"] = new JsonObject { ["top"] = 48.0 },
+            });
+            app.Redraw();
+            await rpc.CallNodeAsync("render.screenshot", new JsonObject { ["window"] = "aux", ["path"] = "shot/aux-shifted.png", ["messages"] = true });
+            var auxShifted = host.Images["shot/aux-shifted.png"];
+            Assert.Equal(0, CountGreenTextPixels(auxShifted.Pixels, width, 0, 40));
+            Assert.True(CountGreenTextPixels(auxShifted.Pixels, width, 48, height) > 10);
+
+            await rpc.CallNodeAsync("render.remove_window", new JsonObject { ["window"] = "aux" });
+            await rpc.CallNodeAsync("render.add_window", new JsonObject { ["window"] = "aux", ["width"] = width, ["height"] = height });
+            await rpc.CallNodeAsync("render.set_view_override", AuxOverride());
+            app.Redraw();
+            await rpc.CallNodeAsync("render.screenshot", new JsonObject { ["window"] = "aux", ["path"] = "shot/aux-reset.png", ["messages"] = true });
+            var auxReset = host.Images["shot/aux-reset.png"];
+            Assert.True(CountGreenTextPixels(auxReset.Pixels, width, 0, 40) > 10, "Removed and re-added window should reset to default inset.");
+            Assert.Equal(0, CountGreenTextPixels(auxReset.Pixels, width, 48, height));
+
+            // GPU device-loss rebuild preserves screen layouts on surviving windows.
+            var first = Renderer.Of(app);
+            first.Session.Device.Destroy();
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while (!first.Rebuilding && DateTime.UtcNow < deadline) await Task.Delay(5);
+            var consumed = 0;
+            while ((ReferenceEquals(Renderer.Of(app), first) || Renderer.Of(app).Rebuilding) && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(5);
+                if (redraw.Requests == consumed) continue;
+                consumed = redraw.Requests;
+                app.Step(1.0 / 60.0);
+            }
+            Assert.Equal(2, Renderer.Of(app).Session.Generation);
+            app.Step(1.0 / 60.0);
+            await rpc.CallNodeAsync("render.screenshot", new JsonObject { ["path"] = "shot/after-device-loss.png", ["messages"] = true });
+            var rebuiltShot = host.Images["shot/after-device-loss.png"];
+            Assert.Equal(0, CountGreenTextPixels(rebuiltShot.Pixels, width, 0, 40));
+            Assert.Equal(0, CountGreenTextPixels(rebuiltShot.Pixels, width, 0, height, 0, 24));
+            Assert.True(CountGreenTextPixels(rebuiltShot.Pixels, width, 48, height, 24, width) > 10, "Screen layout should survive GPU device-loss rebuild.");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
 }
 
 [Collection("RenderLlvmpipeGpu")]

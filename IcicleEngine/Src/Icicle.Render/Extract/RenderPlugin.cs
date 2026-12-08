@@ -1028,12 +1028,12 @@ public static partial class RenderPlugin
                     paths,
                     windows,
                     featureIds,
-                    CreateGraph)
+                    CreateGraph,
+                    screenLayouts)
                 {
                     ScreenOverlay = new ScreenOverlay(session, world, screenText, screenLayouts),
                     IsStale = () => !string.Equals(feed.Cursor, steppedCursor, StringComparison.Ordinal),
                 };
-                foreach (var (k, v) in screenLayouts) state.ScreenLayouts[k] = v;
 
                 var renderer = new Renderer(session, pages, textures, state, async setup =>
                 {

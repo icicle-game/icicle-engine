@@ -314,9 +314,10 @@ public sealed class GameViewPanel : IEditorPanel
         if (_built is { } b)
         {
             var ratio = (_options.Surface()?.Tree.Scale ?? 1.0) / _scale;
-            var screenKey = new GameScreenKey(ratio, b.Tokens.Size.Toolbar);
+            var (top, right, bottom, left) = ScreenInsets(b.Tokens.Size.Toolbar, fitted);
+            var screenKey = new GameScreenKey(ratio, top, right, bottom, left);
             _options.Game.Sync("screen:main", "render.set_screen_layout", in screenKey,
-                k => FrameStatsOverlay.ScreenLayout(b.Tokens, k.Ratio, "main"));
+                static k => FrameStatsOverlay.ScreenLayout(k.Ratio, "main", k.Top, k.Right, k.Bottom, k.Left));
             _stats.Frame(now, _showStats && (_options.Visible?.Invoke() ?? true));
         }
 
@@ -325,8 +326,19 @@ public sealed class GameViewPanel : IEditorPanel
         EditorAsync.Track(PollInputFocusAsync(), "game_view.poll_focus");
     }
 
+    private (double Top, double Right, double Bottom, double Left) ScreenInsets(double toolbar, GameFitResult fitted)
+    {
+        var hasBox = _boxWidth > 0.0 && _boxHeight > 0.0;
+        var cropX = hasBox ? (fitted.PictureWidth - _boxWidth) * 0.5 : 0.0;
+        var cropY = hasBox ? (fitted.PictureHeight - _boxHeight) * 0.5 : 0.0;
+        var side = Math.Max(FrameStatsOverlay.ChromeInset, cropX + FrameStatsOverlay.ChromeInset);
+        var top = Math.Max(FrameStatsOverlay.ChromeInset, cropY + FrameStatsOverlay.ChromeInset + toolbar + FrameStatsOverlay.ChromeInset);
+        var bottom = Math.Max(FrameStatsOverlay.ChromeInset, cropY + FrameStatsOverlay.ChromeInset);
+        return (top, side, bottom, side);
+    }
+
     private readonly record struct GameSizeKey(int Width, int Height);
-    private readonly record struct GameScreenKey(double Ratio, double Toolbar);
+    private readonly record struct GameScreenKey(double Ratio, double Top, double Right, double Bottom, double Left);
     private readonly record struct GameShownKey(bool Enabled);
 
     /// <summary>Returns the <c>editor.state.gameView</c> snapshot.</summary>
