@@ -1,4 +1,5 @@
 using System.Numerics;
+using Icicle.Gpu;
 using Icicle.Render.Extract;
 using Icicle.Render.Gi;
 using Icicle.Render.Textures;
@@ -177,5 +178,113 @@ public sealed class EnvMapCacheTests
         var p1 = EnvMapCache.ComputeKey(proc, new Lighting([0f, 1f, 0f], [3f, 3f, 3f], [0f, 0f, 0f], [0f, 0f, 0f]));
         var p2 = EnvMapCache.ComputeKey(proc, new Lighting([1f, 0f, 0f], [3f, 3f, 3f], [0f, 0f, 0f], [0f, 0f, 0f]));
         Assert.NotEqual(p1, p2);
+    }
+
+    private sealed class FaultingGpuDevice : IGpuDevice, IGpuQueue
+    {
+        private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new();
+        public bool FailWriteTexture { get; set; }
+        public string Label { get; set; } = string.Empty;
+        public IReadOnlySet<string> Features { get; } = new HashSet<string>();
+        public GpuLimits Limits { get; } = new();
+        public GpuAdapterInfo AdapterInfo { get; } = new();
+        public IGpuQueue Queue => this;
+        public Task<GpuDeviceLostInfo> Lost => _lost.Task;
+        public event Action<GpuError>? UncapturedError { add { } remove { } }
+        public double TimestampPeriod => 1.0;
+
+        public void Submit(ReadOnlySpan<IGpuCommandBuffer> commandBuffers) { }
+        public void WriteBuffer(IGpuBuffer buffer, ulong bufferOffset, ReadOnlySpan<byte> data) { }
+        public void WriteTexture(in GpuTexelCopyTextureInfo destination, ReadOnlySpan<byte> data, in GpuTexelCopyBufferLayout dataLayout, GpuExtent3D size)
+        {
+            if (FailWriteTexture) throw new InvalidOperationException("Simulated WriteTexture failure.");
+        }
+        public Task OnSubmittedWorkDoneAsync() => Task.CompletedTask;
+        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => new StubTexture(descriptor);
+        public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => new StubSampler();
+        public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => new StubBindGroupLayout();
+        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => throw new NotSupportedException();
+        public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => throw new NotSupportedException();
+        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => throw new NotSupportedException();
+        public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) => throw new NotSupportedException();
+        public void PushErrorScope(GpuErrorFilter filter) { }
+        public Task<GpuError?> PopErrorScopeAsync() => Task.FromResult<GpuError?>(null);
+        public void Destroy() { }
+        public void Dispose() { }
+
+        private sealed class StubTexture(GpuTextureDescriptor d) : IGpuTexture, IGpuTextureView
+        {
+            public string Label { get; set; } = d.Label ?? string.Empty;
+            public uint Width => d.Size.Width;
+            public uint Height => d.Size.Height;
+            public uint DepthOrArrayLayers => d.Size.DepthOrArrayLayers;
+            public uint MipLevelCount => d.MipLevelCount;
+            public uint SampleCount => d.SampleCount;
+            public GpuTextureDimension Dimension => d.Dimension;
+            public GpuTextureFormat Format => d.Format;
+            public GpuTextureUsage Usage => d.Usage;
+            public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null) => this;
+            public void Destroy() { }
+            public void Dispose() { }
+        }
+
+        private sealed class StubSampler : IGpuSampler
+        {
+            public string Label { get; set; } = string.Empty;
+            public void Dispose() { }
+        }
+
+        private sealed class StubBindGroupLayout : IGpuBindGroupLayout
+        {
+            public string Label { get; set; } = string.Empty;
+            public void Dispose() { }
+        }
+    }
+
+    [Fact]
+    public void Resolve_LeavesCacheCleanlyEmptyWithNoDoubleRemoveWhenPagesAddThrows()
+    {
+        using var device = new FaultingGpuDevice();
+        using var session = GpuSession.CreateBorrowed(device);
+        using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+        using var textures = new TextureTable(pages.White);
+        using var cache = new EnvMapCache(pages, textures);
+
+        int Linear256Used() => pages.Stats().Single(s => s.Key == "wrap/rgba8unorm/256").Layers.Used;
+
+        var lighting = Lighting.Default;
+        var sky1 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.2f, 0.4f, 0.8f] };
+        var sky2 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.8f, 0.3f, 0.1f] };
+
+        var first = cache.Resolve(sky1, lighting);
+        Assert.NotEqual(0u, first.Handle);
+        Assert.Equal(1, cache.BakeCount);
+        Assert.Equal(1, Linear256Used());
+
+        // Fail TexturePages.Add during Resolve(sky2): old entry must be released once and cache cleared immediately.
+        device.FailWriteTexture = true;
+        Assert.Throws<InvalidOperationException>(() => cache.Resolve(sky2, lighting));
+        Assert.Equal(0, Linear256Used());
+
+        // Re-resolving sky1 immediately (without an intervening Release) must re-bake rather than returning a stale freed handle.
+        device.FailWriteTexture = false;
+        var recovered = cache.Resolve(sky1, lighting);
+        Assert.NotEqual(0u, recovered.Handle);
+        Assert.Equal(2, cache.BakeCount);
+        Assert.Equal(1, Linear256Used());
+
+        // Fail Resolve(sky2) again, then call Release/Dispose: must NOT double-Remove (Used must stay 0, never negative).
+        device.FailWriteTexture = true;
+        Assert.Throws<InvalidOperationException>(() => cache.Resolve(sky2, lighting));
+        cache.Release();
+        cache.Dispose();
+        Assert.Equal(0, Linear256Used());
     }
 }

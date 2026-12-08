@@ -670,9 +670,9 @@ fn ddgi_cage(
     // Reject probes whose segment from p_bias crosses solid geometry in the already-bound Global SDF.
     if (w > 1e-4 && sdf_voxel > 0.0 && dist_biased > sdf_voxel) {
       let min_margin = -0.25 * sdf_voxel;
-      var min_sdf = sample_global_sdf_cascade(g_sdf_tex, g_sdf_samp, g_sdf_cfg, sdf_ci, mix(p_bias, probe_pos, 0.35));
+      var min_sdf = sample_global_sdf(g_sdf_tex, g_sdf_samp, g_sdf_cfg, mix(p_bias, probe_pos, 0.35));
       if (min_sdf > min_margin) {
-        min_sdf = min(min_sdf, sample_global_sdf_cascade(g_sdf_tex, g_sdf_samp, g_sdf_cfg, sdf_ci, mix(p_bias, probe_pos, 0.65)));
+        min_sdf = min(min_sdf, sample_global_sdf(g_sdf_tex, g_sdf_samp, g_sdf_cfg, mix(p_bias, probe_pos, 0.65)));
       }
       w *= smoothstep(min_margin, 0.0, min_sdf);
     }
@@ -761,7 +761,7 @@ import icicle_texture::sample_level;
 import package::global_sdf::{
   GlobalSdfUniforms,
   global_sdf_select_cascade,
-  sample_global_sdf_cascade,
+  sample_global_sdf,
   NearField,
   near_field,
 };

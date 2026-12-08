@@ -230,6 +230,56 @@ public sealed class GtaoAndVolumetricParticlesGpuTests
     }
 
     [Fact]
+    public async Task Gtao_EmitsPassesOnlyForLitViewModesAndSkipsFullscreenDebugModes()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            var boxMesh = app.Assets.Create("icicle.mesh:gtao_vm_box", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+            var matte = app.Assets.Create("icicle.material:gtao_vm_mat", MaterialData.Create(BuiltInShadingModels.Pbr));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", boxMesh), ("material", matte)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId)));
+            app.World.Spawn(LightingComponents.PostProcess.Init(("aoEnabled", 1u)));
+
+            async Task<string[]> PassIdsForModeAsync(string mode)
+            {
+                await CallRpcAsync(app, "render.set_view_mode", new JsonObject { ["mode"] = mode });
+                app.Step(1.0 / 60.0);
+                await CallRpcAsync(app, "render.ready");
+                var snap = (JsonObject?)await CallRpcAsync(app, "render.graph_snapshot");
+                return snap!["passes"]!.AsArray().Select(p => p!["id"]!.GetValue<string>()).ToArray();
+            }
+
+            foreach (var litMode in new[] { "lit", "lighting", "litWireframe", "giProbes" })
+            {
+                var passes = await PassIdsForModeAsync(litMode);
+                Assert.Contains(passes, id => id.Contains("ssao_gtao", StringComparison.Ordinal));
+            }
+
+            foreach (var debugMode in new[] { "depth", "normals", "instances", "clusters", "motionVectors", "reactiveMask", "unlit" })
+            {
+                var passes = await PassIdsForModeAsync(debugMode);
+                Assert.DoesNotContain(passes, id => id.Contains("ssao", StringComparison.Ordinal));
+            }
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task TexturelessBillboardHasSoftRadialFalloffWhileMeshParticleStaysSolid()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

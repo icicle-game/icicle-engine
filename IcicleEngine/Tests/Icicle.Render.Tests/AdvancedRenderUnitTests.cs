@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Icicle.Core;
 using Icicle.Gpu;
 using Icicle.Render.Gi;
@@ -598,5 +600,38 @@ public sealed class AdvancedRenderUnitTests
         Assert.Contains(ex.Issues, static i => i.Path == "emitters[0].render.density");
         Assert.Contains(ex.Issues, static i => i.Path == "emitters[0].render.anisotropy");
         Assert.Contains(ex.Issues, static i => i.Path == "emitters[0].render.selfShadow");
+    }
+
+    [Fact]
+    public void ParticleRendererShader_UsesOrderedSmoothstepEdgesAndMasksRibbonVolumetricNormal()
+    {
+        var smoothstepLiteral = new Regex(
+            @"smoothstep\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,",
+            RegexOptions.CultureInvariant);
+
+        var matchedAny = false;
+        foreach (var (path, source) in ParticleRenderer.Library.Modules)
+        {
+            foreach (Match m in smoothstepLiteral.Matches(source))
+            {
+                matchedAny = true;
+                var edge0 = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+                var edge1 = double.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture);
+                Assert.True(edge0 < edge1, $"Inverted WGSL smoothstep({edge0}, {edge1}, ...) in {path}");
+            }
+        }
+        Assert.True(matchedAny, "Expected smoothstep literal in ParticleRenderer shader library.");
+
+        var libSrc = ParticleRenderer.Library.Modules["./lib.wesl"];
+        Assert.Contains("let nx = select(p_quad.x, 0.0, is_ribbon);", libSrc, StringComparison.Ordinal);
+        Assert.DoesNotContain("let sphere_n = normalize(view.camera_right.xyz * p_quad.x", libSrc, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void DdgiCageShader_SamplesGlobalSdfAcrossCascadeBoundariesAndLinksCleanly()
+    {
+        Assert.Contains("sample_global_sdf(g_sdf_tex, g_sdf_samp, g_sdf_cfg,", DdgiBinding.DdgiCageWesl, StringComparison.Ordinal);
+        Assert.DoesNotContain("sample_global_sdf_cascade(", DdgiBinding.DdgiCageWesl, StringComparison.Ordinal);
+        Assert.Contains("sample_global_sdf,", DdgiBinding.GiModuleWesl, StringComparison.Ordinal);
     }
 }

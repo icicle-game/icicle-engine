@@ -229,7 +229,7 @@ struct AoApplyOut {
                 if (modeOf is not null)
                 {
                     var mode = modeOf(view.Id);
-                    if (mode is ViewMode.Unlit or ViewMode.Wireframe or ViewMode.GiIrradiance or ViewMode.Lightmap or ViewMode.LightmapDensity)
+                    if (mode is not (ViewMode.Lit or ViewMode.Lighting or ViewMode.LitWireframe or ViewMode.GiProbes))
                         return;
                 }
 

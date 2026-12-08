@@ -152,6 +152,120 @@ public sealed class AutoExposureAndIblGpuTests
     }
 
     [Fact]
+    public async Task BloomPrefilter_HighHdrRadianceWithPositiveExposureDoesNotOverflowToNanBlackAcrossTonemappers()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 64, ["height"] = 64 });
+            var boxMesh = app.Assets.Create("icicle.mesh:bloom_overflow_box", BakedMesh.FromMeshData(Primitives.CreateBox(0.35f, 0.35f, 0.35f)));
+            var extremeMat = app.Assets.Create("icicle.material:extreme_hdr", EmissiveOnlyMaterial(25000.0f, 25000.0f, 25000.0f));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", boxMesh), ("material", extremeMat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var post = app.World.Spawn(LightingComponents.PostProcess.Init(
+                ("tonemap", "pbrNeutral"),
+                ("exposure", 4.0f),
+                ("bloomEnabled", 1u),
+                ("bloomThreshold", 1.0f),
+                ("bloomIntensity", 0.5f),
+                ("bloomKnee", 0.2f)));
+
+            foreach (var tm in new[] { "pbrNeutral", "aces", "reinhard" })
+            {
+                app.World.Insert(post, LightingComponents.PostProcess.Init(
+                    ("tonemap", tm),
+                    ("exposure", 4.0f),
+                    ("bloomEnabled", 1u),
+                    ("bloomThreshold", 1.0f),
+                    ("bloomIntensity", 0.35f),
+                    ("bloomKnee", 0.2f)));
+
+                app.Step(1.0 / 60.0);
+                await CallRpcAsync(app, "render.ready");
+                app.Step(1.0 / 60.0);
+                await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = $"bloom_hdr_{tm}.png" });
+                var img = host.Images[$"bloom_hdr_{tm}.png"];
+
+                // Every pixel on the bright cube and its bloom halo must stay bright (zero NaN/black-collapse pixels).
+                byte minCore = 255;
+                for (var y = 28; y <= 36; y++)
+                    for (var x = 28; x <= 36; x++)
+                        minCore = Math.Min(minCore, PixelMaxRgb(img, x, y));
+
+                byte minHalo = 255;
+                for (var y = 20; y <= 44; y++)
+                    for (var x = 20; x <= 44; x++)
+                        minHalo = Math.Min(minHalo, PixelMaxRgb(img, x, y));
+
+                Assert.True(minCore >= 220, $"[{tm}] Expected bright cube core without NaN black collapse, got minCore={minCore}");
+                Assert.True(minHalo >= 40, $"[{tm}] Expected clean bright bloom halo without NaN black collapse, got minHalo={minHalo}");
+            }
+
+            // Verify prefilter caps post-exposure radiance to <= 16000 so 4 additive Rgba16Float upsample levels never overflow 65504:
+            // exposure -1 EV gives 12500 (< 16000); exposure +4 EV gives 400000 and must clamp to 16000 (~1.28x, NOT 65504/+Inf).
+            static double SrgbByteToLinear(byte b)
+            {
+                var s = b / 255.0;
+                return s <= 0.04045 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+            }
+
+            app.World.Insert(post, LightingComponents.PostProcess.Init(
+                ("tonemap", "none"),
+                ("exposure", -1.0f),
+                ("bloomEnabled", 1u),
+                ("bloomThreshold", 1.0f),
+                ("bloomIntensity", 0.00001f),
+                ("bloomKnee", 0.0f)));
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "bloom_cap_ref.png" });
+            var haloRefByte = PixelMaxRgb(host.Images["bloom_cap_ref.png"], 16, 32);
+
+            app.World.Insert(post, LightingComponents.PostProcess.Init(
+                ("tonemap", "none"),
+                ("exposure", 4.0f),
+                ("bloomEnabled", 1u),
+                ("bloomThreshold", 1.0f),
+                ("bloomIntensity", 0.00001f),
+                ("bloomKnee", 0.0f)));
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "bloom_cap_hi.png" });
+            var haloHiByte = PixelMaxRgb(host.Images["bloom_cap_hi.png"], 16, 32);
+
+            var haloRefLin = SrgbByteToLinear(haloRefByte);
+            var haloHiLin = SrgbByteToLinear(haloHiByte);
+            Assert.True(haloRefByte >= 30 && haloRefByte <= 220, $"Expected unsaturated reference bloom halo, got {haloRefByte}");
+            Assert.True(haloHiByte > 0 && haloHiByte < 250, $"Expected finite bounded high-exposure bloom halo, got {haloHiByte}");
+            var ratio = haloHiLin / Math.Max(haloRefLin, 1e-6);
+            Assert.InRange(ratio, 1.10, 1.50);
+
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task GpuAutoExposure_AdaptsBrightDownAndDarkUp_FreezesOnRedraw_AndEmitsZeroExtraPassesWhenDisabled()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
@@ -258,6 +372,76 @@ public sealed class AutoExposureAndIblGpuTests
             app.Step(1.0 / 60.0);
             await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "ae_vis.png" });
             Assert.InRange(PixelMaxRgb(host.Images["ae_vis.png"], 32, 32), 80, 160);
+
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task GpuAutoExposure_RedrawAndScreenshotMatchStepNWindowPixelsWithoutLagOrDrift()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 64, ["height"] = 64 });
+            var wallMesh = app.Assets.Create("icicle.mesh:ae_sync_wall", BakedMesh.FromMeshData(Primitives.CreateBox(8f, 8f, 0.2f)));
+            var midMat = app.Assets.Create("icicle.material:ae_sync_mid", EmissiveOnlyMaterial(0.18f, 0.18f, 0.18f));
+            var brightMat = app.Assets.Create("icicle.material:ae_sync_bright", EmissiveOnlyMaterial(16.0f, 16.0f, 16.0f));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f)));
+            var wall = app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", wallMesh), ("material", midMat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+            app.World.Spawn(LightingComponents.PostProcess.Init(
+                ("tonemap", "reinhard"),
+                ("exposure", 0f),
+                ("bloomEnabled", 0u),
+                ("autoExposure", 1u),
+                ("autoExposureMinEv", -6f),
+                ("autoExposureMaxEv", 6f),
+                ("autoExposureSpeedUp", 3f),
+                ("autoExposureSpeedDown", 3f)));
+
+            // Establish steady baseline history E_{N-1} at 0.18 luminance.
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            // Switch to bright HDR (16.0) and step with dt=0.25s so E_N diverges substantially from E_{N-1}.
+            app.World.Insert(wall, MeshRendererComponents.MeshRenderer.Init(("mesh", wallMesh), ("material", brightMat)));
+            app.Step(0.25);
+
+            var state = Renderer.StateOf(app);
+            var stepPixels = await state.Session.ReadTextureAsync(state.Windows.GetOrThrow("main").LastTarget!);
+
+            // Screenshot (!Advances) must reproduce Step N identically, not lag behind at E_{N-1}.
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "ae_step_n_shot.png" });
+            var shotPixels = host.Images["ae_step_n_shot.png"].Pixels;
+            Assert.Equal(stepPixels, shotPixels);
+
+            // Repeated App.Redraw() calls must stay bit-exact with Step N and never drift.
+            for (var i = 0; i < 6; i++)
+                Assert.True(app.Redraw());
+            var redrawWindowPixels = await state.Session.ReadTextureAsync(state.Windows.GetOrThrow("main").LastTarget!);
+            Assert.Equal(stepPixels, redrawWindowPixels);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "ae_after_redraw_shot.png" });
+            Assert.Equal(stepPixels, host.Images["ae_after_redraw_shot.png"].Pixels);
 
             AssertNoFailedPipelines(app);
         }

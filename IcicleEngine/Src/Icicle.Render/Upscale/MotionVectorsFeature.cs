@@ -190,12 +190,12 @@ struct MotionOut {
 
 @fragment fn fs(in: DeformVaryings) -> MotionOut {
   let mat_h = header(in.material);
-  let reactive = select(0.0, 1.0, mat_h.reactive || in.has_prev == 0u);
+  var reactive = select(0.0, 1.0, mat_h.reactive || in.has_prev == 0u);
   if (params.flags.x == 0u) {
     return MotionOut(vec4f(0.0, 0.0, 0.0, 0.0), vec4f(reactive, 0.0, 0.0, 1.0));
   }
   var mv = vec2f(0.0);
-  if (abs(in.curr_unjittered_clip.w) > 1e-6 && abs(in.prev_clip.w) > 1e-6) {
+  if (in.curr_unjittered_clip.w > 1e-6 && in.prev_clip.w > 1e-6) {
     let rw = params.render_size.x;
     let rh = params.render_size.y;
     let curr_ndc = in.curr_unjittered_clip.xy / in.curr_unjittered_clip.w;
@@ -203,6 +203,8 @@ struct MotionOut {
     let prev_ndc = in.prev_clip.xy / in.prev_clip.w;
     let prev_px = vec2f((prev_ndc.x * 0.5 + 0.5) * rw, (0.5 - prev_ndc.y * 0.5) * rh);
     mv = prev_px - curr_px;
+  } else {
+    reactive = 1.0;
   }
   return MotionOut(vec4f(mv, 0.0, 0.0), vec4f(reactive, 0.0, 0.0, 1.0));
 }

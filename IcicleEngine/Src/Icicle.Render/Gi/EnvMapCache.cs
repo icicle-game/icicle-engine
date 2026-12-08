@@ -133,8 +133,8 @@ public sealed class EnvMapCache : IDisposable
         if (_cachedKey == key && _entry is not null && _handle != 0u)
             return (_handle, MaxRoughnessMip, sky.AmbientIntensity);
 
-        if (_entry is not null) _pages.Remove(_entry);
         var baked = BakeSkyEnvMap(sky, ToVec3(lighting.SunDirection), ToVec3(lighting.SunColor));
+        Release();
         _entry = _pages.Add(baked);
         _textures.Place(EnvTextureKey, _entry);
         _handle = _textures.HandleOf(EnvTextureKey);

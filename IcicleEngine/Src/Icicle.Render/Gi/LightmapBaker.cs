@@ -533,6 +533,8 @@ public static class LightmapBaker
 
     private static (double R, double G, double B) SampleBakedTexture(BakedTexture tex, double u, double v)
     {
+        if (!double.IsFinite(u)) u = 0.0;
+        if (!double.IsFinite(v)) v = 0.0;
         if (tex.Levels.Count == 0 || tex.Width <= 0 || tex.Height <= 0)
             return (1.0, 1.0, 1.0);
         var pixels = tex.Levels[0];

@@ -1380,6 +1380,175 @@ public sealed class AdvancedRenderGpuTests
     }
 
     [Fact]
+    public async Task DeformedMeshMovingFromBehindCameraRejectsHistoryWithFullReactiveAndZeroInvertedMotion()
+    {
+        const int size = 64;
+        var capture = new MotionCaptureHolder();
+        const string captureFeatureId = "test.capture_motion_behind";
+        var capturePlugin = new PluginDefinition(
+            "test.motionCaptureBehind",
+            requires: [RenderPlugin.Plugin, ForwardPlusPlugin.Plugin],
+            register:
+            [
+                RenderFeatureEntry.Define(
+                    captureFeatureId,
+                    _ => new ActionViewFeature(
+                        captureFeatureId,
+                        (g, _) =>
+                        {
+                            var mv = g.TryPublished<GraphTexture>(PublishedResources.MotionVectors);
+                            var rm = g.TryPublished<GraphTexture>(PublishedResources.ReactiveMask);
+                            if (mv is null || rm is null || capture.Motion is null || capture.Reactive is null) return;
+                            var dstMv = g.ImportTexture("capture.behind.mv", capture.Motion);
+                            var dstRm = g.ImportTexture("capture.behind.rm", capture.Reactive);
+                            g.CopyPass(
+                                "capture-motion-behind",
+                                new PassDeclaration
+                                {
+                                    Reads =
+                                    [
+                                        GraphAccess.Read(mv.Value, GraphTextureUsage.CopySrc),
+                                        GraphAccess.Read(rm.Value, GraphTextureUsage.CopySrc),
+                                    ],
+                                    Writes =
+                                    [
+                                        GraphAccess.Write(dstMv, GraphTextureUsage.CopyDst),
+                                        GraphAccess.Write(dstRm, GraphTextureUsage.CopyDst),
+                                    ],
+                                },
+                                (enc, r) =>
+                                {
+                                    var ext = new GpuExtent3D((uint)size, (uint)size, 1);
+                                    enc.CopyTextureToTexture(
+                                        new GpuTexelCopyTextureInfo { Texture = r.Texture(mv.Value) },
+                                        new GpuTexelCopyTextureInfo { Texture = r.Texture(dstMv) },
+                                        ext);
+                                    enc.CopyTextureToTexture(
+                                        new GpuTexelCopyTextureInfo { Texture = r.Texture(rm.Value) },
+                                        new GpuTexelCopyTextureInfo { Texture = r.Texture(dstRm) },
+                                        ext);
+                                });
+                            g.Output(dstMv);
+                            g.Output(dstRm);
+                        },
+                        after: [MotionVectorsFeature.FeatureId])),
+            ],
+            start: async (ctx, _, _) =>
+            {
+                var renderer = ctx.World.GetObjectResource<Renderer>(Renderer.Resource);
+                if (renderer is null) return;
+                await renderer.OnSession(r =>
+                {
+                    Renderer.EnableFeatureOnPaths(r, [ForwardPlusRenderer.PathId], captureFeatureId);
+                    capture.Motion = r.Session.CreateTexture(new GpuTextureDescriptor
+                    {
+                        Label = "test.capture.behind.mv",
+                        Format = GpuTextureFormat.Rg16Float,
+                        Size = new GpuExtent3D((uint)size, (uint)size, 1),
+                        Usage = GpuTextureUsage.CopyDst | GpuTextureUsage.CopySrc,
+                    });
+                    capture.Reactive = r.Session.CreateTexture(new GpuTextureDescriptor
+                    {
+                        Label = "test.capture.behind.rm",
+                        Format = GpuTextureFormat.R8Unorm,
+                        Size = new GpuExtent3D((uint)size, (uint)size, 1),
+                        Usage = GpuTextureUsage.CopyDst | GpuTextureUsage.CopySrc,
+                    });
+                }).ConfigureAwait(false);
+            });
+
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(Plugins: [RenderPlugins.Default, capturePlugin], Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
+            await CallRpcAsync(app, "render.set_upscaling", new JsonObject
+            {
+                ["enabled"] = true,
+                ["backend"] = "tsr",
+                ["renderScale"] = 1.0,
+                ["sharpness"] = 0.0,
+            });
+
+            var quad = Primitives.CreateQuad(2.5f, 2.5f);
+            var vCount = quad.Positions.Length / 3;
+            var ibm = new float[16];
+            ibm[0] = ibm[5] = ibm[10] = ibm[15] = 1f;
+            var joints = new ushort[vCount * 4];
+            var weights = new ushort[vCount * 4];
+            for (var v = 0; v < vCount; v++) weights[v * 4] = 65535;
+
+            var baked = BakedMesh.FromMeshData(quad) with
+            {
+                Skin = new BakedSkin { Joints = ["j0"], InverseBindMatrices = ibm, SkeletonIndices = [0u] },
+                Joints = joints,
+                Weights = weights,
+            };
+            var meshH = app.Assets.Create("icicle.mesh:deform_behind_quad", baked);
+            var matH = app.Assets.Create("icicle.material:deform_behind_mat", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = new JsonArray { (JsonNode?)0.7, (JsonNode?)0.7, (JsonNode?)0.7, (JsonNode?)1.0 },
+                }));
+
+            var skeleton = app.World.Spawn();
+            app.World.Insert(skeleton, AnimationComponents.Skeleton.Init());
+            app.World.Insert(skeleton, CoreComponents.Transform.Init());
+
+            // Place the deformed quad BEHIND the camera (camera is at z = +4 looking -Z; joint at z = +6 -> prev_clip.w = -2 < 0).
+            var joint = app.World.Spawn();
+            app.World.Insert(joint, AnimationComponents.Joint.Init(("skeleton", skeleton), ("index", 0u)));
+            app.World.Insert(joint, CoreComponents.Transform.Init(("translation", new[] { 0.5f, 0f, 6.0f })));
+
+            var meshEntity = app.World.Spawn();
+            app.World.Insert(meshEntity, CoreComponents.Transform.Init());
+            app.World.Insert(meshEntity, MeshRendererComponents.MeshRenderer.Init(("mesh", meshH), ("material", matH)));
+            app.World.Insert(meshEntity, AnimationComponents.SkinnedMesh.Init(("skeleton", skeleton)));
+
+            var cam = app.World.Spawn();
+            app.World.Insert(cam, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 4f })));
+            app.World.Insert(cam, CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 4f), ("near", 0.1f), ("far", 100f)));
+            app.World.Insert(cam, CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            // Warm up pipelines and establish previous deformed pose behind the camera (has_prev = 1, prev_clip.w < 0).
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            // Move the deformed quad into view right in front of the camera at (0, 0, 0).
+            app.World.Insert(joint, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })));
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+
+            var session = Renderer.Of(app).Session;
+            var mvBytes = await session.ReadTextureAsync(capture.Motion!);
+            var rmBytes = await session.ReadTextureAsync(capture.Reactive!);
+            var mvHalf = MemoryMarshal.Cast<byte, Half>(mvBytes.AsSpan());
+            var p = (size / 2) * size + (size / 2);
+            var mvX = (float)mvHalf[p * 2];
+            var mvY = (float)mvHalf[p * 2 + 1];
+            var reactive = rmBytes[p];
+
+            Assert.Equal((byte)255, reactive);
+            Assert.Equal(0f, mvX);
+            Assert.Equal(0f, mvY);
+        }
+        finally
+        {
+            capture.Motion?.Destroy();
+            capture.Motion?.Dispose();
+            capture.Reactive?.Destroy();
+            capture.Reactive?.Dispose();
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task RigidOnlySceneWithUpscalingEmitsZeroDeformMotionPasses()
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

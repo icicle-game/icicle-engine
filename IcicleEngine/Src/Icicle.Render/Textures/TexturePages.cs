@@ -421,8 +421,6 @@ public sealed class TexturePages : IDisposable
         var pages = _pages[group];
         var layer = pages.Free.Count > 0 ? pages.Free[^1] : pages.Used;
         var page = Reserve(group, layer + 1, budgeted: true);
-        if (pages.Free.Count > 0) pages.Free.RemoveAt(pages.Free.Count - 1);
-        else pages.Used++;
 
         for (var mip = 0; mip < texture.Levels.Count; mip++)
         {
@@ -433,6 +431,9 @@ public sealed class TexturePages : IDisposable
                 new GpuTexelCopyBufferLayout { BytesPerRow = 4u * size },
                 new GpuExtent3D(size, size, 1));
         }
+
+        if (pages.Free.Count > 0) pages.Free.RemoveAt(pages.Free.Count - 1);
+        else pages.Used++;
         return new TextureTableEntry(group, layer, texture.Sampler);
     }
 

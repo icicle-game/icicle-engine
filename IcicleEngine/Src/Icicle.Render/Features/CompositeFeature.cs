@@ -55,7 +55,7 @@ override pbr_neutral: bool;
         """
 struct AutoExposureParams {
   ev_params: vec4f,    // x=min_ev, y=inv_ev_range, z=speed_up, w=speed_down
-  adapt_params: vec4f, // x=dt, y=manual_mul, z=mode(0=snap,1=adapt,2=freeze), w=ev_range
+  adapt_params: vec4f, // x=dt, y=manual_mul, z=mode(0=snap,1=adapt), w=ev_range
 }
 @group(0) @binding(0) var<uniform> params: AutoExposureParams;
 @group(0) @binding(1) var scene: texture_2d<f32>;
@@ -103,7 +103,7 @@ fn cs(
         """
 struct AutoExposureParams {
   ev_params: vec4f,    // x=min_ev, y=inv_ev_range, z=speed_up, w=speed_down
-  adapt_params: vec4f, // x=dt, y=manual_mul, z=mode(0=snap,1=adapt,2=freeze), w=ev_range
+  adapt_params: vec4f, // x=dt, y=manual_mul, z=mode(0=snap,1=adapt), w=ev_range
 }
 @group(0) @binding(0) var<uniform> params: AutoExposureParams;
 @group(0) @binding(1) var<storage, read> histogram: array<u32>;
@@ -124,13 +124,6 @@ fn cs(@builtin(local_invocation_index) lidx: u32) {
   let ev_range = params.adapt_params.w;
   let max_ev = min_ev + ev_range;
   let manual_mul = params.adapt_params.y;
-
-  if (mode == 2u && prev.w > 0.5) {
-    let adapted = max(prev.x, 1e-5);
-    let mul = (0.18 / adapted) * manual_mul;
-    curr_exposure = vec4f(adapted, mul, prev.z, 1.0);
-    return;
-  }
 
   var total = 0u;
   for (var b = 1u; b < 64u; b += 1u) {
@@ -198,7 +191,7 @@ struct BloomParams {
     textureSampleLevel(src_tex, lin_sampler, in.uv + vec2f( 0.5,  0.5) * texel, 0.0).rgb
   ) * 0.25;
   let exp_mul = select(params.fallback_exposure, exposure.y, exposure.w > 0.5);
-  c = min(max(c, vec3f(0.0)), vec3f(65504.0)) * exp_mul;
+  c = min(max(c, vec3f(0.0)) * exp_mul, vec3f(16000.0));
   let br = max(c.r, max(c.g, c.b));
   let knee = max(params.threshold * params.knee, 1e-4);
   let soft = clamp(br - params.threshold + knee, 0.0, 2.0 * knee);
@@ -448,9 +441,7 @@ fn reinhard_tonemap(x: vec3f) -> vec3f {
                     var evRange = maxEv - minEv;
                     var dt = MathF.Max(frame?.DeltaTime ?? 0f, 0f);
                     var expHist = graph.History("icicle.autoExposure", new GraphBufferDescriptor(16));
-                    var mode = !graph.Advances && expHist.HasState
-                        ? 2f
-                        : (!expHist.HasState || dt <= 0f ? 0f : 1f);
+                    var mode = !expHist.HasState || dt <= 0f ? 0f : 1f;
 
                     Span<float> aeFloats = stackalloc float[8]
                     {

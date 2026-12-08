@@ -922,4 +922,71 @@ public sealed class GiQualityTests
             await app.DisposeAsync();
         }
     }
+
+    [Fact]
+    public void LightmapBakerGuardsNonFiniteUv0WithoutNanPoisoning()
+    {
+        var box = Primitives.CreateBox(0.5f, 0.5f, 0.5f);
+        var badAttrs = (uint[])box.Attributes.Clone();
+        var vCount = box.Positions.Length / 3;
+        for (var v = 0; v < vCount; v++)
+        {
+            badAttrs[v * 3] = BitConverter.SingleToUInt32Bits((v % 3) switch
+            {
+                0 => float.NaN,
+                1 => float.PositiveInfinity,
+                _ => float.NegativeInfinity,
+            });
+            badAttrs[v * 3 + 1] = BitConverter.SingleToUInt32Bits((v % 2) == 0 ? float.NaN : float.PositiveInfinity);
+        }
+        var badUvBox = box with { Attributes = badAttrs };
+
+        var repeatTex = SolidRgbaTexture(0, 200, 0, 255, TextureColorSpace.Linear) with
+        {
+            Usage = TextureUsage.Wrap,
+            Sampler = SamplerKind.LinearRepeat,
+        };
+        var clampTex = SolidRgbaTexture(0, 200, 0, 255, TextureColorSpace.Linear) with
+        {
+            Usage = TextureUsage.Wrap,
+            Sampler = SamplerKind.LinearClamp,
+        };
+
+        foreach (var tex in new[] { repeatTex, clampTex })
+        {
+            var result = LightmapBaker.Bake(new LightmapBakeInput
+            {
+                Instances =
+                [
+                    new LightmapBakeInstance { Id = 1, Mesh = box, World = BoxMatrix(0f, -0.1f, 0f, 3f, 0.2f, 3f), Albedo = (0.9f, 0.9f, 0.9f), ReceiveLightmap = true },
+                    new LightmapBakeInstance
+                    {
+                        Id = 2,
+                        Mesh = badUvBox,
+                        World = BoxMatrix(0f, 2.0f, 0f, 1.2f, 0.1f, 1.2f),
+                        SectionMaterials =
+                        [
+                            new LightmapBakeMaterial
+                            {
+                                Albedo = (0.8f, 0.8f, 0.8f),
+                                BaseColorTexture = tex,
+                                Emissive = (18f, 18f, 18f),
+                                EmissiveTexture = tex,
+                            },
+                        ],
+                        ReceiveLightmap = false,
+                    },
+                ],
+                SkyColor = (0f, 0f, 0f),
+                GroundColor = (0f, 0f, 0f),
+                Settings = new LightmapBakeSettings { AtlasSize = 64, TexelsPerUnit = 6f, Samples = 16, Bounces = 1, Denoise = false },
+            });
+
+            Assert.All(result.Atlases[0].Linear, v => Assert.True(float.IsFinite(v), "Non-finite UV0 must not poison lightmap linear texels with NaN/Inf."));
+            Assert.All(result.Probes!.Irradiance, v => Assert.True(float.IsFinite(v), "Non-finite UV0 must not poison light probe irradiance with NaN/Inf."));
+
+            var stats = SampleBoxTopFaceStats(result, 1);
+            Assert.True(stats.MeanG > 0.05 && double.IsFinite(stats.MeanG), $"Expected clean finite green irradiance from guarded non-finite UV0, got {stats}");
+        }
+    }
 }

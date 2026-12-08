@@ -178,6 +178,7 @@ import icicle_ddgi_common::{
 import icicle_ddgi_sdf::{
   GlobalSdfUniforms,
   global_sdf_select_cascade,
+  sample_global_sdf,
   sample_global_sdf_cascade,
   trace_global_sdf_shadow,
 };
@@ -396,7 +397,7 @@ const pi = 3.14159265359;
   var direct = (ddgi.sun_color.rgb * ndl * sun_vis) / pi;
 
   // Evaluate dynamic lights (extra directionals + all point & spot lights; primary sun is excluded by extraction).
-  let dyn_count = min(scene_lights.count, 256u);
+  let dyn_count = min(scene_lights.count, min(256u, arrayLength(&scene_lights.lights)));
   for (var li = 0u; li < dyn_count; li++) {
     let gl = scene_lights.lights[li];
     let kind = u32(gl.dir_kind.w + 0.5);

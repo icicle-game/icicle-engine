@@ -199,7 +199,7 @@ public sealed class ParticleRenderer : IDisposable
           let p_quad = in.quad_uv * 2.0 - vec2f(1.0);
           let radial = select(length(p_quad), abs(p_quad.y), is_ribbon);
           let fallback_texel = select(
-            vec4f(1.0, 1.0, 1.0, smoothstep(1.0, 0.2, radial)),
+            vec4f(1.0, 1.0, 1.0, 1.0 - smoothstep(0.2, 1.0, radial)),
             vec4f(1.0),
             is_mesh,
           );
@@ -222,7 +222,8 @@ public sealed class ParticleRenderer : IDisposable
               let to_cam = normalize(view.camera_pos.xyz - in.world);
               let view_ray = -to_cam;
               let l_dir = normalize(view.sun_direction.xyz);
-              let sphere_n = normalize(view.camera_right.xyz * p_quad.x - view.camera_up.xyz * p_quad.y + to_cam * sphere_thickness);
+              let nx = select(p_quad.x, 0.0, is_ribbon);
+              let sphere_n = normalize(view.camera_right.xyz * nx - view.camera_up.xyz * p_quad.y + to_cam * sphere_thickness);
 
               let cos_theta = dot(l_dir, view_ray);
               let g = clamp(cfg.volumetric_params.y, -0.9, 0.9);
