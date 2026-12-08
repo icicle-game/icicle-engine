@@ -778,6 +778,18 @@ _Avoid_: Animator controller, Blend tree asset, State machine graph
 挂在 Entity 上、持有 Animation Graph 引用、当前状态、过渡进度与参数值的 Component；它按确定性规则驱动同一个 Entity 上的 Animation Player。
 _Avoid_: Animator, State machine component, Animation player（那是底层的片段播放组件）
 
+**Animation Layer**:
+Animation Graph 中叠加在基础层之上的独立动画状态机与播放槽（最多 3 个叠加层），按层权重以覆盖（override）或叠加（additive，相对 `t = 0` 参考姿态）方式混合到目标属性上。
+_Avoid_: Anim track, Blend layer, Sub-state machine
+
+**Avatar Mask**:
+绑定在 Animation Layer 上的目标过滤规则（include/exclude 路径通配与 Target Id 精确哈希匹配），限定该层只作用于匹配的 Animation Target。
+_Avoid_: Bone mask, Joint filter, Skeleton mask
+
+**Animation Event**:
+嵌入 Animation Clip 时间轴上的确定性定时通知；当有效播放槽的时间区间跨过事件时刻时，引擎发出 `icicle.AnimationEvent` Message，不漏发也不重发。
+_Avoid_: Anim notify, Keyframe callback, Timeline trigger
+
 **Pose Preview**:
 Edit Mode 里写进所选 Scene Instance 派生子树的临时姿态，分两层：Animation Clip 在某一秒的采样，以及 VRM Expression 的预览权重。每个 App 至多一个；结束时还原它写过、之后没有被改写的字段项；不经过 Animation Player，也不进 Scene 和 Undo。
 _Avoid_: Scrubbing, Preview mode, Animation preview player
@@ -785,6 +797,10 @@ _Avoid_: Scrubbing, Preview mode, Animation preview player
 **Pose Modifier**:
 在 Transform 传播之后、根据世界空间姿态改写 Joint 局部姿态的 System，例如 Look At、Spring Bone、IK；它改完要让受影响子树的 GlobalTransform 重新一致。
 _Avoid_: Constraint, Animation post-process, IK solver（只是其中一种）
+
+**IK**:
+逆向运动学 Pose Modifier，按目标点与可选极向量反解 Joint 旋转并保持骨骼长度与子树一致；内置双节解析（Two-Bone IK）、多节链式迭代（FABRIK）与基于物理射线检测的足部贴地（Foot IK）。
+_Avoid_: Inverse kinematics constraint, Bone solver, Limb rig
 
 **Expression**:
 VRM 角色一个有名字的表情（预设或自定义），它的权重映射成若干 Morph Target 权重和 Material 参数的变化。

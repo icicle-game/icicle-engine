@@ -941,5 +941,402 @@ public sealed class AnimationGraphTests
 
         var st = (JsonObject)(await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!;
         Assert.Equal(0.5, st["parameters"]!["speed"]!.GetValue<double>(), 4);
+        Assert.False(st.ContainsKey("layers"));
+        Assert.Null(app.World.Get(app.World.FindBySceneId("hero")!.Value, AnimationComponents.AnimationLayers));
+    }
+
+    [Fact]
+    public void MultiLayerAnimGraphTomlRoundtripsAndRejectsInvalidLayers()
+    {
+        var toml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[parameters]]
+            name = "aimWeight"
+            type = "float"
+            default = 0.75
+
+            [[parameters]]
+            name = "aiming"
+            type = "bool"
+
+            [[states]]
+            name = "idle"
+            clip = "anims/idle.anim"
+
+            [[layers]]
+            name = "upper"
+            blendMode = "override"
+            weight = 0.8
+            weightParam = "aimWeight"
+            defaultState = "aimIdle"
+
+            [layers.mask]
+            include = ["UpperBody/*", "Spine"]
+            exclude = ["UpperBody/LeftHand"]
+
+            [[layers.states]]
+            name = "aimIdle"
+            clip = "anims/aim_idle.anim"
+
+            [[layers.states]]
+            name = "aimFire"
+            clip = "anims/aim_fire.anim"
+            mode = "once"
+
+            [[layers.transitions]]
+            from = "aimIdle"
+            to = "aimFire"
+            duration = 0.1
+            conditions = [{ param = "aiming", op = "eq", value = true }]
+
+            [[layers]]
+            name = "recoil"
+            blendMode = "additive"
+            weight = 0.5
+            defaultState = "kick"
+
+            [[layers.states]]
+            name = "kick"
+            clip = "anims/kick.anim"
+            """;
+
+        var parsed = AnimationGraphCodec.FromToml(toml, "layered.animgraph");
+        Assert.Equal(2, parsed.Layers.Count);
+        Assert.Equal("upper", parsed.Layers[0].Name);
+        Assert.Equal(AnimationLayerBlendMode.Override, parsed.Layers[0].BlendMode);
+        Assert.Equal(0.8f, parsed.Layers[0].Weight, 4);
+        Assert.Equal("aimWeight", parsed.Layers[0].WeightParam);
+        Assert.Equal(["UpperBody/*", "Spine"], parsed.Layers[0].Mask!.Include);
+        Assert.Equal(["UpperBody/LeftHand"], parsed.Layers[0].Mask!.Exclude);
+        Assert.Equal("recoil", parsed.Layers[1].Name);
+        Assert.Equal(AnimationLayerBlendMode.Additive, parsed.Layers[1].BlendMode);
+
+        var emitted = AnimationGraphCodec.ToToml(parsed);
+        var reparsed = AnimationGraphCodec.FromToml(emitted, "roundtrip.animgraph");
+        Assert.Equal(emitted, AnimationGraphCodec.ToToml(reparsed));
+
+        // Resolve collects all overlay clips into Dependencies.
+        var resolved = AnimationGraphCodec.Resolve(parsed, _ => 1u);
+        Assert.Contains("icicle.animationClip:anims/aim_idle.anim", resolved.Dependencies);
+        Assert.Contains("icicle.animationClip:anims/aim_fire.anim", resolved.Dependencies);
+        Assert.Contains("icicle.animationClip:anims/kick.anim", resolved.Dependencies);
+
+        // Single-layer graph omits "layers" in JSON/TOML.
+        var single = AnimationGraphCodec.FromToml("format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"");
+        Assert.False(AnimationGraphCodec.ToJson(single).ContainsKey("layers"));
+        Assert.DoesNotContain("layers", AnimationGraphCodec.ToToml(single), StringComparison.Ordinal);
+
+        // Mask glob & exact-hash fallback behavior.
+        var mask = resolved.OverlayLayers[0].Mask!;
+        Assert.True(mask.Matches(AnimationCodec.TargetId("UpperBody/RightArm"), "UpperBody/RightArm"));
+        Assert.False(mask.Matches(AnimationCodec.TargetId("UpperBody/LeftHand"), "UpperBody/LeftHand")); // excluded
+        Assert.False(mask.Matches(AnimationCodec.TargetId("LowerBody/Leg"), "LowerBody/Leg"));
+        Assert.True(mask.Matches(AnimationCodec.TargetId("Spine"), null)); // exact-hash fallback without targetPath!
+        Assert.False(mask.Matches(AnimationCodec.TargetId("UpperBody/RightArm"), null)); // glob needs path
+
+        // Fail-closed validation: >3 layers, duplicate name, "base" name, non-float weightParam, out-of-range weight, bad blendMode.
+        var tooMany = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+            [[states]]
+            name = "idle"
+            clip = "a.anim"
+            [[layers]]
+            name = "l1"
+            defaultState = "s"
+            [[layers.states]]
+            name = "s"
+            clip = "a.anim"
+            [[layers]]
+            name = "l2"
+            defaultState = "s"
+            [[layers.states]]
+            name = "s"
+            clip = "a.anim"
+            [[layers]]
+            name = "l3"
+            defaultState = "s"
+            [[layers.states]]
+            name = "s"
+            clip = "a.anim"
+            [[layers]]
+            name = "l4"
+            defaultState = "s"
+            [[layers.states]]
+            name = "s"
+            clip = "a.anim"
+            """;
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(tooMany));
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(
+            "format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"\n[[layers]]\nname = \"base\"\ndefaultState = \"s\"\n[[layers.states]]\nname = \"s\"\nclip = \"a.anim\""));
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(
+            "format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[parameters]]\nname = \"flag\"\ntype = \"bool\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"\n[[layers]]\nname = \"u\"\nweightParam = \"flag\"\ndefaultState = \"s\"\n[[layers.states]]\nname = \"s\"\nclip = \"a.anim\""));
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(
+            "format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"\n[[layers]]\nname = \"u\"\nweight = 1.5\ndefaultState = \"s\"\n[[layers.states]]\nname = \"s\"\nclip = \"a.anim\""));
+        Assert.Throws<FormatException>(() => AnimationGraphCodec.FromToml(
+            "format = \"icicle.animationGraph@1\"\ndefaultState = \"idle\"\n[[states]]\nname = \"idle\"\nclip = \"a.anim\"\n[[layers]]\nname = \"u\"\nblendMode = \"multiply\"\ndefaultState = \"s\"\n[[layers.states]]\nname = \"s\"\nclip = \"a.anim\""));
+    }
+
+    [Fact]
+    public async Task LayeredOverrideAdditiveMasksAndControllerStateWorkDeterministically()
+    {
+        var armId = AnimationCodec.TargetId("UpperBody/Arm");
+        var legId = AnimationCodec.TargetId("LowerBody/Leg");
+        var spineId = AnimationCodec.TargetId("Spine");
+        var paths = new Dictionary<uint, string>
+        {
+            [armId] = "UpperBody/Arm",
+            [legId] = "LowerBody/Leg",
+            [spineId] = "Spine",
+        };
+
+        var tagComp = ComponentDefinition.Define(
+            "game.AnimTag",
+            ComponentSchema.Create(
+                ("level", FieldSchema.F32.Default(100f).Animatable()),
+                ("stage", FieldSchema.I32.Default(1).Animatable())));
+
+        // Base clip: arm x=0, rot=identity, morph[0]=0.2; leg x=10, stage=2; spine not animated by base!
+        var baseClip = new AnimationClipData(
+            [
+                new AnimationChannelData(armId, "translation", [0f, 1f], [0f, 0f, 0f, 0f, 0f, 0f]),
+                new AnimationChannelData(armId, "rotation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f]),
+                new AnimationChannelData(armId, "icicle.MorphWeights.weights[0]", [0f, 1f], [0.2f, 0.2f]),
+                new AnimationChannelData(armId, "game.AnimTag.stage", [0f, 1f], [2f, 2f], AnimationInterpolation.Step),
+                new AnimationChannelData(legId, "translation", [0f, 1f], [10f, 0f, 0f, 10f, 0f, 0f]),
+            ],
+            Duration: 1f,
+            TargetPaths: paths);
+
+        // Override clip: arm x=4, rot=90deg Z, morph[0]=0.8, stage=5; leg x=99 (masked out!); spine level=200 (seeded from 100!)
+        var q90 = new float[] { 0f, 0f, MathF.Sin(MathF.PI * 0.25f), MathF.Cos(MathF.PI * 0.25f) };
+        var overrideClip = new AnimationClipData(
+            [
+                new AnimationChannelData(armId, "translation", [0f, 1f], [4f, 0f, 0f, 4f, 0f, 0f]),
+                new AnimationChannelData(armId, "rotation", [0f, 1f], [.. q90, .. q90]),
+                new AnimationChannelData(armId, "icicle.MorphWeights.weights[0]", [0f, 1f], [0.8f, 0.8f]),
+                new AnimationChannelData(armId, "game.AnimTag.stage", [0f, 1f], [5f, 5f], AnimationInterpolation.Step),
+                new AnimationChannelData(legId, "translation", [0f, 1f], [99f, 0f, 0f, 99f, 0f, 0f]),
+                new AnimationChannelData(spineId, "game.AnimTag.level", [0f, 1f], [200f, 200f]),
+            ],
+            Duration: 1f,
+            TargetPaths: paths);
+
+        // Additive clip: at t=0 (reference) arm x=1, rot=identity; at t=1 arm x=5 (+4 delta), rot=+90deg Z, stage=9 (skipped for additive!)
+        var additiveClip = new AnimationClipData(
+            [
+                new AnimationChannelData(armId, "translation", [0f, 1f], [1f, 0f, 0f, 5f, 0f, 0f]),
+                new AnimationChannelData(armId, "rotation", [0f, 1f], [0f, 0f, 0f, 1f, .. q90]),
+                new AnimationChannelData(armId, "game.AnimTag.stage", [0f, 1f], [9f, 9f], AnimationInterpolation.Step),
+            ],
+            Duration: 1f,
+            TargetPaths: paths);
+
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "base"
+
+            [[parameters]]
+            name = "upperW"
+            type = "float"
+            default = 0.5
+
+            [[parameters]]
+            name = "addW"
+            type = "float"
+            default = 0.5
+
+            [[states]]
+            name = "base"
+            clip = "anims/base.anim"
+
+            [[layers]]
+            name = "upper"
+            blendMode = "override"
+            weightParam = "upperW"
+            defaultState = "aim"
+
+            [layers.mask]
+            include = ["UpperBody/*", "Spine"]
+
+            [[layers.states]]
+            name = "aim"
+            clip = "anims/override.anim"
+
+            [[layers]]
+            name = "recoil"
+            blendMode = "additive"
+            weightParam = "addW"
+            defaultState = "kick"
+
+            [layers.mask]
+            include = ["UpperBody/*"]
+
+            [[layers.states]]
+            name = "kick"
+            clip = "anims/additive.anim"
+            mode = "once"
+            """;
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/base.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(baseClip)),
+            ["anims/override.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(overrideClip)),
+            ["anims/additive.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(additiveClip)),
+            ["anims/layered.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem, new PluginDefinition("game.animtag", register: [tagComp]));
+        await app.StartAsync();
+        var gh = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/layered.animgraph");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.SceneId.Init("hero"),
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", gh)));
+        var arm = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            CoreComponents.ChildOf.Init(("parent", root)),
+            AnimationComponents.AnimationTarget.Init(("id", armId)),
+            AnimationComponents.MorphWeights.Init(),
+            tagComp.Init());
+        var leg = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            CoreComponents.ChildOf.Init(("parent", root)),
+            AnimationComponents.AnimationTarget.Init(("id", legId)));
+        var spine = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            CoreComponents.ChildOf.Init(("parent", root)),
+            AnimationComponents.AnimationTarget.Init(("id", spineId)),
+            tagComp.Init(("level", 100f)));
+
+        // Step 1.0s: EnsureLayers attaches AnimationLayers in First, then Controller+Advance+Apply run in PostUpdate!
+        // Base arm: x=0, rot=0deg, morph[0]=0.2, stage=2
+        // Override (w=0.5): arm x=0+(4-0)*0.5 = 2.0, rot=45deg Z, morph[0]=0.2+(0.8-0.2)*0.5 = 0.5, stage=5 (w>=0.5)
+        // Additive (at t=1.0, delta x=+4, delta rot=+90deg Z, w=0.5):
+        //   arm x = 2.0 + 4.0*0.5 = 4.0!
+        //   arm rot = 45deg + 45deg = 90deg Z!
+        //   arm stage stays 5 (additive skips int)!
+        // Leg (masked out of both layers): x=10.0 untouched!
+        // Spine (not in base, seeded from 100 -> override 200 @ w=0.5): 150.0!
+        app.Step(1.0);
+
+        Assert.NotNull(app.World.Get(root, AnimationComponents.AnimationLayers));
+        var armPos = (float[])app.World.Get(arm, CoreComponents.Transform)!["translation"]!;
+        var armRot = (float[])app.World.Get(arm, CoreComponents.Transform)!["rotation"]!;
+        var armMorph = AnimationCodec.ToFloatArray(app.World.Get(arm, AnimationComponents.MorphWeights)!["weights"]!);
+        var armStage = (int)app.World.Get(arm, tagComp)!["stage"]!;
+        var legPos = (float[])app.World.Get(leg, CoreComponents.Transform)!["translation"]!;
+        var spineLevel = (float)app.World.Get(spine, tagComp)!["level"]!;
+
+        Assert.Equal(4.0f, armPos[0], 3);
+        Assert.Equal(MathF.PI * 0.5f, TransformMath.Angle2D(new(armRot[0], armRot[1], armRot[2], armRot[3])), 3);
+        Assert.Equal(0.5f, armMorph[0], 3);
+        Assert.Equal(5, armStage);
+        Assert.Equal(10.0f, legPos[0], 3);
+        Assert.Equal(150.0f, spineLevel, 2);
+
+        // Inspection RPC animation.controller_state reports "layers".
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+        var st = (JsonObject)(await client.CallAsync("animation.controller_state", new JsonObject { ["entity"] = "hero" }))!;
+        var layersArr = st["layers"]!.AsArray();
+        Assert.Equal(2, layersArr.Count);
+        Assert.Equal("upper", layersArr[0]!["name"]!.GetValue<string>());
+        Assert.Equal("override", layersArr[0]!["blendMode"]!.GetValue<string>());
+        Assert.Equal("aim", layersArr[0]!["state"]!.GetValue<string>());
+        Assert.Equal(0.5, layersArr[0]!["weight"]!.GetValue<double>(), 3);
+        Assert.Equal("recoil", layersArr[1]!["name"]!.GetValue<string>());
+        Assert.Equal("additive", layersArr[1]!["blendMode"]!.GetValue<string>());
+        Assert.Equal("kick", layersArr[1]!["state"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task LayeredAnimGraphIsDeterministicAndSurvivesSceneRoundtrip()
+    {
+        var armId = AnimationCodec.TargetId("UpperBody/Arm");
+        var paths = new Dictionary<uint, string> { [armId] = "UpperBody/Arm" };
+        var baseClip = new AnimationClipData(
+            [new AnimationChannelData(armId, "translation", [0f, 1f], [0f, 0f, 0f, 2f, 0f, 0f])],
+            Duration: 1f,
+            TargetPaths: paths);
+        var aimClip = new AnimationClipData(
+            [new AnimationChannelData(armId, "translation", [0f, 1f], [10f, 0f, 0f, 14f, 0f, 0f])],
+            Duration: 1f,
+            TargetPaths: paths);
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "base"
+
+            [[parameters]]
+            name = "aimW"
+            type = "float"
+            default = 0.5
+
+            [[states]]
+            name = "base"
+            clip = "anims/base.anim"
+
+            [[layers]]
+            name = "upper"
+            blendMode = "override"
+            weightParam = "aimW"
+            defaultState = "aim"
+
+            [layers.mask]
+            include = ["UpperBody/*"]
+
+            [[layers.states]]
+            name = "aim"
+            clip = "anims/aim.anim"
+            """;
+
+        MemoryAssetSource MakeSource() => new("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/base.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(baseClip)),
+            ["anims/aim.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(aimClip)),
+            ["anims/layered.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        async Task<(string Hash1, string Hash2, string MidToml)> RunOnce()
+        {
+            await using var app = CreateApp(AppMode.Play, MakeSource());
+            await app.StartAsync();
+            var gh = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/layered.animgraph");
+            await app.Assets.SettledAsync();
+
+            var root = app.World.Spawn(
+                CoreComponents.SceneId.Init("hero"),
+                CoreComponents.Transform.Init(),
+                AnimationComponents.AnimationController.Init(("graph", gh)));
+            app.World.Spawn(
+                CoreComponents.SceneId.Init("arm"),
+                CoreComponents.Transform.Init(),
+                CoreComponents.ChildOf.Init(("parent", root)),
+                AnimationComponents.AnimationTarget.Init(("id", armId)));
+
+            app.Step(0.25);
+            var h1 = WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
+            var midToml = SceneCodec.SceneText(SceneCodec.SaveScene(app.World).Scene, app.Registry);
+            app.Step(0.25);
+            var h2 = WorldHasher.Compute(app.World, app.Assets.ResolveCanonicalForHash).Hash;
+            return (h1, h2, midToml);
+        }
+
+        var (h1A, h2A, midToml) = await RunOnce();
+        var (h1B, h2B, _) = await RunOnce();
+        Assert.Equal(h1A, h1B);
+        Assert.Equal(h2A, h2B);
+
+        await using var resumed = CreateApp(AppMode.Play, MakeSource());
+        await resumed.StartAsync();
+        SceneCodec.LoadScene(resumed.World, SceneCodec.ParseScene(midToml), SceneLoadMode.Replace);
+        await resumed.Assets.SettledAsync();
+        resumed.Assets.ApplyPending();
+        Assert.Equal(h1A, WorldHasher.Compute(resumed.World, resumed.Assets.ResolveCanonicalForHash).Hash);
+        resumed.Step(0.25);
+        Assert.Equal(h2A, WorldHasher.Compute(resumed.World, resumed.Assets.ResolveCanonicalForHash).Hash);
     }
 }

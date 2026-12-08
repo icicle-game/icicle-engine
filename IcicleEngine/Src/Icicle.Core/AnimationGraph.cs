@@ -37,8 +37,27 @@ public enum AnimationConditionOp
     Set,
 }
 
+public enum AnimationLayerBlendMode
+{
+    Override,
+    Additive,
+}
+
 public static class AnimationGraphWireNames
 {
+    public static string ToWireName(this AnimationLayerBlendMode mode) => mode switch
+    {
+        AnimationLayerBlendMode.Override => "override",
+        AnimationLayerBlendMode.Additive => "additive",
+        _ => throw new ArgumentOutOfRangeException(nameof(mode), mode, null),
+    };
+
+    public static AnimationLayerBlendMode ParseBlendMode(string? text, string path) => text switch
+    {
+        null or "" or "override" => AnimationLayerBlendMode.Override,
+        "additive" => AnimationLayerBlendMode.Additive,
+        _ => throw new FormatException($"\"{path}\" has unknown layer blendMode \"{text}\"."),
+    };
     public static string ToWireName(this AnimationParameterType type) => type switch
     {
         AnimationParameterType.Float => "float",
@@ -142,12 +161,192 @@ public sealed record AnimationTransitionData(
     public IReadOnlyList<AnimationConditionData> Conditions { get; } = Conditions ?? [];
 }
 
+/// <summary>Authored bone/target glob mask restricting which Animation Targets a layer affects.</summary>
+public sealed record AnimationGraphMaskData(
+    IReadOnlyList<string>? Include = null,
+    IReadOnlyList<string>? Exclude = null)
+{
+    public IReadOnlyList<string> Include { get; } = Include ?? [];
+    public IReadOnlyList<string> Exclude { get; } = Exclude ?? [];
+    public bool IsEmpty => Include.Count == 0 && Exclude.Count == 0;
+}
+
+/// <summary>Authored overlay animation layer inside an <see cref="AnimationGraphData"/>.</summary>
+public sealed record AnimationGraphLayerData(
+    string Name,
+    string DefaultState,
+    IReadOnlyList<AnimationStateData> States,
+    IReadOnlyList<AnimationTransitionData>? Transitions = null,
+    AnimationLayerBlendMode BlendMode = AnimationLayerBlendMode.Override,
+    float Weight = 1f,
+    string? WeightParam = null,
+    AnimationGraphMaskData? Mask = null)
+{
+    public IReadOnlyList<AnimationTransitionData> Transitions { get; } = Transitions ?? [];
+}
+
 /// <summary>Validated authoring model for an <c>.animgraph</c> (<c>icicle.animationGraph@1</c>) asset.</summary>
 public sealed record AnimationGraphData(
     string DefaultState,
     IReadOnlyList<AnimationParameterData> Parameters,
     IReadOnlyList<AnimationStateData> States,
-    IReadOnlyList<AnimationTransitionData> Transitions);
+    IReadOnlyList<AnimationTransitionData> Transitions,
+    IReadOnlyList<AnimationGraphLayerData>? Layers = null)
+{
+    public IReadOnlyList<AnimationGraphLayerData> Layers { get; } = Layers ?? [];
+}
+
+/// <summary>Compiled zero-regex Avatar Mask supporting <c>*</c> path globs and exact Target Id hash fallback.</summary>
+public sealed class AnimationGraphMask
+{
+    private readonly string[] _includeGlobs;
+    private readonly string[] _includeExact;
+    private readonly uint[] _includeHashes;
+    private readonly string[] _excludeGlobs;
+    private readonly string[] _excludeExact;
+    private readonly uint[] _excludeHashes;
+
+    public AnimationGraphMask(AnimationGraphMaskData data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        Include = data.Include;
+        Exclude = data.Exclude;
+        SplitPatterns(data.Include, out _includeGlobs, out _includeExact, out _includeHashes);
+        SplitPatterns(data.Exclude, out _excludeGlobs, out _excludeExact, out _excludeHashes);
+    }
+
+    public IReadOnlyList<string> Include { get; }
+    public IReadOnlyList<string> Exclude { get; }
+    public bool IsEmpty => Include.Count == 0 && Exclude.Count == 0;
+
+    public bool Matches(uint targetId, string? targetPath)
+    {
+        if (Include.Count > 0 && !MatchesAny(targetId, targetPath, _includeGlobs, _includeExact, _includeHashes))
+            return false;
+        if (Exclude.Count > 0 && MatchesAny(targetId, targetPath, _excludeGlobs, _excludeExact, _excludeHashes))
+            return false;
+        return true;
+    }
+
+    private static void SplitPatterns(
+        IReadOnlyList<string> patterns,
+        out string[] globs,
+        out string[] exact,
+        out uint[] hashes)
+    {
+        var g = new List<string>();
+        var e = new List<string>();
+        var h = new List<uint>();
+        for (var i = 0; i < patterns.Count; i++)
+        {
+            var pat = patterns[i];
+            if (pat.Contains('*', StringComparison.Ordinal))
+            {
+                g.Add(pat);
+            }
+            else
+            {
+                e.Add(pat);
+                h.Add(AnimationCodec.TargetId(pat));
+            }
+        }
+        globs = [.. g];
+        exact = [.. e];
+        hashes = [.. h];
+    }
+
+    private static bool MatchesAny(
+        uint targetId,
+        string? targetPath,
+        string[] globs,
+        string[] exact,
+        uint[] hashes)
+    {
+        for (var i = 0; i < hashes.Length; i++)
+        {
+            if (hashes[i] == targetId) return true;
+            if (targetPath is not null && string.Equals(targetPath, exact[i], StringComparison.Ordinal))
+                return true;
+        }
+        if (targetPath is not null)
+        {
+            var textSpan = targetPath.AsSpan();
+            for (var i = 0; i < globs.Length; i++)
+            {
+                if (GlobMatch(globs[i].AsSpan(), textSpan)) return true;
+            }
+        }
+        return false;
+    }
+
+    internal static bool GlobMatch(ReadOnlySpan<char> pattern, ReadOnlySpan<char> text)
+    {
+        int pi = 0, ti = 0, starPi = -1, starTi = 0;
+        while (ti < text.Length)
+        {
+            if (pi < pattern.Length && pattern[pi] == text[ti])
+            {
+                pi++;
+                ti++;
+            }
+            else if (pi < pattern.Length && pattern[pi] == '*')
+            {
+                starPi = pi++;
+                starTi = ti;
+            }
+            else if (starPi >= 0)
+            {
+                pi = starPi + 1;
+                ti = ++starTi;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        while (pi < pattern.Length && pattern[pi] == '*') pi++;
+        return pi == pattern.Length;
+    }
+}
+
+/// <summary>Resolved overlay animation layer inside a loaded <see cref="AnimationGraph"/>.</summary>
+public sealed class AnimationGraphLayer
+{
+    private readonly Dictionary<string, int> _stateIndexByName;
+
+    public AnimationGraphLayer(
+        string name,
+        AnimationLayerBlendMode blendMode,
+        float weight,
+        int weightParamIndex,
+        AnimationGraphMask? mask,
+        int defaultStateIndex,
+        IReadOnlyList<AnimationGraphState> states,
+        IReadOnlyList<AnimationGraphTransition> transitions)
+    {
+        Name = name;
+        BlendMode = blendMode;
+        Weight = weight;
+        WeightParamIndex = weightParamIndex;
+        Mask = mask;
+        DefaultStateIndex = defaultStateIndex;
+        States = states;
+        Transitions = transitions;
+        _stateIndexByName = new Dictionary<string, int>(States.Count, StringComparer.Ordinal);
+        for (var i = 0; i < States.Count; i++) _stateIndexByName[States[i].Name] = i;
+    }
+
+    public string Name { get; }
+    public AnimationLayerBlendMode BlendMode { get; }
+    public float Weight { get; }
+    public int WeightParamIndex { get; }
+    public AnimationGraphMask? Mask { get; }
+    public int DefaultStateIndex { get; }
+    public IReadOnlyList<AnimationGraphState> States { get; }
+    public IReadOnlyList<AnimationGraphTransition> Transitions { get; }
+
+    public bool TryGetStateIndex(string name, out int index) => _stateIndexByName.TryGetValue(name, out index);
+}
 
 /// <summary>Resolved child clip entry inside a loaded <see cref="AnimationGraphState"/>.</summary>
 public sealed record AnimationBlendChild(
@@ -198,7 +397,8 @@ public sealed class AnimationGraph
         int defaultStateIndex,
         IReadOnlyList<AnimationGraphState> states,
         IReadOnlyList<AnimationGraphTransition> transitions,
-        IReadOnlyList<string> dependencies)
+        IReadOnlyList<string> dependencies,
+        IReadOnlyList<AnimationGraphLayer>? overlayLayers = null)
     {
         Data = data;
         DefaultStateIndex = defaultStateIndex;
@@ -206,6 +406,7 @@ public sealed class AnimationGraph
         States = states;
         Transitions = transitions;
         Dependencies = dependencies;
+        OverlayLayers = overlayLayers ?? [];
 
         _paramIndexByName = new Dictionary<string, int>(Parameters.Count, StringComparer.Ordinal);
         for (var i = 0; i < Parameters.Count; i++) _paramIndexByName[Parameters[i].Name] = i;
@@ -220,6 +421,7 @@ public sealed class AnimationGraph
     public IReadOnlyList<AnimationGraphState> States { get; }
     public IReadOnlyList<AnimationGraphTransition> Transitions { get; }
     public IReadOnlyList<string> Dependencies { get; }
+    public IReadOnlyList<AnimationGraphLayer> OverlayLayers { get; }
 
     public bool TryGetParameterIndex(string name, out int index) => _paramIndexByName.TryGetValue(name, out index);
     public bool TryGetStateIndex(string name, out int index) => _stateIndexByName.TryGetValue(name, out index);
@@ -231,6 +433,73 @@ public static class AnimationGraphCodec
     public const string KindId = "icicle.animationGraph";
     public const string FormatV1 = "icicle.animationGraph@1";
     public const int MaxParameters = 8;
+    public const int MaxOverlayLayers = AnimationComponents.MaxOverlayLayers;
+
+    private static JsonObject BuildStatesTomlSchema() => new()
+    {
+        ["type"] = "array",
+        ["items"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["name"] = new JsonObject { ["type"] = "string" },
+                ["clip"] = new JsonObject { ["type"] = "string" },
+                ["blendType"] = new JsonObject { ["type"] = "string" },
+                ["param"] = new JsonObject { ["type"] = "string" },
+                ["paramX"] = new JsonObject { ["type"] = "string" },
+                ["paramY"] = new JsonObject { ["type"] = "string" },
+                ["speed"] = new JsonObject { ["type"] = "number" },
+                ["mode"] = new JsonObject { ["type"] = "string" },
+                ["children"] = new JsonObject
+                {
+                    ["type"] = "array",
+                    ["items"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["clip"] = new JsonObject { ["type"] = "string" },
+                            ["threshold"] = new JsonObject { ["type"] = "number" },
+                            ["x"] = new JsonObject { ["type"] = "number" },
+                            ["y"] = new JsonObject { ["type"] = "number" },
+                            ["speed"] = new JsonObject { ["type"] = "number" },
+                        },
+                    },
+                },
+            },
+        },
+    };
+
+    private static JsonObject BuildTransitionsTomlSchema() => new()
+    {
+        ["type"] = "array",
+        ["items"] = new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = new JsonObject
+            {
+                ["from"] = new JsonObject { ["type"] = "string" },
+                ["to"] = new JsonObject { ["type"] = "string" },
+                ["duration"] = new JsonObject { ["type"] = "number" },
+                ["exitTime"] = new JsonObject { ["type"] = "number" },
+                ["conditions"] = new JsonObject
+                {
+                    ["type"] = "array",
+                    ["items"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["param"] = new JsonObject { ["type"] = "string" },
+                            ["op"] = new JsonObject { ["type"] = "string" },
+                            ["value"] = new JsonObject { ["type"] = "number" },
+                        },
+                    },
+                },
+            },
+        },
+    };
 
     private static readonly JsonObject GraphTomlSchema = new()
     {
@@ -252,7 +521,9 @@ public static class AnimationGraphCodec
                     },
                 },
             },
-            ["states"] = new JsonObject
+            ["states"] = BuildStatesTomlSchema(),
+            ["transitions"] = BuildTransitionsTomlSchema(),
+            ["layers"] = new JsonObject
             {
                 ["type"] = "array",
                 ["items"] = new JsonObject
@@ -261,58 +532,21 @@ public static class AnimationGraphCodec
                     ["properties"] = new JsonObject
                     {
                         ["name"] = new JsonObject { ["type"] = "string" },
-                        ["clip"] = new JsonObject { ["type"] = "string" },
-                        ["blendType"] = new JsonObject { ["type"] = "string" },
-                        ["param"] = new JsonObject { ["type"] = "string" },
-                        ["paramX"] = new JsonObject { ["type"] = "string" },
-                        ["paramY"] = new JsonObject { ["type"] = "string" },
-                        ["speed"] = new JsonObject { ["type"] = "number" },
-                        ["mode"] = new JsonObject { ["type"] = "string" },
-                        ["children"] = new JsonObject
+                        ["blendMode"] = new JsonObject { ["type"] = "string" },
+                        ["weight"] = new JsonObject { ["type"] = "number" },
+                        ["weightParam"] = new JsonObject { ["type"] = "string" },
+                        ["defaultState"] = new JsonObject { ["type"] = "string" },
+                        ["mask"] = new JsonObject
                         {
-                            ["type"] = "array",
-                            ["items"] = new JsonObject
+                            ["type"] = "object",
+                            ["properties"] = new JsonObject
                             {
-                                ["type"] = "object",
-                                ["properties"] = new JsonObject
-                                {
-                                    ["clip"] = new JsonObject { ["type"] = "string" },
-                                    ["threshold"] = new JsonObject { ["type"] = "number" },
-                                    ["x"] = new JsonObject { ["type"] = "number" },
-                                    ["y"] = new JsonObject { ["type"] = "number" },
-                                    ["speed"] = new JsonObject { ["type"] = "number" },
-                                },
+                                ["include"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
+                                ["exclude"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
                             },
                         },
-                    },
-                },
-            },
-            ["transitions"] = new JsonObject
-            {
-                ["type"] = "array",
-                ["items"] = new JsonObject
-                {
-                    ["type"] = "object",
-                    ["properties"] = new JsonObject
-                    {
-                        ["from"] = new JsonObject { ["type"] = "string" },
-                        ["to"] = new JsonObject { ["type"] = "string" },
-                        ["duration"] = new JsonObject { ["type"] = "number" },
-                        ["exitTime"] = new JsonObject { ["type"] = "number" },
-                        ["conditions"] = new JsonObject
-                        {
-                            ["type"] = "array",
-                            ["items"] = new JsonObject
-                            {
-                                ["type"] = "object",
-                                ["properties"] = new JsonObject
-                                {
-                                    ["param"] = new JsonObject { ["type"] = "string" },
-                                    ["op"] = new JsonObject { ["type"] = "string" },
-                                    ["value"] = new JsonObject { ["type"] = "number" },
-                                },
-                            },
-                        },
+                        ["states"] = BuildStatesTomlSchema(),
+                        ["transitions"] = BuildTransitionsTomlSchema(),
                     },
                 },
             },
@@ -385,7 +619,96 @@ public static class AnimationGraphCodec
             }
         }
 
-        if (doc["states"] is not JsonArray stateArr || stateArr.Count == 0)
+        var (states, transitions) = ParseStatesAndTransitions(doc, defaultState, paramTypes, path);
+
+        List<AnimationGraphLayerData>? layers = null;
+        if (doc.TryGetPropertyValue("layers", out var layersNode) && layersNode is not null)
+        {
+            if (layersNode is not JsonArray layerArr)
+                throw new FormatException($"\"{path}\" layers must be an array.");
+            if (layerArr.Count > MaxOverlayLayers)
+                throw new FormatException($"\"{path}\" defines {layerArr.Count} overlay layers; maximum is {MaxOverlayLayers}.");
+            if (layerArr.Count > 0)
+            {
+                layers = new List<AnimationGraphLayerData>(layerArr.Count);
+                var layerNames = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var item in layerArr)
+                {
+                    if (item is not JsonObject lo)
+                        throw new FormatException($"\"{path}\" layer entry must be a table.");
+                    if (!JsonSchemaValidator.TryGetString(lo["name"], out var lName) || string.IsNullOrWhiteSpace(lName))
+                        throw new FormatException($"\"{path}\" layer must have a non-empty name.");
+                    if (string.Equals(lName, "base", StringComparison.OrdinalIgnoreCase))
+                        throw new FormatException($"\"{path}\" overlay layer name \"base\" is reserved for the base layer.");
+                    if (!layerNames.Add(lName))
+                        throw new FormatException($"\"{path}\" defines duplicate layer \"{lName}\".");
+
+                    var blendModeStr = JsonSchemaValidator.TryGetString(lo["blendMode"], out var bm) ? bm : null;
+                    var blendMode = AnimationGraphWireNames.ParseBlendMode(blendModeStr, path);
+
+                    var weight = 1f;
+                    if (lo.TryGetPropertyValue("weight", out var wNode) && wNode is not null)
+                    {
+                        weight = ParseFiniteFloat(wNode, path, $"layer \"{lName}\" weight");
+                        if (weight < 0f || weight > 1f)
+                            throw new FormatException($"\"{path}\" layer \"{lName}\" weight must be within [0, 1].");
+                    }
+
+                    string? weightParam = null;
+                    if (lo.TryGetPropertyValue("weightParam", out var wpNode) && wpNode is not null)
+                    {
+                        if (!JsonSchemaValidator.TryGetString(wpNode, out var wp) || string.IsNullOrWhiteSpace(wp))
+                            throw new FormatException($"\"{path}\" layer \"{lName}\" weightParam must be a non-empty string.");
+                        if (!paramTypes.TryGetValue(wp, out var wpType) || wpType != AnimationParameterType.Float)
+                            throw new FormatException($"\"{path}\" layer \"{lName}\" weightParam \"{wp}\" must reference a float parameter.");
+                        weightParam = wp;
+                    }
+
+                    AnimationGraphMaskData? mask = null;
+                    if (lo.TryGetPropertyValue("mask", out var mNode) && mNode is not null)
+                    {
+                        if (mNode is not JsonObject mo)
+                            throw new FormatException($"\"{path}\" layer \"{lName}\" mask must be a table.");
+                        var include = ParseMaskPatterns(mo["include"], path, lName, "include");
+                        var exclude = ParseMaskPatterns(mo["exclude"], path, lName, "exclude");
+                        if (include.Count > 0 || exclude.Count > 0)
+                            mask = new AnimationGraphMaskData(include, exclude);
+                    }
+
+                    if (!JsonSchemaValidator.TryGetString(lo["defaultState"], out var lDef) || string.IsNullOrWhiteSpace(lDef))
+                        throw new FormatException($"\"{path}\" layer \"{lName}\" must declare a non-empty defaultState.");
+
+                    var (lStates, lTransitions) = ParseStatesAndTransitions(lo, lDef, paramTypes, $"{path} (layer \"{lName}\")");
+                    layers.Add(new AnimationGraphLayerData(lName, lDef, lStates, lTransitions, blendMode, weight, weightParam, mask));
+                }
+            }
+        }
+
+        return new AnimationGraphData(defaultState, parameters, states, transitions, layers);
+    }
+
+    private static List<string> ParseMaskPatterns(JsonNode? node, string path, string layerName, string fieldName)
+    {
+        var result = new List<string>();
+        if (node is null) return result;
+        if (node is not JsonArray arr)
+            throw new FormatException($"\"{path}\" layer \"{layerName}\" mask.{fieldName} must be an array.");
+        foreach (var item in arr)
+        {
+            if (!JsonSchemaValidator.TryGetString(item, out var pat) || string.IsNullOrWhiteSpace(pat))
+                throw new FormatException($"\"{path}\" layer \"{layerName}\" mask.{fieldName} entries must be non-empty strings.");
+            result.Add(pat);
+        }
+        return result;
+    }
+
+    private static (List<AnimationStateData> States, List<AnimationTransitionData> Transitions) ParseStatesAndTransitions(
+        JsonObject container,
+        string defaultState,
+        Dictionary<string, AnimationParameterType> paramTypes,
+        string path)
+    {
+        if (container["states"] is not JsonArray stateArr || stateArr.Count == 0)
             throw new FormatException($"\"{path}\" must define at least one state.");
 
         var states = new List<AnimationStateData>(stateArr.Count);
@@ -443,7 +766,7 @@ public static class AnimationGraphCodec
             throw new FormatException($"\"{path}\" defaultState \"{defaultState}\" does not match any defined state.");
 
         var transitions = new List<AnimationTransitionData>();
-        if (doc.TryGetPropertyValue("transitions", out var transNode) && transNode is not null)
+        if (container.TryGetPropertyValue("transitions", out var transNode) && transNode is not null)
         {
             if (transNode is not JsonArray transArr)
                 throw new FormatException($"\"{path}\" transitions must be an array.");
@@ -507,7 +830,7 @@ public static class AnimationGraphCodec
             }
         }
 
-        return new AnimationGraphData(defaultState, parameters, states, transitions);
+        return (states, transitions);
     }
 
     public static JsonObject ToJson(AnimationGraphData graph)
@@ -536,8 +859,47 @@ public static class AnimationGraphCodec
             doc["parameters"] = pArr;
         }
 
+        SerializeStatesAndTransitions(doc, graph.States, graph.Transitions);
+
+        if (graph.Layers.Count > 0)
+        {
+            var lArr = new JsonArray();
+            foreach (var layer in graph.Layers)
+            {
+                var lo = new JsonObject
+                {
+                    ["name"] = layer.Name,
+                };
+                if (layer.BlendMode != AnimationLayerBlendMode.Override)
+                    lo["blendMode"] = layer.BlendMode.ToWireName();
+                if (layer.Weight != 1f)
+                    lo["weight"] = ValueCodec.ShortestF32(layer.Weight);
+                if (!string.IsNullOrEmpty(layer.WeightParam))
+                    lo["weightParam"] = layer.WeightParam;
+                lo["defaultState"] = layer.DefaultState;
+                if (layer.Mask is { IsEmpty: false })
+                {
+                    var mo = new JsonObject();
+                    if (layer.Mask.Include.Count > 0) mo["include"] = JsonUtil.StringArray(layer.Mask.Include);
+                    if (layer.Mask.Exclude.Count > 0) mo["exclude"] = JsonUtil.StringArray(layer.Mask.Exclude);
+                    lo["mask"] = mo;
+                }
+                SerializeStatesAndTransitions(lo, layer.States, layer.Transitions);
+                lArr.Add((JsonNode?)lo);
+            }
+            doc["layers"] = lArr;
+        }
+
+        return doc;
+    }
+
+    private static void SerializeStatesAndTransitions(
+        JsonObject doc,
+        IReadOnlyList<AnimationStateData> states,
+        IReadOnlyList<AnimationTransitionData> transitions)
+    {
         var sArr = new JsonArray();
-        foreach (var s in graph.States)
+        foreach (var s in states)
         {
             var so = new JsonObject { ["name"] = s.Name };
             if (s.Kind == AnimationStateKind.Clip)
@@ -583,10 +945,10 @@ public static class AnimationGraphCodec
         }
         doc["states"] = sArr;
 
-        if (graph.Transitions.Count > 0)
+        if (transitions.Count > 0)
         {
             var tArr = new JsonArray();
-            foreach (var t in graph.Transitions)
+            foreach (var t in transitions)
             {
                 var to = new JsonObject
                 {
@@ -615,8 +977,6 @@ public static class AnimationGraphCodec
             }
             doc["transitions"] = tArr;
         }
-
-        return doc;
     }
 
     public static string ToToml(AnimationGraphData graph) =>
@@ -630,9 +990,6 @@ public static class AnimationGraphCodec
         var paramIdx = new Dictionary<string, int>(data.Parameters.Count, StringComparer.Ordinal);
         for (var i = 0; i < data.Parameters.Count; i++) paramIdx[data.Parameters[i].Name] = i;
 
-        var stateIdx = new Dictionary<string, int>(data.States.Count, StringComparer.Ordinal);
-        for (var i = 0; i < data.States.Count; i++) stateIdx[data.States[i].Name] = i;
-
         var deps = new List<string>();
         var depSeen = new HashSet<string>(StringComparer.Ordinal);
         uint LoadRef(string clipRef)
@@ -641,12 +998,44 @@ public static class AnimationGraphCodec
             return loadClip(clipRef);
         }
 
-        var states = new List<AnimationGraphState>(data.States.Count);
-        foreach (var s in data.States)
+        var (defaultIdx, states, transitions) = ResolveStatesAndTransitions(
+            data.DefaultState, data.States, data.Transitions, data.Parameters, paramIdx, LoadRef);
+
+        List<AnimationGraphLayer>? overlayLayers = null;
+        if (data.Layers.Count > 0)
+        {
+            overlayLayers = new List<AnimationGraphLayer>(data.Layers.Count);
+            foreach (var layer in data.Layers)
+            {
+                var (lDefIdx, lStates, lTransitions) = ResolveStatesAndTransitions(
+                    layer.DefaultState, layer.States, layer.Transitions, data.Parameters, paramIdx, LoadRef);
+                var wpIdx = !string.IsNullOrEmpty(layer.WeightParam) ? paramIdx[layer.WeightParam] : -1;
+                var mask = layer.Mask is { IsEmpty: false } ? new AnimationGraphMask(layer.Mask) : null;
+                overlayLayers.Add(new AnimationGraphLayer(
+                    layer.Name, layer.BlendMode, layer.Weight, wpIdx, mask, lDefIdx, lStates, lTransitions));
+            }
+        }
+
+        return new AnimationGraph(data, defaultIdx, states, transitions, deps, overlayLayers);
+    }
+
+    private static (int DefaultIdx, List<AnimationGraphState> States, List<AnimationGraphTransition> Transitions) ResolveStatesAndTransitions(
+        string defaultState,
+        IReadOnlyList<AnimationStateData> stateData,
+        IReadOnlyList<AnimationTransitionData> transitionData,
+        IReadOnlyList<AnimationParameterData> parameters,
+        Dictionary<string, int> paramIdx,
+        Func<string, uint> loadRef)
+    {
+        var stateIdx = new Dictionary<string, int>(stateData.Count, StringComparer.Ordinal);
+        for (var i = 0; i < stateData.Count; i++) stateIdx[stateData[i].Name] = i;
+
+        var states = new List<AnimationGraphState>(stateData.Count);
+        foreach (var s in stateData)
         {
             if (s.Kind == AnimationStateKind.Clip)
             {
-                var h = LoadRef(s.Clip!);
+                var h = loadRef(s.Clip!);
                 states.Add(new AnimationGraphState(
                     s.Name, s.Kind, s.Clip, h, s.Speed, s.Mode,
                     ParamIndex: -1, ParamXIndex: -1, ParamYIndex: -1,
@@ -657,7 +1046,7 @@ public static class AnimationGraphCodec
                 var children = new List<AnimationBlendChild>(s.Children.Count);
                 foreach (var c in s.Children)
                 {
-                    var h = LoadRef(c.Clip);
+                    var h = loadRef(c.Clip);
                     children.Add(new AnimationBlendChild(c.Clip, h, c.Threshold, c.X, c.Y, c.Speed));
                 }
 
@@ -683,8 +1072,8 @@ public static class AnimationGraphCodec
             }
         }
 
-        var transitions = new List<AnimationGraphTransition>(data.Transitions.Count);
-        foreach (var t in data.Transitions)
+        var transitions = new List<AnimationGraphTransition>(transitionData.Count);
+        foreach (var t in transitionData)
         {
             var fromIndex = string.Equals(t.From, "*", StringComparison.Ordinal) ? -1 : stateIdx[t.From];
             var toIndex = stateIdx[t.To];
@@ -692,12 +1081,12 @@ public static class AnimationGraphCodec
             foreach (var c in t.Conditions)
             {
                 var pIndex = paramIdx[c.Param];
-                conds.Add(new AnimationGraphCondition(pIndex, data.Parameters[pIndex].Type, c.Op, c.Value));
+                conds.Add(new AnimationGraphCondition(pIndex, parameters[pIndex].Type, c.Op, c.Value));
             }
             transitions.Add(new AnimationGraphTransition(fromIndex, toIndex, t.Duration, t.ExitTime, conds));
         }
 
-        return new AnimationGraph(data, stateIdx[data.DefaultState], states, transitions, deps);
+        return (stateIdx[defaultState], states, transitions);
     }
 
     public static AssetKindDefinition GraphKind { get; } = AssetKindDefinition.DefineSync<AnimationGraph>(
@@ -769,6 +1158,38 @@ public static class AnimationGraphRuntime
 {
     internal readonly record struct DesiredSlot(uint ClipHandle, float Weight, float Speed, uint PlayerMode);
 
+    internal static SystemDefinition CreateEnsureLayersSystem() => SystemDefinition.Define(
+        AnimationPlugin.EnsureLayersSystemId,
+        on: CoreSchedules.First,
+        after: [AssetStore.ApplySystemId, SceneCodec.SpawnSceneInstancesSystemId, AnimationPlugin.EndInvalidPreviewSystemId],
+        edit: EditPolicy.Skip,
+        paramsMap: new()
+        {
+            ["controllers"] = SystemParam.Query(
+                [QueryTerm.Read(AnimationComponents.AnimationController)],
+                new QueryFilter(Without: [AnimationComponents.AnimationLayers])),
+            ["assets"] = SystemParam.Res(AssetStore.Resource),
+            ["commands"] = SystemParam.Commands(),
+        },
+        run: static ctx =>
+        {
+            var assets = ctx.Resource<AssetStore>("assets");
+            var cmds = ctx.Commands;
+            ctx.Query("controllers").ForEachChunk((chunk, from, to) =>
+            {
+                if (!chunk.TryGetColumn(AnimationComponents.AnimationController, out var cCol)) return;
+                var entities = chunk.Entities;
+                for (var row = from; row < to; row++)
+                {
+                    var ctrl = cCol.Get<AnimationControllerData>(row);
+                    if (ctrl.Graph == 0u) continue;
+                    var graph = assets.GetData<AnimationGraph>(ctrl.Graph);
+                    if (graph is { OverlayLayers.Count: > 0 })
+                        cmds.Insert(entities[row], AnimationComponents.AnimationLayers.Init());
+                }
+            });
+        });
+
     internal static SystemDefinition CreateControllerSystem() => SystemDefinition.Define(
         AnimationPlugin.ControllerSystemId,
         on: CoreSchedules.PostUpdate,
@@ -782,6 +1203,7 @@ public static class AnimationGraphRuntime
                 QueryTerm.Write(AnimationComponents.AnimationController),
                 QueryTerm.Write(AnimationComponents.AnimationPlayer),
             ]),
+            ["layers"] = SystemParam.Query([QueryTerm.Write(AnimationComponents.AnimationLayers)]),
             ["time"] = SystemParam.Res(CoreResources.Time),
             ["assets"] = SystemParam.Res(AssetStore.Resource),
         },
@@ -789,12 +1211,18 @@ public static class AnimationGraphRuntime
         {
             var dt = BitConverter.UInt32BitsToSingle(ctx.ReadResourceWords("time")[0]);
             var assets = ctx.Resource<AssetStore>("assets");
+            var layersQuery = ctx.Query("layers");
 
             ctx.Query("controllers").ForEachChunk((chunk, from, to) =>
             {
                 if (!chunk.TryGetColumn(AnimationComponents.AnimationController, out var cCol) ||
                     !chunk.TryGetColumn(AnimationComponents.AnimationPlayer, out var pCol))
                     return;
+
+                var entities = chunk.Entities;
+                var lLoc = new RowLocation();
+                Span<float> p = stackalloc float[AnimationGraphCodec.MaxParameters];
+                Span<DesiredSlot> desired = stackalloc DesiredSlot[AnimationComponents.PlayerSlots];
 
                 for (var row = from; row < to; row++)
                 {
@@ -804,48 +1232,103 @@ public static class AnimationGraphRuntime
                     var graph = assets.GetData<AnimationGraph>(ctrl.Graph);
                     if (graph is null || graph.States.Count == 0) continue;
 
+                    p[0] = ctrl.Param0; p[1] = ctrl.Param1; p[2] = ctrl.Param2; p[3] = ctrl.Param3;
+                    p[4] = ctrl.Param4; p[5] = ctrl.Param5; p[6] = ctrl.Param6; p[7] = ctrl.Param7;
+
+                    if (ctrl.StateIndex < 0 || ctrl.StateIndex >= graph.States.Count)
+                    {
+                        for (var i = 0; i < graph.Parameters.Count; i++)
+                        {
+                            if (p[i] == 0f) p[i] = graph.Parameters[i].DefaultValue;
+                        }
+                    }
+
+                    var consumedTriggers = 0u;
+
+                    var stateIdx = ctrl.StateIndex;
+                    var nextStateIdx = ctrl.NextStateIndex;
+                    var stateTime = ctrl.StateTime;
+                    var transTime = ctrl.TransitionTime;
+                    var transDur = ctrl.TransitionDuration;
+                    var desiredCount = StepStateMachine(
+                        graph.States,
+                        graph.Transitions,
+                        graph.DefaultStateIndex,
+                        assets,
+                        p,
+                        dt,
+                        ref stateIdx,
+                        ref nextStateIdx,
+                        ref stateTime,
+                        ref transTime,
+                        ref transDur,
+                        ref consumedTriggers,
+                        desired,
+                        out var resetTimesOnSwitch);
+
                     var player = pCol.Get<AnimationPlayerData>(row);
-                    var next = StepRow(graph, assets, ctrl, player, dt, out var nextPlayer);
-                    cCol.Set(row, in next);
+                    var nextPlayer = ReconcilePlayer(player, desired[..desiredCount], resetTimesOnSwitch);
                     pCol.Set(row, in nextPlayer);
+
+                    if (graph.OverlayLayers.Count > 0 &&
+                        layersQuery.Locate(entities[row], ref lLoc) &&
+                        lLoc.Chunk is not null &&
+                        lLoc.Chunk.TryGetColumn(AnimationComponents.AnimationLayers, out var lCol))
+                    {
+                        StepOverlayLayers(graph, assets, p, dt, lCol.Words, lCol.Floats, lLoc.Row * lCol.StrideWords, ref consumedTriggers);
+                    }
+
+                    if (consumedTriggers != 0u)
+                    {
+                        for (var i = 0; i < AnimationGraphCodec.MaxParameters; i++)
+                        {
+                            if ((consumedTriggers & (1u << i)) != 0u) p[i] = 0f;
+                        }
+                    }
+
+                    var next = new AnimationControllerData(
+                        ctrl.Graph,
+                        ctrl.Enabled,
+                        stateIdx,
+                        nextStateIdx,
+                        stateTime,
+                        transTime,
+                        transDur,
+                        p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+                    cCol.Set(row, in next);
                 }
             });
         });
 
-    private static AnimationControllerData StepRow(
-        AnimationGraph graph,
+    private static int StepStateMachine(
+        IReadOnlyList<AnimationGraphState> states,
+        IReadOnlyList<AnimationGraphTransition> transitions,
+        int defaultStateIndex,
         AssetStore assets,
-        AnimationControllerData ctrl,
-        AnimationPlayerData player,
+        ReadOnlySpan<float> p,
         float dt,
-        out AnimationPlayerData nextPlayer)
+        ref int stateIdx,
+        ref int nextStateIdx,
+        ref float stateTime,
+        ref float transTime,
+        ref float transDur,
+        ref uint consumedTriggers,
+        Span<DesiredSlot> desired,
+        out bool resetTimesOnSwitch)
     {
-        Span<float> p = stackalloc float[AnimationGraphCodec.MaxParameters];
-        p[0] = ctrl.Param0; p[1] = ctrl.Param1; p[2] = ctrl.Param2; p[3] = ctrl.Param3;
-        p[4] = ctrl.Param4; p[5] = ctrl.Param5; p[6] = ctrl.Param6; p[7] = ctrl.Param7;
-
-        var stateIdx = ctrl.StateIndex;
-        var nextStateIdx = ctrl.NextStateIndex;
-        var stateTime = ctrl.StateTime;
-        var transTime = ctrl.TransitionTime;
-        var transDur = ctrl.TransitionDuration;
-        var resetTimesOnSwitch = false;
+        resetTimesOnSwitch = false;
         var stateTimeAlreadyAdvanced = false;
 
-        if (stateIdx < 0 || stateIdx >= graph.States.Count)
+        if (stateIdx < 0 || stateIdx >= states.Count)
         {
-            stateIdx = graph.DefaultStateIndex;
+            stateIdx = defaultStateIndex;
             nextStateIdx = -1;
             stateTime = 0f;
             transTime = 0f;
             transDur = 0f;
-            for (var i = 0; i < graph.Parameters.Count; i++)
-            {
-                if (p[i] == 0f) p[i] = graph.Parameters[i].DefaultValue;
-            }
         }
 
-        if (nextStateIdx >= graph.States.Count)
+        if (nextStateIdx >= states.Count)
         {
             nextStateIdx = -1;
             transTime = 0f;
@@ -854,12 +1337,12 @@ public static class AnimationGraphRuntime
 
         if (nextStateIdx < 0)
         {
-            var curState = graph.States[stateIdx];
+            var curState = states[stateIdx];
             var (hasDuration, stateDuration) = ComputeStateDuration(curState, p, assets);
-            var matched = FindMatchingTransition(graph, stateIdx, stateTime, hasDuration, stateDuration, p);
+            var matched = FindMatchingTransition(transitions, stateIdx, stateTime, hasDuration, stateDuration, p);
             if (matched is not null)
             {
-                ConsumeTriggers(matched, p);
+                CollectConsumedTriggers(matched, ref consumedTriggers);
                 if (matched.Duration <= 0f)
                 {
                     stateIdx = matched.ToIndex;
@@ -875,7 +1358,7 @@ public static class AnimationGraphRuntime
                     transTime = dt;
                     if (transTime >= transDur)
                     {
-                        var destEffSpeed = ComputeEffectiveSpeed(graph.States[nextStateIdx], p);
+                        var destEffSpeed = ComputeEffectiveSpeed(states[nextStateIdx], p);
                         stateIdx = nextStateIdx;
                         nextStateIdx = -1;
                         stateTime = transTime * destEffSpeed;
@@ -892,7 +1375,7 @@ public static class AnimationGraphRuntime
             transTime += dt;
             if (transTime >= transDur)
             {
-                var destEffSpeed = ComputeEffectiveSpeed(graph.States[nextStateIdx], p);
+                var destEffSpeed = ComputeEffectiveSpeed(states[nextStateIdx], p);
                 stateIdx = nextStateIdx;
                 nextStateIdx = -1;
                 stateTime = transTime * destEffSpeed;
@@ -902,22 +1385,21 @@ public static class AnimationGraphRuntime
             }
         }
 
-        Span<DesiredSlot> desired = stackalloc DesiredSlot[AnimationComponents.PlayerSlots];
         int desiredCount;
         if (nextStateIdx < 0)
         {
-            desiredCount = EvaluateState(graph.States[stateIdx], p, maxSlots: AnimationComponents.PlayerSlots, scale: 1f, desired);
+            desiredCount = EvaluateState(states[stateIdx], p, maxSlots: AnimationComponents.PlayerSlots, scale: 1f, desired);
             if (!stateTimeAlreadyAdvanced)
             {
-                var effSpeed = ComputeEffectiveSpeed(graph.States[stateIdx], p);
+                var effSpeed = ComputeEffectiveSpeed(states[stateIdx], p);
                 stateTime += effSpeed * dt;
             }
         }
         else
         {
             var alpha = transDur > 0f ? Math.Clamp(transTime / transDur, 0f, 1f) : 1f;
-            var fromState = graph.States[stateIdx];
-            var toState = graph.States[nextStateIdx];
+            var fromState = states[stateIdx];
+            var toState = states[nextStateIdx];
             ComputeTransitionBudgets(fromState, toState, out var fromBudget, out var toBudget);
 
             Span<DesiredSlot> fromSlots = stackalloc DesiredSlot[AnimationComponents.PlayerSlots];
@@ -929,21 +1411,123 @@ public static class AnimationGraphRuntime
             var srcEffSpeed = ComputeEffectiveSpeed(fromState, p);
             stateTime += srcEffSpeed * dt;
         }
+        return desiredCount;
+    }
 
-        nextPlayer = ReconcilePlayer(player, desired[..desiredCount], resetTimesOnSwitch);
-        return new AnimationControllerData(
-            ctrl.Graph,
-            ctrl.Enabled,
-            stateIdx,
-            nextStateIdx,
-            stateTime,
-            transTime,
-            transDur,
-            p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+    private static void StepOverlayLayers(
+        AnimationGraph graph,
+        AssetStore assets,
+        ReadOnlySpan<float> p,
+        float dt,
+        Span<uint> words,
+        Span<float> floats,
+        int baseW,
+        ref uint consumedTriggers)
+    {
+        Span<DesiredSlot> desired = stackalloc DesiredSlot[AnimationComponents.OverlaySlotsPerLayer];
+        Span<uint> prevClips = stackalloc uint[AnimationComponents.OverlaySlotsPerLayer];
+        Span<float> prevTimes = stackalloc float[AnimationComponents.OverlaySlotsPerLayer];
+
+        var layerCount = Math.Min(graph.OverlayLayers.Count, AnimationComponents.MaxOverlayLayers);
+        for (var l = 0; l < AnimationComponents.MaxOverlayLayers; l++)
+        {
+            var slotStart = l * AnimationComponents.OverlaySlotsPerLayer;
+            if (l >= layerCount)
+            {
+                words[baseW + AnimationComponents.AlLayerWeightOff + l] =
+                    FieldSchema.FloatToCanonicalBits(0f) ^ AnimationComponents.AlLayerWeightMask[l];
+                for (var s = 0; s < AnimationComponents.OverlaySlotsPerLayer; s++)
+                {
+                    words[baseW + AnimationComponents.AlClipOff + slotStart + s] = 0u;
+                    words[baseW + AnimationComponents.AlWeightOff + slotStart + s] = 0u;
+                }
+                continue;
+            }
+
+            var layerDef = graph.OverlayLayers[l];
+            var stateIdx = unchecked((int)(words[baseW + AnimationComponents.AlStateIndexOff + l] ^ AnimationComponents.AlStateIndexMask[l]));
+            var nextStateIdx = unchecked((int)(words[baseW + AnimationComponents.AlNextStateIndexOff + l] ^ AnimationComponents.AlNextStateIndexMask[l]));
+            var stateTime = floats[baseW + AnimationComponents.AlStateTimeOff + l];
+            var transTime = floats[baseW + AnimationComponents.AlTransTimeOff + l];
+            var transDur = floats[baseW + AnimationComponents.AlTransDurOff + l];
+
+            var desiredCount = StepStateMachine(
+                layerDef.States,
+                layerDef.Transitions,
+                layerDef.DefaultStateIndex,
+                assets,
+                p,
+                dt,
+                ref stateIdx,
+                ref nextStateIdx,
+                ref stateTime,
+                ref transTime,
+                ref transDur,
+                ref consumedTriggers,
+                desired,
+                out var resetTimes);
+
+            words[baseW + AnimationComponents.AlStateIndexOff + l] =
+                unchecked((uint)stateIdx) ^ AnimationComponents.AlStateIndexMask[l];
+            words[baseW + AnimationComponents.AlNextStateIndexOff + l] =
+                unchecked((uint)nextStateIdx) ^ AnimationComponents.AlNextStateIndexMask[l];
+            words[baseW + AnimationComponents.AlStateTimeOff + l] = FieldSchema.FloatToCanonicalBits(stateTime);
+            words[baseW + AnimationComponents.AlTransTimeOff + l] = FieldSchema.FloatToCanonicalBits(transTime);
+            words[baseW + AnimationComponents.AlTransDurOff + l] = FieldSchema.FloatToCanonicalBits(transDur);
+
+            var lw = layerDef.WeightParamIndex >= 0
+                ? Math.Clamp(p[layerDef.WeightParamIndex], 0f, 1f)
+                : layerDef.Weight;
+            words[baseW + AnimationComponents.AlLayerWeightOff + l] =
+                FieldSchema.FloatToCanonicalBits(lw) ^ AnimationComponents.AlLayerWeightMask[l];
+            words[baseW + AnimationComponents.AlBlendModeOff + l] = (uint)layerDef.BlendMode;
+
+            for (var s = 0; s < AnimationComponents.OverlaySlotsPerLayer; s++)
+            {
+                prevClips[s] = words[baseW + AnimationComponents.AlClipOff + slotStart + s];
+                prevTimes[s] = floats[baseW + AnimationComponents.AlTimeOff + slotStart + s];
+            }
+
+            for (var s = 0; s < AnimationComponents.OverlaySlotsPerLayer; s++)
+            {
+                var idx = slotStart + s;
+                if (s < desiredCount)
+                {
+                    var d = desired[s];
+                    var time = 0f;
+                    if (!resetTimes)
+                    {
+                        for (var prevIdx = 0; prevIdx < AnimationComponents.OverlaySlotsPerLayer; prevIdx++)
+                        {
+                            if (prevClips[prevIdx] == d.ClipHandle)
+                            {
+                                time = prevTimes[prevIdx];
+                                break;
+                            }
+                        }
+                    }
+                    words[baseW + AnimationComponents.AlClipOff + idx] = d.ClipHandle;
+                    words[baseW + AnimationComponents.AlTimeOff + idx] = FieldSchema.FloatToCanonicalBits(time);
+                    words[baseW + AnimationComponents.AlSpeedOff + idx] =
+                        FieldSchema.FloatToCanonicalBits(d.Speed) ^ AnimationComponents.AlSpeedMask[idx];
+                    words[baseW + AnimationComponents.AlWeightOff + idx] = FieldSchema.FloatToCanonicalBits(d.Weight);
+                    words[baseW + AnimationComponents.AlModeOff + idx] = d.PlayerMode;
+                }
+                else
+                {
+                    words[baseW + AnimationComponents.AlClipOff + idx] = 0u;
+                    words[baseW + AnimationComponents.AlTimeOff + idx] = 0u;
+                    words[baseW + AnimationComponents.AlSpeedOff + idx] =
+                        FieldSchema.FloatToCanonicalBits(1f) ^ AnimationComponents.AlSpeedMask[idx];
+                    words[baseW + AnimationComponents.AlWeightOff + idx] = 0u;
+                    words[baseW + AnimationComponents.AlModeOff + idx] = 0u;
+                }
+            }
+        }
     }
 
     private static AnimationGraphTransition? FindMatchingTransition(
-        AnimationGraph graph,
+        IReadOnlyList<AnimationGraphTransition> transitions,
         int currentState,
         float stateTime,
         bool hasDuration,
@@ -953,9 +1537,9 @@ public static class AnimationGraphRuntime
         for (var pass = 0; pass < 2; pass++)
         {
             var matchFrom = pass == 0 ? currentState : -1;
-            for (var i = 0; i < graph.Transitions.Count; i++)
+            for (var i = 0; i < transitions.Count; i++)
             {
-                var t = graph.Transitions[i];
+                var t = transitions[i];
                 if (t.FromIndex != matchFrom) continue;
                 if (pass == 1 && t.ToIndex == currentState) continue;
 
@@ -1003,13 +1587,13 @@ public static class AnimationGraphRuntime
         return true;
     }
 
-    private static void ConsumeTriggers(AnimationGraphTransition transition, Span<float> p)
+    private static void CollectConsumedTriggers(AnimationGraphTransition transition, ref uint consumedTriggers)
     {
         for (var i = 0; i < transition.Conditions.Count; i++)
         {
             var c = transition.Conditions[i];
             if (c.ParamType == AnimationParameterType.Trigger)
-                p[c.ParamIndex] = 0f;
+                consumedTriggers |= 1u << c.ParamIndex;
         }
     }
 
@@ -1438,7 +2022,7 @@ public static class AnimationGraphRuntime
                 ? Math.Clamp((double)ctrl.TransitionTime / ctrl.TransitionDuration, 0.0, 1.0)
                 : 0.0;
 
-            return new JsonObject
+            var result = new JsonObject
             {
                 ["entity"] = e.Raw,
                 ["graph"] = graphRef is not null ? JsonValue.Create(graphRef) : null,
@@ -1455,5 +2039,60 @@ public static class AnimationGraphRuntime
                 ["transitionProgress"] = progress,
                 ["parameters"] = paramObj,
             };
+
+            if (graph is { OverlayLayers.Count: > 0 })
+            {
+                var layerRec = world.Get(e, AnimationComponents.AnimationLayers);
+                var lStates = layerRec is not null ? AnimationCodec.ToIntArray(layerRec["stateIndex"]!) : null;
+                var lNextStates = layerRec is not null ? AnimationCodec.ToIntArray(layerRec["nextStateIndex"]!) : null;
+                var lStateTimes = layerRec is not null ? AnimationCodec.ToFloatArray(layerRec["stateTime"]!) : null;
+                var lTransTimes = layerRec is not null ? AnimationCodec.ToFloatArray(layerRec["transitionTime"]!) : null;
+                var lTransDurs = layerRec is not null ? AnimationCodec.ToFloatArray(layerRec["transitionDuration"]!) : null;
+                var lWeights = layerRec is not null ? AnimationCodec.ToFloatArray(layerRec["layerWeight"]!) : null;
+                var lModes = layerRec is not null ? AnimationCodec.ToStringArray(layerRec["blendMode"]!) : null;
+
+                var layersArr = new JsonArray();
+                for (var l = 0; l < graph.OverlayLayers.Count; l++)
+                {
+                    var lDef = graph.OverlayLayers[l];
+                    var sIdx = lStates is not null ? lStates[l] : -1;
+                    var nsIdx = lNextStates is not null ? lNextStates[l] : -1;
+                    var effSIdx = sIdx >= 0 && sIdx < lDef.States.Count ? sIdx : lDef.DefaultStateIndex;
+                    var lStateName = lDef.States[effSIdx].Name;
+                    var lNextName = nsIdx >= 0 && nsIdx < lDef.States.Count ? lDef.States[nsIdx].Name : null;
+                    var lTrans = nsIdx >= 0 && lNextName is not null;
+                    var lTransT = lTransTimes is not null ? lTransTimes[l] : 0f;
+                    var lTransD = lTransDurs is not null ? lTransDurs[l] : 0f;
+                    var lProg = lTrans && lTransD > 0f ? Math.Clamp((double)lTransT / lTransD, 0.0, 1.0) : 0.0;
+                    var lWeight = lWeights is not null
+                        ? lWeights[l]
+                        : (lDef.WeightParamIndex >= 0
+                            ? Math.Clamp(ctrl.StateIndex < 0 && ctrl.GetParam(lDef.WeightParamIndex) == 0f
+                                ? graph.Parameters[lDef.WeightParamIndex].DefaultValue
+                                : ctrl.GetParam(lDef.WeightParamIndex), 0f, 1f)
+                            : lDef.Weight);
+                    var lBlendMode = lModes is not null ? lModes[l] : lDef.BlendMode.ToWireName();
+
+                    layersArr.Add((JsonNode?)new JsonObject
+                    {
+                        ["index"] = l,
+                        ["name"] = lDef.Name,
+                        ["blendMode"] = lBlendMode,
+                        ["weight"] = (double)lWeight,
+                        ["state"] = lStateName,
+                        ["stateIndex"] = sIdx,
+                        ["stateTime"] = (double)(lStateTimes is not null ? lStateTimes[l] : 0f),
+                        ["nextState"] = lNextName is not null ? JsonValue.Create(lNextName) : null,
+                        ["nextStateIndex"] = nsIdx,
+                        ["transitioning"] = lTrans,
+                        ["transitionTime"] = (double)lTransT,
+                        ["transitionDuration"] = (double)lTransD,
+                        ["transitionProgress"] = lProg,
+                    });
+                }
+                result["layers"] = layersArr;
+            }
+
+            return result;
         });
 }

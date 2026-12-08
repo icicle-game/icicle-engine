@@ -457,7 +457,7 @@ public static class VolumePlugin
 
     public static SystemSetDefinition VolumeSet { get; } = new(
         VolumeSetId,
-        new Anchors(After: [TransformPlugin.TransformSetId]));
+        new Anchors(After: [TransformPlugin.TransformSetId, TransformPlugin.PoseSetId]));
 
     public static SystemDefinition UpdateSystem { get; } = SystemDefinition.Define(
         UpdateSystemId,
