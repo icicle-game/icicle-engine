@@ -843,6 +843,185 @@ public sealed class RenderGpuTests
         Assert.True(bounds[3] > 0.6f);
     }
 
+    private sealed class ActionFrameFeature(string id, Action<IGraphBuilder> setup, IReadOnlyList<string>? after = null) : IFrameFeature
+    {
+        public string Id { get; } = id;
+        public IReadOnlyList<string>? Before => null;
+        public IReadOnlyList<string>? After { get; } = after;
+        public void Setup(IGraphBuilder graph) => setup(graph);
+    }
+
+    [Fact]
+    public async Task DeformerTracksPreviousPositionsAcrossFramesAndPreservesThemOnRedraw()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var geometry = new GeometryPool(session);
+        using var instances = new InstancePool(session);
+
+        var quad = Primitives.CreateQuad(1f, 1f);
+        var vCount = quad.Positions.Length / 3;
+        var ibm = new float[16];
+        ibm[0] = ibm[5] = ibm[10] = ibm[15] = 1f;
+        var joints = new ushort[vCount * 4];
+        var weights = new ushort[vCount * 4];
+        for (var v = 0; v < vCount; v++) weights[v * 4] = 65535;
+        var offsets = new uint[vCount + 1];
+        for (var v = 0; v <= vCount; v++) offsets[v] = (uint)v;
+        var morphTargets = new byte[vCount];
+        var morphPos = new float[vCount * 3];
+        var morphNorm = new float[vCount * 3];
+        for (var v = 0; v < vCount; v++) morphPos[v * 3 + 1] = 2.0f;
+
+        var baked = BakedMesh.FromMeshData(quad) with
+        {
+            Skin = new BakedSkin { Joints = ["j0"], InverseBindMatrices = ibm, SkeletonIndices = [0u] },
+            Joints = joints,
+            Weights = weights,
+            MorphDeltas = new BakedMorphDeltas
+            {
+                Offsets = offsets,
+                Targets = morphTargets,
+                Positions = morphPos,
+                Normals = morphNorm,
+            },
+        };
+        var geomMesh = geometry.Add(baked with { Deform = Deformer.BuildDeformData(baked)! });
+
+        using var deformer = new Deformer(session, geometry, instances);
+        var entity = new Entity(202ul);
+        var regionBase = deformer.Place(entity, geomMesh);
+        Assert.NotNull(regionBase);
+
+        var slot = instances.Allocate(entity.Raw, 1);
+        instances.Write(slot, new InstanceRecord
+        {
+            World = ViewMath.Identity3x4,
+            Bounds = [0f, 0f, 0f, 0.5f],
+            FirstCluster = 0u,
+            ClusterCount = 1u,
+            Material = 0u,
+            Flags = InstancePool.FlagDeformed,
+            DeformVertexBase = regionBase.Value,
+            StaticVertexBase = (uint)geomMesh.StaticVertexBase,
+        });
+
+        using var prevReadback = session.CreateBuffer(new GpuBufferDescriptor
+        {
+            Label = "test.prevDeform.rb",
+            Size = (ulong)(vCount * 12),
+            Usage = GpuBufferUsage.CopyDst | GpuBufferUsage.CopySrc,
+        });
+        var sawPrevPublished = false;
+        var copyPrev = new ActionFrameFeature(
+            "test.copyPrev",
+            g =>
+            {
+                var prev = g.TryPublished<GraphBuffer>(PublishedResources.PrevDeformPositions);
+                sawPrevPublished = prev.HasValue;
+                if (!prev.HasValue) return;
+                var dst = g.ImportBuffer("prev-rb", prevReadback);
+                g.CopyPass(
+                    "copy-prev",
+                    new PassDeclaration
+                    {
+                        Reads = [GraphAccess.Read(prev.Value, GraphBufferUsage.CopySrc)],
+                        Writes = [GraphAccess.Write(dst, GraphBufferUsage.CopyDst)],
+                    },
+                    (enc, r) => enc.CopyBufferToBuffer(r.Buffer(prev.Value), 0, r.Buffer(dst), 0, (ulong)(vCount * 12)));
+                g.Output(dst);
+            },
+            after: ["icicle.deform"]);
+
+        await deformer.ReadyAsync();
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [.. deformer.Features, copyPrev] });
+
+        async Task<(float[] Curr, float[] Prev)> ReadBothAsync()
+        {
+            var headerBytes = await session.ReadBufferAsync(geometry.Buffer, 0, 48);
+            var posStreamBase = MemoryMarshal.Cast<byte, uint>(headerBytes.AsSpan())[0];
+            var currBytes = await session.ReadBufferAsync(geometry.Buffer, (ulong)(posStreamBase + regionBase.Value * 3u) * 4ul, (ulong)(vCount * 12));
+            var prevBytes = await session.ReadBufferAsync(prevReadback, 0, (ulong)(vCount * 12));
+            return (
+                MemoryMarshal.Cast<byte, float>(currBytes.AsSpan()).ToArray(),
+                MemoryMarshal.Cast<byte, float>(prevBytes.AsSpan()).ToArray());
+        }
+
+        // Frame 1 (advancing): joint X = +2.0, morph Y = +0.5 -> init_prev writes Frame 1 into both curr and prev.
+        float[] jointFrame1 = [1, 0, 0, 2, 0, 1, 0, 0, 0, 0, 1, 0];
+        deformer.Pose(new DeformFrame(
+            jointFrame1,
+            [0.25f],
+            new Dictionary<Entity, DeformPose> { [entity] = new DeformPose(ViewMath.Identity3x4, Joints: 0u, Weights: 0u) }));
+        graph.Render([], new RenderFrameOptions { Advances = true });
+        Assert.True(sawPrevPublished, "Expected icicle.deform to publish icicle.prevDeformPositions.");
+        var (curr1, prev1) = await ReadBothAsync();
+        for (var v = 0; v < vCount; v++)
+        {
+            Assert.InRange(curr1[v * 3 + 0], quad.Positions[v * 3 + 0] + 1.99f, quad.Positions[v * 3 + 0] + 2.01f);
+            Assert.InRange(curr1[v * 3 + 1], quad.Positions[v * 3 + 1] + 0.49f, quad.Positions[v * 3 + 1] + 0.51f);
+            Assert.InRange(prev1[v * 3 + 0], quad.Positions[v * 3 + 0] + 1.99f, quad.Positions[v * 3 + 0] + 2.01f);
+            Assert.InRange(prev1[v * 3 + 1], quad.Positions[v * 3 + 1] + 0.49f, quad.Positions[v * 3 + 1] + 0.51f);
+        }
+
+        // Frame 2 (advancing): joint X = +5.0, morph Y = +1.5 -> prev saves Frame 1, curr becomes Frame 2.
+        float[] jointFrame2 = [1, 0, 0, 5, 0, 1, 0, 0, 0, 0, 1, 0];
+        deformer.Pose(new DeformFrame(
+            jointFrame2,
+            [0.75f],
+            new Dictionary<Entity, DeformPose> { [entity] = new DeformPose(ViewMath.Identity3x4, Joints: 0u, Weights: 0u) }));
+        graph.Render([], new RenderFrameOptions { Advances = true });
+        var (curr2, prev2) = await ReadBothAsync();
+        for (var v = 0; v < vCount; v++)
+        {
+            Assert.InRange(curr2[v * 3 + 0], quad.Positions[v * 3 + 0] + 4.99f, quad.Positions[v * 3 + 0] + 5.01f);
+            Assert.InRange(curr2[v * 3 + 1], quad.Positions[v * 3 + 1] + 1.49f, quad.Positions[v * 3 + 1] + 1.51f);
+            Assert.InRange(prev2[v * 3 + 0], quad.Positions[v * 3 + 0] + 1.99f, quad.Positions[v * 3 + 0] + 2.01f);
+            Assert.InRange(prev2[v * 3 + 1], quad.Positions[v * 3 + 1] + 0.49f, quad.Positions[v * 3 + 1] + 0.51f);
+        }
+
+        // Redraw (Advances = false): must NOT overwrite prev positions with Frame 2.
+        graph.Render([], new RenderFrameOptions { Advances = false });
+        var (currRedraw, prevRedraw) = await ReadBothAsync();
+        for (var v = 0; v < vCount; v++)
+        {
+            Assert.InRange(currRedraw[v * 3 + 0], quad.Positions[v * 3 + 0] + 4.99f, quad.Positions[v * 3 + 0] + 5.01f);
+            Assert.InRange(prevRedraw[v * 3 + 0], quad.Positions[v * 3 + 0] + 1.99f, quad.Positions[v * 3 + 0] + 2.01f);
+            Assert.InRange(prevRedraw[v * 3 + 1], quad.Positions[v * 3 + 1] + 0.49f, quad.Positions[v * 3 + 1] + 0.51f);
+        }
+
+        // Free and re-place: range allocator reuses the freed previous-position region.
+        deformer.Free(entity);
+        instances.Free(entity.Raw);
+        var entity2 = new Entity(203ul);
+        var region2 = deformer.Place(entity2, geomMesh);
+        Assert.NotNull(region2);
+        var slot2 = instances.Allocate(entity2.Raw, 1);
+        instances.Write(slot2, new InstanceRecord
+        {
+            World = ViewMath.Identity3x4,
+            Bounds = [0f, 0f, 0f, 0.5f],
+            FirstCluster = 0u,
+            ClusterCount = 1u,
+            Material = 0u,
+            Flags = InstancePool.FlagDeformed,
+            DeformVertexBase = region2.Value,
+            StaticVertexBase = (uint)geomMesh.StaticVertexBase,
+        });
+        deformer.Pose(new DeformFrame(
+            jointFrame2,
+            [0.75f],
+            new Dictionary<Entity, DeformPose> { [entity2] = new DeformPose(ViewMath.Identity3x4, Joints: 0u, Weights: 0u) }));
+        graph.Render([], new RenderFrameOptions { Advances = true });
+        var prev2ReusedBytes = await session.ReadBufferAsync(prevReadback, 0, (ulong)(vCount * 12));
+        var prev2Reused = MemoryMarshal.Cast<byte, float>(prev2ReusedBytes.AsSpan());
+        for (var v = 0; v < vCount; v++)
+        {
+            Assert.InRange(prev2Reused[v * 3 + 0], quad.Positions[v * 3 + 0] + 4.99f, quad.Positions[v * 3 + 0] + 5.01f);
+            Assert.InRange(prev2Reused[v * 3 + 1], quad.Positions[v * 3 + 1] + 1.49f, quad.Positions[v * 3 + 1] + 1.51f);
+        }
+    }
+
     [Fact]
     public async Task ScreenOverlayAppliesSetScreenLayoutOnRedrawWindowRemovalAndDeviceLoss()
     {

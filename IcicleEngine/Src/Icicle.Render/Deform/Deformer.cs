@@ -20,25 +20,52 @@ public sealed record DeformFrame(
     float[] Weights,
     IReadOnlyDictionary<Entity, DeformPose> Instances);
 
+/// <summary>One deformed cluster draw emitted for per-vertex deformed motion vectors (16 B).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct DeformedClusterDraw(
+    uint Slot,
+    uint ClusterIndex,
+    uint PrevBase,
+    uint Flags);
+
 /// <summary>
 /// Poses skinned and morph-target deformed instances on the GPU once a frame before any View culls:
 /// <c>icicle.deform</c> writes posed vertices into each Entity's exclusive <see cref="GeometryPool"/> region
-/// in local space, and <c>icicle.deform.bounds</c> writes their bounding sphere into each <see cref="InstancePool"/> slot.
+/// in local space while preserving previous-frame positions, and <c>icicle.deform.bounds</c> writes their
+/// bounding sphere into each <see cref="InstancePool"/> slot.
 /// </summary>
 public sealed class Deformer : IDeformerPlacer, IDisposable
 {
-    public const int JobWords = 20;
+    public const int JobWords = 22;
     public const uint None = 0xFFFF_FFFFu;
+    private const uint FlagInitPrev = 1u;
+    private const uint FlagSavePrev = 2u;
 
-    private sealed record PlacedRegion(GeometryMesh Mesh, GeometryRegion Region);
+    private enum DeformHistory : byte
+    {
+        NeverDeformed,
+        FirstFrame,
+        HasPrev,
+    }
+
+    private sealed class PlacedRegion(Entity entity, GeometryMesh mesh, GeometryRegion region, int prevBase)
+    {
+        public Entity Entity { get; } = entity;
+        public GeometryMesh Mesh { get; } = mesh;
+        public GeometryRegion Region { get; } = region;
+        public int PrevBase { get; } = prevBase;
+        public DeformHistory History;
+    }
 
     private const string DeformWesl = """
 import icicle_geometry::no_outline_normal;
 
 @group(0) @binding(0) var<storage, read> jobs: array<u32>;
 
-const job_words = 20u;
+const job_words = 22u;
 const none = 4294967295u;
+const flag_init_prev = 1u;
+const flag_save_prev = 2u;
 
 struct Affine { x: vec4f, y: vec4f, z: vec4f }
 
@@ -71,6 +98,7 @@ fn oct_encode(d: vec3f) -> u32 {
 @group(0) @binding(1) var<storage, read_write> geometry: array<u32>;
 @group(0) @binding(2) var<storage, read> joints: array<vec4f>;
 @group(0) @binding(3) var<storage, read> weights: array<f32>;
+@group(0) @binding(4) var<storage, read_write> prev_positions: array<u32>;
 
 fn word(stream: u32, i: u32) -> u32 { return geometry[geometry[stream] + i]; }
 fn float3(stream: u32, i: u32) -> vec3f {
@@ -139,6 +167,17 @@ fn put(stream: u32, i: u32, value: u32) { geometry[geometry[stream] + i] = value
       outline = oct_encode(unit(transform(m, vec4f(oct_decode(outline), 0.0))));
     }
   }
+  let prev_v = jobs[j + 20u] + v;
+  let flags = jobs[j + 21u];
+  if ((flags & flag_save_prev) != 0u) {
+    for (var k = 0u; k < 3u; k++) {
+      prev_positions[3u * prev_v + k] = word(0u, 3u * dst + k);
+    }
+  } else if ((flags & flag_init_prev) != 0u) {
+    for (var k = 0u; k < 3u; k++) {
+      prev_positions[3u * prev_v + k] = bitcast<u32>(p[k]);
+    }
+  }
   for (var k = 0u; k < 3u; k++) {
     put(0u, 3u * dst + k, bitcast<u32>(p[k]));
     put(1u, 7u * dst + k, bitcast<u32>(n[k]));
@@ -163,7 +202,7 @@ var<workgroup> hi: array<vec3f, 64>;
   @builtin(workgroup_id) group: vec3u,
   @builtin(local_invocation_index) i: u32,
 ) {
-  let j = group.x * 20u;
+  let j = group.x * 22u;
   let count = jobs[j + 2u];
   let base = jobs[j + 1u];
   var a = vec3f(3.4e38);
@@ -293,6 +332,11 @@ var<workgroup> hi: array<vec3f, 64>;
     private readonly CachedPipeline<IGpuComputePipeline> _deformPipeline;
     private readonly CachedPipeline<IGpuComputePipeline> _boundsPipeline;
     private readonly Dictionary<Entity, PlacedRegion> _regions = [];
+    private readonly RangeAllocator _prevSpace = new();
+    private readonly GrowableBuffer _prevPositions;
+    private int _prevCapacity;
+    private uint[] _jobWords = [];
+    private readonly List<PlacedRegion> _jobPlaced = [];
     private IGpuBuffer? _jobsBuffer;
     private IGpuBuffer? _jointsBuffer;
     private IGpuBuffer? _weightsBuffer;
@@ -314,6 +358,10 @@ var<workgroup> hi: array<vec3f, 64>;
         _session = session;
         _geometry = geometry;
         _instances = instances;
+        _prevPositions = new GrowableBuffer(
+            session,
+            PublishedResources.PrevDeformPositions,
+            GpuBufferUsage.Storage | GpuBufferUsage.CopyDst | GpuBufferUsage.CopySrc);
 
         var libs = new ShaderLibraries();
         libs.Add(GeometryPool.Library);
@@ -343,17 +391,45 @@ var<workgroup> hi: array<vec3f, 64>;
 
         var deformFeature = new DelegateFrameFeature(
             "icicle.deform",
-            publishes: [PublishedResources.DeformJobs, PublishedResources.DeformedGeometry],
+            publishes: [PublishedResources.DeformJobs, PublishedResources.DeformedGeometry, PublishedResources.PrevDeformPositions],
             setup: graph =>
             {
-                if (_jobs == 0u || _jobsBuffer is null || _jointsBuffer is null || _weightsBuffer is null) return;
+                if (_jobs == 0u || _jointsBuffer is null || _weightsBuffer is null || !_prevPositions.IsAllocated) return;
+                var ready = _deformPipeline.Pipeline;
+                var jobsCount = _jobs;
+                for (var i = 0; i < (int)jobsCount; i++)
+                {
+                    var placed = _jobPlaced[i];
+                    var flags = 0u;
+                    if (ready is not null)
+                    {
+                        if (placed.History == DeformHistory.NeverDeformed)
+                        {
+                            flags = FlagInitPrev;
+                            placed.History = DeformHistory.FirstFrame;
+                        }
+                        else if (graph.Advances)
+                        {
+                            flags = FlagSavePrev;
+                            placed.History = DeformHistory.HasPrev;
+                        }
+                    }
+                    _jobWords[i * JobWords + 21] = flags;
+                }
+                _jobsBuffer = StorageWords.Upload(
+                    _session,
+                    "icicle.deform.jobs",
+                    _jobsBuffer,
+                    _jobWords.AsSpan(0, (int)jobsCount * JobWords));
+
                 var jobBuf = graph.ImportBuffer(PublishedResources.DeformJobs, _jobsBuffer);
                 var pool = graph.ImportBuffer(PublishedResources.GeometryPool, _geometry.Buffer);
                 var joints = graph.ImportBuffer("icicle.jointPool", _jointsBuffer);
                 var weights = graph.ImportBuffer("icicle.morphWeights", _weightsBuffer);
+                var prevPos = graph.ImportBuffer(PublishedResources.PrevDeformPositions, _prevPositions.Buffer);
                 graph.Publish(PublishedResources.DeformJobs, jobBuf);
                 graph.Publish(PublishedResources.DeformedGeometry, pool);
-                var jobsCount = _jobs;
+                graph.Publish(PublishedResources.PrevDeformPositions, prevPos);
                 var maxVerts = _mostVertices;
                 graph.ComputePass(
                     "deform",
@@ -365,17 +441,21 @@ var<workgroup> hi: array<vec3f, 64>;
                             GraphAccess.Read(joints, GraphBufferUsage.Storage),
                             GraphAccess.Read(weights, GraphBufferUsage.Storage),
                         ],
-                        Writes = [GraphAccess.Write(pool, GraphBufferUsage.Storage)],
+                        Writes =
+                        [
+                            GraphAccess.Write(pool, GraphBufferUsage.Storage),
+                            GraphAccess.Write(prevPos, GraphBufferUsage.Storage),
+                        ],
                     },
                     (pass, r) =>
                     {
-                        var ready = _deformPipeline.Pipeline;
                         if (ready is null) return;
                         pass.SetPipeline(ready);
-                        pass.SetBindGroup(0, Bind(ready, r, [jobBuf, pool, joints, weights]));
+                        pass.SetBindGroup(0, Bind(ready, r, [jobBuf, pool, joints, weights, prevPos]));
                         pass.DispatchWorkgroups((maxVerts + 63u) / 64u, jobsCount);
                     });
                 graph.Output(pool);
+                graph.Output(prevPos);
             });
 
         var boundsFeature = new DelegateFrameFeature(
@@ -426,12 +506,29 @@ var<workgroup> hi: array<vec3f, 64>;
         }));
     }
 
+    private void EnsurePrevCapacity(int needVertices)
+    {
+        var target = Math.Max(1, needVertices);
+        if (_prevPositions.IsAllocated && target <= _prevCapacity) return;
+        ReadOnlySpan<int> cap = [_prevCapacity];
+        ReadOnlySpan<int> need = [target];
+        var grown = GrowableBuffer.GrownCapacity(
+            cap,
+            need,
+            c => GrowableBuffer.StorageRefusal(_session, "The Deformer Previous Positions buffer", [(ulong)c[0] * 12UL]));
+        var nextCap = grown?[0] ?? Math.Max(1, _prevCapacity);
+        var bytes = Math.Max(16UL, (ulong)nextCap * 12UL);
+        _prevPositions.Grow(bytes, _prevPositions.IsAllocated ? GrowableBuffer.KeepContents : null);
+        _prevCapacity = nextCap;
+    }
+
     public uint? Place(Entity entity, GeometryMesh mesh)
     {
         if (_regions.TryGetValue(entity, out var placed))
         {
             if (ReferenceEquals(placed.Mesh, mesh)) return (uint)placed.Region.VertexBase;
             _geometry.Release(placed.Region);
+            _prevSpace.Free(placed.PrevBase, placed.Mesh.VertexCount);
             _regions.Remove(entity);
         }
         GeometryRegion region;
@@ -447,7 +544,23 @@ var<workgroup> hi: array<vec3f, 64>;
         {
             return null;
         }
-        _regions[entity] = new PlacedRegion(mesh, region);
+        int prevBase;
+        try
+        {
+            EnsurePrevCapacity(_prevSpace.EndToFit(mesh.VertexCount));
+            prevBase = _prevSpace.Allocate(mesh.VertexCount);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            _geometry.Release(region);
+            return null;
+        }
+        catch (InvalidOperationException)
+        {
+            _geometry.Release(region);
+            return null;
+        }
+        _regions[entity] = new PlacedRegion(entity, mesh, region, prevBase);
         return (uint)region.VertexBase;
     }
 
@@ -455,9 +568,41 @@ var<workgroup> hi: array<vec3f, 64>;
     {
         if (!_regions.Remove(entity, out var placed)) return;
         _geometry.Release(placed.Region);
+        _prevSpace.Free(placed.PrevBase, placed.Mesh.VertexCount);
     }
 
     public IEnumerable<Entity> Entities => _regions.Keys;
+
+    internal void CollectDeformedDraws(List<DeformedClusterDraw> dst)
+    {
+        dst.Clear();
+        if (_jobs == 0u || !_prevPositions.IsAllocated) return;
+        for (var i = 0; i < (int)_jobs; i++)
+        {
+            var placed = _jobPlaced[i];
+            if (placed.History == DeformHistory.NeverDeformed || !_regions.ContainsKey(placed.Entity))
+                continue;
+            var slots = _instances.SlotsOf(placed.Entity.Raw);
+            if (slots is null || slots.Value.Count <= 0) continue;
+            var hasPrevFlag = placed.History == DeformHistory.HasPrev ? 1u : 0u;
+            var sections = placed.Mesh.Sections;
+            var sectionCount = Math.Min(slots.Value.Count, sections.Count);
+            for (var s = 0; s < sectionCount; s++)
+            {
+                var sec = sections[s];
+                var count = sec.LeafClusterCount > 0 ? sec.LeafClusterCount : sec.ClusterCount;
+                var slot = (uint)(slots.Value.First + s);
+                for (var c = 0; c < count; c++)
+                {
+                    dst.Add(new DeformedClusterDraw(
+                        slot,
+                        (uint)(sec.FirstCluster + c),
+                        (uint)placed.PrevBase,
+                        hasPrevFlag));
+                }
+            }
+        }
+    }
 
     public void Pose(DeformFrame frame) =>
         Pose(frame.Joints, frame.Weights, frame.Instances);
@@ -467,8 +612,11 @@ var<workgroup> hi: array<vec3f, 64>;
         ReadOnlySpan<float> weights,
         IReadOnlyDictionary<Entity, DeformPose> instances)
     {
-        var words = new uint[JobWords * _regions.Count];
-        var floats = MemoryMarshal.Cast<uint, float>(words.AsSpan());
+        var needWords = JobWords * _regions.Count;
+        if (_jobWords.Length < needWords)
+            _jobWords = new uint[needWords];
+        var floats = MemoryMarshal.Cast<uint, float>(_jobWords.AsSpan(0, needWords));
+        _jobPlaced.Clear();
         _jobs = 0u;
         _mostVertices = 0u;
 
@@ -477,23 +625,25 @@ var<workgroup> hi: array<vec3f, 64>;
             var slots = _instances.SlotsOf(entity.Raw);
             var hasPose = instances.TryGetValue(entity, out var pose);
             var at = (int)(JobWords * _jobs++);
-            words[at] = (uint)placed.Mesh.VertexBase;
-            words[at + 1] = (uint)placed.Region.VertexBase;
-            words[at + 2] = (uint)placed.Mesh.VertexCount;
-            words[at + 3] = placed.Mesh.Deform is int d ? (uint)d : None;
-            words[at + 4] = hasPose && pose.Joints is uint j ? j : None;
-            words[at + 5] = hasPose && pose.Weights is uint w ? w : None;
-            words[at + 6] = slots is { } sr ? (uint)sr.First : 0u;
-            words[at + 7] = slots is { } sc ? (uint)sc.Count : 0u;
+            _jobWords[at] = (uint)placed.Mesh.VertexBase;
+            _jobWords[at + 1] = (uint)placed.Region.VertexBase;
+            _jobWords[at + 2] = (uint)placed.Mesh.VertexCount;
+            _jobWords[at + 3] = placed.Mesh.Deform is int d ? (uint)d : None;
+            _jobWords[at + 4] = hasPose && pose.Joints is uint j ? j : None;
+            _jobWords[at + 5] = hasPose && pose.Weights is uint w ? w : None;
+            _jobWords[at + 6] = slots is { } sr ? (uint)sr.First : 0u;
+            _jobWords[at + 7] = slots is { } sc ? (uint)sc.Count : 0u;
             if (hasPose && pose.World.Length >= 12)
                 InvertAffine(pose.World, floats.Slice(at + 8, 12));
             else
                 IdentityAffine.CopyTo(floats.Slice(at + 8, 12));
+            _jobWords[at + 20] = (uint)placed.PrevBase;
+            _jobWords[at + 21] = 0u;
+            _jobPlaced.Add(placed);
             if ((uint)placed.Mesh.VertexCount > _mostVertices)
                 _mostVertices = (uint)placed.Mesh.VertexCount;
         }
 
-        _jobsBuffer = StorageWords.Upload(_session, "icicle.deform.jobs", _jobsBuffer, words);
         _jointsBuffer = StorageWords.Upload(_session, "icicle.jointPool", _jointsBuffer, joints);
         _weightsBuffer = StorageWords.Upload(_session, "icicle.morphWeights", _weightsBuffer, weights);
     }
@@ -502,6 +652,7 @@ var<workgroup> hi: array<vec3f, 64>;
 
     public void Dispose()
     {
+        _prevPositions.Dispose();
         _jobsBuffer?.Dispose();
         _jointsBuffer?.Dispose();
         _weightsBuffer?.Dispose();

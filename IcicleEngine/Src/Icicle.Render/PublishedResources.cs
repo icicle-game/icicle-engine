@@ -50,4 +50,5 @@ public static class PublishedResources
 
     public const string DeformJobs = "icicle.deformJobs";
     public const string DeformedGeometry = "icicle.deformedGeometry";
+    public const string PrevDeformPositions = "icicle.prevDeformPositions";
 }

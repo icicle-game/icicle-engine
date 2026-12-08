@@ -109,14 +109,11 @@ fn sample_catmull_rom_clamped(tex: texture_2d<f32>, smp: sampler, pos: vec2f, te
 
 fn clip_aabb(history: vec3f, center: vec3f, box_min: vec3f, box_max: vec3f) -> vec3f {
   let ray = history - center;
-  let inv_ray = vec3f(
-    select(1e6, 1.0 / ray.x, abs(ray.x) > 1e-6),
-    select(1e6, 1.0 / ray.y, abs(ray.y) > 1e-6),
-    select(1e6, 1.0 / ray.z, abs(ray.z) > 1e-6),
-  );
-  let t0 = (box_min - center) * inv_ray;
-  let t1 = (box_max - center) * inv_ray;
-  let tmax = max(t0, t1);
+  let nz = abs(ray) > vec3f(1e-6);
+  let safe_ray = select(vec3f(1.0), ray, nz);
+  let t0 = (box_min - center) / safe_ray;
+  let t1 = (box_max - center) / safe_ray;
+  let tmax = select(vec3f(1.0), max(t0, t1), nz);
   let t = clamp(min(tmax.x, min(tmax.y, tmax.z)), 0.0, 1.0);
   let inside = all(history >= box_min) && all(history <= box_max);
   return select(center + ray * t, history, inside);
@@ -256,15 +253,15 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   let sig_box = sqrt(max(m2_box * (1.0 / 9.0) - mu_box * mu_box, vec3f(0.0)));
   let sig_cross = sqrt(max(m2_cross * 0.2 - mu_cross * mu_cross, vec3f(0.0)));
   let sigma = 0.5 * (sig_box + sig_cross);
-  let hull_min = 0.5 * (min_box + min_cross);
-  let hull_max = 0.5 * (max_box + max_cross);
+  let hull_min = min(0.5 * (min_box + min_cross), mu);
+  let hull_max = max(0.5 * (max_box + max_cross), mu);
 
   let curr_tone = karis_forward(curr_rgb);
   let curr_yc = rgb_to_ycocg(curr_tone);
   let hist_yc = rgb_to_ycocg(karis_forward(hist.rgb));
 
   let center_reactive = textureLoad(src_reactive, center_clamped, 0).r;
-  let reactive = max(center_reactive, max_reactive * 0.5);
+  let reactive = saturate(max(center_reactive, max_reactive * 0.5));
   let depth_edge = saturate((best_depth - min_depth) * 16.0);
   let motion_factor = saturate(mv_len * 0.25);
 
@@ -277,12 +274,9 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
     motion_factor + reactive + disocclusion + motion_factor * depth_edge * 0.35,
   );
   let gamma = mix(2.2 + instability * 0.5, 0.65, dynamic_factor);
-  let lo_bound = min(min_box, hull_min);
-  let hi_bound = max(max_box, hull_max);
-  let box_min = clamp(mu - sigma * gamma, lo_bound, max(lo_bound, hull_min));
-  let box_max = clamp(mu + sigma * gamma, min(hi_bound, hull_max), hi_bound);
-  let clip_center = clamp(mu, box_min, max(box_min, box_max));
-  let clipped_yc = clip_aabb(hist_yc, clip_center, box_min, box_max);
+  let box_min = clamp(mu - sigma * gamma, hull_min, mu);
+  let box_max = clamp(mu + sigma * gamma, mu, hull_max);
+  let clipped_yc = clip_aabb(hist_yc, mu, box_min, box_max);
 
   let clip_dist = length(clipped_yc - hist_yc) / max(length(sigma) + 0.04, 0.04);
   let clip_reject = saturate((clip_dist - 0.15) * mix(0.2, 0.9, dynamic_factor));
@@ -293,7 +287,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
 
   var retained = prev_samples_raw;
   retained *= 1.0 - disocclusion * 0.92;
-  retained *= 1.0 - reactive * 0.88;
+  retained *= 1.0 - reactive;
   retained *= 1.0 - clip_reject * 0.65;
   retained = min(retained, target_cap);
 
@@ -306,7 +300,7 @@ fn accumulate(@builtin(global_invocation_id) gid: vec3u) {
   var alpha = clamp((sample_weight / max(new_samples, 1e-4)) * flicker_damp, 0.02, 0.96);
   alpha = max(alpha, clip_reject * mix(0.08, 0.38, dynamic_factor));
   alpha = max(alpha, disocclusion * 0.92);
-  alpha = mix(alpha, 0.92, reactive);
+  alpha = mix(alpha, 1.0, reactive);
 
   let clipped_tone = max(ycocg_to_rgb(clipped_yc), vec3f(0.0));
   let blended_tone = mix(clipped_tone, curr_tone, alpha);

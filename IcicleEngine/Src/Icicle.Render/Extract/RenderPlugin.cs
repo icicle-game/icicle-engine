@@ -877,7 +877,8 @@ public static partial class RenderPlugin
                 MotionVectorsFeature.FeatureId,
                 static ctx => MotionVectorsFeature.Create(
                     ctx.Session,
-                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
+                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit,
+                    () => ctx.World.GetObjectResource<Deform.Deformer>(DeformExtractPlugin.DeformerResource))),
             RenderFeatureEntry.Define(
                 UpscaleFeature.FeatureId,
                 static ctx => UpscaleFeature.Create(
