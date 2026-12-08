@@ -1129,8 +1129,20 @@ public static class CoreInspectionMethods
         SceneMemberRecord? RequireDerivedMember(Entity target, string entityPath)
         {
             if (!ValueCodec.IsInsideSceneInstance(world, target)) return null;
-            if (!SceneInstanceLedger.TryGet(world, target, out var member) ||
-                !SceneOverrides.IsValidRelativePath(member.RelativePath))
+            if (!SceneInstanceLedger.TryGet(world, target, out var member))
+            {
+                throw IcicleError.InvalidParams(
+                    entityPath,
+                    $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
+            }
+            if (!SceneOverrides.HasSceneInstanceOwnerChain(world, member))
+            {
+                throw new IcicleError(
+                    IcicleErrorCodes.Forbidden,
+                    $"Cannot edit Entity {target} inside a Sub-Scene subtree.",
+                    path: entityPath);
+            }
+            if (!SceneOverrides.IsValidRelativePath(member.RelativePath))
             {
                 throw IcicleError.InvalidParams(
                     entityPath,
@@ -1368,30 +1380,6 @@ public static class CoreInspectionMethods
                             toWrite.Add((c, mat));
                         }
 
-                        if (derivedMember.HasValue) SnapshotMemberOwners(derivedMember.Value);
-                        else if (directOverridesTouched) SnapshotInstance(e);
-
-                        foreach (var (c, val) in toWrite)
-                        {
-                            if (ReferenceEquals(c, SceneComponents.SceneOverrides) && val is SceneOverrideSet ovSet && ovSet.IsEmpty)
-                                world.Remove(e, SceneComponents.SceneOverrides);
-                            else if (!c.IsObject && !c.IsTag && val is Dictionary<string, object?> partial)
-                                world.Insert(e, c, ComponentSnippet.BuildFullRecordWithDefaults(world, c.Schema, partial, $"{opPath}.components.{c.Id}"));
-                            else
-                                world.Insert(e, c, val);
-                        }
-
-                        if (derivedMember.HasValue)
-                        {
-                            var touched = toWrite.Select(static x => x.Comp).ToArray();
-                            SceneOverrides.RecordDerivedComponentOverrides(world, derivedMember.Value, e, touched, $"{opPath}.components");
-                        }
-                        else if (directOverridesTouched && ValueCodec.IsSceneInstance(world, e))
-                        {
-                            try { SceneCodec.TryRespawnSceneInstance(world, e); }
-                            catch (SceneError ex) { throw ex.ToInvalidParams(); }
-                        }
-
                         var inv = new List<JsonObject>();
                         if (priorAbsent.Count > 0)
                         {
@@ -1412,8 +1400,33 @@ public static class CoreInspectionMethods
                                 ["restore"] = true,
                             });
                         }
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
+
+                        if (derivedMember.HasValue) SnapshotMemberOwners(derivedMember.Value);
+                        else if (directOverridesTouched) SnapshotInstance(e);
+
                         perOpInverses.Add(inv);
+                        foreach (var (c, val) in toWrite)
+                        {
+                            if (ReferenceEquals(c, SceneComponents.SceneOverrides) && val is SceneOverrideSet ovSet && ovSet.IsEmpty)
+                                world.Remove(e, SceneComponents.SceneOverrides);
+                            else if (!c.IsObject && !c.IsTag && val is Dictionary<string, object?> partial)
+                                world.Insert(e, c, ComponentSnippet.BuildFullRecordWithDefaults(world, c.Schema, partial, $"{opPath}.components.{c.Id}"));
+                            else
+                                world.Insert(e, c, val);
+                        }
+
+                        if (derivedMember.HasValue)
+                        {
+                            var touched = toWrite.Select(static x => x.Comp).ToArray();
+                            SceneOverrides.RecordDerivedComponentOverrides(world, derivedMember.Value, e, touched, $"{opPath}.components");
+                        }
+                        else if (directOverridesTouched && world.Get(e, SceneComponents.SceneInstance) is not null)
+                        {
+                            try { SceneCodec.TryRespawnSceneInstance(world, e); }
+                            catch (SceneError ex) { throw ex.ToInvalidParams(); }
+                        }
+
+                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
                         break;
                     }
 
@@ -1458,17 +1471,6 @@ public static class CoreInspectionMethods
                             SnapshotInstance(e);
                         }
 
-                        foreach (var c in toRemove) world.Remove(e, c);
-
-                        if (derivedMember.HasValue && toRemove.Count > 0)
-                        {
-                            SceneOverrides.RecordDerivedComponentOverrides(world, derivedMember.Value, e, toRemove, $"{opPath}.components");
-                        }
-                        else if (directOverridesRemoved && ValueCodec.IsSceneInstance(world, e))
-                        {
-                            try { SceneCodec.TryRespawnSceneInstance(world, e); }
-                            catch (SceneError ex) { throw ex.ToInvalidParams(); }
-                        }
                         var inv = new List<JsonObject>();
                         if (restoreComps.Count > 0)
                         {
@@ -1480,8 +1482,20 @@ public static class CoreInspectionMethods
                                 ["restore"] = true,
                             });
                         }
-                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
                         perOpInverses.Add(inv);
+
+                        foreach (var c in toRemove) world.Remove(e, c);
+
+                        if (derivedMember.HasValue && toRemove.Count > 0)
+                        {
+                            SceneOverrides.RecordDerivedComponentOverrides(world, derivedMember.Value, e, toRemove, $"{opPath}.components");
+                        }
+                        else if (directOverridesRemoved && world.Get(e, SceneComponents.SceneInstance) is not null)
+                        {
+                            try { SceneCodec.TryRespawnSceneInstance(world, e); }
+                            catch (SceneError ex) { throw ex.ToInvalidParams(); }
+                        }
+                        results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
                         break;
                     }
 
@@ -1524,6 +1538,15 @@ public static class CoreInspectionMethods
                         if (derivedMember.HasValue) SnapshotMemberOwners(derivedMember.Value);
                         else if (directOverridesTouched) SnapshotInstance(e);
 
+                        perOpInverses.Add([
+                            new JsonObject
+                            {
+                                ["op"] = "insert",
+                                ["entity"] = ValueCodec.EncodeEntityId(e),
+                                ["components"] = prior,
+                                ["restore"] = true,
+                            },
+                        ]);
                         foreach (var (c, val) in toWrite)
                         {
                             if (ReferenceEquals(c, SceneComponents.SceneOverrides) && val is SceneOverrideSet ovSet && ovSet.IsEmpty)
@@ -1537,20 +1560,11 @@ public static class CoreInspectionMethods
                             var touched = toWrite.Select(static x => x.Comp).ToArray();
                             SceneOverrides.RecordDerivedComponentOverrides(world, derivedMember.Value, e, touched, $"{opPath}.components");
                         }
-                        else if (directOverridesTouched && ValueCodec.IsSceneInstance(world, e))
+                        else if (directOverridesTouched && world.Get(e, SceneComponents.SceneInstance) is not null)
                         {
                             try { SceneCodec.TryRespawnSceneInstance(world, e); }
                             catch (SceneError ex) { throw ex.ToInvalidParams(); }
                         }
-                        perOpInverses.Add([
-                            new JsonObject
-                            {
-                                ["op"] = "insert",
-                                ["entity"] = ValueCodec.EncodeEntityId(e),
-                                ["components"] = prior,
-                                ["restore"] = true,
-                            },
-                        ]);
                         results.Add((JsonNode?)new JsonObject { ["entity"] = ValueCodec.EncodeEntityId(e) });
                         break;
                     }
@@ -1926,9 +1940,15 @@ public static class CoreInspectionMethods
     {
         var ent = ValueCodec.ResolveEntity(world, entityNode, path);
         if (SceneInstanceLedger.TryGet(world, ent, out var member))
+        {
+            if (!SceneOverrides.HasSceneInstanceOwnerChain(world, member))
+                throw new IcicleError(IcicleErrorCodes.Forbidden, $"Entity {ent} belongs to a Sub-Scene subtree and does not support Scene Overrides.", path: path);
             return (member.RootOwner, member);
-        if (ValueCodec.IsSceneInstance(world, ent))
+        }
+        if (world.TryLocate(ent, out var arch, out _, out _) && arch.Has(SceneComponents.SceneInstance))
             return (ent, null);
+        if (ValueCodec.IsSceneInstance(world, ent))
+            throw new IcicleError(IcicleErrorCodes.Forbidden, $"Entity {ent} is a Sub-Scene and does not support Scene Overrides.", path: path);
         throw IcicleError.InvalidParams(path, $"Entity {ent} is neither a Scene Instance nor inside a Scene Instance subtree");
     }
 

@@ -369,6 +369,36 @@ public static class AssetReferrers
             }
         }
 
+        if (world.Registry.GetEntry(ResourceDefinition.Kind, WorldStreamingResources.Runtime.Id) is not null &&
+            world.GetObjectResource<WorldStreamingRuntime>(WorldStreamingResources.Runtime) is { } streaming &&
+            streaming.Tracked.Count > 0)
+        {
+            var activeTracked = new List<(Entity Entity, TrackedSubScene Tracked)>();
+            foreach (var (subEnt, tracked) in streaming.Tracked)
+            {
+                if (!world.Alive(subEnt)) continue;
+                if (tracked.State is not ("loading" or "spawning" or "loaded" or "unloading")) continue;
+                activeTracked.Add((subEnt, tracked));
+            }
+            activeTracked.Sort(static (a, b) => a.Entity.Raw.CompareTo(b.Entity.Raw));
+            foreach (var (subEnt, tracked) in activeTracked)
+            {
+                var sceneId = world.TryLocate(subEnt, out var arch, out _, out _) && arch.Has(CoreComponents.SceneId)
+                    ? world.GetObject<string>(subEnt, CoreComponents.SceneId)
+                    : null;
+                var referrer = new AssetReferrer(Entity: subEnt, SceneId: sceneId, Component: WorldStreamingComponents.SubScene.Id, Field: "scene");
+                var sceneHandle = tracked.DespawnJob?.ReleaseHandle ?? tracked.SceneHandle;
+                if (sceneHandle != 0u) Add(sceneHandle, referrer);
+                if (tracked.VariantChainHandles is { Count: > 0 } chain)
+                {
+                    foreach (var vh in chain)
+                    {
+                        if (vh != 0u && vh != sceneHandle) Add(vh, referrer);
+                    }
+                }
+            }
+        }
+
         var assets = AssetStore.Of(world);
         if (assets is not null)
         {

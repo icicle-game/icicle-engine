@@ -1601,4 +1601,811 @@ public sealed class SceneOverridesAndVariantsTests
         }));
         Assert.Equal(IcicleErrorCodes.Forbidden, anonErr.Code);
     }
+
+    [Fact]
+    public async Task FailedSceneInstanceReloadAndInvalidOverrideRespawnKeepSubtreeIntact()
+    {
+        var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
+        const string goodToml = """
+            id = "f200000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "hull"
+
+            [entities.components."game.Health"]
+            hp = 80.0
+            maxHp = 120.0
+            """;
+
+        // Valid TOML so AssetStore reloads it, but invalid in PrepareScenePlan (ChildOf self-cycle).
+        const string brokenCycleToml = """
+            id = "f200000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.ChildOf" = 1
+            "game.Health" = 1
+
+            [[entities]]
+            id = "hull"
+
+            [entities.components."icicle.ChildOf"]
+            parent = "hull"
+
+            [entities.components."game.Health"]
+            hp = 10.0
+            maxHp = 120.0
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/prop.scene"] = goodToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.atomic_reload",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, armor, tag, render, link, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var propHandle = app.Assets.Load("icicle.scene:assets/prop.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var inst = app.World.Spawn(
+            CoreComponents.SceneId.Init("inst"),
+            SceneComponents.SceneInstance.Init(("scene", propHandle)));
+        // Unrelated entity whose SceneId will collide if an added entity named "clash" is inserted under "inst".
+        var unrelated = app.World.Spawn(CoreComponents.SceneId.Init("inst/clash"));
+        app.Step(1.0 / 60.0);
+
+        var hullBefore = app.World.FindBySceneId("inst/hull")!.Value;
+        Assert.Equal(80f, (float)app.World.Get(hullBefore, health)!["hp"]!);
+
+        // 1. Applying a colliding added entity via scene.instance_set_override fails in PrepareScenePlan:
+        //    existing spawned subtree AND SceneOverrides must remain 100% intact!
+        var setErr = await Assert.ThrowsAsync<IcicleError>(() => client.CallAsync("scene.instance_set_override", new JsonObject
+        {
+            ["entity"] = inst.Raw,
+            ["addEntity"] = new JsonObject
+            {
+                ["id"] = "clash",
+                ["components"] = new JsonObject
+                {
+                    ["game.Health"] = new JsonObject { ["hp"] = 50.0, ["maxHp"] = 100.0 },
+                },
+            },
+        }));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, setErr.Code);
+        Assert.True(app.World.Alive(hullBefore));
+        Assert.True(app.World.Alive(unrelated));
+        Assert.Equal(hullBefore, app.World.FindBySceneId("inst/hull"));
+        Assert.Equal(80f, (float)app.World.Get(hullBefore, health)!["hp"]!);
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides));
+
+        // 2. Hot-reloading prop.scene with a broken PrepareScenePlan scene must keep existing subtree intact!
+        src.SetText("assets/prop.scene", brokenCycleToml);
+        app.Assets.Reload("icicle.scene:assets/prop.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        Assert.True(app.World.Alive(hullBefore));
+        Assert.Equal(hullBefore, app.World.FindBySceneId("inst/hull"));
+        Assert.Equal(80f, (float)app.World.Get(hullBefore, health)!["hp"]!);
+        Assert.Single(app.World.Children(inst));
+    }
+
+    [Fact]
+    public async Task WorldApplyAndComponentSnippetPasteRollbackAtomicallyWhenOverrideRecordingFails()
+    {
+        var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
+        var opaqueKind = AssetKindDefinition.DefineSync("game.opaque", static (b, _) => System.Text.Encoding.UTF8.GetString(b), extensions: [".opaque"]);
+        var opaqueHolder = ComponentDefinition.Define(
+            "game.OpaqueHolder",
+            ComponentSchema.Create(("asset", FieldSchema.AssetRef("game.opaque"))));
+
+        const string prefabToml = """
+            id = "f300000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+            "game.Link" = 1
+
+            [[entities]]
+            id = "hull"
+            [entities.components."game.Health"]
+            hp = 80.0
+            maxHp = 120.0
+            [entities.components."game.Link"]
+            target = ""
+
+            [[entities]]
+            id = "wing"
+            [entities.components."game.Health"]
+            hp = 40.0
+            maxHp = 100.0
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/prefab.scene"] = prefabToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.atomic_override",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, armor, tag, render, link, opaqueKind, opaqueHolder, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var prefabHandle = app.Assets.Load("icicle.scene:assets/prefab.scene");
+        var anonOpaque = app.Assets.Create("game.opaque:#secret", "blob");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var outsider = app.World.Spawn(CoreComponents.SceneId.Init("outsider"));
+        var normal = app.World.Spawn(
+            CoreComponents.SceneId.Init("normal"),
+            health.Init(("hp", 50f), ("maxHp", 100f)));
+        var inst = app.World.Spawn(
+            CoreComponents.SceneId.Init("inst"),
+            SceneComponents.SceneInstance.Init(("scene", prefabHandle)));
+        app.Step(1.0 / 60.0);
+
+        var hull = app.World.FindBySceneId("inst/hull")!.Value;
+        var wing = app.World.FindBySceneId("inst/wing")!.Value;
+        var hashBefore = WorldHasher.Compute(app.World).Hash;
+
+        // 1. world.apply mutate writing external EntityRef onto derived entity must roll back BOTH entities.
+        var mutErr = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = normal.Raw,
+                ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 99.0 } },
+            },
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = hull.Raw,
+                ["components"] = new JsonObject { ["game.Link"] = new JsonObject { ["target"] = outsider.Raw } },
+            })));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, mutErr.Code);
+        Assert.Equal(50f, (float)app.World.Get(normal, health)!["hp"]!);
+        Assert.Equal(Entity.None, (Entity)app.World.Get(hull, link)!["target"]!);
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides));
+        Assert.Equal(hashBefore, WorldHasher.Compute(app.World).Hash);
+
+        // 2. world.apply insert writing external EntityRef onto derived entity must roll back the inserted component.
+        var insErr = await Assert.ThrowsAsync<IcicleError>(() => client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "insert",
+                ["entity"] = wing.Raw,
+                ["components"] = new JsonObject { ["game.Link"] = new JsonObject { ["target"] = outsider.Raw } },
+            })));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, insErr.Code);
+        Assert.Null(app.World.Get(wing, link));
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides));
+        Assert.Equal(hashBefore, WorldHasher.Compute(app.World).Hash);
+
+        // 3. ComponentSnippet.Paste with external EntityRef onto [normal, hull] must fail before mutating ANY target.
+        const string badRefSnippet = """
+            format = "icicle.components@1"
+
+            [versions]
+            "game.Health" = 1
+            "game.Link" = 1
+
+            [components."game.Health"]
+            hp = 12.0
+            maxHp = 100.0
+
+            [components."game.Link"]
+            target = "outsider"
+            """;
+        var pasteRefErr = Assert.Throws<IcicleError>(() => ComponentSnippet.Paste(app.World, [normal, hull], badRefSnippet));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, pasteRefErr.Code);
+        Assert.Equal(50f, (float)app.World.Get(normal, health)!["hp"]!);
+        Assert.Equal(80f, (float)app.World.Get(hull, health)!["hp"]!);
+        Assert.Equal(Entity.None, (Entity)app.World.Get(hull, link)!["target"]!);
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides));
+        Assert.Equal(hashBefore, WorldHasher.Compute(app.World).Hash);
+
+        // 4. ComponentSnippet.Paste with anonymous non-inlineable asset onto [normal, hull] must fail before mutating ANY target.
+        Assert.Equal(AssetState.Ready, app.Assets.GetState(new AssetHandle(anonOpaque)));
+        const string badAssetSnippet = """
+            format = "icicle.components@1"
+
+            [versions]
+            "game.Health" = 1
+            "game.OpaqueHolder" = 1
+
+            [components."game.Health"]
+            hp = 15.0
+            maxHp = 100.0
+
+            [components."game.OpaqueHolder"]
+            asset = "game.opaque:#secret"
+            """;
+        var pasteAssetErr = Assert.Throws<IcicleError>(() => ComponentSnippet.Paste(app.World, [normal, hull], badAssetSnippet));
+        Assert.Equal(IcicleErrorCodes.InvalidParams, pasteAssetErr.Code);
+        Assert.Equal(50f, (float)app.World.Get(normal, health)!["hp"]!);
+        Assert.Null(app.World.Get(normal, opaqueHolder));
+        Assert.Equal(80f, (float)app.World.Get(hull, health)!["hp"]!);
+        Assert.Null(app.World.Get(hull, opaqueHolder));
+        Assert.Null(app.World.GetObject<SceneOverrideSet>(inst, SceneComponents.SceneOverrides));
+        Assert.Equal(hashBefore, WorldHasher.Compute(app.World).Hash);
+    }
+
+    [Fact]
+    public async Task ApplyToSourceOnVariantPreservesOwnChildrenNestedOwnInstancesAndPrunesRemovedBaseRefs()
+    {
+        var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
+        const string turretToml = """
+            id = "v400000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "barrel"
+            [entities.components."game.Health"]
+            hp = 60.0
+            maxHp = 100.0
+            """;
+
+        const string baseToml = """
+            id = "v400000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.ChildOf" = 1
+            "game.Health" = 1
+
+            [[entities]]
+            id = "chassis"
+            [entities.components."game.Health"]
+            hp = 200.0
+            maxHp = 200.0
+
+            [[entities]]
+            id = "hull"
+            [entities.components."game.Health"]
+            hp = 100.0
+            maxHp = 100.0
+
+            [[entities]]
+            id = "arm"
+            [entities.components."icicle.ChildOf"]
+            parent = "hull"
+            [entities.components."game.Health"]
+            hp = 50.0
+            maxHp = 50.0
+            """;
+
+        const string variantToml = """
+            id = "v400000003"
+            format = "icicle.scene@1"
+            base = "icicle.scene:assets/base.scene"
+
+            [components]
+            "icicle.ChildOf" = 1
+            "icicle.SceneInstance" = 1
+            "game.Armor" = 1
+            "game.Link" = 1
+
+            [[entities]]
+            id = "emblem"
+            [entities.components."icicle.ChildOf"]
+            parent = "chassis"
+            [entities.components."game.Armor"]
+            value = 5
+
+            [[entities]]
+            id = "hull_tag"
+            [entities.components."icicle.ChildOf"]
+            parent = "arm"
+            [entities.components."game.Armor"]
+            value = 7
+
+            [[entities]]
+            id = "watcher"
+            [entities.components."game.Link"]
+            target = "hull"
+
+            [[entities]]
+            id = "turret_inst"
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:assets/turret.scene"
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/turret.scene"] = turretToml,
+            ["assets/base.scene"] = baseToml,
+            ["assets/variant.scene"] = variantToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.variant_apply_source",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, armor, tag, render, link, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var varHandle = app.Assets.Load("icicle.scene:assets/variant.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var varInst = app.World.Spawn(
+            CoreComponents.SceneId.Init("v1"),
+            SceneComponents.SceneInstance.Init(("scene", varHandle)));
+        app.Step(1.0 / 60.0); // spawns variant entities including turret_inst
+        app.Step(1.0 / 60.0); // spawns nested turret_inst/barrel
+
+        var barrel = app.World.FindBySceneId("v1/turret_inst/barrel")!.Value;
+        Assert.Equal(60f, (float)app.World.Get(barrel, health)!["hp"]!);
+
+        // 1. Mutate child inside Variant's own nested SceneInstance.
+        await client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = barrel.Raw,
+                ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 33.0 } },
+            }));
+
+        // 2. Add child "badge" under Variant's own entity "emblem" and grandchild "pin" under "badge",
+        //    AND remove inherited base entity "hull" (ancestor of own entity "hull_tag" and target of "watcher").
+        _ = await client.CallAsync("scene.instance_set_override", new JsonObject
+        {
+            ["entity"] = varInst.Raw,
+            ["removeEntity"] = "hull",
+            ["addedEntities"] = new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "pin",
+                    ["parent"] = "badge",
+                    ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 11 } },
+                },
+                new JsonObject
+                {
+                    ["id"] = "badge",
+                    ["parent"] = "emblem",
+                    ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 9 } },
+                }),
+        });
+
+        // 3. Apply all overrides to the Variant source file.
+        var applyRes = (JsonObject)(await client.CallAsync("scene.instance_apply_to_source", new JsonObject
+        {
+            ["entity"] = varInst.Raw,
+        }))!;
+        Assert.True(applyRes["applied"]!.GetValue<bool>());
+        Assert.False(applyRes["hasOverrides"]!.GetValue<bool>());
+
+        // Spawn a fresh instance from the saved & reloaded Variant file and verify all 3 behaviors!
+        var varInst2 = app.World.Spawn(
+            CoreComponents.SceneId.Init("v2"),
+            SceneComponents.SceneInstance.Init(("scene", varHandle)));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+
+        Assert.Equal("ready", SceneCodec.GetSceneInstanceState(app.World, varInst2)!.State);
+        var badge2 = app.World.FindBySceneId("v2/badge");
+        var pin2 = app.World.FindBySceneId("v2/pin");
+        var emblem2 = app.World.FindBySceneId("v2/emblem");
+        Assert.True(badge2.HasValue);
+        Assert.True(pin2.HasValue);
+        Assert.True(emblem2.HasValue);
+        Assert.Equal(emblem2.Value, ValueCodec.TryGetParent(app.World, badge2.Value));
+        Assert.Equal(badge2.Value, ValueCodec.TryGetParent(app.World, pin2.Value));
+        Assert.Equal(9, (int)app.World.Get(badge2.Value, armor)!["value"]!);
+        Assert.Equal(11, (int)app.World.Get(pin2.Value, armor)!["value"]!);
+
+        var barrel2 = app.World.FindBySceneId("v2/turret_inst/barrel");
+        Assert.True(barrel2.HasValue);
+        Assert.Equal(33f, (float)app.World.Get(barrel2.Value, health)!["hp"]!);
+
+        Assert.Null(app.World.FindBySceneId("v2/hull"));
+        Assert.Null(app.World.FindBySceneId("v2/arm"));
+        Assert.Null(app.World.FindBySceneId("v2/hull_tag"));
+        var watcher2 = app.World.FindBySceneId("v2/watcher");
+        Assert.True(watcher2.HasValue);
+        Assert.Equal(Entity.None, (Entity)app.World.Get(watcher2.Value, link)!["target"]!);
+    }
+
+    [Fact]
+    public async Task AncestorVariantChainCyclesFailClosedImmediatelyWithoutDuplicateLayerOrDeepExpansion()
+    {
+        var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
+
+        const string sceneA = """
+            id = "c500000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "node"
+            [entities.components."game.Health"]
+            hp = 10.0
+            maxHp = 10.0
+            """;
+
+        const string sceneB = """
+            id = "c500000002"
+            format = "icicle.scene@1"
+            base = "icicle.scene:assets/a.scene"
+
+            [overrides.versions]
+            "game.Health" = 1
+
+            [overrides.entities.node.set."game.Health"]
+            hp = 20.0
+            """;
+
+        const string baseScene = """
+            id = "c500000003"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "marker"
+            [entities.components."game.Health"]
+            hp = 50.0
+            maxHp = 50.0
+            """;
+
+        const string variantWithBaseInstance = """
+            id = "c500000004"
+            format = "icicle.scene@1"
+            base = "icicle.scene:assets/base.scene"
+
+            [components]
+            "icicle.SceneInstance" = 1
+
+            [[entities]]
+            id = "inner_base"
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:assets/base.scene"
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/a.scene"] = sceneA,
+            ["assets/b.scene"] = sceneB,
+            ["assets/base.scene"] = baseScene,
+            ["assets/var.scene"] = variantWithBaseInstance,
+        });
+        var plugin = new PluginDefinition(
+            "game.variant_cycles",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, armor, tag, render, link, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var aHandle = app.Assets.Load("icicle.scene:assets/a.scene");
+        var bHandle = app.Assets.Load("icicle.scene:assets/b.scene");
+        var varHandle = app.Assets.Load("icicle.scene:assets/var.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        // Case A: SceneInstance(A) with override inserting SceneInstance(B) where B has base = A.
+        // TryRespawnSceneInstance must detect the Variant-chain ancestor cycle immediately with 0 children.
+        var instA = app.World.Spawn(
+            CoreComponents.SceneId.Init("inst_a"),
+            SceneComponents.SceneInstance.Init(("scene", aHandle)));
+        app.Step(1.0 / 60.0);
+        Assert.Equal("ready", SceneCodec.GetSceneInstanceState(app.World, instA)!.State);
+
+        _ = await client.CallAsync("scene.instance_set_override", new JsonObject
+        {
+            ["entity"] = instA.Raw,
+            ["addEntity"] = new JsonObject
+            {
+                ["id"] = "nest_b",
+                ["components"] = new JsonObject
+                {
+                    ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:assets/b.scene" },
+                },
+            },
+        });
+        var nestB = app.World.FindBySceneId("inst_a/nest_b")!.Value;
+        Assert.Empty(app.World.Children(nestB));
+        Assert.Equal("unavailable", SceneCodec.GetSceneInstanceState(app.World, nestB)!.State);
+        Assert.Equal(AssetState.Ready, app.Assets.GetState(new AssetHandle(bHandle)));
+
+        app.Step(1.0 / 60.0);
+        Assert.Empty(app.World.Children(nestB));
+
+        // Case B: SceneInstance(Var) where Var has base = Base and contains SceneInstance(Base).
+        // Must detect ancestor Variant-chain cycle immediately without spawning an extra duplicate layer.
+        var instV = app.World.Spawn(
+            CoreComponents.SceneId.Init("inst_v"),
+            SceneComponents.SceneInstance.Init(("scene", varHandle)));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+
+        var innerBase = app.World.FindBySceneId("inst_v/inner_base")!.Value;
+        Assert.Empty(app.World.Children(innerBase));
+        Assert.Equal("unavailable", SceneCodec.GetSceneInstanceState(app.World, innerBase)!.State);
+    }
+
+    [Fact]
+    public async Task MergeDeduplicatesAddedEntitiesDropsCancelledTombstonesAndAppliesIndexedArrayPatches()
+    {
+        var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
+
+        const string baseToml = """
+            id = "m800000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "hull"
+            [entities.components."game.Health"]
+            hp = 100.0
+            maxHp = 100.0
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/base.scene"] = baseToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.merge_edge",
+            requires: [TransformPlugin.Instance],
+            register: [reqBase, health, armor, tag, render, link, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+
+        // 1. Outer addedEntity with same Id replaces inner addedEntity (no duplicate Id);
+        //    outer removing an inner-only addedEntity drops it from both addedEntities AND removedEntities;
+        //    outer indexed array patch merged into inner `add` and inner `addedEntities` expands defaults cleanly.
+        var inner = new SceneOverrideSet(
+            versions: new Dictionary<string, int>
+            {
+                ["game.Health"] = 1,
+                ["icicle.Transform"] = 1,
+            },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["hull"] = new SceneEntityOverride(
+                    add: new Dictionary<string, JsonNode?>
+                    {
+                        ["icicle.Transform"] = new JsonObject
+                        {
+                            ["scale"] = new JsonArray(2.0, 2.0, 2.0),
+                        },
+                    }),
+            },
+            removedEntities: [],
+            addedEntities:
+            [
+                new SceneAddedEntity("dup_ent", null, new JsonObject
+                {
+                    ["game.Health"] = new JsonObject { ["hp"] = 10.0, ["maxHp"] = 10.0 },
+                }),
+                new SceneAddedEntity("temp_ent", null, new JsonObject
+                {
+                    ["game.Health"] = new JsonObject { ["hp"] = 20.0, ["maxHp"] = 20.0 },
+                }),
+                new SceneAddedEntity("moved_ent", null, new JsonObject
+                {
+                    ["icicle.Transform"] = new JsonObject { ["scale"] = new JsonArray(3.0, 3.0, 3.0) },
+                }),
+            ]);
+
+        var outer = new SceneOverrideSet(
+            versions: new Dictionary<string, int>
+            {
+                ["game.Health"] = 1,
+                ["icicle.Transform"] = 1,
+            },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["hull"] = new SceneEntityOverride(
+                    set: new Dictionary<string, JsonNode?>
+                    {
+                        ["icicle.Transform"] = new JsonObject
+                        {
+                            ["translation"] = new JsonObject { ["1"] = 5.0 },
+                        },
+                    }),
+                ["moved_ent"] = new SceneEntityOverride(
+                    set: new Dictionary<string, JsonNode?>
+                    {
+                        ["icicle.Transform"] = new JsonObject
+                        {
+                            ["translation"] = new JsonObject { ["2"] = 9.0 },
+                        },
+                    }),
+            },
+            removedEntities: ["temp_ent"],
+            addedEntities:
+            [
+                new SceneAddedEntity("dup_ent", null, new JsonObject
+                {
+                    ["game.Health"] = new JsonObject { ["hp"] = 99.0, ["maxHp"] = 100.0 },
+                }),
+            ]);
+
+        var merged = SceneOverrides.Merge(app.Registry, inner, outer);
+
+        // Deduplicated by Id (outer wins) and temp_ent cancelled out cleanly (not in removedEntities).
+        Assert.DoesNotContain("temp_ent", merged.RemovedEntities);
+        Assert.Equal(2, merged.AddedEntities.Count);
+        var dup = Assert.Single(merged.AddedEntities, static a => a.Id == "dup_ent");
+        Assert.Equal(99.0, dup.Components["game.Health"]!["hp"]!.GetValue<double>());
+
+        // Applying merged overrides and spawning must cleanly materialize indexed array patches against schema defaults!
+        var baseDoc = SceneCodec.ParseRaw(baseToml);
+        var effective = SceneOverrides.ApplyToDocument(app.World, baseDoc, merged);
+        _ = SceneCodec.LoadScene(app.World, effective, SceneLoadMode.Replace);
+
+        var hull = app.World.FindBySceneId("hull")!.Value;
+        var hullTf = app.World.Get(hull, CoreComponents.Transform)!;
+        Assert.Equal([0f, 5f, 0f], (float[])hullTf["translation"]!);
+        Assert.Equal([2f, 2f, 2f], (float[])hullTf["scale"]!);
+
+        var moved = app.World.FindBySceneId("moved_ent")!.Value;
+        var movedTf = app.World.Get(moved, CoreComponents.Transform)!;
+        Assert.Equal([0f, 0f, 9f], (float[])movedTf["translation"]!);
+        Assert.Equal([3f, 3f, 3f], (float[])movedTf["scale"]!);
+
+        var spawnedDup = app.World.FindBySceneId("dup_ent")!.Value;
+        Assert.Equal(99f, (float)app.World.Get(spawnedDup, health)!["hp"]!);
+        Assert.Null(app.World.FindBySceneId("temp_ent"));
+    }
+
+    [Fact]
+    public async Task LongestPrefixNestedInstanceAndFoldedAddedEntityParentWorkCorrectly()
+    {
+        var (reqBase, health, armor, tag, render, link, _, _) = MakeTestComponents();
+
+        const string zoneOuterToml = """
+            id = "p800000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "floor"
+            [entities.components."game.Health"]
+            hp = 10.0
+            maxHp = 10.0
+            """;
+
+        const string shopToml = """
+            id = "p800000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "counter"
+            [entities.components."game.Health"]
+            hp = 50.0
+            maxHp = 100.0
+            """;
+
+        const string compoundToml = """
+            id = "p800000003"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.SceneInstance" = 1
+
+            [[entities]]
+            id = "zone"
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:assets/zone_outer.scene"
+
+            [[entities]]
+            id = "zone/shop"
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:assets/shop.scene"
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/zone_outer.scene"] = zoneOuterToml,
+            ["assets/shop.scene"] = shopToml,
+            ["assets/compound.scene"] = compoundToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.longest_prefix",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, armor, tag, render, link, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var compHandle = app.Assets.Load("icicle.scene:assets/compound.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        // Overrides target "zone/shop/counter" (longest prefix is "zone/shop", NOT "zone")
+        // AND add a 2-level addedEntity chain ("sight" listed BEFORE "mount") folded into "zone/shop"!
+        var rootOv = new SceneOverrideSet(
+            versions: new Dictionary<string, int>
+            {
+                ["game.Health"] = 1,
+                ["game.Armor"] = 1,
+            },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["zone/shop/counter"] = new SceneEntityOverride(
+                    set: new Dictionary<string, JsonNode?>
+                    {
+                        ["game.Health"] = new JsonObject { ["hp"] = 75.0 },
+                    }),
+            },
+            removedEntities: [],
+            addedEntities:
+            [
+                new SceneAddedEntity("sight", "mount", new JsonObject
+                {
+                    ["game.Armor"] = new JsonObject { ["value"] = 8 },
+                }),
+                new SceneAddedEntity("mount", "zone/shop/counter", new JsonObject
+                {
+                    ["game.Armor"] = new JsonObject { ["value"] = 4 },
+                }),
+            ]);
+
+        var root = app.World.Spawn(
+            CoreComponents.SceneId.Init("root"),
+            SceneComponents.SceneInstance.Init(("scene", compHandle)),
+            SceneComponents.SceneOverrides.Init(rootOv));
+        app.Step(1.0 / 60.0); // spawns zone & zone/shop
+        app.Step(1.0 / 60.0); // spawns nested shop children (counter, mount, sight)
+
+        var counter = app.World.FindBySceneId("root/zone/shop/counter");
+        var mount = app.World.FindBySceneId("root/zone/shop/mount");
+        var sight = app.World.FindBySceneId("root/zone/shop/sight");
+        Assert.True(counter.HasValue);
+        Assert.True(mount.HasValue);
+        Assert.True(sight.HasValue);
+        Assert.Equal(75f, (float)app.World.Get(counter.Value, health)!["hp"]!);
+        Assert.Equal(counter.Value, ValueCodec.TryGetParent(app.World, mount.Value));
+        Assert.Equal(mount.Value, ValueCodec.TryGetParent(app.World, sight.Value));
+        Assert.Equal(4, (int)app.World.Get(mount.Value, armor)!["value"]!);
+        Assert.Equal(8, (int)app.World.Get(sight.Value, armor)!["value"]!);
+
+        // Editing counter back to its base hp=50 via world.apply must resolve base via longest prefix "zone/shop"
+        // and remove the now-redundant set override cleanly!
+        await client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = counter.Value.Raw,
+                ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 50.0 } },
+            }));
+        var afterOv = app.World.GetObject<SceneOverrideSet>(root, SceneComponents.SceneOverrides)!;
+        Assert.False(afterOv.Entities.ContainsKey("zone/shop/counter"));
+    }
 }

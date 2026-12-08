@@ -171,7 +171,7 @@ public static class WorldHasher
                 var json = value is null
                     ? null
                     : (ReferenceEquals(c, SceneComponents.SceneOverrides) && value is SceneOverrideSet ov
-                        ? SceneOverrides.ToCanonicalJsonForHash(ov, store, resolver)
+                        ? SceneOverrides.ToCanonicalJsonForHash(ov, store)
                         : c.Serializer!.Save(value));
                 WriteText(JsonUtil.ToCompactJson(json));
                 return;

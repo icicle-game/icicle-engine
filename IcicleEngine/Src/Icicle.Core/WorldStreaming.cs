@@ -131,7 +131,6 @@ public sealed class WorldStreamingRuntime
     internal List<Entity> StaleKeysScratch { get; } = [];
     internal List<(Entity Excluding, uint Handle, bool CascadeRelease)> PendingReleasesScratch { get; } = [];
     internal List<ComponentInit> InitsScratch { get; } = [];
-    internal HashSet<Entity> LiveSubScenesScratch { get; } = [];
 }
 
 /// <summary>Registers Sub-Scene streaming components, config/runtime resources, budgeted streaming system, and <c>scene.streaming_*</c> RPCs.</summary>
@@ -359,25 +358,8 @@ public static class WorldStreamingPlugin
         return count;
     }
 
-    private static bool IsAncestorCycle(World world, WorldStreamingRuntime runtime, Entity subSceneEntity, uint candidateHandle)
-    {
-        if (candidateHandle == 0u) return false;
-        var cur = ValueCodec.TryGetParent(world, subSceneEntity);
-        while (cur.HasValue && world.Alive(cur.Value))
-        {
-            var parentSi = world.Get(cur.Value, SceneComponents.SceneInstance);
-            if (parentSi is not null && (uint)parentSi["scene"]! == candidateHandle)
-                return true;
-            if (runtime.Tracked.TryGetValue(cur.Value, out var parentSub) &&
-                parentSub.State is "loading" or "spawning" or "loaded" or "unloading")
-            {
-                if (parentSub.SceneHandle == candidateHandle) return true;
-                if (parentSub.VariantChainHandles is { } chain && chain.Contains(candidateHandle)) return true;
-            }
-            cur = ValueCodec.TryGetParent(world, cur.Value);
-        }
-        return false;
-    }
+    private static bool IsAncestorCycle(World world, WorldStreamingRuntime runtime, Entity subSceneEntity, uint candidateHandle) =>
+        SceneCodec.IsInsideSameScene(world, subSceneEntity, candidateHandle, runtime);
 
     private static void TrySafeCascadeRelease(
         World world,
@@ -395,7 +377,7 @@ public static class WorldStreamingPlugin
         {
             if (otherEnt == excludingEntity || !world.Alive(otherEnt)) continue;
             if (other.State is not ("loading" or "spawning" or "loaded" or "unloading")) continue;
-            if (other.SceneHandle == handle) return;
+            if (other.SceneHandle == handle || other.DespawnJob?.ReleaseHandle == handle) return;
             if (other.VariantChainHandles is { } chain && chain.Contains(handle)) return;
         }
 
@@ -479,6 +461,7 @@ public static class WorldStreamingPlugin
                     if (!world.Alive(e))
                     {
                         stale.Add(e);
+                        ledger.RemoveByOwner(world, e);
                         var relHandle = tracked.DespawnJob?.ReleaseHandle ?? tracked.SceneHandle;
                         var relCascade = tracked.DespawnJob?.CascadeRelease ?? tracked.CascadeRelease;
                         if (relHandle != 0u && relCascade) releases.Add((e, relHandle, true));
@@ -863,7 +846,7 @@ public static class WorldStreamingPlugin
                 if (t.State != "spawning" || t.SpawnJob is not { } job) continue;
 
                 var plan = job.Plan;
-                var spawnedThisStep = 0;
+                float[]? subMat = null;
 
                 try
                 {
@@ -889,7 +872,29 @@ public static class WorldStreamingPlugin
                         world.Insert(entity, CoreComponents.ChildOf.Init(("parent", parentEntity)));
                         ledger.Set(entity, new SceneMemberRecord(c.Entity, job.RootOwner, job.RelPrefix + ep.LocalId, ep.LocalId));
 
-                        spawnedThisStep++;
+                        // Parent is already placed in topological order and entity has no children yet -> O(1) GlobalTransform update.
+                        if (world.TryLocate(entity, out var entArch, out _, out _) &&
+                            entArch.TransformSlot >= 0 && entArch.GlobalTransformSlot >= 0)
+                        {
+                            ReadOnlySpan<float> parentMat;
+                            if (ep.ParentIndex < 0)
+                            {
+                                subMat ??= VolumeMath.MatrixOf(world, c.Entity);
+                                parentMat = subMat;
+                            }
+                            else
+                            {
+                                var pLoc = new RowLocation();
+                                parentMat = nodesQuery.Locate(parentEntity, ref pLoc) &&
+                                    pLoc.Chunk is not null &&
+                                    pLoc.Chunk.Archetype.GlobalTransformSlot >= 0
+                                    ? pLoc.Chunk.GetColumn(pLoc.Chunk.Archetype.GlobalTransformSlot).Floats.Slice(pLoc.Row * 12, 12)
+                                    : ReadOnlySpan<float>.Empty;
+                            }
+                            TransformMath.PlaceSubtree(entity, nodesQuery, world, parentMat);
+                            anyTransformPlaced = true;
+                        }
+
                         spawnBudget--;
                     }
 
@@ -923,15 +928,6 @@ public static class WorldStreamingPlugin
                         t.SpawnJob = null;
                         t.State = "loaded";
                     }
-
-                    if (spawnedThisStep > 0)
-                    {
-                        var subMat = VolumeMath.MatrixOf(world, c.Entity);
-                        var directChildren = world.Children(c.Entity);
-                        for (var ci = 0; ci < directChildren.Count; ci++)
-                            TransformMath.PlaceSubtree(directChildren[ci], nodesQuery, world, subMat);
-                        anyTransformPlaced = true;
-                    }
                 }
                 catch (Exception ex)
                 {
@@ -952,7 +948,11 @@ public static class WorldStreamingPlugin
             {
                 var c = candidates[i];
                 var t = c.Tracked;
-                if (t.State is "spawning" or "unloading") needRedraw = true;
+                if (t.State is "spawning" or "unloading" ||
+                    (t.State == "loading" && t.SceneHandle != 0u && assets.GetState(new AssetHandle(t.SceneHandle)) == AssetState.Ready))
+                {
+                    needRedraw = true;
+                }
                 SyncSubSceneState(world, c.Entity, t);
             }
 

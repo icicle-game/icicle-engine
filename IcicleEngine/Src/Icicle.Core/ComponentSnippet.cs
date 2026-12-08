@@ -253,8 +253,20 @@ public static class ComponentSnippet
             {
                 var target = targets[t];
                 if (!ValueCodec.IsInsideSceneInstance(world, target)) continue;
-                if (!SceneInstanceLedger.TryGet(world, target, out var member) ||
-                    !SceneOverrides.IsValidRelativePath(member.RelativePath))
+                if (!SceneInstanceLedger.TryGet(world, target, out var member))
+                {
+                    throw IcicleError.InvalidParams(
+                        $"entities[{t}]",
+                        $"Entity {target} inside a Scene Instance has no stable Scene Id path and cannot record overrides");
+                }
+                if (!SceneOverrides.HasSceneInstanceOwnerChain(world, member))
+                {
+                    throw new IcicleError(
+                        IcicleErrorCodes.Forbidden,
+                        $"Cannot paste Components onto Entity {target} inside a Sub-Scene subtree.",
+                        path: $"entities[{t}]");
+                }
+                if (!SceneOverrides.IsValidRelativePath(member.RelativePath))
                 {
                     throw IcicleError.InvalidParams(
                         $"entities[{t}]",
@@ -278,6 +290,23 @@ public static class ComponentSnippet
                 var decoded = (Dictionary<string, object?>)vals[0]!;
                 var full = BuildFullRecordWithDefaults(world, c.Schema, decoded, $"text.components.{c.Id}");
                 vals[0] = full;
+            }
+
+            // Pre-validate derived override serializability (relative EntityRefs & inlineable assets) before mutating any target.
+            for (var t = 0; t < targets.Count; t++)
+            {
+                if (derivedMembers[t] is not { } member) continue;
+                foreach (var (c, vals) in prepared)
+                {
+                    if (ReferenceEquals(c, CoreComponents.ChildOf) && toRoot) continue;
+                    if (SceneOverrides.IsForbiddenComponent(c) || c.IsTag) continue;
+                    _ = SceneOverrides.EncodeComponentForSceneOverrideAdd(
+                        world,
+                        c,
+                        c.IsObject ? vals[t] : vals[0],
+                        member.DirectOwner,
+                        $"entities[{t}].{c.Id}");
+                }
             }
 
             // WorldOps that restore every target's prior values, in the same shape world.apply returns.
