@@ -1242,7 +1242,10 @@
     "icicle.Deformed": "Deformed",
     "icicle.LightmapStatic": "Lightmap Static",
     "icicle.BakedLightmap": "Baked Lightmap",
-    "icicle.LightmapImportanceVolume": "Lightmap Importance Volume"
+    "icicle.LightmapImportanceVolume": "Lightmap Importance Volume",
+    "icicle.SubScene": "Sub-Scene",
+    "icicle.StreamingSource": "Streaming Source",
+    "icicle.WorldStreamingConfig": "World Streaming"
   },
   "inspectorFields": {
     "icicle.Rng.state": "Seed",
@@ -1541,6 +1544,16 @@
     "doubleSided": "Double Sided",
     "additive": "Additive",
     "reactive": "Reactive",
-    "switches": "Switches"
+    "switches": "Switches",
+    "loadRadius": "Load Radius",
+    "unloadRadius": "Unload Radius",
+    "pin": "Pin",
+    "cascadeRelease": "Cascade Release",
+    "radiusScale": "Radius Scale",
+    "channelMask": "Channel Mask",
+    "maxConcurrentLoads": "Max Concurrent Loads",
+    "maxSpawnEntitiesPerStep": "Max Spawn Entities per Step",
+    "maxDespawnEntitiesPerStep": "Max Despawn Entities per Step",
+    "editModeStream": "Stream in Edit Mode"
   }
 }

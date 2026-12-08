@@ -146,6 +146,16 @@ public static partial class ValueCodec
                 ? assetRef(handle, indexPath)
                 : JsonValue.Create(RefOf(world, handle));
         }
+        if (field.LazyAssetKind is not null)
+        {
+            var s = value as string ?? string.Empty;
+            if (s.Length > 0 && AssetStore.Of(world) is { } lazyAssets)
+            {
+                try { s = lazyAssets.CanonicalRef(s); }
+                catch (ArgumentOutOfRangeException) { }
+            }
+            return JsonValue.Create(s);
+        }
         return field.Kind switch
         {
             FieldKind.F32 => JsonValue.Create(ShortestF32((float)value)),
@@ -326,7 +336,8 @@ public static partial class ValueCodec
         JsonNode? json,
         string path,
         Func<JsonNode?, string, object> entityOf,
-        Func<JsonNode?, string, string, object>? assetOf = null)
+        Func<JsonNode?, string, string, object>? assetOf = null,
+        Func<string, string>? lazyAssetOf = null)
     {
         if (json is not JsonObject obj)
             throw new SceneError(path, "must be an object");
@@ -344,7 +355,7 @@ public static partial class ValueCodec
                     RegistryRules.Closest(name, fieldNames),
                     fieldNames.Length > 0 ? $"Its fields are {string.Join(", ", fieldNames)}." : null);
             }
-            result[name] = DecodeFieldValue(sf.Field, raw, fieldPath, entityOf, assetOf);
+            result[name] = DecodeFieldValue(sf.Field, raw, fieldPath, entityOf, assetOf, lazyAssetOf);
         }
         return result;
     }
@@ -354,7 +365,8 @@ public static partial class ValueCodec
         JsonNode? raw,
         string at,
         Func<JsonNode?, string, object> entityOf,
-        Func<JsonNode?, string, string, object>? assetOf)
+        Func<JsonNode?, string, string, object>? assetOf,
+        Func<string, string>? lazyAssetOf)
     {
         if (field.Element is not null)
         {
@@ -365,30 +377,55 @@ public static partial class ValueCodec
             {
                 var fa = new float[arr.Count];
                 for (var i = 0; i < arr.Count; i++)
-                    fa[i] = Convert.ToSingle(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf), CultureInfo.InvariantCulture);
+                    fa[i] = Convert.ToSingle(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf, lazyAssetOf), CultureInfo.InvariantCulture);
                 return fa;
             }
             if (field.Kind == FieldKind.Vector && elem.Kind == FieldKind.I32)
             {
                 var ia = new int[arr.Count];
                 for (var i = 0; i < arr.Count; i++)
-                    ia[i] = Convert.ToInt32(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf), CultureInfo.InvariantCulture);
+                    ia[i] = Convert.ToInt32(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf, lazyAssetOf), CultureInfo.InvariantCulture);
                 return ia;
             }
             if (field.Kind == FieldKind.Vector && elem.Kind == FieldKind.U32)
             {
                 var ua = new uint[arr.Count];
                 for (var i = 0; i < arr.Count; i++)
-                    ua[i] = Convert.ToUInt32(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf), CultureInfo.InvariantCulture);
+                    ua[i] = Convert.ToUInt32(DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf, lazyAssetOf), CultureInfo.InvariantCulture);
                 return ua;
             }
             var items = new object[arr.Count];
             for (var i = 0; i < arr.Count; i++)
-                items[i] = DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf);
+                items[i] = DecodeFieldValue(elem, arr[i], $"{at}[{i}]", entityOf, assetOf, lazyAssetOf);
             return items;
         }
 
         if (field.IsEntity) return entityOf(raw, at);
+
+        if (field.LazyAssetKind is { } lazyKind)
+        {
+            if (raw is null || (JsonSchemaValidator.TryGetString(raw, out var emptyLazy) && emptyLazy.Length == 0))
+                return string.Empty;
+            if (!JsonSchemaValidator.TryGetString(raw, out var lazyStr))
+                throw new SceneError(at, $"must be a \"{lazyKind}\" reference, not {JsonUtil.ToCompactJson(raw)}");
+            string parsedKind;
+            string parsedPath;
+            try
+            {
+                (parsedKind, parsedPath) = AssetReference.Parse(lazyStr);
+            }
+            catch (ArgumentOutOfRangeException ex)
+            {
+                throw new SceneError(at, ex.Message);
+            }
+            if (!string.Equals(parsedKind, lazyKind, StringComparison.Ordinal))
+                throw new SceneError(at, $"must be a \"{lazyKind}\" reference, not {JsonUtil.ToCompactJson(raw)}");
+            var normalized = $"{parsedKind}:{parsedPath}";
+            var canonical = lazyAssetOf is not null ? lazyAssetOf(normalized) : normalized;
+            if (Encoding.UTF8.GetByteCount(canonical) > field.Size)
+                throw new SceneError(at, $"must be a string of at most {field.Size} UTF-8 bytes");
+            return canonical;
+        }
 
         if (field.AssetKind is { } assetKind && assetOf is not null)
         {

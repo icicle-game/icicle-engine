@@ -1056,6 +1056,14 @@ _Avoid_: Prefab overrides, Property overrides, Instance delta
 通过顶层 `base` 字段继承另一份 Scene Asset、并在其上叠加 `overrides`、附加实体与覆盖 Resource 的 Scene 文件；解析时确定性检测继承环与深度上限，基 Scene 热重载会自动传播到全部派生 Scene Variant 的 Scene Instance。
 _Avoid_: Prefab variant, Child prefab, Inherited level
 
+**Sub-Scene**:
+挂载在带 Volume 的 Entity 上、以惰性引用（不随外层 Scene 预加载，也不持有强引用）指向一份 Scene Asset 的流式区块（`icicle.SubScene`）；根据到 Streaming Source 的带迟滞（loadRadius / unloadRadius）距离按帧预算异步加载、拓扑分帧生成子树，并在离开范围时叶子优先分帧卸载，且仅在无其他引用者时对其独享资产执行 Cascade Release。
+_Avoid_: Streaming level, Map chunk, Sub-level, Prefab cell
+
+**Streaming Source**:
+为 Sub-Scene 距离评估提供世界空间观测点、通道掩码与半径倍率的 Entity 组件（`icicle.StreamingSource`）；当 World 中不存在启用的 Streaming Source 时，确定性回退到按 `(order asc, entity asc)` 选出的主窗口 Camera。
+_Avoid_: Streaming anchor, Loader target, World origin
+
 ### 超分、自绘 UI 与桌面宿主
 
 **Desktop Host**:

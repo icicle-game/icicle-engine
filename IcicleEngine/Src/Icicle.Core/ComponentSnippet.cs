@@ -190,6 +190,7 @@ public static class ComponentSnippet
                 }
                 else
                 {
+                    var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
                     var decoded = ValueCodec.DecodeFields(
                         c.Schema,
                         migrated,
@@ -212,7 +213,8 @@ public static class ComponentSnippet
                         {
                             ValueCodec.ValidateAssetLeaf(world, aNode, at, kind, allowInline: true);
                             return aNode ?? (object)DBNull.Value;
-                        });
+                        },
+                        lazyCanonical);
                     if (ReferenceEquals(c, CoreComponents.ChildOf))
                     {
                         hasChildOf = true;

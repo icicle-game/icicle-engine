@@ -176,6 +176,41 @@ public sealed record SceneInstanceState(Entity Entity, string State, string? Rea
     }
 }
 
+public sealed record PreparedNowComponent(
+    ComponentDefinition Component,
+    Dictionary<string, object?>? Decoded,
+    object? ObjectValue);
+
+public sealed record PreparedLaterComponent(
+    ComponentDefinition Component,
+    Dictionary<string, object?> Decoded);
+
+public sealed record PreparedEntityPlan(
+    string LocalId,
+    int ParentIndex,
+    IReadOnlyList<PreparedNowComponent> Now,
+    IReadOnlyList<PreparedLaterComponent> Later);
+
+public sealed record PreparedResourcePlan(
+    ResourceDefinition Resource,
+    Dictionary<string, object?>? Decoded,
+    object? ObjectValue);
+
+/// <summary>Validated, migrated, and topologically ordered spawn plan shared by <see cref="SceneCodec.LoadScene"/> and World Streaming.</summary>
+public sealed class PreparedScenePlan(
+    IReadOnlyList<PreparedEntityPlan> entities,
+    IReadOnlyList<int> topologicalOrder,
+    IReadOnlyList<PreparedResourcePlan> resources,
+    Entity? under)
+{
+    public IReadOnlyList<PreparedEntityPlan> Entities { get; } = entities;
+    /// <summary>Entity indices ordered parent-before-child while preserving original file order among roots and siblings.</summary>
+    public IReadOnlyList<int> TopologicalOrder { get; } = topologicalOrder;
+    public IReadOnlyList<PreparedResourcePlan> Resources { get; } = resources;
+    public Entity? Under { get; } = under;
+    public int Count => Entities.Count;
+}
+
 /// <summary>Built-in Scene Instance components and <c>icicle.scene</c> Asset Kind.</summary>
 public static class SceneComponents
 {
@@ -900,19 +935,11 @@ public static class SceneCodec
         }
     }
 
-    public static IReadOnlyList<Entity> LoadScene(
-        World world,
-        SceneDocument scene,
-        SceneLoadMode mode = SceneLoadMode.Additive,
-        Entity? under = null) =>
-        LoadScene(world, scene.ToJson(), mode, under);
-
     /// <summary>
-    /// Validates and migrates the entire Scene before mutating <paramref name="world"/>.
-    /// <see cref="SceneLoadMode.Replace"/> despawns existing entities first; <see cref="SceneLoadMode.Additive"/>
-    /// (alias <see cref="SceneLoadMode.Merge"/>) merges and rejects colliding SceneIds.
+    /// Phase 1 of Scene loading: resolves Scene Variants, validates schemas/versions/references/cycles,
+    /// migrates all components &amp; resources, and computes a parent-before-child topological spawn order without mutating <paramref name="world"/>.
     /// </summary>
-    public static IReadOnlyList<Entity> LoadScene(
+    public static PreparedScenePlan PrepareScenePlan(
         World world,
         JsonObject scene,
         SceneLoadMode mode = SceneLoadMode.Additive,
@@ -953,6 +980,7 @@ public static class SceneCodec
         var positions = new Dictionary<string, int>(eArr.Count, StringComparer.Ordinal);
         var entityObjs = new JsonObject[eArr.Count];
         var entityIds = new string[eArr.Count];
+        var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
 
         for (var i = 0; i < eArr.Count; i++)
         {
@@ -985,20 +1013,17 @@ public static class SceneCodec
             throw new SceneError(at, "must be the id of an Entity in the file");
         }
 
-        // Phase 1: validate & prepare all components and resources (no World or AssetStore mutations yet).
-        var plans = new (
-            List<(ComponentDefinition Comp, JsonNode? Migrated, Dictionary<string, object?>? Decoded, object? ObjVal)> Now,
-            List<(ComponentDefinition Comp, JsonNode? Migrated, Dictionary<string, object?> Decoded)> Later)[eArr.Count];
         var parentIdx = new int[eArr.Count];
         Array.Fill(parentIdx, -1);
         var isInstanceEntity = new bool[eArr.Count];
+        var entityPlans = new PreparedEntityPlan[eArr.Count];
 
         for (var i = 0; i < eArr.Count; i++)
         {
-            var now = new List<(ComponentDefinition, JsonNode?, Dictionary<string, object?>?, object?)>();
-            var later = new List<(ComponentDefinition, JsonNode?, Dictionary<string, object?>)>();
+            var now = new List<PreparedNowComponent>();
+            var later = new List<PreparedLaterComponent>();
             var sid = MapSceneId(entityIds[i]);
-            if (sid is not null) now.Add((CoreComponents.SceneId, null, null, sid));
+            if (sid is not null) now.Add(new PreparedNowComponent(CoreComponents.SceneId, null, sid));
 
             var compsNode = entityObjs[i]["components"];
             var own = compsNode is null
@@ -1024,7 +1049,7 @@ public static class SceneCodec
                         if (ov.IsEmpty) continue;
                         objVal = ov;
                     }
-                    now.Add((c, migrated, null, objVal));
+                    now.Add(new PreparedNowComponent(c, null, objVal));
                 }
                 else
                 {
@@ -1037,19 +1062,20 @@ public static class SceneCodec
                         {
                             ValueCodec.ValidateAssetLeaf(world, aNode, at, kind, allowInline: true);
                             return aNode ?? (object)DBNull.Value;
-                        });
+                        },
+                        lazyCanonical);
                     if (ReferenceEquals(c, CoreComponents.ChildOf) && decoded.TryGetValue("parent", out var pRaw) && pRaw is int pi)
                     {
                         if (pi < 0) throw new SceneError($"{path}.parent", "must name a parent Entity in the file");
                         parentIdx[i] = pi;
                     }
                     if (ValueCodec.ComponentRefersToEntities(c))
-                        later.Add((c, migrated, decoded));
+                        later.Add(new PreparedLaterComponent(c, decoded));
                     else
-                        now.Add((c, migrated, decoded, null));
+                        now.Add(new PreparedNowComponent(c, decoded, null));
                 }
             }
-            plans[i] = (now, later);
+            entityPlans[i] = new PreparedEntityPlan(entityIds[i], parentIdx[i], now, later);
         }
 
         // Check parent tree for cycles and children nested inside a SceneInstance entity.
@@ -1068,7 +1094,9 @@ public static class SceneCodec
             }
         }
 
-        var resPlans = new List<(ResourceDefinition Res, Dictionary<string, object?>? Decoded, object? ObjVal)>();
+        var topoOrder = ComputeTopologicalOrder(parentIdx);
+
+        var resPlans = new List<PreparedResourcePlan>();
         if (!under.HasValue && scene["resources"] is JsonObject resObj)
         {
             foreach (var (rid, rawVal) in resObj)
@@ -1080,7 +1108,7 @@ public static class SceneCodec
                 var migrated = ValueCodec.Migrate(ver, r.Version, r.Migrations, rawVal);
                 if (r.IsObject)
                 {
-                    resPlans.Add((r, null, r.Serializer!.Load(migrated)));
+                    resPlans.Add(new PreparedResourcePlan(r, null, r.Serializer!.Load(migrated)));
                 }
                 else
                 {
@@ -1093,38 +1121,100 @@ public static class SceneCodec
                         {
                             ValueCodec.ValidateAssetLeaf(world, aNode, at, kind, allowInline: true);
                             return aNode ?? (object)DBNull.Value;
-                        });
-                    resPlans.Add((r, decoded, null));
+                        },
+                        lazyCanonical);
+                    resPlans.Add(new PreparedResourcePlan(r, decoded, null));
                 }
             }
         }
 
-        // Phase 2: commit asset loads, then mutate World atomically.
-        Dictionary<string, object?> Materialize(ComponentSchema schema, Dictionary<string, object?> decoded, string path, Entity[]? spawned)
-        {
-            var final = new Dictionary<string, object?>(decoded.Count, StringComparer.Ordinal);
-            foreach (var (fname, rawVal) in decoded)
-            {
-                if (rawVal is null) continue;
-                var sf = schema.GetField(fname);
-                final[fname] = FieldSchema.MapLeaves(sf.Field, rawVal, (lf, leaf) =>
-                {
-                    if (lf.IsEntity)
-                    {
-                        var idx = (int)leaf;
-                        return idx >= 0 && spawned is not null ? spawned[idx] : Entity.None;
-                    }
-                    if (lf.AssetKind is { } ak)
-                    {
-                        var node = ReferenceEquals(leaf, DBNull.Value) ? null : leaf as JsonNode;
-                        return ValueCodec.ResolveAssetLeaf(world, node, $"{path}.{fname}", ak, allowInline: true);
-                    }
-                    return leaf;
-                });
-            }
-            return final;
-        }
+        return new PreparedScenePlan(entityPlans, topoOrder, resPlans, under);
+    }
 
+    private static int[] ComputeTopologicalOrder(int[] parentIdx)
+    {
+        var count = parentIdx.Length;
+        if (count == 0) return [];
+        var children = new List<int>?[count];
+        var ready = new PriorityQueue<int, int>();
+        for (var i = 0; i < count; i++)
+        {
+            var p = parentIdx[i];
+            if (p < 0)
+            {
+                ready.Enqueue(i, i);
+            }
+            else
+            {
+                (children[p] ??= []).Add(i);
+            }
+        }
+        var order = new int[count];
+        var k = 0;
+        while (ready.Count > 0)
+        {
+            var u = ready.Dequeue();
+            order[k++] = u;
+            if (children[u] is { } kids)
+            {
+                for (var j = 0; j < kids.Count; j++)
+                    ready.Enqueue(kids[j], kids[j]);
+            }
+        }
+        return order;
+    }
+
+    internal static Dictionary<string, object?> MaterializeRecord(
+        World world,
+        ComponentSchema schema,
+        Dictionary<string, object?> decoded,
+        string path,
+        Entity[]? spawned)
+    {
+        var final = new Dictionary<string, object?>(decoded.Count, StringComparer.Ordinal);
+        foreach (var (fname, rawVal) in decoded)
+        {
+            if (rawVal is null) continue;
+            var sf = schema.GetField(fname);
+            final[fname] = FieldSchema.MapLeaves(sf.Field, rawVal, (lf, leaf) =>
+            {
+                if (lf.IsEntity)
+                {
+                    var idx = (int)leaf;
+                    return idx >= 0 && spawned is not null ? spawned[idx] : Entity.None;
+                }
+                if (lf.AssetKind is { } ak)
+                {
+                    var node = ReferenceEquals(leaf, DBNull.Value) ? null : leaf as JsonNode;
+                    return ValueCodec.ResolveAssetLeaf(world, node, $"{path}.{fname}", ak, allowInline: true);
+                }
+                return leaf;
+            });
+        }
+        return final;
+    }
+
+    public static IReadOnlyList<Entity> LoadScene(
+        World world,
+        SceneDocument scene,
+        SceneLoadMode mode = SceneLoadMode.Additive,
+        Entity? under = null) =>
+        LoadScene(world, scene.ToJson(), mode, under);
+
+    /// <summary>
+    /// Validates and migrates the entire Scene before mutating <paramref name="world"/>.
+    /// <see cref="SceneLoadMode.Replace"/> despawns existing entities first; <see cref="SceneLoadMode.Additive"/>
+    /// (alias <see cref="SceneLoadMode.Merge"/>) merges and rejects colliding SceneIds.
+    /// </summary>
+    public static IReadOnlyList<Entity> LoadScene(
+        World world,
+        JsonObject scene,
+        SceneLoadMode mode = SceneLoadMode.Additive,
+        Entity? under = null)
+    {
+        var plan = PrepareScenePlan(world, scene, mode, under);
+
+        // Phase 2: commit asset loads, then mutate World atomically.
         if (mode == SceneLoadMode.Replace)
         {
             SceneInstanceLedger.For(world).Clear();
@@ -1142,26 +1232,32 @@ public static class SceneCodec
             }
         }
 
-        var spawned = new Entity[eArr.Count];
-        for (var i = 0; i < eArr.Count; i++)
+        var spawned = new Entity[plan.Count];
+        for (var i = 0; i < plan.Count; i++)
         {
-            var inits = new List<ComponentInit>(plans[i].Now.Count);
-            foreach (var (c, _, decoded, objVal) in plans[i].Now)
+            var ep = plan.Entities[i];
+            var inits = new List<ComponentInit>(ep.Now.Count);
+            for (var j = 0; j < ep.Now.Count; j++)
             {
-                if (c.IsObject) inits.Add(c.Init(objVal));
+                var item = ep.Now[j];
+                var c = item.Component;
+                if (c.IsObject) inits.Add(c.Init(item.ObjectValue));
                 else if (c.IsTag) inits.Add(c.Init());
-                else inits.Add(c.Init(Materialize(c.Schema, decoded!, $"entities[{i}].components.{c.Id}", null)));
+                else inits.Add(c.Init(MaterializeRecord(world, c.Schema, item.Decoded!, $"entities[{i}].components.{c.Id}", null)));
             }
             spawned[i] = world.Spawn([.. inits]);
         }
 
-        for (var i = 0; i < eArr.Count; i++)
+        for (var i = 0; i < plan.Count; i++)
         {
+            var ep = plan.Entities[i];
             var hasChildOf = false;
-            foreach (var (c, _, decoded) in plans[i].Later)
+            for (var j = 0; j < ep.Later.Count; j++)
             {
+                var item = ep.Later[j];
+                var c = item.Component;
                 if (ReferenceEquals(c, CoreComponents.ChildOf)) hasChildOf = true;
-                var mat = Materialize(c.Schema, decoded, $"entities[{i}].components.{c.Id}", spawned);
+                var mat = MaterializeRecord(world, c.Schema, item.Decoded, $"entities[{i}].components.{c.Id}", spawned);
                 world.Insert(spawned[i], c, mat);
             }
             if (under.HasValue && !hasChildOf)
@@ -1180,17 +1276,18 @@ public static class SceneCodec
                 rootOwner = ownerRec.RootOwner;
                 relPrefix = ownerRec.RelativePath + "/";
             }
-            for (var i = 0; i < eArr.Count; i++)
+            for (var i = 0; i < plan.Count; i++)
             {
-                var localId = entityIds[i];
+                var localId = plan.Entities[i].LocalId;
                 ledger.Set(spawned[i], new SceneMemberRecord(under.Value, rootOwner, relPrefix + localId, localId));
             }
         }
 
-        foreach (var (r, decoded, objVal) in resPlans)
+        foreach (var rp in plan.Resources)
         {
-            if (r.IsObject) world.InsertObjectResource(r, objVal);
-            else world.InsertResource(r, Materialize(r.Schema, decoded!, $"resources.{r.Id}", spawned));
+            var r = rp.Resource;
+            if (r.IsObject) world.InsertObjectResource(r, rp.ObjectValue);
+            else world.InsertResource(r, MaterializeRecord(world, r.Schema, rp.Decoded!, $"resources.{r.Id}", spawned));
         }
 
         return spawned;

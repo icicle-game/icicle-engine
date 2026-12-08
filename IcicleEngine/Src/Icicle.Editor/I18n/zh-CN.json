@@ -1242,7 +1242,10 @@
     "icicle.Deformed": "已形变",
     "icicle.LightmapStatic": "静态光照贴图",
     "icicle.BakedLightmap": "已烘焙光照贴图",
-    "icicle.LightmapImportanceVolume": "光照贴图重要体积"
+    "icicle.LightmapImportanceVolume": "光照贴图重要体积",
+    "icicle.SubScene": "子场景",
+    "icicle.StreamingSource": "流式加载源",
+    "icicle.WorldStreamingConfig": "世界流式加载"
   },
   "inspectorFields": {
     "icicle.Rng.state": "随机种子",
@@ -1541,6 +1544,16 @@
     "doubleSided": "双面渲染",
     "additive": "叠加混合",
     "reactive": "反应掩码",
-    "switches": "着色器开关"
+    "switches": "着色器开关",
+    "loadRadius": "加载半径",
+    "unloadRadius": "卸载半径",
+    "pin": "固定驻留",
+    "cascadeRelease": "级联释放",
+    "radiusScale": "半径倍率",
+    "channelMask": "通道掩码",
+    "maxConcurrentLoads": "最大并发加载数",
+    "maxSpawnEntitiesPerStep": "每步最大生成实体数",
+    "maxDespawnEntitiesPerStep": "每步最大销毁实体数",
+    "editModeStream": "编辑模式流式加载"
   }
 }

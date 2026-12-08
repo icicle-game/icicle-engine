@@ -629,7 +629,7 @@ public static class SceneOverrides
             }
             return CanonicalCloneNonNull(value);
         }
-        if (field.AssetKind is not null)
+        if (field.AssetKind is not null || field.LazyAssetKind is not null)
         {
             if (JsonSchemaValidator.TryGetString(value, out var s) && s.Length > 0)
             {
@@ -2221,6 +2221,7 @@ public static class SceneOverrides
         }
         else
         {
+            var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
             var decoded = ValueCodec.DecodeFields(
                 c.Schema,
                 targetJson,
@@ -2230,7 +2231,8 @@ public static class SceneOverrides
                 {
                     ValueCodec.ValidateAssetLeaf(world, aNode, at, kind, allowInline: true);
                     return aNode ?? (object)DBNull.Value;
-                });
+                },
+                lazyCanonical);
             var full = ComponentSnippet.BuildFullRecordWithDefaults(world, c.Schema, decoded, path);
             world.Insert(targetEntity, c, full);
         }

@@ -254,7 +254,8 @@ public sealed class SystemContext
         IScreenPrinter? screen,
         bool hasWorld,
         bool hasHierarchy,
-        QuerySlice? slice)
+        QuerySlice? slice,
+        bool isEditMode = false)
     {
         _world = world;
         Tick = tick;
@@ -270,10 +271,12 @@ public sealed class SystemContext
         _hasWorld = hasWorld;
         _hasHierarchy = hasHierarchy;
         CurrentSlice = slice;
+        IsEditMode = isEditMode;
     }
 
     public uint Tick { get; private set; }
     public QuerySlice? CurrentSlice { get; private set; }
+    public bool IsEditMode { get; }
     internal World InternalWorld => _world;
 
     internal void Reset(uint tick, QuerySlice? slice)

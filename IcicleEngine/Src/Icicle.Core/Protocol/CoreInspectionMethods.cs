@@ -866,6 +866,7 @@ public static class CoreInspectionMethods
             var decoded = new List<Dictionary<string, object?>>(list.Count);
             try
             {
+                var lazyCanonical = AssetStore.Of(w) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
                 for (var i = 0; i < list.Count; i++)
                 {
                     var d = ValueCodec.DecodeFields(
@@ -873,7 +874,8 @@ public static class CoreInspectionMethods
                         list[i],
                         $"values[{i}]",
                         (raw, at) => raw is null ? Entity.None : ValueCodec.ResolveEntity(w, raw, at),
-                        (aNode, at, kind) => ValueCodec.ResolveAssetLeaf(w, aNode, at, kind, allowInline: false));
+                        (aNode, at, kind) => ValueCodec.ResolveAssetLeaf(w, aNode, at, kind, allowInline: false),
+                        lazyCanonical);
                     decoded.Add(d);
                 }
             }
@@ -1650,12 +1652,14 @@ public static class CoreInspectionMethods
                         {
                             try
                             {
+                                var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
                                 var decoded = ValueCodec.DecodeFields(
                                     r.Schema,
                                     rawVal,
                                     $"{opPath}.value",
                                     (rn, at) => DecodeEntityField(rn, i, at),
-                                    (an, at, kind) => ValueCodec.ResolveAssetLeaf(world, an, at, kind, allowInline: true));
+                                    (an, at, kind) => ValueCodec.ResolveAssetLeaf(world, an, at, kind, allowInline: true),
+                                    lazyCanonical);
                                 world.InsertResource(r, decoded);
                             }
                             catch (SceneError ex)
@@ -3253,12 +3257,14 @@ public static class CoreInspectionMethods
         if (c.IsTag) return null;
         try
         {
+            var lazyCanonical = AssetStore.Of(world) is { } lazyAssets ? (Func<string, string>)lazyAssets.CanonicalRef : null;
             return ValueCodec.DecodeFields(
                 c.Schema,
                 raw,
                 path,
                 entityOf,
-                (aNode, at, kind) => ValueCodec.ResolveAssetLeaf(world, aNode, at, kind, allowInline: true));
+                (aNode, at, kind) => ValueCodec.ResolveAssetLeaf(world, aNode, at, kind, allowInline: true),
+                lazyCanonical);
         }
         catch (SceneError ex)
         {
