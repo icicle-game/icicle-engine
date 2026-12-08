@@ -1,0 +1,27 @@
+id = "f6n8yrzhvy"
+format = "icicle.animationGraph@1"
+defaultState = "sway"
+
+[[parameters]]
+name = "hop"
+type = "bool"
+
+[[states]]
+name = "sway"
+clip = "icicle.animationClip:bbtatkkre9#animation/Sway"
+
+[[states]]
+name = "hop"
+clip = "icicle.animationClip:bbtatkkre9#animation/Hop"
+
+[[transitions]]
+from = "sway"
+to = "hop"
+duration = 0.15
+conditions = [{ param = "hop", op = "eq", value = true }]
+
+[[transitions]]
+from = "hop"
+to = "sway"
+duration = 0.15
+conditions = [{ param = "hop", op = "eq", value = false }]

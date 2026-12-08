@@ -30,6 +30,53 @@ public readonly record struct AnimationPlayerData(
     public static AnimationPlayerData Default => new(0u, 0u, 0u, 0u, Vector4.Zero, Vector4.One, Vector4.Zero, Vector4.Zero, 0u, 0u, 0u, 0u);
 }
 
+/// <summary>Strongly-typed POD <c>icicle.AnimationController</c> row value.</summary>
+public readonly record struct AnimationControllerData(
+    uint Graph,
+    uint Enabled,
+    int StateIndex,
+    int NextStateIndex,
+    float StateTime,
+    float TransitionTime,
+    float TransitionDuration,
+    float Param0,
+    float Param1,
+    float Param2,
+    float Param3,
+    float Param4,
+    float Param5,
+    float Param6,
+    float Param7)
+{
+    public static AnimationControllerData Default => new(0u, 1u, -1, -1, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f);
+
+    public float GetParam(int index) => index switch
+    {
+        0 => Param0,
+        1 => Param1,
+        2 => Param2,
+        3 => Param3,
+        4 => Param4,
+        5 => Param5,
+        6 => Param6,
+        7 => Param7,
+        _ => throw new ArgumentOutOfRangeException(nameof(index)),
+    };
+
+    public AnimationControllerData WithParam(int index, float value) => index switch
+    {
+        0 => this with { Param0 = value },
+        1 => this with { Param1 = value },
+        2 => this with { Param2 = value },
+        3 => this with { Param3 = value },
+        4 => this with { Param4 = value },
+        5 => this with { Param5 = value },
+        6 => this with { Param6 = value },
+        7 => this with { Param7 = value },
+        _ => throw new ArgumentOutOfRangeException(nameof(index)),
+    };
+}
+
 public enum AnimationInterpolation
 {
     Step,
@@ -246,6 +293,74 @@ public static class AnimationComponents
             words[baseWord + ApModeOff + 1] = v.Mode1;
             words[baseWord + ApModeOff + 2] = v.Mode2;
             words[baseWord + ApModeOff + 3] = v.Mode3;
+        });
+
+    private static readonly ComponentSchema AnimationControllerSchema = ComponentSchema.Create(
+        ("graph", FieldSchema.AssetRef(AnimationGraphCodec.KindId)),
+        ("enabled", FieldSchema.U32.Default(1u)),
+        ("stateIndex", FieldSchema.I32.Default(-1)),
+        ("nextStateIndex", FieldSchema.I32.Default(-1)),
+        ("stateTime", FieldSchema.F32),
+        ("transitionTime", FieldSchema.F32),
+        ("transitionDuration", FieldSchema.F32),
+        ("param0", FieldSchema.F32),
+        ("param1", FieldSchema.F32),
+        ("param2", FieldSchema.F32),
+        ("param3", FieldSchema.F32),
+        ("param4", FieldSchema.F32),
+        ("param5", FieldSchema.F32),
+        ("param6", FieldSchema.F32),
+        ("param7", FieldSchema.F32));
+
+    private static readonly int AcGraphOff = AnimationControllerSchema.GetField("graph").WordOffset;
+    private static readonly int AcEnabledOff = AnimationControllerSchema.GetField("enabled").WordOffset;
+    private static readonly uint AcEnabledMask = AnimationControllerSchema.GetField("enabled").Field.Mask![0];
+    private static readonly int AcStateIndexOff = AnimationControllerSchema.GetField("stateIndex").WordOffset;
+    private static readonly uint AcStateIndexMask = AnimationControllerSchema.GetField("stateIndex").Field.Mask![0];
+    private static readonly int AcNextStateIndexOff = AnimationControllerSchema.GetField("nextStateIndex").WordOffset;
+    private static readonly uint AcNextStateIndexMask = AnimationControllerSchema.GetField("nextStateIndex").Field.Mask![0];
+    private static readonly int AcStateTimeOff = AnimationControllerSchema.GetField("stateTime").WordOffset;
+    private static readonly int AcTransTimeOff = AnimationControllerSchema.GetField("transitionTime").WordOffset;
+    private static readonly int AcTransDurOff = AnimationControllerSchema.GetField("transitionDuration").WordOffset;
+    private static readonly int AcParam0Off = AnimationControllerSchema.GetField("param0").WordOffset;
+
+    public static ComponentDefinition<AnimationControllerData> AnimationController { get; } = ComponentDefinition.Define(
+        "icicle.AnimationController",
+        AnimationControllerSchema,
+        requires: [AnimationPlayer],
+        readRow: static (words, baseWord) => new AnimationControllerData(
+            words[baseWord + AcGraphOff],
+            words[baseWord + AcEnabledOff] ^ AcEnabledMask,
+            unchecked((int)(words[baseWord + AcStateIndexOff] ^ AcStateIndexMask)),
+            unchecked((int)(words[baseWord + AcNextStateIndexOff] ^ AcNextStateIndexMask)),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcStateTimeOff]),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcTransTimeOff]),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcTransDurOff]),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off]),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 1]),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 2]),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 3]),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 4]),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 5]),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 6]),
+            BitConverter.UInt32BitsToSingle(words[baseWord + AcParam0Off + 7])),
+        writeRow: static (Span<uint> words, int baseWord, in AnimationControllerData v) =>
+        {
+            words[baseWord + AcGraphOff] = v.Graph;
+            words[baseWord + AcEnabledOff] = v.Enabled ^ AcEnabledMask;
+            words[baseWord + AcStateIndexOff] = unchecked((uint)v.StateIndex) ^ AcStateIndexMask;
+            words[baseWord + AcNextStateIndexOff] = unchecked((uint)v.NextStateIndex) ^ AcNextStateIndexMask;
+            words[baseWord + AcStateTimeOff] = FieldSchema.FloatToCanonicalBits(v.StateTime);
+            words[baseWord + AcTransTimeOff] = FieldSchema.FloatToCanonicalBits(v.TransitionTime);
+            words[baseWord + AcTransDurOff] = FieldSchema.FloatToCanonicalBits(v.TransitionDuration);
+            words[baseWord + AcParam0Off] = FieldSchema.FloatToCanonicalBits(v.Param0);
+            words[baseWord + AcParam0Off + 1] = FieldSchema.FloatToCanonicalBits(v.Param1);
+            words[baseWord + AcParam0Off + 2] = FieldSchema.FloatToCanonicalBits(v.Param2);
+            words[baseWord + AcParam0Off + 3] = FieldSchema.FloatToCanonicalBits(v.Param3);
+            words[baseWord + AcParam0Off + 4] = FieldSchema.FloatToCanonicalBits(v.Param4);
+            words[baseWord + AcParam0Off + 5] = FieldSchema.FloatToCanonicalBits(v.Param5);
+            words[baseWord + AcParam0Off + 6] = FieldSchema.FloatToCanonicalBits(v.Param6);
+            words[baseWord + AcParam0Off + 7] = FieldSchema.FloatToCanonicalBits(v.Param7);
         });
 
     public static MessageDefinition AnimationFinished { get; } = MessageDefinition.Define(
@@ -1142,6 +1257,7 @@ public static class AnimationPlugin
 {
     public const string AnimationSetId = "icicle.animation";
     public const string BindSystemId = "icicle.animation.bind";
+    public const string ControllerSystemId = "icicle.animation.controller";
     public const string AdvanceSystemId = "icicle.animation.advance";
     public const string EndInvalidPreviewSystemId = "icicle.animation.endInvalidPreview";
 
@@ -1291,6 +1407,8 @@ public static class AnimationPlugin
                 }
             });
         });
+
+    public static SystemDefinition ControllerSystem { get; } = AnimationGraphRuntime.CreateControllerSystem();
 
     public static SystemDefinition AdvanceSystem { get; } = SystemDefinition.Define(
         AdvanceSystemId,
@@ -1888,15 +2006,18 @@ public static class AnimationPlugin
         register:
         [
             AnimationCodec.ClipKind,
+            AnimationGraphCodec.GraphKind,
             AnimationComponents.Skeleton,
             AnimationComponents.Joint,
             AnimationComponents.SkinnedMesh,
             AnimationComponents.MorphWeights,
             AnimationComponents.AnimationTarget,
             AnimationComponents.AnimationPlayer,
+            AnimationComponents.AnimationController,
             AnimationComponents.AnimationFinished,
             AnimationSet,
             BindSystem,
+            ControllerSystem,
             AdvanceSystem,
             EndInvalidPreviewSystem,
             PreviewMethod,
@@ -1905,6 +2026,8 @@ public static class AnimationPlugin
             PreviewStateMethod,
             ClipChannelsMethod,
             ClipKeysMethod,
+            AnimationGraphRuntime.ControllerSetParamMethod,
+            AnimationGraphRuntime.ControllerStateMethod,
         ],
         finish: static (app, _) =>
         {
