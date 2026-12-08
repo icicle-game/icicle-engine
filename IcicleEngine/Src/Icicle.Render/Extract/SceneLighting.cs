@@ -74,6 +74,10 @@ public sealed record PostProcessSettings
     public float AutoExposureMaxEv { get; init; } = 6f;
     public float AutoExposureSpeedUp { get; init; } = 3f;
     public float AutoExposureSpeedDown { get; init; } = 1.5f;
+    public bool AoEnabled { get; init; }
+    public float AoRadius { get; init; } = 0.75f;
+    public float AoIntensity { get; init; } = 1f;
+    public float AoPower { get; init; } = 1.5f;
 }
 
 /// <summary>Extracted dynamic light buffer, sky, and post-processing snapshot populated during Extract.</summary>

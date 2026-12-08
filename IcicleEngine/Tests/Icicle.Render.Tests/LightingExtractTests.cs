@@ -66,6 +66,10 @@ public sealed class LightingExtractTests
         Assert.Equal(6f, extracted.PostProcess.AutoExposureMaxEv);
         Assert.Equal(3f, extracted.PostProcess.AutoExposureSpeedUp);
         Assert.Equal(1.5f, extracted.PostProcess.AutoExposureSpeedDown);
+        Assert.False(extracted.PostProcess.AoEnabled);
+        Assert.Equal(0.75f, extracted.PostProcess.AoRadius);
+        Assert.Equal(1f, extracted.PostProcess.AoIntensity);
+        Assert.Equal(1.5f, extracted.PostProcess.AoPower);
 
         // Dynamic lights (point + spot) match PackLightBuffer byte-for-byte.
         Assert.Equal(2, extracted.LightCount);
@@ -182,7 +186,11 @@ public sealed class LightingExtractTests
             ("autoExposureMinEv", -2f),
             ("autoExposureMaxEv", 4f),
             ("autoExposureSpeedUp", 2f),
-            ("autoExposureSpeedDown", 1f)));
+            ("autoExposureSpeedDown", 1f),
+            ("aoEnabled", 0u),
+            ("aoRadius", 0.5f),
+            ("aoIntensity", 0.8f),
+            ("aoPower", 1.0f)));
         world.Spawn(
             CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })),
             VolumeComponents.Volume.Init(("priority", 5), ("weight", 0.5f)),
@@ -194,7 +202,11 @@ public sealed class LightingExtractTests
                 ("autoExposureMinEv", -6f),
                 ("autoExposureMaxEv", 8f),
                 ("autoExposureSpeedUp", 6f),
-                ("autoExposureSpeedDown", 3f)));
+                ("autoExposureSpeedDown", 3f),
+                ("aoEnabled", 1u),
+                ("aoRadius", 1.5f),
+                ("aoIntensity", 1.6f),
+                ("aoPower", 2.0f)));
 
         app.Step(1.0 / 60.0);
 
@@ -259,6 +271,10 @@ public sealed class LightingExtractTests
         Assert.Equal(6f, extracted.PostProcess.AutoExposureMaxEv, 5);
         Assert.Equal(4f, extracted.PostProcess.AutoExposureSpeedUp, 5);
         Assert.Equal(2f, extracted.PostProcess.AutoExposureSpeedDown, 5);
+        Assert.True(extracted.PostProcess.AoEnabled);
+        Assert.Equal(1.0f, extracted.PostProcess.AoRadius, 5);
+        Assert.Equal(1.2f, extracted.PostProcess.AoIntensity, 5);
+        Assert.Equal(1.5f, extracted.PostProcess.AoPower, 5);
 
         // Second extraction reuses byte[] reference when unchanged.
         var second = LightingComponents.ExtractFromWorld(world, extracted, cameraPosition: new Vector3(10.5f, 0f, 0f));
@@ -331,6 +347,45 @@ public sealed class LightingExtractTests
         app.Step(1.0 / 30.0);
         Assert.NotSame(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
         Assert.Equal(-5f, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!.PostProcess!.AutoExposureMinEv);
+    }
+
+    [Fact]
+    public async Task AoPostProcessChangeReplacesExtractedLightingAndReportsLightingInfo()
+    {
+        await using var app = CreateApp();
+        await app.StartAsync();
+        var world = app.World;
+        var post = world.Spawn(LightingComponents.PostProcess.Init(
+            ("aoEnabled", 1u),
+            ("aoRadius", 1.25f),
+            ("aoIntensity", 1.4f),
+            ("aoPower", 2.0f)));
+        app.Step(1.0 / 60.0);
+
+        var before = world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting);
+        var rev = world.Revision;
+        app.Step(1.0 / 60.0);
+        Assert.Same(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
+        Assert.Equal(rev, world.Revision);
+
+        var infoMethod = app.Registry.GetEntry(Icicle.Core.Protocol.InspectionMethodDefinition.Kind, "render.lighting_info")!.Value;
+        var info = (System.Text.Json.Nodes.JsonObject?)await infoMethod.InvokeAsync(
+            new System.Text.Json.Nodes.JsonObject(),
+            new Icicle.Core.Protocol.InspectionContext(app, new Icicle.Core.Protocol.InspectionConnection()));
+        var pp = info!["postProcess"]!.AsObject();
+        Assert.True(pp["aoEnabled"]!.GetValue<bool>());
+        Assert.Equal(1.25f, pp["aoRadius"]!.GetValue<float>(), 5);
+        Assert.Equal(1.4f, pp["aoIntensity"]!.GetValue<float>(), 5);
+        Assert.Equal(2.0f, pp["aoPower"]!.GetValue<float>(), 5);
+
+        world.Insert(post, LightingComponents.PostProcess.Init(
+            ("aoEnabled", 1u),
+            ("aoRadius", 0.6f),
+            ("aoIntensity", 1.4f),
+            ("aoPower", 2.0f)));
+        app.Step(1.0 / 60.0);
+        Assert.NotSame(before, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting));
+        Assert.Equal(0.6f, world.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!.PostProcess!.AoRadius);
     }
 
     [Fact]

@@ -183,12 +183,75 @@ public sealed class ParticleRenderer : IDisposable
           );
         }
 
+        fn hg_phase(cos_theta: f32, g: f32) -> f32 {
+          let g2 = g * g;
+          let denom = max(1.0 + g2 - 2.0 * g * cos_theta, 0.05);
+          return min((1.0 - g2) / pow(denom, 1.5), 6.0);
+        }
+
         fn shade_particle(in: Varyings, is_mesh: bool) -> vec4f {
           let cfg = configs[in.emitter_index];
           let tex_handle = cfg.shape_meta.w;
-          let texel = select(vec4f(1.0), sample(tex_handle, in.uv, dpdx(in.uv), dpdy(in.uv)), tex_handle != 0u);
-          let base_col = texel * in.color;
+          let uv_dx = dpdx(in.uv);
+          let uv_dy = dpdy(in.uv);
+          let is_ribbon = cfg.render_u.x == 3u;
+
+          let p_quad = in.quad_uv * 2.0 - vec2f(1.0);
+          let radial = select(length(p_quad), abs(p_quad.y), is_ribbon);
+          let fallback_texel = select(
+            vec4f(1.0, 1.0, 1.0, smoothstep(1.0, 0.2, radial)),
+            vec4f(1.0),
+            is_mesh,
+          );
+          let texel = select(fallback_texel, sample(tex_handle, in.uv, uv_dx, uv_dy), tex_handle != 0u);
           let soft = soft_fade(in.clip, cfg.collision_params.w);
+          let blend_kind = u32(cfg.render_params.w) & 3u;
+
+          if (!is_mesh && cfg.volumetric_params.w > 0.5) {
+            let r2 = radial * radial;
+            if (r2 >= 1.0) { discard; }
+            let sphere_thickness = sqrt(max(0.0, 1.0 - r2));
+            let thickness = 2.0 * sphere_thickness * texel.a * in.color.a;
+            let density = max(cfg.volumetric_params.x, 0.0);
+            let optical_depth = thickness * density;
+            let alpha = (1.0 - exp(-optical_depth)) * soft;
+            if (alpha <= 1e-4) { discard; }
+
+            var rgb = texel.rgb * in.color.rgb;
+            if (draw_em.unlit_override == 0u) {
+              let to_cam = normalize(view.camera_pos.xyz - in.world);
+              let view_ray = -to_cam;
+              let l_dir = normalize(view.sun_direction.xyz);
+              let sphere_n = normalize(view.camera_right.xyz * p_quad.x - view.camera_up.xyz * p_quad.y + to_cam * sphere_thickness);
+
+              let cos_theta = dot(l_dir, view_ray);
+              let g = clamp(cfg.volumetric_params.y, -0.9, 0.9);
+              let phase = mix(hg_phase(cos_theta, -g * 0.35), hg_phase(cos_theta, g), 0.7);
+
+              let ndl = dot(sphere_n, l_dir);
+              let self_shadow = max(cfg.volumetric_params.z, 0.0);
+              let sun_path = optical_depth * self_shadow * (0.65 - 0.55 * ndl);
+              let beer = exp(-sun_path);
+              let powder = mix(1.0, 1.0 - exp(-sun_path * 2.0), saturate(self_shadow) * 0.55 * saturate(-cos_theta * 0.5 + 0.5));
+              let transmittance = max(beer * max(powder, 0.35), exp(-sun_path * 0.3) * 0.35);
+
+              let shadow = particle_sun_shadow(in.world, sphere_n);
+              let direct = view.sun_color.rgb * (transmittance * phase * shadow);
+
+              set_hemisphere(view.sky.rgb, view.ground.rgb);
+              set_volume_gi_context(in.world, sphere_n, to_cam);
+              let core_ao = mix(1.0, exp(-optical_depth * self_shadow * 0.35), 0.6);
+              let indirect = irradiance(sphere_n) * core_ao;
+              rgb = rgb * (direct + indirect);
+            }
+
+            if (blend_kind == 2u) {
+              return vec4f(rgb * alpha, 0.0);
+            }
+            return vec4f(rgb * alpha, alpha);
+          }
+
+          let base_col = texel * in.color;
           let alpha = base_col.a * soft;
           if (alpha <= 1e-4) { discard; }
 
@@ -198,9 +261,8 @@ public sealed class ParticleRenderer : IDisposable
             let view_dir = normalize(view.camera_pos.xyz - in.world);
             var n = normalize(in.normal);
             if (!is_mesh) {
-              let q = in.quad_uv * 2.0 - 1.0;
               let cam_fwd = normalize(view.camera_pos.xyz - in.world);
-              n = normalize(view.camera_right.xyz * q.x - view.camera_up.xyz * q.y + cam_fwd * 0.7);
+              n = normalize(view.camera_right.xyz * p_quad.x - view.camera_up.xyz * p_quad.y + cam_fwd * 0.7);
             }
             let l_dir = normalize(view.sun_direction.xyz);
             let wrap_ndl = saturate(dot(n, l_dir) * 0.5 + 0.5);
@@ -213,7 +275,6 @@ public sealed class ParticleRenderer : IDisposable
             rgb = rgb * (direct + indirect);
           }
 
-          let blend_kind = u32(cfg.render_params.w) & 3u;
           if (blend_kind == 2u) {
             return vec4f(rgb * alpha, 0.0);
           }

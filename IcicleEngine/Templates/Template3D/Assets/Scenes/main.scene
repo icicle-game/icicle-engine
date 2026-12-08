@@ -77,3 +77,7 @@ autoExposureMinEv = -4.0
 autoExposureMaxEv = 6.0
 autoExposureSpeedUp = 3.0
 autoExposureSpeedDown = 1.5
+aoEnabled = 1
+aoRadius = 0.75
+aoIntensity = 1.0
+aoPower = 1.5

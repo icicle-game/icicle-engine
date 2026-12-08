@@ -858,6 +858,10 @@ public static partial class RenderPlugin
                     ["autoExposureMaxEv"] = post.AutoExposureMaxEv,
                     ["autoExposureSpeedUp"] = post.AutoExposureSpeedUp,
                     ["autoExposureSpeedDown"] = post.AutoExposureSpeedDown,
+                    ["aoEnabled"] = post.AoEnabled,
+                    ["aoRadius"] = post.AoRadius,
+                    ["aoIntensity"] = post.AoIntensity,
+                    ["aoPower"] = post.AoPower,
                 };
             }
             return obj;
@@ -906,6 +910,12 @@ public static partial class RenderPlugin
             PathsMethod,
             LightingInfoMethod,
             RenderFeatureEntry.Define("icicle.image", static ctx => ImageTargets.CreateCopyFeature(() => ctx.World.GetObjectResource<Renderer>(Renderer.Resource)!.Pages)),
+            RenderFeatureEntry.Define(
+                AoFeature.FeatureId,
+                static ctx => AoFeature.Create(
+                    ctx.Session,
+                    SceneLightingResources.FromWorld(ctx.World),
+                    viewId => ctx.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.ModeOf(viewId) ?? ViewMode.Lit)),
             RenderFeatureEntry.Define(SkyFeature.FeatureId, static ctx => SkyFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             RenderFeatureEntry.Define(CompositeFeature.FeatureId, static ctx => CompositeFeature.Create(ctx.Session, SceneLightingResources.FromWorld(ctx.World))),
             SetWindowSizeMethod,

@@ -84,7 +84,11 @@ public static class LightingComponents
             ("autoExposureMinEv", FieldSchema.F32.Default(-4f).Bounds(-12, 12).Animatable()),
             ("autoExposureMaxEv", FieldSchema.F32.Default(6f).Bounds(-12, 16).Animatable()),
             ("autoExposureSpeedUp", FieldSchema.F32.Default(3f).Bounds(0.01, 20).Animatable()),
-            ("autoExposureSpeedDown", FieldSchema.F32.Default(1.5f).Bounds(0.01, 20).Animatable())),
+            ("autoExposureSpeedDown", FieldSchema.F32.Default(1.5f).Bounds(0.01, 20).Animatable()),
+            ("aoEnabled", FieldSchema.U32.Default(0u)),
+            ("aoRadius", FieldSchema.F32.Default(0.75f).Bounds(0.05, 10).Animatable()),
+            ("aoIntensity", FieldSchema.F32.Default(1f).Bounds(0, 4).Animatable()),
+            ("aoPower", FieldSchema.F32.Default(1.5f).Bounds(0.25, 8).Animatable())),
         requires: [VisibilityComponents.InheritedVisibility]);
 
     private static readonly QuerySpec DirectionalLightQuerySpec = new(
@@ -198,6 +202,14 @@ public static class LightingComponents
     private static readonly uint PostAutoExpUpMask = PostProcess.Schema.GetField("autoExposureSpeedUp").Field.Mask![0];
     private static readonly int PostAutoExpDownOff = PostProcess.Schema.GetField("autoExposureSpeedDown").WordOffset;
     private static readonly uint PostAutoExpDownMask = PostProcess.Schema.GetField("autoExposureSpeedDown").Field.Mask![0];
+    private static readonly int PostAoEnabledOff = PostProcess.Schema.GetField("aoEnabled").WordOffset;
+    private static readonly uint PostAoEnabledMask = PostProcess.Schema.GetField("aoEnabled").Field.Mask![0];
+    private static readonly int PostAoRadiusOff = PostProcess.Schema.GetField("aoRadius").WordOffset;
+    private static readonly uint PostAoRadiusMask = PostProcess.Schema.GetField("aoRadius").Field.Mask![0];
+    private static readonly int PostAoIntensityOff = PostProcess.Schema.GetField("aoIntensity").WordOffset;
+    private static readonly uint PostAoIntensityMask = PostProcess.Schema.GetField("aoIntensity").Field.Mask![0];
+    private static readonly int PostAoPowerOff = PostProcess.Schema.GetField("aoPower").WordOffset;
+    private static readonly uint PostAoPowerMask = PostProcess.Schema.GetField("aoPower").Field.Mask![0];
 
     private static readonly int VolShapeOff = VolumeComponents.Volume.Schema.GetField("shape").WordOffset;
     private static readonly int VolHeOff = VolumeComponents.Volume.Schema.GetField("halfExtents").WordOffset;
@@ -293,6 +305,10 @@ public static class LightingComponents
             AutoExposureMaxEv = Lerp(a.AutoExposureMaxEv, b.AutoExposureMaxEv, w),
             AutoExposureSpeedUp = Lerp(a.AutoExposureSpeedUp, b.AutoExposureSpeedUp, w),
             AutoExposureSpeedDown = Lerp(a.AutoExposureSpeedDown, b.AutoExposureSpeedDown, w),
+            AoEnabled = w >= 0.5f ? b.AoEnabled : a.AoEnabled,
+            AoRadius = Lerp(a.AoRadius, b.AoRadius, w),
+            AoIntensity = Lerp(a.AoIntensity, b.AoIntensity, w),
+            AoPower = Lerp(a.AoPower, b.AoPower, w),
         };
     }
 
@@ -801,6 +817,10 @@ public static class LightingComponents
         AutoExposureMaxEv = ReadF32(words, baseW + PostAutoExpMaxEvOff, PostAutoExpMaxEvMask),
         AutoExposureSpeedUp = ReadF32(words, baseW + PostAutoExpUpOff, PostAutoExpUpMask),
         AutoExposureSpeedDown = ReadF32(words, baseW + PostAutoExpDownOff, PostAutoExpDownMask),
+        AoEnabled = (words[baseW + PostAoEnabledOff] ^ PostAoEnabledMask) != 0u,
+        AoRadius = ReadF32(words, baseW + PostAoRadiusOff, PostAoRadiusMask),
+        AoIntensity = ReadF32(words, baseW + PostAoIntensityOff, PostAoIntensityMask),
+        AoPower = ReadF32(words, baseW + PostAoPowerOff, PostAoPowerMask),
     };
 
     private static Vector3 NormalizeOr(Vector3 v, Vector3 fallback)

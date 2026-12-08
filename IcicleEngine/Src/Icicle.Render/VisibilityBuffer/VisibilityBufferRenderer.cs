@@ -28,6 +28,7 @@ public sealed class VisibilityBufferRenderer : IClusterStatsReader, IDisposable
             "icicle.visRaster",
             "icicle.visResolve",
             "icicle.visOutline",
+            "icicle.ssao",
             "icicle.sky",
             "icicle.motion_vectors",
             "icicle.upscale",
