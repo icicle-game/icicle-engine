@@ -1799,18 +1799,30 @@ public static class CoreInspectionMethods
         return obj;
     }
 
-    private static InspectionMethodDefinition AssetList => InspectionMethodDefinition.DefineSync(
+    private static InspectionMethodDefinition AssetList => InspectionMethodDefinition.DefineAsync(
         "asset.list",
-        "Lists tracked Assets, optionally filtered by Asset Kind id.",
+        "Lists tracked Assets and mounted source files, optionally filtered by Asset Kind id.",
         InspectionEffect.Read,
         JsonSchemaValidator.ObjectSchema(new Dictionary<string, JsonObject> { ["kind"] = Str }),
         Open,
-        static (p, ctx) =>
+        static async (p, ctx) =>
         {
             var kind = JsonSchemaValidator.TryGetString(p["kind"], out var k) ? k : null;
             var arr = new JsonArray();
             foreach (var info in ctx.App.Assets.GetEntries(kind)) arr.Add((JsonNode?)SerializeAssetInfo(info));
-            return new JsonObject { ["assets"] = arr };
+            var listedFiles = await ctx.App.Assets.ListFilesAsync(ctx.Connection.CancellationToken).ConfigureAwait(false);
+            var filesArr = new JsonArray();
+            foreach (var path in listedFiles)
+            {
+                var fileKind = ctx.App.Assets.FindKindForFile(path)?.Id;
+                if (kind is not null && !string.Equals(fileKind, kind, StringComparison.Ordinal))
+                    continue;
+                var fo = new JsonObject { ["path"] = path };
+                if (ctx.App.Assets.Index.IdOf(path) is { Length: > 0 } id) fo["id"] = id;
+                if (fileKind is not null) fo["kind"] = fileKind;
+                filesArr.Add((JsonNode?)fo);
+            }
+            return new JsonObject { ["assets"] = arr, ["files"] = filesArr };
         });
 
     private static InspectionMethodDefinition AssetResolve => InspectionMethodDefinition.DefineSync(

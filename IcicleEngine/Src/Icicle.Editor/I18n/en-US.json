@@ -466,6 +466,7 @@
     "project.rebuild": "Build the Game from its code as it is now, keeping the Scene's changes",
     "project.reveal": "Show the Project's folder in the system's file manager",
     "vfx.open": "Choose an effect file to edit in the VFX Graph",
+    "vfx.new": "Create a new VFX Effect asset and open it in the VFX Graph",
     "vfx.add-node": "Search for a node and add it to the graph",
     "vfx.delete": "Remove the selected nodes and wires",
     "vfx.frame-all": "Fit the whole graph in the VFX Graph",
@@ -1089,7 +1090,13 @@
     "problemTooManySubEmitters": "An emitter can trigger at most 4 sub-emitters.",
     "moveNodes": "Move Nodes",
     "key": "Key {n}",
-    "burst": "Burst {n}"
+    "burst": "Burst {n}",
+    "new": "New VFX Asset",
+    "newAndAssign": "New & Assign VFX",
+    "noEffectAssigned": "Selected Entity has no VFX Effect assigned.",
+    "recent": "Recent",
+    "projectAssets": "Project VFX Assets",
+    "switchToEntity": "Open Selected Entity's VFX Effect"
   },
   "vfxNodes": {
     "spawn": "Spawn",

@@ -466,6 +466,7 @@
     "project.rebuild": "用当前的代码重建游戏，保留场景的改动",
     "project.reveal": "在系统文件管理器中显示项目文件夹",
     "vfx.open": "选择要在 VFX 节点图中编辑的特效文件",
+    "vfx.new": "创建新的 VFX 特效资产并在 VFX 节点图中打开",
     "vfx.add-node": "搜索节点并把它加入节点图",
     "vfx.delete": "移除所选节点与连线",
     "vfx.frame-all": "让整个节点图在 VFX 节点图中完整显示",
@@ -1089,7 +1090,13 @@
     "problemTooManySubEmitters": "一个发射器最多触发 4 个子发射器。",
     "moveNodes": "移动节点",
     "key": "关键帧 {n}",
-    "burst": "爆发 {n}"
+    "burst": "爆发 {n}",
+    "new": "新建 VFX 资产",
+    "newAndAssign": "新建并指定 VFX",
+    "noEffectAssigned": "所选实体未指定 VFX 特效。",
+    "recent": "最近打开",
+    "projectAssets": "项目 VFX 资产",
+    "switchToEntity": "打开所选实体的 VFX 特效"
   },
   "vfxNodes": {
     "spawn": "生成",

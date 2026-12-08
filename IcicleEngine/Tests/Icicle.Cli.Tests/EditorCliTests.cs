@@ -250,7 +250,7 @@ public sealed class EditorCliTests : IDisposable
     }
 
     [Fact]
-    public async Task EditorServeExposesEditorAndMainRpcsWith207CommandsAndCleansEndpointOnClose()
+    public async Task EditorServeExposesEditorAndMainRpcsWith208CommandsAndCleansEndpointOnClose()
     {
         var prevBoundaries = Environment.GetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES");
         Environment.SetEnvironmentVariable("ICICLE_CHECK_BOUNDARIES", "1");
@@ -329,7 +329,7 @@ public sealed class EditorCliTests : IDisposable
             Assert.NotNull(mainInfo);
 
             var commands = (await editorClient.CallAsync("editor.commands", new JsonObject()))!.AsArray();
-            Assert.Equal(207, commands.Count);
+            Assert.Equal(208, commands.Count);
 
             var state = (await editorClient.CallAsync("editor.state", new JsonObject()))!.AsObject();
             Assert.Equal("glacier", state["theme"]!.AsObject()["active"]!.GetValue<string>());
