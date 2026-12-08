@@ -285,6 +285,91 @@ public sealed class LocalShadowAtlasGpuTests
     [Theory]
     [InlineData(ForwardPlusRenderer.PathId)]
     [InlineData(VisibilityBufferRenderer.PathId)]
+    public async Task LongRangeSpotLightShadow_DoesNotDropOutAtMidRangeDepth(string pathId)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default, VisibilityBufferPlugin.Plugin],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            const int size = 64;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
+
+            var wallMesh = app.Assets.Create("icicle.mesh:ls_far_wall", BakedMesh.FromMeshData(Primitives.CreateBox(8f, 5f, 0.1f)));
+            var occluderMesh = app.Assets.Create("icicle.mesh:ls_far_occ", BakedMesh.FromMeshData(Primitives.CreateBox(0.6f, 1.5f, 0.05f)));
+            var whiteMat = CreateMatteWhiteMaterial(app, "icicle.material:ls_far_white");
+
+            // Wall front face at z = -30.0m (d = 30m from SpotLight at origin); occluder at d = 28.5m covering x in [-1.35, -0.15].
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, -30.1f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", wallMesh), ("material", whiteMat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { -0.75f, 0f, -28.5f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", occluderMesh), ("material", whiteMat)));
+
+            // Zero sun & zero ambient so only the 50m-range SpotLight illuminates the wall.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("zenithColor", new[] { 0f, 0f, 0f }),
+                ("horizonColor", new[] { 0f, 0f, 0f }),
+                ("groundColor", new[] { 0f, 0f, 0f }),
+                ("ambientIntensity", 0f)));
+            app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { 0f, 0f, 0f }),
+                    ("rotation", LookAtRotationQuat(Vector3.Zero, new(0f, 0f, -30f)))),
+                LightingComponents.SpotLight.Init(
+                    ("color", new[] { 1f, 1f, 1f }),
+                    ("intensity", 3000f),
+                    ("range", 50f),
+                    ("innerAngle", 0.35f),
+                    ("outerAngle", 0.55f),
+                    ("castShadows", 1u)));
+
+            // Camera sits between occluder (z = -28.5) and wall (z = -30.0) looking directly at wall center.
+            var camEye = new Vector3(0f, 0f, -29.0f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
+                    ("rotation", LookAtRotationQuat(camEye, new(0f, 0f, -30f)))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 2f), ("near", 0.1f), ("far", 60f)),
+                CameraComponents.Camera.Init(("path", pathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "far_spot.png" });
+            var img = host.Images["far_spot.png"];
+            var shadowedLeft = RegionMeanLuma(img, 8, 22, 20, 42);
+            var litRight = RegionMeanLuma(img, 44, 22, 56, 42);
+            Assert.True(litRight > 200.0 && shadowedLeft < 10.0,
+                $"[{pathId}] Expected 50m SpotLight occluder at d=28.5m to shadow wall at d=30m without dropout or acne: shadowed={shadowedLeft:F1}, lit={litRight:F1}.");
+
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"[{pathId}] WebGPU validation error: {err?.Message}");
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(ForwardPlusRenderer.PathId)]
+    [InlineData(VisibilityBufferRenderer.PathId)]
     public async Task PointLightShadow_DarkensDistinctCubeFaces_WithoutCrossTileBleeding(string pathId)
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);

@@ -1011,6 +1011,7 @@ public sealed class RenderGraph : IDisposable
                 for (var a = 0; a < p.Accesses.Count; a++)
                 {
                     var acc = p.Accesses[a];
+                    if (!acc.Write) continue;
                     if (p.Depth == acc.Resource && acc.Usage == "attachment") continue;
                     var r = resources[acc.Resource];
                     if (r.Type == GraphResourceType.Texture && r.Format is { } rf && rf.HasDepth())

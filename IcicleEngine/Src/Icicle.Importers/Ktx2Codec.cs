@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Numerics;
 using Icicle.Gpu;
 using Icicle.Render.Textures;
 
@@ -112,8 +113,9 @@ public static class Ktx2Codec
             throw new InvalidDataException($"KTX2 cubemaps and multi-face textures (faceCount={faceCount}) are not supported.");
 
         var levelCount = rawLevelCount == 0 ? 1u : rawLevelCount;
-        if (levelCount > 32)
-            throw new InvalidDataException($"KTX2 levelCount {levelCount} exceeds maximum supported mip depth.");
+        var maxLevels = (uint)(BitOperations.Log2(Math.Max(pixelWidth, pixelHeight)) + 1);
+        if (levelCount > maxLevels)
+            throw new InvalidDataException($"KTX2 levelCount {levelCount} exceeds maximum mip depth {maxLevels} for {pixelWidth}x{pixelHeight}.");
 
         var levelIndexEnd = HeaderBytes + (long)levelCount * LevelIndexEntryBytes;
         if (levelIndexEnd > bytes.Length)

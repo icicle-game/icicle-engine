@@ -87,7 +87,9 @@ public static class Ktx2Importer
         bool isSquarePow2 = ktx.Width == ktx.Height && ktx.Width > 0 && BitOperations.IsPow2((uint)ktx.Width);
         TextureUsage usage = s["usage"] is not null
             ? BakedTextureCodec.ParseUsage(ReadString(s["usage"]))
-            : (isSquarePow2 ? TextureUsage.Wrap : TextureUsage.Atlas);
+            : (colorSpace == TextureColorSpace.Linear || isSquarePow2 ? TextureUsage.Wrap : TextureUsage.Atlas);
+        if (colorSpace == TextureColorSpace.Linear && usage == TextureUsage.Atlas)
+            throw Invalid("usage \"atlas\" is not supported for linear KTX2 textures; use \"wrap\"");
         SamplerKind sampler = s["sampler"] is not null
             ? SamplerKindExtensions.Parse(ReadString(s["sampler"]))
             : (usage == TextureUsage.Wrap ? SamplerKind.LinearRepeat : SamplerKind.LinearClamp);

@@ -111,6 +111,14 @@ public sealed class Ktx2ImporterTests
 
         // Truncated payload
         Assert.Throws<InvalidDataException>(() => Ktx2Codec.Decode(valid.AsSpan(0, valid.Length - 1)));
+
+        // levelCount exceeding BitOperations.Log2(max(width, height)) + 1 (8x8 allows at most 4 levels, so 5 must fail closed).
+        var valid8 = MakeCompressedMipChain(8, GpuTextureFormat.Rgba8Unorm, 10, 20, 30);
+        var extraLevels = new byte[5][];
+        for (var i = 0; i < 4; i++) extraLevels[i] = valid8[i];
+        extraLevels[4] = valid8[3]; // duplicate 1x1 level
+        var excessKtx = Ktx2Codec.Encode(8, 8, GpuTextureFormat.Rgba8Unorm, extraLevels);
+        Assert.Throws<InvalidDataException>(() => Ktx2Codec.Decode(excessKtx));
     }
 
     [Theory]
@@ -237,5 +245,110 @@ public sealed class Ktx2ImporterTests
             ? BlockTextureCodec.EncodedByteLength(256, 256, expectedFormat)
             : 256 * 256 * 4;
         Assert.Equal(expectedMip0Bytes, baked.Levels[0].Length);
+    }
+
+    private sealed class StubGpuDevice : IGpuDevice, IGpuQueue
+    {
+        private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new();
+        public string Label { get; set; } = string.Empty;
+        public IReadOnlySet<string> Features { get; } = new HashSet<string>();
+        public GpuLimits Limits { get; } = new();
+        public GpuAdapterInfo AdapterInfo { get; } = new();
+        public IGpuQueue Queue => this;
+        public Task<GpuDeviceLostInfo> Lost => _lost.Task;
+        public event Action<GpuError>? UncapturedError { add { } remove { } }
+        public double TimestampPeriod => 1.0;
+        public void Submit(ReadOnlySpan<IGpuCommandBuffer> commandBuffers) { }
+        public void WriteBuffer(IGpuBuffer buffer, ulong bufferOffset, ReadOnlySpan<byte> data) { }
+        public void WriteTexture(in GpuTexelCopyTextureInfo destination, ReadOnlySpan<byte> data, in GpuTexelCopyBufferLayout dataLayout, GpuExtent3D size) { }
+        public Task OnSubmittedWorkDoneAsync() => Task.CompletedTask;
+        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => new StubTexture(descriptor);
+        public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => new StubSampler();
+        public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => new StubBindGroupLayout();
+        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => throw new NotSupportedException();
+        public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => throw new NotSupportedException();
+        public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => throw new NotSupportedException();
+        public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => throw new NotSupportedException();
+        public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) => throw new NotSupportedException();
+        public void PushErrorScope(GpuErrorFilter filter) { }
+        public Task<GpuError?> PopErrorScopeAsync() => Task.FromResult<GpuError?>(null);
+        public void Destroy() { }
+        public void Dispose() { }
+
+        private sealed class StubTexture(GpuTextureDescriptor d) : IGpuTexture, IGpuTextureView
+        {
+            public string Label { get => d.Label ?? string.Empty; set { } }
+            public uint Width => d.Size.Width;
+            public uint Height => d.Size.Height;
+            public uint DepthOrArrayLayers => d.Size.DepthOrArrayLayers;
+            public uint MipLevelCount => d.MipLevelCount;
+            public uint SampleCount => d.SampleCount;
+            public GpuTextureDimension Dimension => d.Dimension;
+            public GpuTextureFormat Format => d.Format;
+            public GpuTextureUsage Usage => d.Usage;
+            public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null) => this;
+            public void Destroy() { }
+            public void Dispose() { }
+        }
+
+        private sealed class StubSampler : IGpuSampler
+        {
+            public string Label { get; set; } = string.Empty;
+            public void Dispose() { }
+        }
+
+        private sealed class StubBindGroupLayout : IGpuBindGroupLayout
+        {
+            public string Label { get; set; } = string.Empty;
+            public void Dispose() { }
+        }
+    }
+
+    [Theory]
+    [InlineData(GpuTextureFormat.Bc5RgUnorm)]
+    [InlineData(GpuTextureFormat.Rgba8Unorm)]
+    public async Task Ktx2Importer_NonSquareLinearDefaultsToWrapAndUploadsToTexturePages_AndRejectsExplicitLinearAtlas(GpuTextureFormat format)
+    {
+        var rgba = MakeSolidRgba(512, 256, 128, 128, 255, 255);
+        var mip0 = format.IsCompressed() ? BlockTextureCodec.Encode(rgba, 512, 256, format) : rgba;
+        var ktxBytes = Ktx2Codec.Encode(512, 256, format, [mip0], zlibCompress: true);
+        var source = new MemoryAssetSource("test", new Dictionary<string, byte[]>
+        {
+            ["normal.ktx2"] = ktxBytes,
+            ["bad_atlas.ktx2"] = ktxBytes,
+            ["bad_atlas.ktx2.import"] = Encoding.UTF8.GetBytes("usage = \"atlas\"\n"),
+        });
+
+        var result = await ImportPipeline.ImportAssetAsync(
+            Ktx2Importer.Definition,
+            "normal.ktx2",
+            p => source.ReadAsync(p));
+        var baked = BakedTextureCodec.Decode(result.Assets[""]);
+
+        Assert.Equal(TextureColorSpace.Linear, baked.ColorSpace);
+        Assert.Equal(TextureUsage.Wrap, baked.Usage);
+        Assert.Equal(512, baked.Width);
+        Assert.Equal(512, baked.Height);
+        Assert.Equal(10, baked.Levels.Count);
+
+        using var device = new StubGpuDevice();
+        using var session = GpuSession.CreateBorrowed(device);
+        using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+        var entry = pages.Add(baked);
+        Assert.Equal(0, entry.Layer);
+        Assert.Equal(1, pages.Stats().Single(s => s.Key == "wrap/rgba8unorm/512").Layers.Used);
+
+        // Explicit usage = "atlas" on linear KTX2 must fail closed cleanly at import time.
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ImportPipeline.ImportAssetAsync(
+            Ktx2Importer.Definition,
+            "bad_atlas.ktx2",
+            p => source.ReadAsync(p)));
+        Assert.Contains("atlas", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 }

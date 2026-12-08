@@ -61,7 +61,7 @@ public static class EnvMapImporter
     {
         var s = ctx.Settings;
         var exposure = s["exposure"] is JsonValue ev && ev.TryGetValue<double>(out var ed) && double.IsFinite(ed)
-            ? (float)ed
+            ? (float)Math.Clamp(ed, -16.0, 16.0)
             : 0f;
         var maxLum = s["maxLuminance"] is JsonValue mv && mv.TryGetValue<double>(out var md) && double.IsFinite(md) && md > 0
             ? (float)Math.Clamp(md, 1.0, EnvMapCache.RgbMMaxRange)

@@ -253,8 +253,7 @@ fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample 
               let half_texel = 0.5 * local_shadows.info.y;
               let rect = tile.atlas_rect;
               let uv = clamp(rect.xy + tile_uv * rect.zw, rect.xy + half_texel, rect.xy + rect.zw - half_texel);
-              let ref_z = min(ndc.z + 0.0005, 1.0);
-              shadow = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, 1, ref_z);
+              shadow = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, 1, ndc.z);
             }
           }
         }
@@ -365,12 +364,23 @@ fn neutral_lit(
     }
 
     private const string ShadowEntryWesl = """
-import icicle_draw::{view, vertex, surface_input, Varyings};
+import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, Varyings};
+import icicle_geometry::{cluster_lod, page_is_resident, no_page_base};
+import icicle_instance_pool::instance_deformed;
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
 """ + AlphaTest + """
 
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varyings {
+  let entry = visible[first_visible() + i];
+  let inst = instances[entry.x];
+  if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
+    let local_page = cluster_lod(entry.y).packed_pages & 0xffffu;
+    if (!page_is_resident(inst.page_base + local_page)) {
+      var empty: Varyings;
+      return empty;
+    }
+  }
   return vertex(v, i, view.light_clip_from_world);
 }
 

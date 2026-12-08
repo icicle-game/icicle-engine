@@ -166,12 +166,21 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
             {
                 if (_gpuSlots.ContainsKey(env)) continue;
                 if (_freeKeyIndices.Count == 0) continue;
-                var keyIndex = _freeKeyIndices.Pop();
-                var key = $"icicle.reflProbe:{keyIndex}";
                 var entry = pages.Add(env.ToBakedTexture());
-                textures.Place(key, entry);
-                var handle = textures.HandleOf(key);
-                _gpuSlots[env] = new GpuSlot(keyIndex, key, entry, handle);
+                var keyIndex = _freeKeyIndices.Peek();
+                var key = $"icicle.reflProbe:{keyIndex}";
+                try
+                {
+                    textures.Place(key, entry);
+                    var handle = textures.HandleOf(key);
+                    _freeKeyIndices.Pop();
+                    _gpuSlots[env] = new GpuSlot(keyIndex, key, entry, handle);
+                }
+                catch
+                {
+                    pages.Remove(entry);
+                    throw;
+                }
             }
 
             var ordered = new ExtractedReflectionProbe[activeProbes.Count];
@@ -274,15 +283,33 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         return false;
     }
 
+    private bool IsAttachedSessionLiveLocked() =>
+        _attachedSession is not null &&
+        _attachedPages is not null &&
+        !_attachedSession.Device.Lost.IsCompleted &&
+        _attachedSession.IsLive(_attachedPages.RenderTargetTexture);
+
+    private void DetachSessionLocked()
+    {
+        _gpuSlots.Clear();
+        ResetFreeKeys();
+        _attachedSession = null;
+        _attachedPages = null;
+        _attachedTextures = null;
+    }
+
     private void ReleaseSlotLocked(BakedEnvMap env)
     {
+        if (!_gpuSlots.ContainsKey(env)) return;
+        if (!IsAttachedSessionLiveLocked())
+        {
+            DetachSessionLocked();
+            return;
+        }
         if (!_gpuSlots.Remove(env, out var slot)) return;
         _freeKeyIndices.Push(slot.KeyIndex);
-        if (_attachedPages is not null)
-        {
-            _attachedPages.Remove(slot.Entry);
-            _attachedTextures?.Place(slot.Key, _attachedPages.White);
-        }
+        _attachedPages!.Remove(slot.Entry);
+        _attachedTextures?.Place(slot.Key, _attachedPages.White);
     }
 
     private void ReleaseUnusedSlotsLocked(HashSet<BakedEnvMap>? needed)
@@ -315,9 +342,16 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         {
             if (_gpuSlots.Count > 0)
             {
-                var keys = _gpuSlots.Keys.ToArray();
-                foreach (var env in keys)
-                    ReleaseSlotLocked(env);
+                if (IsAttachedSessionLiveLocked())
+                {
+                    var keys = _gpuSlots.Keys.ToArray();
+                    foreach (var env in keys)
+                        ReleaseSlotLocked(env);
+                }
+                else
+                {
+                    DetachSessionLocked();
+                }
             }
             _bakedByEntity.Clear();
             _attachedSession = null;

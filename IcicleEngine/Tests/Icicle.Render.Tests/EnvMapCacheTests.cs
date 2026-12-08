@@ -184,6 +184,8 @@ public sealed class EnvMapCacheTests
     {
         private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new();
         public bool FailWriteTexture { get; set; }
+        public bool FailCreateTexture { get; set; }
+        public void TriggerLost() => _lost.TrySetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Unknown, "Simulated device loss"));
         public string Label { get; set; } = string.Empty;
         public IReadOnlySet<string> Features { get; } = new HashSet<string>();
         public GpuLimits Limits { get; } = new();
@@ -200,7 +202,8 @@ public sealed class EnvMapCacheTests
             if (FailWriteTexture) throw new InvalidOperationException("Simulated WriteTexture failure.");
         }
         public Task OnSubmittedWorkDoneAsync() => Task.CompletedTask;
-        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => new StubTexture(descriptor);
+        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) =>
+            FailCreateTexture ? throw new InvalidOperationException("Simulated CreateTexture on dead device.") : new StubTexture(descriptor);
         public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => new StubSampler();
         public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => new StubBindGroupLayout();
         public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => throw new NotSupportedException();
@@ -286,5 +289,118 @@ public sealed class EnvMapCacheTests
         cache.Release();
         cache.Dispose();
         Assert.Equal(0, Linear256Used());
+    }
+
+    private static BakedEnvMap MakeQuickBakedEnvMap()
+    {
+        var levels = new byte[9][];
+        for (var mip = 0; mip < 9; mip++)
+        {
+            var dim = EnvMapCache.Size >> mip;
+            levels[mip] = new byte[dim * dim * 4];
+        }
+        return new BakedEnvMap
+        {
+            Size = EnvMapCache.Size,
+            MaxRange = EnvMapCache.RgbMMaxRange,
+            Levels = levels,
+            SkyAmbient = Vector3.One,
+            GroundAmbient = Vector3.One,
+            Sh9 = new Vector3[9],
+        };
+    }
+
+    private static ExtractedReflectionProbe MakeProbe(ulong entity, BakedEnvMap? assetEnv = null) => new(
+        Entity: entity,
+        WorldPosition: Vector3.Zero,
+        AxisX: Vector3.UnitX,
+        AxisY: Vector3.UnitY,
+        AxisZ: Vector3.UnitZ,
+        HalfExtents: new Vector3(4f, 4f, 4f),
+        BlendDistance: 0.5f,
+        BoxProjection: false,
+        Intensity: 1f,
+        Priority: 0,
+        CaptureOffset: Vector3.Zero,
+        EnvMapHandle: 0u,
+        AssetEnvMap: assetEnv);
+
+    [Fact]
+    public void ReflectionProbeRuntimeStore_DoesNotLeakKeyIndicesWhenPagesAddThrows()
+    {
+        using var device = new FaultingGpuDevice();
+        using var session = GpuSession.CreateBorrowed(device);
+        using var pages = new TexturePages(
+            session,
+            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1),
+            bindGroup: 1,
+            groups:
+            [
+                new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, Layers: DdgiBinding.MaxReflectionProbes, TextureUsage.Wrap),
+                new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 2048, Layers: 1, TextureUsage.Atlas),
+            ]);
+        using var textures = new TextureTable(pages.White);
+        using var store = new ReflectionProbeRuntimeStore();
+
+        var env = MakeQuickBakedEnvMap();
+        var probe = MakeProbe(1ul, env);
+
+        device.FailWriteTexture = true;
+        for (var i = 0; i < DdgiBinding.MaxReflectionProbes + 2; i++)
+            Assert.Throws<InvalidOperationException>(() => store.SyncAndPack([probe], session, pages, textures));
+
+        // After repeated upload failures, all 16 probe key slots must still be available.
+        device.FailWriteTexture = false;
+        var probes = new ExtractedReflectionProbe[DdgiBinding.MaxReflectionProbes];
+        for (var i = 0; i < probes.Length; i++)
+            probes[i] = MakeProbe((ulong)(i + 1), MakeQuickBakedEnvMap());
+
+        var (bytes, count) = store.SyncAndPack(probes, session, pages, textures);
+        Assert.NotNull(bytes);
+        Assert.Equal(DdgiBinding.MaxReflectionProbes, count);
+    }
+
+    [Fact]
+    public void ReflectionProbeRuntimeStore_ClearAndDisposeSkipDeadOrDisposedPagesWithoutCreatingWhitePlaceholder()
+    {
+        // Path A: TexturePages disposed before Clear() — must not touch disposed pages or lazily create pages.White.
+        {
+            using var device = new FaultingGpuDevice();
+            using var session = GpuSession.CreateBorrowed(device);
+            var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+            using var textures = new TextureTable();
+            using var store = new ReflectionProbeRuntimeStore();
+
+            var env = MakeQuickBakedEnvMap();
+            store.SetBaked(1ul, env);
+            var (_, count) = store.SyncAndPack([MakeProbe(1ul)], session, pages, textures);
+            Assert.Equal(1, count);
+
+            pages.Dispose();
+            device.FailCreateTexture = true;
+            device.FailWriteTexture = true;
+
+            Assert.Equal(1, store.Clear(1ul));
+        }
+
+        // Path B: GPU device lost before Dispose() — must detach cleanly without touching dead pages or pages.White.
+        {
+            using var device = new FaultingGpuDevice();
+            using var session = GpuSession.CreateBorrowed(device);
+            using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+            using var textures = new TextureTable();
+            using var store = new ReflectionProbeRuntimeStore();
+
+            var env = MakeQuickBakedEnvMap();
+            store.SetBaked(2ul, env);
+            var (_, count) = store.SyncAndPack([MakeProbe(2ul)], session, pages, textures);
+            Assert.Equal(1, count);
+
+            device.TriggerLost();
+            device.FailCreateTexture = true;
+            device.FailWriteTexture = true;
+
+            store.Dispose();
+        }
     }
 }

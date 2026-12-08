@@ -14,6 +14,8 @@ public static class ExrCodec
     private const uint Magic = 20000630u; // 0x76 0x2F 0x31 0x01 LE
     private const int MaxDimension = 16384;
     private const long MaxPixels = 64L * 1024L * 1024L;
+    private const int MaxChannels = 64;
+    private const long MaxBlockBytes = 64L * 1024L * 1024L;
     private const float MaxRadiance = 65504f;
 
     private const uint FlagTiled = 0x200u;
@@ -73,7 +75,7 @@ public static class ExrCodec
                 throw new InvalidDataException($"OpenEXR attribute \"{attrName}\" is truncated before size.");
             var attrSize = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(pos, 4));
             pos += 4;
-            if (attrSize < 0 || pos + attrSize > bytes.Length)
+            if (attrSize < 0 || attrSize > bytes.Length - pos)
                 throw new InvalidDataException($"OpenEXR attribute \"{attrName}\" ({attrSize} bytes) runs past the end of the file.");
 
             var attrData = bytes.Slice(pos, attrSize);
@@ -105,6 +107,8 @@ public static class ExrCodec
             throw new InvalidDataException("OpenEXR header is truncated before terminating null byte.");
         if (channels is null || channels.Count == 0)
             throw new InvalidDataException("OpenEXR header is missing channels attribute.");
+        if (channels.Count > MaxChannels)
+            throw new InvalidDataException($"OpenEXR channel count ({channels.Count}) exceeds maximum of {MaxChannels}.");
         if (compression is null)
             throw new InvalidDataException("OpenEXR header is missing compression attribute.");
         if (dataWindow is null)
@@ -125,14 +129,16 @@ public static class ExrCodec
         var height = (int)heightLong;
 
         // Resolve channel offsets within one scanline (chlist order).
-        var lineBytes = 0;
+        long lineBytesLong = 0;
         var resolvedChannels = new ChannelDef[channels.Count];
         int rIdx = -1, gIdx = -1, bIdx = -1, yIdx = -1;
         for (var i = 0; i < channels.Count; i++)
         {
             var ch = channels[i];
-            resolvedChannels[i] = ch with { ByteOffsetInLine = lineBytes };
-            lineBytes = checked(lineBytes + width * ch.BytesPerPixel);
+            if (lineBytesLong > MaxBlockBytes)
+                throw new InvalidDataException($"OpenEXR scanline size ({lineBytesLong} bytes) exceeds maximum of {MaxBlockBytes} bytes.");
+            resolvedChannels[i] = ch with { ByteOffsetInLine = (int)lineBytesLong };
+            lineBytesLong += (long)width * ch.BytesPerPixel;
             switch (ch.Name)
             {
                 case "R": rIdx = i; break;
@@ -161,9 +167,17 @@ public static class ExrCodec
         }
 
         var linesPerBlock = comp == CompZip ? 16 : 1;
+        long maxBlockBytesLong = (long)linesPerBlock * lineBytesLong;
+        if (lineBytesLong <= 0 || maxBlockBytesLong <= 0 || maxBlockBytesLong > MaxBlockBytes)
+            throw new InvalidDataException($"OpenEXR block size ({maxBlockBytesLong} bytes) exceeds maximum of {MaxBlockBytes} bytes.");
+        var lineBytes = (int)lineBytesLong;
+        var maxBlockBytes = (int)maxBlockBytesLong;
+
         var chunkCount = (height + linesPerBlock - 1) / linesPerBlock;
         if (pos + (long)chunkCount * 8L > bytes.Length)
             throw new InvalidDataException("OpenEXR scanline offset table is truncated.");
+        if (comp == CompNone && (long)height * lineBytesLong > bytes.Length)
+            throw new InvalidDataException("Uncompressed OpenEXR payload is smaller than declared scanline data.");
 
         var offsets = new ulong[chunkCount];
         for (var i = 0; i < chunkCount; i++)
@@ -172,7 +186,6 @@ public static class ExrCodec
         }
 
         var rgb = new float[checked(width * height * 3)];
-        var maxBlockBytes = checked(linesPerBlock * lineBytes);
         var unpackScratch = comp == CompNone ? [] : new byte[maxBlockBytes];
         var filterScratch = comp == CompNone ? [] : new byte[maxBlockBytes];
 
@@ -189,7 +202,7 @@ public static class ExrCodec
 
             if (yCoord < yMin || yCoord > yMax)
                 throw new InvalidDataException($"OpenEXR scanline block {c} has out-of-range y={yCoord}.");
-            if (packedSize < 0 || bPos + packedSize > bytes.Length)
+            if (packedSize < 0 || packedSize > bytes.Length - bPos)
                 throw new InvalidDataException($"OpenEXR scanline block {c} payload ({packedSize} bytes) runs past EOF.");
 
             var blockLines = Math.Min(linesPerBlock, yMax - yCoord + 1);
@@ -308,6 +321,8 @@ public static class ExrCodec
                 PixelFloat => 4,
                 _ => throw new InvalidDataException($"Unknown OpenEXR pixel type {pixelType} on channel \"{name}\"."),
             };
+            if (list.Count >= MaxChannels)
+                throw new InvalidDataException($"OpenEXR channel count exceeds maximum of {MaxChannels}.");
             list.Add(new ChannelDef(name, pixelType, bpp, 0));
         }
         throw new InvalidDataException("OpenEXR chlist attribute is missing terminating null byte.");

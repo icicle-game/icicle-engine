@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Text.Json;
 using Icicle.Gpu;
 
@@ -141,8 +142,11 @@ public static class BakedTextureCodec
         var width = root.GetProperty("width").GetInt32();
         var height = root.GetProperty("height").GetInt32();
         var levelCount = root.GetProperty("levelCount").GetInt32();
-        if (width <= 0 || height <= 0 || levelCount < 0)
+        if (width <= 0 || height <= 0)
             throw new InvalidDataException($"BakedTexture has invalid dimensions {width}x{height} with {levelCount} levels.");
+        var maxLevels = BitOperations.Log2((uint)Math.Max(width, height)) + 1;
+        if (levelCount <= 0 || levelCount > maxLevels)
+            throw new InvalidDataException($"BakedTexture has invalid levelCount {levelCount} for {width}x{height} (expected 1..{maxLevels}).");
         var colorSpace = ParseColorSpace(root.GetProperty("colorSpace").GetString()!);
         var format = GpuTextureFormat.Undefined;
         if (root.TryGetProperty("format", out var fmtEl) && fmtEl.ValueKind == JsonValueKind.String)

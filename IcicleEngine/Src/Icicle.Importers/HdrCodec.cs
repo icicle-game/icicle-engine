@@ -96,6 +96,11 @@ public static class HdrCodec
         var resLine = ReadHeaderLine(bytes, ref pos);
         var (width, height, flipY, flipX) = ParseResolution(resLine);
 
+        // Minimum possible encoded bytes per scanline across uncompressed, adaptive RLE, and legacy RLE.
+        long minScanlineBytes = width == 1 ? 4L : (width <= 256 ? 8L : 12L);
+        if ((long)height * minScanlineBytes > bytes.Length - pos)
+            throw new InvalidDataException("Radiance HDR payload is truncated before declared scanline data.");
+
         var rgb = new float[checked(width * height * 3)];
         var scanline = new byte[checked(width * 4)];
         var scaleR = (float)(1.0 / (exposure * corrR));
@@ -200,14 +205,14 @@ public static class HdrCodec
             byte r = bytes[pos++], g = bytes[pos++], b = bytes[pos++], e = bytes[pos++];
             if (r == 1 && g == 1 && b == 1)
             {
-                if (px == 0 || rshift > 24)
+                if (px == 0 || rshift > 16)
                     throw new InvalidDataException("Radiance HDR legacy RLE marker is invalid.");
-                var count = e << rshift;
-                if (px + count > width)
+                long count = (long)e << rshift;
+                if (count <= 0 || px + count > width)
                     throw new InvalidDataException("Radiance HDR legacy RLE run overruns scanline.");
                 var prev = (px - 1) * 4;
                 byte pr = dst[prev], pg = dst[prev + 1], pb = dst[prev + 2], pe = dst[prev + 3];
-                for (var k = 0; k < count; k++)
+                for (long k = 0; k < count; k++)
                 {
                     var o = (px++) * 4;
                     dst[o] = pr; dst[o + 1] = pg; dst[o + 2] = pb; dst[o + 3] = pe;

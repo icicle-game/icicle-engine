@@ -1487,15 +1487,9 @@ public static class BlockTextureCodec
         {
             1 => 0,
             2 => isTrit ? (((q >> 1) & 1) * 0x45) : (((q >> 1) & 1) * 0x42),
-            3 => (((q >> 1) & 3) * 0x11) | (((q >> 2) & 1) << 6), // exact only for trit+3: b2 b1 0 0 0 b2 b1 -> simplified below
+            3 when isTrit => ((q >> 1) & 3) * 0x21,
             _ => 0,
         };
-        if (bits == 3 && isTrit)
-        {
-            var b1 = (q >> 1) & 1;
-            var b2 = (q >> 2) & 1;
-            b = (b2 << 6) | (b1 << 5) | (b2 << 1) | b1;
-        }
         var t = (d * c + b) ^ a;
         return (a & 0x20) | (t >> 2);
     }

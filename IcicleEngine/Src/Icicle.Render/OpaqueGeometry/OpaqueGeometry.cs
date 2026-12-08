@@ -150,6 +150,7 @@ public sealed class OpaqueGeometry : IDisposable
     private readonly List<(int Slot, int Bucket)> _transparentSlots = [];
     private readonly List<SortedTransparent> _sortedTransparent = [];
     private readonly List<TransparentRun> _transparentRuns = [];
+    private readonly List<uint> _transparentEntries = [];
     private readonly List<ShadowCandidate> _shadowCandidates = [];
     private readonly List<ShadowCandidate> _casterCandidates = [];
     private readonly List<ShadowCandidate> _tileSurviving = [];
@@ -1307,9 +1308,8 @@ public sealed class OpaqueGeometry : IDisposable
         var withReactive = reactiveMask is not null;
         var specs = Materials.DrawBucketSpecs;
 
-        var entries = new uint[checked((int)totalClusters * 2)];
+        _transparentEntries.Clear();
         _transparentRuns.Clear();
-        var cursor = 0u;
         for (var i = 0; i < _sortedTransparent.Count; i++)
         {
             var item = _sortedTransparent[i];
@@ -1317,13 +1317,11 @@ public sealed class OpaqueGeometry : IDisposable
             var pipe = PipelineOf(spec, withReactive);
             if (pipe is null) continue;
 
-            var firstEntry = cursor;
+            var firstEntry = (uint)(_transparentEntries.Count / 2);
             for (var c = 0u; c < item.ClusterCount; c++)
             {
-                var o = (int)cursor * 2;
-                entries[o] = (uint)item.Slot;
-                entries[o + 1] = item.FirstCluster + c;
-                cursor++;
+                _transparentEntries.Add((uint)item.Slot);
+                _transparentEntries.Add(item.FirstCluster + c);
             }
 
             if (_transparentRuns.Count > 0 && ReferenceEquals(_transparentRuns[^1].Pipe, pipe))
@@ -1336,7 +1334,7 @@ public sealed class OpaqueGeometry : IDisposable
                 _transparentRuns.Add(new TransparentRun(pipe, spec.Key, firstEntry, item.ClusterCount));
             }
         }
-        if (cursor == 0u || _transparentRuns.Count == 0) return;
+        if (_transparentEntries.Count == 0 || _transparentRuns.Count == 0) return;
 
         var runs = _transparentRuns.ToArray();
         var passName = ShortPassName(_path.Features.Transparent);
@@ -1344,7 +1342,7 @@ public sealed class OpaqueGeometry : IDisposable
         var geomBuf = graph.Published<GraphBuffer>(PublishedResources.GeometryPool);
         var instBuf = graph.Published<GraphBuffer>(PublishedResources.InstancePool);
         var matBuf = graph.Published<GraphBuffer>(PublishedResources.Materials);
-        var transVisBuf = graph.UploadBuffer("icicle.transparentVisible", entries.AsSpan(0, (int)cursor * 2));
+        var transVisBuf = graph.UploadBuffer<uint>("icicle.transparentVisible", CollectionsMarshal.AsSpan(_transparentEntries));
         GraphBuffer? zeroBuf = _zeroBucket is not null ? graph.ImportBuffer($"{passName}.zeroBucket", _zeroBucket) : null;
         var shading = ShadingOf(graph, context, TransparentPass);
 

@@ -520,6 +520,10 @@ public sealed class HdriAndReflectionProbeGpuTests
     private sealed class LoseableDevice(IGpuDevice inner) : IGpuDevice, IGpuUnwrappable
     {
         private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _createdViews;
+        private int _disposedViews;
+        public int CreatedViews => Volatile.Read(ref _createdViews);
+        public int ActiveViews => Volatile.Read(ref _createdViews) - Volatile.Read(ref _disposedViews);
         public void TriggerLost() => _lost.TrySetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Unknown, "Simulated device loss"));
         public object Inner => inner;
         public string Label { get => inner.Label; set => inner.Label = value; }
@@ -530,7 +534,7 @@ public sealed class HdriAndReflectionProbeGpuTests
         public Task<GpuDeviceLostInfo> Lost => _lost.Task;
         public event Action<GpuError>? UncapturedError { add => inner.UncapturedError += value; remove => inner.UncapturedError -= value; }
         public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => inner.CreateBuffer(descriptor);
-        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => inner.CreateTexture(descriptor);
+        public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => new TrackedViewTexture(inner.CreateTexture(descriptor), this);
         public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => inner.CreateSampler(descriptor);
         public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => inner.CreateBindGroupLayout(descriptor);
         public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => inner.CreatePipelineLayout(descriptor);
@@ -547,6 +551,40 @@ public sealed class HdriAndReflectionProbeGpuTests
         public Task<GpuError?> PopErrorScopeAsync() => inner.PopErrorScopeAsync();
         public void Destroy() => inner.Destroy();
         public void Dispose() { }
+
+        private sealed class TrackedViewTexture(IGpuTexture innerTex, LoseableDevice owner) : IGpuTexture, IGpuUnwrappable
+        {
+            public object Inner => innerTex;
+            public string Label { get => innerTex.Label; set => innerTex.Label = value; }
+            public uint Width => innerTex.Width;
+            public uint Height => innerTex.Height;
+            public uint DepthOrArrayLayers => innerTex.DepthOrArrayLayers;
+            public uint MipLevelCount => innerTex.MipLevelCount;
+            public uint SampleCount => innerTex.SampleCount;
+            public GpuTextureDimension Dimension => innerTex.Dimension;
+            public GpuTextureFormat Format => innerTex.Format;
+            public GpuTextureUsage Usage => innerTex.Usage;
+            public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null)
+            {
+                Interlocked.Increment(ref owner._createdViews);
+                return new TrackedView(innerTex.CreateView(descriptor), owner);
+            }
+            public void Destroy() => innerTex.Destroy();
+            public void Dispose() => innerTex.Dispose();
+        }
+
+        private sealed class TrackedView(IGpuTextureView innerView, LoseableDevice owner) : IGpuTextureView, IGpuUnwrappable
+        {
+            private int _disposed;
+            public object Inner => innerView;
+            public string Label { get => innerView.Label; set => innerView.Label = value; }
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                    Interlocked.Increment(ref owner._disposedViews);
+                innerView.Dispose();
+            }
+        }
     }
 
     private sealed class LoseableGpuHost(IGpu gpu) : IRenderHost, IDisposable
@@ -696,6 +734,100 @@ public sealed class HdriAndReflectionProbeGpuTests
 
             var used256 = rebuilt.Pages.Stats().Single(s => s.Key == "wrap/rgba8unorm/256").Layers.Used;
             Assert.True(used256 >= 0, $"wrap/rgba8unorm/256 used layer count must never go negative (double-free), got {used256}");
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task SkyFeatureHdri_DisposesTransientDepthTextureViewEveryFrame()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            var renderer = Renderer.Of(app);
+            var env = BuildCompassEnvMap();
+            var frameInputs = new StaticFrameInputs
+            {
+                Lighting = Lighting.Default,
+                Sky = new SkySettings
+                {
+                    Mode = SkyMode.Hdri,
+                    EnvMap = 1u,
+                    ResolvedEnvMap = env,
+                    AmbientIntensity = 1f,
+                },
+            };
+
+            var producer = new DelegateViewFeature(
+                "test.skyProducer",
+                before: [Icicle.Render.Features.SkyFeature.FeatureId],
+                publishes: [PublishedResources.SceneColor, PublishedResources.SceneDepth],
+                setup: static (g, v) =>
+                {
+                    var depth = g.CreateTexture(PublishedResources.SceneDepth, new GraphTextureDescriptor
+                    {
+                        Format = GpuTextureFormat.Depth32Float,
+                        ClearDepth = 0f,
+                    });
+                    g.RasterPass("clear_depth", new RasterPassDeclaration { Depth = depth }, static (_, _) => { });
+                    g.Publish(PublishedResources.SceneColor, v.Target);
+                    g.Publish(PublishedResources.SceneDepth, depth);
+                });
+
+            var skyFeature = Icicle.Render.Features.SkyFeature.Create(renderer.Session, frameInputs, () => renderer);
+            using var graph = new RenderGraph(renderer.Session, new RenderGraphOptions
+            {
+                Features = [producer, skyFeature],
+            });
+            using var target = renderer.Session.CreateTexture(new GpuTextureDescriptor
+            {
+                Label = "sky.hdri.target",
+                Size = new GpuExtent3D(32, 32, 1),
+                Format = GpuTextureFormat.Rgba16Float,
+                Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+            });
+
+            var path = new RenderPath("test.hdriSky", ["test.skyProducer", Icicle.Render.Features.SkyFeature.FeatureId]);
+            var proj = CameraComponents.ProjectionMatrix(
+                new ProjectionData { Kind = "perspective", FovY = MathF.PI / 3f, Near = 0.1f, Far = 50f },
+                32,
+                32);
+            var cameraView = new CameraView
+            {
+                Id = "main",
+                Camera = Entity.None,
+                Path = path,
+                Target = target,
+                Viewport = (0, 0, 32, 32),
+                Projection = proj,
+                Transform = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 3],
+                ClearColor = [0, 0, 0, 1],
+            };
+            var view = cameraView.ToRenderView(new GpuColor(0, 0, 0, 1));
+
+            // Warm up async pipeline compilation, then wait for pipeline readiness.
+            graph.Render([view]);
+            await CallRpcAsync(app, "render.ready");
+            graph.Render([view]);
+
+            var dev = host.CurrentDevice!;
+            var createdBefore = dev.CreatedViews;
+            var activeBefore = dev.ActiveViews;
+
+            for (var i = 0; i < 4; i++)
+                graph.Render([view]);
+
+            Assert.True(dev.CreatedViews >= createdBefore + 4, "Expected HDRI sky pass to create a depth view each frame.");
+            Assert.Equal(activeBefore, dev.ActiveViews);
             AssertNoFailedPipelines(app);
         }
         finally

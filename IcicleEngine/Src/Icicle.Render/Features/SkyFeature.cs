@@ -340,7 +340,7 @@ fn sky_oct_encode(n: vec3f) -> vec2f {
                                 Entries =
                                 [
                                     GpuBindGroupEntry.FromBuffer(0, r.Buffer(uniforms)),
-                                    GpuBindGroupEntry.FromTextureView(1, r.Texture(depthTex).CreateView()),
+                                    GpuBindGroupEntry.FromTextureView(1, r.TrackTransient(r.Texture(depthTex).CreateView())),
                                 ],
                             })));
                             pass.SetBindGroup(1, pages.GetBindGroup(r.Buffer(tableBuf)));

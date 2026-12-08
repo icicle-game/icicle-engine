@@ -446,4 +446,144 @@ public sealed class EnvMapImporterTests
         Assert.True(Vector3.Distance(hdrEnv.GroundAmbient, exrEnv.GroundAmbient) < 0.05f,
             $"HDR ({hdrEnv.GroundAmbient}) and EXR ({exrEnv.GroundAmbient}) GroundAmbient should match");
     }
+
+    [Fact]
+    public void ExrCodec_RejectsChannelBombsOverflowSizesAndTruncatedUncompressedBeforeAllocation()
+    {
+        // 1) 1000-channel EXR bomb must fail closed with InvalidDataException.
+        var manyChannels = new (string Name, Func<int, int, float> Eval)[1000];
+        manyChannels[0] = ("R", (_, _) => 1f);
+        manyChannels[1] = ("G", (_, _) => 1f);
+        manyChannels[2] = ("B", (_, _) => 1f);
+        for (var i = 3; i < manyChannels.Length; i++)
+            manyChannels[i] = ($"C{i:D4}", (_, _) => 0f);
+        var bombExr = BuildExr(2, 2, 0, 1, manyChannels);
+        Assert.Throws<InvalidDataException>(() => ExrCodec.Decode(bombExr));
+
+        // 2) attrSize = int.MaxValue must throw InvalidDataException (not ArgumentOutOfRangeException from signed int overflow).
+        using (var ms = new MemoryStream())
+        {
+            Span<byte> b4 = stackalloc byte[4];
+            BinaryPrimitives.WriteUInt32LittleEndian(b4, 20000630u); ms.Write(b4);
+            BinaryPrimitives.WriteUInt32LittleEndian(b4, 2u); ms.Write(b4);
+            ms.Write(Encoding.ASCII.GetBytes("bad\0"));
+            ms.Write(Encoding.ASCII.GetBytes("raw\0"));
+            BinaryPrimitives.WriteInt32LittleEndian(b4, int.MaxValue); ms.Write(b4);
+            ms.WriteByte(0);
+            var badAttr = ms.ToArray();
+            Assert.Throws<InvalidDataException>(() => ExrCodec.Decode(badAttr));
+        }
+
+        // 3) packedSize = int.MaxValue in scanline block must throw InvalidDataException (not ArgumentOutOfRangeException).
+        var valid = BuildExr(4, 2, 0, 1, [("R", (_, _) => 1f), ("G", (_, _) => 1f), ("B", (_, _) => 1f)]);
+        var badPacked = (byte[])valid.Clone();
+        // Locate first scanline block from the offset table right after header null terminator.
+        var p = 8;
+        while (badPacked[p] != 0)
+        {
+            while (badPacked[p++] != 0) { }
+            while (badPacked[p++] != 0) { }
+            var sz = BinaryPrimitives.ReadInt32LittleEndian(badPacked.AsSpan(p, 4));
+            p += 4 + sz;
+        }
+        p++; // skip header null terminator
+        var firstOff = (int)BinaryPrimitives.ReadUInt64LittleEndian(badPacked.AsSpan(p, 8));
+        BinaryPrimitives.WriteInt32LittleEndian(badPacked.AsSpan(firstOff + 4, 4), int.MaxValue);
+        Assert.Throws<InvalidDataException>(() => ExrCodec.Decode(badPacked));
+
+        // 4) Uncompressed EXR claiming 4096x4096 in a tiny buffer must reject BEFORE allocating a 192MB rgb buffer.
+        using (var ms = new MemoryStream())
+        {
+            void WriteI32(int v) { Span<byte> b = stackalloc byte[4]; BinaryPrimitives.WriteInt32LittleEndian(b, v); ms.Write(b); }
+            void WriteU32(uint v) { Span<byte> b = stackalloc byte[4]; BinaryPrimitives.WriteUInt32LittleEndian(b, v); ms.Write(b); }
+            void WriteCStr(string s) { ms.Write(Encoding.ASCII.GetBytes(s)); ms.WriteByte(0); }
+            WriteU32(20000630u);
+            WriteU32(2u);
+            WriteCStr("channels"); WriteCStr("chlist");
+            using var chMs = new MemoryStream();
+            Span<byte> meta = stackalloc byte[16];
+            foreach (var name in new[] { "B", "G", "R" })
+            {
+                chMs.Write(Encoding.ASCII.GetBytes(name)); chMs.WriteByte(0);
+                meta.Clear();
+                BinaryPrimitives.WriteInt32LittleEndian(meta.Slice(0, 4), 1);
+                BinaryPrimitives.WriteInt32LittleEndian(meta.Slice(8, 4), 1);
+                BinaryPrimitives.WriteInt32LittleEndian(meta.Slice(12, 4), 1);
+                chMs.Write(meta);
+            }
+            chMs.WriteByte(0);
+            var chBytes = chMs.ToArray();
+            WriteI32(chBytes.Length); ms.Write(chBytes);
+            WriteCStr("compression"); WriteCStr("compression"); WriteI32(1); ms.WriteByte(0);
+            WriteCStr("dataWindow"); WriteCStr("box2i"); WriteI32(16);
+            WriteI32(0); WriteI32(0); WriteI32(4095); WriteI32(4095);
+            ms.WriteByte(0);
+            // Provide a valid-length offset table (4096 * 8 = 32768 bytes) but no pixel payloads.
+            ms.Write(new byte[4096 * 8]);
+            var tinyUncomp = ms.ToArray();
+
+            var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            Assert.Throws<InvalidDataException>(() => ExrCodec.Decode(tinyUncomp));
+            var allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+            Assert.True(allocDelta < 1024 * 1024, $"Expected CompNone rejection before rgb allocation, allocated {allocDelta} bytes.");
+        }
+    }
+
+    [Fact]
+    public void HdrCodec_RejectsLegacyRleShiftOverflowAndTruncatedLargeHeaderBeforeAllocation()
+    {
+        // 1) Legacy RLE 4th consecutive marker (rshift = 24) with e = 128 overflows signed int if shifted as 32-bit int.
+        using (var ms = new MemoryStream())
+        {
+            ms.Write(Encoding.ASCII.GetBytes("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 4\n"));
+            ms.Write([128, 128, 128, 129]); // px 0 -> 1
+            ms.Write([1, 1, 1, 1]);         // rshift=0: +1 (px -> 2)
+            ms.Write([1, 1, 1, 0]);         // rshift=8: +0
+            ms.Write([1, 1, 1, 0]);         // rshift=16: +0
+            ms.Write([1, 1, 1, 128]);       // rshift=24: 128 << 24 overflows int32 negative!
+            ms.Write([128, 128, 128, 129]); // px 2 -> 3
+            ms.Write([128, 128, 128, 129]); // px 3 -> 4
+            var badRle = ms.ToArray();
+            Assert.Throws<InvalidDataException>(() => HdrCodec.Decode(badRle));
+        }
+
+        // 2) Tiny HDR claiming 16384x4096 (64M pixels -> 768 MB rgb) must reject before allocating rgb.
+        var tinyBomb = Encoding.ASCII.GetBytes("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 16384 +X 4096\n12345678");
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<InvalidDataException>(() => HdrCodec.Decode(tinyBomb));
+        var allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+        Assert.True(allocDelta < 1024 * 1024, $"Expected HDR size pre-check before rgb allocation, allocated {allocDelta} bytes.");
+    }
+
+    [Fact]
+    public async Task EnvMapImporter_ClampsExtremeExposureSoBakedRadianceStaysFiniteAndNonZero()
+    {
+        var hdrBytes = BuildHdr(16, 8, (_, _) => (0.5f, 0.5f, 0.5f));
+        var source = new MemoryAssetSource("test", new Dictionary<string, byte[]>
+        {
+            ["sky.hdr"] = hdrBytes,
+            ["sky.hdr.import"] = Encoding.UTF8.GetBytes("exposure = 200.0\nmaxLuminance = 32.0\n"),
+        });
+
+        var permissive = new ImporterDefinition(
+            EnvMapImporter.Id,
+            EnvMapImporter.Version,
+            [".hdr"],
+            ["icicle.envMap"],
+            EnvMapImporter.Definition.ImportAsync,
+            settingsSchema: new System.Text.Json.Nodes.JsonObject { ["type"] = "object" },
+            defaults: new System.Text.Json.Nodes.JsonObject());
+
+        var result = await ImportPipeline.ImportAssetAsync(
+            permissive,
+            "sky.hdr",
+            p => source.ReadAsync(p));
+        var baked = BakedEnvMapCodec.Decode(result.Assets[""]);
+
+        Assert.True(float.IsFinite(baked.SkyAmbient.X) && baked.SkyAmbient.X > 10f,
+            $"Expected clamped high exposure to saturate cleanly (not overflow to Infinity->0), got SkyAmbient={baked.SkyAmbient}");
+        Assert.True(float.IsFinite(baked.GroundAmbient.X) && baked.GroundAmbient.X > 10f,
+            $"Expected finite bright GroundAmbient, got {baked.GroundAmbient}");
+        Assert.All(baked.Sh9, c => Assert.True(float.IsFinite(c.X) && float.IsFinite(c.Y) && float.IsFinite(c.Z)));
+    }
 }

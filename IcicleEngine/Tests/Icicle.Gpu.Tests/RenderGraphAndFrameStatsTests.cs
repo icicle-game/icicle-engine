@@ -619,4 +619,63 @@ public sealed class RenderGraphAndFrameStatsTests
         var layer1aAfter = snap2.Passes.Single(p => p.Id == "v/layer1a").Accesses.Single(a => a.Usage == "attachment");
         Assert.Equal(GpuLoadOp.Load, layer1aAfter.Load);
     }
+
+    [Fact]
+    public void ReadOnlyDepthSamplingBetweenLayerPassesDoesNotSuppressFirstLayerClear()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new(8, 8),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        var feature = new ViewFeatureStub("shadow", (g, v) =>
+        {
+            var depthArray = g.CreateTexture("shadowMap", new GraphTextureDescriptor
+            {
+                Format = GpuTextureFormat.Depth32Float,
+                Size = [16u, 16u, 2u],
+                ClearDepth = 0f,
+            });
+            var mid = g.CreateTexture("mid", new GraphTextureDescriptor
+            {
+                Format = GpuTextureFormat.Rgba8Unorm,
+                Size = [8u, 8u],
+            });
+            g.RasterPass("layer0", new RasterPassDeclaration { Depth = depthArray, DepthArrayLayer = 0u }, (p, _) => p.Draw(3));
+            g.RasterPass("sampleBetween", new RasterPassDeclaration
+            {
+                Color = [mid],
+                Reads = [GraphAccess.Read(depthArray, GraphTextureUsage.Sampled)],
+            }, (p, _) => p.Draw(3));
+            g.RasterPass("layer1", new RasterPassDeclaration { Depth = depthArray, DepthArrayLayer = 1u }, (p, _) => p.Draw(3));
+            g.RasterPass("consume", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads =
+                [
+                    GraphAccess.Read(mid, GraphTextureUsage.Sampled),
+                    GraphAccess.Read(depthArray, GraphTextureUsage.Sampled),
+                ],
+            }, (p, _) => p.Draw(3));
+        });
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        graph.Render([new RenderView("v", new RenderPath("p", ["shadow"]), target)]);
+        var snap = graph.Snapshot();
+
+        var layer0Pass = snap.Passes.Single(p => p.Id == "v/layer0");
+        var samplePass = snap.Passes.Single(p => p.Id == "v/sampleBetween");
+        var layer1Pass = snap.Passes.Single(p => p.Id == "v/layer1");
+        Assert.Null(layer0Pass.Culled);
+        Assert.Null(samplePass.Culled);
+        Assert.Null(layer1Pass.Culled);
+
+        Assert.Equal(GpuLoadOp.Clear, layer0Pass.Accesses.Single(a => a.Usage == "attachment").Load);
+        Assert.Equal(GpuLoadOp.Clear, layer1Pass.Accesses.Single(a => a.Usage == "attachment").Load);
+    }
 }

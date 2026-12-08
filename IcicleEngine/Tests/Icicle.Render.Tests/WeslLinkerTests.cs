@@ -1228,4 +1228,31 @@ public sealed class WeslLinkerGpuTests
         Assert.Same(Icicle.Render.OpaqueGeometry.DrawShaders.BuildLibrary([]), Icicle.Render.OpaqueGeometry.DrawShaders.BuildLibrary([]));
         Assert.Same(Icicle.Render.VisibilityBuffer.VisibilityBufferRenderer.BuildLibrary([]), Icicle.Render.VisibilityBuffer.VisibilityBufferRenderer.BuildLibrary([]));
     }
+
+    [Fact]
+    public void ShadowEntryLinksVirtualGeometryPageResidencyGuard()
+    {
+        var model = Icicle.Render.Materials.BuiltInShadingModels.PositionOnly;
+        var libs = new ShaderLibraries();
+        libs.Add(Icicle.Render.Materials.BuiltInShadingModels.IcicleLibrary);
+        libs.Add(Icicle.Render.Pools.GeometryPool.Library);
+        libs.Add(Icicle.Render.OpaqueGeometry.ViewUniform.Library);
+        libs.Add(Icicle.Render.Pools.InstancePool.Library);
+        libs.Add(Icicle.Render.Materials.MaterialTable.Library);
+        libs.Add(Icicle.Render.OpaqueGeometry.DrawShaders.BuildLibrary([model]));
+        libs.Add(model.ParamsLibrary);
+        libs.Add(model.Shader.Library);
+
+        var linked = libs.Link(
+            $"icicle_draw::shadow::{Icicle.Render.Materials.MaterialSchema.SnakeCase(model.Id)}",
+            CapabilityTier.T1,
+            new HashSet<string>(StringComparer.Ordinal),
+            new Dictionary<string, bool>(StringComparer.Ordinal) { ["icicle_alpha_mask"] = false },
+            Icicle.Render.OpaqueGeometry.DrawShaders.DrawConstants,
+            entryPoints: ["vs"]);
+
+        Assert.Contains("page_is_resident", linked.Code, StringComparison.Ordinal);
+        Assert.Contains("no_page_base", linked.Code, StringComparison.Ordinal);
+        Assert.Contains("instance_deformed", linked.Code, StringComparison.Ordinal);
+    }
 }

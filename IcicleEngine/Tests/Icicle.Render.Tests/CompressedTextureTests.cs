@@ -486,6 +486,33 @@ public sealed class CompressedTextureTests
     }
 
     [Fact]
+    public void BakedTextureCodec_RejectsZeroAndExcessLevelCountsBeforeAllocating()
+    {
+        static byte[] BuildRawBaked(int width, int height, int levelCount)
+        {
+            var json = $$"""
+                {"colorSpace":"srgb","usage":"wrap","sampler":"linear-repeat","sourceSize":[{{width}},{{height}}],"pixelsPerUnit":100,"anchor":[0.5,0.5],"width":{{width}},"height":{{height}},"levelCount":{{levelCount}}}
+                """;
+            var hdr = System.Text.Encoding.UTF8.GetBytes(json);
+            var start = (4 + hdr.Length + 3) & ~3;
+            var buf = new byte[start + 256];
+            BinaryPrimitives.WriteUInt32LittleEndian(buf, (uint)hdr.Length);
+            hdr.CopyTo(buf, 4);
+            return buf;
+        }
+
+        // Huge levelCount must fail closed with InvalidDataException before allocating new byte[levelCount][].
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<InvalidDataException>(() => BakedTextureCodec.Decode(BuildRawBaked(4, 4, 1_000_000_000)));
+        var allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+        Assert.True(allocDelta < 1024 * 1024, $"Expected rejection before level array allocation, allocated {allocDelta} bytes.");
+
+        // Zero levels and levels exceeding log2(max(w,h))+1 must both fail closed.
+        Assert.Throws<InvalidDataException>(() => BakedTextureCodec.Decode(BuildRawBaked(4, 4, 0)));
+        Assert.Throws<InvalidDataException>(() => BakedTextureCodec.Decode(BuildRawBaked(4, 4, 4)));
+    }
+
+    [Fact]
     public async Task TextureThumbnailerAndLightmapBakerReadCompressedBakedTextures()
     {
         var rgbaTex = MakeFullMipRgbaTexture(16, TextureColorSpace.Srgb, 210, 60, 40, 255);
