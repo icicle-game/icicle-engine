@@ -226,8 +226,9 @@ fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample 
     let n_len_sq = dot(normal, normal);
     let n = select(dir, normal * inverseSqrt(max(n_len_sq, 1e-12)), n_len_sq > 1e-12);
     let bias_dir = select(dir, n, dot(n, dir) > 0.0);
-    let texel_scale = select(2.0 * local_shadows.info.w, gl.spot_outer.w, gl.spot_outer.w > 0.0);
-    let world_bias = max(gl.spot_outer.z, 1.5 * dist * texel_scale);
+    let base_span = select(2.0, gl.spot_outer.w, gl.spot_outer.w > 0.0);
+    let span_scale = select(base_span, base_span * (1.0 + 2.0 * local_shadows.info.w), kind == light_point);
+    let world_bias = max(gl.spot_outer.z, 1.5 * dist * span_scale * local_shadows.info.w);
     let biased_pos = world_pos + bias_dir * world_bias;
     var tile_idx = shadow_slot - 1u;
     if (kind == light_point) {

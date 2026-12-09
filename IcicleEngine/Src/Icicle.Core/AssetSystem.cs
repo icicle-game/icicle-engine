@@ -1528,6 +1528,16 @@ public sealed partial class AssetStore : IDisposable
         }
     }
 
+    /// <summary>True while any asynchronous load/import/decode is in flight or any completed load/release awaits <see cref="ApplyPending"/>.</summary>
+    public bool HasPendingWork
+    {
+        get
+        {
+            lock (_gate)
+                return _inflight.Count > 0 || _commitQueue.Count > 0;
+        }
+    }
+
     /// <summary>Waits until every in-flight load/import/decode (including transitive dependencies) has completed.</summary>
     public async Task SettledAsync(CancellationToken cancellationToken = default)
     {

@@ -18,14 +18,13 @@ public readonly record struct PackedLight(
     float CosOuter,
     uint ShadowSlot = 0u,
     float ShadowBias = 0f,
-    float ShadowTexelPerMeter = 0f);
+    float ShadowSpanScale = 0f);
 
 /// <summary>Light, sky, and post-processing ECS components plus deterministic extraction with <see cref="VolumeMath"/> blending.</summary>
 public static class LightingComponents
 {
     public const int MaxDynamicLights = 256;
     public const int MaxLocalShadowTiles = 64;
-    public const int DefaultShadowMapSize = 2048;
     public const uint KindDirectional = 0u;
     public const uint KindPoint = 1u;
     public const uint KindSpot = 2u;
@@ -321,22 +320,21 @@ public static class LightingComponents
             f32[b + 12] = l.CosOuter;
             f32[b + 13] = BitConverter.UInt32BitsToSingle(l.ShadowSlot);
             f32[b + 14] = l.ShadowSlot != 0u ? l.ShadowBias : 0f;
-            f32[b + 15] = l.ShadowSlot != 0u ? l.ShadowTexelPerMeter : 0f;
+            f32[b + 15] = l.ShadowSlot != 0u ? l.ShadowSpanScale : 0f;
         }
         return bytes;
     }
 
-    /// <summary>Returns the world-space shadow texel size per meter of light distance for a SpotLight or PointLight tile.</summary>
-    public static float LocalShadowTexelPerMeter(uint kind, float outerAngle, int tilePx)
+    /// <summary>Returns the dimensionless frustum span factor (world width per meter of depth) for a SpotLight or PointLight shadow tile.</summary>
+    public static float LocalShadowFrustumSpanScale(uint kind, float outerAngle)
     {
-        var px = Math.Max(4, tilePx);
         if (kind == KindSpot)
         {
             var fovY = Math.Clamp(2.0 * outerAngle, 0.02, Math.PI - 0.02);
-            return (float)(2.0 * Math.Tan(fovY * 0.5) / px);
+            return (float)(2.0 * Math.Tan(fovY * 0.5));
         }
         if (kind == KindPoint)
-            return (float)(2.0 * (1.0 + 2.0 / px) / px);
+            return 2.0f;
         return 0f;
     }
 
@@ -832,17 +830,7 @@ public static class LightingComponents
                 f32[b + 12] = l.CosOuter;
                 f32[b + 13] = BitConverter.UInt32BitsToSingle(shadowSlot);
                 f32[b + 14] = shadowBias;
-            }
-            if (nextTile > 0)
-            {
-                var gridDim = AdaptiveLocalShadowGrid(nextTile);
-                var tilePx = Math.Max(1, DefaultShadowMapSize / gridDim);
-                for (var i = 0; i < count; i++)
-                {
-                    var b = i * 16;
-                    if (BitConverter.SingleToUInt32Bits(f32[b + 13]) == 0u) continue;
-                    f32[b + 15] = LocalShadowTexelPerMeter(dyn[i].Light.Kind, dyn[i].OuterAngle, tilePx);
-                }
+                f32[b + 15] = shadowSlot != 0u ? LocalShadowFrustumSpanScale(l.Kind, entry.OuterAngle) : 0f;
             }
             lightBuf = previous is not null && span.SequenceEqual(previous.Lights)
                 ? previous.Lights

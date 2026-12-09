@@ -218,6 +218,8 @@ public sealed record RenderFrameOptions
     public FrameStatsCollector? Stats { get; init; }
     public int? Step { get; init; }
     public bool Advances { get; init; } = true;
+    /// <summary>When true, keeps unused pooled transients alive across interleaved offscreen renders (e.g. probe captures).</summary>
+    public bool RetainPool { get; init; }
 }
 
 public sealed record SnapshotAccess(
@@ -585,6 +587,7 @@ public sealed class RenderGraph : IDisposable
     public void Render(IReadOnlyList<RenderView> views, RenderFrameOptions? options = null)
     {
         var advances = options?.Advances ?? true;
+        var retainPool = options?.RetainPool ?? false;
         if (advances)
         {
             foreach (var pair in _histories.Values)
@@ -608,7 +611,7 @@ public sealed class RenderGraph : IDisposable
         }
 
         _lastCompiled = _cachedCompiled;
-        Execute(frame, _cachedCompiled, advances, options);
+        Execute(frame, _cachedCompiled, advances, retainPool, options);
         _lastPassCount = frame.Passes.Count;
     }
 
@@ -1234,7 +1237,7 @@ public sealed class RenderGraph : IDisposable
         return pair.Objects[h.Previous ? pair.Flip : 1 - pair.Flip];
     }
 
-    private void Execute(FrameData frame, Compiled compiled, bool advances, RenderFrameOptions? timing)
+    private void Execute(FrameData frame, Compiled compiled, bool advances, bool retainPool, RenderFrameOptions? timing)
     {
         _usedPool.Clear();
 
@@ -1370,22 +1373,29 @@ public sealed class RenderGraph : IDisposable
             _countingCopy.Clear();
         }
 
-        if (!advances) return;
-
-        _staleKeys.Clear();
-        foreach (var (key, list) in _pool)
+        if (!retainPool)
         {
-            _usedPool.TryGetValue(key, out var activeCount);
-            if (activeCount < list.Count)
+            _staleKeys.Clear();
+            foreach (var (key, list) in _pool)
             {
-                for (var i = activeCount; i < list.Count; i++)
-                    DestroyObject(list[i]);
-                list.RemoveRange(activeCount, list.Count - activeCount);
+                _usedPool.TryGetValue(key, out var activeCount);
+                if (activeCount < list.Count)
+                {
+                    for (var i = activeCount; i < list.Count; i++)
+                        DestroyObject(list[i]);
+                    list.RemoveRange(activeCount, list.Count - activeCount);
+                }
+                if (list.Count == 0) _staleKeys.Add(key);
             }
-            if (list.Count == 0) _staleKeys.Add(key);
+            for (var i = 0; i < _staleKeys.Count; i++)
+                _pool.Remove(_staleKeys[i]);
         }
-        for (var i = 0; i < _staleKeys.Count; i++)
-            _pool.Remove(_staleKeys[i]);
+
+        if (!advances)
+        {
+            frame.States.Clear();
+            return;
+        }
 
         for (var i = 0; i < passCount; i++)
         {

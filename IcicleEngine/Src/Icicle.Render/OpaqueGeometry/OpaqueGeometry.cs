@@ -169,6 +169,7 @@ public sealed class OpaqueGeometry : IDisposable
     private int _cachedMaterialsVersion = -1;
     private int _basesTotal;
     private int _primaryTotal;
+    private int _transparentTotal;
     private bool _basesDirty = true;
 
     public MaterialTable Materials { get; }
@@ -588,11 +589,14 @@ public sealed class OpaqueGeometry : IDisposable
         const int stride = OffsetAlignment / 4;
         uint total = 0;
         uint primary = 0;
+        uint transparent = 0;
         for (var b = 0; b < count; b++)
         {
             words[stride * b] = total;
             if (specs[b].PassId != TransparentPass.Id)
                 total += (uint)room[b];
+            else
+                transparent += (uint)room[b];
         }
         for (var b = 0; b < count; b++)
         {
@@ -612,6 +616,7 @@ public sealed class OpaqueGeometry : IDisposable
         _session.Device.Queue.WriteBuffer(_bases.Buffer, 0, MemoryMarshal.AsBytes(words.AsSpan()));
         _basesTotal = (int)total;
         _primaryTotal = (int)primary;
+        _transparentTotal = (int)transparent;
         _basesDirty = false;
     }
 
@@ -685,6 +690,7 @@ public sealed class OpaqueGeometry : IDisposable
             BucketCount = _drawOrder.Length,
             TotalCapacity = _basesTotal,
             PrimaryCapacity = _primaryTotal,
+            ExtraCullClusters = _transparentTotal,
             BasesBuffer = _bases.Buffer,
             InstanceBuffer = instBuf,
             MaterialBuffer = matBuf,

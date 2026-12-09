@@ -1178,4 +1178,257 @@ public sealed class HdriAndReflectionProbeGpuTests
             await app.DisposeAsync();
         }
     }
+
+    [Fact]
+    public async Task DdgiBinding_OnAlreadyDisposedSession_DisposesCreatedResourcesImmediatelyWithoutLeaking()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var rawSession = await GpuSession.CreateAsync(gpu);
+        var dev = new LoseableDevice(rawSession.Device);
+        var viewsBefore = dev.ActiveViews;
+        var layoutsBefore = dev.ActiveLayouts;
+        var samplersBefore = dev.ActiveSamplers;
+
+        var session = GpuSession.CreateBorrowed(dev);
+        session.Dispose();
+
+        _ = DdgiBinding.GetResources(session);
+
+        Assert.Equal(viewsBefore, dev.ActiveViews);
+        Assert.Equal(layoutsBefore, dev.ActiveLayouts);
+        Assert.Equal(samplersBefore, dev.ActiveSamplers);
+        var stats = session.Stats();
+        Assert.Equal(0, stats.Buffers);
+        Assert.Equal(0, stats.Textures);
+    }
+
+    private static PluginDefinition StartupBakePlugin(int faceSize = 16)
+    {
+        IDisposable? sub = null;
+        return new PluginDefinition(
+            "test.startupBake",
+            requires: [RenderPlugins.Default],
+            startSync: (ctx, _) => sub = ReflectionProbeBaker.AttachStartupBake(ctx, faceSize),
+            disposeSync: (_, _) =>
+            {
+                sub?.Dispose();
+                sub = null;
+            });
+    }
+
+    [Fact]
+    public async Task StartupBakePump_ZeroUnbakedProbes_MarksDoneAndDoesNotAutoBakeLaterSpawnedProbe()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [StartupBakePlugin(16)],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+            app.Step(1.0 / 60.0);
+
+            // Scene had 0 unbaked probes once startup settled; spawning one later must not be auto-baked.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.ReflectionProbe.Init(("halfExtents", new[] { 4f, 4f, 4f })));
+            for (var i = 0; i < 12; i++)
+            {
+                app.Step(1.0 / 60.0);
+                await Task.Delay(5);
+            }
+
+            var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
+            Assert.Equal(0, store.BakedCount);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task StartupBakePump_MidBakeExplicitClearOrBake_AbortsWithoutResurrectingOrOverwriting()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+
+        // Case A: explicit Clear during mid-bake must not be resurrected when startup bake finishes.
+        using (var host = new LoseableGpuHost(gpu))
+        {
+            var app = App.Create(new AppOptions(
+                Plugins: [StartupBakePlugin(16)],
+                Host: host));
+            await app.StartAsync();
+            try
+            {
+                await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+                app.World.Spawn(
+                    CoreComponents.Transform.Init(),
+                    LightingComponents.ReflectionProbe.Init(("halfExtents", new[] { 4f, 4f, 4f })));
+                app.World.Spawn(
+                    CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+                    CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                    CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+                var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
+                app.Step(1.0 / 60.0);
+                await CallRpcAsync(app, "render.ready");
+
+                var cleared = false;
+                var encodersInStep = 0;
+                host.CurrentDevice!.OnCreateCommandEncoder = () =>
+                {
+                    if (!cleared && Interlocked.Increment(ref encodersInStep) >= 2)
+                    {
+                        cleared = true;
+                        store.Clear();
+                    }
+                };
+                for (var i = 0; i < 16; i++)
+                {
+                    encodersInStep = 0;
+                    app.Step(1.0 / 60.0);
+                    await Task.Delay(5);
+                }
+                host.CurrentDevice!.OnCreateCommandEncoder = null;
+
+                Assert.True(cleared, "Expected startup bake to begin capturing a probe face.");
+                Assert.Equal(0, store.BakedCount);
+            }
+            finally
+            {
+                await app.DisposeAsync();
+            }
+        }
+
+        // Case B: explicit SetBaked during mid-bake must not be overwritten when startup bake finishes.
+        using (var host = new LoseableGpuHost(gpu))
+        {
+            var app = App.Create(new AppOptions(
+                Plugins: [StartupBakePlugin(16)],
+                Host: host));
+            await app.StartAsync();
+            try
+            {
+                await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+                var probe = app.World.Spawn(
+                    CoreComponents.Transform.Init(),
+                    LightingComponents.ReflectionProbe.Init(("halfExtents", new[] { 4f, 4f, 4f })));
+                app.World.Spawn(
+                    CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+                    CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                    CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+                var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
+                var manualEnv = BuildSolidEnvMap(new Vector3(0.1f, 0.2f, 3.0f));
+                app.Step(1.0 / 60.0);
+                await CallRpcAsync(app, "render.ready");
+
+                var injected = false;
+                var encodersInStep = 0;
+                host.CurrentDevice!.OnCreateCommandEncoder = () =>
+                {
+                    if (!injected && Interlocked.Increment(ref encodersInStep) >= 2)
+                    {
+                        injected = true;
+                        store.SetBaked(probe.Raw, manualEnv);
+                    }
+                };
+                for (var i = 0; i < 16; i++)
+                {
+                    encodersInStep = 0;
+                    app.Step(1.0 / 60.0);
+                    await Task.Delay(5);
+                }
+                host.CurrentDevice!.OnCreateCommandEncoder = null;
+
+                Assert.True(injected, "Expected startup bake to begin capturing a probe face.");
+                Assert.Same(manualEnv, store.GetBaked(probe.Raw));
+            }
+            finally
+            {
+                await app.DisposeAsync();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task StartupBakePump_ExecutesInsideStepGate_SerializedWithBetweenSteps()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [StartupBakePlugin(16)],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.ReflectionProbe.Init(("halfExtents", new[] { 4f, 4f, 4f })));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+
+            var checkedCapture = false;
+            var enteredConcurrently = false;
+            Task? betweenTask = null;
+            var encodersInStep = 0;
+            host.CurrentDevice!.OnCreateCommandEncoder = () =>
+            {
+                // The 2nd command encoder in a Step is StartupBakePump's probe face render (after main RenderFrameSystem).
+                if (!checkedCapture && Interlocked.Increment(ref encodersInStep) == 2)
+                {
+                    checkedCapture = true;
+                    var inCapture = true;
+                    using var started = new ManualResetEventSlim(false);
+                    betweenTask = Task.Run(() =>
+                    {
+                        started.Set();
+                        app.BetweenSteps(() =>
+                        {
+                            if (Volatile.Read(ref inCapture))
+                                Volatile.Write(ref enteredConcurrently, true);
+                        });
+                    });
+                    started.Wait(TimeSpan.FromSeconds(1));
+                    // Give BetweenSteps a window to enter if _stepGate is NOT held during StartupBakePump.
+                    Thread.Sleep(50);
+                    Volatile.Write(ref inCapture, false);
+                }
+            };
+
+            for (var i = 0; i < 16 && !checkedCapture; i++)
+            {
+                encodersInStep = 0;
+                app.Step(1.0 / 60.0);
+                await Task.Delay(5);
+            }
+            host.CurrentDevice!.OnCreateCommandEncoder = null;
+
+            Assert.True(checkedCapture, "Expected StartupBakePump to render a probe face.");
+            Assert.NotNull(betweenTask);
+            await betweenTask!.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(Volatile.Read(ref enteredConcurrently), "StartupBakePump rendered outside App._stepGate, racing with BetweenSteps.");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
 }
