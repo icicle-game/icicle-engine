@@ -206,7 +206,7 @@ public sealed class EnvMapCacheTests
             FailCreateTexture ? throw new InvalidOperationException("Simulated CreateTexture on dead device.") : new StubTexture(descriptor);
         public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => new StubSampler();
         public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => new StubBindGroupLayout();
-        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => throw new NotSupportedException();
+        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => new StubCommandEncoder();
         public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => throw new NotSupportedException();
         public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => throw new NotSupportedException();
         public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => throw new NotSupportedException();
@@ -249,10 +249,34 @@ public sealed class EnvMapCacheTests
             public string Label { get; set; } = string.Empty;
             public void Dispose() { }
         }
+
+        private sealed class StubCommandBuffer : IGpuCommandBuffer
+        {
+            public string Label { get; set; } = string.Empty;
+            public void Dispose() { }
+        }
+
+        private sealed class StubCommandEncoder : IGpuCommandEncoder
+        {
+            public string Label { get; set; } = string.Empty;
+            public IGpuRenderPassEncoder BeginRenderPass(GpuRenderPassDescriptor descriptor) => throw new NotSupportedException();
+            public IGpuComputePassEncoder BeginComputePass(GpuComputePassDescriptor? descriptor = null) => throw new NotSupportedException();
+            public void CopyBufferToBuffer(IGpuBuffer source, ulong sourceOffset, IGpuBuffer destination, ulong destinationOffset, ulong size) { }
+            public void CopyBufferToTexture(in GpuTexelCopyBufferInfo source, in GpuTexelCopyTextureInfo destination, GpuExtent3D copySize) { }
+            public void CopyTextureToBuffer(in GpuTexelCopyTextureInfo source, in GpuTexelCopyBufferInfo destination, GpuExtent3D copySize) { }
+            public void CopyTextureToTexture(in GpuTexelCopyTextureInfo source, in GpuTexelCopyTextureInfo destination, GpuExtent3D copySize) { }
+            public void ClearBuffer(IGpuBuffer buffer, ulong offset = 0, ulong? size = null) { }
+            public void ResolveQuerySet(IGpuQuerySet querySet, uint firstQuery, uint queryCount, IGpuBuffer destination, ulong destinationOffset) { }
+            public void PushDebugGroup(string label) { }
+            public void PopDebugGroup() { }
+            public void InsertDebugMarker(string label) { }
+            public IGpuCommandBuffer Finish(GpuCommandBufferDescriptor? descriptor = null) => new StubCommandBuffer();
+            public void Dispose() { }
+        }
     }
 
     [Fact]
-    public void Resolve_LeavesCacheCleanlyEmptyWithNoDoubleRemoveWhenPagesAddThrows()
+    public void Resolve_PreservesLiveEntryOnTransientFailure_ReusesSlotUnderTightBudget_AndResetsTableToWhiteOnRelease()
     {
         using var device = new FaultingGpuDevice();
         using var session = GpuSession.CreateBorrowed(device);
@@ -261,6 +285,12 @@ public sealed class EnvMapCacheTests
         using var cache = new EnvMapCache(pages, textures);
 
         int Linear256Used() => pages.Stats().Single(s => s.Key == "wrap/rgba8unorm/256").Layers.Used;
+        (uint Group, uint Layer) TableSlot(uint handle)
+        {
+            var w = textures.Words;
+            var o = (int)handle * TextureTable.WordsPerEntry;
+            return (w[o], w[o + 1]);
+        }
 
         var lighting = Lighting.Default;
         var sky1 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.2f, 0.4f, 0.8f] };
@@ -270,24 +300,67 @@ public sealed class EnvMapCacheTests
         Assert.NotEqual(0u, first.Handle);
         Assert.Equal(1, cache.BakeCount);
         Assert.Equal(1, Linear256Used());
+        Assert.NotEqual(((uint)pages.White.Group, (uint)pages.White.Layer), TableSlot(first.Handle));
 
-        // Fail TexturePages.Add during Resolve(sky2): old entry must be released once and cache cleared immediately.
+        // 1) Transient WriteTexture failure during Resolve(sky2): old sky1 entry stays resident & valid.
         device.FailWriteTexture = true;
         Assert.Throws<InvalidOperationException>(() => cache.Resolve(sky2, lighting));
-        Assert.Equal(0, Linear256Used());
-
-        // Re-resolving sky1 immediately (without an intervening Release) must re-bake rather than returning a stale freed handle.
-        device.FailWriteTexture = false;
-        var recovered = cache.Resolve(sky1, lighting);
-        Assert.NotEqual(0u, recovered.Handle);
-        Assert.Equal(2, cache.BakeCount);
         Assert.Equal(1, Linear256Used());
 
-        // Fail Resolve(sky2) again, then call Release/Dispose: must NOT double-Remove (Used must stay 0, never negative).
-        device.FailWriteTexture = true;
-        Assert.Throws<InvalidOperationException>(() => cache.Resolve(sky2, lighting));
+        // Re-resolving sky1 hits the still-valid cache without re-baking.
+        device.FailWriteTexture = false;
+        var hit = cache.Resolve(sky1, lighting);
+        Assert.Equal(first.Handle, hit.Handle);
+        Assert.Equal(1, cache.BakeCount);
+        Assert.Equal(1, Linear256Used());
+
+        // 2) Release frees the layer AND resets the TextureTable slot back to pages.White (no dangling layer).
         cache.Release();
-        cache.Dispose();
+        Assert.Equal(0, Linear256Used());
+        Assert.Equal(((uint)pages.White.Group, (uint)pages.White.Layer), TableSlot(first.Handle));
+
+        // 3) Tight 1-layer budget (fresh TexturePages with capacity=1): swapping sky1 -> sky2 frees old slot and reuses it cleanly.
+        var oneLayerBytes = new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, 1, TextureUsage.Wrap).LayerBytes();
+        using var pagesTight = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+        pagesTight.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal)
+        {
+            ["wrap/rgba8unorm/256"] = oneLayerBytes,
+        };
+        using var texturesTight = new TextureTable(pagesTight.White);
+        using var cacheTight = new EnvMapCache(pagesTight, texturesTight);
+        int TightUsed() => pagesTight.Stats().Single(s => s.Key == "wrap/rgba8unorm/256").Layers.Used;
+        int TightCap() => pagesTight.Stats().Single(s => s.Key == "wrap/rgba8unorm/256").Layers.Capacity;
+
+        var tightFirst = cacheTight.Resolve(sky1, lighting);
+        Assert.Equal(1, TightUsed());
+        Assert.Equal(1, TightCap());
+        var swapped = cacheTight.Resolve(sky2, lighting);
+        Assert.NotEqual(0u, swapped.Handle);
+        Assert.Equal(1, TightUsed());
+        Assert.Equal(1, TightCap());
+
+        // Tight-budget swap where WriteTexture fails after freeing old slot leaves cache empty with no double-Remove.
+        device.FailWriteTexture = true;
+        Assert.Throws<InvalidOperationException>(() => cacheTight.Resolve(sky1, lighting));
+        Assert.Equal(0, TightUsed());
+        var tightSlot = (texturesTight.Words[(int)tightFirst.Handle * TextureTable.WordsPerEntry],
+            texturesTight.Words[(int)tightFirst.Handle * TextureTable.WordsPerEntry + 1]);
+        Assert.Equal(((uint)pagesTight.White.Group, (uint)pagesTight.White.Layer), tightSlot);
+        cacheTight.Release();
+        cacheTight.Dispose();
+        Assert.Equal(0, TightUsed());
+
+        // 4) Switching between Resolve (procedural) and ResolveBaked (HDRI) clears the opposite cache key cleanly.
+        device.FailWriteTexture = false;
+        using var cache2 = new EnvMapCache(pages, textures);
+        var env = MakeQuickBakedEnvMap();
+        cache2.Resolve(sky1, lighting);
+        Assert.Equal(1, cache2.BakeCount);
+        cache2.ResolveBaked(env, 1f);
+        Assert.Equal(1, cache2.UploadCount);
+        cache2.Resolve(sky1, lighting);
+        Assert.Equal(2, cache2.BakeCount);
+        cache2.Dispose();
         Assert.Equal(0, Linear256Used());
     }
 

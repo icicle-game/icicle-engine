@@ -157,56 +157,103 @@ public static class BlockTextureCodec
         if (!CanEncode(format))
             throw new NotSupportedException($"Block texture encoding is not supported for format {format.ToWebGpuString()}.");
 
-        var (_, _, blockBytes) = format.BlockFootprint();
+        var (_, _, blockBytesU) = format.BlockFootprint();
+        var blockBytes = (int)blockBytesU;
         var bxCount = (width + 3) >> 2;
         var byCount = (height + 3) >> 2;
-        var output = new byte[checked(bxCount * byCount * (int)blockBytes)];
-        Span<byte> blockRgba = stackalloc byte[64];
+        var rowBytes = checked(bxCount * blockBytes);
+        var output = new byte[checked(byCount * rowBytes)];
 
-        var dstOffset = 0;
-        for (var by = 0; by < byCount; by++)
+        if ((long)bxCount * byCount >= 1024
+            && !OperatingSystem.IsBrowser()
+            && RuntimeFeature.IsMultithreadingSupported
+            && Environment.ProcessorCount > 1)
         {
-            for (var bx = 0; bx < bxCount; bx++)
-            {
-                GatherBlock(rgba, width, height, bx * 4, by * 4, blockRgba);
-                var dst = output.AsSpan(dstOffset, (int)blockBytes);
-                switch (format)
-                {
-                    case GpuTextureFormat.Bc1RgbaUnorm:
-                    case GpuTextureFormat.Bc1RgbaUnormSrgb:
-                        EncodeBc1Block(blockRgba, dst, allowPunchthrough: true);
-                        break;
-                    case GpuTextureFormat.Bc3RgbaUnorm:
-                    case GpuTextureFormat.Bc3RgbaUnormSrgb:
-                        EncodeBc3Block(blockRgba, dst);
-                        break;
-                    case GpuTextureFormat.Bc4RUnorm:
-                        EncodeBc4Channel(blockRgba, 0, dst, signed: false);
-                        break;
-                    case GpuTextureFormat.Bc4RSnorm:
-                        EncodeBc4Channel(blockRgba, 0, dst, signed: true);
-                        break;
-                    case GpuTextureFormat.Bc5RgUnorm:
-                        EncodeBc4Channel(blockRgba, 0, dst[..8], signed: false);
-                        EncodeBc4Channel(blockRgba, 1, dst[8..16], signed: false);
-                        break;
-                    case GpuTextureFormat.Bc5RgSnorm:
-                        EncodeBc4Channel(blockRgba, 0, dst[..8], signed: true);
-                        EncodeBc4Channel(blockRgba, 1, dst[8..16], signed: true);
-                        break;
-                    case GpuTextureFormat.Bc7RgbaUnorm:
-                    case GpuTextureFormat.Bc7RgbaUnormSrgb:
-                        EncodeBc7Mode6Block(blockRgba, dst);
-                        break;
-                    case GpuTextureFormat.Astc4x4Unorm:
-                    case GpuTextureFormat.Astc4x4UnormSrgb:
-                        EncodeAstc4x4Block(blockRgba, dst);
-                        break;
-                }
-                dstOffset += (int)blockBytes;
-            }
+            EncodeParallel(rgba, expectedRgba, width, height, format, blockBytes, bxCount, byCount, rowBytes, output);
         }
+        else
+        {
+            for (var by = 0; by < byCount; by++)
+                EncodeBlockRow(rgba, width, height, format, blockBytes, bxCount, by, output.AsSpan(by * rowBytes, rowBytes));
+        }
+
         return output;
+    }
+
+    private static unsafe void EncodeParallel(
+        ReadOnlySpan<byte> rgba,
+        int rgbaLen,
+        int width,
+        int height,
+        GpuTextureFormat format,
+        int blockBytes,
+        int bxCount,
+        int byCount,
+        int rowBytes,
+        byte[] output)
+    {
+        fixed (byte* rgbaPtr = rgba)
+        {
+            var basePtr = (nint)rgbaPtr;
+            Parallel.For(0, byCount, by =>
+            {
+                var src = new ReadOnlySpan<byte>((void*)basePtr, rgbaLen);
+                EncodeBlockRow(src, width, height, format, blockBytes, bxCount, by, output.AsSpan(by * rowBytes, rowBytes));
+            });
+        }
+    }
+
+    private static void EncodeBlockRow(
+        ReadOnlySpan<byte> rgba,
+        int width,
+        int height,
+        GpuTextureFormat format,
+        int blockBytes,
+        int bxCount,
+        int by,
+        Span<byte> rowDst)
+    {
+        Span<byte> blockRgba = stackalloc byte[64];
+        var dstOffset = 0;
+        for (var bx = 0; bx < bxCount; bx++)
+        {
+            GatherBlock(rgba, width, height, bx * 4, by * 4, blockRgba);
+            var dst = rowDst.Slice(dstOffset, blockBytes);
+            switch (format)
+            {
+                case GpuTextureFormat.Bc1RgbaUnorm:
+                case GpuTextureFormat.Bc1RgbaUnormSrgb:
+                    EncodeBc1Block(blockRgba, dst, allowPunchthrough: true);
+                    break;
+                case GpuTextureFormat.Bc3RgbaUnorm:
+                case GpuTextureFormat.Bc3RgbaUnormSrgb:
+                    EncodeBc3Block(blockRgba, dst);
+                    break;
+                case GpuTextureFormat.Bc4RUnorm:
+                    EncodeBc4Channel(blockRgba, 0, dst, signed: false);
+                    break;
+                case GpuTextureFormat.Bc4RSnorm:
+                    EncodeBc4Channel(blockRgba, 0, dst, signed: true);
+                    break;
+                case GpuTextureFormat.Bc5RgUnorm:
+                    EncodeBc4Channel(blockRgba, 0, dst[..8], signed: false);
+                    EncodeBc4Channel(blockRgba, 1, dst[8..16], signed: false);
+                    break;
+                case GpuTextureFormat.Bc5RgSnorm:
+                    EncodeBc4Channel(blockRgba, 0, dst[..8], signed: true);
+                    EncodeBc4Channel(blockRgba, 1, dst[8..16], signed: true);
+                    break;
+                case GpuTextureFormat.Bc7RgbaUnorm:
+                case GpuTextureFormat.Bc7RgbaUnormSrgb:
+                    EncodeBc7Mode6Block(blockRgba, dst);
+                    break;
+                case GpuTextureFormat.Astc4x4Unorm:
+                case GpuTextureFormat.Astc4x4UnormSrgb:
+                    EncodeAstc4x4Block(blockRgba, dst);
+                    break;
+            }
+            dstOffset += blockBytes;
+        }
     }
 
     public static byte[] Decode(ReadOnlySpan<byte> compressed, int width, int height, GpuTextureFormat format)
@@ -243,10 +290,10 @@ public static class BlockTextureCodec
                         DecodeBc3Block(src, blockRgba);
                         break;
                     case GpuTextureFormat.Bc4RUnorm:
-                        DecodeBc4Block(src, blockRgba, signed: false, channelCount: 1);
+                        DecodeBc4Block(src, blockRgba, signed: false);
                         break;
                     case GpuTextureFormat.Bc4RSnorm:
-                        DecodeBc4Block(src, blockRgba, signed: true, channelCount: 1);
+                        DecodeBc4Block(src, blockRgba, signed: true);
                         break;
                     case GpuTextureFormat.Bc5RgUnorm:
                         DecodeBc5Block(src, blockRgba, signed: false);
@@ -622,7 +669,7 @@ public static class BlockTextureCodec
             dst[2 + i] = (byte)((bestBits >> (i * 8)) & 0xFF);
     }
 
-    private static void DecodeBc4Block(ReadOnlySpan<byte> src, Span<byte> block, bool signed, int channelCount)
+    private static void DecodeBc4Block(ReadOnlySpan<byte> src, Span<byte> block, bool signed)
     {
         Span<byte> ch0 = stackalloc byte[16];
         DecodeBc4Values(src, ch0, signed);
@@ -634,7 +681,6 @@ public static class BlockTextureCodec
             block[o + 2] = 0;
             block[o + 3] = 255;
         }
-        _ = channelCount;
     }
 
     private static void DecodeBc5Block(ReadOnlySpan<byte> src, Span<byte> block, bool signed)

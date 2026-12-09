@@ -512,6 +512,30 @@ public sealed class CompressedTextureTests
         Assert.Throws<InvalidDataException>(() => BakedTextureCodec.Decode(BuildRawBaked(4, 4, 4)));
     }
 
+    [Theory]
+    [InlineData("linear", "r8unorm")]
+    [InlineData("linear", "etc2-rgb8unorm")]
+    [InlineData("linear", "depth32float")]
+    [InlineData("linear", "rgba16float")]
+    [InlineData("srgb", "bc7-rgba-unorm")]
+    [InlineData("linear", "bc7-rgba-unorm-srgb")]
+    [InlineData("srgb", "rgba8unorm")]
+    [InlineData("linear", "rgba8unorm-srgb")]
+    [InlineData("srgb", "bc5-rg-unorm")]
+    public void BakedTextureCodec_RejectsUnsupportedFormatsAndColorSpaceMismatches(string colorSpace, string format)
+    {
+        var json = $$"""
+            {"colorSpace":"{{colorSpace}}","usage":"wrap","sampler":"linear-repeat","sourceSize":[4,4],"pixelsPerUnit":100,"anchor":[0.5,0.5],"width":4,"height":4,"levelCount":1,"format":"{{format}}"}
+            """;
+        var hdr = System.Text.Encoding.UTF8.GetBytes(json);
+        var start = (4 + hdr.Length + 3) & ~3;
+        var buf = new byte[start + 256];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf, (uint)hdr.Length);
+        hdr.CopyTo(buf, 4);
+
+        Assert.Throws<InvalidDataException>(() => BakedTextureCodec.Decode(buf));
+    }
+
     [Fact]
     public async Task TextureThumbnailerAndLightmapBakerReadCompressedBakedTextures()
     {
@@ -978,9 +1002,9 @@ public sealed class CompressedTextureTests
             Assert.True(Math.Abs(cpuDecoded[i] - gpuDecoded[i]) <= 1, $"Mismatch at byte {i} (px {(i / 4) % width},{(i / 4) / width} ch {i % 4}): cpu={cpuDecoded[i]} gpu={gpuDecoded[i]}");
     }
 
-    private sealed class RecordingAstcDevice(IGpuDevice inner) : IGpuDevice
+    private sealed class RecordingAstcDevice(IGpuDevice inner, string feature = "texture-compression-astc") : IGpuDevice
     {
-        private readonly HashSet<string> _features = new(StringComparer.Ordinal) { "texture-compression-astc" };
+        private readonly HashSet<string> _features = new(StringComparer.Ordinal) { feature };
         public List<(GpuTextureFormat Format, uint Mip, uint BytesPerRow, uint RowsPerImage, GpuExtent3D Size)> Writes { get; } = [];
         public List<(GpuTextureFormat Format, uint Mip, GpuExtent3D Size)> Copies { get; } = [];
         public string Label { get => inner.Label; set => inner.Label = value; }
@@ -1097,5 +1121,126 @@ public sealed class CompressedTextureTests
         var mip9Copy = astcDev.Copies.Single(c => c.Format == GpuTextureFormat.Astc4x4UnormSrgb && c.Mip == 9);
         Assert.Equal(new GpuExtent3D(4, 4, 1), mip8Copy.Size);
         Assert.Equal(new GpuExtent3D(4, 4, 1), mip9Copy.Size);
+    }
+
+    [Fact]
+    public async Task TexturePagesPreChecksBudgetBeforeTranscodingAndOnlyBumpsRevisionOnSuccess()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        using var bcDev = new RecordingAstcDevice(native.Device, "texture-compression-bc");
+        using var session = GpuSession.CreateBorrowed(bcDev);
+
+        using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1);
+        pages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal)
+        {
+            ["wrap/bc7-rgba-unorm-srgb/512"] = 349_552UL, // exactly 1 layer
+        };
+
+        var rgba512 = MakeFullMipRgbaTexture(512, TextureColorSpace.Srgb, 120, 180, 90, 255);
+        var bc7512 = BlockTextureCodec.TranscodeMipChain(rgba512, GpuTextureFormat.Bc7RgbaUnormSrgb);
+
+        var rev0 = pages.Revision;
+        pages.Add(bc7512);
+        var revAfterSuccess = pages.Revision;
+        Assert.Equal(rev0 + 1, revAfterSuccess);
+
+        // Over-budget upload of an uncompressed 512x512 texture must reject BEFORE CPU BC7 transcoding (~350 KiB)
+        // and must NOT increment Revision.
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<ArgumentOutOfRangeException>(() => pages.Add(rgba512));
+        var allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+        Assert.Equal(revAfterSuccess, pages.Revision);
+        Assert.True(allocDelta < 32 * 1024, $"Expected pre-check before BC7 transcoding, allocated {allocDelta} bytes.");
+
+        // Rejected upload to a missing group size must also leave Revision unchanged.
+        var badSize = MakeFullMipRgbaTexture(128, TextureColorSpace.Srgb, 10, 20, 30, 255);
+        Assert.Throws<ArgumentOutOfRangeException>(() => pages.Add(badSize));
+        Assert.Equal(revAfterSuccess, pages.Revision);
+    }
+
+    [Theory]
+    [InlineData("texture-compression-bc", "wrap/bc7-rgba-unorm-srgb/512", "wrap/bc7-rgba-unorm/512", GpuTextureFormat.Bc7RgbaUnormSrgb, GpuTextureFormat.Bc7RgbaUnorm)]
+    [InlineData("texture-compression-astc", "wrap/astc-4x4-unorm-srgb/512", "wrap/astc-4x4-unorm/512", GpuTextureFormat.Astc4x4UnormSrgb, GpuTextureFormat.Astc4x4Unorm)]
+    public async Task TexturePagesBudgetLookupHonorsLogicalAndLegacyRgba8KeysOnCompressedGroups(
+        string feature,
+        string exactSrgbKey,
+        string exactLinearKey,
+        GpuTextureFormat srgbFmt,
+        GpuTextureFormat linearFmt)
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        using var dev = new RecordingAstcDevice(native.Device, feature);
+        using var session = GpuSession.CreateBorrowed(dev);
+
+        var srgbTex = BlockTextureCodec.TranscodeMipChain(MakeFullMipRgbaTexture(512, TextureColorSpace.Srgb, 200, 100, 50, 255), srgbFmt);
+        var linearTex = BlockTextureCodec.TranscodeMipChain(MakeFullMipRgbaTexture(512, TextureColorSpace.Linear, 128, 128, 255, 255), linearFmt);
+
+        // 1) Legacy uncompressed keys (wrap/rgba8unorm-srgb/512 and wrap/rgba8unorm/512) apply to compressed groups.
+        using (var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1))
+        {
+            pages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal)
+            {
+                ["wrap/rgba8unorm-srgb/512"] = 349_552UL,
+                ["wrap/rgba8unorm/512"] = 349_552UL,
+            };
+            Assert.Equal(349_552UL, pages.Stats().Single(s => s.Key == exactSrgbKey).Bytes.Budget);
+            Assert.Equal(349_552UL, pages.Stats().Single(s => s.Key == exactLinearKey).Bytes.Budget);
+            pages.Add(srgbTex);
+            Assert.Throws<ArgumentOutOfRangeException>(() => pages.Add(srgbTex));
+            pages.Add(linearTex);
+            Assert.Throws<ArgumentOutOfRangeException>(() => pages.Add(linearTex));
+        }
+
+        // 2) Format-agnostic logical keys (wrap/srgb/512 and wrap/linear/512) apply and exact keys override them.
+        using (var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1))
+        {
+            pages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal)
+            {
+                ["wrap/srgb/512"] = 349_552UL,
+                ["wrap/linear/512"] = 349_552UL,
+                [exactSrgbKey] = 2UL * 349_552UL,
+            };
+            Assert.Equal(2UL * 349_552UL, pages.Stats().Single(s => s.Key == exactSrgbKey).Bytes.Budget);
+            Assert.Equal(349_552UL, pages.Stats().Single(s => s.Key == exactLinearKey).Bytes.Budget);
+            pages.Add(srgbTex);
+            pages.Add(srgbTex);
+            Assert.Throws<ArgumentOutOfRangeException>(() => pages.Add(srgbTex));
+            pages.Add(linearTex);
+            Assert.Throws<ArgumentOutOfRangeException>(() => pages.Add(linearTex));
+        }
+    }
+
+    [Theory]
+    [InlineData(GpuTextureFormat.Bc1RgbaUnormSrgb)]
+    [InlineData(GpuTextureFormat.Bc3RgbaUnormSrgb)]
+    [InlineData(GpuTextureFormat.Bc4RUnorm)]
+    [InlineData(GpuTextureFormat.Bc5RgUnorm)]
+    [InlineData(GpuTextureFormat.Bc7RgbaUnormSrgb)]
+    [InlineData(GpuTextureFormat.Astc4x4UnormSrgb)]
+    public void BlockTextureCodecParallelEncodeIsBitExactWithSequentialBlockRows(GpuTextureFormat format)
+    {
+        // 130x130 spans 33x33 = 1089 blocks (>= 1024 parallel threshold) and exercises non-4-aligned edge clamping.
+        const int w = 130;
+        const int h = 130;
+        var rgba = MakeSmoothGradientRgba(w, h, varyingAlpha: true);
+
+        var parallel = BlockTextureCodec.Encode(rgba, w, h, format);
+
+        // Encode each 4-pixel-tall strip individually (33 blocks < 1024 -> guaranteed sequential) and concatenate.
+        var byCount = (h + 3) >> 2;
+        var (_, _, blockBytesU) = format.BlockFootprint();
+        var rowBytes = ((w + 3) >> 2) * (int)blockBytesU;
+        var sequential = new byte[byCount * rowBytes];
+        for (var by = 0; by < byCount; by++)
+        {
+            var stripH = Math.Min(4, h - by * 4);
+            var strip = rgba.AsSpan(by * 4 * w * 4, stripH * w * 4);
+            var rowEncoded = BlockTextureCodec.Encode(strip, w, stripH, format);
+            rowEncoded.CopyTo(sequential, by * rowBytes);
+        }
+
+        Assert.Equal(sequential, parallel);
     }
 }

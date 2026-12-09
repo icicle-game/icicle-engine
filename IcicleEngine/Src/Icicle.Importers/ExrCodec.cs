@@ -174,25 +174,24 @@ public static class ExrCodec
         var maxBlockBytes = (int)maxBlockBytesLong;
 
         var chunkCount = (height + linesPerBlock - 1) / linesPerBlock;
-        if (pos + (long)chunkCount * 8L > bytes.Length)
+        var dataStart = pos + (long)chunkCount * 8L;
+        if (dataStart > bytes.Length)
             throw new InvalidDataException("OpenEXR scanline offset table is truncated.");
-        if (comp == CompNone && (long)height * lineBytesLong > bytes.Length)
+        if (comp == CompNone && (long)height * lineBytesLong > bytes.Length - dataStart)
             throw new InvalidDataException("Uncompressed OpenEXR payload is smaller than declared scanline data.");
 
+        // Pre-scan every chunk header before allocating pixel or decompression scratch buffers.
         var offsets = new ulong[chunkCount];
-        for (var i = 0; i < chunkCount; i++)
-        {
-            offsets[i] = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(pos + i * 8, 8));
-        }
-
-        var rgb = new float[checked(width * height * 3)];
-        var unpackScratch = comp == CompNone ? [] : new byte[maxBlockBytes];
-        var filterScratch = comp == CompNone ? [] : new byte[maxBlockBytes];
+        var seenChunk = new bool[chunkCount];
+        var ranges = new (long Start, long End)[chunkCount];
+        var rangesSorted = true;
+        var prevEnd = dataStart;
+        var maxZlibPacked = 0;
 
         for (var c = 0; c < chunkCount; c++)
         {
-            var off = offsets[c];
-            if (off > (ulong)bytes.Length || (long)off + 8L > bytes.Length)
+            var off = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(pos + c * 8, 8));
+            if (off < (ulong)dataStart || off > (ulong)bytes.Length || (long)off + 8L > bytes.Length)
                 throw new InvalidDataException($"OpenEXR scanline block {c} offset {off} is out of bounds.");
 
             var bPos = (int)off;
@@ -202,28 +201,79 @@ public static class ExrCodec
 
             if (yCoord < yMin || yCoord > yMax)
                 throw new InvalidDataException($"OpenEXR scanline block {c} has out-of-range y={yCoord}.");
+            var relY = (int)((long)yCoord - yMin);
+            if (relY % linesPerBlock != 0)
+                throw new InvalidDataException($"OpenEXR scanline block {c} y={yCoord} is not aligned to block height {linesPerBlock}.");
+            var chunkIdx = relY / linesPerBlock;
+            if (seenChunk[chunkIdx])
+                throw new InvalidDataException($"OpenEXR scanline block {c} duplicates y={yCoord}.");
+            seenChunk[chunkIdx] = true;
+
             if (packedSize < 0 || packedSize > bytes.Length - bPos)
                 throw new InvalidDataException($"OpenEXR scanline block {c} payload ({packedSize} bytes) runs past EOF.");
 
-            var blockLines = Math.Min(linesPerBlock, yMax - yCoord + 1);
+            var blockLines = Math.Min(linesPerBlock, height - relY);
             var unpackedSize = checked(blockLines * lineBytes);
-            var packed = bytes.Slice(bPos, packedSize);
-            ReadOnlySpan<byte> rawBlock;
 
             if (comp == CompNone)
             {
                 if (packedSize != unpackedSize)
                     throw new InvalidDataException($"Uncompressed OpenEXR block {c} size {packedSize} does not match expected {unpackedSize}.");
-                rawBlock = packed;
-            }
-            else if (packedSize == unpackedSize)
-            {
-                // OpenEXR writes incompressible blocks verbatim without predictor or interleaving.
-                rawBlock = packed;
             }
             else if (packedSize > unpackedSize)
             {
                 throw new InvalidDataException($"OpenEXR block {c} packed size {packedSize} exceeds unpacked size {unpackedSize}.");
+            }
+            else if (packedSize != unpackedSize)
+            {
+                long maxRatio = comp == CompRle ? 128L : 1032L;
+                if (packedSize == 0 || (long)packedSize * maxRatio < unpackedSize)
+                    throw new InvalidDataException($"OpenEXR block {c} packed size {packedSize} cannot expand to {unpackedSize} bytes.");
+                if (comp is CompZips or CompZip && packedSize > maxZlibPacked)
+                    maxZlibPacked = packedSize;
+            }
+
+            var start = (long)off;
+            var end = start + 8L + packedSize;
+            if (start < prevEnd)
+                rangesSorted = false;
+            else
+                prevEnd = end;
+            offsets[c] = off;
+            ranges[c] = (start, end);
+        }
+
+        if (!rangesSorted)
+        {
+            Array.Sort(ranges, static (a, b) => a.Start.CompareTo(b.Start));
+            for (var i = 1; i < chunkCount; i++)
+            {
+                if (ranges[i].Start < ranges[i - 1].End)
+                    throw new InvalidDataException("OpenEXR scanline chunks overlap or share an offset.");
+            }
+        }
+
+        var rgb = new float[checked(width * height * 3)];
+        var unpackScratch = comp == CompNone ? [] : new byte[maxBlockBytes];
+        var filterScratch = comp == CompNone ? [] : new byte[maxBlockBytes];
+        var packedScratch = maxZlibPacked > 0 ? new byte[maxZlibPacked] : [];
+
+        for (var c = 0; c < chunkCount; c++)
+        {
+            var bPos = (int)offsets[c];
+            var yCoord = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(bPos, 4));
+            var packedSize = BinaryPrimitives.ReadInt32LittleEndian(bytes.Slice(bPos + 4, 4));
+            bPos += 8;
+
+            var blockLines = Math.Min(linesPerBlock, (int)((long)yMax - yCoord + 1L));
+            var unpackedSize = checked(blockLines * lineBytes);
+            var packed = bytes.Slice(bPos, packedSize);
+            ReadOnlySpan<byte> rawBlock;
+
+            if (comp == CompNone || packedSize == unpackedSize)
+            {
+                // Uncompressed mode or OpenEXR verbatim fallback for incompressible blocks.
+                rawBlock = packed;
             }
             else
             {
@@ -231,7 +281,7 @@ public static class ExrCodec
                 if (comp == CompRle)
                     DecompressRle(packed, tmp);
                 else
-                    DecompressZlib(packed, tmp);
+                    DecompressZlib(packed, packedScratch, tmp);
 
                 var dst = unpackScratch.AsSpan(0, unpackedSize);
                 UndoPredictorAndDeinterleave(tmp, dst);
@@ -364,9 +414,10 @@ public static class ExrCodec
             throw new InvalidDataException($"OpenEXR RLE decoded {outPos} bytes; expected {dst.Length}.");
     }
 
-    private static void DecompressZlib(ReadOnlySpan<byte> src, Span<byte> dst)
+    private static void DecompressZlib(ReadOnlySpan<byte> src, byte[] packedScratch, Span<byte> dst)
     {
-        using var ms = new MemoryStream(src.ToArray(), writable: false);
+        src.CopyTo(packedScratch);
+        using var ms = new MemoryStream(packedScratch, 0, src.Length, writable: false);
         using var zs = new ZLibStream(ms, CompressionMode.Decompress);
         var total = 0;
         while (total < dst.Length)
@@ -377,6 +428,8 @@ public static class ExrCodec
         }
         if (total != dst.Length)
             throw new InvalidDataException($"OpenEXR ZIP/ZIPS decoded {total} bytes; expected {dst.Length}.");
+        if (zs.ReadByte() != -1)
+            throw new InvalidDataException($"OpenEXR ZIP/ZIPS produced more than {dst.Length} bytes.");
     }
 
     private static void UndoPredictorAndDeinterleave(Span<byte> filtered, Span<byte> dst)

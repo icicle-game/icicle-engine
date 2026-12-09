@@ -16,14 +16,6 @@ public static class ImageImporter
 
     private static readonly char[] ForbiddenSliceNameChars = ['#', ':', '\\'];
 
-    private static JsonObject NumbersSchema(int count) => new()
-    {
-        ["type"] = "array",
-        ["items"] = new JsonObject { ["type"] = "number" },
-        ["minItems"] = count,
-        ["maxItems"] = count,
-    };
-
     private static JsonObject BuildSettingsSchema()
     {
         var samplers = new JsonArray();
@@ -40,8 +32,8 @@ public static class ImageImporter
                 ["sampler"] = new JsonObject { ["enum"] = samplers },
                 ["compression"] = new JsonObject { ["enum"] = new JsonArray("none", "bc7", "bc3", "bc1", "astc4x4") },
                 ["pixelsPerUnit"] = new JsonObject { ["type"] = "number" },
-                ["anchor"] = NumbersSchema(2),
-                ["nineSlice"] = NumbersSchema(4),
+                ["anchor"] = ImporterSettings.NumbersSchema(2),
+                ["nineSlice"] = ImporterSettings.NumbersSchema(4),
                 ["slices"] = new JsonObject
                 {
                     ["type"] = "array",
@@ -51,9 +43,9 @@ public static class ImageImporter
                         ["properties"] = new JsonObject
                         {
                             ["name"] = new JsonObject { ["type"] = "string" },
-                            ["rect"] = NumbersSchema(4),
-                            ["anchor"] = NumbersSchema(2),
-                            ["nineSlice"] = NumbersSchema(4),
+                            ["rect"] = ImporterSettings.NumbersSchema(4),
+                            ["anchor"] = ImporterSettings.NumbersSchema(2),
+                            ["nineSlice"] = ImporterSettings.NumbersSchema(4),
                         },
                         ["required"] = new JsonArray("name", "rect"),
                         ["additionalProperties"] = false,
@@ -189,7 +181,7 @@ public static class ImageImporter
         InvalidOperationException Invalid(string why) =>
             new($"Import Settings of \"{ctx.Path}\" are invalid: {why}.");
 
-        float pixelsPerUnit = (float)ReadNumber(s["pixelsPerUnit"]);
+        float pixelsPerUnit = (float)ImporterSettings.ReadNumber(s["pixelsPerUnit"]);
         if (!float.IsFinite(pixelsPerUnit) || pixelsPerUnit <= 0f)
             throw Invalid("pixelsPerUnit must be positive");
 
@@ -198,22 +190,22 @@ public static class ImageImporter
         int width = image.Width;
         int height = image.Height;
 
-        TextureColorSpace colorSpace = BakedTextureCodec.ParseColorSpace(ReadString(s["colorSpace"]));
+        TextureColorSpace colorSpace = BakedTextureCodec.ParseColorSpace(ImporterSettings.ReadString(s["colorSpace"]));
         bool isSquarePow2 = width == height && width > 0 && (width & (width - 1)) == 0;
         TextureUsage usage = s["usage"] is not null
-            ? BakedTextureCodec.ParseUsage(ReadString(s["usage"]))
+            ? BakedTextureCodec.ParseUsage(ImporterSettings.ReadString(s["usage"]))
             : (isSquarePow2 ? TextureUsage.Wrap : TextureUsage.Atlas);
         SamplerKind? explicitSampler = s["sampler"] is not null
-            ? SamplerKindExtensions.Parse(ReadString(s["sampler"]))
+            ? SamplerKindExtensions.Parse(ImporterSettings.ReadString(s["sampler"]))
             : null;
         SamplerKind sampler = explicitSampler
             ?? (usage == TextureUsage.Wrap ? SamplerKind.LinearRepeat : SamplerKind.LinearClamp);
 
         var anchorArr = s["anchor"]!.AsArray();
-        var anchor = ((float)ReadNumber(anchorArr[0]), (float)ReadNumber(anchorArr[1]));
-        (int, int, int, int)? nineSlice = ReadNineSlice(s["nineSlice"]);
+        var anchor = ((float)ImporterSettings.ReadNumber(anchorArr[0]), (float)ImporterSettings.ReadNumber(anchorArr[1]));
+        (int, int, int, int)? nineSlice = ImporterSettings.ReadNineSlice(s["nineSlice"]);
         GpuTextureFormat targetFormat = s["compression"] is not null
-            ? ResolveCompressionFormat(ReadString(s["compression"]), colorSpace)
+            ? ResolveCompressionFormat(ImporterSettings.ReadString(s["compression"]), colorSpace)
             : GpuTextureFormat.Undefined;
 
         var assets = new Dictionary<string, byte[]>(StringComparer.Ordinal)
@@ -227,7 +219,7 @@ public static class ImageImporter
             {
                 string at = $"slices[{i}]";
                 var slice = slices[i]!.AsObject();
-                string sliceName = ReadString(slice["name"]);
+                string sliceName = ImporterSettings.ReadString(slice["name"]);
                 if (sliceName.IndexOfAny(ForbiddenSliceNameChars) >= 0)
                     throw Invalid($"{at}.name \"{sliceName}\" cannot hold \"#\", \":\" or \"\\\"");
 
@@ -236,10 +228,10 @@ public static class ImageImporter
                     throw Invalid($"{at}.name \"{sliceName}\" is taken");
 
                 var rectArr = slice["rect"]!.AsArray();
-                double rx = ReadNumber(rectArr[0]);
-                double ry = ReadNumber(rectArr[1]);
-                double rw = ReadNumber(rectArr[2]);
-                double rh = ReadNumber(rectArr[3]);
+                double rx = ImporterSettings.ReadNumber(rectArr[0]);
+                double ry = ImporterSettings.ReadNumber(rectArr[1]);
+                double rw = ImporterSettings.ReadNumber(rectArr[2]);
+                double rh = ImporterSettings.ReadNumber(rectArr[3]);
                 bool allInt = IsWhole(rx) && IsWhole(ry) && IsWhole(rw) && IsWhole(rh);
                 int x = (int)rx, y = (int)ry, w = (int)rw, h = (int)rh;
                 if (!allInt || x < 0 || y < 0 || w <= 0 || h <= 0 || (long)x + w > width || (long)y + h > height)
@@ -254,9 +246,9 @@ public static class ImageImporter
                 }
 
                 (float, float)? sliceAnchor = slice["anchor"] is JsonArray sa
-                    ? ((float)ReadNumber(sa[0]), (float)ReadNumber(sa[1]))
+                    ? ((float)ImporterSettings.ReadNumber(sa[0]), (float)ImporterSettings.ReadNumber(sa[1]))
                     : null;
-                (int, int, int, int)? sliceNine = ReadNineSlice(slice["nineSlice"]);
+                (int, int, int, int)? sliceNine = ImporterSettings.ReadNineSlice(slice["nineSlice"]);
 
                 assets[assetName] = BakeTexture(
                     new DecodedImage(w, h, cropped),
@@ -273,29 +265,4 @@ public static class ImageImporter
     }
 
     private static bool IsWhole(double v) => double.IsFinite(v) && Math.Truncate(v) == v && v is >= int.MinValue and <= int.MaxValue;
-
-    private static string ReadString(JsonNode? node) =>
-        node is JsonValue v && v.TryGetValue<string>(out string? s) ? s : string.Empty;
-
-    private static double ReadNumber(JsonNode? node)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<double>(out double d)) return d;
-            if (v.TryGetValue<long>(out long l)) return l;
-            if (v.TryGetValue<int>(out int i)) return i;
-        }
-        return double.NaN;
-    }
-
-    private static (int Left, int Top, int Right, int Bottom)? ReadNineSlice(JsonNode? node)
-    {
-        if (node is not JsonArray arr || arr.Count != 4)
-            return null;
-        return (
-            (int)Math.Round(ReadNumber(arr[0])),
-            (int)Math.Round(ReadNumber(arr[1])),
-            (int)Math.Round(ReadNumber(arr[2])),
-            (int)Math.Round(ReadNumber(arr[3])));
-    }
 }

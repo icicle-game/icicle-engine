@@ -100,7 +100,10 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
   if (p.normal_texture != 0u) {
     let t = normalize(i.tangent.xyz);
     let b = cross(n, t) * i.tangent.w;
-    let m = (texel(p, p.normal_texture, p.normal_texture_tex_coord, i).xyz * 2.0 - 1.0) * vec3f(vec2f(p.normal_texture_scale), 1.0);
+    let ns = texel(p, p.normal_texture, p.normal_texture_tex_coord, i).xyz;
+    let raw_xy = ns.xy * 2.0 - 1.0;
+    let raw_z = select(ns.z * 2.0 - 1.0, sqrt(max(1.0 - dot(raw_xy, raw_xy), 0.0)), ns.z < 0.01);
+    let m = vec3f(raw_xy * p.normal_texture_scale, raw_z);
     n = normalize(t * m.x + b * m.y + n * m.z);
   }
   let occlusion = 1.0 + p.occlusion_strength * (texel(p, p.occlusion_texture, p.occlusion_texture_tex_coord, i).r - 1.0);

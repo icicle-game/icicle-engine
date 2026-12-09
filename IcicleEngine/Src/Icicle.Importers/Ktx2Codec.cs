@@ -21,6 +21,9 @@ public static class Ktx2Codec
 {
     private const int HeaderBytes = 80;
     private const int LevelIndexEntryBytes = 24;
+    private const long MaxPixels = 64L * 1024L * 1024L;
+    private const long MaxTotalUncompressedBytes = 256L * 1024L * 1024L;
+    private const long MaxDeflateExpansionRatio = 1032L;
     private const uint SupercompressionNone = 0u;
     private const uint SupercompressionBasisLz = 1u;
     private const uint SupercompressionZstd = 2u;
@@ -103,7 +106,8 @@ public static class Ktx2Codec
         if (!TryMapVkFormat(vkFormat, out var format))
             throw new InvalidDataException($"Unsupported KTX2 VkFormat {vkFormat}.");
 
-        if (pixelWidth == 0 || pixelHeight == 0 || pixelWidth > 16384 || pixelHeight > 16384)
+        if (pixelWidth == 0 || pixelHeight == 0 || pixelWidth > 16384 || pixelHeight > 16384 ||
+            (long)pixelWidth * pixelHeight > MaxPixels)
             throw new InvalidDataException($"Unsupported KTX2 2D dimensions {pixelWidth}x{pixelHeight}.");
         if (pixelDepth > 1)
             throw new InvalidDataException($"3D KTX2 textures (pixelDepth={pixelDepth}) are not supported.");
@@ -123,8 +127,9 @@ public static class Ktx2Codec
 
         var width = (int)pixelWidth;
         var height = (int)pixelHeight;
-        var levels = new byte[levelCount][];
 
+        // Pre-validate every mip index entry before allocating or inflating any level.
+        long totalUncompressed = 0;
         for (var i = 0; i < (int)levelCount; i++)
         {
             var entryOff = HeaderBytes + i * LevelIndexEntryBytes;
@@ -132,8 +137,8 @@ public static class Ktx2Codec
             var byteLength = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(entryOff + 8, 8));
             var uncompressedLen = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(entryOff + 16, 8));
 
-            if (byteOffset > (ulong)bytes.Length || byteLength > (ulong)bytes.Length - byteOffset)
-                throw new InvalidDataException($"KTX2 mip level {i} payload runs past the end of the file.");
+            if (byteOffset < (ulong)levelIndexEnd || byteOffset > (ulong)bytes.Length || byteLength > (ulong)bytes.Length - byteOffset)
+                throw new InvalidDataException($"KTX2 mip level {i} payload runs out of bounds.");
 
             var mw = Math.Max(1, width >> i);
             var mh = Math.Max(1, height >> i);
@@ -141,17 +146,32 @@ public static class Ktx2Codec
             if (uncompressedLen != expectedBytes)
                 throw new InvalidDataException($"KTX2 mip level {i} ({mw}x{mh}) declares {uncompressedLen} bytes, expected {expectedBytes}.");
 
-            var slice = bytes.Slice((int)byteOffset, (int)byteLength);
+            totalUncompressed += (long)expectedBytes;
+            if (totalUncompressed > MaxTotalUncompressedBytes)
+                throw new InvalidDataException($"KTX2 total uncompressed size ({totalUncompressed} bytes) exceeds maximum of {MaxTotalUncompressedBytes} bytes.");
+
             if (supercompression == SupercompressionNone)
             {
                 if (byteLength != expectedBytes)
                     throw new InvalidDataException($"KTX2 uncompressed mip level {i} has {byteLength} bytes, expected {expectedBytes}.");
-                levels[i] = slice.ToArray();
             }
-            else
+            else if (byteLength == 0 || (long)byteLength * MaxDeflateExpansionRatio < (long)expectedBytes)
             {
-                levels[i] = InflateZlibExact(slice, (int)expectedBytes, i);
+                throw new InvalidDataException($"KTX2 ZLIB mip level {i} compressed size {byteLength} cannot expand to {expectedBytes} bytes.");
             }
+        }
+
+        var levels = new byte[levelCount][];
+        for (var i = 0; i < (int)levelCount; i++)
+        {
+            var entryOff = HeaderBytes + i * LevelIndexEntryBytes;
+            var byteOffset = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(entryOff, 8));
+            var byteLength = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(entryOff + 8, 8));
+            var expectedBytes = (int)BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(entryOff + 16, 8));
+            var slice = bytes.Slice((int)byteOffset, (int)byteLength);
+            levels[i] = supercompression == SupercompressionNone
+                ? slice.ToArray()
+                : InflateZlibExact(slice, expectedBytes, i);
         }
 
         return new Ktx2Texture(width, height, format, levels);
@@ -229,6 +249,8 @@ public static class Ktx2Codec
 
     private static byte[] InflateZlibExact(ReadOnlySpan<byte> compressed, int expectedLength, int levelIndex)
     {
+        if (compressed.IsEmpty || (long)compressed.Length * MaxDeflateExpansionRatio < expectedLength)
+            throw new InvalidDataException($"KTX2 ZLIB mip level {levelIndex} compressed size {compressed.Length} cannot expand to {expectedLength} bytes.");
         using var src = new MemoryStream(compressed.ToArray(), writable: false);
         using var zlib = new ZLibStream(src, CompressionMode.Decompress);
         var output = new byte[expectedLength];

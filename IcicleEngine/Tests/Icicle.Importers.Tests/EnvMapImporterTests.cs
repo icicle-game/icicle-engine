@@ -586,4 +586,190 @@ public sealed class EnvMapImporterTests
             $"Expected finite bright GroundAmbient, got {baked.GroundAmbient}");
         Assert.All(baked.Sh9, c => Assert.True(float.IsFinite(c.X) && float.IsFinite(c.Y) && float.IsFinite(c.Z)));
     }
+
+    private static int FindExrOffsetTablePos(byte[] exr)
+    {
+        var p = 8;
+        while (exr[p] != 0)
+        {
+            while (exr[p++] != 0) { }
+            while (exr[p++] != 0) { }
+            var sz = BinaryPrimitives.ReadInt32LittleEndian(exr.AsSpan(p, 4));
+            p += 4 + sz;
+        }
+        return p + 1;
+    }
+
+    [Fact]
+    public void ExrCodec_RejectsCompressedMemoryBombDuplicateOffsetsMissingScanlinesAndBadZlibAdlerOrExcess()
+    {
+        // (a) ~3.2 KiB 16384x4096 64-channel ZIP bomb: must reject BEFORE allocating 768 MiB rgb + 64 MiB scratch buffers.
+        {
+            using var ms = new MemoryStream();
+            void WriteI32(int v) { Span<byte> b = stackalloc byte[4]; BinaryPrimitives.WriteInt32LittleEndian(b, v); ms.Write(b); }
+            void WriteU32(uint v) { Span<byte> b = stackalloc byte[4]; BinaryPrimitives.WriteUInt32LittleEndian(b, v); ms.Write(b); }
+            void WriteU64(ulong v) { Span<byte> b = stackalloc byte[8]; BinaryPrimitives.WriteUInt64LittleEndian(b, v); ms.Write(b); }
+            void WriteCStr(string s) { ms.Write(Encoding.ASCII.GetBytes(s)); ms.WriteByte(0); }
+
+            WriteU32(20000630u);
+            WriteU32(2u);
+            WriteCStr("channels"); WriteCStr("chlist");
+            using var chMs = new MemoryStream();
+            Span<byte> meta = stackalloc byte[16];
+            var names = new List<string>(64) { "B", "G", "R" };
+            for (var i = 3; i < 64; i++) names.Add($"Z{i:D2}");
+            names.Sort(StringComparer.Ordinal);
+            foreach (var name in names)
+            {
+                chMs.Write(Encoding.ASCII.GetBytes(name)); chMs.WriteByte(0);
+                meta.Clear();
+                BinaryPrimitives.WriteInt32LittleEndian(meta.Slice(0, 4), 1); // HALF
+                BinaryPrimitives.WriteInt32LittleEndian(meta.Slice(8, 4), 1);
+                BinaryPrimitives.WriteInt32LittleEndian(meta.Slice(12, 4), 1);
+                chMs.Write(meta);
+            }
+            chMs.WriteByte(0);
+            var chBytes = chMs.ToArray();
+            WriteI32(chBytes.Length); ms.Write(chBytes);
+            WriteCStr("compression"); WriteCStr("compression"); WriteI32(1); ms.WriteByte(3); // ZIP (16 lines/block)
+            WriteCStr("dataWindow"); WriteCStr("box2i"); WriteI32(16);
+            WriteI32(0); WriteI32(0); WriteI32(16383); WriteI32(4095);
+            ms.WriteByte(0);
+
+            const int chunkCount = 4096 / 16; // 256
+            var dataStart = (ulong)(ms.Position + chunkCount * 8);
+            for (var c = 0; c < chunkCount; c++) WriteU64(dataStart + (ulong)(c * 9));
+            for (var c = 0; c < chunkCount; c++)
+            {
+                WriteI32(c * 16);
+                WriteI32(1); // impossible 1-byte compressed payload for 32 MiB block
+                ms.WriteByte(0);
+            }
+            var zipBomb = ms.ToArray();
+            Assert.True(zipBomb.Length < 8192);
+
+            var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            Assert.Throws<InvalidDataException>(() => ExrCodec.Decode(zipBomb));
+            var allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+            Assert.True(allocDelta < 1024 * 1024, $"Expected ZIP bomb rejection before rgb/scratch allocation, allocated {allocDelta} bytes.");
+        }
+
+        // (b) Duplicate chunk offsets (CPU amplification): two offset table entries pointing to the same valid chunk must fail closed.
+        {
+            var validZip = BuildExr(8, 32, 3, 1, [("R", (_, _) => 1f), ("G", (_, _) => 2f), ("B", (_, _) => 3f)]);
+            var dupOff = (byte[])validZip.Clone();
+            var tbl = FindExrOffsetTablePos(dupOff);
+            var off0 = BinaryPrimitives.ReadUInt64LittleEndian(dupOff.AsSpan(tbl, 8));
+            BinaryPrimitives.WriteUInt64LittleEndian(dupOff.AsSpan(tbl + 8, 8), off0);
+            Assert.Throws<InvalidDataException>(() => ExrCodec.Decode(dupOff));
+        }
+
+        // (c) Duplicate yCoord leaving missing scanlines & misaligned yCoord in ZIP block must fail closed.
+        {
+            var validZips = BuildExr(4, 2, 2, 1, [("R", (_, _) => 1f), ("G", (_, _) => 2f), ("B", (_, _) => 3f)]);
+            var dupY = (byte[])validZips.Clone();
+            var tbl = FindExrOffsetTablePos(dupY);
+            var off1 = (int)BinaryPrimitives.ReadUInt64LittleEndian(dupY.AsSpan(tbl + 8, 8));
+            BinaryPrimitives.WriteInt32LittleEndian(dupY.AsSpan(off1, 4), 0); // duplicate y=0, missing y=1
+            Assert.Throws<InvalidDataException>(() => ExrCodec.Decode(dupY));
+
+            var validZip = BuildExr(4, 32, 3, 1, [("R", (_, _) => 1f), ("G", (_, _) => 2f), ("B", (_, _) => 3f)]);
+            var badAlign = (byte[])validZip.Clone();
+            var tblZip = FindExrOffsetTablePos(badAlign);
+            var offZip1 = (int)BinaryPrimitives.ReadUInt64LittleEndian(badAlign.AsSpan(tblZip + 8, 8));
+            BinaryPrimitives.WriteInt32LittleEndian(badAlign.AsSpan(offZip1, 4), 17); // misaligned (must be 16)
+            Assert.Throws<InvalidDataException>(() => ExrCodec.Decode(badAlign));
+        }
+
+        // (d) Corrupted ZLIB Adler-32 checksum AND excess decompressed bytes in ZLIB stream must both fail closed.
+        {
+            var validZips = BuildExr(16, 1, 2, 2, [("R", (_, _) => 1f), ("G", (_, _) => 1f), ("B", (_, _) => 1f)]);
+            var badAdler = (byte[])validZips.Clone();
+            var tbl = FindExrOffsetTablePos(badAdler);
+            var off0 = (int)BinaryPrimitives.ReadUInt64LittleEndian(badAdler.AsSpan(tbl, 8));
+            var packedSize = BinaryPrimitives.ReadInt32LittleEndian(badAdler.AsSpan(off0 + 4, 4));
+            // Flip the final byte of the ZLIB stream (inside the 4-byte Adler-32 trailer).
+            badAdler[off0 + 8 + packedSize - 1] ^= 0xFF;
+            Assert.Throws<InvalidDataException>(() => ExrCodec.Decode(badAdler));
+
+            // Craft a ZIPS block whose ZLIB stream decompresses to unpackedSize + 1 bytes (still smaller than unpackedSize when compressed).
+            var rawUnpackedLen = 16 * 3 * 4; // 192 bytes
+            var oversizedPayload = TestHelpers.ZlibCompress(new byte[rawUnpackedLen + 1]);
+            Assert.True(oversizedPayload.Length < rawUnpackedLen);
+            var excess = new byte[off0 + 8 + oversizedPayload.Length];
+            Buffer.BlockCopy(validZips, 0, excess, 0, off0);
+            BinaryPrimitives.WriteInt32LittleEndian(excess.AsSpan(off0, 4), 0);
+            BinaryPrimitives.WriteInt32LittleEndian(excess.AsSpan(off0 + 4, 4), oversizedPayload.Length);
+            oversizedPayload.CopyTo(excess, off0 + 8);
+            Assert.Throws<InvalidDataException>(() => ExrCodec.Decode(excess));
+        }
+    }
+
+    [Fact]
+    public void HdrCodec_DecodesLegacyRle256MultipleRunAndRejects48KiBJunkBeforeRgbAllocation()
+    {
+        // 1) Valid legacy RLE scanline with an exact 256-pixel repeat encoded as [1,1,1,0] + [1,1,1,1].
+        using (var ms = new MemoryStream())
+        {
+            const int width = 260;
+            const int height = 2;
+            ms.Write(Encoding.ASCII.GetBytes($"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {height} +X {width}\n"));
+            var pA = FloatToRgbe(2.0f, 0.5f, 0.25f);
+            var pB = FloatToRgbe(0.25f, 4.0f, 1.0f);
+            for (var y = 0; y < height; y++)
+            {
+                ms.Write([pA.R, pA.G, pA.B, pA.E]); // px 0 -> 1
+                ms.Write([1, 1, 1, 0]);             // rshift=0: +0
+                ms.Write([1, 1, 1, 1]);             // rshift=8: +256 (px -> 257)
+                ms.Write([pB.R, pB.G, pB.B, pB.E]); // px 257 -> 258
+                ms.Write([1, 1, 1, 2]);             // rshift=0: +2 (px -> 260)
+            }
+            var dec = HdrCodec.Decode(ms.ToArray());
+            Assert.Equal(width, dec.Width);
+            Assert.Equal(height, dec.Height);
+            Assert.InRange(dec.Rgb[0], 1.9f, 2.1f);
+            Assert.InRange(dec.Rgb[256 * 3], 1.9f, 2.1f);
+            Assert.InRange(dec.Rgb[257 * 3 + 1], 3.8f, 4.2f);
+            Assert.InRange(dec.Rgb[(width + 259) * 3 + 1], 3.8f, 4.2f);
+        }
+
+        // 2) 48 KiB junk payload claiming 16384x4096 (passes minScanlineBytes check) must fail on scanline 0 before allocating 768 MiB rgb.
+        {
+            var header = Encoding.ASCII.GetBytes("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 4096 +X 16384\n");
+            var junk = new byte[header.Length + 4096 * 12];
+            header.CopyTo(junk, 0);
+            junk.AsSpan(header.Length).Fill(0x05);
+
+            var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            Assert.Throws<InvalidDataException>(() => HdrCodec.Decode(junk));
+            var allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+            Assert.True(allocDelta < 1024 * 1024, $"Expected junk 16384x4096 HDR rejection before 768 MiB rgb allocation, allocated {allocDelta} bytes.");
+        }
+    }
+
+    [Fact]
+    public async Task EnvMapImporter_InPlaceExposureMatchesDirectBakeEquirectangularOutput()
+    {
+        var hdrBytes = BuildHdr(32, 16, (x, y) => y < 8 ? (0.4f + x * 0.02f, 0.8f, 1.6f) : (0.5f, 0.25f, 0.1f));
+        var source = new MemoryAssetSource("test", new Dictionary<string, byte[]>
+        {
+            ["sky.hdr"] = hdrBytes,
+            ["sky.hdr.import"] = Encoding.UTF8.GetBytes("exposure = 1.5\nmaxLuminance = 24.0\n"),
+        });
+
+        var res = await ImportPipeline.ImportAssetAsync(EnvMapImporter.Definition, "sky.hdr", p => source.ReadAsync(p));
+        var imported = BakedEnvMapCodec.Decode(res.Assets[""]);
+
+        var decoded = HdrCodec.Decode(hdrBytes);
+        var scale = MathF.Pow(2f, 1.5f);
+        var scaled = new float[decoded.Rgb.Length];
+        for (var i = 0; i < decoded.Rgb.Length; i++) scaled[i] = decoded.Rgb[i] * scale;
+        var expected = EnvMapCache.BakeEquirectangularEnvMap(scaled, decoded.Width, decoded.Height, 24f);
+
+        Assert.Equal(expected.SkyAmbient, imported.SkyAmbient);
+        Assert.Equal(expected.GroundAmbient, imported.GroundAmbient);
+        Assert.Equal(expected.Sh9, imported.Sh9);
+        for (var mip = 0; mip < expected.Levels.Count; mip++)
+            Assert.Equal(expected.Levels[mip], imported.Levels[mip]);
+    }
 }

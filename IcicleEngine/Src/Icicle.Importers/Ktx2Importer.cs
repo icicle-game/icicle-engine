@@ -15,14 +15,6 @@ public static class Ktx2Importer
     public const string Id = "icicle.ktx2";
     public const int Version = 1;
 
-    private static JsonObject NumbersSchema(int count) => new()
-    {
-        ["type"] = "array",
-        ["items"] = new JsonObject { ["type"] = "number" },
-        ["minItems"] = count,
-        ["maxItems"] = count,
-    };
-
     private static JsonObject BuildSettingsSchema()
     {
         var samplers = new JsonArray();
@@ -37,8 +29,8 @@ public static class Ktx2Importer
                 ["usage"] = new JsonObject { ["enum"] = new JsonArray("wrap", "atlas") },
                 ["sampler"] = new JsonObject { ["enum"] = samplers },
                 ["pixelsPerUnit"] = new JsonObject { ["type"] = "number" },
-                ["anchor"] = NumbersSchema(2),
-                ["nineSlice"] = NumbersSchema(4),
+                ["anchor"] = ImporterSettings.NumbersSchema(2),
+                ["nineSlice"] = ImporterSettings.NumbersSchema(4),
             },
             ["required"] = new JsonArray("pixelsPerUnit", "anchor"),
             ["additionalProperties"] = false,
@@ -68,7 +60,7 @@ public static class Ktx2Importer
         InvalidOperationException Invalid(string why) =>
             new($"Import Settings of \"{ctx.Path}\" are invalid: {why}.");
 
-        float pixelsPerUnit = (float)ReadNumber(s["pixelsPerUnit"]);
+        float pixelsPerUnit = (float)ImporterSettings.ReadNumber(s["pixelsPerUnit"]);
         if (!float.IsFinite(pixelsPerUnit) || pixelsPerUnit <= 0f)
             throw Invalid("pixelsPerUnit must be positive");
 
@@ -86,17 +78,17 @@ public static class Ktx2Importer
         TextureColorSpace colorSpace = ktx.Format.IsSrgb() ? TextureColorSpace.Srgb : TextureColorSpace.Linear;
         bool isSquarePow2 = ktx.Width == ktx.Height && ktx.Width > 0 && BitOperations.IsPow2((uint)ktx.Width);
         TextureUsage usage = s["usage"] is not null
-            ? BakedTextureCodec.ParseUsage(ReadString(s["usage"]))
+            ? BakedTextureCodec.ParseUsage(ImporterSettings.ReadString(s["usage"]))
             : (colorSpace == TextureColorSpace.Linear || isSquarePow2 ? TextureUsage.Wrap : TextureUsage.Atlas);
         if (colorSpace == TextureColorSpace.Linear && usage == TextureUsage.Atlas)
             throw Invalid("usage \"atlas\" is not supported for linear KTX2 textures; use \"wrap\"");
         SamplerKind sampler = s["sampler"] is not null
-            ? SamplerKindExtensions.Parse(ReadString(s["sampler"]))
+            ? SamplerKindExtensions.Parse(ImporterSettings.ReadString(s["sampler"]))
             : (usage == TextureUsage.Wrap ? SamplerKind.LinearRepeat : SamplerKind.LinearClamp);
 
         var anchorArr = s["anchor"]!.AsArray();
-        var anchor = ((float)ReadNumber(anchorArr[0]), (float)ReadNumber(anchorArr[1]));
-        (int, int, int, int)? nineSlice = ReadNineSlice(s["nineSlice"]);
+        var anchor = ((float)ImporterSettings.ReadNumber(anchorArr[0]), (float)ImporterSettings.ReadNumber(anchorArr[1]));
+        (int, int, int, int)? nineSlice = ImporterSettings.ReadNineSlice(s["nineSlice"]);
 
         int outWidth;
         int outHeight;
@@ -168,30 +160,5 @@ public static class Ktx2Importer
         });
 
         return new Dictionary<string, byte[]>(StringComparer.Ordinal) { [""] = baked };
-    }
-
-    private static string ReadString(JsonNode? node) =>
-        node is JsonValue v && v.TryGetValue<string>(out string? s) ? s : string.Empty;
-
-    private static double ReadNumber(JsonNode? node)
-    {
-        if (node is JsonValue v)
-        {
-            if (v.TryGetValue<double>(out double d)) return d;
-            if (v.TryGetValue<long>(out long l)) return l;
-            if (v.TryGetValue<int>(out int i)) return i;
-        }
-        return double.NaN;
-    }
-
-    private static (int Left, int Top, int Right, int Bottom)? ReadNineSlice(JsonNode? node)
-    {
-        if (node is not JsonArray arr || arr.Count != 4)
-            return null;
-        return (
-            (int)Math.Round(ReadNumber(arr[0])),
-            (int)Math.Round(ReadNumber(arr[1])),
-            (int)Math.Round(ReadNumber(arr[2])),
-            (int)Math.Round(ReadNumber(arr[3])));
     }
 }

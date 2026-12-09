@@ -74,9 +74,8 @@ public static class EnvMapImporter
         if (MathF.Abs(exposure) > 1e-5f)
         {
             var scale = MathF.Pow(2f, exposure);
-            rgb = new float[hdr.Rgb.Length];
-            for (var i = 0; i < hdr.Rgb.Length; i++)
-                rgb[i] = hdr.Rgb[i] * scale;
+            for (var i = 0; i < rgb.Length; i++)
+                rgb[i] *= scale;
         }
 
         var baked = EnvMapCache.BakeEquirectangularEnvMap(rgb, hdr.Width, hdr.Height, maxLum);

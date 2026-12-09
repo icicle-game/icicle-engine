@@ -101,8 +101,13 @@ public static class HdrCodec
         if ((long)height * minScanlineBytes > bytes.Length - pos)
             throw new InvalidDataException("Radiance HDR payload is truncated before declared scanline data.");
 
-        var rgb = new float[checked(width * height * 3)];
+        // Decode scanline 0 before allocating the full image buffer so junk headers fail without huge allocations.
         var scanline = new byte[checked(width * 4)];
+        DecodeScanline(bytes, ref pos, width, scanline);
+        if ((long)(height - 1) * minScanlineBytes > bytes.Length - pos)
+            throw new InvalidDataException("Radiance HDR payload is truncated before declared scanline data.");
+
+        var rgb = new float[checked(width * height * 3)];
         var scaleR = (float)(1.0 / (exposure * corrR));
         var scaleG = (float)(1.0 / (exposure * corrG));
         var scaleB = (float)(1.0 / (exposure * corrB));
@@ -110,7 +115,8 @@ public static class HdrCodec
 
         for (var y = 0; y < height; y++)
         {
-            DecodeScanline(bytes, ref pos, width, scanline);
+            if (y > 0)
+                DecodeScanline(bytes, ref pos, width, scanline);
             var dstY = flipY ? (height - 1 - y) : y;
             var rowBase = dstY * width;
 
@@ -205,10 +211,10 @@ public static class HdrCodec
             byte r = bytes[pos++], g = bytes[pos++], b = bytes[pos++], e = bytes[pos++];
             if (r == 1 && g == 1 && b == 1)
             {
-                if (px == 0 || rshift > 16)
+                if (px == 0 || rshift > 16 || (rshift == 16 && e == 0))
                     throw new InvalidDataException("Radiance HDR legacy RLE marker is invalid.");
                 long count = (long)e << rshift;
-                if (count <= 0 || px + count > width)
+                if (count < 0 || px + count > width)
                     throw new InvalidDataException("Radiance HDR legacy RLE run overruns scanline.");
                 var prev = (px - 1) * 4;
                 byte pr = dst[prev], pg = dst[prev + 1], pb = dst[prev + 2], pe = dst[prev + 3];

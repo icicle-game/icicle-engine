@@ -74,8 +74,8 @@ public static class BakedEnvMapCodec
     public static byte[] Encode(BakedEnvMap env)
     {
         ArgumentNullException.ThrowIfNull(env);
-        if (env.Size <= 0 || !BitOperations.IsPow2((uint)env.Size))
-            throw new ArgumentOutOfRangeException(nameof(env), "BakedEnvMap Size must be a positive power of two.");
+        if (env.Size != EnvMapCache.Size)
+            throw new InvalidDataException($"BakedEnvMap Size must be {EnvMapCache.Size}, got {env.Size}.");
         var expectedMips = BitOperations.Log2((uint)env.Size) + 1;
         if (env.Levels.Count != expectedMips)
             throw new ArgumentException($"BakedEnvMap expected {expectedMips} mip levels, got {env.Levels.Count}.", nameof(env));
@@ -127,8 +127,8 @@ public static class BakedEnvMapCodec
         var rawSize = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(8, 4));
         var rawMips = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(12, 4));
         var maxRange = BinaryPrimitives.ReadSingleLittleEndian(bytes.Slice(16, 4));
-        if (rawSize < 16u || rawSize > 2048u || !BitOperations.IsPow2(rawSize))
-            throw new InvalidDataException($"BakedEnvMap has invalid size {rawSize}.");
+        if (rawSize != (uint)EnvMapCache.Size)
+            throw new InvalidDataException($"BakedEnvMap has unsupported size {rawSize}; expected {EnvMapCache.Size}.");
         var expectedMips = (uint)(BitOperations.Log2(rawSize) + 1);
         if (rawMips != expectedMips)
             throw new InvalidDataException($"BakedEnvMap has invalid mip count {rawMips}; expected {expectedMips}.");
