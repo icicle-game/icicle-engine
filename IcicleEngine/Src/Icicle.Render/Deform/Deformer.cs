@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Core;
 using Icicle.Gpu;
@@ -38,6 +39,15 @@ public sealed class Deformer : IDeformerPlacer, IDisposable
 {
     public const int JobWords = 22;
     public const uint None = 0xFFFF_FFFFu;
+    private static readonly ConditionalWeakTable<InstancePool, Func<int, bool>> TransparentMaterialPredicates = new();
+
+    internal static void RegisterTransparentMaterialPredicate(InstancePool instances, Func<int, bool> isTransparentMaterial)
+    {
+        ArgumentNullException.ThrowIfNull(instances);
+        ArgumentNullException.ThrowIfNull(isTransparentMaterial);
+        TransparentMaterialPredicates.AddOrUpdate(instances, isTransparentMaterial);
+    }
+
     private const uint FlagInitPrev = 1u;
     private const uint FlagSavePrev = 2u;
 
@@ -577,6 +587,8 @@ var<workgroup> hi: array<vec3f, 64>;
     {
         dst.Clear();
         if (_jobs == 0u || !_prevPositions.IsAllocated) return;
+        TransparentMaterialPredicates.TryGetValue(_instances, out var isTransparentMaterial);
+        var instWords = isTransparentMaterial is not null ? _instances.Words : default;
         for (var i = 0; i < (int)_jobs; i++)
         {
             var placed = _jobPlaced[i];
@@ -589,13 +601,19 @@ var<workgroup> hi: array<vec3f, 64>;
             var sectionCount = Math.Min(slots.Value.Count, sections.Count);
             for (var s = 0; s < sectionCount; s++)
             {
+                var slot = slots.Value.First + s;
+                if (isTransparentMaterial is not null)
+                {
+                    var at = slot * InstancePool.RecordWords;
+                    if (at + 18 < instWords.Length && isTransparentMaterial((int)instWords[at + 18]))
+                        continue;
+                }
                 var sec = sections[s];
                 var count = sec.LeafClusterCount > 0 ? sec.LeafClusterCount : sec.ClusterCount;
-                var slot = (uint)(slots.Value.First + s);
                 for (var c = 0; c < count; c++)
                 {
                     dst.Add(new DeformedClusterDraw(
-                        slot,
+                        (uint)slot,
                         (uint)(sec.FirstCluster + c),
                         (uint)placed.PrevBase,
                         hasPrevFlag));

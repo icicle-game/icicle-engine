@@ -2,6 +2,7 @@ using System;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Render.Extract;
+using Icicle.Render.Gi;
 
 /// <summary>Rotates <c>icicle.SkyEnvironment.envRotation</c> smoothly without re-baking the HDRI asset.</summary>
 [IcicleComponent("probes.RotateSky")]
@@ -63,12 +64,22 @@ public static class Game
     /// Radiance HDRI sunset skybox, exterior metallic roughness progression, and a crimson/cobalt
     /// alcove with a box-projected local ReflectionProbe.
     /// </summary>
-    public static IPlugin CreatePlugin() => new PluginDefinition(
-        "probes",
-        requires:
-        [
-            PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 320, ["height"] = 180 }),
-            RenderPlugins.Default,
-        ],
-        register: [RotateSky, RotateSkySystem]);
+    public static IPlugin CreatePlugin()
+    {
+        IDisposable? startupBake = null;
+        return new PluginDefinition(
+            "probes",
+            requires:
+            [
+                PluginRef.From(RenderPlugin.Plugin, new JsonObject { ["width"] = 320, ["height"] = 180 }),
+                RenderPlugins.Default,
+            ],
+            register: [RotateSky, RotateSkySystem],
+            startSync: (ctx, _) => startupBake = ReflectionProbeBaker.AttachStartupBake(ctx, faceSize: 64),
+            disposeSync: (_, _) =>
+            {
+                startupBake?.Dispose();
+                startupBake = null;
+            });
+    }
 }

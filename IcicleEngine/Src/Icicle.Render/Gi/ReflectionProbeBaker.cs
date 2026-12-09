@@ -30,6 +30,11 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
     private GpuSession? _attachedSession;
     private TexturePages? _attachedPages;
     private TextureTable? _attachedTextures;
+    private int _bakedVersion;
+    private IReadOnlyList<ExtractedReflectionProbe>? _cachedProbes;
+    private int _cachedBakedVersion = -1;
+    private byte[]? _cachedPacked;
+    private int _cachedActiveCount;
     private volatile bool _suppressProbes;
 
     public ReflectionProbeRuntimeStore()
@@ -43,6 +48,9 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         get => _suppressProbes;
         set => _suppressProbes = value;
     }
+
+    internal GpuSession? AttachedSession { get { lock (_gate) return _attachedSession; } }
+    internal TexturePages? AttachedPages { get { lock (_gate) return _attachedPages; } }
 
     public int BakedCount
     {
@@ -63,6 +71,7 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
             _attachedSession = session;
             _attachedPages = pages;
             _attachedTextures = textures;
+            InvalidatePackCacheLocked();
         }
     }
 
@@ -72,6 +81,8 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         lock (_gate)
         {
             _bakedByEntity[entity] = envMap;
+            _bakedVersion++;
+            InvalidatePackCacheLocked();
         }
     }
 
@@ -80,6 +91,33 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         lock (_gate)
         {
             return _bakedByEntity.TryGetValue(entity, out var env) ? env : null;
+        }
+    }
+
+    /// <summary>Prunes baked probe entries for despawned entities and releases their freed GPU page slots.</summary>
+    public int PruneDead(World world)
+    {
+        lock (_gate)
+        {
+            if (_bakedByEntity.Count == 0) return 0;
+            List<ulong>? dead = null;
+            foreach (var id in _bakedByEntity.Keys)
+            {
+                if (!world.Alive(new Entity(id)))
+                {
+                    dead ??= [];
+                    dead.Add(id);
+                }
+            }
+            if (dead is null) return 0;
+            foreach (var id in dead)
+            {
+                if (_bakedByEntity.Remove(id, out var oldEnv) && !IsBakedReferencedLocked(oldEnv))
+                    ReleaseSlotLocked(oldEnv);
+            }
+            _bakedVersion++;
+            InvalidatePackCacheLocked();
+            return dead.Count;
         }
     }
 
@@ -105,6 +143,11 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
                     foreach (var env in oldMaps)
                         ReleaseSlotLocked(env);
                 }
+            }
+            if (removed > 0)
+            {
+                _bakedVersion++;
+                InvalidatePackCacheLocked();
             }
             return removed;
         }
@@ -132,11 +175,16 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
                 _attachedSession = session;
                 _attachedPages = pages;
                 _attachedTextures = textures;
+                InvalidatePackCacheLocked();
             }
+
+            if (ReferenceEquals(_cachedProbes, probes) && _cachedBakedVersion == _bakedVersion)
+                return (_cachedPacked, _cachedActiveCount);
 
             if (probes.Count == 0)
             {
                 ReleaseUnusedSlotsLocked(null);
+                CachePackLocked(probes, null, 0);
                 return (null, 0);
             }
 
@@ -160,7 +208,10 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
             ReleaseUnusedSlotsLocked(needed);
 
             if (activeProbes.Count == 0)
+            {
+                CachePackLocked(probes, null, 0);
                 return (null, 0);
+            }
 
             foreach (var (_, env) in activeProbes)
             {
@@ -196,11 +247,15 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
             }
 
             if (outCount == 0)
+            {
+                CachePackLocked(probes, null, 0);
                 return (null, 0);
+            }
 
             var packed = PackUniforms(
                 outCount == ordered.Length ? ordered : ordered[..outCount],
                 handles);
+            CachePackLocked(probes, packed, outCount);
             return (packed, outCount);
         }
     }
@@ -233,32 +288,52 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
             var p = probes[i];
             var b = outCount * 24;
 
-            // inv_row0..2: rigid world-to-local rows (xyz = unit axis, w = -dot(axis, worldPos)).
-            f32[b + 0] = p.AxisX.X;
-            f32[b + 1] = p.AxisX.Y;
-            f32[b + 2] = p.AxisX.Z;
-            f32[b + 3] = -Vector3.Dot(p.AxisX, p.WorldPosition);
+            // inv_row0..2: exact 3x3 inverse of [AxisX, AxisY, AxisZ] so sheared/non-uniform transforms stay exact.
+            var c0 = Vector3.Cross(p.AxisY, p.AxisZ);
+            var c1 = Vector3.Cross(p.AxisZ, p.AxisX);
+            var c2 = Vector3.Cross(p.AxisX, p.AxisY);
+            var det = Vector3.Dot(p.AxisX, c0);
+            Vector3 invRow0, invRow1, invRow2;
+            if (MathF.Abs(det) > 1e-6f)
+            {
+                var invDet = 1f / det;
+                invRow0 = c0 * invDet;
+                invRow1 = c1 * invDet;
+                invRow2 = c2 * invDet;
+            }
+            else
+            {
+                invRow0 = p.AxisX;
+                invRow1 = p.AxisY;
+                invRow2 = p.AxisZ;
+            }
 
-            f32[b + 4] = p.AxisY.X;
-            f32[b + 5] = p.AxisY.Y;
-            f32[b + 6] = p.AxisY.Z;
-            f32[b + 7] = -Vector3.Dot(p.AxisY, p.WorldPosition);
+            f32[b + 0] = invRow0.X;
+            f32[b + 1] = invRow0.Y;
+            f32[b + 2] = invRow0.Z;
+            f32[b + 3] = -Vector3.Dot(invRow0, p.WorldPosition);
 
-            f32[b + 8] = p.AxisZ.X;
-            f32[b + 9] = p.AxisZ.Y;
-            f32[b + 10] = p.AxisZ.Z;
-            f32[b + 11] = -Vector3.Dot(p.AxisZ, p.WorldPosition);
+            f32[b + 4] = invRow1.X;
+            f32[b + 5] = invRow1.Y;
+            f32[b + 6] = invRow1.Z;
+            f32[b + 7] = -Vector3.Dot(invRow1, p.WorldPosition);
 
-            // extents_blend: xyz = halfExtents (world units), w = blendDistance (>= 1e-4).
+            f32[b + 8] = invRow2.X;
+            f32[b + 9] = invRow2.Y;
+            f32[b + 10] = invRow2.Z;
+            f32[b + 11] = -Vector3.Dot(invRow2, p.WorldPosition);
+
+            // extents_blend: xyz = halfExtents (scaled local units), w = blendDistance (>= 1e-4).
             f32[b + 12] = MathF.Max(p.HalfExtents.X, 1e-4f);
             f32[b + 13] = MathF.Max(p.HalfExtents.Y, 1e-4f);
             f32[b + 14] = MathF.Max(p.HalfExtents.Z, 1e-4f);
             f32[b + 15] = MathF.Max(p.BlendDistance, 1e-4f);
 
-            // capture_flags: xyz = capture offset in probe local axes, w = boxProjection flag.
-            f32[b + 16] = p.CaptureOffset.X;
-            f32[b + 17] = p.CaptureOffset.Y;
-            f32[b + 18] = p.CaptureOffset.Z;
+            // capture_flags: xyz = world capture origin, w = boxProjection flag.
+            var worldCapture = p.WorldCapturePosition;
+            f32[b + 16] = worldCapture.X;
+            f32[b + 17] = worldCapture.Y;
+            f32[b + 18] = worldCapture.Z;
             f32[b + 19] = p.BoxProjection ? 1f : 0f;
 
             // sample_params: x = bitcast<f32>(handle), y = maxMip, z = intensity, w = 0.
@@ -289,6 +364,22 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         !_attachedSession.Device.Lost.IsCompleted &&
         _attachedSession.IsLive(_attachedPages.RenderTargetTexture);
 
+    private void InvalidatePackCacheLocked()
+    {
+        _cachedProbes = null;
+        _cachedBakedVersion = -1;
+        _cachedPacked = null;
+        _cachedActiveCount = 0;
+    }
+
+    private void CachePackLocked(IReadOnlyList<ExtractedReflectionProbe> probes, byte[]? packed, int count)
+    {
+        _cachedProbes = probes;
+        _cachedBakedVersion = _bakedVersion;
+        _cachedPacked = packed;
+        _cachedActiveCount = count;
+    }
+
     private void DetachSessionLocked()
     {
         _gpuSlots.Clear();
@@ -296,6 +387,7 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         _attachedSession = null;
         _attachedPages = null;
         _attachedTextures = null;
+        InvalidatePackCacheLocked();
     }
 
     private void ReleaseSlotLocked(BakedEnvMap env)
@@ -442,6 +534,12 @@ public static class ReflectionProbeBaker
             {
                 if (p.Entity == targetEntity)
                 {
+                    if (p.EnvMapHandle != 0u)
+                    {
+                        throw IcicleError.InvalidParams(
+                            "entity",
+                            $"entity {targetEntity} already uses an assigned envMap asset; clear envMap before baking from the scene");
+                    }
                     targets.Add(p);
                     break;
                 }
@@ -473,7 +571,10 @@ public static class ReflectionProbeBaker
         else
             throw new IcicleError(IcicleErrorCodes.BadState, "No 3D render path is registered for reflection probe capture.");
 
-        var probePath = new RenderPath("icicle.probeCapture", captureFeatures);
+        var probePath = new RenderPath(
+            "icicle.probeCapture",
+            captureFeatures,
+            new Dictionary<string, object?>(StringComparer.Ordinal) { ["suppressReflectionProbes"] = true });
         var proj = CameraComponents.ProjectionMatrix(
             new ProjectionData { Kind = "perspective", FovY = MathF.PI * 0.5f, Near = 0.05f, Far = 500f },
             size,
@@ -490,7 +591,6 @@ public static class ReflectionProbeBaker
 
         try
         {
-            store.SuppressProbes = true;
             foreach (var probe in targets)
             {
                 var capturePos = probe.WorldCapturePosition;
@@ -501,6 +601,15 @@ public static class ReflectionProbeBaker
                     var transform = CubemapFaceTransform(capturePos, faceIndex);
                     await CaptureService.RenderSettledAsync(state.Session, () => app.BetweenSteps(() =>
                     {
+                        if (state.IsDown ||
+                            state.Session.Device.Lost.IsCompleted ||
+                            !ReferenceEquals(Renderer.StateOf(Renderer.Of(app)), state) ||
+                            !state.Session.IsLive(faceTex))
+                        {
+                            throw state.LostError();
+                        }
+                        if (state.HasGraph) state.Snapshot ??= state.Graph.Snapshot();
+
                         var cv = new CameraView
                         {
                             Id = $"icicle.probeCapture.f{faceIndex}",
@@ -515,6 +624,14 @@ public static class ReflectionProbeBaker
                         state.Graph.Render([cv.ToRenderView(new GpuColor(0, 0, 0, 1))], new RenderFrameOptions { Advances = false });
                     })).ConfigureAwait(false);
 
+                    if (state.IsDown ||
+                        state.Session.Device.Lost.IsCompleted ||
+                        !ReferenceEquals(Renderer.StateOf(Renderer.Of(app)), state) ||
+                        !state.Session.IsLive(faceTex))
+                    {
+                        throw state.LostError();
+                    }
+
                     var rawBytes = await state.Session.ReadTextureAsync(faceTex).ConfigureAwait(false);
                     faces[faceIndex] = DecodeRgba16FloatToSanitizedRgb(rawBytes, size, size);
                 }
@@ -526,14 +643,204 @@ public static class ReflectionProbeBaker
         }
         finally
         {
-            store.SuppressProbes = false;
-            faceTex.Destroy();
-            faceTex.Dispose();
+            if (state.Session.IsLive(faceTex))
+            {
+                faceTex.Destroy();
+                faceTex.Dispose();
+            }
         }
 
         app.World.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
         app.World.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
         return (bakedEntities.Count, size, bakedEntities.ToArray());
+    }
+
+    /// <summary>
+    /// Registers a non-blocking one-shot step listener that automatically bakes all unbaked scene-captured
+    /// <c>icicle.ReflectionProbe</c> entities once startup assets and GPU pipelines finish compiling.
+    /// </summary>
+    public static IDisposable AttachStartupBake(PluginContext ctx, int faceSize = DefaultFaceSize)
+    {
+        ArgumentNullException.ThrowIfNull(ctx);
+        var pump = new StartupBakePump(ctx.World, Math.Clamp(faceSize, 16, 1024));
+        ctx.OnStep(pump.Tick);
+        return pump;
+    }
+
+    private sealed class StartupBakePump(World world, int faceSize) : IDisposable
+    {
+        private bool _done;
+        private bool _disposed;
+        private RendererState? _activeState;
+        private RenderPath? _probePath;
+        private float[]? _proj;
+        private IGpuTexture? _faceTex;
+        private List<ExtractedReflectionProbe>? _targets;
+        private int _targetIndex;
+        private int _faceIndex;
+        private float[][]? _faces;
+        private Task<byte[]>? _readback;
+
+        public void Tick()
+        {
+            if (_done || _disposed) return;
+
+            var renderer = world.GetObjectResource<Renderer>(Renderer.Resource);
+            if (renderer is null) return;
+            var state = Renderer.StateOf(renderer);
+            if (state.IsDown || state.Session.Device.Lost.IsCompleted || state.Frames < 1 || state.Session.Pipelines.HasPending)
+            {
+                if (_activeState is not null) ResetActive();
+                return;
+            }
+            if (_activeState is not null && !ReferenceEquals(_activeState, state))
+                ResetActive();
+
+            var assets = AssetStore.Of(world);
+            if (assets is not null && !assets.SettledAsync().IsCompleted)
+                return;
+
+            var store = world.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
+            if (store is null) return;
+
+            if (_targets is null)
+            {
+                if (store.BakedCount > 0)
+                {
+                    _done = true;
+                    return;
+                }
+                var extracted = LightingComponents.ExtractReflectionProbes(world);
+                List<ExtractedReflectionProbe>? unbaked = null;
+                foreach (var p in extracted)
+                {
+                    if (p.EnvMapHandle == 0u)
+                    {
+                        unbaked ??= [];
+                        unbaked.Add(p);
+                    }
+                }
+                if (unbaked is null || unbaked.Count == 0) return;
+
+                string[] captureFeatures;
+                if (state.Paths.ContainsKey(ForwardPlusRenderer.PathId))
+                    captureFeatures = ForwardPlusCaptureFeatures;
+                else if (state.Paths.ContainsKey("icicle.visibilityBuffer"))
+                    captureFeatures = VisibilityBufferCaptureFeatures;
+                else
+                    return;
+
+                _activeState = state;
+                _targets = unbaked;
+                _targetIndex = 0;
+                _faceIndex = 0;
+                _faces = new float[6][];
+                _probePath = new RenderPath(
+                    "icicle.probeCapture",
+                    captureFeatures,
+                    new Dictionary<string, object?>(StringComparer.Ordinal) { ["suppressReflectionProbes"] = true });
+                _proj = CameraComponents.ProjectionMatrix(
+                    new ProjectionData { Kind = "perspective", FovY = MathF.PI * 0.5f, Near = 0.05f, Far = 500f },
+                    faceSize,
+                    faceSize);
+                _faceTex = state.Session.CreateTexture(new GpuTextureDescriptor
+                {
+                    Label = "icicle.probeCapture.startupFace",
+                    Size = new GpuExtent3D((uint)faceSize, (uint)faceSize, 1),
+                    Format = GpuTextureFormat.Rgba16Float,
+                    Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopyDst | GpuTextureUsage.CopySrc,
+                });
+            }
+
+            while (!_done && !_disposed)
+            {
+                if (_readback is not null)
+                {
+                    if (!_readback.IsCompleted) return;
+                    var task = _readback;
+                    _readback = null;
+                    if (!task.IsCompletedSuccessfully)
+                    {
+                        ResetActive();
+                        return;
+                    }
+                    _faces![_faceIndex++] = DecodeRgba16FloatToSanitizedRgb(task.Result, faceSize, faceSize);
+                    if (_faceIndex >= 6)
+                    {
+                        var probe = _targets[_targetIndex];
+                        if (world.Alive(new Entity(probe.Entity)))
+                            store.SetBaked(probe.Entity, EnvMapCache.BakeCubemapEnvMap(_faces, faceSize));
+                        _targetIndex++;
+                        _faceIndex = 0;
+                        if (_targetIndex >= _targets.Count)
+                        {
+                            ResetActive();
+                            _done = true;
+                            world.GetObjectResource<RenderViews>(RenderViews.Resource)?.InputsChanged();
+                            world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
+                            return;
+                        }
+                    }
+                }
+
+                if (_faceTex is null || !state.Session.IsLive(_faceTex) || state.IsDown || state.Session.Device.Lost.IsCompleted)
+                {
+                    ResetActive();
+                    return;
+                }
+
+                if (state.HasGraph) state.Snapshot ??= state.Graph.Snapshot();
+                var target = _targets[_targetIndex];
+                var cv = new CameraView
+                {
+                    Id = $"icicle.probeCapture.f{_faceIndex}",
+                    Camera = Entity.None,
+                    Path = _probePath!,
+                    Target = _faceTex,
+                    Viewport = (0, 0, faceSize, faceSize),
+                    Projection = _proj!,
+                    Transform = CubemapFaceTransform(target.WorldCapturePosition, _faceIndex),
+                    ClearColor = [0f, 0f, 0f, 1f],
+                };
+                state.Graph.Render([cv.ToRenderView(new GpuColor(0, 0, 0, 1))], new RenderFrameOptions { Advances = false });
+                var rb = state.Session.ReadTextureAsync(_faceTex);
+                _readback = rb;
+                if (!rb.IsCompleted)
+                {
+                    _ = rb.ContinueWith(
+                        _ => world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request(),
+                        TaskScheduler.Default);
+                    return;
+                }
+            }
+        }
+
+        private void ResetActive()
+        {
+            if (_faceTex is not null)
+            {
+                if (_activeState is not null && _activeState.Session.IsLive(_faceTex))
+                {
+                    _faceTex.Destroy();
+                    _faceTex.Dispose();
+                }
+                _faceTex = null;
+            }
+            _activeState = null;
+            _targets = null;
+            _faces = null;
+            _probePath = null;
+            _proj = null;
+            _readback = null;
+            _targetIndex = 0;
+            _faceIndex = 0;
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            ResetActive();
+        }
     }
 
     /// <summary>Builds the right-handed 3x4 row-major world-from-camera transform for cubemap face 0..5 matching <see cref="EnvMapCache"/>.</summary>

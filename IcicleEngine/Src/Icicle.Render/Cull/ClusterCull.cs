@@ -532,9 +532,9 @@ fn streamed_cut(
     }
   }
   let has_view_draw = pb != no_draw_bucket || ob != no_draw_bucket || has_secondary;
-  if (!has_view_draw && shb == no_draw_bucket) { return; }
+  if (!has_view_draw && shb == no_draw_bucket && !is_streamed) { return; }
 
-  if ((mask & mask_view) != 0u && has_view_draw) {
+  if ((mask & mask_view) != 0u && (has_view_draw || is_streamed)) {
     var on_cut = false;
     var missing_priority = 0u;
     if (is_streamed) {
@@ -552,7 +552,7 @@ fn streamed_cut(
       );
     }
     if (on_cut) {
-      atomicAdd(&work[stat_candidate], 1u);
+      if (has_view_draw) { atomicAdd(&work[stat_candidate], 1u); }
       let has_cluster_sphere = !is_deformed && cb.sphere.w > 0.0;
       let ws = select(
         vec4f(vec4f(inst.bounds.xyz, 1.0) * w, inst.bounds.w * scale),
@@ -560,7 +560,7 @@ fn streamed_cut(
         has_cluster_sphere,
       );
       if (has_cluster_sphere && !sphere_inside(cull.camera_planes, ws)) {
-        atomicAdd(&work[stat_frustum], 1u);
+        if (has_view_draw) { atomicAdd(&work[stat_frustum], 1u); }
       } else {
         if (is_streamed) {
           let fb_base = cull.work_layout.z;
@@ -575,44 +575,46 @@ fn streamed_cut(
             }
           }
         }
-        if (ob != no_draw_bucket) { append_bucket(ob, slot, c); }
-        let view_fwd = -vec3f(cull.view_from_world[0].z, cull.view_from_world[1].z, cull.view_from_world[2].z);
-        let cone_culled = has_cluster_sphere && enable_cone && !mat_h.double_sided &&
-          cone_backfacing(cb.cone, cb.sphere, w, cull.camera_pos.xyz, view_fwd, is_ortho);
-        if (cone_culled) {
-          atomicAdd(&work[stat_cone], 1u);
-        } else {
-          var occluded = (mask & mask_inst_hzb_occluded) != 0u;
-          if (!occluded && enable_occ) {
-            let pw = prev_worlds[slot];
-            let p_scale = max_world_scale(pw);
-            let p_sphere = select(
-              vec4f(vec4f(inst.bounds.xyz, 1.0) * pw, inst.bounds.w * p_scale),
-              vec4f(vec4f(cb.sphere.xyz, 1.0) * pw, cb.sphere.w * p_scale),
-              has_cluster_sphere,
-            );
-            let prev_ortho = (flags & flag_prev_is_ortho) != 0u;
-            occluded = hzb_occluded(
-              prev_hzb, cull.counts.zw, cull.limits.x, p_sphere,
-              cull.prev_view_from_world, cull.prev_proj, cull.prev_camera_pos.w, prev_ortho,
-            );
-          }
-          if (occluded) {
-            let oi = atomicAdd(&work[work_occluded_count], 1u);
-            if (oi < cull.limits.z) {
-              let o = cull.work_layout.y + oi * 2u;
-              atomicStore(&work[o], slot);
-              atomicStore(&work[o + 1u], c);
-            }
+        if (has_view_draw) {
+          if (ob != no_draw_bucket) { append_bucket(ob, slot, c); }
+          let view_fwd = -vec3f(cull.view_from_world[0].z, cull.view_from_world[1].z, cull.view_from_world[2].z);
+          let cone_culled = has_cluster_sphere && enable_cone && !mat_h.double_sided &&
+            cone_backfacing(cb.cone, cb.sphere, w, cull.camera_pos.xyz, view_fwd, is_ortho);
+          if (cone_culled) {
+            atomicAdd(&work[stat_cone], 1u);
           } else {
-            atomicAdd(&work[stat_pass1], 1u);
-            let lvl = min(lod.packed_meta & 0xffu, 7u);
-            atomicAdd(&work[stat_lod_base + lvl], 1u);
-            if (pb != no_draw_bucket) { append_bucket(pb, slot, c); }
-            for (var p = 0u; p < cull.limits.w; p++) {
-              if (((cull.passes.z >> p) & 1u) != 0u) {
-                let sb = draw_bucket(inst.material, p);
-                if (sb != no_draw_bucket) { append_bucket(sb, slot, c); }
+            var occluded = (mask & mask_inst_hzb_occluded) != 0u;
+            if (!occluded && enable_occ) {
+              let pw = prev_worlds[slot];
+              let p_scale = max_world_scale(pw);
+              let p_sphere = select(
+                vec4f(vec4f(inst.bounds.xyz, 1.0) * pw, inst.bounds.w * p_scale),
+                vec4f(vec4f(cb.sphere.xyz, 1.0) * pw, cb.sphere.w * p_scale),
+                has_cluster_sphere,
+              );
+              let prev_ortho = (flags & flag_prev_is_ortho) != 0u;
+              occluded = hzb_occluded(
+                prev_hzb, cull.counts.zw, cull.limits.x, p_sphere,
+                cull.prev_view_from_world, cull.prev_proj, cull.prev_camera_pos.w, prev_ortho,
+              );
+            }
+            if (occluded) {
+              let oi = atomicAdd(&work[work_occluded_count], 1u);
+              if (oi < cull.limits.z) {
+                let o = cull.work_layout.y + oi * 2u;
+                atomicStore(&work[o], slot);
+                atomicStore(&work[o + 1u], c);
+              }
+            } else {
+              atomicAdd(&work[stat_pass1], 1u);
+              let lvl = min(lod.packed_meta & 0xffu, 7u);
+              atomicAdd(&work[stat_lod_base + lvl], 1u);
+              if (pb != no_draw_bucket) { append_bucket(pb, slot, c); }
+              for (var p = 0u; p < cull.limits.w; p++) {
+                if (((cull.passes.z >> p) & 1u) != 0u) {
+                  let sb = draw_bucket(inst.material, p);
+                  if (sb != no_draw_bucket) { append_bucket(sb, slot, c); }
+                }
               }
             }
           }

@@ -84,7 +84,8 @@ fn cascade_shadow(
         float envMaxMip = 0f,
         float envIntensity = 0f,
         float envRotCos = 1f,
-        float envRotSin = 0f)
+        float envRotSin = 0f,
+        PostProcessSettings? postProcess = null)
     {
         var bytes = new byte[Bytes];
         var f32 = MemoryMarshal.Cast<byte, float>(bytes);
@@ -94,6 +95,14 @@ fn cascade_shadow(
         matrices.ViewFromWorld.CopyTo(f32.Slice(16));        // 16..31
         matrices.Cascade.ClipFromWorld.CopyTo(f32.Slice(32));// 32..47
 
+        var fogMode = postProcess?.FogMode switch
+        {
+            FogMode.Linear => 1u,
+            FogMode.Exp2 => 2u,
+            _ => 0u,
+        };
+        var fogColor = fogMode != 0u ? postProcess!.FogColor : null;
+
         f32[48] = view.Transform[3];
         f32[49] = view.Transform[7];
         f32[50] = view.Transform[11];
@@ -102,37 +111,37 @@ fn cascade_shadow(
         f32[52] = lighting.SunDirection[0];
         f32[53] = lighting.SunDirection[1];
         f32[54] = lighting.SunDirection[2];
-        f32[55] = 0f;
+        f32[55] = fogColor is { Length: >= 1 } ? fogColor[0] : 0f;
 
         f32[56] = lighting.SunColor[0];
         f32[57] = lighting.SunColor[1];
         f32[58] = lighting.SunColor[2];
-        f32[59] = 0f;
+        f32[59] = fogColor is { Length: >= 2 } ? fogColor[1] : 0f;
 
         f32[60] = lighting.Sky[0];
         f32[61] = lighting.Sky[1];
         f32[62] = lighting.Sky[2];
-        f32[63] = 0f;
+        f32[63] = fogColor is { Length: >= 3 } ? fogColor[2] : 0f;
 
         f32[64] = lighting.Ground[0];
         f32[65] = lighting.Ground[1];
         f32[66] = lighting.Ground[2];
-        f32[67] = 0f;
+        f32[67] = fogMode != 0u ? postProcess!.FogStart : 0f;
 
         f32[68] = 1.5f * matrices.Cascade.Texel;
         f32[69] = matrices.Cascade.Texel * matrices.Cascade.DepthPerMeter;
         f32[70] = skipShadow ? 1f : 0f;
-        f32[71] = 0f;
+        f32[71] = fogMode != 0u ? postProcess!.FogEnd : 0f;
 
         u32[72] = (uint)mode;
         u32[73] = envTextureHandle;
-        u32[74] = 0u;
+        u32[74] = fogMode;
         u32[75] = 0u;
 
         f32[76] = time;
         f32[77] = (float)view.Viewport.Width / Math.Max(1, view.Viewport.Height);
         f32[78] = view.Upscaling?.RenderScale ?? 1f;
-        f32[79] = 0f;
+        f32[79] = fogMode != 0u ? postProcess!.FogDensity : 0f;
 
         f32[80] = envMaxMip;
         f32[81] = envIntensity;

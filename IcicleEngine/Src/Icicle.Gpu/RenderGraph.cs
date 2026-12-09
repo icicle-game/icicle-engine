@@ -339,6 +339,11 @@ public sealed class RenderGraph : IDisposable
             Size0 = s0; Size1 = s1; Size2 = 0; SizeLength = 2; ExtraSize = null;
         }
 
+        public void SetSize(ulong s0, ulong s1, ulong s2)
+        {
+            Size0 = s0; Size1 = s1; Size2 = s2; SizeLength = 3; ExtraSize = null;
+        }
+
         public void SetSize(uint[] src)
         {
             SizeLength = src.Length;
@@ -981,26 +986,26 @@ public sealed class RenderGraph : IDisposable
             {
                 var node = resources[di];
                 var multiLayer = p.DepthArrayLayer.HasValue || (node.SizeLength > 2 && node.Size2 > 1);
-                var isFirstDepth = false;
-                if (live[i])
-                {
-                    if (multiLayer)
-                    {
-                        seenDepthLayer ??= [];
-                        var touchedWhole = nonDepthTouched is not null && nonDepthTouched[di];
-                        isFirstDepth = seenDepthLayer.Add((di, p.DepthArrayLayer ?? 0u)) && !touchedWhole;
-                    }
-                    else
-                    {
-                        isFirstDepth = first[di] == i;
-                    }
-                }
                 if (p.DepthReadOnly)
                 {
                     passOps[p.Color.Count] = null;
                 }
                 else
                 {
+                    var isFirstDepth = false;
+                    if (live[i])
+                    {
+                        if (multiLayer)
+                        {
+                            seenDepthLayer ??= [];
+                            var touchedWhole = nonDepthTouched is not null && nonDepthTouched[di];
+                            isFirstDepth = seenDepthLayer.Add((di, p.DepthArrayLayer ?? 0u)) && !touchedWhole;
+                        }
+                        else
+                        {
+                            isFirstDepth = first[di] == i;
+                        }
+                    }
                     var clears = isFirstDepth && (node.Kind != GraphResourceKind.Imported || node.ClearDepth.HasValue || node.ClearColor.HasValue);
                     var keeps = lastUse[di] > i || node.Output || node.Kind != GraphResourceKind.Transient;
                     passOps[p.Color.Count] = new AttachmentOp(clears ? GpuLoadOp.Clear : GpuLoadOp.Load, keeps ? GpuStoreOp.Store : GpuStoreOp.Discard);
@@ -1365,6 +1370,8 @@ public sealed class RenderGraph : IDisposable
             _countingCopy.Clear();
         }
 
+        if (!advances) return;
+
         _staleKeys.Clear();
         foreach (var (key, list) in _pool)
         {
@@ -1379,8 +1386,6 @@ public sealed class RenderGraph : IDisposable
         }
         for (var i = 0; i < _staleKeys.Count; i++)
             _pool.Remove(_staleKeys[i]);
-
-        if (!advances) return;
 
         for (var i = 0; i < passCount; i++)
         {
@@ -1965,7 +1970,10 @@ public sealed class RenderGraph : IDisposable
             node.Type = GraphResourceType.Texture;
             node.Kind = GraphResourceKind.Imported;
             node.Format = texture.Format;
-            node.SetSize(texture.Width, texture.Height);
+            if (texture.DepthOrArrayLayers > 1)
+                node.SetSize(texture.Width, texture.Height, texture.DepthOrArrayLayers);
+            else
+                node.SetSize(texture.Width, texture.Height);
             node.Usage = (ulong)texture.Usage;
             node.Object = texture;
             return new GraphTexture(idx);

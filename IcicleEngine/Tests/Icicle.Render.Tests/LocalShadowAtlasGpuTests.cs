@@ -692,4 +692,338 @@ public sealed class LocalShadowAtlasGpuTests
             await app.DisposeAsync();
         }
     }
+
+    private static double RegionMaxLuma(RgbaImage img, int x0, int y0, int x1, int y1)
+    {
+        double max = 0;
+        for (var y = y0; y <= y1; y++)
+        {
+            for (var x = x0; x <= x1; x++)
+            {
+                var i = (y * img.Width + x) * 4;
+                var luma = 0.2126 * img.Pixels[i] + 0.7152 * img.Pixels[i + 1] + 0.0722 * img.Pixels[i + 2];
+                if (luma > max) max = luma;
+            }
+        }
+        return max;
+    }
+
+    [Fact]
+    public async Task PointLightShadow_OccludedWallAcrossCubeDiagonal_HasZeroBrightSeamLeak()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            const int size = 64;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
+
+            // Vertical receiving wall at x = 4 spanning y in [2.0, 6.0] across the |x| == |y| cube-face diagonal at y = 4.
+            // Blocker spans x in [0.8, 2.2], y in [0.8, 2.2], z in [-3, 3] (strictly outside the light at origin).
+            var wallMesh = app.Assets.Create("icicle.mesh:ls_diag_wall", BakedMesh.FromMeshData(Primitives.CreateBox(0.1f, 2.0f, 2.5f)));
+            var blockerMesh = app.Assets.Create("icicle.mesh:ls_diag_blocker", BakedMesh.FromMeshData(Primitives.CreateBox(0.7f, 0.7f, 3.0f)));
+            var whiteMat = CreateMatteWhiteMaterial(app, "icicle.material:ls_diag_white");
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 4.1f, 4.0f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", wallMesh), ("material", whiteMat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 1.5f, 1.5f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", blockerMesh), ("material", whiteMat)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("zenithColor", new[] { 0f, 0f, 0f }),
+                ("horizonColor", new[] { 0f, 0f, 0f }),
+                ("groundColor", new[] { 0f, 0f, 0f }),
+                ("ambientIntensity", 0f)));
+            app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+                LightingComponents.PointLight.Init(
+                    ("color", new[] { 1f, 1f, 1f }),
+                    ("intensity", 250f),
+                    ("range", 20f),
+                    ("castShadows", 1u),
+                    ("shadowBias", 0.08f)));
+
+            var camEye = new Vector3(1.5f, 4.0f, 0f);
+            var camTarget = new Vector3(4.0f, 4.0f, 0f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
+                    ("rotation", LookAtRotationQuat(camEye, camTarget))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "point_diag.png" });
+            var img = host.Images["point_diag.png"];
+            var maxLuma = RegionMaxLuma(img, 4, 4, size - 5, size - 5);
+            Assert.True(maxLuma < 8.0, $"Expected fully shadowed wall across |x|==|y| cube diagonal with zero bright seam leak, got max luma {maxLuma:F1}.");
+
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"WebGPU validation error: {err?.Message}");
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task SpotLightShadow_PacksPerLightTexelScaleForWideAndNarrowAngles_AndAvoidsWideAngleAcne()
+    {
+        // 1. Unit check: extracted light buffer packs exact per-light world_texel_per_meter into GpuLight.spot_outer.w.
+        await using (var unitApp = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, VisibilityPlugin.Plugin, LightingPlugin.Plugin])))
+        {
+            await unitApp.StartAsync();
+            var w = unitApp.World;
+            w.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 5f, 0f })),
+                LightingComponents.SpotLight.Init(("outerAngle", 1.35f), ("innerAngle", 1.2f), ("castShadows", 1u)));
+            w.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 2f, 5f, 0f })),
+                LightingComponents.SpotLight.Init(("outerAngle", 0.15f), ("innerAngle", 0.1f), ("castShadows", 1u)));
+            w.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { -2f, 5f, 0f })),
+                LightingComponents.PointLight.Init(("castShadows", 1u)));
+            unitApp.Step(1.0 / 60.0);
+
+            var extracted = LightingComponents.ExtractFromWorld(w);
+            // 1 + 1 + 6 = 8 tiles -> 4x4 grid -> 2048 / 4 = 512 px per tile.
+            const float tilePx = 512f;
+            var expectedWide = 2f * MathF.Tan(1.35f) / tilePx;
+            var expectedNarrow = 2f * MathF.Tan(0.15f) / tilePx;
+            var expectedPoint = 2f * (1f + 2f / tilePx) / tilePx;
+
+            var f32 = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(extracted.Lights.AsSpan(16));
+            var seenWide = 0f;
+            var seenNarrow = 0f;
+            var seenPoint = 0f;
+            for (var i = 0; i < extracted.LightCount; i++)
+            {
+                var b = i * 16;
+                var kind = (uint)MathF.Round(f32[b + 7]);
+                var cosOuter = f32[b + 12];
+                var texelScale = f32[b + 15];
+                if (kind == LightingComponents.KindPoint) seenPoint = texelScale;
+                else if (cosOuter < 0.5f) seenWide = texelScale;
+                else seenNarrow = texelScale;
+            }
+            Assert.InRange(seenWide, expectedWide * 0.99f, expectedWide * 1.01f);
+            Assert.InRange(seenNarrow, expectedNarrow * 0.99f, expectedNarrow * 1.01f);
+            Assert.InRange(seenPoint, expectedPoint * 0.99f, expectedPoint * 1.01f);
+            Assert.True(seenWide > seenNarrow * 25f);
+        }
+
+        // 2. Real GPU check: wide SpotLight (1.35 rad, shadowBias = 0) at shallow incidence on an unoccluded floor
+        // should stay evenly lit without shadow acne, while a narrow SpotLight (0.15 rad) still casts a crisp shadow.
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            const int size = 64;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
+
+            var floorMesh = app.Assets.Create("icicle.mesh:ls_wide_floor", BakedMesh.FromMeshData(Primitives.CreateBox(24f, 0.2f, 24f)));
+            var whiteMat = CreateMatteWhiteMaterial(app, "icicle.material:ls_wide_white");
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, -0.1f, 0f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", floorMesh), ("material", whiteMat)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("zenithColor", new[] { 0f, 0f, 0f }),
+                ("horizonColor", new[] { 0f, 0f, 0f }),
+                ("groundColor", new[] { 0f, 0f, 0f }),
+                ("ambientIntensity", 0f)));
+            app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
+
+            var spotPos = new Vector3(0f, 1.0f, 4.0f);
+            var spotEnt = app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { spotPos.X, spotPos.Y, spotPos.Z }),
+                    ("rotation", LookAtRotationQuat(spotPos, new Vector3(0f, 0.5f, -6f)))),
+                LightingComponents.SpotLight.Init(
+                    ("color", new[] { 1f, 1f, 1f }),
+                    ("intensity", 120f),
+                    ("range", 25f),
+                    ("innerAngle", 1.20f),
+                    ("outerAngle", 1.35f),
+                    ("castShadows", 1u),
+                    ("shadowBias", 0.0f)));
+
+            var camEye = new Vector3(0f, 2.5f, 3.0f);
+            var camTarget = new Vector3(0f, 0f, -2.5f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
+                    ("rotation", LookAtRotationQuat(camEye, camTarget))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "wide_spot_on.png" });
+            var imgOn = host.Images["wide_spot_on.png"];
+
+            app.World.Insert(spotEnt, LightingComponents.SpotLight.Init(
+                ("color", new[] { 1f, 1f, 1f }),
+                ("intensity", 120f),
+                ("range", 25f),
+                ("innerAngle", 1.20f),
+                ("outerAngle", 1.35f),
+                ("castShadows", 0u),
+                ("shadowBias", 0.0f)));
+            app.Step(1.0 / 60.0);
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "wide_spot_off.png" });
+            var imgOff = host.Images["wide_spot_off.png"];
+
+            var meanOff = RegionMeanLuma(imgOff, 12, 24, 52, 52);
+            var meanOn = RegionMeanLuma(imgOn, 12, 24, 52, 52);
+            var maxDrop = 0.0;
+            for (var y = 24; y <= 52; y++)
+            {
+                for (var x = 12; x <= 52; x++)
+                {
+                    var idx = (y * imgOn.Width + x) * 4;
+                    var lOn = 0.2126 * imgOn.Pixels[idx] + 0.7152 * imgOn.Pixels[idx + 1] + 0.0722 * imgOn.Pixels[idx + 2];
+                    var lOff = 0.2126 * imgOff.Pixels[idx] + 0.7152 * imgOff.Pixels[idx + 1] + 0.0722 * imgOff.Pixels[idx + 2];
+                    if (lOff - lOn > maxDrop) maxDrop = lOff - lOn;
+                }
+            }
+            Assert.True(meanOff > 40.0 && maxDrop < 5.0,
+                $"Expected acne-free unoccluded wide SpotLight floor (meanOff={meanOff:F1}, meanOn={meanOn:F1}, maxDrop={maxDrop:F1}).");
+
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"WebGPU validation error: {err?.Message}");
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task LocalShadow_ToonShadingShiftTerminator_DoesNotLeakThroughOccluder()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            const int size = 64;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
+
+            var wallMesh = app.Assets.Create("icicle.mesh:ls_toon_wall", BakedMesh.FromMeshData(Primitives.CreateBox(6f, 6f, 0.2f)));
+            var blockerMesh = app.Assets.Create("icicle.mesh:ls_toon_blocker", BakedMesh.FromMeshData(Primitives.CreateBox(6f, 6f, 0.4f)));
+            var toonMat = app.Assets.Create("icicle.material:ls_toon_mat", MaterialData.Create(
+                BuiltInShadingModels.Toon,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(1.0, 1.0, 1.0, 1.0),
+                    ["shadeColorFactor"] = Vec(0.0, 0.0, 0.0),
+                    ["shadingShiftFactor"] = JsonValue.Create(0.5),
+                    ["shadingToonyFactor"] = JsonValue.Create(0.95),
+                }));
+            var blockerMat = CreateMatteWhiteMaterial(app, "icicle.material:ls_toon_blocker_mat");
+
+            // Wall sits at z = 0 facing +Z (normal = +Z). SpotLight is slightly BEHIND the wall plane at z = -0.6, y = 3.0
+            // so dot(n, dir) < 0 on the +Z front face, while dot(n, dir) + shadingShiftFactor (0.5) > 0!
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, -0.1f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", wallMesh), ("material", toonMat)));
+            // Solid blocker between the SpotLight and the wall ensures the wall is 100% shadowed.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 1.8f, -0.35f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", blockerMesh), ("material", blockerMat)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("zenithColor", new[] { 0f, 0f, 0f }),
+                ("horizonColor", new[] { 0f, 0f, 0f }),
+                ("groundColor", new[] { 0f, 0f, 0f }),
+                ("ambientIntensity", 0f)));
+            app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "none"), ("exposure", 0f)));
+
+            var spotPos = new Vector3(0f, 3.0f, -0.6f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { spotPos.X, spotPos.Y, spotPos.Z }),
+                    ("rotation", LookAtRotationQuat(spotPos, Vector3.Zero))),
+                LightingComponents.SpotLight.Init(
+                    ("color", new[] { 1f, 1f, 1f }),
+                    ("intensity", 120f),
+                    ("range", 18f),
+                    ("innerAngle", 0.9f),
+                    ("outerAngle", 1.2f),
+                    ("castShadows", 1u)));
+
+            // Camera looks from +Z at the wall's +Z face (normal = +Z, dot(n, dir) ≈ -0.19 < 0).
+            var camEye = new Vector3(0f, 0f, 3.0f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { camEye.X, camEye.Y, camEye.Z }),
+                    ("rotation", LookAtRotationQuat(camEye, Vector3.Zero))),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "toon_terminator.png" });
+            var maxLuma = RegionMaxLuma(host.Images["toon_terminator.png"], 16, 16, 48, 48);
+            Assert.True(maxLuma < 8.0,
+                $"Expected occluded Toon surface with positive shadingShiftFactor to stay dark (shadowed), got max luma {maxLuma:F1}.");
+
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"WebGPU validation error: {err?.Message}");
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
 }

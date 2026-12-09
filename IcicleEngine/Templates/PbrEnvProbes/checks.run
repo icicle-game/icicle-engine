@@ -5,53 +5,14 @@ frame = 2
 call = "render.ready"
 
 [[steps]]
-frame = 6
+frame = 18
 call = "render.lighting_info"
 
 [steps.expect]
 sky = { mode = "hdri", envRotation = { "$gte" = 0.02 } }
 
 [[steps]]
-frame = 6
-call = "render.residency"
-
-[steps.expect]
-texturePages = [
-  { key = "wrap/rgba8unorm-srgb/256" },
-  { key = "wrap/rgba8unorm/256", layers = { used = 1 } },
-  { layers = { used = 1 }, bytes = { used = { "$gte" = 300000 } } },
-  {},
-  {},
-  {},
-  {},
-  {},
-  { key = "atlas/rgba8unorm-srgb/2048" },
-]
-
-[[steps]]
-frame = 6
-call = "render.screenshot"
-
-[steps.params]
-name = "probes-before-bake"
-
-[steps.expect]
-likelyBlank = false
-meanColor = [{ "$gte" = 60 }, { "$gte" = 60 }, { "$gte" = 60 }, 255]
-
-[[steps]]
-frame = 8
-call = "render.bake_reflection_probes"
-
-[steps.params]
-faceSize = 64
-
-[steps.expect]
-bakedCount = 1
-faceSize = 64
-
-[[steps]]
-frame = 12
+frame = 18
 call = "render.residency"
 
 [steps.expect]
@@ -68,14 +29,89 @@ texturePages = [
 ]
 
 [[steps]]
-frame = 12
+frame = 18
+call = "render.screenshot"
+
+[steps.params]
+name = "probes-startup-baked"
+
+[steps.expect]
+likelyBlank = false
+meanColor = [{ "$gte" = 60 }, { "$gte" = 60 }, { "$gte" = 60 }, 255]
+
+[[steps]]
+frame = 18
+call = "render.clear_reflection_probes"
+
+[steps.expect]
+cleared = true
+removed = 1
+
+[[steps]]
+frame = 20
+call = "render.residency"
+
+[steps.expect]
+texturePages = [
+  { key = "wrap/rgba8unorm-srgb/256" },
+  { key = "wrap/rgba8unorm/256", layers = { used = 1 } },
+  { layers = { used = 1 }, bytes = { used = { "$gte" = 300000 } } },
+  {},
+  {},
+  {},
+  {},
+  {},
+  { key = "atlas/rgba8unorm-srgb/2048" },
+]
+
+[[steps]]
+frame = 20
+call = "render.screenshot"
+
+[steps.params]
+name = "probes-cleared"
+
+[steps.expect]
+likelyBlank = false
+meanColor = [{ "$gte" = 60 }, { "$gte" = 60 }, { "$gte" = 60 }, 255]
+
+[[steps]]
+frame = 20
+call = "render.bake_reflection_probes"
+
+[steps.params]
+faceSize = 64
+
+[steps.expect]
+bakedCount = 1
+faceSize = 64
+
+[[steps]]
+frame = 22
+call = "render.residency"
+
+[steps.expect]
+texturePages = [
+  { key = "wrap/rgba8unorm-srgb/256" },
+  { key = "wrap/rgba8unorm/256", layers = { used = 2 } },
+  { layers = { used = 1 }, bytes = { used = { "$gte" = 300000 } } },
+  {},
+  {},
+  {},
+  {},
+  {},
+  { key = "atlas/rgba8unorm-srgb/2048" },
+]
+
+[[steps]]
+frame = 22
 call = "render.lighting_info"
 
 [steps.expect]
 sky = { mode = "hdri", envRotation = { "$gte" = 0.05 } }
 
 [[steps]]
-frame = 12
+frame = 22
 call = "render.screenshot"
 
 [steps.params]
