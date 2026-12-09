@@ -4126,4 +4126,159 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.Equal(expectedMixed, actualMixed);
         Assert.DoesNotContain("icicle.SceneOverrides", actualMixed);
     }
+
+    [Fact]
+    public async Task NestedLoadingSceneAndDirectMergeMatchTwoLevelAndSlashParentAddedEntities()
+    {
+        var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
+
+        const string gunToml = """
+            id = "ld00000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "mount"
+
+            [entities.components."game.Health"]
+            hp = 10.0
+            maxHp = 10.0
+            """;
+
+        const string armToml = """
+            id = "ld00000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.SceneInstance" = 1
+
+            [[entities]]
+            id = "gun"
+
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:assets/gun.scene"
+            """;
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gatedArm = new GatedSceneSource("gated/", "arm.scene", armToml, gate.Task);
+        var mem = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/gun.scene"] = gunToml,
+        });
+        var plugin = new PluginDefinition("game.nested_loading_merge", register: [reqBase, health, armor, gatedArm, mem]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+
+        // 1. Direct Merge fallback (no World): 2-level direct child `parent: "arm/gun"` + regular slash-named `parent: "group/mount"`.
+        var twoLevelInner = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            addedEntities:
+            [
+                new SceneAddedEntity("sight", "arm/gun", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 4 } }),
+            ]);
+        var twoLevelEdit = SceneOverrides.Merge(
+            app.Registry,
+            twoLevelInner,
+            new SceneOverrideSet(
+                versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+                entities: new Dictionary<string, SceneEntityOverride>
+                {
+                    ["arm/gun/sight"] = new SceneEntityOverride(
+                        set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 33 } }),
+                }));
+        Assert.Empty(twoLevelEdit.Entities);
+        Assert.Equal(33, Assert.Single(twoLevelEdit.AddedEntities).Components["game.Armor"]!["value"]!.GetValue<int>());
+
+        var twoLevelRemove = SceneOverrides.Merge(
+            app.Registry,
+            twoLevelInner,
+            new SceneOverrideSet(removedEntities: ["arm/gun/sight"]));
+        Assert.True(twoLevelRemove.IsEmpty);
+
+        var slashParentInner = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            addedEntities:
+            [
+                new SceneAddedEntity("sight", "group/mount", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 5 } }),
+            ]);
+        var slashParentEdit = SceneOverrides.Merge(
+            app.Registry,
+            slashParentInner,
+            new SceneOverrideSet(
+                versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+                entities: new Dictionary<string, SceneEntityOverride>
+                {
+                    ["sight"] = new SceneEntityOverride(
+                        set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 18 } }),
+                }));
+        Assert.Empty(slashParentEdit.Entities);
+        Assert.Equal(18, Assert.Single(slashParentEdit.AddedEntities).Components["game.Armor"]!["value"]!.GetValue<int>());
+
+        // 2. ApplyToDocument while nested `arm.scene` is still Loading in AssetStore:
+        //    outer edits and removals targeting `rig/gun/sight` must still merge into inner addedEntities instead of being bypassed.
+        var armHandle = app.Assets.Load("icicle.scene:gated/arm.scene");
+        Assert.Equal(AssetState.Loading, app.Assets.GetState(armHandle));
+
+        var hostDoc = new JsonObject
+        {
+            ["format"] = "icicle.scene@1",
+            ["components"] = new JsonObject
+            {
+                ["icicle.SceneInstance"] = 1,
+                ["icicle.SceneOverrides"] = 1,
+            },
+            ["entities"] = new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "rig",
+                    ["components"] = new JsonObject
+                    {
+                        ["icicle.SceneInstance"] = new JsonObject { ["scene"] = "icicle.scene:gated/arm.scene" },
+                        ["icicle.SceneOverrides"] = new SceneOverrideSet(
+                            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+                            addedEntities:
+                            [
+                                new SceneAddedEntity("sight", "gun/mount", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 4 } }),
+                            ]).ToJson(),
+                    },
+                }),
+        };
+
+        var outerEdit = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["rig/gun/sight"] = new SceneEntityOverride(
+                    set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 27 } }),
+            });
+        var editedDoc = SceneOverrides.ApplyToDocument(app.World, hostDoc, outerEdit);
+        var editedRigOv = SceneOverrideSet.FromJson(editedDoc["entities"]![0]!["components"]!["icicle.SceneOverrides"]);
+        Assert.Empty(editedRigOv.Entities);
+        Assert.Equal(27, Assert.Single(editedRigOv.AddedEntities).Components["game.Armor"]!["value"]!.GetValue<int>());
+
+        var outerRemove = new SceneOverrideSet(removedEntities: ["rig/gun/sight"]);
+        var removedDoc = SceneOverrides.ApplyToDocument(app.World, hostDoc, outerRemove);
+        var removedRigComps = (JsonObject)removedDoc["entities"]![0]!["components"]!;
+        Assert.False(removedRigComps.ContainsKey("icicle.SceneOverrides"));
+
+        gate.TrySetResult();
+        await app.Assets.SettledAsync();
+    }
+
+    private sealed class GatedSceneSource(string prefix, string relativePath, string toml, Task gate) : IAssetSource
+    {
+        public string Id => "game.gated_scene";
+        public string Prefix => prefix;
+
+        public async Task<byte[]> ReadAsync(string rel, CancellationToken cancellationToken = default)
+        {
+            if (!string.Equals(rel, relativePath, StringComparison.Ordinal))
+                throw new FileNotFoundException(rel);
+            await gate.WaitAsync(cancellationToken);
+            return System.Text.Encoding.UTF8.GetBytes(toml);
+        }
+    }
 }
