@@ -678,4 +678,163 @@ public sealed class RenderGraphAndFrameStatsTests
         Assert.Equal(GpuLoadOp.Clear, layer0Pass.Accesses.Single(a => a.Usage == "attachment").Load);
         Assert.Equal(GpuLoadOp.Clear, layer1Pass.Accesses.Single(a => a.Usage == "attachment").Load);
     }
+
+    [Fact]
+    public void NonAdvancingOffscreenRenderPreservesMainViewportPooledTransients()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        using var mainTarget = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "main-target",
+            Size = new(1920, 1080),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        using var offscreenTarget = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "offscreen-target",
+            Size = new(128, 128),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        var feature = new ViewFeatureStub("draw", (g, v) =>
+        {
+            var scratch = g.CreateTexture("scratch", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm });
+            g.RasterPass("scratch-pass", new RasterPassDeclaration { Color = [scratch] }, (p, _) => p.Draw(3));
+            g.RasterPass("main", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads = [GraphAccess.Read(scratch, GraphTextureUsage.Sampled)],
+            }, (p, _) => p.Draw(3));
+        });
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        var path = new RenderPath("default", ["draw"]);
+        var mainView = new RenderView("main", path, mainTarget);
+        var offscreenView = new RenderView("probe", path, offscreenTarget);
+
+        graph.Render([mainView]);
+        var mainScratch = device.AllTextures.Single(t => t.Label == "main/scratch");
+        Assert.False(mainScratch.Destroyed);
+
+        graph.Render([offscreenView], new RenderFrameOptions { Advances = false });
+        Assert.False(mainScratch.Destroyed);
+
+        var createdBeforeResume = device.CreatedTextures;
+        graph.Render([mainView]);
+        Assert.False(mainScratch.Destroyed);
+        Assert.Equal(createdBeforeResume, device.CreatedTextures);
+    }
+
+    [Fact]
+    public void DepthReadOnlyBeforeFirstWriteOnMultiLayerDepthDoesNotSuppressClear()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new(8, 8),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        var feature = new ViewFeatureStub("shadow", (g, v) =>
+        {
+            var depthArray = g.CreateTexture("shadowMap", new GraphTextureDescriptor
+            {
+                Format = GpuTextureFormat.Depth32Float,
+                Size = [16u, 16u, 2u],
+                ClearDepth = 0f,
+            });
+            var mid = g.CreateTexture("mid", new GraphTextureDescriptor
+            {
+                Format = GpuTextureFormat.Rgba8Unorm,
+                Size = [16u, 16u],
+            });
+            g.RasterPass("readonly0", new RasterPassDeclaration
+            {
+                Color = [mid],
+                Depth = depthArray,
+                DepthArrayLayer = 0u,
+                DepthReadOnly = true,
+            }, (p, _) => p.Draw(3));
+            g.RasterPass("write0", new RasterPassDeclaration
+            {
+                Depth = depthArray,
+                DepthArrayLayer = 0u,
+            }, (p, _) => p.Draw(3));
+            g.RasterPass("consume", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads =
+                [
+                    GraphAccess.Read(mid, GraphTextureUsage.Sampled),
+                    GraphAccess.Read(depthArray, GraphTextureUsage.Sampled),
+                ],
+            }, (p, _) => p.Draw(3));
+        });
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        graph.Render([new RenderView("v", new RenderPath("p", ["shadow"]), target)]);
+        var snap = graph.Snapshot();
+
+        var roAtt = snap.Passes.Single(p => p.Id == "v/readonly0").Accesses.Single(a => a.Resource == "v/shadowMap" && a.Usage == "attachment");
+        var writeAtt = snap.Passes.Single(p => p.Id == "v/write0").Accesses.Single(a => a.Resource == "v/shadowMap" && a.Usage == "attachment");
+        Assert.Null(roAtt.Load);
+        Assert.Null(roAtt.Store);
+        Assert.Equal(GpuLoadOp.Clear, writeAtt.Load);
+        Assert.Equal(GpuStoreOp.Store, writeAtt.Store);
+    }
+
+    [Fact]
+    public void ImportTexturePreservesArrayLayerDepthAndCreatesSingleLayerDepthView()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "target",
+            Size = new(8, 8),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        using var importedDepth = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "imported-depth-array",
+            Size = new(16, 16, 2),
+            Format = GpuTextureFormat.Depth32Float,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.TextureBinding,
+        });
+
+        var feature = new ViewFeatureStub("shadow", (g, v) =>
+        {
+            var depth = g.ImportTexture("importedDepth", importedDepth);
+            g.RasterPass("layer0", new RasterPassDeclaration { Depth = depth }, (p, _) => p.Draw(3));
+            g.RasterPass("layer1", new RasterPassDeclaration { Depth = depth, DepthArrayLayer = 1u }, (p, _) => p.Draw(3));
+            g.RasterPass("consume", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads = [GraphAccess.Read(depth, GraphTextureUsage.Sampled)],
+            }, (p, _) => p.Draw(3));
+        });
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        graph.Render([new RenderView("v", new RenderPath("p", ["shadow"]), target)]);
+        var snap = graph.Snapshot();
+
+        var importedRes = snap.Resources.Single(r => r.Name == "v/importedDepth");
+        Assert.Equal([16UL, 16UL, 2UL], importedRes.Size);
+
+        var rawImported = GpuUnwrap.Unwrap<FakeGpuTexture>(importedDepth);
+        Assert.Equal(2, rawImported.CreatedViews.Count);
+        Assert.Equal(GpuTextureViewDimension.D2, rawImported.CreatedViews[0]?.Dimension);
+        Assert.Equal(0u, rawImported.CreatedViews[0]?.BaseArrayLayer);
+        Assert.Equal(1u, rawImported.CreatedViews[0]?.ArrayLayerCount);
+        Assert.Equal(GpuTextureViewDimension.D2, rawImported.CreatedViews[1]?.Dimension);
+        Assert.Equal(1u, rawImported.CreatedViews[1]?.BaseArrayLayer);
+        Assert.Equal(1u, rawImported.CreatedViews[1]?.ArrayLayerCount);
+    }
 }

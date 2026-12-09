@@ -1482,9 +1482,10 @@ public static class AnimationGraphRuntime
             words[baseW + AnimationComponents.AlTransTimeOff + l] = FieldSchema.FloatToCanonicalBits(transTime);
             words[baseW + AnimationComponents.AlTransDurOff + l] = FieldSchema.FloatToCanonicalBits(transDur);
 
-            var lw = layerDef.WeightParamIndex >= 0
-                ? Math.Clamp(p[layerDef.WeightParamIndex], 0f, 1f)
+            var rawLw = layerDef.WeightParamIndex >= 0
+                ? p[layerDef.WeightParamIndex]
                 : layerDef.Weight;
+            var lw = float.IsFinite(rawLw) ? Math.Clamp(rawLw, 0f, 1f) : 0f;
             words[baseW + AnimationComponents.AlLayerWeightOff + l] =
                 FieldSchema.FloatToCanonicalBits(lw) ^ AnimationComponents.AlLayerWeightMask[l];
             words[baseW + AnimationComponents.AlBlendModeOff + l] = (uint)layerDef.BlendMode;
@@ -1857,16 +1858,20 @@ public static class AnimationGraphRuntime
         var count = 0;
         static void AddOrMerge(DesiredSlot s, Span<DesiredSlot> dst, ref int n)
         {
-            if (s.ClipHandle == 0u || s.Weight <= 0f) return;
+            if (s.ClipHandle == 0u || !(s.Weight > 0f) || !float.IsFinite(s.Weight)) return;
             for (var i = 0; i < n; i++)
             {
                 if (dst[i].ClipHandle == s.ClipHandle)
                 {
+                    var newW = dst[i].Weight + s.Weight;
                     var keepNew = s.Weight > dst[i].Weight;
+                    var speed = newW > 0f
+                        ? (dst[i].Speed * dst[i].Weight + s.Speed * s.Weight) / newW
+                        : dst[i].Speed;
                     dst[i] = new DesiredSlot(
                         s.ClipHandle,
-                        dst[i].Weight + s.Weight,
-                        keepNew ? s.Speed : dst[i].Speed,
+                        newW,
+                        speed,
                         keepNew ? s.PlayerMode : dst[i].PlayerMode);
                     return;
                 }
@@ -1897,7 +1902,7 @@ public static class AnimationGraphRuntime
         for (var i = 0; i < desired.Length; i++)
         {
             var d = desired[i];
-            if (d.ClipHandle == 0u || d.Weight <= 0f) continue;
+            if (d.ClipHandle == 0u || !(d.Weight > 0f) || !float.IsFinite(d.Weight)) continue;
 
             var existing = -1;
             for (var j = 0; j < outCount; j++)

@@ -150,16 +150,7 @@ public sealed record AnimationClip(
 {
     private static readonly Dictionary<uint, ResolvedChannel[]> EmptyResolvedChannels = [];
     private ConcurrentDictionary<ComponentDefinition, Dictionary<uint, ResolvedChannel[]>>? _resolvedChannels;
-    private ConcurrentDictionary<(ComponentDefinition Component, AnimationGraphMask Mask), Dictionary<uint, ResolvedChannel[]>>? _maskedResolvedChannels;
-
-    private sealed class MaskedChannelKeyComparer : IEqualityComparer<(ComponentDefinition Component, AnimationGraphMask Mask)>
-    {
-        public static readonly MaskedChannelKeyComparer Instance = new();
-        public bool Equals((ComponentDefinition Component, AnimationGraphMask Mask) x, (ComponentDefinition Component, AnimationGraphMask Mask) y) =>
-            ReferenceEquals(x.Component, y.Component) && ReferenceEquals(x.Mask, y.Mask);
-        public int GetHashCode((ComponentDefinition Component, AnimationGraphMask Mask) obj) =>
-            HashCode.Combine(RuntimeHelpers.GetHashCode(obj.Component), RuntimeHelpers.GetHashCode(obj.Mask));
-    }
+    private ConditionalWeakTable<AnimationGraphMask, ConcurrentDictionary<ComponentDefinition, Dictionary<uint, ResolvedChannel[]>>>? _maskedResolvedChannels;
 
     public IReadOnlyList<AnimationEventData> Events { get; init; } = Events ?? [];
 
@@ -197,16 +188,18 @@ public sealed record AnimationClip(
     internal Dictionary<uint, ResolvedChannel[]> GetResolvedChannels(ComponentDefinition component, AnimationGraphMask? mask)
     {
         if (mask is null || mask.IsEmpty) return GetResolvedChannels(component);
-        var cache = Volatile.Read(ref _maskedResolvedChannels);
-        if (cache is null)
+        var table = Volatile.Read(ref _maskedResolvedChannels);
+        if (table is null)
         {
-            var created = new ConcurrentDictionary<(ComponentDefinition, AnimationGraphMask), Dictionary<uint, ResolvedChannel[]>>(MaskedChannelKeyComparer.Instance);
-            cache = Interlocked.CompareExchange(ref _maskedResolvedChannels, created, null) ?? created;
+            var created = new ConditionalWeakTable<AnimationGraphMask, ConcurrentDictionary<ComponentDefinition, Dictionary<uint, ResolvedChannel[]>>>();
+            table = Interlocked.CompareExchange(ref _maskedResolvedChannels, created, null) ?? created;
         }
-        var key = (component, mask);
-        if (cache.TryGetValue(key, out var existing)) return existing;
+        var byComp = table.GetValue(
+            mask,
+            static _ => new ConcurrentDictionary<ComponentDefinition, Dictionary<uint, ResolvedChannel[]>>(ReferenceEqualityComparer.Instance));
+        if (byComp.TryGetValue(component, out var existing)) return existing;
         var unfiltered = GetResolvedChannels(component);
-        if (unfiltered.Count == 0) return cache.GetOrAdd(key, EmptyResolvedChannels);
+        if (unfiltered.Count == 0) return byComp.GetOrAdd(component, EmptyResolvedChannels);
         Dictionary<uint, ResolvedChannel[]>? filtered = null;
         foreach (var (targetId, channels) in unfiltered)
         {
@@ -216,7 +209,7 @@ public sealed record AnimationClip(
             filtered ??= new Dictionary<uint, ResolvedChannel[]>();
             filtered[targetId] = channels;
         }
-        return cache.GetOrAdd(key, filtered ?? EmptyResolvedChannels);
+        return byComp.GetOrAdd(component, filtered ?? EmptyResolvedChannels);
     }
 
     private Dictionary<uint, ResolvedChannel[]> BuildResolvedChannels(ComponentDefinition component)
@@ -2199,6 +2192,24 @@ public static class AnimationPlugin
         }
 
         var clampedDur = MathF.Max(0f, dur);
+        if (clampedDur == 0f)
+        {
+            // Sentinel marks zero-duration once clips done so t==0 events and AnimationFinished fire exactly once.
+            var doneSentinel = MathF.BitIncrement(0f);
+            if (dt > 0f && speed != 0f && curT != doneSentinel)
+            {
+                if (canEmit)
+                {
+                    if (speed > 0f)
+                        EmitForwardRange(clip.Events, 0f, 0f, includeUpper: true, player, clipHandle, slot, layer, events);
+                    else
+                        EmitReverseRange(clip.Events, 0f, 0f, includeLower: true, player, clipHandle, slot, layer, events);
+                }
+                justFinished = true;
+                return doneSentinel;
+            }
+            return curT == doneSentinel ? doneSentinel : 0f;
+        }
         if (speed >= 0f && curT < clampedDur && rawNext >= clampedDur)
         {
             if (canEmit)
@@ -2906,7 +2917,7 @@ public static class AnimationPlugin
                                 {
                                     var chHandle = pWords[pBase + PlayerClipOff + s];
                                     var w = pFloats[pBase + PlayerWeightOff + s];
-                                    if (chHandle == 0u || w <= 0f) continue;
+                                    if (chHandle == 0u || !(w > 0f) || !float.IsFinite(w)) continue;
                                     var clip = assets.GetData<AnimationClip>(chHandle);
                                     if (clip is null) continue;
                                     baseMaps[activeCount] = clip.GetResolvedChannels(component);
@@ -2934,15 +2945,13 @@ public static class AnimationPlugin
                                 var lFloats = lCol.Floats;
                                 for (var l = 0; l < AnimationComponents.MaxOverlayLayers; l++)
                                 {
-                                    var lw = Math.Clamp(
-                                        BitConverter.UInt32BitsToSingle(
-                                            lWords[lBase + AnimationComponents.AlLayerWeightOff + l] ^ AnimationComponents.AlLayerWeightMask[l]),
-                                        0f,
-                                        1f);
+                                    var rawLw = BitConverter.UInt32BitsToSingle(
+                                        lWords[lBase + AnimationComponents.AlLayerWeightOff + l] ^ AnimationComponents.AlLayerWeightMask[l]);
+                                    var lw = float.IsFinite(rawLw) ? Math.Clamp(rawLw, 0f, 1f) : 0f;
                                     layerWeights[l] = lw;
                                     layerBlendModes[l] = lWords[lBase + AnimationComponents.AlBlendModeOff + l];
                                     layerActiveCounts[l] = 0;
-                                    if (lw <= 0f) continue;
+                                    if (!(lw > 0f)) continue;
 
                                     var mask = graph is not null && l < graph.OverlayLayers.Count
                                         ? graph.OverlayLayers[l].Mask
@@ -2954,7 +2963,7 @@ public static class AnimationPlugin
                                         var idx = slotStart + s;
                                         var chHandle = lWords[lBase + AnimationComponents.AlClipOff + idx];
                                         var sw = lFloats[lBase + AnimationComponents.AlWeightOff + idx];
-                                        if (chHandle == 0u || sw <= 0f) continue;
+                                        if (chHandle == 0u || !(sw > 0f) || !float.IsFinite(sw)) continue;
                                         var clip = assets.GetData<AnimationClip>(chHandle);
                                         if (clip is null) continue;
                                         var map = clip.GetResolvedChannels(component, mask);
@@ -3072,7 +3081,7 @@ public static class AnimationPlugin
                             {
                                 var lCount = layerActiveCounts[l];
                                 var lw = layerWeights[l];
-                                if (lCount == 0 || lw <= 0f) continue;
+                                if (lCount == 0 || !(lw > 0f)) continue;
 
                                 var slotStart = l * AnimationComponents.OverlaySlotsPerLayer;
                                 var lMaps = layerMaps.AsSpan(slotStart, lCount);

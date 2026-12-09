@@ -7,15 +7,55 @@ namespace Icicle.Render.Gi;
 public sealed record DdgiBindResources(
     IGpuBindGroupLayout Layout,
     IGpuSampler Sampler,
-    IGpuBindGroup DummyGroup)
+    IGpuBindGroup DummyGroup) : IDisposable
 {
+    private int _disposed;
+    internal GpuSession? Session { get; init; }
     internal IGpuBuffer DummyDdgiUniforms { get; init; } = null!;
     internal IGpuBuffer DummyDdgiProbes { get; init; } = null!;
     internal IGpuBuffer DummySdfUniforms { get; init; } = null!;
     internal IGpuBuffer DummyReflectionProbes { get; init; } = null!;
+    internal IGpuTexture DummyIrradTex { get; init; } = null!;
+    internal IGpuTexture DummyDistTex { get; init; } = null!;
+    internal IGpuTexture DummyVolumeTex { get; init; } = null!;
     internal IGpuTextureView DummyIrradView { get; init; } = null!;
     internal IGpuTextureView DummyDistView { get; init; } = null!;
     internal IGpuTextureView DummyVolumeView { get; init; } = null!;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        DummyGroup.Dispose();
+        DummyIrradView.Dispose();
+        DummyDistView.Dispose();
+        DummyVolumeView.Dispose();
+        Sampler.Dispose();
+        Layout.Dispose();
+        if (Session is { } s)
+        {
+            DisposeBuffer(s, DummyDdgiUniforms);
+            DisposeBuffer(s, DummyDdgiProbes);
+            DisposeBuffer(s, DummySdfUniforms);
+            DisposeBuffer(s, DummyReflectionProbes);
+            DisposeTexture(s, DummyIrradTex);
+            DisposeTexture(s, DummyDistTex);
+            DisposeTexture(s, DummyVolumeTex);
+        }
+    }
+
+    private static void DisposeBuffer(GpuSession session, IGpuBuffer? buf)
+    {
+        if (buf is null || !session.IsLive(buf)) return;
+        buf.Destroy();
+        buf.Dispose();
+    }
+
+    private static void DisposeTexture(GpuSession session, IGpuTexture? tex)
+    {
+        if (tex is null || !session.IsLive(tex)) return;
+        tex.Destroy();
+        tex.Dispose();
+    }
 }
 
 /// <summary>Resolved graph reads and bind group factory for <c>@group(3)</c>.</summary>
@@ -38,6 +78,16 @@ public static class DdgiBinding
     /// <summary>Returns the session's cached <c>@group(3)</c> layout, sampler, and 1x1 dummy bind group (<c>cascade_count = 0</c>).</summary>
     public static DdgiBindResources GetResources(GpuSession session) =>
         Cache.GetValue(session, CreateResources);
+
+    /// <summary>Disposes and evicts cached <c>@group(3)</c> GPU objects for a torn-down <see cref="GpuSession"/>.</summary>
+    internal static void DisposeForSession(GpuSession session)
+    {
+        if (Cache.TryGetValue(session, out var res))
+        {
+            Cache.Remove(session);
+            res.Dispose();
+        }
+    }
 
     /// <summary>Resolves published DDGI/Global SDF and local Reflection Probe graph handles, falling back to dummies for inactive subsystems.</summary>
     public static DdgiGraphBind GraphBinding(
@@ -228,16 +278,22 @@ public static class DdgiBinding
                 GpuBindGroupEntry.FromBuffer(8, reflProbeBuf),
             ],
         });
-        return new DdgiBindResources(layout, sampler, dummyGroup)
+        var res = new DdgiBindResources(layout, sampler, dummyGroup)
         {
+            Session = session,
             DummyDdgiUniforms = uniformBuf,
             DummyDdgiProbes = probeBuf,
             DummySdfUniforms = sdfUniformBuf,
             DummyReflectionProbes = reflProbeBuf,
+            DummyIrradTex = dummyIrrad,
+            DummyDistTex = dummyDist,
+            DummyVolumeTex = dummyVolume,
             DummyIrradView = dummyIrradView,
             DummyDistView = dummyDistView,
             DummyVolumeView = dummyVolumeView,
         };
+        session.OnDispose(() => DisposeForSession(session));
+        return res;
     }
 
     public const string GlobalSdfWesl = """
@@ -493,7 +549,19 @@ fn near_field(
 }
 """;
 
-    private const string DdgiBaseHelpersWesl = """
+    /// <summary>Shared octahedral unit-vector encoder to <c>[-1, 1]^2</c> used by DDGI, IBL, reflection probes, and HDRI sky.</summary>
+    public const string OctEncodeWesl = """
+fn oct_encode(n: vec3f) -> vec2f {
+  let l1 = abs(n.x) + abs(n.y) + abs(n.z);
+  var p = n.xy / max(l1, 1e-6);
+  if (n.z < 0.0) {
+    p = (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+  }
+  return p;
+}
+""";
+
+    private const string DdgiBaseHelpersWesl = OctEncodeWesl + """
 struct DdgiUniforms {
   info: vec4u,
   grid_dims: vec4u,
@@ -512,15 +580,6 @@ struct DdgiUniforms {
 
 fn ddgi_sign_not_zero(v: vec2f) -> vec2f {
   return select(vec2f(-1.0), vec2f(1.0), v >= vec2f(0.0));
-}
-
-fn ddgi_oct_encode(n: vec3f) -> vec2f {
-  let l1 = abs(n.x) + abs(n.y) + abs(n.z);
-  var p = n.xy / max(l1, 1e-6);
-  if (n.z < 0.0) {
-    p = (1.0 - abs(p.yx)) * ddgi_sign_not_zero(p);
-  }
-  return p;
 }
 
 fn ddgi_oct_decode(e: vec2f) -> vec3f {
@@ -566,7 +625,7 @@ fn ddgi_atlas_uv(
   dir: vec3f,
 ) -> vec2f {
   let inner = f32(tile_size - 2u);
-  let oct = ddgi_oct_encode(normalize(dir)) * 0.5 + 0.5;
+  let oct = oct_encode(normalize(dir)) * 0.5 + 0.5;
   let px = vec2f(f32(col * tile_size), f32(row * tile_size)) + vec2f(1.0) + oct * inner;
   return px / vec2f(f32(cols * tile_size), f32(rows * tile_size));
 }
@@ -983,7 +1042,7 @@ fn rotate_env_dir(dir: vec3f, cos_r: f32, sin_r: f32) -> vec3f {
 
 fn sample_env(dir: vec3f, roughness: f32) -> vec3f {
   let rot = rotate_env_dir(normalize(dir), gi_env_rot_cos, gi_env_rot_sin);
-  let oct = ddgi_oct_encode(rot) * 0.5 + 0.5;
+  let oct = oct_encode(rot) * 0.5 + 0.5;
   let lod = saturate(roughness) * gi_env_max_mip;
   let rgbm = sample_level(gi_env_handle, oct, lod);
   return rgbm.rgb * (rgbm.a * ENV_RGBM_MAX) * gi_env_intensity;
@@ -1034,21 +1093,16 @@ fn sample_reflection_probes(reflect_dir: vec3f, roughness: f32) -> vec4f {
       let t_max = max(t0, t1);
       let t_hit = min(t_max.x, min(t_max.y, t_max.z));
       if (t_hit > 1e-5) {
-        let local_hit = local_pos + local_r * t_hit;
-        let local_dir = local_hit - p.capture_flags.xyz;
-        let len_sq = dot(local_dir, local_dir);
+        let world_hit = gi_world_pos + r * t_hit;
+        let world_dir = world_hit - p.capture_flags.xyz;
+        let len_sq = dot(world_dir, world_dir);
         if (len_sq > 1e-10) {
-          let ld = local_dir * inverseSqrt(len_sq);
-          sample_dir = normalize(
-            p.inv_row0.xyz * ld.x +
-            p.inv_row1.xyz * ld.y +
-            p.inv_row2.xyz * ld.z
-          );
+          sample_dir = world_dir * inverseSqrt(len_sq);
         }
       }
     }
 
-    let oct = ddgi_oct_encode(sample_dir) * 0.5 + 0.5;
+    let oct = oct_encode(sample_dir) * 0.5 + 0.5;
     let lod = rough * p.sample_params.y;
     let rgbm = sample_level(handle, oct, lod);
     let col = rgbm.rgb * (rgbm.a * ENV_RGBM_MAX) * p.sample_params.z;

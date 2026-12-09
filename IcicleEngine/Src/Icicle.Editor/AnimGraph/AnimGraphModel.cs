@@ -1114,10 +1114,7 @@ public static class AnimGraphModel
                     conds.Add(c);
                     continue;
                 }
-                var op = nextType == AnimationParameterType.Trigger
-                    ? AnimationConditionOp.Set
-                    : (c.Op == AnimationConditionOp.Set && nextType == AnimationParameterType.Float ? AnimationConditionOp.Gt : c.Op);
-                conds.Add(new AnimationConditionData(newName, op, NormalizeParamValue(nextType, c.Value)));
+                conds.Add(NormalizeCondition(newName, nextType, c.Op, c.Value));
             }
             next.Add(new AnimationTransitionData(t.From, t.To, t.Duration, t.ExitTime, conds));
         }
@@ -1188,6 +1185,20 @@ public static class AnimGraphModel
         return next;
     }
 
+    private static AnimationConditionData NormalizeCondition(
+        string paramName,
+        AnimationParameterType type,
+        AnimationConditionOp op,
+        float value)
+    {
+        if (type == AnimationParameterType.Trigger)
+            return new AnimationConditionData(paramName, AnimationConditionOp.Set, 1f);
+        var normalizedOp = op == AnimationConditionOp.Set
+            ? (type == AnimationParameterType.Bool ? AnimationConditionOp.Eq : AnimationConditionOp.Gt)
+            : op;
+        return new AnimationConditionData(paramName, normalizedOp, NormalizeParamValue(type, value));
+    }
+
     private static List<AnimationConditionData> SanitizeConditions(
         IReadOnlyList<AnimationConditionData>? conditions,
         IReadOnlyList<AnimationParameterData> parameters)
@@ -1199,8 +1210,7 @@ public static class AnimGraphModel
             var idx = FindParamIndex(parameters, c.Param);
             if (idx < 0) continue;
             var p = parameters[idx];
-            var val = NormalizeParamValue(p.Type, c.Value);
-            list.Add(new AnimationConditionData(p.Name, c.Op, val));
+            list.Add(NormalizeCondition(p.Name, p.Type, c.Op, c.Value));
         }
         return list;
     }

@@ -42,6 +42,7 @@ public sealed class GpuSession : IDisposable
     private readonly Lock _trackLock = new();
     private readonly HashSet<TrackedBuffer> _buffers = [];
     private readonly HashSet<TrackedTexture> _textures = [];
+    private readonly List<Action> _onDispose = [];
     private readonly IGpuAdapter? _ownedAdapter;
     private int _uncapturedErrorCount;
     private bool _disposed;
@@ -275,21 +276,50 @@ public sealed class GpuSession : IDisposable
         }
     }
 
+    /// <summary>Registers a synchronous cleanup callback executed at the start of <see cref="Dispose"/> before the device is destroyed.</summary>
+    public void OnDispose(Action callback)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        var runNow = false;
+        lock (_trackLock)
+        {
+            if (_disposed) runNow = true;
+            else _onDispose.Add(callback);
+        }
+        if (runNow) callback();
+    }
+
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        Action[]? callbacks = null;
+        TrackedBuffer[] liveBuffers;
+        TrackedTexture[] liveTextures;
+        lock (_trackLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_onDispose.Count > 0)
+            {
+                callbacks = [.. _onDispose];
+                _onDispose.Clear();
+            }
+            liveBuffers = [.. _buffers];
+            liveTextures = [.. _textures];
+        }
         Device.UncapturedError -= OnUncapturedError;
         var suppressed = Volatile.Read(ref _uncapturedErrorCount) - MaxLoggedUncapturedErrors;
         if (suppressed > 0)
             Console.Error.WriteLine($"[icicle.gpu] {suppressed} additional uncaptured GPU error(s) suppressed.");
 
-        TrackedBuffer[] liveBuffers;
-        TrackedTexture[] liveTextures;
-        lock (_trackLock)
+        if (callbacks is not null)
         {
-            liveBuffers = [.. _buffers];
-            liveTextures = [.. _textures];
+            for (var i = callbacks.Length - 1; i >= 0; i--)
+                callbacks[i]();
+            lock (_trackLock)
+            {
+                liveBuffers = [.. _buffers];
+                liveTextures = [.. _textures];
+            }
         }
 
         if (_borrowed)

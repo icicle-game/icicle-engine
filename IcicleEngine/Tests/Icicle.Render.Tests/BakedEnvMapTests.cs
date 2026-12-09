@@ -73,6 +73,44 @@ public sealed class BakedEnvMapTests
         Assert.Throws<InvalidDataException>(() => BakedEnvMapCodec.Decode(bytes.AsSpan(0, bytes.Length - 1)));
     }
 
+    [Theory]
+    [InlineData(16)]
+    [InlineData(128)]
+    [InlineData(512)]
+    public void BakedEnvMapCodec_RejectsNon256SizesOnEncodeAndDecode(int size)
+    {
+        var mipCount = System.Numerics.BitOperations.Log2((uint)size) + 1;
+        var levels = new byte[mipCount][];
+        var pixelBytes = 0;
+        for (var mip = 0; mip < mipCount; mip++)
+        {
+            var dim = Math.Max(1, size >> mip);
+            levels[mip] = new byte[dim * dim * 4];
+            pixelBytes += levels[mip].Length;
+        }
+
+        var invalidEnv = new BakedEnvMap
+        {
+            Size = size,
+            MaxRange = EnvMapCache.RgbMMaxRange,
+            Levels = levels,
+            SkyAmbient = Vector3.One,
+            GroundAmbient = Vector3.One,
+            Sh9 = new Vector3[BakedEnvMap.Sh9Count],
+        };
+        Assert.Throws<InvalidDataException>(() => BakedEnvMapCodec.Encode(invalidEnv));
+
+        // Craft a structurally complete raw IENV payload with the non-256 size and verify Decode fails closed.
+        const int headerBytes = 152;
+        var raw = new byte[headerBytes + pixelBytes];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(0, 4), BakedEnvMapCodec.Magic);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(4, 4), BakedEnvMapCodec.FormatVersion);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(8, 4), (uint)size);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(12, 4), (uint)mipCount);
+        System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(raw.AsSpan(16, 4), EnvMapCache.RgbMMaxRange);
+        Assert.Throws<InvalidDataException>(() => BakedEnvMapCodec.Decode(raw));
+    }
+
     [Fact]
     public void BakeEquirectangularEnvMap_PreservesOrientationSkyGroundAmbientSh9AndGgxBlur()
     {
@@ -139,6 +177,41 @@ public sealed class BakedEnvMapTests
         var peakMip0 = SampleOctNearest(baked, 0, -Vector3.UnitZ).X;
         var peakMip6 = SampleOctNearest(baked, 6, -Vector3.UnitZ).X;
         Assert.True(peakMip0 > peakMip6 * 3f, $"Expected sharp peak at mip 0 ({peakMip0}) vs blurred mip 6 ({peakMip6})");
+    }
+
+    [Fact]
+    public void BakeEquirectangularAndCubemap_ClampMaxLuminanceToRgbmRangeAndMatchArrayVsSpanOverloads()
+    {
+        var bright = MakeTwoToneEquirect(32, 16, new Vector3(100f, 100f, 100f), new Vector3(100f, 100f, 100f));
+
+        // High maxLuminance (> RgbMMaxRange) must clamp to RgbMMaxRange (32) so Sh9 & SkyAmbient agree with RGBM.
+        var clampedHigh = EnvMapCache.BakeEquirectangularEnvMap(bright, 32, 16, maxLuminance: 500f);
+        Assert.InRange(clampedHigh.SkyAmbient.X, 30.5f, EnvMapCache.RgbMMaxRange + 0.5f);
+        Assert.InRange(clampedHigh.EvaluateSh9Irradiance(Vector3.UnitY).X, 30.5f, EnvMapCache.RgbMMaxRange + 0.5f);
+
+        // Low maxLuminance (< 1) clamps up to 1.0 consistently.
+        var clampedLow = EnvMapCache.BakeEquirectangularEnvMap(bright, 32, 16, maxLuminance: 0.1f);
+        Assert.InRange(clampedLow.SkyAmbient.X, 0.95f, 1.05f);
+
+        // Array overload and ReadOnlySpan overload produce bit-exact identical output.
+        var fromArray = EnvMapCache.BakeEquirectangularEnvMap(bright, 32, 16, maxLuminance: 16f);
+        var fromSpan = EnvMapCache.BakeEquirectangularEnvMap(bright.AsSpan(), 32, 16, maxLuminance: 16f);
+        Assert.Equal(fromArray.SkyAmbient, fromSpan.SkyAmbient);
+        Assert.Equal(fromArray.GroundAmbient, fromSpan.GroundAmbient);
+        Assert.Equal(fromArray.Sh9, fromSpan.Sh9);
+        for (var mip = 0; mip < fromArray.Levels.Count; mip++)
+            Assert.Equal(fromArray.Levels[mip], fromSpan.Levels[mip]);
+
+        // Cubemap path also clamps maxLuminance to [1, RgbMMaxRange].
+        var faces = new float[6][];
+        for (var f = 0; f < 6; f++)
+        {
+            faces[f] = new float[8 * 8 * 3];
+            Array.Fill(faces[f], 100f);
+        }
+        var cubeHigh = EnvMapCache.BakeCubemapEnvMap(faces, 8, maxLuminance: 500f);
+        Assert.InRange(cubeHigh.SkyAmbient.X, 30.5f, EnvMapCache.RgbMMaxRange + 0.5f);
+        Assert.InRange(cubeHigh.EvaluateSh9Irradiance(Vector3.UnitY).X, 30.5f, EnvMapCache.RgbMMaxRange + 0.5f);
     }
 
     [Fact]

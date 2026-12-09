@@ -121,6 +121,69 @@ public sealed class Ktx2ImporterTests
         Assert.Throws<InvalidDataException>(() => Ktx2Codec.Decode(excessKtx));
     }
 
+    [Fact]
+    public void Ktx2CodecRejectsZlibMemoryBombsOverlappingIndexAndExcessUncompressedBeforeAllocating()
+    {
+        static byte[] BuildRawSingleLevelKtx2(uint width, uint height, uint vkFormat, uint supercomp, ulong byteOffset, ulong byteLength, ulong uncompressedLen, int payloadBytes)
+        {
+            var buf = new byte[80 + 24 + payloadBytes];
+            ReadOnlySpan<byte> magic = [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A];
+            magic.CopyTo(buf);
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(12, 4), vkFormat);
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(16, 4), 1u);
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(20, 4), width);
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(24, 4), height);
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(36, 4), 1u); // faceCount
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(40, 4), 1u); // levelCount
+            BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(44, 4), supercomp);
+            BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(80, 8), byteOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(88, 8), byteLength);
+            BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(96, 8), uncompressedLen);
+            return buf;
+        }
+
+        // 1) 105-byte 16384x16384 RGBA8 ZLIB bomb (declares 1 GiB uncompressed in 1 byte): must reject with near-zero allocation.
+        var bomb16k = BuildRawSingleLevelKtx2(16384, 16384, 37u, 3u, 104ul, 1ul, 16384ul * 16384ul * 4ul, payloadBytes: 1);
+        Assert.Equal(105, bomb16k.Length);
+        var allocBefore1 = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<InvalidDataException>(() => Ktx2Codec.Decode(bomb16k));
+        var allocDelta1 = GC.GetAllocatedBytesForCurrentThread() - allocBefore1;
+        Assert.True(allocDelta1 < 1024 * 1024, $"Expected 16384x16384 ZLIB bomb rejection before allocation, allocated {allocDelta1} bytes.");
+
+        // 2) 4096x4096 RGBA8 ZLIB (passes pixel & byte caps, fails RFC 1951 compression-ratio lower bound before allocating 64 MiB).
+        var bomb4k = BuildRawSingleLevelKtx2(4096, 4096, 37u, 3u, 104ul, 1ul, 4096ul * 4096ul * 4ul, payloadBytes: 1);
+        var allocBefore2 = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<InvalidDataException>(() => Ktx2Codec.Decode(bomb4k));
+        var allocDelta2 = GC.GetAllocatedBytesForCurrentThread() - allocBefore2;
+        Assert.True(allocDelta2 < 1024 * 1024, $"Expected 4096x4096 ZLIB ratio bomb rejection before allocation, allocated {allocDelta2} bytes.");
+
+        // 3) 8192x8192 RGBA8 with 2 mips exceeds total uncompressed byte cap (256 MiB + 64 MiB = 320 MiB > 256 MiB).
+        var twoMip = new byte[80 + 48 + 300_000];
+        ReadOnlySpan<byte> magic2 = [0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A];
+        magic2.CopyTo(twoMip);
+        BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(12, 4), 37u);
+        BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(16, 4), 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(20, 4), 8192u);
+        BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(24, 4), 8192u);
+        BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(36, 4), 1u);
+        BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(40, 4), 2u);
+        BinaryPrimitives.WriteUInt32LittleEndian(twoMip.AsSpan(44, 4), 3u);
+        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(80, 8), 128ul);
+        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(88, 8), 260_000ul);
+        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(96, 8), 8192ul * 8192ul * 4ul);
+        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(104, 8), 128ul);
+        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(112, 8), 70_000ul);
+        BinaryPrimitives.WriteUInt64LittleEndian(twoMip.AsSpan(120, 8), 4096ul * 4096ul * 4ul);
+        var allocBefore3 = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Throws<InvalidDataException>(() => Ktx2Codec.Decode(twoMip));
+        var allocDelta3 = GC.GetAllocatedBytesForCurrentThread() - allocBefore3;
+        Assert.True(allocDelta3 < 1024 * 1024, $"Expected total uncompressed byte cap rejection before allocation, allocated {allocDelta3} bytes.");
+
+        // 4) byteOffset overlapping header/level index must fail closed.
+        var overlap = BuildRawSingleLevelKtx2(2, 2, 37u, 0u, 0ul, 16ul, 16ul, payloadBytes: 16);
+        Assert.Throws<InvalidDataException>(() => Ktx2Codec.Decode(overlap));
+    }
+
     [Theory]
     [InlineData(GpuTextureFormat.Bc7RgbaUnormSrgb, TextureColorSpace.Srgb, false)]
     [InlineData(GpuTextureFormat.Bc7RgbaUnorm, TextureColorSpace.Linear, true)]

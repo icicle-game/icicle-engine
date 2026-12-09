@@ -690,4 +690,106 @@ public sealed class TranslucentGpuTests
             await app.DisposeAsync();
         }
     }
+
+    [Fact]
+    public async Task TranslucentMeshes_ApplyLinearAndExp2DistanceFog_ForAlphaAndAdditiveBlend()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            const int size = 64;
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = size, ["height"] = size });
+
+            var quadMesh = app.Assets.Create("icicle.mesh:fog_quad", BakedMesh.FromMeshData(Primitives.CreateQuad(8f, 8f)));
+            var redBlendMat = app.Assets.Create("icicle.material:fog_red_blend", MaterialData.Create(
+                BuiltInShadingModels.Unlit,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(1.0, 0.0, 0.0, 0.8),
+                },
+                new RenderState { AlphaMode = AlphaMode.Blend, DoubleSided = true }));
+            var greenAdditiveMat = app.Assets.Create("icicle.material:fog_green_add", MaterialData.Create(
+                BuiltInShadingModels.Unlit,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(0.0, 1.0, 0.0, 1.0),
+                },
+                new RenderState { AlphaMode = AlphaMode.Blend, Additive = true, DoubleSided = true }));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("horizonColor", new[] { 0.1f, 0.2f, 0.8f }),
+                ("ambientIntensity", 0f)));
+            var postEnt = app.World.Spawn(LightingComponents.PostProcess.Init(
+                ("tonemap", "none"),
+                ("exposure", 0f),
+                ("fogMode", "linear"),
+                ("fogColor", new[] { 0.1f, 0.2f, 0.8f }),
+                ("fogStart", 5f),
+                ("fogEnd", 15f)));
+
+            // Left panel: red alpha-blended at distance 20m (> fogEnd = 15m). Right panel: green additive at distance 20m.
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { -4.5f, 0f, -15f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", quadMesh), ("material", redBlendMat)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { +4.5f, 0f, -15f })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", quadMesh), ("material", greenAdditiveMat)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 5f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 100f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            var device = Renderer.Of(app).Session.Device;
+            device.PushErrorScope(GpuErrorFilter.Validation);
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "fog_linear.png" });
+            var imgLin = host.Images["fog_linear.png"];
+            var leftLin = RegionMeanRgb(imgLin, 12, 24, 24, 40);
+            var rightLin = RegionMeanRgb(imgLin, 40, 24, 52, 40);
+            Assert.True(leftLin.B > leftLin.R + 60.0,
+                $"Expected distant red translucent panel to blend into blue linear fog, got ({leftLin.R:F1}, {leftLin.G:F1}, {leftLin.B:F1}).");
+            Assert.True(rightLin.B > rightLin.G + 40.0,
+                $"Expected distant green additive panel to attenuate in linear fog, got ({rightLin.R:F1}, {rightLin.G:F1}, {rightLin.B:F1}).");
+
+            // Switch to Exp2 fog: at distance 20m with density 0.25, fog_factor = 1 - exp(-25) ≈ 1.0.
+            app.World.Insert(postEnt, LightingComponents.PostProcess.Init(
+                ("tonemap", "none"),
+                ("exposure", 0f),
+                ("fogMode", "exp2"),
+                ("fogColor", new[] { 0.1f, 0.2f, 0.8f }),
+                ("fogDensity", 0.25f)));
+            app.Step(1.0 / 60.0);
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "fog_exp2.png" });
+            var imgExp = host.Images["fog_exp2.png"];
+            var leftExp = RegionMeanRgb(imgExp, 12, 24, 24, 40);
+            var rightExp = RegionMeanRgb(imgExp, 40, 24, 52, 40);
+            Assert.True(leftExp.B > leftExp.R + 60.0,
+                $"Expected distant red translucent panel to blend into blue exp2 fog, got ({leftExp.R:F1}, {leftExp.G:F1}, {leftExp.B:F1}).");
+            Assert.True(rightExp.B > rightExp.G + 40.0,
+                $"Expected distant green additive panel to attenuate in exp2 fog, got ({rightExp.R:F1}, {rightExp.G:F1}, {rightExp.B:F1}).");
+
+            var err = await device.PopErrorScopeAsync();
+            Assert.True(err is null, $"WebGPU validation error: {err?.Message}");
+            AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
 }

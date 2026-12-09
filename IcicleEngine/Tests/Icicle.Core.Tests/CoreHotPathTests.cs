@@ -625,4 +625,88 @@ public sealed class CoreHotPathTests
         Assert.True(checkApp.World.TryGet(c, CoreComponents.Transform, out var tr));
         Assert.Equal(System.Numerics.Vector3.Zero, tr.Translation);
     }
+
+    [Fact]
+    public async Task WorldStreamingSteadyStateAvoidsMatrixAllocationsAndTracksBudgetedUnloadCount()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("id = \"ws10000001\"");
+        sb.AppendLine("format = \"icicle.scene@1\"");
+        sb.AppendLine("[components]");
+        sb.AppendLine("\"icicle.Transform\" = 1");
+        for (var i = 0; i < 10; i++)
+        {
+            sb.AppendLine("[[entities]]");
+            sb.AppendLine($"id = \"e_{i}\"");
+            sb.AppendLine("[entities.components.\"icicle.Transform\"]");
+            sb.AppendLine($"translation = [{i}.0, 0.0, 0.0]");
+        }
+
+        var mem = MemoryAssetSource.FromText("test.stream.hot", new Dictionary<string, string>
+        {
+            ["Assets/Zone.scene"] = sb.ToString(),
+        });
+        var srcPlugin = new PluginDefinition("test.stream.hot.plugin", register: [mem]);
+        await using var app = App.Create(new AppOptions(Plugins: [WorldStreamingPlugin.Instance, srcPlugin]));
+        await app.StartAsync();
+
+        app.World.InsertResource(
+            WorldStreamingResources.Config,
+            ("enabled", true),
+            ("maxConcurrentLoads", 4u),
+            ("maxSpawnEntitiesPerStep", 64u),
+            ("maxDespawnEntitiesPerStep", 3u),
+            ("editModeStream", false));
+
+        // 4 StreamingSources + 32 idle SubScenes with empty scene ref to isolate MatrixOf steady-state allocations.
+        var mover = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            WorldStreamingComponents.StreamingSource.Init());
+        for (var i = 1; i < 4; i++)
+        {
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { i * 100f, 0f, 0f })),
+                WorldStreamingComponents.StreamingSource.Init());
+        }
+        for (var i = 0; i < 32; i++)
+        {
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { i * 50f, 10f, 0f })),
+                VolumeComponents.Volume.Init(),
+                WorldStreamingComponents.SubScene.Init(("scene", ""), ("loadRadius", 10f), ("unloadRadius", 20f)));
+        }
+
+        // Warm up steady-state caches, archetypes, and SubSceneState sync.
+        for (var i = 0; i < 4; i++) app.Step(1.0 / 60.0);
+
+        // Without MatrixOf allocations, 32 SubScenes + 4 Sources stay well under 2 KB per Step (was ~30+ KB).
+        var steadyAlloc = Allocations.Measure(() => app.Step(1.0 / 60.0), runs: 5);
+        Assert.True(steadyAlloc < 2048, $"Expected steady-state streaming step to avoid MatrixOf allocations (< 2048 B), got {steadyAlloc} B.");
+
+        // Verify budgeted unload tracks exact remaining count in O(1) via job.RemainingIndex + 1.
+        var zone = app.World.Spawn(
+            CoreComponents.SceneId.Init("zone"),
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(("scene", "icicle.scene:ws10000001"), ("loadRadius", 20f), ("unloadRadius", 30f)));
+        for (var i = 0; i < 5; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal("loaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(10u, (uint)app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["spawnedEntities"]!);
+
+        app.World.Insert(mover, CoreComponents.Transform.Init(("translation", new[] { -500f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        Assert.Equal("unloading", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(7u, (uint)app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["spawnedEntities"]!);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(4u, (uint)app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["spawnedEntities"]!);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(1u, (uint)app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["spawnedEntities"]!);
+        app.Step(1.0 / 60.0);
+        Assert.Equal("unloaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(0u, (uint)app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["spawnedEntities"]!);
+    }
 }

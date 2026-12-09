@@ -401,7 +401,7 @@ public static class VolumePlugin
     private static readonly uint TfRotWMask = CoreComponents.Transform.Schema.GetField("rotation").Field.Mask![3];
     private static readonly uint[] TfScaleMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask!;
 
-    private static VolumeData ReadVolumeData(ReadOnlySpan<uint> words, ReadOnlySpan<float> floats, int baseW)
+    internal static VolumeData ReadVolumeData(ReadOnlySpan<uint> words, ReadOnlySpan<float> floats, int baseW)
     {
         var shapeIdx = words[baseW + VolShapeOff];
         var shape = shapeIdx < (uint)VolumeComponents.Shapes.Count ? VolumeComponents.Shapes[(int)shapeIdx] : "box";
@@ -420,7 +420,7 @@ public static class VolumePlugin
             words[baseW + VolFlagsOff] ^ VolFlagsMask);
     }
 
-    private static void ReadMatrixInto(ReadOnlySpan<float> gtFloats, int gtBase, ReadOnlySpan<uint> tfWords, ReadOnlySpan<float> tfFloats, int tfBase, Span<float> dst)
+    internal static void ReadMatrixInto(ReadOnlySpan<float> gtFloats, int gtBase, ReadOnlySpan<uint> tfWords, ReadOnlySpan<float> tfFloats, int tfBase, Span<float> dst)
     {
         var nonZero = false;
         for (var i = 0; i < 12; i++)

@@ -143,11 +143,9 @@ public sealed class EnvMapCache : IDisposable
             return (_handle, MaxRoughnessMip, sky.AmbientIntensity);
 
         var baked = BakeSkyEnvMap(sky, ToVec3(lighting.SunDirection), ToVec3(lighting.SunColor));
-        Release();
-        _entry = _pages.Add(baked);
-        _textures.Place(EnvTextureKey, _entry);
-        _handle = _textures.HandleOf(EnvTextureKey);
+        ReplaceEntry(baked);
         _cachedKey = key;
+        _cachedEnvMap = null;
         BakeCount++;
         return (_handle, MaxRoughnessMip, sky.AmbientIntensity);
     }
@@ -160,13 +158,40 @@ public sealed class EnvMapCache : IDisposable
             return (_handle, envMap.MaxRoughnessMip, intensity);
 
         var tex = envMap.ToBakedTexture();
-        Release();
-        _entry = _pages.Add(tex);
-        _textures.Place(EnvTextureKey, _entry);
-        _handle = _textures.HandleOf(EnvTextureKey);
+        ReplaceEntry(tex);
         _cachedEnvMap = envMap;
+        _cachedKey = null;
         UploadCount++;
         return (_handle, envMap.MaxRoughnessMip, intensity);
+    }
+
+    private void ReplaceEntry(BakedTexture tex)
+    {
+        TextureTableEntry next;
+        try
+        {
+            next = _pages.Add(tex);
+        }
+        catch (ArgumentOutOfRangeException) when (_entry is not null)
+        {
+            Release();
+            next = _pages.Add(tex);
+        }
+
+        var prev = _entry;
+        try
+        {
+            _textures.Place(EnvTextureKey, next);
+            _handle = _textures.HandleOf(EnvTextureKey);
+        }
+        catch
+        {
+            _pages.Remove(next);
+            throw;
+        }
+        _entry = next;
+        if (prev is not null)
+            _pages.Remove(prev);
     }
 
     public void Release()
@@ -175,6 +200,7 @@ public sealed class EnvMapCache : IDisposable
         {
             _pages.Remove(_entry);
             _entry = null;
+            _textures.Place(EnvTextureKey, _pages.White);
         }
         _cachedKey = null;
         _cachedEnvMap = null;
@@ -211,7 +237,7 @@ public sealed class EnvMapCache : IDisposable
                 PrefilterElevationTable(elevTable, zenith, horizon, ground, alpha);
             }
 
-            for (var y = 0; y < dim; y++)
+            ForRows(dim, y =>
             {
                 var oy = ((y + 0.5f) / dim) * 2f - 1f;
                 for (var x = 0; x < dim; x++)
@@ -247,7 +273,7 @@ public sealed class EnvMapCache : IDisposable
                     pixels[o + 2] = b8;
                     pixels[o + 3] = a8;
                 }
-            }
+            });
 
             levels[mip] = pixels;
         }
@@ -280,18 +306,18 @@ public sealed class EnvMapCache : IDisposable
     /// <see cref="BakedEnvMap"/> with SH9 irradiance and hemisphere ambient colors.
     /// </summary>
     public static BakedEnvMap BakeEquirectangularEnvMap(
-        ReadOnlySpan<float> linearRgb,
+        float[] linearRgb,
         int width,
         int height,
         float maxLuminance = RgbMMaxRange)
     {
+        ArgumentNullException.ThrowIfNull(linearRgb);
         ArgumentOutOfRangeException.ThrowIfLessThan(width, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(height, 1);
         if (linearRgb.Length < checked(width * height * 3))
             throw new ArgumentException("Linear RGB buffer is smaller than width * height * 3.", nameof(linearRgb));
 
-        var src = linearRgb.ToArray();
-        var cap = float.IsFinite(maxLuminance) && maxLuminance > 0f ? maxLuminance : RgbMMaxRange;
+        var cap = ClampMaxLuminance(maxLuminance);
         var mip0Linear = new float[Size * Size * 3];
         ForRows(Size, y =>
         {
@@ -302,7 +328,7 @@ public sealed class EnvMapCache : IDisposable
                 var dir = OctDecode(ox, oy);
                 var u = 0.5f + MathF.Atan2(dir.X, -dir.Z) * (1f / (2f * MathF.PI));
                 var v = MathF.Acos(Math.Clamp(dir.Y, -1f, 1f)) * (1f / MathF.PI);
-                var col = SanitizeRadiance(SampleEquirectBilinear(src, width, height, u, v), cap);
+                var col = SanitizeRadiance(SampleEquirectBilinear(linearRgb, width, height, u, v), cap);
                 var o = (y * Size + x) * 3;
                 mip0Linear[o] = col.X;
                 mip0Linear[o + 1] = col.Y;
@@ -311,6 +337,26 @@ public sealed class EnvMapCache : IDisposable
         });
         return BakeFromOctahedralMip0(mip0Linear);
     }
+
+    /// <summary>
+    /// Bakes an equirectangular linear HDR RGB image into a 256x256 octahedral RGBM GGX-prefiltered
+    /// <see cref="BakedEnvMap"/> with SH9 irradiance and hemisphere ambient colors.
+    /// </summary>
+    public static BakedEnvMap BakeEquirectangularEnvMap(
+        ReadOnlySpan<float> linearRgb,
+        int width,
+        int height,
+        float maxLuminance = RgbMMaxRange)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(width, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(height, 1);
+        if (linearRgb.Length < checked(width * height * 3))
+            throw new ArgumentException("Linear RGB buffer is smaller than width * height * 3.", nameof(linearRgb));
+        return BakeEquirectangularEnvMap(linearRgb.ToArray(), width, height, maxLuminance);
+    }
+
+    private static float ClampMaxLuminance(float maxLuminance) =>
+        float.IsFinite(maxLuminance) && maxLuminance > 0f ? Math.Clamp(maxLuminance, 1f, RgbMMaxRange) : RgbMMaxRange;
 
     /// <summary>
     /// Bakes 6 cubemap faces (+X, -X, +Y, -Y, +Z, -Z; each <c>faceSize * faceSize * 3</c> linear RGB)
@@ -332,7 +378,7 @@ public sealed class EnvMapCache : IDisposable
                 throw new ArgumentException($"Cubemap face {f} is smaller than faceSize * faceSize * 3.", nameof(faces));
         }
 
-        var cap = float.IsFinite(maxLuminance) && maxLuminance > 0f ? maxLuminance : RgbMMaxRange;
+        var cap = ClampMaxLuminance(maxLuminance);
         var mip0Linear = new float[Size * Size * 3];
         ForRows(Size, y =>
         {

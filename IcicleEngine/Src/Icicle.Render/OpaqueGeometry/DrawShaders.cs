@@ -224,38 +224,37 @@ fn eval_dynamic_light(idx: u32, world_pos: vec3f, normal: vec3f) -> LightSample 
   let shadow_slot = bitcast<u32>(gl.spot_outer.y);
   if (shadow_slot != 0u && atten > 0.0) {
     let n_len_sq = dot(normal, normal);
-    if (n_len_sq > 1e-12) {
-      let n = normal * inverseSqrt(n_len_sq);
-      if (dot(n, dir) > 0.0) {
-        var tile_idx = shadow_slot - 1u;
-        if (kind == light_point) {
-          let v = -to_light;
-          let av = abs(v);
-          var face = 0u;
-          if (av.x >= av.y && av.x >= av.z) {
-            face = select(1u, 0u, v.x >= 0.0);
-          } else if (av.y >= av.z) {
-            face = select(3u, 2u, v.y >= 0.0);
-          } else {
-            face = select(5u, 4u, v.z >= 0.0);
-          }
-          tile_idx += face;
-        }
-        let tile_count = u32(local_shadows.info.x + 0.5);
-        if (tile_idx < tile_count && tile_idx < 64u) {
-          let tile = local_shadows.tiles[tile_idx];
-          let world_bias = max(gl.spot_outer.z, 1.5 * dist * 2.0 * local_shadows.info.w);
-          let clip = tile.clip_from_world * vec4f(world_pos + n * world_bias, 1.0);
-          if (clip.w > 0.0) {
-            let ndc = clip.xyz / clip.w;
-            let tile_uv = ndc.xy * vec2f(0.5, -0.5) + 0.5;
-            if (all(tile_uv >= vec2f(0.0)) && all(tile_uv <= vec2f(1.0)) && ndc.z > 0.0 && ndc.z <= 1.0) {
-              let half_texel = 0.5 * local_shadows.info.y;
-              let rect = tile.atlas_rect;
-              let uv = clamp(rect.xy + tile_uv * rect.zw, rect.xy + half_texel, rect.xy + rect.zw - half_texel);
-              shadow = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, 1, ndc.z);
-            }
-          }
+    let n = select(dir, normal * inverseSqrt(max(n_len_sq, 1e-12)), n_len_sq > 1e-12);
+    let bias_dir = select(dir, n, dot(n, dir) > 0.0);
+    let texel_scale = select(2.0 * local_shadows.info.w, gl.spot_outer.w, gl.spot_outer.w > 0.0);
+    let world_bias = max(gl.spot_outer.z, 1.5 * dist * texel_scale);
+    let biased_pos = world_pos + bias_dir * world_bias;
+    var tile_idx = shadow_slot - 1u;
+    if (kind == light_point) {
+      let v = biased_pos - gl.pos_range.xyz;
+      let av = abs(v);
+      var face = 0u;
+      if (av.x >= av.y && av.x >= av.z) {
+        face = select(1u, 0u, v.x >= 0.0);
+      } else if (av.y >= av.z) {
+        face = select(3u, 2u, v.y >= 0.0);
+      } else {
+        face = select(5u, 4u, v.z >= 0.0);
+      }
+      tile_idx += face;
+    }
+    let tile_count = u32(local_shadows.info.x + 0.5);
+    if (tile_idx < tile_count && tile_idx < 64u) {
+      let tile = local_shadows.tiles[tile_idx];
+      let clip = tile.clip_from_world * vec4f(biased_pos, 1.0);
+      if (clip.w > 0.0) {
+        let ndc = clip.xyz / clip.w;
+        let tile_uv = ndc.xy * vec2f(0.5, -0.5) + 0.5;
+        if (all(tile_uv >= vec2f(0.0)) && all(tile_uv <= vec2f(1.0)) && ndc.z > 0.0 && ndc.z <= 1.0) {
+          let half_texel = 0.5 * local_shadows.info.y;
+          let rect = tile.atlas_rect;
+          let uv = clamp(rect.xy + tile_uv * rect.zw, rect.xy + half_texel, rect.xy + rect.zw - half_texel);
+          shadow = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, 1, ndc.z);
         }
       }
     }
@@ -365,7 +364,7 @@ fn neutral_lit(
 
     private const string ShadowEntryWesl = """
 import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, Varyings};
-import icicle_geometry::{cluster_lod, page_is_resident, no_page_base};
+import icicle_geometry::{cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base};
 import icicle_instance_pool::instance_deformed;
 import icicle_material_table::header;
 import icicle::shading::SurfaceInput;
@@ -375,10 +374,19 @@ import icicle::shading::SurfaceInput;
   let entry = visible[first_visible() + i];
   let inst = instances[entry.x];
   if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
-    let local_page = cluster_lod(entry.y).packed_pages & 0xffffu;
+    let lod = cluster_lod(entry.y);
+    let local_page = lod.packed_pages & 0xffffu;
     if (!page_is_resident(inst.page_base + local_page)) {
       var empty: Varyings;
       return empty;
+    }
+    if (view.mode.w != 0u) {
+      let is_leaf = (lod.packed_meta & cluster_lod_is_leaf) != 0u;
+      let child_local = (lod.packed_pages >> 16u) & 0xffffu;
+      if (!is_leaf && child_local != 0xffffu && page_is_resident(inst.page_base + child_local)) {
+        var empty: Varyings;
+        return empty;
+      }
     }
   }
   return vertex(v, i, view.light_clip_from_world);
@@ -454,7 +462,7 @@ struct Outline {
 import icicle_draw::{view, instances, visible, first_visible, vertex, surface_input, sun_shadow, Varyings};
 import icicle_draw::lightmap::apply_instance_lightmap;
 import icicle_draw::view_mode::{mode_unlit, mode_lighting, neutral_lit};
-import icicle_geometry::{cluster_lod, page_is_resident, no_page_base};
+import icicle_geometry::{cluster_lod, cluster_lod_is_leaf, page_is_resident, no_page_base};
 import icicle_instance_pool::instance_deformed;
 import icicle_material_table::header;
 import icicle::shading::{SurfaceInput, LightSample, light_directional};
@@ -467,13 +475,40 @@ import icicle::gi::{set_hemisphere, set_gi_context, set_env, lightmap_has_direct
   let entry = visible[first_visible() + i];
   let inst = instances[entry.x];
   if ((inst.flags & instance_deformed) == 0u && inst.page_base != no_page_base) {
-    let local_page = cluster_lod(entry.y).packed_pages & 0xffffu;
+    let lod = cluster_lod(entry.y);
+    let local_page = lod.packed_pages & 0xffffu;
     if (!page_is_resident(inst.page_base + local_page)) {
+      var empty: Varyings;
+      return empty;
+    }
+    let is_leaf = (lod.packed_meta & cluster_lod_is_leaf) != 0u;
+    let child_local = (lod.packed_pages >> 16u) & 0xffffu;
+    if (!is_leaf && child_local != 0xffffu && page_is_resident(inst.page_base + child_local)) {
       var empty: Varyings;
       return empty;
     }
   }
   return vertex(v, i, view.clip_from_world);
+}
+
+fn apply_transparent_fog(rgb: vec3f, alpha_eff: f32, world_pos: vec3f, additive: bool) -> vec3f {
+  let fog_mode = view.mode.z;
+  if (fog_mode == 0u) { return rgb; }
+  let dist = length(world_pos - view.camera.xyz);
+  var fog_factor = 0.0;
+  if (fog_mode == 1u) {
+    let fog_start = view.ground.w;
+    let fog_end = view.shadow.w;
+    fog_factor = saturate((dist - fog_start) / max(fog_end - fog_start, 1e-4));
+  } else {
+    let fd = dist * view.frame.w;
+    fog_factor = 1.0 - exp(-(fd * fd));
+  }
+  if (additive) {
+    return rgb * (1.0 - fog_factor);
+  }
+  let fog_color = vec3f(view.sun_direction.w, view.sun_color.w, view.sky.w);
+  return mix(rgb, fog_color * alpha_eff, fog_factor);
 }
 
 fn shade_transparent(in: Varyings, front: bool) -> vec4f {
@@ -482,10 +517,13 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
   let s = model::surface(params::load(h.params), input);
   let v = normalize(view.camera.xyz - in.world);
   let mode = view.mode.x;
-  var c: vec4f;
+  var rgb: vec3f;
+  var a: f32;
   if (mode == mode_unlit) {
     set_hemisphere(vec3f(1.0), vec3f(1.0));
-    c = model::resolve(s, model::indirect(s, v), v);
+    let c = model::resolve(s, model::indirect(s, v), v);
+    a = saturate(c.a);
+    rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
   } else if (mode == mode_lighting) {
     let lit = neutral_lit(
       input,
@@ -496,13 +534,14 @@ fn shade_transparent(in: Varyings, front: bool) -> vec4f {
       view.sun_color.rgb,
       sun_shadow(input.position, input.normal),
     );
-    let a = saturate(model::resolve(s, vec3f(0.0), v).a);
-    return vec4f(max(lit * a, vec3f(0.0)), select(a, 0.0, h.additive));
+    a = saturate(model::resolve(s, vec3f(0.0), v).a);
+    rgb = lit * a;
   } else {
-    c = model::resolve(s, shade(s, input, v), v);
+    let c = model::resolve(s, shade(s, input, v), v);
+    a = saturate(c.a);
+    rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
   }
-  let a = saturate(c.a);
-  let rgb = select(c.rgb * a, c.rgb, model_resolve_premultiplied);
+  rgb = apply_transparent_fog(max(rgb, vec3f(0.0)), a, in.world, h.additive);
   return vec4f(max(rgb, vec3f(0.0)), select(a, 0.0, h.additive));
 }
 

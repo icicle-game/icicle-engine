@@ -360,6 +360,7 @@ public static class ComponentSnippet
     {
         var full = new Dictionary<string, object?>(schema.Fields.Count, StringComparer.Ordinal);
         var zero = new uint[Math.Max(1, schema.StrideWords)];
+        schema.ClearRecord(zero);
         foreach (var sf in schema.Fields)
         {
             if (decoded.TryGetValue(sf.Name, out var raw) && raw is not null)

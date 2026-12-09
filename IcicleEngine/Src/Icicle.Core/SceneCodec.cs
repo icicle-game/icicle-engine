@@ -381,7 +381,11 @@ public static class SceneCodec
             {
                 var kind = ev["event"] as string;
                 if (kind is "loaded" or "reloaded")
-                    (renewed ??= []).Add((uint)ev["asset"]!);
+                {
+                    var handle = (uint)ev["asset"]!;
+                    if (string.Equals(assets.GetKind(handle), SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal))
+                        (renewed ??= []).Add(handle);
+                }
             }
             if (renewed is not null)
                 assets.ExpandSceneDependents(renewed);
@@ -413,7 +417,6 @@ public static class SceneCodec
             if (instances is null) return;
             renewed ??= [];
 
-            var ledger = SceneInstanceLedger.For(world);
             foreach (var e in instances)
             {
                 if (!world.Alive(e)) continue;
@@ -436,14 +439,14 @@ public static class SceneCodec
 
                 if (!ready)
                 {
-                    DespawnChildren(world, ledger, e);
+                    DespawnChildren(world, e);
                     world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", 0u), ("overrideHash", currentOverrideHash)));
                     continue;
                 }
 
                 if (IsInsideSameScene(world, e, sceneHandle))
                 {
-                    DespawnChildren(world, ledger, e);
+                    DespawnChildren(world, e);
                     world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", 0u), ("overrideHash", currentOverrideHash)));
                     ctx.Logger.Error($"Scene Instance {e} cannot spawn {info!.Ref}: it is inside an instance of the same Scene.");
                     continue;
@@ -458,9 +461,9 @@ public static class SceneCodec
                     var resolved = ResolveSceneDocument(world, raw, selfHandle: sceneHandle);
                     if (resolved.Status == SceneResolveStatus.NotReady) continue;
 
-                    if (HasVariantAncestorCycle(world, e, resolved.VariantChainHandles))
+                    if (HasVariantAncestorCycle(world, e, sceneHandle, resolved.VariantChainHandles))
                     {
-                        DespawnChildren(world, ledger, e);
+                        DespawnChildren(world, e);
                         world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", 0u), ("overrideHash", currentOverrideHash)));
                         ctx.Logger.Error($"Scene Instance {e} cannot spawn {info!.Ref}: its Variant chain contains an ancestor Scene.");
                         continue;
@@ -472,7 +475,7 @@ public static class SceneCodec
 
                     var plan = PrepareScenePlan(world, effectiveDoc, SceneLoadMode.Additive, under: e, replacingUnder: true);
 
-                    DespawnChildren(world, ledger, e);
+                    DespawnChildren(world, e);
                     var counter = SpawnCounters.GetOrCreateValue(world);
                     var nextSpawn = counter.Value + 1u;
                     world.Insert(e, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", nextSpawn), ("overrideHash", currentOverrideHash)));
@@ -499,12 +502,11 @@ public static class SceneCodec
     private static readonly int SpawnedSceneSceneWord = SceneComponents.SpawnedScene.Schema.GetField("scene").WordOffset;
     private static readonly int SpawnedSceneOverrideHashWord = SceneComponents.SpawnedScene.Schema.GetField("overrideHash").WordOffset;
 
-    internal static void DespawnChildren(World world, SceneInstanceLedger ledger, Entity parent)
+    internal static void DespawnChildren(World world, Entity parent)
     {
         foreach (var child in world.Children(parent))
         {
             if (!world.Alive(child)) continue;
-            ledger.RemoveSubtree(world, child);
             world.Despawn(child);
         }
     }
@@ -555,7 +557,7 @@ public static class SceneCodec
         var resolved = ResolveSceneDocument(world, raw, selfHandle: sceneHandle);
         if (resolved.Status != SceneResolveStatus.Ready) return false;
 
-        if (HasVariantAncestorCycle(world, instance, resolved.VariantChainHandles))
+        if (HasVariantAncestorCycle(world, instance, sceneHandle, resolved.VariantChainHandles))
         {
             world.Insert(instance, SceneComponents.SpawnedScene.Init(("scene", sceneHandle), ("spawn", 0u), ("overrideHash", currentOverrideHash)));
             return false;
@@ -567,8 +569,7 @@ public static class SceneCodec
 
         var plan = PrepareScenePlan(world, effectiveDoc, SceneLoadMode.Additive, under: instance, replacingUnder: true);
 
-        var ledger = SceneInstanceLedger.For(world);
-        DespawnChildren(world, ledger, instance);
+        DespawnChildren(world, instance);
         var counter = SpawnCounters.GetOrCreateValue(world);
         var nextSpawn = counter.Value + 1u;
         counter.Value = nextSpawn;
@@ -589,12 +590,36 @@ public static class SceneCodec
         return true;
     }
 
-    private static bool HasVariantAncestorCycle(World world, Entity e, IReadOnlySet<uint>? chain)
+    internal static bool HasVariantAncestorCycle(
+        World world,
+        Entity e,
+        uint candidateHandle,
+        IReadOnlySet<uint>? chain,
+        WorldStreamingRuntime? streaming = null)
     {
+        if (IsInsideSameScene(world, e, candidateHandle, streaming)) return true;
         if (chain is not { Count: > 0 }) return false;
-        foreach (var bh in chain)
+        streaming ??= world.Registry.GetEntry(ResourceDefinition.Kind, WorldStreamingResources.Runtime.Id) is not null
+            ? world.GetObjectResource<WorldStreamingRuntime>(WorldStreamingResources.Runtime)
+            : null;
+        var cur = ValueCodec.TryGetParent(world, e);
+        while (cur.HasValue && world.Alive(cur.Value))
         {
-            if (IsInsideSameScene(world, e, bh)) return true;
+            var parentSi = world.Get(cur.Value, SceneComponents.SceneInstance);
+            if (parentSi is not null)
+            {
+                var ancestorHandle = (uint)parentSi["scene"]!;
+                if (ancestorHandle != 0u && chain.Contains(ancestorHandle)) return true;
+            }
+            if (streaming is not null &&
+                streaming.Tracked.TryGetValue(cur.Value, out var parentSub) &&
+                parentSub.State is "loading" or "spawning" or "loaded" or "unloading" &&
+                parentSub.SceneHandle != 0u &&
+                chain.Contains(parentSub.SceneHandle))
+            {
+                return true;
+            }
+            cur = ValueCodec.TryGetParent(world, cur.Value);
         }
         return false;
     }
@@ -866,7 +891,10 @@ public static class SceneCodec
         if (info.State == AssetState.Failed)
             throw new SceneError("base", $"base Scene {info.Ref} failed: {info.Error}");
         if (info.State == AssetState.Released)
-            throw new SceneError("base", $"base Scene {info.Ref} is released");
+        {
+            assets.Load(baseRef);
+            return new ResolvedSceneDocument(SceneResolveStatus.NotReady, Reason: $"Reloading base Scene {info.Ref}.");
+        }
 
         var baseData = assets.GetData(baseHandle);
         var baseRaw = baseData as JsonObject

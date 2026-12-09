@@ -25,14 +25,11 @@ public sealed record AnimGraphOptions(
     IMenuController Menus,
     Func<UiSurface?> Surface,
     Action<string, CommandSource> Run,
-    Action<Func<MessageCatalog, string>> Status,
     Action<EditorToast> Toast,
     Action Rebuild,
     Func<double> Now,
     ILayoutStore? Store = null,
     Func<CommandContext, string, string?, string?, Task<(bool Picked, string? Ref)>>? PickAssetAsync = null,
-    Func<string, string, Task<string?>>? RefFromTextAsync = null,
-    Func<ShownAsset, string, IReadOnlyList<MenuEntry>>? AssetMenuEntries = null,
     Func<Selection<string>>? Selection = null,
     Func<bool>? Playing = null,
     AppSession? Game = null,
@@ -132,35 +129,47 @@ public sealed class AnimGraphPanel : IEditorPanel
         public Task RedoAsync(bool force) => redo();
     }
 
+    private readonly record struct CommitSideEffects(Action? Applied, Action? Undone, Action? Redone);
+
     private sealed class GraphFieldTarget<T>(
         string key,
         UndoLabel label,
         UndoStack undo,
         Func<T> start,
-        Func<T, AnimationGraphData> set,
+        Func<T, AnimationGraphData?> set,
         AssetDocument<AnimationGraphData> document,
-        Action<T, T, AnimationGraphData, AnimationGraphData, IUndoRecorder>? onCommitted = null,
-        bool previewDocument = true) : IFieldTarget<T, T, (T From, T Value, AnimationGraphData Graph)>
+        Func<string, T, T, AnimationGraphData, AnimationGraphData, CommitSideEffects>? planCommit = null,
+        bool previewDocument = true) : IFieldTarget<T, T, (T From, T Value, AnimationGraphData? Graph)>
     {
         public string Key => key;
         public UndoLabel Label => label;
         public UndoStack Undo => undo;
         public T Start() => start();
-        public (T From, T Value, AnimationGraphData Graph) Next(T from, Func<T, T> apply)
+        public (T From, T Value, AnimationGraphData? Graph) Next(T from, Func<T, T> apply)
         {
             var value = apply(from);
             return (from, value, set(value));
         }
-        public void Preview((T From, T Value, AnimationGraphData Graph) next, IUndoRecorder group)
+        public void Preview((T From, T Value, AnimationGraphData? Graph) next, IUndoRecorder group)
         {
-            if (previewDocument) document.Preview(next.Graph);
+            if (previewDocument && next.Graph is { } graph) document.Preview(graph);
         }
-        public async Task WriteAsync((T From, T Value, AnimationGraphData Graph) next, IUndoRecorder group)
+        public async Task WriteAsync((T From, T Value, AnimationGraphData? Graph) next, IUndoRecorder group)
         {
+            if (next.Graph is not { } graph) return;
             var beforeGraph = document.File;
-            await document.CommitAsync(next.Graph, group);
-            if (beforeGraph is not null)
-                onCommitted?.Invoke(next.From, next.Value, beforeGraph, next.Graph, group);
+            if (beforeGraph is null || ReferenceEquals(graph, beforeGraph)) return;
+
+            var assetPath = document.Path;
+            var effects = planCommit is not null
+                ? planCommit(assetPath, next.From, next.Value, beforeGraph, graph)
+                : default;
+            var commitOpts = effects.Undone is not null || effects.Redone is not null
+                ? new CommitOptions(Undone: effects.Undone, Redone: effects.Redone)
+                : null;
+            await document.CommitAsync(graph, group, commitOpts);
+            if (document.State != AssetDocumentState.Failed && ReferenceEquals(document.File, graph))
+                effects.Applied?.Invoke();
         }
         public Task RevertAsync() => previewDocument ? document.RevertAsync() : Task.CompletedTask;
     }
@@ -234,10 +243,9 @@ public sealed class AnimGraphPanel : IEditorPanel
     private string _followed = string.Empty;
     private int _resolving;
     private GestureState? _gesture;
-    private AnimVec2? _pointer;
     private DesignTokens? _tokens;
     private EditorCommandRegistry? _registry;
-    private string _drawnFor = string.Empty;
+    private string _drawnFor = SizeOf(null);
     private bool _playing;
     private RuntimeSnapshot? _runtime;
     private bool _pollingRuntime;
@@ -319,7 +327,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                 _version++;
             }
             var c = CanvasBox();
-            if (c is not null && !string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
+            if (!string.Equals(SizeOf(c), _drawnFor, StringComparison.Ordinal))
                 _version++;
             return _version;
         }
@@ -331,6 +339,22 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     /// <summary>Marks the panel's build boundary dirty when owned <see cref="EditorFields"/> updates inline text.</summary>
     public void Invalidate() => _version++;
+
+    /// <summary>Cancels any active canvas pointer drag or sidebar field gesture cleanly.</summary>
+    public Task CancelGesturesAsync()
+    {
+        if (_gesture is MoveGesture mg && _open is not null)
+        {
+            var map = LayerPlacesOf(_open.Path, mg.LayerKey);
+            foreach (var (id, p) in mg.Starts) map[id] = p;
+        }
+        if (_gesture is not null)
+        {
+            _gesture = null;
+            Bump();
+        }
+        return _gestures.CancelAsync();
+    }
 
     private void Bump()
     {
@@ -349,7 +373,7 @@ public sealed class AnimGraphPanel : IEditorPanel
     public async Task OpenedAsync()
     {
         EditorAsync.Track(_gestures.CancelAsync(), "animgraph.cancel_gestures");
-        _resolving++;
+        var gen = ++_resolving;
         _followed = string.Empty;
         _target = new NoTarget();
         _open = null;
@@ -357,6 +381,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         _autoLinked = false;
         _activeLayer = 0;
         _views.Clear();
+        _store = new AnimGraphStoreData(new Dictionary<string, Dictionary<string, Dictionary<string, AnimVec2>>>(StringComparer.Ordinal), []);
         _selection = Selection<string>.Empty;
         _selectedTransition = -1;
         _gesture = null;
@@ -373,6 +398,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                 text = null;
             }
         }
+        if (gen != _resolving) return;
         _store = AnimGraphModel.ParseStore(text);
         Bump();
     }
@@ -505,14 +531,16 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     private async Task PollRuntimeAsync(ControllerTarget target)
     {
+        if (_pollingRuntime) return;
+        var gen = _resolving;
         _pollingRuntime = true;
         try
         {
             var res = await ActiveSession().CallAsync(
                 "animation.controller_state",
                 new JsonObject { ["entity"] = target.Entity.DeepClone() }) as JsonObject;
+            if (gen != _resolving || !_playing || !SameTarget(_target, target)) return;
             var next = ParseRuntimeSnapshot(res);
-            if (!_playing) return;
             if ((next is null && _runtime is not null) || (next is not null && !next.ContentEquals(_runtime)))
             {
                 _runtime = next;
@@ -580,6 +608,7 @@ public sealed class AnimGraphPanel : IEditorPanel
     private async Task SetRuntimeParameterAsync(string paramName, JsonNode value)
     {
         if (!_playing || _target is not ControllerTarget ct) return;
+        var gen = _resolving;
         try
         {
             await ActiveSession().CallAsync("animation.controller_set_param", new JsonObject
@@ -588,8 +617,10 @@ public sealed class AnimGraphPanel : IEditorPanel
                 ["name"] = paramName,
                 ["value"] = value.DeepClone(),
             });
+            if (gen != _resolving || !_playing || !SameTarget(_target, ct)) return;
             _lastPollMs = double.NegativeInfinity;
-            await PollRuntimeAsync(ct);
+            if (!_pollingRuntime)
+                await PollRuntimeAsync(ct);
         }
         catch (Exception ex)
         {
@@ -649,14 +680,14 @@ public sealed class AnimGraphPanel : IEditorPanel
     private string ViewKey(AnimationGraphData graph, int layerIndex) =>
         $"{_open?.Path ?? string.Empty}::{AnimGraphModel.LayerKey(graph, layerIndex)}";
 
-    private AnimView ViewOf(AnimationGraphData graph, int layerIndex, double width, double height)
+    private AnimView ViewOf(AnimationGraphData graph, int layerIndex, double width, double height, bool cacheView)
     {
         var key = ViewKey(graph, layerIndex);
         if (_views.TryGetValue(key, out var v)) return v;
         var states = AnimGraphModel.StatesOf(graph, layerIndex);
         var hasAny = AnimGraphModel.HasAnyStateTransitions(AnimGraphModel.TransitionsOf(graph, layerIndex));
         var framed = AnimGraphModel.Framed(states, hasAny, id => PositionOf(graph, layerIndex, id), width, height);
-        _views[key] = framed;
+        if (cacheView) _views[key] = framed;
         return framed;
     }
 
@@ -783,24 +814,30 @@ public sealed class AnimGraphPanel : IEditorPanel
         Action? onRedo = null)
     {
         if (_open is not { HasFile: true } doc) return;
+        var assetPath = doc.Path;
+        var beforeGraph = doc.File;
         await _options.Main.Undo.GroupAsync(label, async group =>
         {
             await doc.CommitAsync(next, group, new CommitOptions(
                 Undone: () =>
                 {
+                    if (!string.Equals(_open?.Path, assetPath, StringComparison.Ordinal)) return;
                     onUndo?.Invoke();
-                    if (doc.Doc is { } d) ClampUiSelection(d);
-                    Bump();
+                    if (beforeGraph is not null) ClampUiSelection(beforeGraph);
                 },
                 Redone: () =>
                 {
+                    if (!string.Equals(_open?.Path, assetPath, StringComparison.Ordinal)) return;
                     onRedo?.Invoke();
-                    if (doc.Doc is { } d) ClampUiSelection(d);
-                    Bump();
+                    ClampUiSelection(next);
                 }));
         });
-        afterApply?.Invoke();
-        if (doc.Doc is { } current) ClampUiSelection(current);
+        if (doc.State == AssetDocumentState.Failed || !ReferenceEquals(doc.File, next)) return;
+        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+        {
+            afterApply?.Invoke();
+            ClampUiSelection(next);
+        }
         Bump();
     }
 
@@ -845,14 +882,14 @@ public sealed class AnimGraphPanel : IEditorPanel
     private Task EditFieldAsync<T>(
         string key,
         Func<T> start,
-        Func<T, AnimationGraphData> set,
+        Func<T, AnimationGraphData?> set,
         UndoLabel label,
         FieldEdit<T> edit,
-        Action<T, T, AnimationGraphData, AnimationGraphData, IUndoRecorder>? onCommitted = null,
+        Func<string, T, T, AnimationGraphData, AnimationGraphData, CommitSideEffects>? planCommit = null,
         bool previewDocument = true)
     {
         if (_open is not { HasFile: true } doc) return Task.CompletedTask;
-        var target = new GraphFieldTarget<T>(key, label, _options.Main.Undo, start, set, doc, onCommitted, previewDocument);
+        var target = new GraphFieldTarget<T>(key, label, _options.Main.Undo, start, set, doc, planCommit, previewDocument);
         return _gestures.EditAsync(target, edit);
     }
 
@@ -860,12 +897,11 @@ public sealed class AnimGraphPanel : IEditorPanel
         EditFieldAsync(
             $"ag/state/{layer}/{stateName}/name",
             () => stateName,
-            nextName => AnimGraphModel.WithUpdatedState(_open!.File!, layer, stateName, CurrentState(layer, stateName) with { Name = nextName }),
+            nextName => UpdateStateIfPresent(layer, stateName, s => s with { Name = nextName }),
             m => m.Get(I18nKeys.AnimGraphStateName),
             edit,
-            onCommitted: (fromName, _, beforeGraph, afterGraph, group) =>
+            planCommit: (assetPath, fromName, _, beforeGraph, afterGraph) =>
             {
-                if (_open is null) return;
                 var beforeStates = AnimGraphModel.StatesOf(beforeGraph, layer);
                 var idx = -1;
                 for (var i = 0; i < beforeStates.Count; i++)
@@ -878,30 +914,32 @@ public sealed class AnimGraphPanel : IEditorPanel
                 }
                 var afterStates = AnimGraphModel.StatesOf(afterGraph, layer);
                 var actual = idx >= 0 && idx < afterStates.Count ? afterStates[idx].Name : null;
-                if (actual is null || string.Equals(actual, fromName, StringComparison.Ordinal)) return;
+                if (actual is null || string.Equals(actual, fromName, StringComparison.Ordinal))
+                    return default;
 
-                var assetPath = _open.Path;
-                AnimGraphModel.RenameStatePlace(_store, assetPath, layerKey, fromName, actual);
-                SavePlaces();
-                _selection = SelectionOps.Of([actual], actual, StringComparer.Ordinal);
-                group.Record(UndoWrite.FromAction(new DelegateUndoAction(
-                    undo: () =>
-                    {
-                        AnimGraphModel.RenameStatePlace(_store, assetPath, layerKey, actual, fromName);
-                        SavePlaces();
-                        _selection = SelectionOps.Of([fromName], fromName, StringComparer.Ordinal);
-                        Bump();
-                        return Task.CompletedTask;
-                    },
-                    redo: () =>
+                return new CommitSideEffects(
+                    Applied: () =>
                     {
                         AnimGraphModel.RenameStatePlace(_store, assetPath, layerKey, fromName, actual);
                         SavePlaces();
-                        _selection = SelectionOps.Of([actual], actual, StringComparer.Ordinal);
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                            _selection = SelectionOps.Of([actual], actual, StringComparer.Ordinal);
                         Bump();
-                        return Task.CompletedTask;
-                    })));
-                Bump();
+                    },
+                    Undone: () =>
+                    {
+                        AnimGraphModel.RenameStatePlace(_store, assetPath, layerKey, actual, fromName);
+                        SavePlaces();
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                            _selection = SelectionOps.Of([fromName], fromName, StringComparer.Ordinal);
+                    },
+                    Redone: () =>
+                    {
+                        AnimGraphModel.RenameStatePlace(_store, assetPath, layerKey, fromName, actual);
+                        SavePlaces();
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                            _selection = SelectionOps.Of([actual], actual, StringComparer.Ordinal);
+                    });
             },
             previewDocument: false);
 
@@ -963,8 +1001,9 @@ public sealed class AnimGraphPanel : IEditorPanel
 
         ClampUiSelection(graph);
         var layer = _activeLayer;
-        var width = c is { Width: > 0 } ? c.Width : 640.0;
-        var height = c is { Height: > 0 } ? c.Height : 360.0;
+        var hasMeasuredCanvas = c is { Width: > 0, Height: > 0 };
+        var width = hasMeasuredCanvas ? c!.Width : 640.0;
+        var height = hasMeasuredCanvas ? c!.Height : 360.0;
 
         var canvasColumn = new UiNode
         {
@@ -980,7 +1019,7 @@ public sealed class AnimGraphPanel : IEditorPanel
             Children =
             [
                 BuildLayerTabBar(ctx, graph, layer),
-                BuildCanvas(ctx, graph, layer, width, height),
+                BuildCanvas(ctx, graph, layer, width, height, cacheView: hasMeasuredCanvas),
             ],
         };
 
@@ -1238,11 +1277,11 @@ public sealed class AnimGraphPanel : IEditorPanel
             onRedo: () => _activeLayer = nextActive);
     }
 
-    private UiNode BuildCanvas(BuildContext ctx, AnimationGraphData graph, int layer, double width, double height)
+    private UiNode BuildCanvas(BuildContext ctx, AnimationGraphData graph, int layer, double width, double height, bool cacheView)
     {
         var t = ctx.Tokens;
         var msg = ctx.Messages;
-        var v = ViewOf(graph, layer, width, height);
+        var v = ViewOf(graph, layer, width, height, cacheView);
         var states = AnimGraphModel.StatesOf(graph, layer);
         var transitions = AnimGraphModel.TransitionsOf(graph, layer);
         var defaultState = AnimGraphModel.DefaultStateOf(graph, layer);
@@ -1335,7 +1374,6 @@ public sealed class AnimGraphPanel : IEditorPanel
                 _gesture = null;
                 Bump();
             },
-            OnPointerMove = e => _pointer = LocalPoint(e.X, e.Y),
             OnWheel = e =>
             {
                 var pt = LocalPoint(e.X, e.Y);
@@ -1707,8 +1745,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                 ],
                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                     $"ag/state/{layer}/{stateName}/kind",
-                    () => KindToWire(CurrentState(layer, stateName).Kind),
-                    k => AnimGraphModel.WithUpdatedState(_open!.File!, layer, stateName, CurrentState(layer, stateName) with { Kind = WireToKind(k) }),
+                    () => KindToWire(TryGetState(layer, stateName)?.Kind ?? state.Kind),
+                    k => UpdateStateIfPresent(layer, stateName, s => s with { Kind = WireToKind(k) }),
                     m => m.Get(I18nKeys.AnimGraphStateKind),
                     e), "animgraph.edit_state_kind"))),
             fields.Dropdown(ctx, new DropdownFieldSpec(
@@ -1723,8 +1761,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                 ],
                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                     $"ag/state/{layer}/{stateName}/mode",
-                    () => CurrentState(layer, stateName).Mode.ToWireName(),
-                    mStr => AnimGraphModel.WithUpdatedState(_open!.File!, layer, stateName, CurrentState(layer, stateName) with { Mode = AnimationGraphWireNames.ParseStateMode(mStr, "<editor>") }),
+                    () => (TryGetState(layer, stateName)?.Mode ?? state.Mode).ToWireName(),
+                    mStr => UpdateStateIfPresent(layer, stateName, s => s with { Mode = AnimationGraphWireNames.ParseStateMode(mStr, "<editor>") }),
                     m => m.Get(I18nKeys.AnimGraphMode),
                     e), "animgraph.edit_state_mode"))),
             fields.Number(ctx, new NumberFieldSpec(
@@ -1734,8 +1772,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                 Number: new NumberSpec(Step: 0.05),
                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                     $"ag/state/{layer}/{stateName}/speed",
-                    () => (double)CurrentState(layer, stateName).Speed,
-                    v => AnimGraphModel.WithUpdatedState(_open!.File!, layer, stateName, CurrentState(layer, stateName) with { Speed = (float)v }),
+                    () => (double)(TryGetState(layer, stateName)?.Speed ?? state.Speed),
+                    v => UpdateStateIfPresent(layer, stateName, s => s with { Speed = (float)v }),
                     m => m.Get(I18nKeys.AnimGraphSpeed),
                     e), "animgraph.edit_state_speed"))),
         };
@@ -1757,8 +1795,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                 $"ag/state/{layer}/{stateName}/clip",
                 msg.Get(I18nKeys.AnimGraphClip),
                 state.Clip,
-                () => CurrentState(layer, stateName).Clip,
-                nextClip => AnimGraphModel.WithUpdatedState(_open!.File!, layer, stateName, CurrentState(layer, stateName) with { Clip = nextClip })));
+                () => TryGetState(layer, stateName)?.Clip ?? state.Clip,
+                nextClip => UpdateStateIfPresent(layer, stateName, s => s with { Clip = nextClip })));
         }
         else
         {
@@ -1772,8 +1810,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                     Options: paramOptions,
                     OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         $"ag/state/{layer}/{stateName}/param",
-                        () => CurrentState(layer, stateName).Param ?? string.Empty,
-                        p => AnimGraphModel.WithUpdatedState(_open!.File!, layer, stateName, CurrentState(layer, stateName) with { Param = p }),
+                        () => TryGetState(layer, stateName)?.Param ?? state.Param ?? string.Empty,
+                        p => UpdateStateIfPresent(layer, stateName, s => s with { Param = p }),
                         m => m.Get(I18nKeys.AnimGraphParam),
                         e), "animgraph.edit_blend_param"))));
             }
@@ -1786,8 +1824,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                     Options: paramOptions,
                     OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         $"ag/state/{layer}/{stateName}/paramX",
-                        () => CurrentState(layer, stateName).ParamX ?? string.Empty,
-                        p => AnimGraphModel.WithUpdatedState(_open!.File!, layer, stateName, CurrentState(layer, stateName) with { ParamX = p }),
+                        () => TryGetState(layer, stateName)?.ParamX ?? state.ParamX ?? string.Empty,
+                        p => UpdateStateIfPresent(layer, stateName, s => s with { ParamX = p }),
                         m => m.Get(I18nKeys.AnimGraphParamX),
                         e), "animgraph.edit_blend_paramx"))));
                 rows.Add(fields.Dropdown(ctx, new DropdownFieldSpec(
@@ -1797,8 +1835,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                     Options: paramOptions,
                     OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         $"ag/state/{layer}/{stateName}/paramY",
-                        () => CurrentState(layer, stateName).ParamY ?? string.Empty,
-                        p => AnimGraphModel.WithUpdatedState(_open!.File!, layer, stateName, CurrentState(layer, stateName) with { ParamY = p }),
+                        () => TryGetState(layer, stateName)?.ParamY ?? state.ParamY ?? string.Empty,
+                        p => UpdateStateIfPresent(layer, stateName, s => s with { ParamY = p }),
                         m => m.Get(I18nKeys.AnimGraphParamY),
                         e), "animgraph.edit_blend_paramy"))));
             }
@@ -1815,7 +1853,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                         $"ag/state/{layer}/{stateName}/child/{childIdx}/clip",
                         msg.Get(I18nKeys.AnimGraphClip),
                         child.Clip,
-                        () => CurrentState(layer, stateName).Children[childIdx].Clip,
+                        () => TryGetBlendChild(layer, stateName, childIdx)?.Clip ?? child.Clip,
                         nextClip => ReplaceBlendChild(layer, stateName, childIdx, c => c with { Clip = AnimGraphModel.NormalizeClipRef(nextClip, DefaultProjectClipRef()) })),
                 };
                 if (state.Kind == AnimationStateKind.Blend1D)
@@ -1827,7 +1865,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                         Number: new NumberSpec(Step: 0.1),
                         OnEdit: e => EditorAsync.Track(EditFieldAsync(
                             $"ag/state/{layer}/{stateName}/child/{childIdx}/threshold",
-                            () => (double)CurrentState(layer, stateName).Children[childIdx].Threshold,
+                            () => (double)(TryGetBlendChild(layer, stateName, childIdx)?.Threshold ?? child.Threshold),
                             v => ReplaceBlendChild(layer, stateName, childIdx, c => c with { Threshold = (float)v }),
                             m => m.Get(I18nKeys.AnimGraphThreshold),
                             e), "animgraph.edit_child_threshold"))));
@@ -1842,7 +1880,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                         Number: new NumberSpec(Step: 0.1),
                         OnEdit: e => EditorAsync.Track(EditFieldAsync(
                             $"ag/state/{layer}/{stateName}/child/{childIdx}/x",
-                            () => (double)CurrentState(layer, stateName).Children[childIdx].X,
+                            () => (double)(TryGetBlendChild(layer, stateName, childIdx)?.X ?? child.X),
                             v => ReplaceBlendChild(layer, stateName, childIdx, c => c with { X = (float)v }),
                             static _ => "X",
                             e), "animgraph.edit_child_x"))));
@@ -1854,7 +1892,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                         Number: new NumberSpec(Step: 0.1),
                         OnEdit: e => EditorAsync.Track(EditFieldAsync(
                             $"ag/state/{layer}/{stateName}/child/{childIdx}/y",
-                            () => (double)CurrentState(layer, stateName).Children[childIdx].Y,
+                            () => (double)(TryGetBlendChild(layer, stateName, childIdx)?.Y ?? child.Y),
                             v => ReplaceBlendChild(layer, stateName, childIdx, c => c with { Y = (float)v }),
                             static _ => "Y",
                             e), "animgraph.edit_child_y"))));
@@ -1884,28 +1922,83 @@ public sealed class AnimGraphPanel : IEditorPanel
         return SidebarSection(t, "state-section", rows);
     }
 
-    private AnimationStateData CurrentState(int layer, string stateName) =>
-        AnimGraphModel.StatesOf(_open!.File!, layer).First(s => string.Equals(s.Name, stateName, StringComparison.Ordinal));
+    private AnimationStateData? TryGetState(int layer, string stateName)
+    {
+        if (_open?.File is not { } doc) return null;
+        foreach (var s in AnimGraphModel.StatesOf(doc, layer))
+        {
+            if (string.Equals(s.Name, stateName, StringComparison.Ordinal)) return s;
+        }
+        return null;
+    }
 
-    private AnimationGraphData ReplaceBlendChild(
+    private AnimationBlendChildData? TryGetBlendChild(int layer, string stateName, int childIdx) =>
+        TryGetState(layer, stateName) is { } s && childIdx >= 0 && childIdx < s.Children.Count
+            ? s.Children[childIdx]
+            : null;
+
+    private AnimationGraphLayerData? TryGetLayer(int layer) =>
+        _open?.File is { } doc && layer > 0 && layer - 1 < doc.Layers.Count
+            ? doc.Layers[layer - 1]
+            : null;
+
+    private AnimationTransitionData? TryGetTransition(int layer, int transIdx)
+    {
+        if (_open?.File is not { } doc) return null;
+        var list = AnimGraphModel.TransitionsOf(doc, layer);
+        return transIdx >= 0 && transIdx < list.Count ? list[transIdx] : null;
+    }
+
+    private AnimationParameterData? TryGetParam(string name)
+    {
+        if (_open?.File is not { } doc) return null;
+        foreach (var p in doc.Parameters)
+        {
+            if (string.Equals(p.Name, name, StringComparison.Ordinal)) return p;
+        }
+        return null;
+    }
+
+    private AnimationGraphData? UpdateStateIfPresent(
+        int layer,
+        string stateName,
+        Func<AnimationStateData, AnimationStateData> update) =>
+        _open?.File is { } doc && TryGetState(layer, stateName) is { } cur
+            ? AnimGraphModel.WithUpdatedState(doc, layer, stateName, update(cur))
+            : null;
+
+    private AnimationGraphData? UpdateLayerIfPresent(
+        int layer,
+        Func<AnimationGraphLayerData, AnimationGraphLayerData> update) =>
+        _open?.File is { } doc && TryGetLayer(layer) is not null
+            ? AnimGraphModel.WithUpdatedLayer(doc, layer, update)
+            : null;
+
+    private AnimationGraphData? UpdateParamIfPresent(
+        string name,
+        Func<AnimationParameterData, AnimationParameterData> update) =>
+        _open?.File is { } doc && TryGetParam(name) is { } cur
+            ? AnimGraphModel.WithUpdatedParameter(doc, name, update(cur))
+            : null;
+
+    private AnimationGraphData? ReplaceBlendChild(
         int layer,
         string stateName,
         int childIdx,
         Func<AnimationBlendChildData, AnimationBlendChildData> update)
     {
-        var cur = CurrentState(layer, stateName);
+        if (_open?.File is not { } doc || TryGetState(layer, stateName) is not { } cur) return null;
+        if (childIdx < 0 || childIdx >= cur.Children.Count) return null;
         var list = new List<AnimationBlendChildData>(cur.Children);
-        if (childIdx >= 0 && childIdx < list.Count)
-            list[childIdx] = update(list[childIdx]);
+        list[childIdx] = update(list[childIdx]);
         var nextState = new AnimationStateData(
             cur.Name, cur.Kind, cur.Clip, cur.Speed, cur.Mode, cur.Param, cur.ParamX, cur.ParamY, list);
-        return AnimGraphModel.WithUpdatedState(_open!.File!, layer, stateName, nextState);
+        return AnimGraphModel.WithUpdatedState(doc, layer, stateName, nextState);
     }
 
     private Task AddBlendChildAsync(int layer, string stateName)
     {
-        if (_open is not { File: { } doc }) return Task.CompletedTask;
-        var cur = CurrentState(layer, stateName);
+        if (_open is not { File: { } doc } || TryGetState(layer, stateName) is not { } cur) return Task.CompletedTask;
         var list = new List<AnimationBlendChildData>(cur.Children)
         {
             new(AnimGraphModel.FallbackClipOf(doc, DefaultProjectClipRef()), Threshold: cur.Children.Count, X: 0f, Y: 0f, Speed: 1f),
@@ -1919,8 +2012,7 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     private Task RemoveBlendChildAsync(int layer, string stateName, int childIdx)
     {
-        if (_open is not { File: { } doc }) return Task.CompletedTask;
-        var cur = CurrentState(layer, stateName);
+        if (_open is not { File: { } doc } || TryGetState(layer, stateName) is not { } cur) return Task.CompletedTask;
         if (cur.Children.Count <= 1 || childIdx < 0 || childIdx >= cur.Children.Count) return Task.CompletedTask;
         var list = new List<AnimationBlendChildData>(cur.Children);
         list.RemoveAt(childIdx);
@@ -1937,7 +2029,7 @@ public sealed class AnimGraphPanel : IEditorPanel
         string label,
         string? currentRef,
         Func<string?> start,
-        Func<string?, AnimationGraphData> set)
+        Func<string?, AnimationGraphData?> set)
     {
         var t = ctx.Tokens;
         var shown = string.IsNullOrWhiteSpace(currentRef) ? null : _options.Assets.Shown(currentRef);
@@ -1962,7 +2054,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                 e), "animgraph.edit_clip")));
     }
 
-    private async Task PickClipAsync(Func<string?> start, Func<string?, AnimationGraphData> set)
+    private async Task PickClipAsync(Func<string?> start, Func<string?, AnimationGraphData?> set)
     {
         if (_options.PickAssetAsync is null || _registry is null || _open is not { HasFile: true }) return;
         var (picked, assetRef) = await _options.PickAssetAsync(
@@ -1971,9 +2063,8 @@ public sealed class AnimGraphPanel : IEditorPanel
             start(),
             null);
         if (!picked || string.IsNullOrWhiteSpace(assetRef)) return;
-        await CommitGraphEditAsync(
-            set(AnimGraphModel.NormalizeClipRef(assetRef, DefaultProjectClipRef())),
-            static m => m.Get(I18nKeys.AnimGraphClip));
+        if (set(AnimGraphModel.NormalizeClipRef(assetRef, DefaultProjectClipRef())) is { } next)
+            await CommitGraphEditAsync(next, static m => m.Get(I18nKeys.AnimGraphClip));
     }
 
     private UiNode BuildTransitionSidebar(
@@ -2025,44 +2116,24 @@ public sealed class AnimGraphPanel : IEditorPanel
                 Label: msg.Get(I18nKeys.AnimGraphFrom),
                 Value: trans.From,
                 Options: fromOpts,
-                OnEdit: e => EditorAsync.Track(EditFieldAsync(
-                    $"ag/trans/{layer}/{transIdx}/from",
-                    () => AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx].From,
-                    v => AnimGraphModel.WithUpdatedTransition(_open!.File!, layer, transIdx, AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx] with { From = v }),
-                    m => m.Get(I18nKeys.AnimGraphFrom),
-                    e), "animgraph.edit_trans_from"))),
+                OnEdit: e => TrackTransitionEdit(layer, transIdx, "from", trans.From, static tr => tr.From, static (tr, v) => tr with { From = v }, m => m.Get(I18nKeys.AnimGraphFrom), e, "animgraph.edit_trans_from"))),
             fields.Dropdown(ctx, new DropdownFieldSpec(
                 Key: $"ag/trans/{layer}/{transIdx}/to",
                 Label: msg.Get(I18nKeys.AnimGraphTo),
                 Value: trans.To,
                 Options: toOpts,
-                OnEdit: e => EditorAsync.Track(EditFieldAsync(
-                    $"ag/trans/{layer}/{transIdx}/to",
-                    () => AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx].To,
-                    v => AnimGraphModel.WithUpdatedTransition(_open!.File!, layer, transIdx, AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx] with { To = v }),
-                    m => m.Get(I18nKeys.AnimGraphTo),
-                    e), "animgraph.edit_trans_to"))),
+                OnEdit: e => TrackTransitionEdit(layer, transIdx, "to", trans.To, static tr => tr.To, static (tr, v) => tr with { To = v }, m => m.Get(I18nKeys.AnimGraphTo), e, "animgraph.edit_trans_to"))),
             fields.Number(ctx, new NumberFieldSpec(
                 Key: $"ag/trans/{layer}/{transIdx}/duration",
                 Label: msg.Get(I18nKeys.AnimGraphDuration),
                 Value: trans.Duration,
                 Number: new NumberSpec(Min: 0.0, Step: 0.05, Unit: "s"),
-                OnEdit: e => EditorAsync.Track(EditFieldAsync(
-                    $"ag/trans/{layer}/{transIdx}/duration",
-                    () => (double)AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx].Duration,
-                    v => AnimGraphModel.WithUpdatedTransition(_open!.File!, layer, transIdx, AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx] with { Duration = (float)v }),
-                    m => m.Get(I18nKeys.AnimGraphDuration),
-                    e), "animgraph.edit_trans_dur"))),
+                OnEdit: e => TrackTransitionEdit(layer, transIdx, "duration", (double)trans.Duration, static tr => (double)tr.Duration, static (tr, v) => tr with { Duration = (float)v }, m => m.Get(I18nKeys.AnimGraphDuration), e, "animgraph.edit_trans_dur"))),
             fields.Checkbox(ctx, new FieldSpec<bool>(
                 Key: $"ag/trans/{layer}/{transIdx}/hasExit",
                 Label: msg.Get(I18nKeys.AnimGraphHasExitTime),
                 Value: trans.ExitTime.HasValue,
-                OnEdit: e => EditorAsync.Track(EditFieldAsync(
-                    $"ag/trans/{layer}/{transIdx}/hasExit",
-                    () => AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx].ExitTime.HasValue,
-                    v => AnimGraphModel.WithUpdatedTransition(_open!.File!, layer, transIdx, AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx] with { ExitTime = v ? 0.9f : null }),
-                    m => m.Get(I18nKeys.AnimGraphHasExitTime),
-                    e), "animgraph.edit_trans_has_exit"))),
+                OnEdit: e => TrackTransitionEdit(layer, transIdx, "hasExit", trans.ExitTime.HasValue, static tr => tr.ExitTime.HasValue, static (tr, v) => tr with { ExitTime = v ? 0.9f : null }, m => m.Get(I18nKeys.AnimGraphHasExitTime), e, "animgraph.edit_trans_has_exit"))),
         };
 
         if (trans.ExitTime.HasValue)
@@ -2073,12 +2144,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                 Value: trans.ExitTime.Value,
                 Min: 0.0,
                 Max: 1.0,
-                OnEdit: e => EditorAsync.Track(EditFieldAsync(
-                    $"ag/trans/{layer}/{transIdx}/exitTime",
-                    () => (double)(AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx].ExitTime ?? 0.9f),
-                    v => AnimGraphModel.WithUpdatedTransition(_open!.File!, layer, transIdx, AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx] with { ExitTime = (float)v }),
-                    m => m.Get(I18nKeys.AnimGraphExitTime),
-                    e), "animgraph.edit_trans_exit"))));
+                OnEdit: e => TrackTransitionEdit(layer, transIdx, "exitTime", (double)trans.ExitTime.Value, static tr => (double)(tr.ExitTime ?? 0.9f), static (tr, v) => tr with { ExitTime = (float)v }, m => m.Get(I18nKeys.AnimGraphExitTime), e, "animgraph.edit_trans_exit"))));
         }
 
         rows.Add(SectionLabel(t, "cond-hdr", msg.Get(I18nKeys.AnimGraphConditions)));
@@ -2106,24 +2172,14 @@ public sealed class AnimGraphPanel : IEditorPanel
                     Label: msg.Get(I18nKeys.AnimGraphParam),
                     Value: cond.Param,
                     Options: paramOpts,
-                    OnEdit: e => EditorAsync.Track(EditFieldAsync(
-                        $"ag/trans/{layer}/{transIdx}/cond/{cIdx}/param",
-                        () => AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx].Conditions[cIdx].Param,
-                        v => ReplaceCondition(layer, transIdx, cIdx, c => c with { Param = v }),
-                        m => m.Get(I18nKeys.AnimGraphParam),
-                        e), "animgraph.edit_cond_param"))),
+                    OnEdit: e => TrackConditionEdit(layer, transIdx, cIdx, "param", cond.Param, static c => c.Param, static (c, v) => c with { Param = v }, m => m.Get(I18nKeys.AnimGraphParam), e, "animgraph.edit_cond_param"))),
                 fields.Dropdown(ctx, new DropdownFieldSpec(
                     Key: $"ag/trans/{layer}/{transIdx}/cond/{cIdx}/op",
                     Label: "Op",
                     LabelVerbatim: true,
                     Value: cond.Op.ToWireName(),
                     Options: opOpts,
-                    OnEdit: e => EditorAsync.Track(EditFieldAsync(
-                        $"ag/trans/{layer}/{transIdx}/cond/{cIdx}/op",
-                        () => AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx].Conditions[cIdx].Op.ToWireName(),
-                        v => ReplaceCondition(layer, transIdx, cIdx, c => c with { Op = AnimationGraphWireNames.ParseConditionOp(v, "<editor>") }),
-                        static _ => "Op",
-                        e), "animgraph.edit_cond_op"))),
+                    OnEdit: e => TrackConditionEdit(layer, transIdx, cIdx, "op", cond.Op.ToWireName(), static c => c.Op.ToWireName(), static (c, v) => c with { Op = AnimationGraphWireNames.ParseConditionOp(v, "<editor>") }, static _ => "Op", e, "animgraph.edit_cond_op"))),
             };
 
             if (cond.Op != AnimationConditionOp.Set && pType != AnimationParameterType.Trigger)
@@ -2134,12 +2190,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                         Key: $"ag/trans/{layer}/{transIdx}/cond/{cIdx}/val",
                         Label: msg.Get(I18nKeys.AnimGraphDefaultValue),
                         Value: cond.Value != 0f,
-                        OnEdit: e => EditorAsync.Track(EditFieldAsync(
-                            $"ag/trans/{layer}/{transIdx}/cond/{cIdx}/val",
-                            () => AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx].Conditions[cIdx].Value != 0f,
-                            v => ReplaceCondition(layer, transIdx, cIdx, c => c with { Value = v ? 1f : 0f }),
-                            m => m.Get(I18nKeys.AnimGraphDefaultValue),
-                            e), "animgraph.edit_cond_bool"))));
+                        OnEdit: e => TrackConditionEdit(layer, transIdx, cIdx, "val", cond.Value != 0f, static c => c.Value != 0f, static (c, v) => c with { Value = v ? 1f : 0f }, m => m.Get(I18nKeys.AnimGraphDefaultValue), e, "animgraph.edit_cond_bool"))));
                 }
                 else
                 {
@@ -2148,12 +2199,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                         Label: msg.Get(I18nKeys.AnimGraphDefaultValue),
                         Value: cond.Value,
                         Number: new NumberSpec(Step: 0.1),
-                        OnEdit: e => EditorAsync.Track(EditFieldAsync(
-                            $"ag/trans/{layer}/{transIdx}/cond/{cIdx}/val",
-                            () => (double)AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx].Conditions[cIdx].Value,
-                            v => ReplaceCondition(layer, transIdx, cIdx, c => c with { Value = (float)v }),
-                            m => m.Get(I18nKeys.AnimGraphDefaultValue),
-                            e), "animgraph.edit_cond_num"))));
+                        OnEdit: e => TrackConditionEdit(layer, transIdx, cIdx, "val", (double)cond.Value, static c => (double)c.Value, static (c, v) => c with { Value = (float)v }, m => m.Get(I18nKeys.AnimGraphDefaultValue), e, "animgraph.edit_cond_num"))));
                 }
             }
 
@@ -2173,26 +2219,70 @@ public sealed class AnimGraphPanel : IEditorPanel
         return SidebarSection(t, "trans-section", rows);
     }
 
-    private AnimationGraphData ReplaceCondition(
+    private void TrackTransitionEdit<T>(
+        int layer,
+        int transIdx,
+        string suffix,
+        T fallback,
+        Func<AnimationTransitionData, T> get,
+        Func<AnimationTransitionData, T, AnimationTransitionData> update,
+        UndoLabel label,
+        FieldEdit<T> edit,
+        string tag) =>
+        EditorAsync.Track(EditFieldAsync(
+            $"ag/trans/{layer}/{transIdx}/{suffix}",
+            () => TryGetTransition(layer, transIdx) is { } tr ? get(tr) : fallback,
+            v => _open?.File is { } doc && TryGetTransition(layer, transIdx) is { } tr
+                ? AnimGraphModel.WithUpdatedTransition(doc, layer, transIdx, update(tr, v))
+                : null,
+            label,
+            edit), tag);
+
+    private void TrackConditionEdit<T>(
+        int layer,
+        int transIdx,
+        int condIdx,
+        string suffix,
+        T fallback,
+        Func<AnimationConditionData, T> get,
+        Func<AnimationConditionData, T, AnimationConditionData> update,
+        UndoLabel label,
+        FieldEdit<T> edit,
+        string tag) =>
+        EditorAsync.Track(EditFieldAsync(
+            $"ag/trans/{layer}/{transIdx}/cond/{condIdx}/{suffix}",
+            () => TryGetTransition(layer, transIdx) is { } tr && condIdx >= 0 && condIdx < tr.Conditions.Count
+                ? get(tr.Conditions[condIdx])
+                : fallback,
+            v => ReplaceCondition(layer, transIdx, condIdx, c => update(c, v)),
+            label,
+            edit), tag);
+
+    private AnimationGraphData? ReplaceCondition(
         int layer,
         int transIdx,
         int condIdx,
         Func<AnimationConditionData, AnimationConditionData> update)
     {
-        var tr = AnimGraphModel.TransitionsOf(_open!.File!, layer)[transIdx];
+        if (_open?.File is not { } doc || TryGetTransition(layer, transIdx) is not { } tr) return null;
+        if (condIdx < 0 || condIdx >= tr.Conditions.Count) return null;
         var conds = new List<AnimationConditionData>(tr.Conditions);
-        if (condIdx >= 0 && condIdx < conds.Count)
-            conds[condIdx] = update(conds[condIdx]);
-        return AnimGraphModel.WithUpdatedTransition(_open!.File!, layer, transIdx, new AnimationTransitionData(tr.From, tr.To, tr.Duration, tr.ExitTime, conds));
+        conds[condIdx] = update(conds[condIdx]);
+        return AnimGraphModel.WithUpdatedTransition(doc, layer, transIdx, new AnimationTransitionData(tr.From, tr.To, tr.Duration, tr.ExitTime, conds));
     }
 
     private Task AddConditionAsync(int layer, int transIdx)
     {
-        if (_open is not { File: { } doc } || doc.Parameters.Count == 0) return Task.CompletedTask;
-        var tr = AnimGraphModel.TransitionsOf(doc, layer)[transIdx];
+        if (_open is not { File: { } doc } || doc.Parameters.Count == 0 || TryGetTransition(layer, transIdx) is not { } tr)
+            return Task.CompletedTask;
         var first = doc.Parameters[0];
-        var op = first.Type == AnimationParameterType.Trigger ? AnimationConditionOp.Set : AnimationConditionOp.Gt;
-        var conds = new List<AnimationConditionData>(tr.Conditions) { new(first.Name, op, first.Type == AnimationParameterType.Float ? 0.5f : 1f) };
+        var (op, val) = first.Type switch
+        {
+            AnimationParameterType.Trigger => (AnimationConditionOp.Set, 1f),
+            AnimationParameterType.Bool => (AnimationConditionOp.Eq, 1f),
+            _ => (AnimationConditionOp.Gt, 0.5f),
+        };
+        var conds = new List<AnimationConditionData>(tr.Conditions) { new(first.Name, op, val) };
         return CommitGraphEditAsync(
             AnimGraphModel.WithUpdatedTransition(doc, layer, transIdx, new AnimationTransitionData(tr.From, tr.To, tr.Duration, tr.ExitTime, conds)),
             static m => m.Get(I18nKeys.AnimGraphAddCondition));
@@ -2200,8 +2290,8 @@ public sealed class AnimGraphPanel : IEditorPanel
 
     private Task RemoveConditionAsync(int layer, int transIdx, int condIdx)
     {
-        if (_open is not { File: { } doc }) return Task.CompletedTask;
-        var tr = AnimGraphModel.TransitionsOf(doc, layer)[transIdx];
+        if (_open is not { File: { } doc } || TryGetTransition(layer, transIdx) is not { } tr)
+            return Task.CompletedTask;
         if (condIdx < 0 || condIdx >= tr.Conditions.Count) return Task.CompletedTask;
         var conds = new List<AnimationConditionData>(tr.Conditions);
         conds.RemoveAt(condIdx);
@@ -2245,34 +2335,32 @@ public sealed class AnimGraphPanel : IEditorPanel
                 Value: layerData.Name,
                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                     $"ag/layer/{layer}/name",
-                    () => _open!.File!.Layers[layer - 1].Name,
-                    v => AnimGraphModel.WithUpdatedLayer(_open!.File!, layer, l => l with { Name = v }),
+                    () => TryGetLayer(layer)?.Name ?? layerData.Name,
+                    v => UpdateLayerIfPresent(layer, l => l with { Name = v }),
                     m => m.Get(I18nKeys.AnimGraphLayerName),
                     e,
-                    onCommitted: (fromName, _, _, afterGraph, group) =>
+                    planCommit: (assetPath, fromName, _, _, afterGraph) =>
                     {
-                        if (_open is null || layer - 1 >= afterGraph.Layers.Count) return;
+                        if (layer <= 0 || layer - 1 >= afterGraph.Layers.Count) return default;
                         var actual = afterGraph.Layers[layer - 1].Name;
-                        if (string.Equals(fromName, actual, StringComparison.Ordinal)) return;
-                        var assetPath = _open.Path;
-                        AnimGraphModel.RenameLayerPlaces(_store, assetPath, fromName, actual);
-                        SavePlaces();
-                        group.Record(UndoWrite.FromAction(new DelegateUndoAction(
-                            undo: () =>
-                            {
-                                AnimGraphModel.RenameLayerPlaces(_store, assetPath, actual, fromName);
-                                SavePlaces();
-                                Bump();
-                                return Task.CompletedTask;
-                            },
-                            redo: () =>
+                        if (string.Equals(fromName, actual, StringComparison.Ordinal)) return default;
+                        return new CommitSideEffects(
+                            Applied: () =>
                             {
                                 AnimGraphModel.RenameLayerPlaces(_store, assetPath, fromName, actual);
                                 SavePlaces();
                                 Bump();
-                                return Task.CompletedTask;
-                            })));
-                        Bump();
+                            },
+                            Undone: () =>
+                            {
+                                AnimGraphModel.RenameLayerPlaces(_store, assetPath, actual, fromName);
+                                SavePlaces();
+                            },
+                            Redone: () =>
+                            {
+                                AnimGraphModel.RenameLayerPlaces(_store, assetPath, fromName, actual);
+                                SavePlaces();
+                            });
                     },
                     previewDocument: false), "animgraph.edit_layer_name"))),
             fields.Dropdown(ctx, new DropdownFieldSpec(
@@ -2286,8 +2374,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                 ],
                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                     $"ag/layer/{layer}/blendMode",
-                    () => _open!.File!.Layers[layer - 1].BlendMode.ToWireName(),
-                    v => AnimGraphModel.WithUpdatedLayer(_open!.File!, layer, l => l with { BlendMode = AnimationGraphWireNames.ParseBlendMode(v, "<editor>") }),
+                    () => (TryGetLayer(layer)?.BlendMode ?? layerData.BlendMode).ToWireName(),
+                    v => UpdateLayerIfPresent(layer, l => l with { BlendMode = AnimationGraphWireNames.ParseBlendMode(v, "<editor>") }),
                     m => m.Get(I18nKeys.AnimGraphBlendMode),
                     e), "animgraph.edit_layer_blend"))),
             fields.Slider(ctx, new SliderFieldSpec(
@@ -2298,8 +2386,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                 Max: 1.0,
                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                     $"ag/layer/{layer}/weight",
-                    () => (double)_open!.File!.Layers[layer - 1].Weight,
-                    v => AnimGraphModel.WithUpdatedLayer(_open!.File!, layer, l => l with { Weight = (float)v }),
+                    () => (double)(TryGetLayer(layer)?.Weight ?? layerData.Weight),
+                    v => UpdateLayerIfPresent(layer, l => l with { Weight = (float)v }),
                     m => m.Get(I18nKeys.AnimGraphWeight),
                     e), "animgraph.edit_layer_weight"))),
             fields.Dropdown(ctx, new DropdownFieldSpec(
@@ -2309,8 +2397,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                 Options: floatParamOpts,
                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                     $"ag/layer/{layer}/weightParam",
-                    () => _open!.File!.Layers[layer - 1].WeightParam ?? string.Empty,
-                    v => AnimGraphModel.WithUpdatedLayer(_open!.File!, layer, l => l with { WeightParam = string.IsNullOrEmpty(v) ? null : v }),
+                    () => TryGetLayer(layer)?.WeightParam ?? layerData.WeightParam ?? string.Empty,
+                    v => UpdateLayerIfPresent(layer, l => l with { WeightParam = string.IsNullOrEmpty(v) ? null : v }),
                     m => m.Get(I18nKeys.AnimGraphWeightParam),
                     e), "animgraph.edit_layer_wparam"))),
             SectionLabel(t, "mask-hdr", msg.Get(I18nKeys.AnimGraphAvatarMask)),
@@ -2362,7 +2450,9 @@ public sealed class AnimGraphPanel : IEditorPanel
                                 Value: pat,
                                 OnEdit: e => EditorAsync.Track(EditFieldAsync(
                                     $"ag/layer/{layer}/mask/{tag}/{idx}",
-                                    () => MaskListOf(_open!.File!.Layers[layer - 1], isInclude)[idx],
+                                    () => TryGetLayer(layer) is { } l && idx < MaskListOf(l, isInclude).Count
+                                        ? MaskListOf(l, isInclude)[idx]
+                                        : pat,
                                     v => ReplaceMaskPattern(layer, isInclude, idx, v),
                                     _ => label,
                                     e), "animgraph.edit_mask"))),
@@ -2385,8 +2475,8 @@ public sealed class AnimGraphPanel : IEditorPanel
     private static IReadOnlyList<string> MaskListOf(AnimationGraphLayerData layer, bool isInclude) =>
         isInclude ? (layer.Mask?.Include ?? []) : (layer.Mask?.Exclude ?? []);
 
-    private AnimationGraphData ReplaceMaskPattern(int layer, bool isInclude, int idx, string value) =>
-        AnimGraphModel.WithUpdatedLayer(_open!.File!, layer, l =>
+    private AnimationGraphData? ReplaceMaskPattern(int layer, bool isInclude, int idx, string value) =>
+        UpdateLayerIfPresent(layer, l =>
         {
             var inc = new List<string>(l.Mask?.Include ?? []);
             var exc = new List<string>(l.Mask?.Exclude ?? []);
@@ -2509,7 +2599,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                     OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         $"ag/param/{pName}/name",
                         () => pName,
-                        v => AnimGraphModel.WithUpdatedParameter(_open!.File!, pName, CurrentParam(pName) with { Name = v }),
+                        v => UpdateParamIfPresent(pName, cur => cur with { Name = v }),
                         m => m.Get(I18nKeys.AnimGraphParam),
                         e,
                         previewDocument: false), "animgraph.rename_param"))),
@@ -2520,8 +2610,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                     Options: typeOpts,
                     OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         $"ag/param/{pName}/type",
-                        () => CurrentParam(pName).Type.ToWireName(),
-                        v => AnimGraphModel.WithUpdatedParameter(_open!.File!, pName, CurrentParam(pName) with { Type = AnimationGraphWireNames.ParseParameterType(v, "<editor>") }),
+                        () => (TryGetParam(pName)?.Type ?? p.Type).ToWireName(),
+                        v => UpdateParamIfPresent(pName, cur => cur with { Type = AnimationGraphWireNames.ParseParameterType(v, "<editor>") }),
                         m => m.Get(I18nKeys.AnimGraphParamType),
                         e), "animgraph.edit_param_type"))),
             };
@@ -2535,8 +2625,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                     Number: new NumberSpec(Step: 0.1),
                     OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         $"ag/param/{pName}/def",
-                        () => (double)CurrentParam(pName).DefaultValue,
-                        v => AnimGraphModel.WithUpdatedParameter(_open!.File!, pName, CurrentParam(pName) with { DefaultValue = (float)v }),
+                        () => (double)(TryGetParam(pName)?.DefaultValue ?? p.DefaultValue),
+                        v => UpdateParamIfPresent(pName, cur => cur with { DefaultValue = (float)v }),
                         m => m.Get(I18nKeys.AnimGraphDefaultValue),
                         e), "animgraph.edit_param_def"))));
             }
@@ -2548,8 +2638,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                     Value: p.DefaultValue != 0f,
                     OnEdit: e => EditorAsync.Track(EditFieldAsync(
                         $"ag/param/{pName}/def",
-                        () => CurrentParam(pName).DefaultValue != 0f,
-                        v => AnimGraphModel.WithUpdatedParameter(_open!.File!, pName, CurrentParam(pName) with { DefaultValue = v ? 1f : 0f }),
+                        () => (TryGetParam(pName)?.DefaultValue ?? p.DefaultValue) != 0f,
+                        v => UpdateParamIfPresent(pName, cur => cur with { DefaultValue = v ? 1f : 0f }),
                         m => m.Get(I18nKeys.AnimGraphDefaultValue),
                         e), "animgraph.edit_param_def_bool"))));
             }
@@ -2570,9 +2660,6 @@ public sealed class AnimGraphPanel : IEditorPanel
 
         return SidebarSection(t, "params-section", rows);
     }
-
-    private AnimationParameterData CurrentParam(string name) =>
-        _open!.File!.Parameters.First(p => string.Equals(p.Name, name, StringComparison.Ordinal));
 
     private Task AddParameterAsync()
     {
@@ -2846,13 +2933,28 @@ public sealed class AnimGraphPanel : IEditorPanel
                 var kindStr = obj is not null && JsonNodeHelpers.TryGetString(obj["kind"], out var ks) ? ks : "clip";
                 var clipRef = obj is not null && JsonNodeHelpers.TryGetString(obj["clip"], out var cs) ? cs : DefaultProjectClipRef();
 
+                var assetPath = openDoc.Path;
                 var (next, created) = AnimGraphModel.WithAddedState(doc, layer, desiredName, WireToKind(kindStr), clipRef);
                 await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(
-                    Undone: () => { if (openDoc.Doc is { } d) ClampUiSelection(d); Bump(); },
-                    Redone: () => { _selection = SelectionOps.Of([created], comparer: StringComparer.Ordinal); _selectedTransition = -1; Bump(); }));
-                _activeLayer = layer;
-                _selection = SelectionOps.Of([created], comparer: StringComparer.Ordinal);
-                _selectedTransition = -1;
+                    Undone: () =>
+                    {
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                            ClampUiSelection(doc);
+                    },
+                    Redone: () =>
+                    {
+                        if (!string.Equals(_open?.Path, assetPath, StringComparison.Ordinal)) return;
+                        _selection = SelectionOps.Of([created], comparer: StringComparer.Ordinal);
+                        _selectedTransition = -1;
+                    }));
+                if (openDoc.State == AssetDocumentState.Failed || !ReferenceEquals(openDoc.File, next))
+                    return null;
+                if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                {
+                    _activeLayer = layer;
+                    _selection = SelectionOps.Of([created], comparer: StringComparer.Ordinal);
+                    _selectedTransition = -1;
+                }
                 Bump();
                 return new JsonObject { ["state"] = created };
             })
@@ -2889,15 +2991,30 @@ public sealed class AnimGraphPanel : IEditorPanel
                 var duration = JsonNodeHelpers.TryGetDouble(obj["duration"], out var dur) ? (float)dur : 0.2f;
                 float? exitTime = JsonNodeHelpers.TryGetDouble(obj["exitTime"], out var et) ? (float)et : null;
 
+                var assetPath = openDoc.Path;
                 var (next, newIdx) = AnimGraphModel.WithAddedTransition(doc, layer, from, to, duration, exitTime);
                 if (newIdx < 0)
                     throw new InvalidOperationException($"Cannot add transition from \"{from}\" to \"{to}\".");
                 await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(
-                    Undone: () => { if (openDoc.Doc is { } d) ClampUiSelection(d); Bump(); },
-                    Redone: () => { _selection = Selection<string>.Empty; _selectedTransition = newIdx; Bump(); }));
-                _activeLayer = layer;
-                _selection = Selection<string>.Empty;
-                _selectedTransition = newIdx;
+                    Undone: () =>
+                    {
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                            ClampUiSelection(doc);
+                    },
+                    Redone: () =>
+                    {
+                        if (!string.Equals(_open?.Path, assetPath, StringComparison.Ordinal)) return;
+                        _selection = Selection<string>.Empty;
+                        _selectedTransition = newIdx;
+                    }));
+                if (openDoc.State == AssetDocumentState.Failed || !ReferenceEquals(openDoc.File, next))
+                    return null;
+                if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                {
+                    _activeLayer = layer;
+                    _selection = Selection<string>.Empty;
+                    _selectedTransition = newIdx;
+                }
                 Bump();
                 return new JsonObject { ["index"] = newIdx };
             })
@@ -2943,12 +3060,17 @@ public sealed class AnimGraphPanel : IEditorPanel
                     ? AnimGraphModel.ClampLayer(doc, (int)li)
                     : AnimGraphModel.ClampLayer(doc, _activeLayer);
 
+                var assetPath = openDoc.Path;
                 if (obj is not null && JsonNodeHelpers.TryGetInt64(obj["transition"], out var explicitTrans))
                 {
                     var next = AnimGraphModel.WithRemovedTransition(doc, layer, (int)explicitTrans);
                     await openDoc.CommitAsync(next, ctx.Group);
-                    _selectedTransition = -1;
-                    Bump();
+                    if (openDoc.State != AssetDocumentState.Failed && ReferenceEquals(openDoc.File, next))
+                    {
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                            _selectedTransition = -1;
+                        Bump();
+                    }
                     return null;
                 }
 
@@ -2961,8 +3083,12 @@ public sealed class AnimGraphPanel : IEditorPanel
                     }
                     var next = AnimGraphModel.WithRemovedStates(doc, layer, names);
                     await openDoc.CommitAsync(next, ctx.Group);
-                    ClampUiSelection(next);
-                    Bump();
+                    if (openDoc.State != AssetDocumentState.Failed && ReferenceEquals(openDoc.File, next))
+                    {
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                            ClampUiSelection(next);
+                        Bump();
+                    }
                     return null;
                 }
 
@@ -2970,8 +3096,12 @@ public sealed class AnimGraphPanel : IEditorPanel
                 {
                     var next = AnimGraphModel.WithRemovedTransition(doc, layer, _selectedTransition);
                     await openDoc.CommitAsync(next, ctx.Group);
-                    _selectedTransition = -1;
-                    Bump();
+                    if (openDoc.State != AssetDocumentState.Failed && ReferenceEquals(openDoc.File, next))
+                    {
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                            _selectedTransition = -1;
+                        Bump();
+                    }
                     return null;
                 }
 
@@ -2979,8 +3109,12 @@ public sealed class AnimGraphPanel : IEditorPanel
                 {
                     var next = AnimGraphModel.WithRemovedStates(doc, layer, _selection.Ids);
                     await openDoc.CommitAsync(next, ctx.Group);
-                    _selection = Selection<string>.Empty;
-                    Bump();
+                    if (openDoc.State != AssetDocumentState.Failed && ReferenceEquals(openDoc.File, next))
+                    {
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                            _selection = Selection<string>.Empty;
+                        Bump();
+                    }
                     return null;
                 }
 

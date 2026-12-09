@@ -107,16 +107,7 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
         "icicle_sky",
         new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["./lib.wesl"] = "import icicle_texture::sample_level;\n" + SkyCommonShaderBody + """
-
-fn sky_oct_encode(n: vec3f) -> vec2f {
-  let l1 = abs(n.x) + abs(n.y) + abs(n.z);
-  var p = n.xy / max(l1, 1e-6);
-  if (n.z < 0.0) {
-    p = (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
-  }
-  return p;
-}
+            ["./lib.wesl"] = "import icicle_texture::sample_level;\n" + DdgiBinding.OctEncodeWesl + "\n" + SkyCommonShaderBody + """
 
 @fragment fn fs(in: Fullscreen) -> @location(0) vec4f {
   let dims = vec2f(textureDimensions(scene_depth));
@@ -135,7 +126,7 @@ fn sky_oct_encode(n: vec3f) -> vec2f {
       let c = sky.fog_params.z;
       let s = sky.fog_params.w;
       let rot = vec3f(dir.x * c + dir.z * s, dir.y, -dir.x * s + dir.z * c);
-      let oct = sky_oct_encode(rot) * 0.5 + 0.5;
+      let oct = oct_encode(rot) * 0.5 + 0.5;
       let rgbm = sample_level(handle, oct, 0.0);
       return vec4f(rgbm.rgb * (rgbm.a * 32.0) * sky.env_info.y, 1.0);
     }
@@ -151,12 +142,34 @@ fn sky_oct_encode(n: vec3f) -> vec2f {
         GpuBlendFactor.One,
         GpuBlendFactor.OneMinusSrcAlpha);
 
-    private sealed record HdriSkyResources(
-        IGpuBindGroupLayout Group0Layout,
-        IGpuPipelineLayout PipeLayout,
-        CachedPipeline<IGpuRenderPipeline> Pipeline);
+    private sealed class HdriSkyResources(
+        IGpuBindGroupLayout group0Layout,
+        IGpuPipelineLayout pipeLayout,
+        CachedPipeline<IGpuRenderPipeline> pipeline) : IDisposable
+    {
+        private int _disposed;
+        public IGpuBindGroupLayout Group0Layout { get; } = group0Layout;
+        public IGpuPipelineLayout PipeLayout { get; } = pipeLayout;
+        public CachedPipeline<IGpuRenderPipeline> Pipeline { get; } = pipeline;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            PipeLayout.Dispose();
+            Group0Layout.Dispose();
+        }
+    }
 
     private static readonly ConditionalWeakTable<TexturePages, HdriSkyResources> HdriCache = new();
+
+    internal static void DisposeForPages(TexturePages pages)
+    {
+        if (HdriCache.TryGetValue(pages, out var res))
+        {
+            HdriCache.Remove(pages);
+            res.Dispose();
+        }
+    }
 
     private static HdriSkyResources GetHdriResources(GpuSession session, TexturePages pages) =>
         HdriCache.GetValue(pages, p =>
@@ -201,6 +214,7 @@ fn sky_oct_encode(n: vec3f) -> vec2f {
                             ],
                         },
                     }));
+            session.OnDispose(() => DisposeForPages(p));
             return new HdriSkyResources(group0Layout, pipeLayout, pipeline);
         });
 
@@ -276,9 +290,10 @@ fn sky_oct_encode(n: vec3f) -> vec2f {
                 var sLen = MathF.Sqrt(sun[0] * sun[0] + sun[1] * sun[1] + sun[2] * sun[2]);
                 if (sLen <= 0f) sLen = 1f;
 
-                var data = new float[60];
-                invViewProj.CopyTo(data, 0);
-                invProj.CopyTo(data, 16);
+                Span<float> data = stackalloc float[60];
+                data.Clear();
+                invViewProj.AsSpan().CopyTo(data);
+                invProj.AsSpan().CopyTo(data.Slice(16));
                 data[32] = sky?.ZenithColor[0] ?? 0f;
                 data[33] = sky?.ZenithColor[1] ?? 0f;
                 data[34] = sky?.ZenithColor[2] ?? 0f;
@@ -306,8 +321,7 @@ fn sky_oct_encode(n: vec3f) -> vec2f {
                 data[56] = BitConverter.UInt32BitsToSingle(envHandle);
                 data[57] = envIntensity;
 
-                var bytes = MemoryMarshal.AsBytes(data.AsSpan()).ToArray();
-                var uniforms = graph.UploadBuffer("icicle.sky.uniforms", bytes);
+                var uniforms = graph.UploadBuffer<float>("icicle.sky.uniforms", data);
 
                 if (useHdriPipeline && renderer is not null)
                 {

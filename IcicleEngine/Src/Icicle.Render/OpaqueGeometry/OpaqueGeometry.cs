@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Icicle.Gpu;
 using Icicle.Render.Cull;
+using Icicle.Render.Deform;
 using Icicle.Render.Extract;
 using Icicle.Render.ForwardPlus;
 using Icicle.Render.Gi;
@@ -201,6 +202,7 @@ public sealed class OpaqueGeometry : IDisposable
 
         var modelList = _models.Values.ToArray();
         Materials = options.Materials ?? new MaterialTable(modelList, MaterialPasses, _textures);
+        Deformer.RegisterTransparentMaterialPredicate(_instances, mat => Materials.DrawBucketOf(mat, TransparentPassIndex) is not null);
 
         _libraries.Add(BuiltInShadingModels.IcicleLibrary);
         _libraries.Add(GeometryPool.Library);
@@ -637,6 +639,7 @@ public sealed class OpaqueGeometry : IDisposable
         {
             _envCache.Release();
         }
+        var postDisabled = context.Options.TryGetValue("postProcess", out var pp) && pp is false;
         var uniforms = graph.UploadBuffer(
             PublishedResources.View,
             ViewUniform.Pack(
@@ -650,7 +653,8 @@ public sealed class OpaqueGeometry : IDisposable
                 envMaxMip: envMaxMip,
                 envIntensity: envIntensity,
                 envRotCos: envRotCos,
-                envRotSin: envRotSin));
+                envRotSin: envRotSin,
+                postProcess: postDisabled ? null : _frame.PostProcess));
 
         var lightsSrc = _frame.Lights ?? SceneLightingResources.EmptyLightsBuffer;
         if (!ReferenceEquals(lightsSrc, _sharedLights.LastRef))
@@ -689,8 +693,9 @@ public sealed class OpaqueGeometry : IDisposable
         var state = _culler.SetupPass1(graph, cullFrame);
         _culled.AddOrUpdate(context, new CulledView(cullFrame, state));
 
+        var suppressProbes = context.Options.TryGetValue("suppressReflectionProbes", out var sp) && sp is true;
         GraphBuffer? reflProbesBuf = null;
-        if (_frame.ReflectionProbeStore is { } probeStore)
+        if (!suppressProbes && _frame.ReflectionProbeStore is { } probeStore)
         {
             var (probeBytes, probeCount) = probeStore.SyncAndPack(_frame.ReflectionProbes, _session, _pages, _textures);
             if (probeCount > 0 && probeBytes is not null)
@@ -949,10 +954,11 @@ public sealed class OpaqueGeometry : IDisposable
             if (rawClusters == 0u) continue;
             var mat = (int)instWords[at + 18];
             if (Materials.DrawBucketOf(mat, ShadowPassIndex) is not int bucket) continue;
-            var leafClusters = instWords[at + 23];
-            var clusterCount = leafClusters > 0u ? leafClusters : rawClusters;
-            var firstCluster = instWords[at + 16];
             var isDeformed = (instWords[at + 19] & InstancePool.FlagDeformed) != 0u;
+            var isStreamed = !isDeformed && instWords[at + 25] != GeometryPool.NoStreamingPageBase;
+            var leafClusters = instWords[at + 23];
+            var clusterCount = isStreamed || leafClusters == 0u ? rawClusters : leafClusters;
+            var firstCluster = instWords[at + 16];
 
             var bx = instF32[at + 12];
             var by = instF32[at + 13];
@@ -1021,6 +1027,7 @@ public sealed class OpaqueGeometry : IDisposable
                 vSpan[vAt + 49] = ly;
                 vSpan[vAt + 50] = lz;
                 vSpan[vAt + 51] = 1f;
+                vSpan[vAt + 75] = BitConverter.UInt32BitsToSingle(1u);
                 vSpan[vAt + 76] = time;
                 vSpan[vAt + 77] = 1f;
                 vSpan[vAt + 78] = 1f;
@@ -1249,17 +1256,17 @@ public sealed class OpaqueGeometry : IDisposable
         _sortedTransparent.Clear();
         var totalClusters = 0u;
 
-        // shortcut: translucent meshes emit LOD-0 leaf clusters directly; coarse streamed fallback can be added if translucent VG streaming is needed.
         for (var i = 0; i < _transparentSlots.Count; i++)
         {
             var (slot, bucket) = _transparentSlots[i];
             var at = slot * InstancePool.RecordWords;
             var rawClusters = words[at + 17];
             if (rawClusters == 0u) continue;
-            var leafClusters = words[at + 23];
-            var clusterCount = leafClusters > 0u ? leafClusters : rawClusters;
-            var firstCluster = words[at + 16];
             var isDeformed = (words[at + 19] & InstancePool.FlagDeformed) != 0u;
+            var isStreamed = !isDeformed && words[at + 25] != GeometryPool.NoStreamingPageBase;
+            var leafClusters = words[at + 23];
+            var clusterCount = isStreamed || leafClusters == 0u ? rawClusters : leafClusters;
+            var firstCluster = words[at + 16];
 
             var bx = f32[at + 12];
             var by = f32[at + 13];

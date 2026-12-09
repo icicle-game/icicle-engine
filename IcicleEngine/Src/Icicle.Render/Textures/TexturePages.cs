@@ -280,7 +280,6 @@ public sealed class TexturePages : IDisposable
 
     private TextureTableEntry AddInternal(BakedTexture texture, bool budgeted)
     {
-        Revision++;
         var isSrgb = texture.ColorSpace == TextureColorSpace.Srgb;
         var effectiveFormat = texture.EffectiveFormat;
         var isWrap = texture.Usage == TextureUsage.Wrap;
@@ -307,6 +306,15 @@ public sealed class TexturePages : IDisposable
                 nameof(texture),
                 $"No Texture Page Group holds {texture.Usage.ToWireName()} {effectiveFormat.ToWebGpuString()} Textures{sizeMsg}.");
         }
+
+        // Pre-check layer & budget feasibility before spending CPU time on block compression.
+        if (isWrap)
+        {
+            var pages = _pages[index];
+            var nextLayers = (pages.Free.Count > 0 ? pages.Free[^1] : pages.Used) + 1;
+            ComputeTargetCapacity(index, nextLayers, budgeted: true);
+        }
+
         var targetFormat = _pages[index].Config.Format;
         var upload = isWrap && effectiveFormat != targetFormat
             ? BlockTextureCodec.TranscodeMipChain(texture, targetFormat)
@@ -315,6 +323,7 @@ public sealed class TexturePages : IDisposable
         var physical = (texture.SourceSize.Width / texture.PixelsPerUnit, texture.SourceSize.Height / texture.PixelsPerUnit);
         var placed = entry with { Size = physical };
         if (!isWrap) _pages[index].Images.Add(placed);
+        Revision++;
         return placed;
     }
 
@@ -396,7 +405,7 @@ public sealed class TexturePages : IDisposable
             var isWrap = p.Config.Usage == TextureUsage.Wrap;
             var usedLayers = isWrap ? p.Used - p.Free.Count : p.Tops.Count;
             var per = p.Config.LayerBytes();
-            ulong? budget = Budgets.TryGetValue(key, out var b) ? b : null;
+            ulong? budget = TryGetBudget(p.Config, out var b) ? b : null;
             long? holeArea = null;
             if (!isWrap)
             {
@@ -555,26 +564,46 @@ public sealed class TexturePages : IDisposable
                 (float)texture.Height / size));
     }
 
-    private IGpuTexture Reserve(int group, int layers, bool budgeted)
+    private bool TryGetBudget(TexturePageGroup cfg, out ulong budget)
+    {
+        if (Budgets.Count == 0)
+        {
+            budget = 0;
+            return false;
+        }
+        if (Budgets.TryGetValue(cfg.Key, out budget))
+            return true;
+        var usage = cfg.Usage.ToWireName();
+        var isSrgb = cfg.Format.IsSrgb();
+        if (Budgets.TryGetValue($"{usage}/{(isSrgb ? "srgb" : "linear")}/{cfg.Size}", out budget))
+            return true;
+        if (cfg.Format.IsCompressed() &&
+            Budgets.TryGetValue($"{usage}/{(isSrgb ? "rgba8unorm-srgb" : "rgba8unorm")}/{cfg.Size}", out budget))
+            return true;
+        budget = 0;
+        return false;
+    }
+
+    private int ComputeTargetCapacity(int group, int layers, bool budgeted)
     {
         var pages = _pages[group];
-        if (pages.Texture is not null && pages.Capacity >= layers) return pages.Texture;
+        if (pages.Texture is not null && pages.Capacity >= layers)
+            return pages.Capacity;
 
-        var device = _session.Device;
-        var max = (int)device.Limits.MaxTextureArrayLayers;
+        var max = (int)_session.Device.Limits.MaxTextureArrayLayers;
         if (layers > max)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(layers),
                 $"Texture Page Group {group} is full: it has {max} layers, the most the device allows.");
         }
+
         var cfg = pages.Config;
         var capacity = Math.Max(1, pages.Texture is not null ? 2 * pages.Capacity : cfg.Layers);
         while (capacity < layers) capacity *= 2;
         capacity = Math.Min(capacity, max);
 
-        var key = cfg.Key;
-        if (budgeted && Budgets.TryGetValue(key, out var budget))
+        if (budgeted && TryGetBudget(cfg, out var budget))
         {
             var perLayer = cfg.LayerBytes();
             var allowed = (int)Math.Min((ulong)int.MaxValue, budget / perLayer);
@@ -583,9 +612,21 @@ public sealed class TexturePages : IDisposable
             {
                 throw new ArgumentOutOfRangeException(
                     nameof(layers),
-                    $"Texture Page Group {key} needs {(ulong)layers * perLayer} bytes, more than its Residency Budget of {budget}.");
+                    $"Texture Page Group {cfg.Key} needs {(ulong)layers * perLayer} bytes, more than its Residency Budget of {budget}.");
             }
         }
+
+        return capacity;
+    }
+
+    private IGpuTexture Reserve(int group, int layers, bool budgeted)
+    {
+        var pages = _pages[group];
+        if (pages.Texture is not null && pages.Capacity >= layers) return pages.Texture;
+
+        var device = _session.Device;
+        var cfg = pages.Config;
+        var capacity = ComputeTargetCapacity(group, layers, budgeted);
 
         var texture = CreatePagesTexture(group, capacity);
         var old = pages.Texture;

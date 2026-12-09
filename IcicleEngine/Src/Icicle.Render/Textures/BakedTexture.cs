@@ -159,6 +159,12 @@ public static class BakedTextureCodec
         var effectiveFormat = format != GpuTextureFormat.Undefined
             ? format
             : (colorSpace == TextureColorSpace.Srgb ? GpuTextureFormat.Rgba8UnormSrgb : GpuTextureFormat.Rgba8Unorm);
+        var isSupportedFormat = effectiveFormat is GpuTextureFormat.Rgba8Unorm or GpuTextureFormat.Rgba8UnormSrgb
+            || BlockTextureCodec.CanDecode(effectiveFormat);
+        if (!isSupportedFormat)
+            throw new InvalidDataException($"Unsupported BakedTexture format \"{effectiveFormat.ToWebGpuString()}\".");
+        if (effectiveFormat.IsSrgb() != (colorSpace == TextureColorSpace.Srgb))
+            throw new InvalidDataException($"BakedTexture format \"{effectiveFormat.ToWebGpuString()}\" does not match colorSpace \"{colorSpace.ToWireName()}\".");
         var (bw, bh, blockBytes) = effectiveFormat.BlockFootprint();
         var srcEl = root.GetProperty("sourceSize");
         var ancEl = root.GetProperty("anchor");

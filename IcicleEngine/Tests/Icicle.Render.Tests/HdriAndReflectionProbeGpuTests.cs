@@ -522,8 +522,17 @@ public sealed class HdriAndReflectionProbeGpuTests
         private readonly TaskCompletionSource<GpuDeviceLostInfo> _lost = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _createdViews;
         private int _disposedViews;
+        private int _createdLayouts;
+        private int _disposedLayouts;
+        private int _createdPipeLayouts;
+        private int _disposedPipeLayouts;
+        private int _createdSamplers;
+        private int _disposedSamplers;
         public int CreatedViews => Volatile.Read(ref _createdViews);
         public int ActiveViews => Volatile.Read(ref _createdViews) - Volatile.Read(ref _disposedViews);
+        public int ActiveLayouts => Volatile.Read(ref _createdLayouts) - Volatile.Read(ref _disposedLayouts);
+        public int ActivePipelineLayouts => Volatile.Read(ref _createdPipeLayouts) - Volatile.Read(ref _disposedPipeLayouts);
+        public int ActiveSamplers => Volatile.Read(ref _createdSamplers) - Volatile.Read(ref _disposedSamplers);
         public void TriggerLost() => _lost.TrySetResult(new GpuDeviceLostInfo(GpuDeviceLostReason.Unknown, "Simulated device loss"));
         public object Inner => inner;
         public string Label { get => inner.Label; set => inner.Label = value; }
@@ -535,16 +544,33 @@ public sealed class HdriAndReflectionProbeGpuTests
         public event Action<GpuError>? UncapturedError { add => inner.UncapturedError += value; remove => inner.UncapturedError -= value; }
         public IGpuBuffer CreateBuffer(GpuBufferDescriptor descriptor) => inner.CreateBuffer(descriptor);
         public IGpuTexture CreateTexture(GpuTextureDescriptor descriptor) => new TrackedViewTexture(inner.CreateTexture(descriptor), this);
-        public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null) => inner.CreateSampler(descriptor);
-        public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor) => inner.CreateBindGroupLayout(descriptor);
-        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor) => inner.CreatePipelineLayout(descriptor);
+        public IGpuSampler CreateSampler(GpuSamplerDescriptor? descriptor = null)
+        {
+            Interlocked.Increment(ref _createdSamplers);
+            return new TrackedSampler(inner.CreateSampler(descriptor), this);
+        }
+        public IGpuBindGroupLayout CreateBindGroupLayout(GpuBindGroupLayoutDescriptor descriptor)
+        {
+            Interlocked.Increment(ref _createdLayouts);
+            return new TrackedBindGroupLayout(inner.CreateBindGroupLayout(descriptor), this);
+        }
+        public IGpuPipelineLayout CreatePipelineLayout(GpuPipelineLayoutDescriptor descriptor)
+        {
+            Interlocked.Increment(ref _createdPipeLayouts);
+            return new TrackedPipelineLayout(inner.CreatePipelineLayout(descriptor), this);
+        }
         public IGpuBindGroup CreateBindGroup(GpuBindGroupDescriptor descriptor) => inner.CreateBindGroup(descriptor);
         public IGpuShaderModule CreateShaderModule(GpuShaderModuleDescriptor descriptor) => inner.CreateShaderModule(descriptor);
         public IGpuComputePipeline CreateComputePipeline(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipeline(descriptor);
         public Task<IGpuComputePipeline> CreateComputePipelineAsync(GpuComputePipelineDescriptor descriptor) => inner.CreateComputePipelineAsync(descriptor);
         public IGpuRenderPipeline CreateRenderPipeline(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipeline(descriptor);
         public Task<IGpuRenderPipeline> CreateRenderPipelineAsync(GpuRenderPipelineDescriptor descriptor) => inner.CreateRenderPipelineAsync(descriptor);
-        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null) => inner.CreateCommandEncoder(descriptor);
+        public Action? OnCreateCommandEncoder { get; set; }
+        public IGpuCommandEncoder CreateCommandEncoder(GpuCommandEncoderDescriptor? descriptor = null)
+        {
+            OnCreateCommandEncoder?.Invoke();
+            return inner.CreateCommandEncoder(descriptor);
+        }
         public IGpuRenderBundleEncoder CreateRenderBundleEncoder(GpuRenderBundleEncoderDescriptor descriptor) => inner.CreateRenderBundleEncoder(descriptor);
         public IGpuQuerySet CreateQuerySet(GpuQuerySetDescriptor descriptor) => inner.CreateQuerySet(descriptor);
         public void PushErrorScope(GpuErrorFilter filter) => inner.PushErrorScope(filter);
@@ -583,6 +609,45 @@ public sealed class HdriAndReflectionProbeGpuTests
                 if (Interlocked.Exchange(ref _disposed, 1) == 0)
                     Interlocked.Increment(ref owner._disposedViews);
                 innerView.Dispose();
+            }
+        }
+
+        private sealed class TrackedSampler(IGpuSampler innerSampler, LoseableDevice owner) : IGpuSampler, IGpuUnwrappable
+        {
+            private int _disposed;
+            public object Inner => innerSampler;
+            public string Label { get => innerSampler.Label; set => innerSampler.Label = value; }
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                    Interlocked.Increment(ref owner._disposedSamplers);
+                innerSampler.Dispose();
+            }
+        }
+
+        private sealed class TrackedBindGroupLayout(IGpuBindGroupLayout innerLayout, LoseableDevice owner) : IGpuBindGroupLayout, IGpuUnwrappable
+        {
+            private int _disposed;
+            public object Inner => innerLayout;
+            public string Label { get => innerLayout.Label; set => innerLayout.Label = value; }
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                    Interlocked.Increment(ref owner._disposedLayouts);
+                innerLayout.Dispose();
+            }
+        }
+
+        private sealed class TrackedPipelineLayout(IGpuPipelineLayout innerLayout, LoseableDevice owner) : IGpuPipelineLayout, IGpuUnwrappable
+        {
+            private int _disposed;
+            public object Inner => innerLayout;
+            public string Label { get => innerLayout.Label; set => innerLayout.Label = value; }
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                    Interlocked.Increment(ref owner._disposedPipeLayouts);
+                innerLayout.Dispose();
             }
         }
     }
@@ -829,6 +894,284 @@ public sealed class HdriAndReflectionProbeGpuTests
             Assert.True(dev.CreatedViews >= createdBefore + 4, "Expected HDRI sky pass to create a depth view each frame.");
             Assert.Equal(activeBefore, dev.ActiveViews);
             AssertNoFailedPipelines(app);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ReflectionProbeBaker_PreservesSnapshot_DoesNotSetGlobalSuppress_RejectsAssetProbe_AndPrunesDeadEntities()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 48, ["height"] = 48 });
+            var boxMesh = app.Assets.Create("icicle.mesh:rp_hard_box", BakedMesh.FromMeshData(Primitives.CreateBox(0.5f, 0.5f, 0.5f)));
+            var mat = app.Assets.Create("icicle.material:rp_hard_mat", MaterialData.Create(BuiltInShadingModels.Pbr));
+            var greenEnv = app.Assets.Create("icicle.envMap:rp_hard_green", BuildSolidEnvMap(new Vector3(0.05f, 2.5f, 0.05f)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", boxMesh), ("material", mat)));
+
+            var sceneProbe = app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+                LightingComponents.ReflectionProbe.Init(("halfExtents", new[] { 4f, 4f, 4f })));
+            var assetProbe = app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 10f, 0f, 0f })),
+                LightingComponents.ReflectionProbe.Init(("envMap", greenEnv), ("halfExtents", new[] { 4f, 4f, 4f })));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 100f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            // 1. Explicitly targeting a probe that already has an envMap asset fails closed with InvalidParams.
+            var err = await Assert.ThrowsAsync<IcicleError>(() =>
+                CallRpcAsync(app, "render.bake_reflection_probes", new JsonObject { ["entity"] = (long)assetProbe.Raw, ["faceSize"] = 32 }));
+            Assert.Equal(IcicleErrorCodes.InvalidParams, err.Code);
+
+            // 2. Capture main snapshot before baking; observe store.SuppressProbes during bake.
+            var snapBefore = (JsonObject?)await CallRpcAsync(app, "render.graph_snapshot");
+            Assert.NotNull(snapBefore);
+            var viewsBefore = snapBefore["views"]!.ToJsonString();
+            var passesBefore = snapBefore["passes"]!.ToJsonString();
+
+            var store = app.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)!;
+            var sawGlobalSuppress = false;
+            host.CurrentDevice!.OnCreateCommandEncoder = () =>
+            {
+                if (store.SuppressProbes) sawGlobalSuppress = true;
+            };
+            try
+            {
+                var res = (JsonObject?)await CallRpcAsync(app, "render.bake_reflection_probes", new JsonObject { ["faceSize"] = 32 });
+                Assert.NotNull(res);
+                Assert.Equal(1, res["bakedCount"]!.GetValue<int>());
+            }
+            finally
+            {
+                host.CurrentDevice!.OnCreateCommandEncoder = null;
+            }
+            Assert.False(sawGlobalSuppress, "BakeAsync must suppress reflection probes per capture view, not via global store.SuppressProbes across awaits.");
+
+            // 3. render.graph_snapshot must still reflect the main frame, NOT the last cubemap face capture!
+            var snapAfter = (JsonObject?)await CallRpcAsync(app, "render.graph_snapshot");
+            Assert.NotNull(snapAfter);
+            Assert.Equal(viewsBefore, snapAfter["views"]!.ToJsonString());
+            Assert.Equal(passesBefore, snapAfter["passes"]!.ToJsonString());
+            var afterViews = snapAfter["views"]!.AsArray().Select(v => v!["id"]!.GetValue<string>()).ToArray();
+            Assert.DoesNotContain(afterViews, id => id.StartsWith("icicle.probeCapture", StringComparison.Ordinal));
+
+            // 4. Despawning the baked probe must prune its entry from ReflectionProbeRuntimeStore on next Extract/step.
+            Assert.Equal(1, store.BakedCount);
+            app.World.Despawn(sceneProbe);
+            app.Step(1.0 / 60.0);
+            Assert.Equal(0, store.BakedCount);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ReflectionProbeBaker_DeviceLossMidBake_FailsCleanlyWithLostError()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var host = new LoseableGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.ReflectionProbe.Init(("halfExtents", new[] { 4f, 4f, 4f })));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3.0f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 100f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            var encoders = 0;
+            var dev = host.CurrentDevice!;
+            dev.OnCreateCommandEncoder = () =>
+            {
+                if (Interlocked.Increment(ref encoders) == 2)
+                    dev.TriggerLost();
+            };
+
+            var ex = await Assert.ThrowsAsync<IcicleError>(() =>
+                ReflectionProbeBaker.BakeAsync(app, faceSize: 32));
+            Assert.Equal(IcicleErrorCodes.Busy, ex.Code);
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task ReflectionProbe_ShearedTransform_ExactObbContainmentAndUndistortedBoxProjection()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        var host = new TestGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 64, ["height"] = 64 });
+            var sphereMesh = app.Assets.Create("icicle.mesh:shear_sphere", BakedMesh.FromMeshData(Primitives.CreateSphere(0.55f, 24, 16)));
+            var mirrorMat = app.Assets.Create("icicle.material:shear_mirror", MaterialData.Create(
+                BuiltInShadingModels.Pbr,
+                new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+                {
+                    ["baseColorFactor"] = Vec(1.0, 1.0, 1.0, 1.0),
+                    ["metallicFactor"] = JsonValue.Create(1.0),
+                    ["roughnessFactor"] = JsonValue.Create(0.05),
+                }));
+            var greenEnv = app.Assets.Create("icicle.envMap:shear_green", BuildSolidEnvMap(new Vector3(0.05f, 3.0f, 0.05f)));
+
+            // Non-uniformly scaled parent (2, 1, 1) + 45 deg Z-rotated child probe produces strong XY shear!
+            var parent = app.World.Spawn(
+                CoreComponents.Transform.Init(("scale", new[] { 2f, 1f, 1f })));
+            var q45 = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI * 0.25f);
+            app.World.Spawn(
+                CoreComponents.ChildOf.Init(("parent", parent)),
+                CoreComponents.Transform.Init(("rotation", new[] { q45.X, q45.Y, q45.Z, q45.W })),
+                LightingComponents.ReflectionProbe.Init(
+                    ("envMap", greenEnv),
+                    ("halfExtents", new[] { 2f, 2f, 2f }),
+                    ("blendDistance", 0.05f),
+                    ("boxProjection", 1u)));
+
+            // Local point (1.85, -1.85, 0) is strictly inside [-2,+2]^3, mapping to world (5.23, 0, 0).
+            // With naive dot(axisX, p), |dot| ≈ 4.68 > halfExtents.X (3.16), falsely classifying it as OUTSIDE!
+            var insideWorldPos = new Vector3(5.23f, 0f, 0f);
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { insideWorldPos.X, insideWorldPos.Y, insideWorldPos.Z })),
+                MeshRendererComponents.MeshRenderer.Init(("mesh", sphereMesh), ("material", mirrorMat)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("horizonColor", new[] { 0f, 0f, 0f }),
+                ("ambientIntensity", 0f)));
+            app.World.Spawn(LightingComponents.PostProcess.Init(("tonemap", "reinhard"), ("exposure", 0f)));
+
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { insideWorldPos.X, 0f, 2.4f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 100f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            // Unit verification on packed UBO: inv_row0..2 must be true inverse of [AxisX, AxisY, AxisZ].
+            var extracted = app.World.GetObjectResource<ExtractedLightingData>(SceneLightingResources.ExtractedLighting)!;
+            Assert.Single(extracted.ReflectionProbes);
+            var probe = extracted.ReflectionProbes[0];
+            var packed = ReflectionProbeRuntimeStore.PackUniforms(extracted.ReflectionProbes, static _ => (7u, 5f));
+            var f = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(packed.AsSpan(16));
+            var r0 = new Vector3(f[0], f[1], f[2]);
+            var r1 = new Vector3(f[4], f[5], f[6]);
+            var r2 = new Vector3(f[8], f[9], f[10]);
+            Assert.InRange(Vector3.Dot(r0, probe.AxisX), 0.999f, 1.001f);
+            Assert.InRange(Vector3.Dot(r0, probe.AxisY), -0.001f, 0.001f);
+            Assert.InRange(Vector3.Dot(r1, probe.AxisX), -0.001f, 0.001f);
+            Assert.InRange(Vector3.Dot(r1, probe.AxisY), 0.999f, 1.001f);
+            Assert.InRange(Vector3.Dot(r2, probe.AxisZ), 0.999f, 1.001f);
+
+            // GPU verification: mirror sphere inside sheared OBB reflects bright GREEN!
+            await CallRpcAsync(app, "render.screenshot", new JsonObject { ["path"] = "shear_probe.png" });
+            var px = PixelAt(host.Images["shear_probe.png"], 32, 32);
+            Assert.True(px.G > 120 && px.G > px.R + 50 && px.G > px.B + 50,
+                $"Expected mirror sphere inside sheared ReflectionProbe OBB to reflect green, got {px}");
+        }
+        finally
+        {
+            await app.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task DdgiBindingAndSkyFeature_DisposeCachedGpuObjectsOnDeviceLoss()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+
+        // 1. DdgiBinding cache disposes views, layout, sampler, and dummy group synchronously when GpuSession disposes.
+        using (var rawSession = await GpuSession.CreateAsync(gpu))
+        {
+            var dev = new LoseableDevice(rawSession.Device);
+            var viewsBefore = dev.ActiveViews;
+            var layoutsBefore = dev.ActiveLayouts;
+            var samplersBefore = dev.ActiveSamplers;
+
+            using (var session = GpuSession.CreateBorrowed(dev))
+            {
+                _ = DdgiBinding.GetResources(session);
+                Assert.Equal(viewsBefore + 3, dev.ActiveViews);
+                Assert.Equal(layoutsBefore + 1, dev.ActiveLayouts);
+                Assert.Equal(samplersBefore + 1, dev.ActiveSamplers);
+            }
+
+            Assert.Equal(viewsBefore, dev.ActiveViews);
+            Assert.Equal(layoutsBefore, dev.ActiveLayouts);
+            Assert.Equal(samplersBefore, dev.ActiveSamplers);
+        }
+
+        // 2. SkyFeature HDRI cache disposes its cached Group0Layout & PipeLayout when Renderer tears down the lost session.
+        using var host = new LoseableGpuHost(gpu);
+        var app = App.Create(new AppOptions(
+            Plugins: [RenderPlugins.Default],
+            Host: host));
+        await app.StartAsync();
+        try
+        {
+            await CallRpcAsync(app, "render.set_window_size", new JsonObject { ["width"] = 32, ["height"] = 32 });
+            var dev = host.CurrentDevice!;
+            var envHandle = app.Assets.Create("icicle.envMap:dispose_sky_env", BuildCompassEnvMap());
+            app.World.Spawn(LightingComponents.SkyEnvironment.Init(("mode", "hdri"), ("envMap", envHandle)));
+            app.World.Spawn(
+                CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 3f })),
+                CameraComponents.Projection.Init(("kind", "perspective"), ("fovY", MathF.PI / 3f), ("near", 0.1f), ("far", 50f)),
+                CameraComponents.Camera.Init(("path", ForwardPlusRenderer.PathId), ("clearColor", new[] { 0f, 0f, 0f, 1f })));
+
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            var layoutsBeforeLoss = dev.ActiveLayouts;
+            var pipeLayoutsBeforeLoss = dev.ActivePipelineLayouts;
+            dev.TriggerLost();
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
+
+            Assert.True(dev.ActiveLayouts < layoutsBeforeLoss, "Expected SkyFeature/DdgiBinding cached bind group layouts to be disposed on device-loss session teardown.");
+            Assert.True(dev.ActivePipelineLayouts < pipeLayoutsBeforeLoss, "Expected SkyFeature cached HDRI pipeline layout to be disposed on device-loss session teardown.");
         }
         finally
         {

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
@@ -371,18 +372,17 @@ public readonly record struct SceneMemberRecord(
 /// <summary>Non-state derived O(1) lookup mapping spawned Scene Instance subtree entities to their <see cref="SceneMemberRecord"/>.</summary>
 public sealed class SceneInstanceLedger
 {
-    private static readonly ConditionalWeakTable<World, SceneInstanceLedger> Ledgers = new();
     private readonly Dictionary<Entity, SceneMemberRecord> _members = [];
 
     public static SceneInstanceLedger For(World world)
     {
         ArgumentNullException.ThrowIfNull(world);
-        return Ledgers.GetOrCreateValue(world);
+        return world._sceneLedger ??= new SceneInstanceLedger();
     }
 
     public static bool TryGet(World world, Entity entity, out SceneMemberRecord record)
     {
-        if (Ledgers.TryGetValue(world, out var ledger) &&
+        if (world._sceneLedger is { } ledger &&
             ledger._members.TryGetValue(entity, out record) &&
             world.Alive(entity) &&
             world.Alive(record.RootOwner))
@@ -396,33 +396,6 @@ public sealed class SceneInstanceLedger
     public void Set(Entity entity, SceneMemberRecord record) => _members[entity] = record;
 
     public void Remove(Entity entity) => _members.Remove(entity);
-
-    public void RemoveSubtree(World world, Entity root)
-    {
-        var stack = new Stack<Entity>();
-        stack.Push(root);
-        while (stack.Count > 0)
-        {
-            var cur = stack.Pop();
-            _members.Remove(cur);
-            if (!world.Alive(cur)) continue;
-            foreach (var child in world.Children(cur))
-                stack.Push(child);
-        }
-    }
-
-    public void RemoveByOwner(World world, Entity owner)
-    {
-        List<Entity>? dead = null;
-        foreach (var (e, rec) in _members)
-        {
-            if (rec.DirectOwner == owner || rec.RootOwner == owner || !world.Alive(e))
-                (dead ??= []).Add(e);
-        }
-        if (dead is null) return;
-        for (var i = 0; i < dead.Count; i++)
-            _members.Remove(dead[i]);
-    }
 
     public void Clear() => _members.Clear();
 
@@ -524,6 +497,7 @@ public static class SceneOverrides
         var obj = new JsonObject();
         if (component.IsObject || component.IsTag) return obj;
         var zero = new uint[Math.Max(1, component.Schema.StrideWords)];
+        component.Schema.ClearRecord(zero);
         foreach (var sf in component.Schema.Fields)
         {
             var defVal = sf.Field.Read(zero, sf.WordOffset);
@@ -590,7 +564,149 @@ public static class SceneOverrides
     {
         if (overrides.IsEmpty) return new JsonObject();
         if (store is null) return overrides.ToJson();
-        return Canonicalize(store.Registry, store, overrides, "overrides").ToJson();
+        return BuildCanonicalJsonForHash(overrides, BuildComponentMap(store.Registry), store);
+    }
+
+    private static JsonObject BuildCanonicalJsonForHash(
+        SceneOverrideSet overrides,
+        IReadOnlyDictionary<string, ComponentDefinition> compById,
+        AssetStore assets,
+        bool sortKeys = false)
+    {
+        JsonObject? versionsObj = null;
+        if (overrides.Versions.Count > 0)
+        {
+            versionsObj = new JsonObject();
+            foreach (var (k, v) in overrides.Versions.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                versionsObj[k] = v;
+        }
+
+        JsonObject? entitiesObj = null;
+        if (overrides.Entities.Count > 0)
+        {
+            entitiesObj = new JsonObject();
+            foreach (var (targetPath, ov) in overrides.Entities.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            {
+                JsonObject? setObj = null;
+                if (ov.Set.Count > 0)
+                {
+                    setObj = new JsonObject();
+                    foreach (var (cid, val) in ov.Set.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                    {
+                        var canon = CanonicalizeComponentJsonForHash(compById, assets, cid, val);
+                        if (canon is JsonObject co && co.Count == 0) continue;
+                        setObj[cid] = canon;
+                    }
+                    if (setObj.Count == 0) setObj = null;
+                }
+                JsonObject? addObj = null;
+                if (ov.Add.Count > 0)
+                {
+                    addObj = new JsonObject();
+                    foreach (var (cid, val) in ov.Add.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                        addObj[cid] = CanonicalizeComponentJsonForHash(compById, assets, cid, val ?? new JsonObject());
+                }
+                var remArr = ov.Remove.Count > 0 ? JsonUtil.StringArray(ov.Remove) : null;
+
+                var entObj = new JsonObject();
+                if (sortKeys)
+                {
+                    if (addObj is not null) entObj["add"] = addObj;
+                    if (remArr is not null) entObj["remove"] = remArr;
+                    if (setObj is not null) entObj["set"] = setObj;
+                }
+                else
+                {
+                    if (setObj is not null) entObj["set"] = setObj;
+                    if (addObj is not null) entObj["add"] = addObj;
+                    if (remArr is not null) entObj["remove"] = remArr;
+                }
+                if (entObj.Count > 0) entitiesObj[targetPath] = entObj;
+            }
+            if (entitiesObj.Count == 0) entitiesObj = null;
+        }
+
+        var removedArr = overrides.RemovedEntities.Count > 0 ? JsonUtil.StringArray(overrides.RemovedEntities) : null;
+
+        JsonArray? addedArr = null;
+        if (overrides.AddedEntities.Count > 0)
+        {
+            addedArr = new JsonArray();
+            for (var i = 0; i < overrides.AddedEntities.Count; i++)
+            {
+                var added = overrides.AddedEntities[i];
+                JsonObject? compsObj = null;
+                if (added.Components.Count > 0)
+                {
+                    compsObj = new JsonObject();
+                    foreach (var (cid, val) in added.Components.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+                        compsObj[cid] = CanonicalizeComponentJsonForHash(compById, assets, cid, val);
+                }
+                var aObj = new JsonObject();
+                if (sortKeys)
+                {
+                    if (compsObj is not null) aObj["components"] = compsObj;
+                    aObj["id"] = added.Id;
+                    if (!string.IsNullOrEmpty(added.Parent)) aObj["parent"] = added.Parent;
+                }
+                else
+                {
+                    aObj["id"] = added.Id;
+                    if (!string.IsNullOrEmpty(added.Parent)) aObj["parent"] = added.Parent;
+                    if (compsObj is not null) aObj["components"] = compsObj;
+                }
+                addedArr.Add((JsonNode?)aObj);
+            }
+        }
+
+        var obj = new JsonObject();
+        if (sortKeys)
+        {
+            if (addedArr is not null) obj["addedEntities"] = addedArr;
+            if (entitiesObj is not null) obj["entities"] = entitiesObj;
+            if (removedArr is not null) obj["removedEntities"] = removedArr;
+            if (versionsObj is not null) obj["versions"] = versionsObj;
+        }
+        else
+        {
+            if (versionsObj is not null) obj["versions"] = versionsObj;
+            if (entitiesObj is not null) obj["entities"] = entitiesObj;
+            if (removedArr is not null) obj["removedEntities"] = removedArr;
+            if (addedArr is not null) obj["addedEntities"] = addedArr;
+        }
+        return obj;
+    }
+
+    private static JsonNode CanonicalizeComponentJsonForHash(
+        IReadOnlyDictionary<string, ComponentDefinition> compById,
+        AssetStore assets,
+        string cid,
+        JsonNode? value)
+    {
+        if (value is null) return JsonValue.Create(string.Empty)!;
+        if (string.Equals(cid, SceneComponents.SceneOverrides.Id, StringComparison.Ordinal) && value is JsonObject nestedOvObj)
+        {
+            try
+            {
+                var nested = SceneOverrideSet.FromJson(nestedOvObj);
+                return BuildCanonicalJsonForHash(nested, compById, assets, sortKeys: true);
+            }
+            catch (SceneError)
+            {
+                return CanonicalCloneNonNull(value);
+            }
+        }
+        if (!compById.TryGetValue(cid, out var c) || c.IsObject || value is not JsonObject fObj)
+            return CanonicalCloneNonNull(value);
+
+        var copy = new JsonObject();
+        foreach (var (fname, fval) in fObj.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+        {
+            copy[fname] = c.Schema.TryGetField(fname, out var sf)
+                ? CanonicalizeFieldJson(assets, sf.Field, fval)
+                : CanonicalCloneNonNull(fval);
+        }
+        return copy;
     }
 
     private static JsonNode? CanonicalizeComponentJson(
@@ -679,20 +795,8 @@ public static class SceneOverrides
             }
         }
 
-        foreach (var (cid, ver) in overrides.Versions)
-        {
-            if (!compById.TryGetValue(cid, out var c))
-                throw new SceneError($"{path}.versions.{cid}", "is not a registered Component", RegistryRules.Closest(cid, compById.Keys));
-            if (IsForbiddenComponent(c))
-                throw new SceneError($"{path}.versions.{cid}", $"Component \"{cid}\" cannot be overridden");
-            if (ver < 1 || ver > c.Version)
-                throw new SceneError($"{path}.versions.{cid}", $"must be a version from 1 to {c.Version}");
-            for (var v = ver; v < c.Version; v++)
-            {
-                if (!c.Migrations.ContainsKey(v))
-                    throw new SceneError($"{path}.versions.{cid}", $"has no migration from version {v}");
-            }
-        }
+        foreach (var (cid, _) in overrides.Versions)
+            ValidateComp(cid, $"{path}.versions.{cid}", requireVersion: true);
 
         for (var i = 0; i < overrides.RemovedEntities.Count; i++)
         {
@@ -1052,20 +1156,8 @@ public static class SceneOverrides
             }
         }
 
-        // Cascade-skip all descendants of removed entities.
-        var cascadeChanged = true;
-        while (cascadeChanged)
-        {
-            cascadeChanged = false;
-            foreach (var (childId, parentId) in baseParentById)
-            {
-                if (!removedSet.Contains(childId) && removedSet.Contains(parentId))
-                {
-                    removedSet.Add(childId);
-                    cascadeChanged = true;
-                }
-            }
-        }
+        // Cascade-skip all descendants of removed entities in O(N).
+        ExpandRemovedDescendants(baseParentById, removedSet);
 
         // Prune any nested folds whose owning instance itself was cascade-removed.
         foreach (var instId in removedSet) nestedRemoved.Remove(instId);
@@ -1605,19 +1697,249 @@ public static class SceneOverrides
         };
     }
 
-    internal static Dictionary<string, ComponentDefinition> BuildComponentMap(IRegistry registry)
+    private static readonly ConditionalWeakTable<IRegistry, FrozenDictionary<string, ComponentDefinition>> ComponentMapCache = new();
+
+    internal static FrozenDictionary<string, ComponentDefinition> BuildComponentMap(IRegistry registry) =>
+        ComponentMapCache.GetValue(registry, static reg =>
+            reg.GetEntries(ComponentDefinition.Kind).ToFrozenDictionary(
+                static e => e.Id, static e => e.Value, StringComparer.Ordinal));
+
+    private static void ExpandRemovedDescendants(
+        Dictionary<string, string> parentByChild,
+        HashSet<string> removedSet,
+        HashSet<string>? extraParentSeeds = null,
+        List<string>? newlyAdded = null)
     {
-        var map = new Dictionary<string, ComponentDefinition>(StringComparer.Ordinal);
-        foreach (var e in registry.GetEntries(ComponentDefinition.Kind))
-            map[e.Id] = e.Value;
-        return map;
+        if (parentByChild.Count == 0 || (removedSet.Count == 0 && (extraParentSeeds is null || extraParentSeeds.Count == 0)))
+            return;
+        var childrenByParent = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var (childId, parentId) in parentByChild)
+        {
+            if (!childrenByParent.TryGetValue(parentId, out var kids))
+            {
+                kids = [];
+                childrenByParent[parentId] = kids;
+            }
+            kids.Add(childId);
+        }
+        var queue = new Queue<string>(removedSet);
+        if (extraParentSeeds is not null)
+        {
+            foreach (var seed in extraParentSeeds) queue.Enqueue(seed);
+        }
+        while (queue.Count > 0)
+        {
+            if (!childrenByParent.TryGetValue(queue.Dequeue(), out var kids)) continue;
+            for (var i = 0; i < kids.Count; i++)
+            {
+                var child = kids[i];
+                if (!removedSet.Add(child)) continue;
+                newlyAdded?.Add(child);
+                queue.Enqueue(child);
+            }
+        }
     }
 
     internal sealed record ResolvedBaseEntity(
         bool Found,
         JsonObject? Components,
         IReadOnlySet<string> ImplicitRequired,
-        bool IsAddedEntity = false);
+        bool IsAddedEntity = false,
+        string? AddedEntityId = null);
+
+    private static (Dictionary<string, int> IndexById, string?[] AnchorParents) ComputeAddedEntityAnchors(
+        IReadOnlyList<SceneAddedEntity> addedEntities)
+    {
+        var indexById = new Dictionary<string, int>(addedEntities.Count, StringComparer.Ordinal);
+        for (var i = 0; i < addedEntities.Count; i++)
+            indexById.TryAdd(addedEntities[i].Id, i);
+
+        var anchors = new string?[addedEntities.Count];
+        for (var i = 0; i < addedEntities.Count; i++)
+        {
+            var cur = addedEntities[i].Parent;
+            HashSet<string>? visited = null;
+            while (cur is not null && indexById.TryGetValue(cur, out var parentIdx))
+            {
+                if (!(visited ??= new HashSet<string>(StringComparer.Ordinal) { addedEntities[i].Id }).Add(cur))
+                {
+                    cur = null;
+                    break;
+                }
+                cur = addedEntities[parentIdx].Parent;
+            }
+            anchors[i] = cur;
+        }
+        return (indexById, anchors);
+    }
+
+    private static List<string> CollectOwnerLocalIds(World world, Entity rootOwner, string ownerRelPath)
+    {
+        var ledger = SceneInstanceLedger.For(world);
+        var cur = ledger.FindMember(world, rootOwner, ownerRelPath);
+        if (cur.HasValue)
+        {
+            var chain = new List<string>();
+            var guard = 0;
+            while (cur.HasValue && cur.Value != rootOwner && guard++ < 64 && SceneInstanceLedger.TryGet(world, cur.Value, out var rec))
+            {
+                chain.Add(rec.LocalEntityId);
+                cur = rec.DirectOwner;
+            }
+            chain.Reverse();
+            if (chain.Count > 0) return chain;
+        }
+        return [ownerRelPath];
+    }
+
+    private static string StripOwnerChainPrefixes(string id, IReadOnlyList<string> ownerLocalIds)
+    {
+        var cur = id;
+        for (var i = 0; i < ownerLocalIds.Count; i++)
+        {
+            var seg = ownerLocalIds[i];
+            if (cur.Length > seg.Length && cur[seg.Length] == '/' && cur.StartsWith(seg, StringComparison.Ordinal))
+                cur = cur[(seg.Length + 1)..];
+        }
+        return cur;
+    }
+
+    private static (string? OwnerRelPath, List<string>? OwnerLocalIds) ResolveNestedOwnerForAnchor(
+        World world,
+        Entity rootOwner,
+        string anchorParent)
+    {
+        var ledger = SceneInstanceLedger.For(world);
+        var anchorEnt = ledger.FindMember(world, rootOwner, anchorParent);
+        if (anchorEnt.HasValue)
+        {
+            if (world.TryLocate(anchorEnt.Value, out var arch, out _, out _) && arch.Has(SceneComponents.SceneInstance))
+                return (anchorParent, CollectOwnerLocalIds(world, rootOwner, anchorParent));
+            if (SceneInstanceLedger.TryGet(world, anchorEnt.Value, out var rec))
+            {
+                if (rec.DirectOwner == rootOwner) return (null, null);
+                if (SceneInstanceLedger.TryGet(world, rec.DirectOwner, out var ownerRec))
+                    return (ownerRec.RelativePath, CollectOwnerLocalIds(world, rootOwner, ownerRec.RelativePath));
+            }
+        }
+
+        // Fallback when anchor is not currently materialized in the ledger: resolve nested SceneInstance prefixes from scene data.
+        var assets = AssetStore.Of(world);
+        var si = world.Get(rootOwner, SceneComponents.SceneInstance);
+        if (assets is null || si is null) return (null, null);
+        var sceneHandle = (uint)si["scene"]!;
+        if (sceneHandle == 0u) return (null, null);
+
+        var chain = new List<string>();
+        ResolveNestedOwnerChainFromScene(world, assets, sceneHandle, anchorParent, appliedInnerOverrides: null, chain, depth: 0);
+        if (chain.Count == 0) return (null, null);
+        return (string.Join('/', chain), chain);
+    }
+
+    private static void ResolveNestedOwnerChainFromScene(
+        World world,
+        AssetStore assets,
+        uint sceneHandle,
+        string relativePath,
+        SceneOverrideSet? appliedInnerOverrides,
+        List<string> ownerLocalIds,
+        int depth)
+    {
+        if (depth > SceneCodec.MaxVariantDepth) return;
+        var sceneData = assets.GetData(sceneHandle);
+        var raw = sceneData as JsonObject ?? (sceneData as SceneDocument)?.ToJson();
+        if (raw is null) return;
+
+        ResolvedSceneDocument resolved;
+        try { resolved = SceneCodec.ResolveSceneDocument(world, raw, sceneHandle); }
+        catch { return; }
+        if (resolved.Status != SceneResolveStatus.Ready || resolved.Document is null) return;
+
+        var doc = resolved.Document;
+        if (appliedInnerOverrides is { IsEmpty: false })
+        {
+            try { doc = ApplyToDocument(world, doc, appliedInnerOverrides); }
+            catch { return; }
+        }
+        if (doc["entities"] is not JsonArray eArr) return;
+
+        // Exact match: check if relativePath itself is a SceneInstance in this scene.
+        foreach (var item in eArr)
+        {
+            if (item is not JsonObject eo || !JsonSchemaValidator.TryGetString(eo["id"], out var eid)) continue;
+            if (!string.Equals(eid, relativePath, StringComparison.Ordinal)) continue;
+            if (eo["components"] is JsonObject comps && comps.ContainsKey(SceneComponents.SceneInstance.Id))
+                ownerLocalIds.Add(eid);
+            return;
+        }
+
+        // Prefix match: longest nested SceneInstance prefix.
+        var slash = relativePath.LastIndexOf('/');
+        while (slash > 0)
+        {
+            var prefix = relativePath[..slash];
+            var subPath = relativePath[(slash + 1)..];
+            foreach (var item in eArr)
+            {
+                if (item is not JsonObject eo || !JsonSchemaValidator.TryGetString(eo["id"], out var eid)) continue;
+                if (!string.Equals(eid, prefix, StringComparison.Ordinal)) continue;
+                var comps = eo["components"] as JsonObject;
+                if (comps is null || !comps.TryGetPropertyValue(SceneComponents.SceneInstance.Id, out var siNode) || siNode is not JsonObject siObj)
+                    break;
+                if (!JsonSchemaValidator.TryGetString(siObj["scene"], out var nestedRef) || nestedRef.Length == 0)
+                    break;
+                ownerLocalIds.Add(eid);
+                var nestedHandle = assets.Lookup(nestedRef);
+                if (!nestedHandle.HasValue || nestedHandle.Value == 0u) return;
+
+                SceneOverrideSet? nestedInner = null;
+                if (comps.TryGetPropertyValue(SceneComponents.SceneOverrides.Id, out var ovNode) && ovNode is JsonObject ovObj)
+                {
+                    try { nestedInner = SceneOverrideSet.FromJson(ovObj); }
+                    catch { nestedInner = null; }
+                }
+                ResolveNestedOwnerChainFromScene(world, assets, nestedHandle.Value, subPath, nestedInner, ownerLocalIds, depth + 1);
+                return;
+            }
+            slash = relativePath.LastIndexOf('/', slash - 1);
+        }
+    }
+
+    private static string[] ComputeEffectiveAddedPaths(
+        World world,
+        Entity rootOwner,
+        IReadOnlyList<SceneAddedEntity> addedEntities,
+        string?[] anchorParents)
+    {
+        var effective = new string[addedEntities.Count];
+        Dictionary<string, (string? OwnerRelPath, List<string>? OwnerLocalIds)>? ownerCache = null;
+        for (var i = 0; i < addedEntities.Count; i++)
+        {
+            var added = addedEntities[i];
+            var anchor = anchorParents[i];
+            if (anchor is null)
+            {
+                effective[i] = added.Id;
+                continue;
+            }
+            ownerCache ??= new Dictionary<string, (string?, List<string>?)>(StringComparer.Ordinal);
+            if (!ownerCache.TryGetValue(anchor, out var owner))
+            {
+                owner = ResolveNestedOwnerForAnchor(world, rootOwner, anchor);
+                ownerCache[anchor] = owner;
+            }
+            if (owner.OwnerRelPath is not null && owner.OwnerLocalIds is not null)
+            {
+                var localId = StripOwnerChainPrefixes(added.Id, owner.OwnerLocalIds);
+                effective[i] = $"{owner.OwnerRelPath}/{localId}";
+            }
+            else
+            {
+                effective[i] = added.Id;
+            }
+        }
+        return effective;
+    }
 
     /// <summary>
     /// Resolves the base entity definition for <paramref name="relativePath"/> under <paramref name="rootOwner"/>'s
@@ -1635,14 +1957,25 @@ public static class SceneOverrides
         var found = ResolveBaseEntityFromSceneHandle(world, assets, compById, sceneHandle, relativePath, appliedInnerOverrides: null, depth: 0);
         if (found.Found) return found;
 
-        // Check if relativePath refers to an added entity on rootOwner's SceneOverrides.
+        // Check if relativePath refers to a direct or folded added entity on rootOwner's SceneOverrides.
         var rootOv = world.GetObject<SceneOverrideSet>(rootOwner, SceneComponents.SceneOverrides);
-        if (rootOv is not null)
+        if (rootOv is { AddedEntities.Count: > 0 })
         {
-            foreach (var added in rootOv.AddedEntities)
+            var (_, anchorParents) = ComputeAddedEntityAnchors(rootOv.AddedEntities);
+            var effectivePaths = ComputeEffectiveAddedPaths(world, rootOwner, rootOv.AddedEntities, anchorParents);
+            for (var i = 0; i < rootOv.AddedEntities.Count; i++)
             {
-                if (string.Equals(added.Id, relativePath, StringComparison.Ordinal))
-                    return new ResolvedBaseEntity(false, (JsonObject)added.Components.DeepClone(), new HashSet<string>(StringComparer.Ordinal), IsAddedEntity: true);
+                var added = rootOv.AddedEntities[i];
+                if (string.Equals(effectivePaths[i], relativePath, StringComparison.Ordinal) ||
+                    string.Equals(added.Id, relativePath, StringComparison.Ordinal))
+                {
+                    return new ResolvedBaseEntity(
+                        false,
+                        (JsonObject)added.Components.DeepClone(),
+                        new HashSet<string>(StringComparer.Ordinal),
+                        IsAddedEntity: true,
+                        AddedEntityId: added.Id);
+                }
             }
         }
         return found;
@@ -1792,11 +2125,12 @@ public static class SceneOverrides
 
         if (baseEntity.IsAddedEntity)
         {
+            var addedTargetId = baseEntity.AddedEntityId ?? relPath;
             var nextAdded = new List<SceneAddedEntity>(currentRootOv.AddedEntities.Count);
             var versions = new Dictionary<string, int>(currentRootOv.Versions, StringComparer.Ordinal);
             foreach (var added in currentRootOv.AddedEntities)
             {
-                if (!string.Equals(added.Id, relPath, StringComparison.Ordinal))
+                if (!string.Equals(added.Id, addedTargetId, StringComparison.Ordinal))
                 {
                     nextAdded.Add(added);
                     continue;
@@ -1913,6 +2247,30 @@ public static class SceneOverrides
 
     internal static void ApplyUpdatedOverrideSetToRoot(World world, Entity rootOwner, SceneMemberRecord? member, SceneOverrideSet nextRootOv)
     {
+        UpdateRootOverrides(world, rootOwner, nextRootOv);
+        if (member.HasValue && member.Value.DirectOwner != rootOwner)
+            SyncIntermediateOwners(world, rootOwner, member.Value.DirectOwner, nextRootOv, synced: null);
+    }
+
+    internal static void ApplyUpdatedOverrideSetToRoot(
+        World world,
+        Entity rootOwner,
+        IReadOnlyList<SceneMemberRecord> members,
+        SceneOverrideSet nextRootOv)
+    {
+        UpdateRootOverrides(world, rootOwner, nextRootOv);
+        HashSet<Entity>? synced = null;
+        for (var i = 0; i < members.Count; i++)
+        {
+            var direct = members[i].DirectOwner;
+            if (direct == rootOwner) continue;
+            synced ??= [];
+            SyncIntermediateOwners(world, rootOwner, direct, nextRootOv, synced);
+        }
+    }
+
+    private static void UpdateRootOverrides(World world, Entity rootOwner, SceneOverrideSet nextRootOv)
+    {
         if (nextRootOv.IsEmpty)
         {
             world.Remove(rootOwner, SceneComponents.SceneOverrides);
@@ -1923,26 +2281,32 @@ public static class SceneOverrides
             world.Insert(rootOwner, SceneComponents.SceneOverrides.Init(nextRootOv));
             SceneCodec.SyncSpawnedOverrideHash(world, rootOwner, nextRootOv.ContentHash);
         }
+    }
 
-        // Also keep intermediate nested SceneInstance owners synced with their folded slice so independent inner reloads keep outer overrides.
-        if (member.HasValue && member.Value.DirectOwner != rootOwner)
+    private static void SyncIntermediateOwners(
+        World world,
+        Entity rootOwner,
+        Entity startOwner,
+        SceneOverrideSet nextRootOv,
+        HashSet<Entity>? synced)
+    {
+        // Keep intermediate nested SceneInstance owners synced with their folded slice so independent inner reloads keep outer overrides.
+        var curOwner = startOwner;
+        while (curOwner != rootOwner && world.Alive(curOwner) && SceneInstanceLedger.TryGet(world, curOwner, out var ownerRec))
         {
-            var curOwner = member.Value.DirectOwner;
-            while (curOwner != rootOwner && world.Alive(curOwner) && SceneInstanceLedger.TryGet(world, curOwner, out var ownerRec))
+            if (synced is not null && !synced.Add(curOwner)) break;
+            var slice = ExtractNestedSlice(world, rootOwner, ownerRec.RelativePath, nextRootOv);
+            if (slice.IsEmpty)
             {
-                var slice = ExtractNestedSlice(world, rootOwner, ownerRec.RelativePath, nextRootOv);
-                if (slice.IsEmpty)
-                {
-                    world.Remove(curOwner, SceneComponents.SceneOverrides);
-                    SceneCodec.SyncSpawnedOverrideHash(world, curOwner, 0u);
-                }
-                else
-                {
-                    world.Insert(curOwner, SceneComponents.SceneOverrides.Init(slice));
-                    SceneCodec.SyncSpawnedOverrideHash(world, curOwner, slice.ContentHash);
-                }
-                curOwner = ownerRec.DirectOwner;
+                world.Remove(curOwner, SceneComponents.SceneOverrides);
+                SceneCodec.SyncSpawnedOverrideHash(world, curOwner, 0u);
             }
+            else
+            {
+                world.Insert(curOwner, SceneComponents.SceneOverrides.Init(slice));
+                SceneCodec.SyncSpawnedOverrideHash(world, curOwner, slice.ContentHash);
+            }
+            curOwner = ownerRec.DirectOwner;
         }
     }
 
@@ -1973,17 +2337,38 @@ public static class SceneOverrides
                 subRemoved.Add(rp[prefix.Length..]);
         }
         var subAdded = new List<SceneAddedEntity>();
-        foreach (var added in rootOv.AddedEntities)
+        if (rootOv.AddedEntities.Count > 0)
         {
-            if (string.Equals(added.Parent, ownerRelPath, StringComparison.Ordinal))
+            var (indexById, anchorParents) = ComputeAddedEntityAnchors(rootOv.AddedEntities);
+            var ownerLocalIds = CollectOwnerLocalIds(world, rootOwner, ownerRelPath);
+            for (var i = 0; i < rootOv.AddedEntities.Count; i++)
             {
-                var localId = added.Id.StartsWith(prefix, StringComparison.Ordinal) ? added.Id[prefix.Length..] : added.Id;
-                subAdded.Add(new SceneAddedEntity(localId, null, added.Components));
-            }
-            else if (added.Parent is not null && added.Parent.StartsWith(prefix, StringComparison.Ordinal))
-            {
-                var localId = added.Id.StartsWith(prefix, StringComparison.Ordinal) ? added.Id[prefix.Length..] : added.Id;
-                subAdded.Add(new SceneAddedEntity(localId, added.Parent[prefix.Length..], added.Components));
+                var anchor = anchorParents[i];
+                if (anchor is null) continue;
+                var inOwner = string.Equals(anchor, ownerRelPath, StringComparison.Ordinal) ||
+                              anchor.StartsWith(prefix, StringComparison.Ordinal);
+                if (!inOwner) continue;
+
+                var added = rootOv.AddedEntities[i];
+                var localId = StripOwnerChainPrefixes(added.Id, ownerLocalIds);
+                string? localParent;
+                if (added.Parent is not null && indexById.ContainsKey(added.Parent))
+                {
+                    localParent = StripOwnerChainPrefixes(added.Parent, ownerLocalIds);
+                }
+                else if (string.Equals(added.Parent, ownerRelPath, StringComparison.Ordinal))
+                {
+                    localParent = null;
+                }
+                else if (added.Parent is not null && added.Parent.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    localParent = added.Parent[prefix.Length..];
+                }
+                else
+                {
+                    localParent = added.Parent;
+                }
+                subAdded.Add(new SceneAddedEntity(localId, localParent, added.Components));
             }
         }
 
@@ -2123,7 +2508,9 @@ public static class SceneOverrides
         SceneOverrideSet overrides,
         string? target,
         string? component,
-        string? field)
+        string? field,
+        World? world = null,
+        Entity? rootOwner = null)
     {
         if (overrides.IsEmpty) return (SceneOverrideSet.Empty, SceneOverrideSet.Empty);
         if (target is null) return (overrides, SceneOverrideSet.Empty);
@@ -2152,13 +2539,60 @@ public static class SceneOverrides
                 if (MatchesTargetOrDescendant(rp)) exRemoved.Add(rp);
                 else remRemoved.Add(rp);
             }
-            foreach (var added in overrides.AddedEntities)
+            if (overrides.AddedEntities.Count > 0)
             {
-                if (MatchesTargetOrDescendant(added.Id) ||
-                    (added.Parent is not null && MatchesTargetOrDescendant(added.Parent)))
-                    exAdded.Add(added);
-                else
-                    remAdded.Add(added);
+                var (_, anchorParents) = ComputeAddedEntityAnchors(overrides.AddedEntities);
+                var effectivePaths = world is not null && rootOwner.HasValue
+                    ? ComputeEffectiveAddedPaths(world, rootOwner.Value, overrides.AddedEntities, anchorParents)
+                    : null;
+
+                var extractedAdded = new bool[overrides.AddedEntities.Count];
+                var extractedIds = new HashSet<string>(StringComparer.Ordinal);
+                var childrenByParent = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+                var queue = new Queue<string>();
+
+                for (var i = 0; i < overrides.AddedEntities.Count; i++)
+                {
+                    var added = overrides.AddedEntities[i];
+                    if (added.Parent is not null)
+                    {
+                        if (!childrenByParent.TryGetValue(added.Parent, out var kids))
+                        {
+                            kids = [];
+                            childrenByParent[added.Parent] = kids;
+                        }
+                        kids.Add(i);
+                    }
+                    var matched = MatchesTargetOrDescendant(added.Id) ||
+                                  (effectivePaths is not null && MatchesTargetOrDescendant(effectivePaths[i])) ||
+                                  (added.Parent is not null && MatchesTargetOrDescendant(added.Parent)) ||
+                                  (anchorParents[i] is { } anchor && MatchesTargetOrDescendant(anchor));
+                    if (matched)
+                    {
+                        extractedAdded[i] = true;
+                        if (extractedIds.Add(added.Id)) queue.Enqueue(added.Id);
+                    }
+                }
+
+                // Transitively extract added descendants whose parent is already being extracted.
+                while (queue.Count > 0)
+                {
+                    if (!childrenByParent.TryGetValue(queue.Dequeue(), out var kids)) continue;
+                    for (var k = 0; k < kids.Count; k++)
+                    {
+                        var childIdx = kids[k];
+                        if (extractedAdded[childIdx]) continue;
+                        extractedAdded[childIdx] = true;
+                        var childId = overrides.AddedEntities[childIdx].Id;
+                        if (extractedIds.Add(childId)) queue.Enqueue(childId);
+                    }
+                }
+
+                for (var i = 0; i < overrides.AddedEntities.Count; i++)
+                {
+                    if (extractedAdded[i]) exAdded.Add(overrides.AddedEntities[i]);
+                    else remAdded.Add(overrides.AddedEntities[i]);
+                }
             }
         }
         else
@@ -2220,6 +2654,24 @@ public static class SceneOverrides
             new SceneOverrideSet(overrides.Versions, remEntities, remRemoved, remAdded));
     }
 
+    internal static bool IsImplicitlyRequiredByAdd(
+        IReadOnlyDictionary<string, ComponentDefinition> compById,
+        SceneEntityOverride? entityOv,
+        string componentId)
+    {
+        if (entityOv is not { Add.Count: > 0 }) return false;
+        foreach (var addCid in entityOv.Add.Keys)
+        {
+            if (!compById.TryGetValue(addCid, out var addedComp)) continue;
+            foreach (var req in ValueCodec.RequiredBy(addedComp))
+            {
+                if (string.Equals(req.Id, componentId, StringComparison.Ordinal))
+                    return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>Restores <paramref name="c"/> on a live derived entity to match base + <paramref name="remainingEntityOv"/> in-place.</summary>
     internal static void RestoreDerivedComponentInPlace(
         World world,
@@ -2234,7 +2686,8 @@ public static class SceneOverrides
         var compById = BuildComponentMap(world.Registry);
         var inBaseExplicit = baseEntity.Found && baseEntity.Components is not null && baseEntity.Components.ContainsKey(c.Id);
         var inBaseImplicit = baseEntity.Found && baseEntity.ImplicitRequired.Contains(c.Id);
-        var inBase = inBaseExplicit || inBaseImplicit;
+        var inRemAddImplicit = IsImplicitlyRequiredByAdd(compById, remainingEntityOv, c.Id);
+        var inBase = inBaseExplicit || inBaseImplicit || inRemAddImplicit;
 
         var ledger = SceneInstanceLedger.For(world);
         object ResolveSceneEntity(JsonNode? raw, string at)
@@ -2444,19 +2897,7 @@ public static class SceneOverrides
                                 baseParents[bid] = bp;
                             }
                         }
-                        var changed = true;
-                        while (changed)
-                        {
-                            changed = false;
-                            foreach (var (cid, pid) in baseParents)
-                            {
-                                if (!removedBaseIds.Contains(cid) && removedBaseIds.Contains(pid))
-                                {
-                                    removedBaseIds.Add(cid);
-                                    changed = true;
-                                }
-                            }
-                        }
+                        ExpandRemovedDescendants(baseParents, removedBaseIds);
                     }
                 }
                 catch (SceneError)
@@ -2480,20 +2921,7 @@ public static class SceneOverrides
                     }
                 }
                 var prunedOwn = new HashSet<string>(ownRemoved, StringComparer.Ordinal);
-                var pruneChanged = true;
-                while (pruneChanged)
-                {
-                    pruneChanged = false;
-                    foreach (var (eid, pid) in ownParents)
-                    {
-                        if (!prunedOwn.Contains(eid) && (removedBaseIds.Contains(pid) || prunedOwn.Contains(pid)))
-                        {
-                            prunedOwn.Add(eid);
-                            ownRemoved.Add(eid);
-                            pruneChanged = true;
-                        }
-                    }
-                }
+                ExpandRemovedDescendants(ownParents, prunedOwn, extraParentSeeds: removedBaseIds, newlyAdded: ownRemoved);
             }
 
             if (ownEntities.Count > 0 || ownRemoved.Count > 0 || ownAdded.Count > 0)
@@ -2524,6 +2952,7 @@ public static class SceneOverrides
                 if (mergedVariantOv.IsEmpty) doc.Remove("overrides");
                 else doc["overrides"] = mergedVariantOv.ToJson();
             }
+            TrimDefaultPodFieldsInScene(world, doc);
             return doc;
         }
 
