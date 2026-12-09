@@ -2029,7 +2029,7 @@ public static class CoreInspectionMethods
                 };
             }
 
-            var (extracted, remaining) = SceneOverrides.SplitOverrides(priorOv, target, component, fieldName);
+            var (extracted, remaining) = SceneOverrides.SplitOverrides(priorOv, target, component, fieldName, world, instance);
             if (extracted.IsEmpty)
             {
                 return new JsonObject
@@ -2089,70 +2089,93 @@ public static class CoreInspectionMethods
                     {
                         if (!compById.TryGetValue(cid, out var c)) continue;
                         comps.Add(c);
+                        var keptByRemAdd = remOv is not null &&
+                            (remOv.Add.ContainsKey(cid) || SceneOverrides.IsImplicitlyRequiredByAdd(compById, remOv, cid));
                         var willRemove =
                             (remOv is not null && remOv.Remove.Contains(cid, StringComparer.Ordinal)) ||
-                            (!baseEnt.Found && (remOv is null || !remOv.Add.ContainsKey(cid))) ||
+                            (!baseEnt.Found && !keptByRemAdd) ||
                             (baseEnt.Found &&
                              !(baseEnt.Components?.ContainsKey(cid) == true || baseEnt.ImplicitRequired.Contains(cid)) &&
-                             (remOv is null || !remOv.Add.ContainsKey(cid)));
+                             !keptByRemAdd);
                         if (willRemove) removing.Add(c);
                     }
                     SceneOverrides.ValidateDerivedRemoveRequired(world, targetEnt, removing, "component");
                     plan.Add((targetEnt, rec, comps, baseEnt, remOv));
                 }
 
-                foreach (var (targetEnt, rec, comps, baseEnt, remOv) in plan)
+                var rollback = new List<(Entity Entity, ComponentDefinition Comp, bool Had, object? Raw)>();
+                var touchedMembers = new List<SceneMemberRecord>(plan.Count);
+                try
                 {
-                    var (arch, _, _) = world.LocateOrThrow(targetEnt);
-                    var priorPresent = new JsonObject();
-                    var priorAbsent = new List<string>();
-                    foreach (var c in comps)
+                    foreach (var (targetEnt, rec, comps, baseEnt, remOv) in plan)
                     {
-                        if (arch.Has(c))
+                        var (arch, _, _) = world.LocateOrThrow(targetEnt);
+                        var priorPresent = new JsonObject();
+                        var priorAbsent = new List<string>();
+                        foreach (var c in comps)
                         {
-                            if (ValueCodec.IsRestorable(c))
-                                priorPresent[c.Id] = ValueCodec.EncodeComponent(world, c, world.GetRaw(targetEnt, c), static t => ValueCodec.EncodeEntityId(t));
+                            var had = arch.Has(c);
+                            var raw = had ? world.GetRaw(targetEnt, c) : null;
+                            rollback.Add((targetEnt, c, had, raw));
+                            if (had)
+                            {
+                                if (ValueCodec.IsRestorable(c))
+                                    priorPresent[c.Id] = ValueCodec.EncodeComponent(world, c, raw, static t => ValueCodec.EncodeEntityId(t));
+                            }
+                            else
+                            {
+                                priorAbsent.Add(c.Id);
+                            }
                         }
-                        else
-                        {
-                            priorAbsent.Add(c.Id);
-                        }
-                    }
 
-                    foreach (var c in comps)
-                    {
-                        try
+                        foreach (var c in comps)
                         {
                             SceneOverrides.RestoreDerivedComponentInPlace(world, targetEnt, rec, c, baseEnt, remOv, $"entities.{rec.RelativePath}.{c.Id}");
                         }
-                        catch (SceneError ex)
+
+                        if (priorAbsent.Count > 0)
                         {
-                            throw ex.ToInvalidParams();
+                            inverse.Add((JsonNode?)new JsonObject
+                            {
+                                ["op"] = "remove",
+                                ["entity"] = ValueCodec.EncodeEntityId(targetEnt),
+                                ["components"] = JsonUtil.StringArray(priorAbsent),
+                            });
+                        }
+                        if (priorPresent.Count > 0)
+                        {
+                            inverse.Add((JsonNode?)new JsonObject
+                            {
+                                ["op"] = "insert",
+                                ["entity"] = ValueCodec.EncodeEntityId(targetEnt),
+                                ["components"] = priorPresent,
+                                ["restore"] = true,
+                            });
+                        }
+
+                        touchedMembers.Add(rec);
+                    }
+                }
+                catch (SceneError ex)
+                {
+                    for (var ri = rollback.Count - 1; ri >= 0; ri--)
+                    {
+                        var (ent, comp, had, raw) = rollback[ri];
+                        if (!world.Alive(ent)) continue;
+                        if (had)
+                        {
+                            if (comp.IsTag) world.Insert(ent, comp.Init());
+                            else world.Insert(ent, comp, raw);
+                        }
+                        else
+                        {
+                            world.Remove(ent, comp);
                         }
                     }
-
-                    if (priorAbsent.Count > 0)
-                    {
-                        inverse.Add((JsonNode?)new JsonObject
-                        {
-                            ["op"] = "remove",
-                            ["entity"] = ValueCodec.EncodeEntityId(targetEnt),
-                            ["components"] = JsonUtil.StringArray(priorAbsent),
-                        });
-                    }
-                    if (priorPresent.Count > 0)
-                    {
-                        inverse.Add((JsonNode?)new JsonObject
-                        {
-                            ["op"] = "insert",
-                            ["entity"] = ValueCodec.EncodeEntityId(targetEnt),
-                            ["components"] = priorPresent,
-                            ["restore"] = true,
-                        });
-                    }
-
-                    SceneOverrides.ApplyUpdatedOverrideSetToRoot(world, instance, rec, remaining);
+                    throw ex.ToInvalidParams();
                 }
+
+                SceneOverrides.ApplyUpdatedOverrideSetToRoot(world, instance, touchedMembers, remaining);
             }
             else
             {
@@ -2164,22 +2187,7 @@ public static class CoreInspectionMethods
                     ["restore"] = true,
                 });
 
-                if (remaining.IsEmpty)
-                    world.Remove(instance, SceneComponents.SceneOverrides);
-                else
-                    world.Insert(instance, SceneComponents.SceneOverrides.Init(remaining));
-
-                try
-                {
-                    if (!SceneCodec.TryRespawnSceneInstance(world, instance))
-                        SceneCodec.SyncSpawnedOverrideHash(world, instance, remaining.ContentHash);
-                }
-                catch (SceneError ex)
-                {
-                    // Restore prior state on unexpected validation error.
-                    world.Insert(instance, SceneComponents.SceneOverrides.Init(priorOv));
-                    throw ex.ToInvalidParams();
-                }
+                ApplyStructuralOverridesWithRollback(world, instance, priorOv, remaining);
             }
 
             return new JsonObject
@@ -2360,22 +2368,7 @@ public static class CoreInspectionMethods
                 });
             }
 
-            if (candidate.IsEmpty)
-                world.Remove(instance, SceneComponents.SceneOverrides);
-            else
-                world.Insert(instance, SceneComponents.SceneOverrides.Init(candidate));
-
-            try
-            {
-                if (!SceneCodec.TryRespawnSceneInstance(world, instance))
-                    SceneCodec.SyncSpawnedOverrideHash(world, instance, candidate.ContentHash);
-            }
-            catch (SceneError ex)
-            {
-                if (priorOv is null || priorOv.IsEmpty) world.Remove(instance, SceneComponents.SceneOverrides);
-                else world.Insert(instance, SceneComponents.SceneOverrides.Init(priorOv));
-                throw ex.ToInvalidParams();
-            }
+            ApplyStructuralOverridesWithRollback(world, instance, priorOv, candidate);
 
             return new JsonObject
             {
@@ -2386,6 +2379,61 @@ public static class CoreInspectionMethods
                 ["cursor"] = ChangeFeed.For(world).Cursor,
             };
         });
+
+    private static void ApplyStructuralOverridesWithRollback(
+        World world,
+        Entity instance,
+        SceneOverrideSet? priorOv,
+        SceneOverrideSet nextOv)
+    {
+        var prevSpawned = world.Get(instance, SceneComponents.SpawnedScene);
+        var prevSpawnSeq = prevSpawned is not null ? (uint)prevSpawned["spawn"]! : 0u;
+        var prevSceneHandle = prevSpawned is not null ? (uint)prevSpawned["scene"]! : 0u;
+
+        if (nextOv.IsEmpty)
+            world.Remove(instance, SceneComponents.SceneOverrides);
+        else
+            world.Insert(instance, SceneComponents.SceneOverrides.Init(nextOv));
+
+        try
+        {
+            if (!SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: prevSpawned is not null) &&
+                prevSpawnSeq != 0u)
+            {
+                SceneCodec.SyncSpawnedOverrideHash(world, instance, nextOv.ContentHash);
+            }
+        }
+        catch (SceneError ex)
+        {
+            if (priorOv is null || priorOv.IsEmpty) world.Remove(instance, SceneComponents.SceneOverrides);
+            else world.Insert(instance, SceneComponents.SceneOverrides.Init(priorOv));
+
+            // If outer DespawnChildren/MaterializeScenePlan already replaced children before a nested respawn threw,
+            // synchronously restore the live world back to priorOv so it is never left half-replaced.
+            var afterSpawned = world.Get(instance, SceneComponents.SpawnedScene);
+            var afterSpawnSeq = afterSpawned is not null ? (uint)afterSpawned["spawn"]! : 0u;
+            if (afterSpawnSeq != prevSpawnSeq)
+            {
+                if (prevSpawnSeq != 0u)
+                {
+                    try { SceneCodec.TryRespawnSceneInstance(world, instance, allowInitialSpawn: true); }
+                    catch (SceneError) { }
+                }
+                else
+                {
+                    SceneCodec.DespawnChildren(world, instance);
+                    if (prevSpawned is not null)
+                    {
+                        world.Insert(instance, SceneComponents.SpawnedScene.Init(
+                            ("scene", prevSceneHandle),
+                            ("spawn", 0u),
+                            ("overrideHash", priorOv?.ContentHash ?? 0u)));
+                    }
+                }
+            }
+            throw ex.ToInvalidParams();
+        }
+    }
 
     private static InspectionMethodDefinition SceneInstanceApplyToSourceMethod => InspectionMethodDefinition.DefineAsync(
         "scene.instance_apply_to_source",
@@ -2452,7 +2500,7 @@ public static class CoreInspectionMethods
                 };
             }
 
-            var (toApply, remaining) = SceneOverrides.SplitOverrides(priorOv, target, component, field: null);
+            var (toApply, remaining) = SceneOverrides.SplitOverrides(priorOv, target, component, field: null, world, instance);
             if (toApply.IsEmpty)
             {
                 return new JsonObject
@@ -2487,6 +2535,10 @@ public static class CoreInspectionMethods
 
             assets.Reload(info.Ref);
             await assets.SettledAsync(ctx.Connection.CancellationToken).ConfigureAwait(false);
+            var eventWriter = world.Registry.GetEntry(MessageDefinition.Kind, CoreMessages.AssetEvent.Id) is not null
+                ? new MessageWriter(world.Messages.Write, CoreMessages.AssetEvent)
+                : null;
+            assets.ApplyPending(eventWriter);
 
             if (remaining.IsEmpty)
                 world.Remove(instance, SceneComponents.SceneOverrides);

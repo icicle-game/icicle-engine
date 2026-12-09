@@ -1656,6 +1656,9 @@ public sealed partial class AssetStore : IDisposable
     internal string? GetRef(uint handle) =>
         TryGetSlotLockFree(handle)?.Ref;
 
+    internal string? GetKind(uint handle) =>
+        TryGetSlotLockFree(handle)?.Kind;
+
     /// <summary>Thread-safe access to encoded asset payload written for kinds supplying <see cref="AssetKindDefinition.Encode"/>.</summary>
     public byte[]? GetEncodedBytes(uint handle) =>
         handle != 0u && _encodedPages.TryGetValue(handle, out var bytes) ? bytes : null;
@@ -1688,11 +1691,20 @@ public sealed partial class AssetStore : IDisposable
     {
         lock (_gate)
         {
-            return _byHandle.TryGetValue(handle, out var slot) ? [.. slot.DependsOn] : [];
+            if (!_byHandle.TryGetValue(handle, out var slot)) return [];
+            if (slot.QueuedCommit is { Kind: PendingKind.Load, Deps: { Count: > 0 } queuedDeps } &&
+                slot.QueuedCommit.Generation == slot.Generation)
+            {
+                if (slot.DependsOn.Count == 0) return [.. queuedDeps];
+                var union = new HashSet<uint>(slot.DependsOn);
+                foreach (var dep in queuedDeps) union.Add(dep);
+                return [.. union];
+            }
+            return [.. slot.DependsOn];
         }
     }
 
-    /// <summary>Expands <paramref name="renewed"/> along the reverse <c>DependsOn</c> closure of <c>icicle.scene</c> assets.</summary>
+    /// <summary>Expands <paramref name="renewed"/> along the reverse Scene Variant <c>base</c> inheritance closure of <c>icicle.scene</c> assets.</summary>
     internal void ExpandSceneDependents(HashSet<uint> renewed)
     {
         if (renewed.Count == 0) return;
@@ -1705,16 +1717,40 @@ public sealed partial class AssetStore : IDisposable
                 foreach (var slot in _byHandle.Values)
                 {
                     if (!string.Equals(slot.Kind, SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal)) continue;
-                    if (renewed.Contains(slot.Handle) || slot.DependsOn.Count == 0) continue;
-                    foreach (var dep in slot.DependsOn)
-                    {
-                        if (!renewed.Contains(dep)) continue;
-                        renewed.Add(slot.Handle);
-                        added = true;
-                        break;
-                    }
+                    if (renewed.Contains(slot.Handle)) continue;
+                    var baseHandle = TryGetVariantBaseHandleLocked(slot);
+                    if (baseHandle == 0u || !renewed.Contains(baseHandle)) continue;
+                    renewed.Add(slot.Handle);
+                    added = true;
                 }
             }
+        }
+    }
+
+    private uint TryGetVariantBaseHandleLocked(AssetSlot slot)
+    {
+        if (slot.State != AssetState.Ready || slot.Data is null) return 0u;
+        string? baseRef = null;
+        if (slot.Data is JsonObject raw)
+        {
+            if (JsonSchemaValidator.TryGetString(raw["base"], out var b) && b.Length > 0) baseRef = b;
+        }
+        else if (slot.Data is SceneDocument doc && !string.IsNullOrEmpty(doc.Base))
+        {
+            baseRef = doc.Base;
+        }
+        if (baseRef is null) return 0u;
+        try
+        {
+            var canonical = CanonicalRef(baseRef);
+            var (kind, path) = AssetReference.Parse(canonical);
+            if (!string.Equals(kind, SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal)) return 0u;
+            var baseSlot = _byRef.GetValueOrDefault(canonical) ?? FindSlotByAlternateKeyLocked(kind, path);
+            return baseSlot?.Handle ?? 0u;
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return 0u;
         }
     }
 

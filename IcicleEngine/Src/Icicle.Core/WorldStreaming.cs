@@ -168,42 +168,34 @@ public static class WorldStreamingPlugin
     private static readonly uint CfgMaxDespawnMask = WorldStreamingResources.Config.Schema.GetField("maxDespawnEntitiesPerStep").Field.Mask![0];
     private static readonly int CfgEditModeOff = WorldStreamingResources.Config.Schema.GetField("editModeStream").WordOffset;
 
-    private static readonly int VolShapeOff = VolumeComponents.Volume.Schema.GetField("shape").WordOffset;
-    private static readonly int VolHeOff = VolumeComponents.Volume.Schema.GetField("halfExtents").WordOffset;
-    private static readonly uint[] VolHeMask = VolumeComponents.Volume.Schema.GetField("halfExtents").Field.Mask!;
-    private static readonly int VolRadiusOff = VolumeComponents.Volume.Schema.GetField("radius").WordOffset;
-    private static readonly uint VolRadiusMask = VolumeComponents.Volume.Schema.GetField("radius").Field.Mask![0];
-    private static readonly int VolHalfHeightOff = VolumeComponents.Volume.Schema.GetField("halfHeight").WordOffset;
-    private static readonly uint VolHalfHeightMask = VolumeComponents.Volume.Schema.GetField("halfHeight").Field.Mask![0];
-    private static readonly int VolPriorityOff = VolumeComponents.Volume.Schema.GetField("priority").WordOffset;
-    private static readonly int VolBlendOff = VolumeComponents.Volume.Schema.GetField("blendRadius").WordOffset;
-    private static readonly int VolWeightOff = VolumeComponents.Volume.Schema.GetField("weight").WordOffset;
-    private static readonly uint VolWeightMask = VolumeComponents.Volume.Schema.GetField("weight").Field.Mask![0];
-    private static readonly int VolChannelOff = VolumeComponents.Volume.Schema.GetField("channel").WordOffset;
-    private static readonly uint VolChannelMask = VolumeComponents.Volume.Schema.GetField("channel").Field.Mask![0];
-    private static readonly int VolFlagsOff = VolumeComponents.Volume.Schema.GetField("flags").WordOffset;
-    private static readonly uint VolFlagsMask = VolumeComponents.Volume.Schema.GetField("flags").Field.Mask![0];
-
     private static float ReadMaskedF32(ReadOnlySpan<uint> words, int off, uint mask) =>
         BitConverter.UInt32BitsToSingle(words[off] ^ mask);
 
-    private static VolumeData ReadVolumeData(ReadOnlySpan<uint> words, ReadOnlySpan<float> floats, int b)
+    private static void ReadEntityMatrixInto(World world, Entity entity, Span<float> dst)
     {
-        var shapeIdx = words[b + VolShapeOff];
-        var shape = shapeIdx < (uint)VolumeComponents.Shapes.Count ? VolumeComponents.Shapes[(int)shapeIdx] : "box";
-        return new VolumeData(
-            shape,
-            new Vector3(
-                ReadMaskedF32(words, b + VolHeOff, VolHeMask[0]),
-                ReadMaskedF32(words, b + VolHeOff + 1, VolHeMask[1]),
-                ReadMaskedF32(words, b + VolHeOff + 2, VolHeMask[2])),
-            ReadMaskedF32(words, b + VolRadiusOff, VolRadiusMask),
-            ReadMaskedF32(words, b + VolHalfHeightOff, VolHalfHeightMask),
-            unchecked((int)words[b + VolPriorityOff]),
-            floats[b + VolBlendOff],
-            ReadMaskedF32(words, b + VolWeightOff, VolWeightMask),
-            words[b + VolChannelOff] ^ VolChannelMask,
-            words[b + VolFlagsOff] ^ VolFlagsMask);
+        if (world.TryLocate(entity, out var arch, out var chunk, out var row) && arch.TransformSlot >= 0)
+        {
+            var tfCol = chunk.GetColumn(arch.TransformSlot);
+            if (arch.GlobalTransformSlot >= 0)
+            {
+                var gtCol = chunk.GetColumn(arch.GlobalTransformSlot);
+                VolumePlugin.ReadMatrixInto(
+                    gtCol.Floats, row * gtCol.StrideWords,
+                    tfCol.Words, tfCol.Floats, row * tfCol.StrideWords,
+                    dst);
+                return;
+            }
+            Span<float> zeroGt = stackalloc float[12];
+            VolumePlugin.ReadMatrixInto(
+                zeroGt, 0,
+                tfCol.Words, tfCol.Floats, row * tfCol.StrideWords,
+                dst);
+            return;
+        }
+        dst.Clear();
+        dst[0] = 1f;
+        dst[5] = 1f;
+        dst[10] = 1f;
     }
 
     private static (bool Enabled, uint MaxLoads, uint MaxSpawn, uint MaxDespawn, bool EditModeStream) ReadConfig(World world)
@@ -227,21 +219,40 @@ public static class WorldStreamingPlugin
     private static void GatherSources(World world, List<WorldStreamingRuntime.SourceSnapshot> dst)
     {
         dst.Clear();
+        Span<float> mat = stackalloc float[12];
+        Span<float> zeroGt = stackalloc float[12];
         foreach (var arch in world.Archetypes)
         {
             if (!arch.TryGetSlot(WorldStreamingComponents.StreamingSource, out var ssSlot)) continue;
+            var gtSlot = arch.GlobalTransformSlot;
+            var tfSlot = arch.TransformSlot;
             foreach (var chunk in arch.Chunks)
             {
                 var ssCol = chunk.GetColumn(ssSlot);
                 var words = ssCol.Words;
                 var stride = ssCol.StrideWords;
                 var entities = chunk.Entities;
+                var hasGt = gtSlot >= 0;
+                var hasTf = tfSlot >= 0;
+                var gtCol = hasGt ? chunk.GetColumn(gtSlot) : default;
+                var tfCol = hasTf ? chunk.GetColumn(tfSlot) : default;
                 for (var row = 0; row < chunk.Length; row++)
                 {
                     var b = row * stride;
                     if ((words[b + SourceEnabledOff] ^ SourceEnabledMask) == 0u) continue;
                     var e = entities[row];
-                    var mat = VolumeMath.MatrixOf(world, e);
+                    if (hasTf)
+                    {
+                        VolumePlugin.ReadMatrixInto(
+                            hasGt ? gtCol.Floats : zeroGt, hasGt ? row * gtCol.StrideWords : 0,
+                            tfCol.Words, tfCol.Floats, row * tfCol.StrideWords,
+                            mat);
+                    }
+                    else
+                    {
+                        mat.Clear();
+                        mat[0] = 1f; mat[5] = 1f; mat[10] = 1f;
+                    }
                     var weight = MathF.Max(0f, ReadMaskedF32(words, b + SourceWeightOff, SourceWeightMask));
                     var radiusScale = MathF.Max(0.01f, ReadMaskedF32(words, b + SourceRadiusScaleOff, SourceRadiusScaleMask));
                     var mask = words[b + SourceMaskOff] ^ SourceMaskDefault;
@@ -284,14 +295,13 @@ public static class WorldStreamingPlugin
         }
         if (hasBest)
         {
-            var mat = VolumeMath.MatrixOf(world, bestEntity);
+            ReadEntityMatrixInto(world, bestEntity, mat);
             dst.Add(new WorldStreamingRuntime.SourceSnapshot(bestEntity, new Vector3(mat[3], mat[7], mat[11]), 1f, 1f, 0xFFFF_FFFFu, true));
         }
     }
 
     private static double EvaluateMinDistance(
-        World world,
-        Entity subSceneEntity,
+        ReadOnlySpan<float> mat,
         in VolumeData vol,
         List<WorldStreamingRuntime.SourceSnapshot> sources)
     {
@@ -305,7 +315,6 @@ public static class WorldStreamingPlugin
             return double.PositiveInfinity;
         }
         if (sources.Count == 0) return double.PositiveInfinity;
-        var mat = VolumeMath.MatrixOf(world, subSceneEntity);
         var minDist = double.PositiveInfinity;
         for (var i = 0; i < sources.Count; i++)
         {
@@ -333,29 +342,15 @@ public static class WorldStreamingPlugin
         return list;
     }
 
-    private static void DespawnSubtreeLeafFirstImmediate(World world, SceneInstanceLedger ledger, Entity subSceneEntity)
+    private static void DespawnSubtreeLeafFirstImmediate(World world, Entity subSceneEntity)
     {
         var bfs = CollectSubtreeBfs(world, subSceneEntity);
         for (var i = bfs.Count - 1; i >= 0; i--)
         {
             var e = bfs[i];
             if (!world.Alive(e)) continue;
-            ledger.Remove(e);
             world.Despawn(e);
         }
-    }
-
-    private static int CountLiveChildrenSubtree(World world, Entity subSceneEntity)
-    {
-        var direct = world.Children(subSceneEntity);
-        if (direct.Count == 0) return 0;
-        var count = 0;
-        var bfs = CollectSubtreeBfs(world, subSceneEntity);
-        for (var i = 0; i < bfs.Count; i++)
-        {
-            if (world.Alive(bfs[i])) count++;
-        }
-        return count;
     }
 
     private static bool IsAncestorCycle(World world, WorldStreamingRuntime runtime, Entity subSceneEntity, uint candidateHandle) =>
@@ -438,6 +433,7 @@ public static class WorldStreamingPlugin
             ["world"] = SystemParam.World(),
             ["log"] = SystemParam.Log(),
             ["nodes"] = SystemParam.Query([QueryTerm.Read(CoreComponents.Transform), QueryTerm.Write(CoreComponents.GlobalTransform)]),
+            ["events"] = SystemParam.ReadMessages(CoreMessages.AssetEvent),
         },
         run: static ctx =>
         {
@@ -445,6 +441,20 @@ public static class WorldStreamingPlugin
             var assets = AssetStore.Of(world);
             var runtime = world.GetObjectResource<WorldStreamingRuntime>(WorldStreamingResources.Runtime);
             if (assets is null || runtime is null) return;
+
+            HashSet<uint>? renewed = null;
+            foreach (var ev in ctx.MessagesReader("events").Read())
+            {
+                var kind = ev["event"] as string;
+                if (kind is "loaded" or "reloaded")
+                {
+                    var handle = (uint)ev["asset"]!;
+                    if (string.Equals(assets.GetKind(handle), SceneComponents.SceneAssetKind.Id, StringComparison.Ordinal))
+                        (renewed ??= []).Add(handle);
+                }
+            }
+            if (renewed is not null)
+                assets.ExpandSceneDependents(renewed);
 
             var ledger = SceneInstanceLedger.For(world);
 
@@ -461,7 +471,6 @@ public static class WorldStreamingPlugin
                     if (!world.Alive(e))
                     {
                         stale.Add(e);
-                        ledger.RemoveByOwner(world, e);
                         var relHandle = tracked.DespawnJob?.ReleaseHandle ?? tracked.SceneHandle;
                         var relCascade = tracked.DespawnJob?.CascadeRelease ?? tracked.CascadeRelease;
                         if (relHandle != 0u && relCascade) releases.Add((e, relHandle, true));
@@ -469,7 +478,7 @@ public static class WorldStreamingPlugin
                     else if (!(world.TryLocate(e, out var arch, out _, out _) && arch.Has(WorldStreamingComponents.SubScene)))
                     {
                         stale.Add(e);
-                        DespawnSubtreeLeafFirstImmediate(world, ledger, e);
+                        DespawnSubtreeLeafFirstImmediate(world, e);
                         if (world.TryLocate(e, out var a2, out _, out _) && a2.Has(WorldStreamingComponents.SubSceneState))
                             world.Remove(e, WorldStreamingComponents.SubSceneState);
                         var relHandle = tracked.DespawnJob?.ReleaseHandle ?? tracked.SceneHandle;
@@ -510,6 +519,8 @@ public static class WorldStreamingPlugin
             candidates.Clear();
             var editGate = ctx.IsEditMode && !editModeStream;
 
+            Span<float> volMat = stackalloc float[12];
+            Span<float> zeroGt = stackalloc float[12];
             foreach (var arch in world.Archetypes)
             {
                 if (!arch.TryGetSlot(WorldStreamingComponents.SubScene, out var subSlot) ||
@@ -517,10 +528,16 @@ public static class WorldStreamingPlugin
                 {
                     continue;
                 }
+                var gtSlot = arch.GlobalTransformSlot;
+                var tfSlot = arch.TransformSlot;
+                var hasGt = gtSlot >= 0;
+                var hasTf = tfSlot >= 0;
                 foreach (var chunk in arch.Chunks)
                 {
                     var subCol = chunk.GetColumn(subSlot);
                     var volCol = chunk.GetColumn(volSlot);
+                    var gtCol = hasGt ? chunk.GetColumn(gtSlot) : default;
+                    var tfCol = hasTf ? chunk.GetColumn(tfSlot) : default;
                     var sWords = subCol.Words;
                     var sStride = subCol.StrideWords;
                     var vWords = volCol.Words;
@@ -540,8 +557,20 @@ public static class WorldStreamingPlugin
                         var pin = sWords[sb + SubScenePinOff] != 0u;
                         var cascadeRelease = (sWords[sb + SubSceneCascadeOff] ^ SubSceneCascadeMask) != 0u;
 
-                        var vol = ReadVolumeData(vWords, vFloats, row * vStride);
-                        var minDist = EvaluateMinDistance(world, e, in vol, sources);
+                        var vol = VolumePlugin.ReadVolumeData(vWords, vFloats, row * vStride);
+                        if (hasTf)
+                        {
+                            VolumePlugin.ReadMatrixInto(
+                                hasGt ? gtCol.Floats : zeroGt, hasGt ? row * gtCol.StrideWords : 0,
+                                tfCol.Words, tfCol.Floats, row * tfCol.StrideWords,
+                                volMat);
+                        }
+                        else
+                        {
+                            volMat.Clear();
+                            volMat[0] = 1f; volMat[5] = 1f; volMat[10] = 1f;
+                        }
+                        var minDist = EvaluateMinDistance(volMat, in vol, sources);
                         var effUnload = Math.Max((double)loadRadius, (double)unloadRadius);
 
                         bool wantsLoad;
@@ -579,20 +608,57 @@ public static class WorldStreamingPlugin
             if (candidates.Count == 0) return;
             if (candidates.Count > 1) candidates.Sort(CompareCandidates);
 
-            // 4. Budgeted Unload (leaf-first reverse BFS) + mid-unload re-entry cancel + sceneRef change handling.
+            // Propagate ancestor SubScene unloads downward so nested SubScenes never spawn/stay active under an unloading parent.
+            HashSet<Entity>? unloadingOwners = null;
             for (var i = 0; i < candidates.Count; i++)
             {
                 var c = candidates[i];
                 var t = c.Tracked;
-                var sceneChanged = t.SceneHandle != 0u &&
+                var sc = !string.IsNullOrEmpty(t.CanonicalSceneRef) &&
                     !string.Equals(t.CanonicalSceneRef, c.CanonicalSceneRef, StringComparison.Ordinal);
+                var sr = t.State is "loaded" or "spawning" && t.SceneHandle != 0u && renewed is not null && renewed.Contains(t.SceneHandle);
+                if (t.State == "unloading" ||
+                    ((t.State is "loaded" or "spawning" or "loading") && (c.WantsUnload || sc)) ||
+                    sr)
+                {
+                    (unloadingOwners ??= []).Add(c.Entity);
+                }
+            }
+            if (unloadingOwners is { Count: > 0 })
+            {
+                for (var i = 0; i < candidates.Count; i++)
+                {
+                    var c = candidates[i];
+                    var cur = ValueCodec.TryGetParent(world, c.Entity);
+                    while (cur.HasValue && world.Alive(cur.Value))
+                    {
+                        if (unloadingOwners.Contains(cur.Value))
+                        {
+                            candidates[i] = c with { WantsLoad = false, WantsUnload = true };
+                            c.Tracked.SpawnJob = null;
+                            break;
+                        }
+                        cur = ValueCodec.TryGetParent(world, cur.Value);
+                    }
+                }
+            }
+
+            // 4. Budgeted Unload (leaf-first reverse BFS) + mid-unload re-entry cancel + sceneRef change / hot-reload handling.
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                var c = candidates[i];
+                if (!world.Alive(c.Entity)) continue;
+                var t = c.Tracked;
+                var sceneChanged = !string.IsNullOrEmpty(t.CanonicalSceneRef) &&
+                    !string.Equals(t.CanonicalSceneRef, c.CanonicalSceneRef, StringComparison.Ordinal);
+                var sceneReloaded = t.SceneHandle != 0u && renewed is not null && renewed.Contains(t.SceneHandle);
 
                 // Cancel unload smoothly if source re-entered <= loadRadius for the same scene!
                 if (t.State == "unloading" && c.WantsLoad && !sceneChanged)
                 {
                     var keepHandle = t.DespawnJob?.ReleaseHandle ?? t.SceneHandle;
                     t.DespawnJob = null;
-                    DespawnSubtreeLeafFirstImmediate(world, ledger, c.Entity);
+                    DespawnSubtreeLeafFirstImmediate(world, c.Entity);
                     t.SpawnedEntities = 0u;
                     t.TotalEntities = 0u;
                     if (keepHandle != 0u && assets.GetState(new AssetHandle(keepHandle)) == AssetState.Ready)
@@ -603,17 +669,18 @@ public static class WorldStreamingPlugin
                     else
                     {
                         t.SceneHandle = 0u;
+                        t.CanonicalSceneRef = string.Empty;
                         t.VariantChainHandles = null;
                         t.State = "unloaded";
                     }
                     continue;
                 }
 
-                // Clear failed state when moving out of range or changing scene ref so retry is clean.
-                if (t.State == "failed" && (c.WantsUnload || sceneChanged || string.IsNullOrEmpty(c.CanonicalSceneRef)))
+                // Clear failed state when moving out of range, changing scene ref, or hot-reloading the failed scene so retry is clean.
+                if (t.State == "failed" && (c.WantsUnload || sceneChanged || sceneReloaded || string.IsNullOrEmpty(c.CanonicalSceneRef)))
                 {
                     var oldHandle = t.SceneHandle;
-                    var oldCascade = t.CascadeRelease;
+                    var oldCascade = (c.WantsUnload || sceneChanged || string.IsNullOrEmpty(c.CanonicalSceneRef)) && t.CascadeRelease;
                     t.State = "unloaded";
                     t.SceneHandle = 0u;
                     t.CanonicalSceneRef = string.Empty;
@@ -625,11 +692,14 @@ public static class WorldStreamingPlugin
                     continue;
                 }
 
-                if ((t.State is "loaded" or "spawning" or "loading") && (c.WantsUnload || sceneChanged))
+                var triggerUnload =
+                    ((t.State is "loaded" or "spawning" or "loading") && (c.WantsUnload || sceneChanged)) ||
+                    ((t.State is "loaded" or "spawning") && sceneReloaded);
+                if (triggerUnload)
                 {
                     t.SpawnJob = null;
                     var oldHandle = t.SceneHandle;
-                    var oldCascade = t.CascadeRelease;
+                    var oldCascade = (c.WantsUnload || sceneChanged) && t.CascadeRelease;
                     var bfs = CollectSubtreeBfs(world, c.Entity);
                     if (bfs.Count > 0)
                     {
@@ -655,6 +725,7 @@ public static class WorldStreamingPlugin
             for (var i = 0; i < candidates.Count && despawnBudget > 0; i++)
             {
                 var c = candidates[i];
+                if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
                 if (t.State != "unloading" || t.DespawnJob is not { } job) continue;
 
@@ -662,7 +733,6 @@ public static class WorldStreamingPlugin
                 {
                     var doomed = job.BfsEntities[job.RemainingIndex--];
                     if (!world.Alive(doomed)) continue;
-                    ledger.Remove(doomed);
                     world.Despawn(doomed);
                     despawnBudget--;
                 }
@@ -693,14 +763,28 @@ public static class WorldStreamingPlugin
                 }
                 else
                 {
-                    t.SpawnedEntities = (uint)CountLiveChildrenSubtree(world, c.Entity);
+                    t.SpawnedEntities = (uint)(job.RemainingIndex + 1);
                 }
+            }
+
+            // Reclaim tracked records & assets for any nested SubScenes despawned by an unloading ancestor in Phase 4.
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                var c = candidates[i];
+                if (world.Alive(c.Entity)) continue;
+                var t = c.Tracked;
+                if (!runtime.Tracked.Remove(c.Entity)) continue;
+                var relHandle = t.DespawnJob?.ReleaseHandle ?? t.SceneHandle;
+                var relCascade = t.DespawnJob?.CascadeRelease ?? t.CascadeRelease;
+                if (relHandle != 0u && relCascade)
+                    TrySafeCascadeRelease(world, assets, runtime, c.Entity, relHandle, true);
             }
 
             // 5. Promote ready loads (loading -> spawning) so freed load slots are immediately available for Phase 6.
             for (var i = 0; i < candidates.Count; i++)
             {
                 var c = candidates[i];
+                if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
                 if (t.State != "loading") continue;
                 var handle = t.SceneHandle;
@@ -722,6 +806,7 @@ public static class WorldStreamingPlugin
                 {
                     t.State = "unloaded";
                     t.SceneHandle = 0u;
+                    t.CanonicalSceneRef = string.Empty;
                     t.VariantChainHandles = null;
                     continue;
                 }
@@ -739,14 +824,8 @@ public static class WorldStreamingPlugin
                     t.VariantChainHandles = resolved.VariantChainHandles;
                     if (IsAncestorCycle(world, runtime, c.Entity, handle))
                         throw new SceneError("scene", $"Sub-Scene {c.Entity} cannot spawn {info.Ref}: it is inside an ancestor of the same Scene");
-                    if (resolved.VariantChainHandles is { Count: > 0 } chain)
-                    {
-                        foreach (var bh in chain)
-                        {
-                            if (IsAncestorCycle(world, runtime, c.Entity, bh))
-                                throw new SceneError("base", $"Sub-Scene {c.Entity} cannot spawn {info.Ref}: its Variant chain contains an ancestor Scene");
-                        }
-                    }
+                    if (SceneCodec.HasVariantAncestorCycle(world, c.Entity, handle, resolved.VariantChainHandles, runtime))
+                        throw new SceneError("base", $"Sub-Scene {c.Entity} cannot spawn {info.Ref}: its Variant chain contains an ancestor Scene");
 
                     var plan = SceneCodec.PrepareScenePlan(world, resolved.Document!, SceneLoadMode.Additive, under: c.Entity);
                     var rootOwner = c.Entity;
@@ -775,12 +854,13 @@ public static class WorldStreamingPlugin
             var inFlightLoads = 0u;
             for (var i = 0; i < candidates.Count; i++)
             {
-                if (candidates[i].Tracked.State == "loading") inFlightLoads++;
+                if (world.Alive(candidates[i].Entity) && candidates[i].Tracked.State == "loading") inFlightLoads++;
             }
 
             for (var i = 0; i < candidates.Count; i++)
             {
                 var c = candidates[i];
+                if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
                 if (t.State != "unloaded" || !c.WantsLoad || string.IsNullOrEmpty(c.CanonicalSceneRef))
                     continue;
@@ -838,15 +918,17 @@ public static class WorldStreamingPlugin
             var inits = runtime.InitsScratch;
             var anyTransformPlaced = false;
             var needRedraw = false;
+            Span<float> subMat = stackalloc float[12];
 
             for (var i = 0; i < candidates.Count; i++)
             {
                 var c = candidates[i];
+                if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
                 if (t.State != "spawning" || t.SpawnJob is not { } job) continue;
 
                 var plan = job.Plan;
-                float[]? subMat = null;
+                var hasSubMat = false;
 
                 try
                 {
@@ -876,22 +958,25 @@ public static class WorldStreamingPlugin
                         if (world.TryLocate(entity, out var entArch, out _, out _) &&
                             entArch.TransformSlot >= 0 && entArch.GlobalTransformSlot >= 0)
                         {
-                            ReadOnlySpan<float> parentMat;
                             if (ep.ParentIndex < 0)
                             {
-                                subMat ??= VolumeMath.MatrixOf(world, c.Entity);
-                                parentMat = subMat;
+                                if (!hasSubMat)
+                                {
+                                    ReadEntityMatrixInto(world, c.Entity, subMat);
+                                    hasSubMat = true;
+                                }
+                                TransformMath.PlaceSubtree(entity, nodesQuery, world, subMat);
                             }
                             else
                             {
                                 var pLoc = new RowLocation();
-                                parentMat = nodesQuery.Locate(parentEntity, ref pLoc) &&
+                                var parentMat = nodesQuery.Locate(parentEntity, ref pLoc) &&
                                     pLoc.Chunk is not null &&
                                     pLoc.Chunk.Archetype.GlobalTransformSlot >= 0
                                     ? pLoc.Chunk.GetColumn(pLoc.Chunk.Archetype.GlobalTransformSlot).Floats.Slice(pLoc.Row * 12, 12)
                                     : ReadOnlySpan<float>.Empty;
+                                TransformMath.PlaceSubtree(entity, nodesQuery, world, parentMat);
                             }
-                            TransformMath.PlaceSubtree(entity, nodesQuery, world, parentMat);
                             anyTransformPlaced = true;
                         }
 
@@ -932,7 +1017,7 @@ public static class WorldStreamingPlugin
                 catch (Exception ex)
                 {
                     t.SpawnJob = null;
-                    DespawnSubtreeLeafFirstImmediate(world, ledger, c.Entity);
+                    if (world.Alive(c.Entity)) DespawnSubtreeLeafFirstImmediate(world, c.Entity);
                     t.SpawnedEntities = 0u;
                     t.State = "failed";
                     t.Error = ex.Message;
@@ -947,6 +1032,7 @@ public static class WorldStreamingPlugin
             for (var i = 0; i < candidates.Count; i++)
             {
                 var c = candidates[i];
+                if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
                 if (t.State is "spawning" or "unloading" ||
                     (t.State == "loading" && t.SceneHandle != 0u && assets.GetState(new AssetHandle(t.SceneHandle)) == AssetState.Ready))

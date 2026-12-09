@@ -63,6 +63,25 @@ unloaded = 3
 loaded = 0
 
 [[steps]]
+frame = 2
+call = "render.residency"
+
+[steps.expect]
+geometry = { bytes = { used = { "$gte" = 1 } } }
+assets = [
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  { asset = "icicle.mesh:ws3p8q2v6n#mesh/Box", placement = "resident" },
+  { asset = "icicle.mesh:ws3p8q2v6n#mesh/Sphere", placement = "resident" },
+]
+
+[[steps]]
 frame = 40
 call = "scene.streaming_status"
 
@@ -94,6 +113,26 @@ ref = "icicle.material:ws4a1b2c8j"
 
 [steps.expect]
 state = "ready"
+
+[[steps]]
+frame = 40
+call = "render.residency"
+
+[steps.expect]
+geometry = { bytes = { used = { "$gte" = 1 } } }
+assets = [
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  { asset = "icicle.material:ws4a1b2c8j", placement = "resident" },
+  {},
+  { asset = "icicle.mesh:ws3p8q2v6n#mesh/Box", placement = "resident" },
+  { asset = "icicle.mesh:ws3p8q2v6n#mesh/Sphere", placement = "resident" },
+]
 
 [[steps]]
 frame = 40
@@ -150,6 +189,26 @@ state = "released"
 
 [[steps]]
 frame = 125
+call = "render.residency"
+
+[steps.expect]
+geometry = { bytes = { used = { "$gte" = 1 } } }
+assets = [
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  { asset = "icicle.material:ws4a1b2c9k", placement = "resident" },
+  {},
+  { asset = "icicle.mesh:ws3p8q2v6n#mesh/Box", placement = "resident" },
+  { asset = "icicle.mesh:ws3p8q2v6n#mesh/Sphere", placement = "resident" },
+]
+
+[[steps]]
+frame = 125
 call = "scene.streaming_status"
 
 [steps.params]
@@ -198,6 +257,27 @@ subScenes = [
 
 [[steps]]
 frame = 212
+call = "render.residency"
+
+[steps.expect]
+geometry = { bytes = { used = { "$gte" = 1 } } }
+assets = [
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  { asset = "icicle.material:ws4a1b2c9k", placement = "resident" },
+  { asset = "icicle.material:ws4a1b2d0m", placement = "resident" },
+  {},
+  { asset = "icicle.mesh:ws3p8q2v6n#mesh/Box", placement = "resident" },
+  { asset = "icicle.mesh:ws3p8q2v6n#mesh/Sphere", placement = "resident" },
+]
+
+[[steps]]
+frame = 212
 call = "scene.streaming_pin"
 
 [steps.params]
@@ -228,6 +308,26 @@ ref = "icicle.material:ws4a1b2c9k"
 
 [steps.expect]
 state = "released"
+
+[[steps]]
+frame = 220
+call = "render.residency"
+
+[steps.expect]
+geometry = { bytes = { used = { "$gte" = 1 } } }
+assets = [
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  {},
+  { asset = "icicle.material:ws4a1b2d0m", placement = "resident" },
+  {},
+  { asset = "icicle.mesh:ws3p8q2v6n#mesh/Box", placement = "resident" },
+  { asset = "icicle.mesh:ws3p8q2v6n#mesh/Sphere", placement = "resident" },
+]
 
 [[steps]]
 frame = 220

@@ -397,6 +397,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
     private uint _lastRoot;  // index + 1 (0 = empty)
 
     private readonly Dictionary<string, List<Entity>> _sceneIdIndex = new(StringComparer.Ordinal);
+    internal SceneInstanceLedger? _sceneLedger;
     private bool _disposed;
 
     public World(IRegistry registry, WorldOptions? options = null)
@@ -954,6 +955,7 @@ public sealed unsafe class World : IHierarchy, IDisposable
             var oldSid = chunk.GetObjectsBySlot(sidSlot)?[row] as string;
             UpdateSceneId(entity, oldSid, null);
         }
+        _sceneLedger?.Remove(entity);
         Unplace(archetype, loc.ChunkIndex, row);
         AliveEntityCount--;
         Revision++;
