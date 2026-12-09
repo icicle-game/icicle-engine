@@ -341,13 +341,13 @@ public sealed class GpuSession : IDisposable
             {
                 foreach (var b in liveBuffers)
                 {
-                    try { b.Destroy(); b.Dispose(); }
-                    catch (Exception ex) { (errors ??= []).Add(ex); }
+                    try { b.Destroy(); } catch (Exception ex) { (errors ??= []).Add(ex); }
+                    try { b.Dispose(); } catch (Exception ex) { (errors ??= []).Add(ex); }
                 }
                 foreach (var t in liveTextures)
                 {
-                    try { t.Destroy(); t.Dispose(); }
-                    catch (Exception ex) { (errors ??= []).Add(ex); }
+                    try { t.Destroy(); } catch (Exception ex) { (errors ??= []).Add(ex); }
+                    try { t.Dispose(); } catch (Exception ex) { (errors ??= []).Add(ex); }
                 }
             }
             else

@@ -228,14 +228,17 @@ public sealed class AssetDocument<T>
                         SendAsync(async () =>
                         {
                             current = await PutAsync(force ? null : current, (JsonObject)targetJson.DeepClone(), targetDoc);
-                            then?.Invoke();
+                            if (then is not null)
+                            {
+                                try { then(); }
+                                catch (Exception ex) { EditorAsync.ReportIfUnexpected("asset_doc.applied", ex); }
+                            }
                         });
 
                     var encodedNext = (JsonObject)_options.Encode(next).DeepClone();
                     group.Record(UndoWrite.FromAction(new UndoFileAction(
                         undo: force => Step(beforeDoc, beforeJson, force, options?.Undone),
                         redo: force => Step(next, encodedNext, force, options?.Redone))));
-                    options?.Applied?.Invoke();
                 }
                 catch (Exception ex)
                 {
@@ -244,6 +247,12 @@ public sealed class AssetDocument<T>
                     _stale = true;
                     await ReloadAsync();
                     throw;
+                }
+
+                if (options?.Applied is { } applied)
+                {
+                    try { applied(); }
+                    catch (Exception ex) { EditorAsync.ReportIfUnexpected("asset_doc.applied", ex); }
                 }
             });
             return true;

@@ -211,6 +211,8 @@ internal sealed class FakeGpuBuffer(FakeGpuDevice device, GpuBufferDescriptor de
     public GpuBufferMapState MapState { get; private set; } =
         desc.MappedAtCreation ? GpuBufferMapState.Mapped : GpuBufferMapState.Unmapped;
     public bool Destroyed { get; private set; }
+    public bool Disposed { get; private set; }
+    public bool ThrowOnDestroy { get; set; }
 
     public Task MapAsync(GpuMapMode mode, ulong offset = 0, ulong? size = null)
     {
@@ -230,8 +232,18 @@ internal sealed class FakeGpuBuffer(FakeGpuDevice device, GpuBufferDescriptor de
         Data.AsMemory((int)offset, (int)(size ?? (Size - offset)));
 
     public void Unmap() => MapState = GpuBufferMapState.Unmapped;
-    public void Destroy() { Destroyed = true; MapState = GpuBufferMapState.Unmapped; }
-    public void Dispose() => Destroy();
+    public void Destroy()
+    {
+        Destroyed = true;
+        MapState = GpuBufferMapState.Unmapped;
+        if (ThrowOnDestroy) throw new InvalidOperationException("buffer destroy failed");
+    }
+    public void Dispose()
+    {
+        Disposed = true;
+        Destroyed = true;
+        MapState = GpuBufferMapState.Unmapped;
+    }
 }
 
 internal sealed class FakeGpuTexture(GpuTextureDescriptor desc) : IGpuTexture
@@ -247,6 +259,8 @@ internal sealed class FakeGpuTexture(GpuTextureDescriptor desc) : IGpuTexture
     public GpuTextureFormat Format { get; } = desc.Format;
     public GpuTextureUsage Usage { get; } = desc.Usage;
     public bool Destroyed { get; private set; }
+    public bool Disposed { get; private set; }
+    public bool ThrowOnDestroy { get; set; }
     public List<GpuTextureViewDescriptor?> CreatedViews { get; } = [];
 
     public IGpuTextureView CreateView(GpuTextureViewDescriptor? descriptor = null)
@@ -255,8 +269,16 @@ internal sealed class FakeGpuTexture(GpuTextureDescriptor desc) : IGpuTexture
         return new FakeSimpleResource(descriptor?.Label ?? string.Empty);
     }
 
-    public void Destroy() => Destroyed = true;
-    public void Dispose() => Destroy();
+    public void Destroy()
+    {
+        Destroyed = true;
+        if (ThrowOnDestroy) throw new InvalidOperationException("texture destroy failed");
+    }
+    public void Dispose()
+    {
+        Disposed = true;
+        Destroyed = true;
+    }
 }
 
 internal sealed class FakeSimpleResource(string label) :

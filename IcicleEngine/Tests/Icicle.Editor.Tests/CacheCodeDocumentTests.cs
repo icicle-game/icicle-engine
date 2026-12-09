@@ -357,6 +357,96 @@ public sealed class CacheCodeDocumentTests
         Assert.Equal(5, disk["a"]!.GetValue<int>());
     }
 
+    [Fact]
+    public async Task AssetDocumentCommitIsolatesThrowingAppliedAndUndoCallbacksAfterSave()
+    {
+        var disk = new JsonObject { ["a"] = 1, ["b"] = 2 };
+        var generation = 1;
+        var reloadCalls = 0;
+        var toasts = new List<EditorToast>();
+        var sel = new SelectionModel();
+        var main = new AppSession(new AppSessionOptions(
+            Id: "main",
+            Connect: _ => FakeTransport((method, p) => method switch
+            {
+                "asset.load" => Task.FromResult<JsonNode?>(null),
+                "asset.info" => Task.FromResult<JsonNode?>(new JsonObject
+                {
+                    ["ref"] = "icicle.material:mat/steel.material",
+                    ["pending"] = false,
+                    ["generation"] = generation,
+                }),
+                "asset.read" => Task.FromResult<JsonNode?>(new JsonObject { ["json"] = disk.DeepClone() }),
+                "asset.write" => Task.FromResult<JsonNode?>(WriteDisk(p)),
+                "asset.reload" => Task.FromResult<JsonNode?>(CountReload()),
+                _ => Task.FromResult<JsonNode?>(null),
+            }),
+            Selection: sel,
+            Now: () => 0.0));
+
+        JsonNode? CountReload()
+        {
+            reloadCalls++;
+            return null;
+        }
+
+        JsonNode WriteDisk(JsonObject p)
+        {
+            disk = (JsonObject)p["json"]!.DeepClone();
+            generation++;
+            return new JsonObject
+            {
+                ["reloaded"] = new JsonArray((JsonNode)new JsonObject
+                {
+                    ["ref"] = "icicle.material:mat/steel.material",
+                    ["generation"] = generation,
+                }),
+            };
+        }
+
+        var docs = new AssetDocuments<int>(new AssetDocumentsOptions<int>(
+            Main: main,
+            Kind: "icicle.material",
+            Extension: ".material",
+            Decode: (_, json) => Task.FromResult(json?["a"]?.GetValue<int>() ?? 0),
+            NameOf: Paths.BaseName,
+            Encode: v => new JsonObject { ["a"] = v, ["b"] = 2 },
+            Toast: t => toasts.Add(t),
+            Rebuild: () => { }));
+
+        var doc = docs.At("mat/steel.material");
+        await doc.RefreshAsync();
+        Assert.Equal(1, doc.Doc);
+
+        var undo = new UndoStack(_ => Task.FromResult<IReadOnlyList<JsonObject>>([]), sel);
+        var committed = false;
+        await undo.GroupAsync(_ => "Edit Material", async g =>
+        {
+            committed = await doc.CommitAsync(7, g, new CommitOptions(
+                Applied: () => throw new InvalidOperationException("ui applied hook threw"),
+                Undone: () => throw new InvalidOperationException("ui undone hook threw"),
+                Redone: () => throw new InvalidOperationException("ui redone hook threw")));
+        });
+
+        Assert.True(committed);
+        Assert.Equal(7, disk["a"]!.GetValue<int>());
+        Assert.Equal(7, doc.Doc);
+        Assert.Equal(AssetDocumentState.Saved, doc.State);
+        Assert.Empty(toasts);
+        Assert.Equal(0, reloadCalls);
+
+        // Undo and Redo also complete on disk without failing when their post-commit UI callbacks throw.
+        _ = await undo.UndoAsync();
+        Assert.Equal(1, disk["a"]!.GetValue<int>());
+        Assert.Equal(1, doc.Doc);
+        Assert.Equal(0, reloadCalls);
+
+        _ = await undo.RedoAsync();
+        Assert.Equal(7, disk["a"]!.GetValue<int>());
+        Assert.Equal(7, doc.Doc);
+        Assert.Equal(0, reloadCalls);
+    }
+
     private static JsonArray HierarchyEntities(ulong[] values)
     {
         var arr = new JsonArray();

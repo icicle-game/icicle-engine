@@ -959,11 +959,10 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var feedbackPages = _geometry.UsedPages;
         var primaryCapacity = frame.PrimaryCapacity > 0 ? frame.PrimaryCapacity : frame.TotalCapacity;
         var maxClusters = Math.Max(64, primaryCapacity);
-        var chunkClusters = (int)Math.Min(int.MaxValue, (long)Math.Max(0, primaryCapacity) + Math.Max(0, frame.ExtraCullClusters));
         var work = GetWorkBuffer(
             graph,
             frame.ViewId,
-            Math.Max(64, _instances.Length + (Math.Max(maxClusters, chunkClusters) + ChunkSize - 1) / ChunkSize),
+            ComputeWorkChunkBudget(_instances.Length, primaryCapacity, frame.ExtraCullClusters),
             maxClusters,
             feedbackPages == 0 ? 0 : Math.Max(64, feedbackPages));
 
@@ -1295,6 +1294,14 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
             (ulong)entry.LastFeedbackBase * 4UL,
             (ulong)entry.LastFeedbackCount * 4UL).ConfigureAwait(false);
         return MemoryMarshal.Cast<byte, uint>(bytes).ToArray();
+    }
+
+    internal static int ComputeWorkChunkBudget(int instanceCount, int primaryCapacity, int extraCullClusters)
+    {
+        long maxClusters = Math.Max(64, primaryCapacity);
+        long chunkClusters = Math.Max(maxClusters, (long)Math.Max(0, primaryCapacity) + Math.Max(0, extraCullClusters));
+        long chunks = Math.Max(0, instanceCount) + (chunkClusters + ChunkSize - 1L) / ChunkSize;
+        return (int)Math.Clamp(chunks, 64L, int.MaxValue);
     }
 
     public Task ReadyAsync() => Task.WhenAll(_hzbBuilder.ReadyAsync(), _session.Pipelines.ReadyAsync());

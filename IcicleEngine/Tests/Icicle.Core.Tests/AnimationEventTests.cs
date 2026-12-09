@@ -580,4 +580,55 @@ public sealed class AnimationEventTests
         app.Step(0.5);
         Assert.Empty(DrainEvents(app.World, ref cursor));
     }
+
+    [Fact]
+    public async Task NonFiniteCurrentTimeResetsToZeroWithoutSpuriousEvents()
+    {
+        var targetId = AnimationCodec.TargetId("Part");
+        var clip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
+            Duration: 1f,
+            Events:
+            [
+                new AnimationEventData(0.25f, "hit"),
+                new AnimationEventData(0.75f, "step"),
+            ]);
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/loop.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(clip)),
+        });
+
+        await using var app = CreateApp(mem);
+        await app.StartAsync();
+        var h = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/loop.anim");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationPlayer.Init());
+
+        long cursor = 0;
+        foreach (var mode in new[] { "loop", "once" })
+        {
+            foreach (var badTime in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
+            {
+                AnimationCodec.Play(app.World, root, h, slot: 0, mode: mode, speed: 1f, weight: 1f);
+                var rec = app.World.Get(root, AnimationComponents.AnimationPlayer)!;
+                var times = AnimationCodec.ToFloatArray(rec["time"]!);
+                times[0] = badTime;
+                app.World.Insert(root, AnimationComponents.AnimationPlayer.Init(
+                    ("clip", rec["clip"]),
+                    ("time", times.Select(static v => (object)v).ToArray()),
+                    ("speed", rec["speed"]),
+                    ("weight", rec["weight"]),
+                    ("mode", rec["mode"])));
+
+                app.Step(1.0 / 60.0);
+                Assert.Empty(DrainEvents(app.World, ref cursor));
+                var nextTime = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["time"]!)[0];
+                Assert.Equal(0f, nextTime);
+            }
+        }
+    }
 }

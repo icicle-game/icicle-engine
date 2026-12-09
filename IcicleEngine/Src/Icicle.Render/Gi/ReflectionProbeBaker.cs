@@ -432,7 +432,8 @@ public sealed class ReflectionProbeRuntimeStore : IDisposable
         if (!_gpuSlots.Remove(env, out var slot)) return;
         _freeKeyIndices.Push(slot.KeyIndex);
         _attachedPages!.Remove(slot.Entry);
-        _attachedTextures?.Place(slot.Key, _attachedPages.White);
+        if (_attachedPages.TryGetWhite(out var white) && white is not null)
+            _attachedTextures?.Place(slot.Key, white);
     }
 
     private void ReleaseUnusedSlotsLocked(HashSet<BakedEnvMap>? needed)

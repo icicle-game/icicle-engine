@@ -2094,7 +2094,7 @@ public static class AnimationPlugin
         out bool justFinished)
     {
         justFinished = false;
-        if (!float.IsFinite(speed) || !float.IsFinite(dt))
+        if (!float.IsFinite(speed) || !float.IsFinite(dt) || !float.IsFinite(curT))
             return float.IsFinite(curT) ? curT : 0f;
         var dur = clip.Duration;
         var rawNext = curT + speed * dt;
