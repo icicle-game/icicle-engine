@@ -1121,31 +1121,28 @@ public sealed class HdriAndReflectionProbeGpuTests
     {
         using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
 
-        // 1. DdgiBinding cache disposes views, layout, sampler, and dummy group on Device.Lost.
+        // 1. DdgiBinding cache disposes views, layout, sampler, and dummy group synchronously when GpuSession disposes.
         using (var rawSession = await GpuSession.CreateAsync(gpu))
         {
             var dev = new LoseableDevice(rawSession.Device);
-            using var session = GpuSession.CreateBorrowed(dev);
-
             var viewsBefore = dev.ActiveViews;
             var layoutsBefore = dev.ActiveLayouts;
             var samplersBefore = dev.ActiveSamplers;
 
-            _ = DdgiBinding.GetResources(session);
-            Assert.Equal(viewsBefore + 3, dev.ActiveViews);
-            Assert.Equal(layoutsBefore + 1, dev.ActiveLayouts);
-            Assert.Equal(samplersBefore + 1, dev.ActiveSamplers);
-
-            dev.TriggerLost();
-            for (var i = 0; i < 40 && dev.ActiveViews > viewsBefore; i++)
-                await Task.Delay(10);
+            using (var session = GpuSession.CreateBorrowed(dev))
+            {
+                _ = DdgiBinding.GetResources(session);
+                Assert.Equal(viewsBefore + 3, dev.ActiveViews);
+                Assert.Equal(layoutsBefore + 1, dev.ActiveLayouts);
+                Assert.Equal(samplersBefore + 1, dev.ActiveSamplers);
+            }
 
             Assert.Equal(viewsBefore, dev.ActiveViews);
             Assert.Equal(layoutsBefore, dev.ActiveLayouts);
             Assert.Equal(samplersBefore, dev.ActiveSamplers);
         }
 
-        // 2. SkyFeature HDRI cache disposes its cached Group0Layout & PipeLayout on Device.Lost.
+        // 2. SkyFeature HDRI cache disposes its cached Group0Layout & PipeLayout when Renderer tears down the lost session.
         using var host = new LoseableGpuHost(gpu);
         var app = App.Create(new AppOptions(
             Plugins: [RenderPlugins.Default],
@@ -1169,11 +1166,12 @@ public sealed class HdriAndReflectionProbeGpuTests
             var layoutsBeforeLoss = dev.ActiveLayouts;
             var pipeLayoutsBeforeLoss = dev.ActivePipelineLayouts;
             dev.TriggerLost();
-            for (var i = 0; i < 40 && dev.ActivePipelineLayouts >= pipeLayoutsBeforeLoss; i++)
-                await Task.Delay(10);
+            app.Step(1.0 / 60.0);
+            await CallRpcAsync(app, "render.ready");
+            app.Step(1.0 / 60.0);
 
-            Assert.True(dev.ActiveLayouts < layoutsBeforeLoss, "Expected SkyFeature/DdgiBinding cached bind group layouts to be disposed on Device.Lost.");
-            Assert.True(dev.ActivePipelineLayouts < pipeLayoutsBeforeLoss, "Expected SkyFeature cached HDRI pipeline layout to be disposed on Device.Lost.");
+            Assert.True(dev.ActiveLayouts < layoutsBeforeLoss, "Expected SkyFeature/DdgiBinding cached bind group layouts to be disposed on device-loss session teardown.");
+            Assert.True(dev.ActivePipelineLayouts < pipeLayoutsBeforeLoss, "Expected SkyFeature cached HDRI pipeline layout to be disposed on device-loss session teardown.");
         }
         finally
         {

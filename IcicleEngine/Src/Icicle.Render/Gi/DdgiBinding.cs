@@ -292,7 +292,7 @@ public static class DdgiBinding
             DummyDistView = dummyDistView,
             DummyVolumeView = dummyVolumeView,
         };
-        _ = session.Device.Lost.ContinueWith(_ => DisposeForSession(session), TaskScheduler.Default);
+        session.OnDispose(() => DisposeForSession(session));
         return res;
     }
 

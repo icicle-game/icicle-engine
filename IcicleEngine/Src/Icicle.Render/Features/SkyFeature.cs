@@ -214,7 +214,7 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
                             ],
                         },
                     }));
-            _ = session.Device.Lost.ContinueWith(_ => DisposeForPages(p), TaskScheduler.Default);
+            session.OnDispose(() => DisposeForPages(p));
             return new HdriSkyResources(group0Layout, pipeLayout, pipeline);
         });
 

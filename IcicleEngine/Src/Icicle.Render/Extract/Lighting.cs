@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using Icicle.Core;
 using Icicle.Core.Protocol;
-using Icicle.Render.Features;
 using Icicle.Render.Gi;
 
 namespace Icicle.Render.Extract;
@@ -1335,26 +1334,11 @@ public static class LightingPlugin
                 LightingComponents.ExtractFromWorld(ctx.World));
             var renderer = ctx.World.GetObjectResource<Renderer>(Renderer.Resource);
             if (renderer is not null)
-            {
-                await renderer.OnSession(r =>
-                {
-                    if (store.AttachedSession is { } prevSession && !ReferenceEquals(prevSession, r.Session))
-                        DdgiBinding.DisposeForSession(prevSession);
-                    if (store.AttachedPages is { } prevPages && !ReferenceEquals(prevPages, r.Pages))
-                        SkyFeature.DisposeForPages(prevPages);
-                    store.AttachSession(r.Session, r.Pages, r.Textures);
-                }).ConfigureAwait(false);
-            }
+                await renderer.OnSession(r => store.AttachSession(r.Session, r.Pages, r.Textures)).ConfigureAwait(false);
         },
         dispose: static (ctx, _) =>
         {
-            var store = ctx.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource);
-            if (store is not null)
-            {
-                if (store.AttachedSession is { } s) DdgiBinding.DisposeForSession(s);
-                if (store.AttachedPages is { } p) SkyFeature.DisposeForPages(p);
-                store.Dispose();
-            }
+            ctx.World.GetObjectResource<ReflectionProbeRuntimeStore>(ReflectionProbeRuntimeStore.Resource)?.Dispose();
             return ValueTask.CompletedTask;
         });
 }
