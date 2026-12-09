@@ -403,4 +403,66 @@ public sealed class AnimationEventTests
         Assert.Equal(1, combined.Count(n => n == "zero"));
         Assert.Equal(1, combined.Count(n => n == "full"));
     }
+
+    [Fact]
+    public async Task ZeroDurationOnceClipFiresZeroTimeEventAndFinishedExactlyOnce()
+    {
+        var targetId = AnimationCodec.TargetId("Part");
+        var clip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f], [1f, 2f, 3f])],
+            Duration: 0f,
+            Events: [new AnimationEventData(0f, "pose.snap", "instant", 1f)]);
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/snap.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(clip)),
+        });
+
+        await using var app = CreateApp(mem);
+        await app.StartAsync();
+        var h = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/snap.anim");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationPlayer.Init());
+        var part = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", root)),
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationTarget.Init(("id", targetId)));
+
+        AnimationCodec.Play(app.World, root, h, slot: 0, mode: "once", speed: 1f, weight: 1f);
+
+        long evCursor = 0;
+        long finCursor = 0;
+
+        // Step 1: fires both the t=0 event AND AnimationFinished exactly once.
+        app.Step(1.0 / 60.0);
+        var evs1 = DrainEvents(app.World, ref evCursor);
+        var (fFirst1, fEnd1) = app.World.Messages.Live(AnimationComponents.AnimationFinished);
+        var fin1 = app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst1, finCursor), fEnd1).ToList();
+        finCursor = fEnd1;
+
+        Assert.Single(evs1);
+        Assert.Equal("pose.snap", (string)evs1[0]["name"]!);
+        Assert.Single(fin1);
+        Assert.Equal(root, (Entity)fin1[0]["player"]!);
+        Assert.Equal(0u, (uint)fin1[0]["slot"]!);
+
+        // Target pose still samples cleanly at t=0.
+        var pos = AnimationCodec.ToFloatArray(app.World.Get(part, CoreComponents.Transform)!["translation"]!);
+        Assert.Equal(1f, pos[0], 4);
+        Assert.Equal(2f, pos[1], 4);
+        Assert.Equal(3f, pos[2], 4);
+
+        // Step 2: fires NEITHER event NOR AnimationFinished again.
+        app.Step(1.0 / 60.0);
+        var evs2 = DrainEvents(app.World, ref evCursor);
+        var (fFirst2, fEnd2) = app.World.Messages.Live(AnimationComponents.AnimationFinished);
+        var fin2 = app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst2, finCursor), fEnd2).ToList();
+        finCursor = fEnd2;
+
+        Assert.Empty(evs2);
+        Assert.Empty(fin2);
+    }
 }

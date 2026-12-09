@@ -1704,4 +1704,202 @@ public sealed class AnimationGraphTests
         Assert.Equal(1, msgs.Count(m => (Entity)m["player"]! == e1 && (string)m["name"]! == "step"));
         Assert.Equal(1, msgs.Count(m => (Entity)m["player"]! == e2 && (string)m["name"]! == "step"));
     }
+
+    [Fact]
+    public async Task TransitionBetweenStatesSharingClipBlendsSpeedLinearly()
+    {
+        var targetId = AnimationCodec.TargetId("Part");
+        var clip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
+            Duration: 1f);
+
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "slow"
+
+            [[parameters]]
+            name = "fast"
+            type = "bool"
+            default = false
+
+            [[states]]
+            name = "slow"
+            clip = "anims/move.anim"
+            speed = 1.0
+            mode = "loop"
+
+            [[states]]
+            name = "fast"
+            clip = "anims/move.anim"
+            speed = 2.0
+            mode = "loop"
+
+            [[transitions]]
+            from = "slow"
+            to = "fast"
+            duration = 1.0
+            conditions = [
+              { param = "fast", op = "eq", value = true },
+            ]
+            """;
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/move.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(clip)),
+            ["anims/g.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem);
+        await app.StartAsync();
+        var gh = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/g.animgraph");
+        await app.Assets.SettledAsync();
+
+        var ent = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", gh)));
+
+        app.Step(0.01);
+        Assert.Equal(1.0f, AnimationCodec.ToFloatArray(app.World.Get(ent, AnimationComponents.AnimationPlayer)!["speed"]!)[0], 3);
+
+        // Trigger 1.0s transition slow(1.0) -> fast(2.0).
+        var ctrl = app.World.Get(ent, AnimationComponents.AnimationController)!;
+        ctrl["param0"] = 1f;
+        app.World.Insert(ent, AnimationComponents.AnimationController, ctrl);
+
+        app.Step(0.25);
+        Assert.Equal(1.25f, AnimationCodec.ToFloatArray(app.World.Get(ent, AnimationComponents.AnimationPlayer)!["speed"]!)[0], 3);
+
+        app.Step(0.25);
+        Assert.Equal(1.50f, AnimationCodec.ToFloatArray(app.World.Get(ent, AnimationComponents.AnimationPlayer)!["speed"]!)[0], 3);
+
+        app.Step(0.25);
+        Assert.Equal(1.75f, AnimationCodec.ToFloatArray(app.World.Get(ent, AnimationComponents.AnimationPlayer)!["speed"]!)[0], 3);
+
+        app.Step(0.30);
+        Assert.Equal(2.00f, AnimationCodec.ToFloatArray(app.World.Get(ent, AnimationComponents.AnimationPlayer)!["speed"]!)[0], 3);
+    }
+
+    [Fact]
+    public async Task NanWeightsInOverlayWeightParamAndPlayerSlotKeepBoneTransformsFinite()
+    {
+        var targetId = AnimationCodec.TargetId("Arm");
+        var baseClip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
+            Duration: 1f);
+        var overlayClip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 2f, 0f, 0f, 4f, 0f])],
+            Duration: 1f);
+
+        var graphToml = """
+            format = "icicle.animationGraph@1"
+            defaultState = "idle"
+
+            [[parameters]]
+            name = "upperWeight"
+            type = "float"
+            default = 0.5
+
+            [[states]]
+            name = "idle"
+            clip = "anims/base.anim"
+
+            [[layers]]
+            name = "upper"
+            weightParam = "upperWeight"
+            blendMode = "override"
+            defaultState = "wave"
+
+            [[layers.states]]
+            name = "wave"
+            clip = "anims/overlay.anim"
+            """;
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/base.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(baseClip)),
+            ["anims/overlay.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(overlayClip)),
+            ["anims/g.animgraph"] = Encoding.UTF8.GetBytes(graphToml),
+        });
+
+        await using var app = CreateApp(AppMode.Play, mem);
+        await app.StartAsync();
+        var gh = app.Assets.Load($"{AnimationGraphCodec.KindId}:anims/g.animgraph");
+        var baseHandle = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/base.anim");
+        await app.Assets.SettledAsync();
+
+        // Case 1: Graph overlay layer weightParam = NaN.
+        var root1 = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationController.Init(("graph", gh)));
+        var arm1 = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", root1)),
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationTarget.Init(("id", targetId)));
+
+        var ctrl1 = app.World.Get(root1, AnimationComponents.AnimationController)!;
+        ctrl1["param0"] = float.NaN;
+        app.World.Insert(root1, AnimationComponents.AnimationController, ctrl1);
+
+        // Case 2: Direct AnimationPlayer slot weight = NaN alongside a valid slot.
+        var root2 = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationPlayer.Init(
+                new AnimationPlayerData(baseHandle, baseHandle, 0u, 0u,
+                    new(0.5f, 0.5f, 0f, 0f),
+                    new(1f, 1f, 1f, 1f),
+                    new(float.NaN, 1f, 0f, 0f),
+                    default, 0u, 0u, 0u, 0u)));
+        var arm2 = app.World.Spawn(
+            CoreComponents.ChildOf.Init(("parent", root2)),
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationTarget.Init(("id", targetId)));
+
+        app.Step(0.1);
+
+        foreach (var arm in new[] { arm1, arm2 })
+        {
+            var tr = app.World.Get(arm, CoreComponents.Transform)!;
+            foreach (var v in AnimationCodec.ToFloatArray(tr["translation"]!))
+                Assert.True(float.IsFinite(v), $"Non-finite translation {v}");
+            foreach (var v in AnimationCodec.ToFloatArray(tr["rotation"]!))
+                Assert.True(float.IsFinite(v), $"Non-finite rotation {v}");
+            foreach (var v in AnimationCodec.ToFloatArray(tr["scale"]!))
+                Assert.True(float.IsFinite(v), $"Non-finite scale {v}");
+        }
+    }
+
+    [Fact]
+    public void AnimationClipMaskedChannelCacheDoesNotPinCollectedMasks()
+    {
+        var armId = AnimationCodec.TargetId("Arm");
+        var legId = AnimationCodec.TargetId("Leg");
+        var clipData = new AnimationClipData(
+        [
+            new AnimationChannelData(armId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f]),
+            new AnimationChannelData(legId, "translation", [0f, 1f], [0f, 0f, 0f, 2f, 0f, 0f]),
+        ],
+            Duration: 1f,
+            TargetPaths: new Dictionary<uint, string> { [armId] = "Spine/Arm", [legId] = "Pelvis/Leg" });
+
+        var assembled = App.Assemble([TransformPlugin.Instance, AnimationPlugin.Instance]);
+        var clip = AnimationCodec.DecodeBinary(AnimationCodec.EncodeBinary(clipData), assembled.Registry, "mask.anim");
+
+        var weak = PopulateTemporaryMask(clip, armId, legId);
+        for (var i = 0; i < 4 && weak.IsAlive; i++)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            GC.WaitForPendingFinalizers();
+        }
+        Assert.False(weak.IsAlive);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference PopulateTemporaryMask(AnimationClip clip, uint armId, uint legId)
+    {
+        var tempMask = new AnimationGraphMask(new AnimationGraphMaskData(["Spine/**"]));
+        var resolved = clip.GetResolvedChannels(CoreComponents.Transform, tempMask);
+        Assert.True(resolved.ContainsKey(armId));
+        Assert.False(resolved.ContainsKey(legId));
+        return new WeakReference(tempMask);
+    }
 }

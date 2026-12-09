@@ -163,6 +163,10 @@ public static class IkRuntime
 
     private static readonly int TxRotOff = CoreComponents.Transform.Schema.GetField("rotation").WordOffset;
     private static readonly uint TxRotWMask = CoreComponents.Transform.Schema.GetField("rotation").Field.Mask![3];
+    private static readonly int TxScaleOff = CoreComponents.Transform.Schema.GetField("scale").WordOffset;
+    private static readonly uint TxScaleXMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask![0];
+    private static readonly uint TxScaleYMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask![1];
+    private static readonly uint TxScaleZMask = CoreComponents.Transform.Schema.GetField("scale").Field.Mask![2];
     private static readonly int GtMatrixOff = CoreComponents.GlobalTransform.Schema.GetField("matrix").WordOffset;
     private static readonly int ChildOfParentOff = CoreComponents.ChildOf.Schema.GetField("parent").WordOffset;
 
@@ -324,12 +328,20 @@ public static class IkRuntime
 
         var parentEnt = ParentOf(joint, parents, ref pLoc);
         var hasParent = parentEnt.HasValue && TryCopyGlobalMatrix(globals, parentEnt.Value, ref gLoc, parentMat);
-        var localOpt = TransformMath.TransformUnder(rotMat, hasParent ? parentMat : ReadOnlySpan<float>.Empty);
-        if (!localOpt.HasValue) return;
-
-        var targetRot = localOpt.Value.Rotation;
         var tWords = tCol.Words;
-        var rotBase = nLoc.Row * tCol.StrideWords + TxRotOff;
+        var rowBase = nLoc.Row * tCol.StrideWords;
+        var scaleBase = rowBase + TxScaleOff;
+        var scaleX = BitConverter.UInt32BitsToSingle(tWords[scaleBase] ^ TxScaleXMask);
+        var scaleY = BitConverter.UInt32BitsToSingle(tWords[scaleBase + 1] ^ TxScaleYMask);
+        var scaleZ = BitConverter.UInt32BitsToSingle(tWords[scaleBase + 2] ^ TxScaleZMask);
+        if (!TryDecomposeLocalRotationWithScaleSigns(
+                rotMat,
+                hasParent ? parentMat : ReadOnlySpan<float>.Empty,
+                scaleX, scaleY, scaleZ,
+                out var targetRot))
+            return;
+
+        var rotBase = rowBase + TxRotOff;
         if (weight < 1f)
         {
             origRotSpan[0] = BitConverter.UInt32BitsToSingle(tWords[rotBase]);
@@ -355,6 +367,124 @@ public static class IkRuntime
         }
 
         TransformMath.PlaceSubtree(joint, nodes, hierarchy, hasParent ? parentMat : ReadOnlySpan<float>.Empty);
+    }
+
+    private static bool TryDecomposeLocalRotationWithScaleSigns(
+        ReadOnlySpan<float> world,
+        ReadOnlySpan<float> parent,
+        float scaleX,
+        float scaleY,
+        float scaleZ,
+        out Vector4 rotation)
+    {
+        double m00 = world[0], m01 = world[1], m02 = world[2];
+        double m10 = world[4], m11 = world[5], m12 = world[6];
+        double m20 = world[8], m21 = world[9], m22 = world[10];
+
+        if (!parent.IsEmpty)
+        {
+            double a = parent[0], b = parent[1], c = parent[2];
+            double e = parent[4], f = parent[5], g = parent[6];
+            double h = parent[8], i = parent[9], j = parent[10];
+            var dp = a * (f * j - g * i) - b * (e * j - g * h) + c * (e * i - f * h);
+            if (!(Math.Abs(dp) >= 1e-12))
+            {
+                rotation = default;
+                return false;
+            }
+
+            double inv00 = (f * j - g * i) / dp, inv01 = (c * i - b * j) / dp, inv02 = (b * g - c * f) / dp;
+            double inv10 = (g * h - e * j) / dp, inv11 = (a * j - c * h) / dp, inv12 = (c * e - a * g) / dp;
+            double inv20 = (e * i - f * h) / dp, inv21 = (b * h - a * i) / dp, inv22 = (a * f - b * e) / dp;
+
+            double l00 = inv00 * m00 + inv01 * m10 + inv02 * m20;
+            double l01 = inv00 * m01 + inv01 * m11 + inv02 * m21;
+            double l02 = inv00 * m02 + inv01 * m12 + inv02 * m22;
+            double l10 = inv10 * m00 + inv11 * m10 + inv12 * m20;
+            double l11 = inv10 * m01 + inv11 * m11 + inv12 * m21;
+            double l12 = inv10 * m02 + inv11 * m12 + inv12 * m22;
+            double l20 = inv20 * m00 + inv21 * m10 + inv22 * m20;
+            double l21 = inv20 * m01 + inv21 * m11 + inv22 * m21;
+            double l22 = inv20 * m02 + inv21 * m12 + inv22 * m22;
+            m00 = l00; m01 = l01; m02 = l02;
+            m10 = l10; m11 = l11; m12 = l12;
+            m20 = l20; m21 = l21; m22 = l22;
+        }
+
+        var d = m00 * (m11 * m22 - m12 * m21) - m01 * (m10 * m22 - m12 * m20) + m02 * (m10 * m21 - m11 * m20);
+        if (!(Math.Abs(d) >= 1e-12))
+        {
+            rotation = default;
+            return false;
+        }
+
+        var lenX = Math.Sqrt(m00 * m00 + m10 * m10 + m20 * m20);
+        var lenY = Math.Sqrt(m01 * m01 + m11 * m11 + m21 * m21);
+        var lenZ = Math.Sqrt(m02 * m02 + m12 * m12 + m22 * m22);
+        if (!(lenX >= 1e-12 && lenY >= 1e-12 && lenZ >= 1e-12))
+        {
+            rotation = default;
+            return false;
+        }
+
+        // Preserve existing local scale signs because ApplyWorldDeltaRotation leaves Transform.scale untouched.
+        var sgnX = scaleX < 0f ? -1.0 : 1.0;
+        var sgnY = scaleY < 0f ? -1.0 : 1.0;
+        var sgnZ = scaleZ < 0f ? -1.0 : 1.0;
+        if (d * sgnX * sgnY * sgnZ < 0.0) sgnX = -sgnX;
+
+        var sx = lenX * sgnX;
+        var sy = lenY * sgnY;
+        var sz = lenZ * sgnZ;
+
+        double r00 = m00 / sx, r10 = m10 / sx, r20 = m20 / sx;
+        double r01 = m01 / sy, r11 = m11 / sy, r21 = m21 / sy;
+        double r02 = m02 / sz, r12 = m12 / sz, r22 = m22 / sz;
+
+        double qx, qy, qz, qw;
+        var trace = r00 + r11 + r22;
+        if (trace > 0.0)
+        {
+            var s = Math.Sqrt(trace + 1.0) * 2.0;
+            qx = (r21 - r12) / s;
+            qy = (r02 - r20) / s;
+            qz = (r10 - r01) / s;
+            qw = s * 0.25;
+        }
+        else if (r00 > r11 && r00 > r22)
+        {
+            var s = Math.Sqrt(1.0 + r00 - r11 - r22) * 2.0;
+            qx = s * 0.25;
+            qy = (r01 + r10) / s;
+            qz = (r02 + r20) / s;
+            qw = (r21 - r12) / s;
+        }
+        else if (r11 > r22)
+        {
+            var s = Math.Sqrt(1.0 + r11 - r00 - r22) * 2.0;
+            qx = (r01 + r10) / s;
+            qy = s * 0.25;
+            qz = (r12 + r21) / s;
+            qw = (r02 - r20) / s;
+        }
+        else
+        {
+            var s = Math.Sqrt(1.0 + r22 - r00 - r11) * 2.0;
+            qx = (r02 + r20) / s;
+            qy = (r12 + r21) / s;
+            qz = s * 0.25;
+            qw = (r10 - r01) / s;
+        }
+
+        var norm = Math.Sqrt(qx * qx + qy * qy + qz * qz + qw * qw) * (qw < 0.0 ? -1.0 : 1.0);
+        if (!(Math.Abs(norm) >= 1e-12))
+        {
+            rotation = default;
+            return false;
+        }
+
+        rotation = new Vector4((float)(qx / norm), (float)(qy / norm), (float)(qz / norm), (float)(qw / norm));
+        return true;
     }
 
     internal static SystemDefinition CreateTwoBoneIkSystem() => SystemDefinition.Define(

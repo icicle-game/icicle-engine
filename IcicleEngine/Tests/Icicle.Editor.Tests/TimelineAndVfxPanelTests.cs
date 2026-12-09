@@ -1331,7 +1331,7 @@ public sealed class TimelineAndVfxPanelTests
         new Profiler.ProfilerPanel(new Profiler.ProfilerOptions(() => main, () => false, () => { })).Register(registry);
         new TimelinePanel(new TimelineOptions(main, assets, game, () => selection.Current, () => false, () => null, _ => { }, () => { }, () => { })).Register(registry);
         new VfxGraphPanel(new VfxGraphOptions(main, assets, fields, menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
-        new AnimGraphPanel(new AnimGraphOptions(main, assets, fields, menus, () => null, (_, _) => { }, _ => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
+        new AnimGraphPanel(new AnimGraphOptions(main, assets, fields, menus, () => null, (_, _) => { }, _ => { }, () => { }, () => 0.0)).Register(registry);
 
         var registered = registry.List().Select(static c => c.Id).OrderBy(static id => id, StringComparer.Ordinal).ToArray();
         Assert.Equal(44, registered.Length);

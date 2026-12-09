@@ -368,7 +368,7 @@ public sealed class InspectorPanel : IEditorPanel
             if (sel.IsEmpty)
             {
                 var resObj = await app.CallAsync("world.get_resources", new JsonObject()) as JsonObject;
-                if (since == _writes)
+                if (since == _writes && ReferenceEquals(app, _options.World()))
                 {
                     _resources = ParseValueMap(resObj?["resources"]);
                     _overrides = new Dictionary<string, InstanceOverrideInfo>(StringComparer.Ordinal);
@@ -389,22 +389,29 @@ public sealed class InspectorPanel : IEditorPanel
                         return (Id: id, Values: new Dictionary<string, JsonNode?>(StringComparer.Ordinal), Ok: false);
                     }
                 }));
-                if (since == _writes)
+                if (since == _writes && ReferenceEquals(app, _options.World()))
                 {
                     var map = new Dictionary<string, Dictionary<string, JsonNode?>>(StringComparer.Ordinal);
                     foreach (var (id, vals, ok) in reads)
                     {
                         if (ok) map[id] = vals;
                     }
-                    _data = map;
-                    _overrides = await FetchOverridesAsync(app, sel, map);
+                    var nextOverrides = await FetchOverridesAsync(app, sel, map);
+                    if (since == _writes && ReferenceEquals(app, _options.World()))
+                    {
+                        _data = map;
+                        _overrides = nextOverrides;
+                    }
                 }
             }
 
-            _cachedSchemaSource = schemaObj;
-            _componentSchemas = nextComps;
-            _resourceSchemas = nextRes;
-            if (since == _writes) _shownIds = ids;
+            if (ReferenceEquals(app, _options.World()))
+            {
+                _cachedSchemaSource = schemaObj;
+                _componentSchemas = nextComps;
+                _resourceSchemas = nextRes;
+            }
+            if (since == _writes && ReferenceEquals(app, _options.World())) _shownIds = ids;
             else _stale = true;
         }
         catch (Exception ex)
@@ -414,7 +421,8 @@ public sealed class InspectorPanel : IEditorPanel
         }
         finally
         {
-            _seenIndex = app.LastIndex;
+            if (ReferenceEquals(app, _options.World()))
+                _seenIndex = app.LastIndex;
             _reading = false;
             Invalidate();
         }
@@ -858,16 +866,24 @@ public sealed class InspectorPanel : IEditorPanel
                 var comp = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["component"], out var c) && c.Length > 0
                     ? c
                     : null;
+                var derived = EditableDerivedChildrenOf(sel);
+                var targets = comp is not null ? derived : (derived.Count > 0 ? derived : InstanceRootsOf(sel));
                 _writes++;
-                foreach (var entityId in sel.Ids)
+                try
                 {
-                    var req = new JsonObject { ["entity"] = entityId };
-                    if (comp is not null) req["component"] = comp;
-                    await ctx.CallAsync(ctx.World, "scene.instance_revert_override", req);
+                    foreach (var entityId in targets)
+                    {
+                        var req = new JsonObject { ["entity"] = entityId };
+                        if (comp is not null) req["component"] = comp;
+                        await ctx.CallAsync(ctx.World, "scene.instance_revert_override", req);
+                    }
+                    ctx.Status(static m => m.Get(I18nKeys.InspectorRevertedOverride));
                 }
-                ctx.Status(static m => m.Get(I18nKeys.InspectorRevertedOverride));
-                _stale = true;
-                Invalidate();
+                finally
+                {
+                    _stale = true;
+                    Invalidate();
+                }
                 return null;
             })
         {
@@ -884,16 +900,22 @@ public sealed class InspectorPanel : IEditorPanel
             {
                 var roots = InstanceRootsOf(Target());
                 _writes++;
-                foreach (var rootId in roots)
+                try
                 {
-                    await ctx.CallAsync(ctx.World, "scene.instance_revert_override", new JsonObject
+                    foreach (var rootId in roots)
                     {
-                        ["entity"] = rootId,
-                    });
+                        await ctx.CallAsync(ctx.World, "scene.instance_revert_override", new JsonObject
+                        {
+                            ["entity"] = rootId,
+                        });
+                    }
+                    ctx.Status(static m => m.Get(I18nKeys.InspectorRevertedAllOverrides));
                 }
-                ctx.Status(static m => m.Get(I18nKeys.InspectorRevertedAllOverrides));
-                _stale = true;
-                Invalidate();
+                finally
+                {
+                    _stale = true;
+                    Invalidate();
+                }
                 return null;
             })
         {
@@ -910,31 +932,27 @@ public sealed class InspectorPanel : IEditorPanel
                 var comp = args is JsonObject obj && JsonNodeHelpers.TryGetString(obj["component"], out var c) && c.Length > 0
                     ? c
                     : null;
+                var targets = comp is not null ? EditableDerivedChildrenOf(sel) : InstanceRootsOf(sel);
+                var appliedAny = false;
                 _writes++;
-                if (comp is not null)
+                try
                 {
-                    foreach (var entityId in sel.Ids)
+                    foreach (var targetId in targets)
                     {
-                        await ctx.CallAsync(ctx.World, "scene.instance_apply_to_source", new JsonObject
-                        {
-                            ["entity"] = entityId,
-                            ["component"] = comp,
-                        });
+                        var req = new JsonObject { ["entity"] = targetId };
+                        if (comp is not null) req["component"] = comp;
+                        await ctx.CallAsync(ctx.World, "scene.instance_apply_to_source", req);
+                        appliedAny = true;
                     }
+                    ctx.Status(static m => m.Get(I18nKeys.InspectorAppliedToSource));
                 }
-                else
+                finally
                 {
-                    foreach (var rootId in InstanceRootsOf(sel))
-                    {
-                        await ctx.CallAsync(ctx.World, "scene.instance_apply_to_source", new JsonObject
-                        {
-                            ["entity"] = rootId,
-                        });
-                    }
+                    if (appliedAny)
+                        _options.Main.Undo.Clear();
+                    _stale = true;
+                    Invalidate();
                 }
-                ctx.Status(static m => m.Get(I18nKeys.InspectorAppliedToSource));
-                _stale = true;
-                Invalidate();
                 return null;
             })
         {
@@ -1036,6 +1054,21 @@ public sealed class InspectorPanel : IEditorPanel
                 roots.Add(rootId);
         }
         return roots;
+    }
+
+    private List<string> EditableDerivedChildrenOf(Selection<string> sel)
+    {
+        var idx = _options.World().LastIndex;
+        var targets = new List<string>();
+        if (idx is null) return targets;
+        foreach (var id in sel.Ids)
+        {
+            if (idx.EntityOf(id) is not { } e) continue;
+            var root = idx.Promoted(e);
+            if (root != e && IsEditableSceneInstanceRoot(idx, root) && DerivedRelativePath(idx, e) is not null)
+                targets.Add(id);
+        }
+        return targets;
     }
 
     private async Task<Dictionary<string, InstanceOverrideInfo>> FetchOverridesAsync(
@@ -2260,13 +2293,16 @@ public sealed class InspectorPanel : IEditorPanel
     private UiNode BuildAssetView(BuildContext ctx, string path)
     {
         IReadOnlyList<UiNode> children;
+        var kind = _options.Assets.KindOf(path);
+        var isTexture = AssetId.EndsIn(path, ".png") || string.Equals(kind, "icicle.texture", StringComparison.Ordinal);
+        var isEnvMap = AssetId.EndsIn(path, ".hdr") || AssetId.EndsIn(path, ".exr") || string.Equals(kind, "icicle.envMap", StringComparison.Ordinal);
         if (MaterialFiles.IsMaterialFile(path))
         {
             children = BuildMaterialBody(ctx, path);
         }
-        else if (AssetId.EndsIn(path, ".png") || string.Equals(_options.Assets.KindOf(path), "icicle.texture", StringComparison.Ordinal))
+        else if (isTexture || isEnvMap)
         {
-            var thumb = _thumbnails.Get($"icicle.texture:{path}");
+            var thumb = _thumbnails.Get($"{(isEnvMap ? "icicle.envMap" : "icicle.texture")}:{path}");
             var list = new List<UiNode>(2);
             if (thumb is not null)
             {

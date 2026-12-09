@@ -498,14 +498,11 @@ public static class EditorPlugin
                 Menus: _menus,
                 Surface: () => _ui,
                 Run: (id, source) => _pump.TrackOnPump(_registry.RunAsync(id, null, source, interactive: true), $"cmd:{id}"),
-                Status: SetStatus,
                 Toast: AddToast,
                 Rebuild: rebuildAnimGraph,
                 Now: Now,
                 Store: projectAnimGraph,
                 PickAssetAsync: (ctx, kind, current, anchor) => _assets.PickAsync(ctx, kind, current, anchor ?? string.Empty),
-                RefFromTextAsync: _assets.RefFromAsync,
-                AssetMenuEntries: (_, reference) => AssetReferenceMenu.Entries(_assets.ShownDetailed(reference), reference),
                 Selection: () => _selection.Current,
                 Playing: () => _play.State != PlayState.Stopped,
                 Game: _game,
@@ -1546,6 +1543,7 @@ public static class EditorPlugin
             await Task.WhenAll(
                 _viewport.CancelGrabAsync(),
                 _inspector.CancelGesturesAsync(),
+                _animGraph.CancelGesturesAsync(),
                 _main.Undo.CancelAsync(),
                 _game.Undo.CancelAsync()).ConfigureAwait(false);
         }

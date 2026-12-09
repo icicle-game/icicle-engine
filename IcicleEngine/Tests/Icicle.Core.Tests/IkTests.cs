@@ -360,4 +360,141 @@ public sealed class IkTests
         foreach (var e in new[] { r1, m1, e1, fRoot, fMid, fEnd })
             AssertFiniteTransform(w, e);
     }
+
+    [Theory]
+    [InlineData(1f, -1f, 1f)]
+    [InlineData(1f, 1f, -1f)]
+    [InlineData(-1f, -1f, -1f)]
+    public async Task IkPreservesNegativeLocalScaleSignsWithoutFlippingUnderZeroDeltaAndRealReach(
+        float sx, float sy, float sz)
+    {
+        static Quaternion ReadLocalRot(World w, Entity e)
+        {
+            var r = (float[])w.Get(e, CoreComponents.Transform)!["rotation"]!;
+            return new Quaternion(r[0], r[1], r[2], r[3]);
+        }
+
+        // (a) Zero delta: chain is already bent in +Z plane with end at target -> 0° local rotation change!
+        {
+            await using var app = CreateApp();
+            await app.StartAsync();
+            var w = app.World;
+
+            var rig = w.Spawn(CoreComponents.Transform.Init(
+                ("translation", Vec3(0.5f, 1.0f, -0.2f)),
+                ("rotation", AxisAngle(Vector3.UnitY, 0.35f))));
+            var root = w.Spawn(
+                CoreComponents.ChildOf.Init(("parent", rig)),
+                CoreComponents.Transform.Init(
+                    ("rotation", AxisAngle(Vector3.UnitX, 0.25f)),
+                    ("scale", Vec3(sx, sy, sz))));
+            var mid = w.Spawn(
+                CoreComponents.ChildOf.Init(("parent", root)),
+                CoreComponents.Transform.Init(
+                    ("translation", Vec3(0f, 1.0f, 0.3f)),
+                    ("scale", Vec3(sx, sy, sz))));
+            var end = w.Spawn(
+                CoreComponents.ChildOf.Init(("parent", mid)),
+                CoreComponents.Transform.Init(
+                    ("translation", Vec3(0f, 0.8f, -0.3f))));
+
+            // Step once before spawning IK so GlobalTransforms reflect initial pose.
+            app.Step(1.0 / 60.0);
+            var origRootRot = ReadLocalRot(w, root);
+            var origMidRot = ReadLocalRot(w, mid);
+            var origMidPos = WorldPos(w, mid);
+            var origEndPos = WorldPos(w, end);
+
+            // Pole through origMidPos, target at origEndPos => worldDeltaQ == Identity!
+            w.Spawn(AnimationComponents.TwoBoneIk.Init(
+                ("rootJoint", root),
+                ("midJoint", mid),
+                ("endJoint", end),
+                ("targetPos", Vec3(origEndPos.X, origEndPos.Y, origEndPos.Z)),
+                ("polePos", Vec3(origMidPos.X, origMidPos.Y, origMidPos.Z)),
+                ("weight", 1f),
+                ("enabled", true)));
+
+            app.Step(1.0 / 60.0);
+
+            var afterRootRot = ReadLocalRot(w, root);
+            var afterMidRot = ReadLocalRot(w, mid);
+            Assert.True(MathF.Abs(Quaternion.Dot(origRootRot, afterRootRot)) > 0.9999f,
+                $"Root local rotation flipped under scale ({sx},{sy},{sz}): {origRootRot} -> {afterRootRot}");
+            Assert.True(MathF.Abs(Quaternion.Dot(origMidRot, afterMidRot)) > 0.9999f,
+                $"Mid local rotation flipped under scale ({sx},{sy},{sz}): {origMidRot} -> {afterMidRot}");
+            Assert.True(Vector3.Distance(WorldPos(w, end), origEndPos) < 1e-3f);
+            Assert.True(Vector3.Distance(WorldPos(w, mid), origMidPos) < 1e-3f);
+        }
+
+        // (b) Real TwoBoneIk target reach under negative local scale!
+        {
+            await using var app = CreateApp();
+            await app.StartAsync();
+            var w = app.World;
+
+            var rig = w.Spawn(CoreComponents.Transform.Init(
+                ("translation", Vec3(1f, 0.5f, 0f)),
+                ("rotation", AxisAngle(Vector3.UnitY, 0.3f))));
+            var root = w.Spawn(
+                CoreComponents.ChildOf.Init(("parent", rig)),
+                CoreComponents.Transform.Init(("scale", Vec3(sx, sy, sz))));
+            var mid = w.Spawn(
+                CoreComponents.ChildOf.Init(("parent", root)),
+                CoreComponents.Transform.Init(("translation", Vec3(0f, 1.0f, 0f)), ("scale", Vec3(sx, sy, sz))));
+            var end = w.Spawn(
+                CoreComponents.ChildOf.Init(("parent", mid)),
+                CoreComponents.Transform.Init(("translation", Vec3(0f, 0.8f, 0f))));
+
+            var target = new Vector3(1.6f, 1.2f, 0.5f);
+            w.Spawn(AnimationComponents.TwoBoneIk.Init(
+                ("rootJoint", root),
+                ("midJoint", mid),
+                ("endJoint", end),
+                ("targetPos", Vec3(target.X, target.Y, target.Z)),
+                ("polePos", Vec3(1f, 1.0f, 3.0f)),
+                ("weight", 1f),
+                ("enabled", true)));
+
+            app.Step(1.0 / 60.0);
+
+            var pEnd = WorldPos(w, end);
+            Assert.True(Vector3.Distance(pEnd, target) < 1e-3f,
+                $"TwoBoneIk missed under scale ({sx},{sy},{sz}): end={pEnd}, target={target}");
+        }
+
+        // (c) Real FabrikIk target reach under negative local scale!
+        {
+            await using var app = CreateApp();
+            await app.StartAsync();
+            var w = app.World;
+
+            var j0 = w.Spawn(CoreComponents.Transform.Init(("scale", Vec3(sx, sy, sz))));
+            var j1 = w.Spawn(
+                CoreComponents.ChildOf.Init(("parent", j0)),
+                CoreComponents.Transform.Init(("translation", Vec3(0f, 0.7f, 0f)), ("scale", Vec3(sx, sy, sz))));
+            var j2 = w.Spawn(
+                CoreComponents.ChildOf.Init(("parent", j1)),
+                CoreComponents.Transform.Init(("translation", Vec3(0f, 0.7f, 0f)), ("scale", Vec3(sx, sy, sz))));
+            var j3 = w.Spawn(
+                CoreComponents.ChildOf.Init(("parent", j2)),
+                CoreComponents.Transform.Init(("translation", Vec3(0f, 0.7f, 0f))));
+
+            var target = new Vector3(0.9f, 1.1f, 0.4f);
+            w.Spawn(AnimationComponents.FabrikIk.Init(
+                ("endJoint", j3),
+                ("chainLength", 3u),
+                ("targetPos", Vec3(target.X, target.Y, target.Z)),
+                ("iterations", 16u),
+                ("tolerance", 1e-4f),
+                ("weight", 1f),
+                ("enabled", true)));
+
+            app.Step(1.0 / 60.0);
+
+            var pEnd = WorldPos(w, j3);
+            Assert.True(Vector3.Distance(pEnd, target) < 1e-2f,
+                $"FabrikIk missed under scale ({sx},{sy},{sz}): end={pEnd}, target={target}");
+        }
+    }
 }
