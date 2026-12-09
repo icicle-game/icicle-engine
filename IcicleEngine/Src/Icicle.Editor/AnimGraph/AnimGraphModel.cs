@@ -1193,9 +1193,14 @@ public static class AnimGraphModel
     {
         if (type == AnimationParameterType.Trigger)
             return new AnimationConditionData(paramName, AnimationConditionOp.Set, 1f);
-        var normalizedOp = op == AnimationConditionOp.Set
-            ? (type == AnimationParameterType.Bool ? AnimationConditionOp.Eq : AnimationConditionOp.Gt)
-            : op;
+        if (type == AnimationParameterType.Bool)
+        {
+            var boolOp = op is AnimationConditionOp.Eq or AnimationConditionOp.Neq
+                ? op
+                : AnimationConditionOp.Eq;
+            return new AnimationConditionData(paramName, boolOp, NormalizeParamValue(type, value));
+        }
+        var normalizedOp = op == AnimationConditionOp.Set ? AnimationConditionOp.Gt : op;
         return new AnimationConditionData(paramName, normalizedOp, NormalizeParamValue(type, value));
     }
 

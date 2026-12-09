@@ -164,12 +164,10 @@ public sealed class AnimGraphPanel : IEditorPanel
             var effects = planCommit is not null
                 ? planCommit(assetPath, next.From, next.Value, beforeGraph, graph)
                 : default;
-            var commitOpts = effects.Undone is not null || effects.Redone is not null
-                ? new CommitOptions(Undone: effects.Undone, Redone: effects.Redone)
+            var commitOpts = effects.Applied is not null || effects.Undone is not null || effects.Redone is not null
+                ? new CommitOptions(Applied: effects.Applied, Undone: effects.Undone, Redone: effects.Redone)
                 : null;
             await document.CommitAsync(graph, group, commitOpts);
-            if (document.State != AssetDocumentState.Failed && ReferenceEquals(document.File, graph))
-                effects.Applied?.Invoke();
         }
         public Task RevertAsync() => previewDocument ? document.RevertAsync() : Task.CompletedTask;
     }
@@ -242,6 +240,7 @@ public sealed class AnimGraphPanel : IEditorPanel
     private TargetState _target = new NoTarget();
     private string _followed = string.Empty;
     private int _resolving;
+    private int _storeGeneration;
     private GestureState? _gesture;
     private DesignTokens? _tokens;
     private EditorCommandRegistry? _registry;
@@ -373,7 +372,8 @@ public sealed class AnimGraphPanel : IEditorPanel
     public async Task OpenedAsync()
     {
         EditorAsync.Track(_gestures.CancelAsync(), "animgraph.cancel_gestures");
-        var gen = ++_resolving;
+        var storeGen = ++_storeGeneration;
+        _resolving++;
         _followed = string.Empty;
         _target = new NoTarget();
         _open = null;
@@ -398,7 +398,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                 text = null;
             }
         }
-        if (gen != _resolving) return;
+        if (storeGen != _storeGeneration) return;
         _store = AnimGraphModel.ParseStore(text);
         Bump();
     }
@@ -819,6 +819,15 @@ public sealed class AnimGraphPanel : IEditorPanel
         await _options.Main.Undo.GroupAsync(label, async group =>
         {
             await doc.CommitAsync(next, group, new CommitOptions(
+                Applied: () =>
+                {
+                    if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                    {
+                        afterApply?.Invoke();
+                        ClampUiSelection(doc.File ?? next);
+                    }
+                    Bump();
+                },
                 Undone: () =>
                 {
                     if (!string.Equals(_open?.Path, assetPath, StringComparison.Ordinal)) return;
@@ -832,13 +841,6 @@ public sealed class AnimGraphPanel : IEditorPanel
                     ClampUiSelection(next);
                 }));
         });
-        if (doc.State == AssetDocumentState.Failed || !ReferenceEquals(doc.File, next)) return;
-        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
-        {
-            afterApply?.Invoke();
-            ClampUiSelection(next);
-        }
-        Bump();
     }
 
     private void ShowLayerPlaces(string assetPath, string layerKey, Dictionary<string, AnimVec2> places)
@@ -2475,15 +2477,16 @@ public sealed class AnimGraphPanel : IEditorPanel
     private static IReadOnlyList<string> MaskListOf(AnimationGraphLayerData layer, bool isInclude) =>
         isInclude ? (layer.Mask?.Include ?? []) : (layer.Mask?.Exclude ?? []);
 
-    private AnimationGraphData? ReplaceMaskPattern(int layer, bool isInclude, int idx, string value) =>
-        UpdateLayerIfPresent(layer, l =>
-        {
-            var inc = new List<string>(l.Mask?.Include ?? []);
-            var exc = new List<string>(l.Mask?.Exclude ?? []);
-            var list = isInclude ? inc : exc;
-            if (idx >= 0 && idx < list.Count) list[idx] = value;
-            return l with { Mask = new AnimationGraphMaskData(inc, exc) };
-        });
+    private AnimationGraphData? ReplaceMaskPattern(int layer, bool isInclude, int idx, string value)
+    {
+        if (_open?.File is not { } doc || TryGetLayer(layer) is not { } cur) return null;
+        var inc = new List<string>(cur.Mask?.Include ?? []);
+        var exc = new List<string>(cur.Mask?.Exclude ?? []);
+        var list = isInclude ? inc : exc;
+        if (idx < 0 || idx >= list.Count) return null;
+        list[idx] = value;
+        return AnimGraphModel.WithUpdatedLayer(doc, layer, l => l with { Mask = new AnimationGraphMaskData(inc, exc) });
+    }
 
     private Task AddMaskPatternAsync(int layer, bool isInclude)
     {
@@ -2935,7 +2938,17 @@ public sealed class AnimGraphPanel : IEditorPanel
 
                 var assetPath = openDoc.Path;
                 var (next, created) = AnimGraphModel.WithAddedState(doc, layer, desiredName, WireToKind(kindStr), clipRef);
-                await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(
+                var ok = await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(
+                    Applied: () =>
+                    {
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                        {
+                            _activeLayer = layer;
+                            _selection = SelectionOps.Of([created], comparer: StringComparer.Ordinal);
+                            _selectedTransition = -1;
+                        }
+                        Bump();
+                    },
                     Undone: () =>
                     {
                         if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
@@ -2947,16 +2960,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                         _selection = SelectionOps.Of([created], comparer: StringComparer.Ordinal);
                         _selectedTransition = -1;
                     }));
-                if (openDoc.State == AssetDocumentState.Failed || !ReferenceEquals(openDoc.File, next))
-                    return null;
-                if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
-                {
-                    _activeLayer = layer;
-                    _selection = SelectionOps.Of([created], comparer: StringComparer.Ordinal);
-                    _selectedTransition = -1;
-                }
-                Bump();
-                return new JsonObject { ["state"] = created };
+                return ok ? new JsonObject { ["state"] = created } : null;
             })
         {
             Icon = IconName.Add,
@@ -2995,7 +2999,17 @@ public sealed class AnimGraphPanel : IEditorPanel
                 var (next, newIdx) = AnimGraphModel.WithAddedTransition(doc, layer, from, to, duration, exitTime);
                 if (newIdx < 0)
                     throw new InvalidOperationException($"Cannot add transition from \"{from}\" to \"{to}\".");
-                await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(
+                var ok = await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(
+                    Applied: () =>
+                    {
+                        if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
+                        {
+                            _activeLayer = layer;
+                            _selection = Selection<string>.Empty;
+                            _selectedTransition = newIdx;
+                        }
+                        Bump();
+                    },
                     Undone: () =>
                     {
                         if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
@@ -3007,16 +3021,7 @@ public sealed class AnimGraphPanel : IEditorPanel
                         _selection = Selection<string>.Empty;
                         _selectedTransition = newIdx;
                     }));
-                if (openDoc.State == AssetDocumentState.Failed || !ReferenceEquals(openDoc.File, next))
-                    return null;
-                if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
-                {
-                    _activeLayer = layer;
-                    _selection = Selection<string>.Empty;
-                    _selectedTransition = newIdx;
-                }
-                Bump();
-                return new JsonObject { ["index"] = newIdx };
+                return ok ? new JsonObject { ["index"] = newIdx } : null;
             })
         {
             Icon = IconName.ChevronRight,
@@ -3064,13 +3069,12 @@ public sealed class AnimGraphPanel : IEditorPanel
                 if (obj is not null && JsonNodeHelpers.TryGetInt64(obj["transition"], out var explicitTrans))
                 {
                     var next = AnimGraphModel.WithRemovedTransition(doc, layer, (int)explicitTrans);
-                    await openDoc.CommitAsync(next, ctx.Group);
-                    if (openDoc.State != AssetDocumentState.Failed && ReferenceEquals(openDoc.File, next))
+                    await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(Applied: () =>
                     {
                         if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
                             _selectedTransition = -1;
                         Bump();
-                    }
+                    }));
                     return null;
                 }
 
@@ -3082,39 +3086,36 @@ public sealed class AnimGraphPanel : IEditorPanel
                         if (JsonNodeHelpers.TryGetString(item, out var s)) names.Add(s);
                     }
                     var next = AnimGraphModel.WithRemovedStates(doc, layer, names);
-                    await openDoc.CommitAsync(next, ctx.Group);
-                    if (openDoc.State != AssetDocumentState.Failed && ReferenceEquals(openDoc.File, next))
+                    await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(Applied: () =>
                     {
                         if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
-                            ClampUiSelection(next);
+                            ClampUiSelection(openDoc.File ?? next);
                         Bump();
-                    }
+                    }));
                     return null;
                 }
 
                 if (_selectedTransition >= 0)
                 {
                     var next = AnimGraphModel.WithRemovedTransition(doc, layer, _selectedTransition);
-                    await openDoc.CommitAsync(next, ctx.Group);
-                    if (openDoc.State != AssetDocumentState.Failed && ReferenceEquals(openDoc.File, next))
+                    await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(Applied: () =>
                     {
                         if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
                             _selectedTransition = -1;
                         Bump();
-                    }
+                    }));
                     return null;
                 }
 
                 if (_selection.Count > 0)
                 {
                     var next = AnimGraphModel.WithRemovedStates(doc, layer, _selection.Ids);
-                    await openDoc.CommitAsync(next, ctx.Group);
-                    if (openDoc.State != AssetDocumentState.Failed && ReferenceEquals(openDoc.File, next))
+                    await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(Applied: () =>
                     {
                         if (string.Equals(_open?.Path, assetPath, StringComparison.Ordinal))
                             _selection = Selection<string>.Empty;
                         Bump();
-                    }
+                    }));
                     return null;
                 }
 
@@ -3183,8 +3184,8 @@ public sealed class AnimGraphPanel : IEditorPanel
                     throw new InvalidOperationException($"The Animation Graph layer has no state \"{stateName}\".");
                 }
                 var next = AnimGraphModel.WithDefaultState(doc, layer, stateName);
-                await openDoc.CommitAsync(next, ctx.Group);
-                Bump();
+                if (!await openDoc.CommitAsync(next, ctx.Group, new CommitOptions(Applied: Bump)))
+                    return null;
                 return new JsonObject { ["defaultState"] = stateName };
             })
         {

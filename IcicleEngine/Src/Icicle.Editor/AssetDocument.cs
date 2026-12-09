@@ -16,7 +16,8 @@ public enum AssetDocumentState
 public sealed record CommitOptions(
     bool Rejects = false,
     Action? Undone = null,
-    Action? Redone = null);
+    Action? Redone = null,
+    Action? Applied = null);
 
 public sealed record AssetDocumentsOptions<T>(
     AppSession Main,
@@ -202,10 +203,10 @@ public sealed class AssetDocument<T>
     /// Writes <paramref name="next"/> as a single undoable write after pending sends, failing with
     /// <see cref="IcicleErrorCodes.Conflict"/> if the file changed since it was last read/written.
     /// </summary>
-    public async Task CommitAsync(T next, IUndoRecorder group, CommitOptions? options = null)
+    public async Task<bool> CommitAsync(T next, IUndoRecorder group, CommitOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(group);
-        if (!_hasFile || !Editable) return;
+        if (!_hasFile || !Editable) return false;
         _hasShown = false;
         _shown = default!;
         _waiting = null;
@@ -234,6 +235,7 @@ public sealed class AssetDocument<T>
                     group.Record(UndoWrite.FromAction(new UndoFileAction(
                         undo: force => Step(beforeDoc, beforeJson, force, options?.Undone),
                         redo: force => Step(next, encodedNext, force, options?.Redone))));
+                    options?.Applied?.Invoke();
                 }
                 catch (Exception ex)
                 {
@@ -244,6 +246,7 @@ public sealed class AssetDocument<T>
                     throw;
                 }
             });
+            return true;
         }
         catch (Exception ex)
         {
@@ -252,6 +255,7 @@ public sealed class AssetDocument<T>
                 ToastKind.Error,
                 m => m.Format(I18nKeys.AssetsNotSaved, ("name", _options.NameOf(Path))),
                 Detail: ex.Message));
+            return false;
         }
     }
 
