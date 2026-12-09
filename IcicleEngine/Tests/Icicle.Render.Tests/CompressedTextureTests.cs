@@ -1159,6 +1159,60 @@ public sealed class CompressedTextureTests
         Assert.Equal(revAfterSuccess, pages.Revision);
     }
 
+    [Fact]
+    public async Task TexturePagesRepackIncrementsRevisionEvenWhenSubsequentBudgetReserveThrows()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var native = await GpuSession.CreateAsync(gpu);
+        using var dev = new RecordingAstcDevice(native.Device, "texture-compression-bc");
+        using var session = GpuSession.CreateBorrowed(dev);
+
+        var atlasGroup = new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 16, Layers: 1, TextureUsage.Atlas);
+        using var pages = new TexturePages(
+            session,
+            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1),
+            bindGroup: 1,
+            groups: [atlasGroup]);
+        pages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal)
+        {
+            [atlasGroup.Key] = atlasGroup.LayerBytes(),
+        };
+
+        BakedTexture MakeAtlasSprite(int w, int h, byte r) => new()
+        {
+            ColorSpace = TextureColorSpace.Srgb,
+            Usage = TextureUsage.Atlas,
+            Sampler = SamplerKind.NearestClamp,
+            SourceSize = (w, h),
+            Width = w,
+            Height = h,
+            Levels = [MakeSolidRgba(w, h, r, 128, 64, 255)],
+        };
+
+        var repacked = false;
+        pages.OnRepack = moves => repacked = moves.Count > 0;
+
+        // Pack two 12x4 sprites (14x6 with 1px nearest border -> tops[0] = 12), then remove the first to leave a hole.
+        var first = pages.Add(MakeAtlasSprite(12, 4, 200));
+        var second = pages.Add(MakeAtlasSprite(12, 4, 100));
+        pages.Remove(first);
+        Assert.Single(pages.Holes(0));
+
+        var revBefore = pages.Revision;
+        var texBefore = pages.Groups[0];
+
+        // A 12x10 sprite (14x12 with border) triggers Repack (moving second from y=6 to y=0 and replacing the GPU atlas),
+        // then still cannot fit in the 10px remaining height and fails Reserve due to the 1-layer budget.
+        Assert.Throws<ArgumentOutOfRangeException>(() => pages.Add(MakeAtlasSprite(12, 10, 50)));
+
+        Assert.True(repacked, "Expected AddPacked to repack the atlas before hitting the layer budget.");
+        Assert.Empty(pages.Holes(0));
+        Assert.NotSame(texBefore, pages.Groups[0]);
+        Assert.True(pages.Revision > revBefore,
+            $"Expected Revision to advance after Repack replaced the GPU atlas (before={revBefore}, after={pages.Revision}).");
+        Assert.NotEqual(first, second);
+    }
+
     [Theory]
     [InlineData("texture-compression-bc", "wrap/bc7-rgba-unorm-srgb/512", "wrap/bc7-rgba-unorm/512", GpuTextureFormat.Bc7RgbaUnormSrgb, GpuTextureFormat.Bc7RgbaUnorm)]
     [InlineData("texture-compression-astc", "wrap/astc-4x4-unorm-srgb/512", "wrap/astc-4x4-unorm/512", GpuTextureFormat.Astc4x4UnormSrgb, GpuTextureFormat.Astc4x4Unorm)]
