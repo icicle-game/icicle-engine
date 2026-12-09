@@ -75,7 +75,7 @@ internal sealed class StagedDespawnJob(List<Entity> leafFirstEntities, uint rele
     public List<Entity> BfsEntities { get; } = leafFirstEntities;
     public int RemainingIndex { get; set; } = leafFirstEntities.Count - 1;
     public uint ReleaseHandle { get; } = releaseHandle;
-    public bool CascadeRelease { get; } = cascadeRelease;
+    public bool CascadeRelease { get; set; } = cascadeRelease;
 }
 
 internal sealed class TrackedSubScene
@@ -84,6 +84,7 @@ internal sealed class TrackedSubScene
     public string CanonicalSceneRef { get; set; } = string.Empty;
     public uint SceneHandle { get; set; }
     public bool CascadeRelease { get; set; } = true;
+    public bool PendingReload { get; set; }
     public IReadOnlySet<uint>? VariantChainHandles { get; set; }
     public StagedSpawnJob? SpawnJob { get; set; }
     public StagedDespawnJob? DespawnJob { get; set; }
@@ -129,7 +130,7 @@ public sealed class WorldStreamingRuntime
     internal List<SourceSnapshot> SourcesScratch { get; } = [];
     internal List<SubSceneCandidate> CandidatesScratch { get; } = [];
     internal List<Entity> StaleKeysScratch { get; } = [];
-    internal List<(Entity Excluding, uint Handle, bool CascadeRelease)> PendingReleasesScratch { get; } = [];
+    internal List<uint> PendingReleasesScratch { get; } = [];
     internal List<ComponentInit> InitsScratch { get; } = [];
 }
 
@@ -171,26 +172,56 @@ public static class WorldStreamingPlugin
     private static float ReadMaskedF32(ReadOnlySpan<uint> words, int off, uint mask) =>
         BitConverter.UInt32BitsToSingle(words[off] ^ mask);
 
-    private static void ReadEntityMatrixInto(World world, Entity entity, Span<float> dst)
+    private static void ReadColumnMatrixInto(
+        bool hasGt,
+        in ColumnView gtCol,
+        bool hasTf,
+        in ColumnView tfCol,
+        int row,
+        ReadOnlySpan<float> zeroGt,
+        Span<float> dst)
     {
-        if (world.TryLocate(entity, out var arch, out var chunk, out var row) && arch.TransformSlot >= 0)
+        if (hasGt)
         {
-            var tfCol = chunk.GetColumn(arch.TransformSlot);
-            if (arch.GlobalTransformSlot >= 0)
+            var gtFloats = gtCol.Floats;
+            var gtBase = row * gtCol.StrideWords;
+            var nonZero = false;
+            for (var i = 0; i < 12; i++)
             {
-                var gtCol = chunk.GetColumn(arch.GlobalTransformSlot);
-                VolumePlugin.ReadMatrixInto(
-                    gtCol.Floats, row * gtCol.StrideWords,
-                    tfCol.Words, tfCol.Floats, row * tfCol.StrideWords,
-                    dst);
-                return;
+                var v = gtFloats[gtBase + i];
+                dst[i] = v;
+                if (v != 0f) nonZero = true;
             }
-            Span<float> zeroGt = stackalloc float[12];
+            if (nonZero) return;
+        }
+        if (hasTf)
+        {
             VolumePlugin.ReadMatrixInto(
                 zeroGt, 0,
                 tfCol.Words, tfCol.Floats, row * tfCol.StrideWords,
                 dst);
             return;
+        }
+        dst.Clear();
+        dst[0] = 1f;
+        dst[5] = 1f;
+        dst[10] = 1f;
+    }
+
+    internal static void ReadEntityMatrixInto(World world, Entity entity, Span<float> dst)
+    {
+        if (world.TryLocate(entity, out var arch, out var chunk, out var row))
+        {
+            var hasGt = arch.GlobalTransformSlot >= 0;
+            var hasTf = arch.TransformSlot >= 0;
+            if (hasGt || hasTf)
+            {
+                var gtCol = hasGt ? chunk.GetColumn(arch.GlobalTransformSlot) : default;
+                var tfCol = hasTf ? chunk.GetColumn(arch.TransformSlot) : default;
+                Span<float> zeroGt = stackalloc float[12];
+                ReadColumnMatrixInto(hasGt, in gtCol, hasTf, in tfCol, row, zeroGt, dst);
+                return;
+            }
         }
         dst.Clear();
         dst[0] = 1f;
@@ -241,18 +272,7 @@ public static class WorldStreamingPlugin
                     var b = row * stride;
                     if ((words[b + SourceEnabledOff] ^ SourceEnabledMask) == 0u) continue;
                     var e = entities[row];
-                    if (hasTf)
-                    {
-                        VolumePlugin.ReadMatrixInto(
-                            hasGt ? gtCol.Floats : zeroGt, hasGt ? row * gtCol.StrideWords : 0,
-                            tfCol.Words, tfCol.Floats, row * tfCol.StrideWords,
-                            mat);
-                    }
-                    else
-                    {
-                        mat.Clear();
-                        mat[0] = 1f; mat[5] = 1f; mat[10] = 1f;
-                    }
+                    ReadColumnMatrixInto(hasGt, in gtCol, hasTf, in tfCol, row, zeroGt, mat);
                     var weight = MathF.Max(0f, ReadMaskedF32(words, b + SourceWeightOff, SourceWeightMask));
                     var radiusScale = MathF.Max(0.01f, ReadMaskedF32(words, b + SourceRadiusScaleOff, SourceRadiusScaleMask));
                     var mask = words[b + SourceMaskOff] ^ SourceMaskDefault;
@@ -356,28 +376,52 @@ public static class WorldStreamingPlugin
     private static bool IsAncestorCycle(World world, WorldStreamingRuntime runtime, Entity subSceneEntity, uint candidateHandle) =>
         SceneCodec.IsInsideSameScene(world, subSceneEntity, candidateHandle, runtime);
 
-    private static void TrySafeCascadeRelease(
+    private static void TrySafeCascadeReleaseBatch(
         World world,
         AssetStore assets,
         WorldStreamingRuntime runtime,
-        Entity excludingEntity,
-        uint handle,
-        bool cascadeRelease)
+        List<uint> handles)
     {
-        if (!cascadeRelease || handle == 0u) return;
-        var info = assets.GetInfo(handle);
-        if (info is null || info.State == AssetState.Released) return;
+        if (handles.Count == 0) return;
 
-        foreach (var (otherEnt, other) in runtime.Tracked)
+        List<uint>? candidates = null;
+        HashSet<uint>? seen = null;
+        for (var i = 0; i < handles.Count; i++)
         {
-            if (otherEnt == excludingEntity || !world.Alive(otherEnt)) continue;
-            if (other.State is not ("loading" or "spawning" or "loaded" or "unloading")) continue;
-            if (other.SceneHandle == handle || other.DespawnJob?.ReleaseHandle == handle) return;
-            if (other.VariantChainHandles is { } chain && chain.Contains(handle)) return;
-        }
+            var handle = handles[i];
+            if (handle == 0u) continue;
+            if (!(seen ??= []).Add(handle)) continue;
+            var info = assets.GetInfo(handle);
+            if (info is null || info.State == AssetState.Released) continue;
 
-        if (AssetReferrers.GetReferrers(world, handle).Count > 0) return;
-        _ = AssetReferrers.CascadeRelease(world, info.Ref);
+            var heldByTracked = false;
+            foreach (var (otherEnt, other) in runtime.Tracked)
+            {
+                if (!world.Alive(otherEnt)) continue;
+                if (other.State is not ("loading" or "spawning" or "loaded" or "unloading")) continue;
+                if (other.SceneHandle == handle ||
+                    other.DespawnJob?.ReleaseHandle == handle ||
+                    (other.VariantChainHandles is { } chain && chain.Contains(handle)))
+                {
+                    heldByTracked = true;
+                    break;
+                }
+            }
+            if (!heldByTracked)
+                (candidates ??= []).Add(handle);
+        }
+        if (candidates is not { Count: > 0 }) return;
+
+        var references = AssetReferrers.GetReferences(world);
+        List<uint>? safeRoots = null;
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            var handle = candidates[i];
+            if (!references.TryGetValue(handle, out var refs) || refs.Count == 0)
+                (safeRoots ??= []).Add(handle);
+        }
+        if (safeRoots is { Count: > 0 })
+            _ = AssetReferrers.CascadeReleaseHandles(world, assets, safeRoots, references);
     }
 
     private static float FiniteDistanceForPod(double d) =>
@@ -473,7 +517,7 @@ public static class WorldStreamingPlugin
                         stale.Add(e);
                         var relHandle = tracked.DespawnJob?.ReleaseHandle ?? tracked.SceneHandle;
                         var relCascade = tracked.DespawnJob?.CascadeRelease ?? tracked.CascadeRelease;
-                        if (relHandle != 0u && relCascade) releases.Add((e, relHandle, true));
+                        if (relHandle != 0u && relCascade) releases.Add(relHandle);
                     }
                     else if (!(world.TryLocate(e, out var arch, out _, out _) && arch.Has(WorldStreamingComponents.SubScene)))
                     {
@@ -483,17 +527,13 @@ public static class WorldStreamingPlugin
                             world.Remove(e, WorldStreamingComponents.SubSceneState);
                         var relHandle = tracked.DespawnJob?.ReleaseHandle ?? tracked.SceneHandle;
                         var relCascade = tracked.DespawnJob?.CascadeRelease ?? tracked.CascadeRelease;
-                        if (relHandle != 0u && relCascade) releases.Add((e, relHandle, true));
+                        if (relHandle != 0u && relCascade) releases.Add(relHandle);
                     }
                 }
 
                 for (var i = 0; i < stale.Count; i++)
                     runtime.Tracked.Remove(stale[i]);
-                for (var i = 0; i < releases.Count; i++)
-                {
-                    var (ex, h, cr) = releases[i];
-                    TrySafeCascadeRelease(world, assets, runtime, ex, h, cr);
-                }
+                TrySafeCascadeReleaseBatch(world, assets, runtime, releases);
             }
 
             // 2. Skip streaming work if globally disabled or no SubScene entities exist.
@@ -558,18 +598,7 @@ public static class WorldStreamingPlugin
                         var cascadeRelease = (sWords[sb + SubSceneCascadeOff] ^ SubSceneCascadeMask) != 0u;
 
                         var vol = VolumePlugin.ReadVolumeData(vWords, vFloats, row * vStride);
-                        if (hasTf)
-                        {
-                            VolumePlugin.ReadMatrixInto(
-                                hasGt ? gtCol.Floats : zeroGt, hasGt ? row * gtCol.StrideWords : 0,
-                                tfCol.Words, tfCol.Floats, row * tfCol.StrideWords,
-                                volMat);
-                        }
-                        else
-                        {
-                            volMat.Clear();
-                            volMat[0] = 1f; volMat[5] = 1f; volMat[10] = 1f;
-                        }
+                        ReadColumnMatrixInto(hasGt, in gtCol, hasTf, in tfCol, row, zeroGt, volMat);
                         var minDist = EvaluateMinDistance(volMat, in vol, sources);
                         var effUnload = Math.Max((double)loadRadius, (double)unloadRadius);
 
@@ -644,6 +673,8 @@ public static class WorldStreamingPlugin
             }
 
             // 4. Budgeted Unload (leaf-first reverse BFS) + mid-unload re-entry cancel + sceneRef change / hot-reload handling.
+            var phase4Releases = runtime.PendingReleasesScratch;
+            phase4Releases.Clear();
             for (var i = 0; i < candidates.Count; i++)
             {
                 var c = candidates[i];
@@ -653,8 +684,15 @@ public static class WorldStreamingPlugin
                     !string.Equals(t.CanonicalSceneRef, c.CanonicalSceneRef, StringComparison.Ordinal);
                 var sceneReloaded = t.SceneHandle != 0u && renewed is not null && renewed.Contains(t.SceneHandle);
 
-                // Cancel unload smoothly if source re-entered <= loadRadius for the same scene!
-                if (t.State == "unloading" && c.WantsLoad && !sceneChanged)
+                if (t.PendingReload && (c.WantsUnload || sceneChanged || string.IsNullOrEmpty(c.CanonicalSceneRef)))
+                {
+                    t.PendingReload = false;
+                    if (t.DespawnJob is not null && t.CascadeRelease)
+                        t.DespawnJob.CascadeRelease = true;
+                }
+
+                // Cancel unload smoothly if source re-entered <= loadRadius for the same scene (not during a budgeted hot-reload unload).
+                if (t.State == "unloading" && c.WantsLoad && !sceneChanged && !t.PendingReload)
                 {
                     var keepHandle = t.DespawnJob?.ReleaseHandle ?? t.SceneHandle;
                     t.DespawnJob = null;
@@ -688,7 +726,8 @@ public static class WorldStreamingPlugin
                     t.Error = null;
                     t.SpawnedEntities = 0u;
                     t.TotalEntities = 0u;
-                    TrySafeCascadeRelease(world, assets, runtime, c.Entity, oldHandle, oldCascade);
+                    t.PendingReload = sceneReloaded && !c.WantsUnload && !sceneChanged && !string.IsNullOrEmpty(c.CanonicalSceneRef);
+                    if (oldHandle != 0u && oldCascade) phase4Releases.Add(oldHandle);
                     continue;
                 }
 
@@ -698,6 +737,7 @@ public static class WorldStreamingPlugin
                 if (triggerUnload)
                 {
                     t.SpawnJob = null;
+                    t.PendingReload = sceneReloaded && !c.WantsUnload && !sceneChanged && !string.IsNullOrEmpty(c.CanonicalSceneRef);
                     var oldHandle = t.SceneHandle;
                     var oldCascade = (c.WantsUnload || sceneChanged) && t.CascadeRelease;
                     var bfs = CollectSubtreeBfs(world, c.Entity);
@@ -716,7 +756,7 @@ public static class WorldStreamingPlugin
                         t.SpawnedEntities = 0u;
                         t.TotalEntities = 0u;
                         t.Error = null;
-                        TrySafeCascadeRelease(world, assets, runtime, c.Entity, oldHandle, oldCascade);
+                        if (oldHandle != 0u && oldCascade) phase4Releases.Add(oldHandle);
                     }
                 }
             }
@@ -758,7 +798,7 @@ public static class WorldStreamingPlugin
                         t.SpawnedEntities = 0u;
                         t.TotalEntities = 0u;
                         t.Error = null;
-                        TrySafeCascadeRelease(world, assets, runtime, c.Entity, relHandle, relCascade);
+                        if (relHandle != 0u && relCascade) phase4Releases.Add(relHandle);
                     }
                 }
                 else
@@ -777,8 +817,10 @@ public static class WorldStreamingPlugin
                 var relHandle = t.DespawnJob?.ReleaseHandle ?? t.SceneHandle;
                 var relCascade = t.DespawnJob?.CascadeRelease ?? t.CascadeRelease;
                 if (relHandle != 0u && relCascade)
-                    TrySafeCascadeRelease(world, assets, runtime, c.Entity, relHandle, true);
+                    phase4Releases.Add(relHandle);
             }
+
+            TrySafeCascadeReleaseBatch(world, assets, runtime, phase4Releases);
 
             // 5. Promote ready loads (loading -> spawning) so freed load slots are immediately available for Phase 6.
             for (var i = 0; i < candidates.Count; i++)
@@ -862,10 +904,12 @@ public static class WorldStreamingPlugin
                 var c = candidates[i];
                 if (!world.Alive(c.Entity)) continue;
                 var t = c.Tracked;
-                if (t.State != "unloaded" || !c.WantsLoad || string.IsNullOrEmpty(c.CanonicalSceneRef))
+                var shouldLoad = c.WantsLoad || (t.PendingReload && !c.WantsUnload);
+                if (t.State != "unloaded" || !shouldLoad || string.IsNullOrEmpty(c.CanonicalSceneRef))
                     continue;
                 if (inFlightLoads >= maxConcurrentLoads) break;
 
+                t.PendingReload = false;
                 try
                 {
                     var existingHandle = assets.Lookup(c.CanonicalSceneRef);
