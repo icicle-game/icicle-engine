@@ -680,6 +680,59 @@ public sealed class RenderGraphAndFrameStatsTests
     }
 
     [Fact]
+    public void NonAdvancingRedrawEvictsStalePooledTransientsByDefault()
+    {
+        var device = new FakeGpuDevice([]);
+        using var session = GpuSession.CreateBorrowed(device);
+        using var sizeA = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "edit-target-a",
+            Size = new(1280, 720),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+        using var sizeB = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "edit-target-b",
+            Size = new(800, 600),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment,
+        });
+
+        var uploadBytes = 64;
+        var feature = new ViewFeatureStub("draw", (g, v) =>
+        {
+            var ubo = g.UploadBuffer("ubo", new byte[uploadBytes]);
+            var scratch = g.CreateTexture("scratch", new GraphTextureDescriptor { Format = GpuTextureFormat.Rgba8Unorm });
+            g.RasterPass("scratch-pass", new RasterPassDeclaration
+            {
+                Color = [scratch],
+                Reads = [GraphAccess.Read(ubo, GraphBufferUsage.Uniform)],
+            }, (p, _) => p.Draw(3));
+            g.RasterPass("main", new RasterPassDeclaration
+            {
+                Color = [v.Target],
+                Reads = [GraphAccess.Read(scratch, GraphTextureUsage.Sampled)],
+            }, (p, _) => p.Draw(3));
+        });
+
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = [feature] });
+        var path = new RenderPath("default", ["draw"]);
+
+        graph.Render([new RenderView("main", path, sizeA)], new RenderFrameOptions { Advances = false });
+        var oldScratch = device.AllTextures.Single(t => t.Label == "main/scratch");
+        var oldUbo = device.AllBuffers.Single(b => b.Label == "main/ubo");
+        Assert.False(oldScratch.Destroyed);
+        Assert.False(oldUbo.Destroyed);
+
+        // Edit-mode redraw after resizing viewport and changing upload buffer size must evict old pool entries.
+        uploadBytes = 128;
+        graph.Render([new RenderView("main", path, sizeB)], new RenderFrameOptions { Advances = false });
+        Assert.True(oldScratch.Destroyed);
+        Assert.True(oldUbo.Destroyed);
+    }
+
+    [Fact]
     public void NonAdvancingOffscreenRenderPreservesMainViewportPooledTransients()
     {
         var device = new FakeGpuDevice([]);
@@ -719,7 +772,7 @@ public sealed class RenderGraphAndFrameStatsTests
         var mainScratch = device.AllTextures.Single(t => t.Label == "main/scratch");
         Assert.False(mainScratch.Destroyed);
 
-        graph.Render([offscreenView], new RenderFrameOptions { Advances = false });
+        graph.Render([offscreenView], new RenderFrameOptions { Advances = false, RetainPool = true });
         Assert.False(mainScratch.Destroyed);
 
         var createdBeforeResume = device.CreatedTextures;
@@ -836,5 +889,21 @@ public sealed class RenderGraphAndFrameStatsTests
         Assert.Equal(GpuTextureViewDimension.D2, rawImported.CreatedViews[1]?.Dimension);
         Assert.Equal(1u, rawImported.CreatedViews[1]?.BaseArrayLayer);
         Assert.Equal(1u, rawImported.CreatedViews[1]?.ArrayLayerCount);
+    }
+
+    [Fact]
+    public async Task GpuSessionDisposeIsolatesThrowingCallbacksAndStillDisposesDevice()
+    {
+        var adapter = new FakeGpuAdapter();
+        var session = await GpuSession.CreateAsync(new FakeGpu(adapter));
+        var ran = new List<string>();
+        session.OnDispose(() => ran.Add("first"));
+        session.OnDispose(() => throw new InvalidOperationException("callback failure"));
+        session.OnDispose(() => ran.Add("last"));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => session.Dispose());
+        Assert.Equal("callback failure", ex.Message);
+        Assert.Equal(["last", "first"], ran);
+        Assert.True(adapter.LastDevice!.Destroyed);
     }
 }

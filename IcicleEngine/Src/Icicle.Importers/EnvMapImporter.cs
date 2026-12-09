@@ -60,10 +60,12 @@ public static class EnvMapImporter
     private static async Task<IReadOnlyDictionary<string, byte[]>> ImportAsync(ImportContext ctx)
     {
         var s = ctx.Settings;
-        var exposure = s["exposure"] is JsonValue ev && ev.TryGetValue<double>(out var ed) && double.IsFinite(ed)
+        var ed = ImporterSettings.ReadNumber(s["exposure"]);
+        var exposure = double.IsFinite(ed)
             ? (float)Math.Clamp(ed, -16.0, 16.0)
             : 0f;
-        var maxLum = s["maxLuminance"] is JsonValue mv && mv.TryGetValue<double>(out var md) && double.IsFinite(md) && md > 0
+        var md = ImporterSettings.ReadNumber(s["maxLuminance"]);
+        var maxLum = double.IsFinite(md) && md > 0
             ? (float)Math.Clamp(md, 1.0, EnvMapCache.RgbMMaxRange)
             : EnvMapCache.RgbMMaxRange;
 

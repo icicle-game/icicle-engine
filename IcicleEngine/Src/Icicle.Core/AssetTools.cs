@@ -437,11 +437,26 @@ public static class AssetReferrers
         if (assets is null) return [];
         var rootOpt = assets.Lookup(reference);
         if (!rootOpt.HasValue) return [];
-        var root = rootOpt.Value;
+        return CascadeReleaseHandles(world, assets, [rootOpt.Value]);
+    }
 
-        var references = GetReferences(world);
-        var chain = new HashSet<uint> { root };
-        var order = new List<uint> { root };
+    internal static IReadOnlyList<string> CascadeReleaseHandles(
+        World world,
+        AssetStore assets,
+        IReadOnlyList<uint> rootHandles,
+        Dictionary<uint, List<AssetReferrer>>? precomputedReferences = null)
+    {
+        if (rootHandles.Count == 0) return [];
+        var references = precomputedReferences ?? GetReferences(world);
+        var chain = new HashSet<uint>();
+        var order = new List<uint>(rootHandles.Count);
+        for (var i = 0; i < rootHandles.Count; i++)
+        {
+            var h = rootHandles[i];
+            if (h != 0u && chain.Add(h)) order.Add(h);
+        }
+        var rootCount = order.Count;
+        if (rootCount == 0) return [];
 
         bool InChain(AssetReferrer r) =>
             r.Asset is not null && assets.Lookup(r.Asset) is uint h && chain.Contains(h);
@@ -461,16 +476,21 @@ public static class AssetReferrers
             }
         }
 
-        var rootInfo = assets.GetInfo(root);
-        if (rootInfo is null) return [];
-        var rest = order.Skip(1)
+        var rootInfos = new List<AssetInfo>(rootCount);
+        for (var i = 0; i < rootCount; i++)
+        {
+            if (assets.GetInfo(order[i]) is { } ri) rootInfos.Add(ri);
+        }
+        if (rootInfos.Count == 0) return [];
+
+        var rest = order.Skip(rootCount)
             .Select(h => assets.GetInfo(h))
             .Where(static info => info is not null)
             .Cast<AssetInfo>()
             .OrderBy(static info => info.Ref, StringComparer.Ordinal);
 
         var queued = new List<string>();
-        foreach (var info in rest.Prepend(rootInfo))
+        foreach (var info in rootInfos.Concat(rest))
         {
             if (assets.Release(info.Ref)) queued.Add(info.Ref);
         }

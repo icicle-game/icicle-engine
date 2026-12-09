@@ -9,6 +9,7 @@ using Icicle.Render.Gi;
 using Icicle.Render.Materials;
 using Icicle.Render.Particles;
 using Icicle.Render.Pools;
+using Icicle.Render.Textures;
 using Icicle.Render.VisibilityBuffer;
 using Icicle.WebGpu.Native;
 
@@ -807,11 +808,10 @@ public sealed class LocalShadowAtlasGpuTests
             unitApp.Step(1.0 / 60.0);
 
             var extracted = LightingComponents.ExtractFromWorld(w);
-            // 1 + 1 + 6 = 8 tiles -> 4x4 grid -> 2048 / 4 = 512 px per tile.
-            const float tilePx = 512f;
-            var expectedWide = 2f * MathF.Tan(1.35f) / tilePx;
-            var expectedNarrow = 2f * MathF.Tan(0.15f) / tilePx;
-            var expectedPoint = 2f * (1f + 2f / tilePx) / tilePx;
+            // Dimensionless frustum span factor (world width per meter of depth); shader multiplies by local_shadows.info.w (1 / tilePx).
+            var expectedWide = 2f * MathF.Tan(1.35f);
+            var expectedNarrow = 2f * MathF.Tan(0.15f);
+            const float expectedPoint = 2f;
 
             var f32 = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(extracted.Lights.AsSpan(16));
             var seenWide = 0f;
@@ -1025,5 +1025,181 @@ public sealed class LocalShadowAtlasGpuTests
         {
             await app.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task SpotLightShadow_LowRes512ShadowMap_ScalesBiasWithActualAtlasResolutionWithoutAcne()
+    {
+        // Build light buffer via real ECS extraction (same pipeline as ThumbnailStudio / custom ShadowMapSize renderers).
+        ExtractedLightingData extractedOn;
+        ExtractedLightingData extractedOff;
+        await using (var unitApp = App.Create(new AppOptions(
+            Plugins: [TransformPlugin.Instance, VolumePlugin.Instance, VisibilityPlugin.Plugin, LightingPlugin.Plugin])))
+        {
+            await unitApp.StartAsync();
+            var w = unitApp.World;
+            w.Spawn(
+                CoreComponents.Transform.Init(),
+                LightingComponents.DirectionalLight.Init(("intensity", 0f), ("castShadows", 0u)));
+            w.Spawn(LightingComponents.SkyEnvironment.Init(
+                ("mode", "solid"),
+                ("zenithColor", new[] { 0f, 0f, 0f }),
+                ("horizonColor", new[] { 0f, 0f, 0f }),
+                ("groundColor", new[] { 0f, 0f, 0f }),
+                ("ambientIntensity", 0f)));
+            var spotPos = new Vector3(0f, 1.0f, 4.0f);
+            var spotEnt = w.Spawn(
+                CoreComponents.Transform.Init(
+                    ("translation", new[] { spotPos.X, spotPos.Y, spotPos.Z }),
+                    ("rotation", LookAtRotationQuat(spotPos, new Vector3(0f, 0.5f, -6f)))),
+                LightingComponents.SpotLight.Init(
+                    ("color", new[] { 1f, 1f, 1f }),
+                    ("intensity", 120f),
+                    ("range", 25f),
+                    ("innerAngle", 1.20f),
+                    ("outerAngle", 1.35f),
+                    ("castShadows", 1u),
+                    ("shadowBias", 0.0f)));
+            unitApp.Step(1.0 / 60.0);
+            extractedOn = LightingComponents.ExtractFromWorld(w);
+
+            w.Insert(spotEnt, LightingComponents.SpotLight.Init(
+                ("color", new[] { 1f, 1f, 1f }),
+                ("intensity", 120f),
+                ("range", 25f),
+                ("innerAngle", 1.20f),
+                ("outerAngle", 1.35f),
+                ("castShadows", 0u),
+                ("shadowBias", 0.0f)));
+            unitApp.Step(1.0 / 60.0);
+            extractedOff = LightingComponents.ExtractFromWorld(w);
+        }
+
+        // Unit check: GpuLight.spot_outer.w holds dimensionless frustum span (2 * tan(outerAngle)), not pre-divided by 2048.
+        var packedF32 = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(extractedOn.Lights.AsSpan(16));
+        var expectedSpan = 2f * MathF.Tan(1.35f);
+        Assert.InRange(packedF32[15], expectedSpan * 0.99f, expectedSpan * 1.01f);
+
+        // GPU check: ShadowMapSize = 512 (4x coarser texels than 2048) must stay acne-free with shadowBias = 0.
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1), bindGroup: 1);
+        using var textures = new TextureTable(pages.White);
+        using var geometry = new GeometryPool(session);
+        using var instances = new InstancePool(session);
+        var frameInputs = new StaticFrameInputs
+        {
+            Lighting = extractedOn.Lighting,
+            CastShadows = false,
+            PostProcess = new PostProcessSettings { Tonemap = TonemapOperator.None, Exposure = 0f },
+        };
+        var views = new RenderViews();
+        using var fp = new ForwardPlusRenderer(new Icicle.Render.OpaqueGeometry.OpaqueGeometryOptions
+        {
+            Session = session,
+            Geometry = geometry,
+            Instances = instances,
+            Pages = pages,
+            Textures = textures,
+            Views = views,
+            Frame = frameInputs,
+            Models = [BuiltInShadingModels.Pbr],
+            ShadowMapSize = 512,
+        });
+        var features = new List<IRenderFeature>(fp.Features) { Icicle.Render.Features.CompositeFeature.Create(session, frameInputs) };
+        using var graph = new RenderGraph(session, new RenderGraphOptions { Features = features });
+        var path = fp.Path with { Features = features.Select(static f => f.Id).ToArray() };
+
+        var floorGm = geometry.Add(BakedMesh.FromMeshData(Primitives.CreateBox(24f, 0.2f, 24f)));
+        var whiteMat = fp.Materials.Add(MaterialData.Create(
+            BuiltInShadingModels.Pbr,
+            new Dictionary<string, JsonNode?>(StringComparer.Ordinal)
+            {
+                ["baseColorFactor"] = Vec(0.9, 0.9, 0.9, 1.0),
+                ["metallicFactor"] = JsonValue.Create(0.0),
+                ["roughnessFactor"] = JsonValue.Create(0.95),
+            }));
+        var floorSlot = instances.Allocate(1UL, 1);
+        var floorWorld = (float[])ViewMath.Identity3x4.Clone();
+        floorWorld[7] = -0.1f;
+        instances.Write(floorSlot, new InstanceRecord
+        {
+            World = floorWorld,
+            Bounds = floorGm.Bounds,
+            FirstCluster = (uint)floorGm.Sections[0].FirstCluster,
+            ClusterCount = (uint)floorGm.Sections[0].ClusterCount,
+            LeafClusterCount = (uint)floorGm.Sections[0].LeafClusterCount,
+            Material = (uint)whiteMat,
+            StaticVertexBase = (uint)floorGm.StaticVertexBase,
+        });
+
+        const int size = 64;
+        using var target = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "lowres_shadow_target",
+            Size = new GpuExtent3D(size, size, 1),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.RenderAttachment | GpuTextureUsage.CopySrc,
+        });
+
+        var camEye = new Vector3(0f, 2.5f, 3.0f);
+        var camTarget = new Vector3(0f, 0f, -2.5f);
+        var q = LookAtRotationQuat(camEye, camTarget);
+        var camMat = Matrix4x4.CreateFromQuaternion(new Quaternion(q[0], q[1], q[2], q[3]));
+        float[] camTransform =
+        [
+            camMat.M11, camMat.M21, camMat.M31, camEye.X,
+            camMat.M12, camMat.M22, camMat.M32, camEye.Y,
+            camMat.M13, camMat.M23, camMat.M33, camEye.Z,
+        ];
+        var proj = CameraComponents.ProjectionMatrix(
+            new ProjectionData { Kind = "perspective", FovY = MathF.PI / 3f, Near = 0.1f, Far = 50f },
+            size,
+            size);
+        var cv = new CameraView
+        {
+            Id = "main",
+            Camera = Entity.None,
+            Path = path,
+            Target = target,
+            Viewport = (0, 0, size, size),
+            Projection = proj,
+            Transform = camTransform,
+            ClearColor = [0f, 0f, 0f, 1f],
+        };
+
+        async Task<RgbaImage> RenderAsync(ExtractedLightingData data)
+        {
+            frameInputs.Lights = data.Lights;
+            frameInputs.LocalShadowCasters = data.LocalShadowCasters;
+            var rv = cv.ToRenderView(new GpuColor(0, 0, 0, 1));
+            graph.Render([rv]);
+            await session.Pipelines.ReadyAsync();
+            graph.Render([rv]);
+            var pixels = await session.ReadTextureAsync(target);
+            return new RgbaImage(size, size, pixels);
+        }
+
+        session.Device.PushErrorScope(GpuErrorFilter.Validation);
+        var imgOn = await RenderAsync(extractedOn);
+        var imgOff = await RenderAsync(extractedOff);
+        var err = await session.Device.PopErrorScopeAsync();
+        Assert.True(err is null, $"WebGPU validation error: {err?.Message}");
+
+        var meanOff = RegionMeanLuma(imgOff, 12, 24, 52, 52);
+        var meanOn = RegionMeanLuma(imgOn, 12, 24, 52, 52);
+        var maxDrop = 0.0;
+        for (var y = 24; y <= 52; y++)
+        {
+            for (var x = 12; x <= 52; x++)
+            {
+                var idx = (y * imgOn.Width + x) * 4;
+                var lOn = 0.2126 * imgOn.Pixels[idx] + 0.7152 * imgOn.Pixels[idx + 1] + 0.0722 * imgOn.Pixels[idx + 2];
+                var lOff = 0.2126 * imgOff.Pixels[idx] + 0.7152 * imgOff.Pixels[idx + 1] + 0.0722 * imgOff.Pixels[idx + 2];
+                if (lOff - lOn > maxDrop) maxDrop = lOff - lOn;
+            }
+        }
+        Assert.True(meanOff > 40.0 && maxDrop < 5.0,
+            $"Expected acne-free 512px local shadow atlas on unoccluded floor (meanOff={meanOff:F1}, meanOn={meanOn:F1}, maxDrop={maxDrop:F1}).");
     }
 }

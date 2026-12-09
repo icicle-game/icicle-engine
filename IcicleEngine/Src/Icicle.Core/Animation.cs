@@ -2010,7 +2010,7 @@ public static class AnimationPlugin
                             speed,
                             dt,
                             isLoop,
-                            emitEvents: curWeight > 0f,
+                            emitEvents: curWeight > 0f && float.IsFinite(curWeight),
                             e,
                             clipHandle,
                             slot: (uint)s,
@@ -2064,7 +2064,7 @@ public static class AnimationPlugin
                                 speed,
                                 dt,
                                 isLoop,
-                                emitEvents: lw > 0f && sw > 0f,
+                                emitEvents: lw > 0f && float.IsFinite(lw) && sw > 0f && float.IsFinite(sw),
                                 e,
                                 clipHandle,
                                 slot: (uint)s,
@@ -2094,6 +2094,8 @@ public static class AnimationPlugin
         out bool justFinished)
     {
         justFinished = false;
+        if (!float.IsFinite(speed) || !float.IsFinite(dt))
+            return float.IsFinite(curT) ? curT : 0f;
         var dur = clip.Duration;
         var rawNext = curT + speed * dt;
         var canEmit = emitEvents && dt > 0f && speed != 0f && clip.Events.Count > 0;

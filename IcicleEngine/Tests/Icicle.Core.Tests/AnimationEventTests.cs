@@ -465,4 +465,119 @@ public sealed class AnimationEventTests
         Assert.Empty(evs2);
         Assert.Empty(fin2);
     }
+
+    [Fact]
+    public async Task ZeroDurationOnceClipWithNonFiniteSpeedDoesNotFinishOrEmitEvents()
+    {
+        var targetId = AnimationCodec.TargetId("Part");
+        var zeroClip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f], [1f, 2f, 3f])],
+            Duration: 0f,
+            Events: [new AnimationEventData(0f, "pose.snap", "instant", 1f)]);
+        var loopClip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
+            Duration: 1f,
+            Events: [new AnimationEventData(0.5f, "mid")]);
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/snap.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(zeroClip)),
+            ["anims/loop.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(loopClip)),
+        });
+
+        await using var app = CreateApp(mem);
+        await app.StartAsync();
+        var hZero = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/snap.anim");
+        var hLoop = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/loop.anim");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationPlayer.Init());
+
+        long evCursor = 0;
+        long finCursor = 0;
+
+        // Zero-duration once clip with NaN speed must NOT emit events or AnimationFinished.
+        AnimationCodec.Play(app.World, root, hZero, slot: 0, mode: "once", speed: float.NaN, weight: 1f);
+        app.Step(1.0 / 60.0);
+
+        Assert.Empty(DrainEvents(app.World, ref evCursor));
+        var (fFirst, fEnd) = app.World.Messages.Live(AnimationComponents.AnimationFinished);
+        Assert.Empty(app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst, finCursor), fEnd));
+        finCursor = fEnd;
+        Assert.Equal(0f, AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["time"]!)[0]);
+
+        // PositiveInfinity speed on a looping clip must NOT emit events or corrupt time to NaN.
+        AnimationCodec.Play(app.World, root, hLoop, slot: 0, mode: "loop", speed: float.PositiveInfinity, weight: 1f);
+        app.Step(1.0 / 60.0);
+        Assert.Empty(DrainEvents(app.World, ref evCursor));
+        var loopTime = AnimationCodec.ToFloatArray(app.World.Get(root, AnimationComponents.AnimationPlayer)!["time"]!)[0];
+        Assert.True(float.IsFinite(loopTime), $"Expected finite loop time, got {loopTime}");
+
+        // Restoring finite speed on zero-duration once clip finishes cleanly once.
+        AnimationCodec.Play(app.World, root, hZero, slot: 0, mode: "once", speed: 1f, weight: 1f);
+        app.Step(1.0 / 60.0);
+        Assert.Single(DrainEvents(app.World, ref evCursor));
+        (fFirst, fEnd) = app.World.Messages.Live(AnimationComponents.AnimationFinished);
+        Assert.Single(app.World.Messages.Read(AnimationComponents.AnimationFinished, Math.Max(fFirst, finCursor), fEnd));
+    }
+
+    [Fact]
+    public async Task NonFiniteSlotAndLayerWeightsSuppressAnimationEvents()
+    {
+        var targetId = AnimationCodec.TargetId("Part");
+        var clip = new AnimationClipData(
+            [new AnimationChannelData(targetId, "translation", [0f, 1f], [0f, 0f, 0f, 1f, 0f, 0f])],
+            Duration: 1f,
+            Events: [new AnimationEventData(0.25f, "hit")]);
+
+        var mem = new MemoryAssetSource("test.mem", new Dictionary<string, byte[]>
+        {
+            ["anims/action.anim"] = Encoding.UTF8.GetBytes(AnimationCodec.ToToml(clip)),
+        });
+
+        await using var app = CreateApp(mem);
+        await app.StartAsync();
+        var h = app.Assets.Load($"{AnimationCodec.ClipKind.Id}:anims/action.anim");
+        await app.Assets.SettledAsync();
+
+        var root = app.World.Spawn(
+            CoreComponents.Transform.Init(),
+            AnimationComponents.AnimationPlayer.Init());
+
+        long cursor = 0;
+
+        // Base player slot with +Infinity weight is skipped by sampling and must not emit events.
+        AnimationCodec.Play(app.World, root, h, slot: 0, mode: "once", speed: 1f, weight: float.PositiveInfinity);
+        app.Step(0.5);
+        Assert.Empty(DrainEvents(app.World, ref cursor));
+
+        // Overlay layer with +Infinity layerWeight written directly to ECS must not emit events.
+        AnimationCodec.Play(app.World, root, h, slot: 0, mode: "once", speed: 1f, weight: 0f);
+        AnimationCodec.PlayLayer(app.World, root, layer: 0, h, slot: 0, mode: "once", speed: 1f, weight: 1f, layerWeight: 1f);
+        var layerRec = app.World.Get(root, AnimationComponents.AnimationLayers)!;
+        var layerWeights = AnimationCodec.ToFloatArray(layerRec["layerWeight"]!);
+        layerWeights[0] = float.PositiveInfinity;
+        app.World.Insert(root, AnimationComponents.AnimationLayers.Init(
+            ("stateIndex", layerRec["stateIndex"]),
+            ("nextStateIndex", layerRec["nextStateIndex"]),
+            ("stateTime", layerRec["stateTime"]),
+            ("transitionTime", layerRec["transitionTime"]),
+            ("transitionDuration", layerRec["transitionDuration"]),
+            ("layerWeight", layerWeights.Select(static v => (object)v).ToArray()),
+            ("blendMode", layerRec["blendMode"]),
+            ("clip", layerRec["clip"]),
+            ("time", layerRec["time"]),
+            ("speed", layerRec["speed"]),
+            ("weight", layerRec["weight"]),
+            ("mode", layerRec["mode"])));
+        app.Step(0.5);
+        Assert.Empty(DrainEvents(app.World, ref cursor));
+
+        // Overlay layer with +Infinity slot weight must not emit events.
+        AnimationCodec.PlayLayer(app.World, root, layer: 0, h, slot: 0, mode: "once", speed: 1f, weight: float.PositiveInfinity, layerWeight: 1f);
+        app.Step(0.5);
+        Assert.Empty(DrainEvents(app.World, ref cursor));
+    }
 }

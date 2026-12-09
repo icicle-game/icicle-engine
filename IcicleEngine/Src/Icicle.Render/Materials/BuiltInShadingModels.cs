@@ -102,7 +102,7 @@ fn surface(p: Params, i: SurfaceInput) -> Surface {
     let b = cross(n, t) * i.tangent.w;
     let ns = texel(p, p.normal_texture, p.normal_texture_tex_coord, i).xyz;
     let raw_xy = ns.xy * 2.0 - 1.0;
-    let raw_z = select(ns.z * 2.0 - 1.0, sqrt(max(1.0 - dot(raw_xy, raw_xy), 0.0)), ns.z < 0.01);
+    let raw_z = select(ns.z * 2.0 - 1.0, sqrt(max(1.0 - dot(raw_xy, raw_xy), 1e-6)), ns.z < 0.01);
     let m = vec3f(raw_xy * p.normal_texture_scale, raw_z);
     n = normalize(t * m.x + b * m.y + n * m.z);
   }

@@ -3666,4 +3666,464 @@ public sealed class SceneOverridesAndVariantsTests
         Assert.False(savedTf.ContainsKey("rotation"), "Variant apply-to-source must trim default rotation field.");
         Assert.False(savedTf.ContainsKey("scale"), "Variant apply-to-source must trim default scale field.");
     }
+
+    [Fact]
+    public async Task VariantApplyToSourceOnInheritedEntityPreservesUnmigratedFieldsOnUntouchedOwnEntities()
+    {
+        var (reqBase, health, _, _, _, _, _, _) = MakeTestComponents();
+        var stats = ComponentDefinition.Define(
+            "game.Stats",
+            ComponentSchema.Create(("hp", FieldSchema.F32.Default(100f))),
+            version: 2,
+            migrations: new Dictionary<int, Func<JsonNode?, JsonNode?>>
+            {
+                [1] = static old => new JsonObject
+                {
+                    ["hp"] = ((JsonObject)old!)["old_hp"]!.GetValue<double>() * 2.0,
+                },
+            });
+
+        const string baseToml = """
+            id = "vm10000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+
+            [[entities]]
+            id = "body"
+            [entities.components."game.Health"]
+            hp = 50.0
+            maxHp = 100.0
+            """;
+
+        const string variantToml = """
+            id = "vm10000002"
+            format = "icicle.scene@1"
+            base = "icicle.scene:vm10000001"
+
+            [components]
+            "game.Stats" = 1
+
+            [[entities]]
+            id = "own_prop"
+            [entities.components."game.Stats"]
+            old_hp = 21.0
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/base.scene"] = baseToml,
+            ["assets/variant.scene"] = variantToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.variant_preserve_v1",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, stats, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var varHandle = app.Assets.Load("icicle.scene:assets/variant.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var varInst = app.World.Spawn(
+            CoreComponents.SceneId.Init("vinst"),
+            SceneComponents.SceneInstance.Init(("scene", varHandle)));
+        app.Step(1.0 / 60.0);
+
+        var body = app.World.FindBySceneId("vinst/body")!.Value;
+        var ownProp = app.World.FindBySceneId("vinst/own_prop")!.Value;
+        Assert.Equal(42f, (float)app.World.Get(ownProp, stats)!["hp"]!);
+
+        // Mutate ONLY the inherited entity `body`, leaving `own_prop` (at schema v1) untouched.
+        await client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = body.Raw,
+                ["components"] = new JsonObject
+                {
+                    ["game.Health"] = new JsonObject { ["hp"] = 88.0 },
+                },
+            }));
+
+        var applied = (JsonObject)(await client.CallAsync("scene.instance_apply_to_source", new JsonObject
+        {
+            ["entity"] = varInst.Raw,
+        }))!;
+        Assert.True(applied["applied"]!.GetValue<bool>());
+
+        Assert.True(src.TryGetText("assets/variant.scene", out var savedVariantToml));
+        var savedDoc = SceneCodec.ParseRaw(savedVariantToml);
+        Assert.Equal(1L, savedDoc["components"]!["game.Stats"]!.GetValue<long>());
+        var savedOwn = savedDoc["entities"]!.AsArray()
+            .OfType<JsonObject>()
+            .Single(static e => e["id"]!.GetValue<string>() == "own_prop");
+        var savedStats = savedOwn["components"]!["game.Stats"]!.AsObject();
+        Assert.True(savedStats.ContainsKey("old_hp"), "Untouched Variant own entity must keep its v1 field intact.");
+        Assert.Equal(21.0, savedStats["old_hp"]!.GetValue<double>());
+
+        // Reloading the saved Variant must still migrate old_hp=21 -> hp=42 while applying body.hp=88!
+        app.Assets.Reload("icicle.scene:assets/variant.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        Assert.Equal(88f, (float)app.World.Get(app.World.FindBySceneId("vinst/body")!.Value, health)!["hp"]!);
+        Assert.Equal(42f, (float)app.World.Get(app.World.FindBySceneId("vinst/own_prop")!.Value, stats)!["hp"]!);
+    }
+
+    [Fact]
+    public async Task SplitOverridesAndResolveBaseDoNotFalseMatchFoldedNestedAddedEntitiesCollidingWithRootId()
+    {
+        var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
+
+        const string gunToml = """
+            id = "fc10000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Armor" = 1
+
+            [[entities]]
+            id = "mount"
+            [entities.components."game.Armor"]
+            value = 1
+            """;
+
+        const string soldierToml = """
+            id = "fc10000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+            "icicle.SceneInstance" = 1
+
+            [[entities]]
+            id = "sight"
+            [entities.components."game.Health"]
+            hp = 50.0
+            maxHp = 100.0
+
+            [[entities]]
+            id = "gun"
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:fc10000001"
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/gun.scene"] = gunToml,
+            ["assets/soldier.scene"] = soldierToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.folded_collision",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, armor, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        var soldierHandle = app.Assets.Load("icicle.scene:assets/soldier.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var initialOv = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Health"] = 1, ["game.Armor"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["sight"] = new SceneEntityOverride(
+                    set: new Dictionary<string, JsonNode?> { ["game.Health"] = new JsonObject { ["hp"] = 99.0 } }),
+            },
+            removedEntities: [],
+            addedEntities:
+            [
+                new SceneAddedEntity("sight", "gun/mount", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 7 } }),
+                new SceneAddedEntity("dot", "sight", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 9 } }),
+            ]);
+
+        var root = app.World.Spawn(
+            CoreComponents.SceneId.Init("root"),
+            SceneComponents.SceneInstance.Init(("scene", soldierHandle)),
+            SceneComponents.SceneOverrides.Init(initialOv));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+
+        Assert.Equal(99f, (float)app.World.Get(app.World.FindBySceneId("root/sight")!.Value, health)!["hp"]!);
+        Assert.Equal(7, (int)app.World.Get(app.World.FindBySceneId("root/gun/sight")!.Value, armor)!["value"]!);
+        Assert.Equal(9, (int)app.World.Get(app.World.FindBySceneId("root/gun/dot")!.Value, armor)!["value"]!);
+
+        // 1. Reverting root entity `sight` must NOT extract unrelated folded `gun/sight` or its child `gun/dot`!
+        var revertRootSight = (JsonObject)(await client.CallAsync("scene.instance_revert_override", new JsonObject
+        {
+            ["entity"] = root.Raw,
+            ["target"] = "sight",
+        }))!;
+        Assert.True(revertRootSight["reverted"]!.GetValue<bool>());
+        Assert.True(revertRootSight["hasOverrides"]!.GetValue<bool>());
+        Assert.Equal(50f, (float)app.World.Get(app.World.FindBySceneId("root/sight")!.Value, health)!["hp"]!);
+        Assert.NotNull(app.World.FindBySceneId("root/gun/sight"));
+        Assert.NotNull(app.World.FindBySceneId("root/gun/dot"));
+        Assert.Equal(7, (int)app.World.Get(app.World.FindBySceneId("root/gun/sight")!.Value, armor)!["value"]!);
+        Assert.Equal(9, (int)app.World.Get(app.World.FindBySceneId("root/gun/dot")!.Value, armor)!["value"]!);
+
+        // 2. ResolveBaseEntityInInstance for non-existent root `dot` must NOT false-match folded `gun/dot`!
+        var staleDot = SceneOverrides.ResolveBaseEntityInInstance(app.World, root, "dot");
+        Assert.False(staleDot.Found);
+        Assert.False(staleDot.IsAddedEntity);
+        var validNestedDot = SceneOverrides.ResolveBaseEntityInInstance(app.World, root, "gun/dot");
+        Assert.True(validNestedDot.IsAddedEntity);
+
+        // 3. Reverting `gun/sight` extracts BOTH `gun/sight` and its child `gun/dot` cleanly!
+        var revertNestedSight = (JsonObject)(await client.CallAsync("scene.instance_revert_override", new JsonObject
+        {
+            ["entity"] = root.Raw,
+            ["target"] = "gun/sight",
+        }))!;
+        Assert.True(revertNestedSight["reverted"]!.GetValue<bool>());
+        Assert.False(revertNestedSight["hasOverrides"]!.GetValue<bool>());
+        Assert.Null(app.World.FindBySceneId("root/gun/sight"));
+        Assert.Null(app.World.FindBySceneId("root/gun/dot"));
+    }
+
+    [Fact]
+    public async Task MergeAndVariantApplyPreserveFollowUpEditsAndRemovalsOnFoldedNestedAddedEntities()
+    {
+        var (reqBase, health, armor, _, _, _, _, _) = MakeTestComponents();
+
+        const string gunToml = """
+            id = "fm10000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Armor" = 1
+
+            [[entities]]
+            id = "mount"
+            [entities.components."game.Armor"]
+            value = 1
+            """;
+
+        const string soldierToml = """
+            id = "fm10000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "game.Health" = 1
+            "icicle.SceneInstance" = 1
+
+            [[entities]]
+            id = "sight"
+            [entities.components."game.Health"]
+            hp = 50.0
+            maxHp = 100.0
+
+            [[entities]]
+            id = "gun"
+            [entities.components."icicle.SceneInstance"]
+            scene = "icicle.scene:fm10000001"
+            """;
+
+        const string variantToml = """
+            id = "fm10000003"
+            format = "icicle.scene@1"
+            base = "icicle.scene:fm10000002"
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["assets/gun.scene"] = gunToml,
+            ["assets/soldier.scene"] = soldierToml,
+            ["assets/variant.scene"] = variantToml,
+        });
+        var plugin = new PluginDefinition(
+            "game.variant_folded_merge",
+            requires: [InspectionPlugin.Instance],
+            register: [reqBase, health, armor, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin], Mode: AppMode.Edit));
+        await app.StartAsync();
+        var client = new ProtocolClient(app.Inspection!.CreateHandler());
+
+        // 1. Direct Merge(registry, inner, outer) handles slash-anchored folded addedEntities without a World.
+        var directInner = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            addedEntities:
+            [
+                new SceneAddedEntity("sight", "gun/mount", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 4 } }),
+            ]);
+        var directOuterEdit = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["gun/sight"] = new SceneEntityOverride(
+                    set: new Dictionary<string, JsonNode?> { ["game.Armor"] = new JsonObject { ["value"] = 19 } }),
+            });
+        var directMergedEdit = SceneOverrides.Merge(app.Registry, directInner, directOuterEdit);
+        Assert.Empty(directMergedEdit.Entities);
+        Assert.Equal(19, Assert.Single(directMergedEdit.AddedEntities).Components["game.Armor"]!["value"]!.GetValue<int>());
+
+        var directOuterRemove = new SceneOverrideSet(removedEntities: ["gun/sight"]);
+        var directMergedRemove = SceneOverrides.Merge(app.Registry, directInner, directOuterRemove);
+        Assert.True(directMergedRemove.IsEmpty);
+
+        // 2. Full Variant apply-to-source lifecycle: add folded entities -> apply -> edit -> apply -> reload -> remove -> apply -> reload.
+        var varHandle = app.Assets.Load("icicle.scene:assets/variant.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+
+        var vinst = app.World.Spawn(
+            CoreComponents.SceneId.Init("vinst"),
+            SceneComponents.SceneInstance.Init(("scene", varHandle)));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+
+        var addOv = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["game.Armor"] = 1 },
+            addedEntities:
+            [
+                new SceneAddedEntity("sight", "gun/mount", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 4 } }),
+                new SceneAddedEntity("cap", "gun", new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 2 } }),
+            ]);
+        await client.CallAsync("scene.instance_set_override", new JsonObject
+        {
+            ["entity"] = vinst.Raw,
+            ["overrides"] = addOv.ToJson(),
+        });
+        await client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = vinst.Raw });
+        app.Assets.Reload("icicle.scene:assets/variant.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+
+        var rootSight = app.World.FindBySceneId("vinst/sight")!.Value;
+        var gunSight = app.World.FindBySceneId("vinst/gun/sight")!.Value;
+        var gunCap = app.World.FindBySceneId("vinst/gun/cap")!.Value;
+        Assert.Equal(4, (int)app.World.Get(gunSight, armor)!["value"]!);
+        Assert.Equal(2, (int)app.World.Get(gunCap, armor)!["value"]!);
+
+        // Follow-up edit on folded added entities + colliding root entity `sight`, then apply to Variant source!
+        await client.ApplyWorldOpsAsync(new JsonArray(
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = gunSight.Raw,
+                ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 15 } },
+            },
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = gunCap.Raw,
+                ["components"] = new JsonObject { ["game.Armor"] = new JsonObject { ["value"] = 22 } },
+            },
+            new JsonObject
+            {
+                ["op"] = "mutate",
+                ["entity"] = rootSight.Raw,
+                ["components"] = new JsonObject { ["game.Health"] = new JsonObject { ["hp"] = 77.0 } },
+            }));
+        await client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = vinst.Raw });
+
+        Assert.True(src.TryGetText("assets/variant.scene", out var savedAfterEdit));
+        var savedEditOv = SceneOverrideSet.FromJson(SceneCodec.ParseRaw(savedAfterEdit)["overrides"]);
+        Assert.False(savedEditOv.Entities.ContainsKey("gun/sight"));
+        Assert.False(savedEditOv.Entities.ContainsKey("gun/cap"));
+        Assert.True(savedEditOv.Entities.ContainsKey("sight"));
+
+        app.Assets.Reload("icicle.scene:assets/variant.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+
+        gunSight = app.World.FindBySceneId("vinst/gun/sight")!.Value;
+        gunCap = app.World.FindBySceneId("vinst/gun/cap")!.Value;
+        rootSight = app.World.FindBySceneId("vinst/sight")!.Value;
+        Assert.Equal(15, (int)app.World.Get(gunSight, armor)!["value"]!);
+        Assert.Equal(22, (int)app.World.Get(gunCap, armor)!["value"]!);
+        Assert.Equal(77f, (float)app.World.Get(rootSight, health)!["hp"]!);
+
+        // Follow-up removal of both folded added entities, then apply to Variant source!
+        await client.CallAsync("scene.instance_set_override", new JsonObject
+        {
+            ["entity"] = vinst.Raw,
+            ["overrides"] = new SceneOverrideSet(removedEntities: ["gun/sight", "gun/cap"]).ToJson(),
+        });
+        await client.CallAsync("scene.instance_apply_to_source", new JsonObject { ["entity"] = vinst.Raw });
+
+        Assert.True(src.TryGetText("assets/variant.scene", out var savedAfterRemove));
+        var savedRemoveOv = SceneOverrideSet.FromJson(SceneCodec.ParseRaw(savedAfterRemove)["overrides"]);
+        Assert.Empty(savedRemoveOv.AddedEntities);
+        Assert.Empty(savedRemoveOv.RemovedEntities);
+        Assert.True(savedRemoveOv.Entities.ContainsKey("sight"));
+
+        app.Assets.Reload("icicle.scene:assets/variant.scene");
+        await app.Assets.SettledAsync();
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+
+        Assert.Null(app.World.FindBySceneId("vinst/gun/sight"));
+        Assert.Null(app.World.FindBySceneId("vinst/gun/cap"));
+        Assert.Equal(77f, (float)app.World.Get(app.World.FindBySceneId("vinst/sight")!.Value, health)!["hp"]!);
+    }
+
+    [Fact]
+    public async Task ToCanonicalJsonForHashPrunesUnusedVersionsAfterDroppingEmptySetEntries()
+    {
+        var (reqBase, health, _, _, _, _, _, _) = MakeTestComponents();
+        var plugin = new PluginDefinition("game.hash_prune_versions", register: [reqBase, health]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [plugin]));
+        await app.StartAsync();
+
+        // Case 1: Only entry is a nested SceneOverrides that canonicalizes to empty `{}` (stray versions only).
+        var onlyEmptyNested = new SceneOverrideSet(
+            versions: new Dictionary<string, int> { ["icicle.SceneOverrides"] = 1 },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["gun"] = new SceneEntityOverride(
+                    set: new Dictionary<string, JsonNode?>
+                    {
+                        ["icicle.SceneOverrides"] = new JsonObject
+                        {
+                            ["versions"] = new JsonObject { ["game.Health"] = 1 },
+                        },
+                    }),
+            });
+
+        var expectedEmpty = JsonUtil.ToCompactJson(SceneOverrides.Canonicalize(app.World, onlyEmptyNested).ToJson());
+        var actualEmpty = JsonUtil.ToCompactJson(SceneOverrides.ToCanonicalJsonForHash(onlyEmptyNested, app.Assets));
+        Assert.Equal("{}", expectedEmpty);
+        Assert.Equal(expectedEmpty, actualEmpty);
+
+        // Case 2: Real Health override alongside an empty nested SceneOverrides set entry.
+        var mixed = new SceneOverrideSet(
+            versions: new Dictionary<string, int>
+            {
+                ["game.Health"] = 1,
+                ["icicle.SceneOverrides"] = 1,
+            },
+            entities: new Dictionary<string, SceneEntityOverride>
+            {
+                ["body"] = new SceneEntityOverride(
+                    set: new Dictionary<string, JsonNode?>
+                    {
+                        ["game.Health"] = new JsonObject { ["hp"] = 42.0 },
+                    }),
+                ["gun"] = new SceneEntityOverride(
+                    set: new Dictionary<string, JsonNode?>
+                    {
+                        ["icicle.SceneOverrides"] = new JsonObject
+                        {
+                            ["versions"] = new JsonObject { ["game.Health"] = 1 },
+                        },
+                    }),
+            });
+
+        var expectedMixed = JsonUtil.ToCompactJson(SceneOverrides.Canonicalize(app.World, mixed).ToJson());
+        var actualMixed = JsonUtil.ToCompactJson(SceneOverrides.ToCanonicalJsonForHash(mixed, app.Assets));
+        Assert.Equal(expectedMixed, actualMixed);
+        Assert.DoesNotContain("icicle.SceneOverrides", actualMixed);
+    }
 }

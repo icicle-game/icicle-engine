@@ -476,4 +476,89 @@ public sealed class EnvMapCacheTests
             store.Dispose();
         }
     }
+
+    [Fact]
+    public void ReleaseAndDispose_ClearStateWithoutThrowingWhenWhitePlaceholderIsUnavailable()
+    {
+        var lighting = Lighting.Default;
+        var sky1 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.2f, 0.4f, 0.8f] };
+        var sky2 = new SkySettings { Mode = SkyMode.Solid, HorizonColor = [0.8f, 0.3f, 0.1f] };
+
+        // 1) Custom TexturePages with only a 256 linear wrap group (no sRGB Atlas group for White).
+        {
+            using var device = new FaultingGpuDevice();
+            using var session = GpuSession.CreateBorrowed(device);
+            var wrap256 = new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, Layers: 1, TextureUsage.Wrap);
+            using var pages = new TexturePages(
+                session,
+                new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1),
+                bindGroup: 1,
+                groups: [wrap256]);
+            pages.Budgets = new Dictionary<string, ulong>(StringComparer.Ordinal)
+            {
+                [wrap256.Key] = wrap256.LayerBytes(),
+            };
+            using var textures = new TextureTable();
+            using var cache = new EnvMapCache(pages, textures);
+
+            int Used() => pages.Stats().Single(s => s.Key == wrap256.Key).Layers.Used;
+
+            var first = cache.Resolve(sky1, lighting);
+            Assert.NotEqual(0u, first.Handle);
+            Assert.Equal(1, cache.BakeCount);
+            Assert.Equal(1, Used());
+
+            // Release must succeed without throwing and clear cached state + free the wrap layer.
+            cache.Release();
+            Assert.Equal(0, Used());
+
+            // Because _cachedKey/_handle were cleared, resolving sky1 again must re-bake and re-allocate.
+            var second = cache.Resolve(sky1, lighting);
+            Assert.NotEqual(0u, second.Handle);
+            Assert.Equal(2, cache.BakeCount);
+            Assert.Equal(1, Used());
+
+            // Tight 1-layer budget swap triggers Release() internally and must also succeed without White.
+            var swapped = cache.Resolve(sky2, lighting);
+            Assert.NotEqual(0u, swapped.Handle);
+            Assert.Equal(3, cache.BakeCount);
+            Assert.Equal(1, Used());
+
+            cache.Dispose();
+            Assert.Equal(0, Used());
+        }
+
+        // 2) Disposed TexturePages with un-warmed White: Release/Dispose must not lazily create White or throw.
+        {
+            using var device = new FaultingGpuDevice();
+            using var session = GpuSession.CreateBorrowed(device);
+            var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+            using var textures = new TextureTable();
+            using var cache = new EnvMapCache(pages, textures);
+
+            cache.Resolve(sky1, lighting);
+            pages.Dispose();
+            device.FailCreateTexture = true;
+            device.FailWriteTexture = true;
+
+            cache.Release();
+            cache.Dispose();
+        }
+
+        // 3) Lost GPU device with un-warmed White: Dispose must clear state without touching dead pages or throwing.
+        {
+            using var device = new FaultingGpuDevice();
+            using var session = GpuSession.CreateBorrowed(device);
+            using var pages = new TexturePages(session, new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 4, 1), bindGroup: 1);
+            using var textures = new TextureTable();
+            using var cache = new EnvMapCache(pages, textures);
+
+            cache.ResolveBaked(MakeQuickBakedEnvMap(), 1f);
+            device.TriggerLost();
+            device.FailCreateTexture = true;
+            device.FailWriteTexture = true;
+
+            cache.Dispose();
+        }
+    }
 }

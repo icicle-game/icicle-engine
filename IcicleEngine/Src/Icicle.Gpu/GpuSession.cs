@@ -50,6 +50,7 @@ public sealed class GpuSession : IDisposable
     public IGpuDevice Device { get; }
     public CapabilityTier Tier { get; }
     public int Generation { get; }
+    public bool IsDisposed { get { lock (_trackLock) return _disposed; } }
     public IReadOnlySet<string> Features => Device.Features;
     public GpuLimits Limits => Device.Limits;
     public PipelineCache Pipelines { get; }
@@ -311,37 +312,60 @@ public sealed class GpuSession : IDisposable
         if (suppressed > 0)
             Console.Error.WriteLine($"[icicle.gpu] {suppressed} additional uncaptured GPU error(s) suppressed.");
 
-        if (callbacks is not null)
+        List<Exception>? errors = null;
+        try
         {
-            for (var i = callbacks.Length - 1; i >= 0; i--)
-                callbacks[i]();
-            lock (_trackLock)
+            if (callbacks is not null)
             {
-                liveBuffers = [.. _buffers];
-                liveTextures = [.. _textures];
+                for (var i = callbacks.Length - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        callbacks[i]();
+                    }
+                    catch (Exception ex)
+                    {
+                        (errors ??= []).Add(ex);
+                    }
+                }
+                lock (_trackLock)
+                {
+                    liveBuffers = [.. _buffers];
+                    liveTextures = [.. _textures];
+                }
+            }
+        }
+        finally
+        {
+            if (_borrowed)
+            {
+                foreach (var b in liveBuffers)
+                {
+                    try { b.Destroy(); b.Dispose(); }
+                    catch (Exception ex) { (errors ??= []).Add(ex); }
+                }
+                foreach (var t in liveTextures)
+                {
+                    try { t.Destroy(); t.Dispose(); }
+                    catch (Exception ex) { (errors ??= []).Add(ex); }
+                }
+            }
+            else
+            {
+                foreach (var b in liveBuffers) b.Untrack();
+                foreach (var t in liveTextures) t.Untrack();
+                try { Device.Destroy(); } catch (Exception ex) { (errors ??= []).Add(ex); }
+                try { Device.Dispose(); } catch (Exception ex) { (errors ??= []).Add(ex); }
+                try { _ownedAdapter?.Dispose(); } catch (Exception ex) { (errors ??= []).Add(ex); }
             }
         }
 
-        if (_borrowed)
+        if (errors is not null)
         {
-            foreach (var b in liveBuffers)
-            {
-                b.Destroy();
-                b.Dispose();
-            }
-            foreach (var t in liveTextures)
-            {
-                t.Destroy();
-                t.Dispose();
-            }
-            return;
+            if (errors.Count == 1)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(errors[0]).Throw();
+            throw new AggregateException(errors);
         }
-
-        foreach (var b in liveBuffers) b.Untrack();
-        foreach (var t in liveTextures) t.Untrack();
-        Device.Destroy();
-        Device.Dispose();
-        _ownedAdapter?.Dispose();
     }
 
     private async Task<byte[]> ReadBackAsync(

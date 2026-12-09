@@ -76,17 +76,28 @@ public static class DdgiBinding
     private static readonly ConditionalWeakTable<GpuSession, DdgiBindResources> Cache = new();
 
     /// <summary>Returns the session's cached <c>@group(3)</c> layout, sampler, and 1x1 dummy bind group (<c>cascade_count = 0</c>).</summary>
-    public static DdgiBindResources GetResources(GpuSession session) =>
-        Cache.GetValue(session, CreateResources);
-
-    /// <summary>Disposes and evicts cached <c>@group(3)</c> GPU objects for a torn-down <see cref="GpuSession"/>.</summary>
-    internal static void DisposeForSession(GpuSession session)
+    public static DdgiBindResources GetResources(GpuSession session)
     {
-        if (Cache.TryGetValue(session, out var res))
+        if (Cache.TryGetValue(session, out var existing))
+            return existing;
+
+        var res = CreateResources(session);
+        if (session.IsDisposed)
+        {
+            res.Dispose();
+            return res;
+        }
+        if (!Cache.TryAdd(session, res))
+        {
+            res.Dispose();
+            return Cache.TryGetValue(session, out var winner) ? winner : res;
+        }
+        session.OnDispose(() =>
         {
             Cache.Remove(session);
             res.Dispose();
-        }
+        });
+        return res;
     }
 
     /// <summary>Resolves published DDGI/Global SDF and local Reflection Probe graph handles, falling back to dummies for inactive subsystems.</summary>
@@ -292,7 +303,6 @@ public static class DdgiBinding
             DummyDistView = dummyDistView,
             DummyVolumeView = dummyVolumeView,
         };
-        session.OnDispose(() => DisposeForSession(session));
         return res;
     }
 

@@ -196,15 +196,16 @@ public sealed class EnvMapCache : IDisposable
 
     public void Release()
     {
-        if (_entry is not null)
-        {
-            _pages.Remove(_entry);
-            _entry = null;
-            _textures.Place(EnvTextureKey, _pages.White);
-        }
+        var entry = _entry;
+        _entry = null;
         _cachedKey = null;
         _cachedEnvMap = null;
         _handle = 0u;
+        if (entry is null) return;
+
+        _pages.Remove(entry);
+        if (_pages.TryGetWhite(out var white) && white is not null)
+            _textures.Place(EnvTextureKey, white);
     }
 
     public void Dispose() => Release();

@@ -1743,4 +1743,389 @@ public sealed class WorldStreamingTests
         Assert.Equal("loaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
         Assert.Equal(2, app.World.Children(zone).Count);
     }
+
+    [Fact]
+    public async Task HotReloadInHysteresisBandReloadsAndMultiStepHotReloadRespectsDespawnBudget()
+    {
+        static string MakeMultiEntityScene(string id, float xOffset)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"id = \"{id}\"");
+            sb.AppendLine("format = \"icicle.scene@1\"");
+            sb.AppendLine();
+            sb.AppendLine("[components]");
+            sb.AppendLine("\"icicle.Transform\" = 1");
+            for (var i = 0; i < 6; i++)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[[entities]]");
+                sb.AppendLine($"id = \"node_{i}\"");
+                sb.AppendLine("[entities.components.\"icicle.Transform\"]");
+                sb.AppendLine($"translation = [{(xOffset + i):0.0}, 0.0, 0.0]");
+            }
+            return sb.ToString();
+        }
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["Assets/Zone.scene"] = MakeMultiEntityScene("hr20000001", 10f),
+        });
+        var plugin = new PluginDefinition("game.stream_hr_budget", register: [src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [WorldStreamingPlugin.Instance, plugin]));
+        await app.StartAsync();
+
+        app.World.InsertResource(
+            WorldStreamingResources.Config,
+            ("enabled", true),
+            ("maxConcurrentLoads", 4u),
+            ("maxSpawnEntitiesPerStep", 64u),
+            ("maxDespawnEntitiesPerStep", 2u),
+            ("editModeStream", false));
+
+        var source = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            WorldStreamingComponents.StreamingSource.Init());
+
+        var zone = app.World.Spawn(
+            CoreComponents.SceneId.Init("zone"),
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(
+                ("scene", "icicle.scene:hr20000001"),
+                ("loadRadius", 20f),
+                ("unloadRadius", 40f),
+                ("cascadeRelease", true)));
+
+        for (var i = 0; i < 5; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal("loaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(6, app.World.Children(zone).Count);
+        Assert.Equal(10f, ((float[])app.World.Get(app.World.FindBySceneId("zone/node_0")!.Value, CoreComponents.Transform)!["translation"]!)[0]);
+
+        // 1. Hot-reload in the hysteresis band (loadRadius < 30 <= unloadRadius): must NOT permanently unload!
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 30f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        Assert.Equal("loaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        await app.Assets.WriteFileAsync("Assets/Zone.scene", Encoding.UTF8.GetBytes(MakeMultiEntityScene("hr20000001", 25f)));
+        app.Assets.Reload("icicle.scene:hr20000001");
+        await app.Assets.SettledAsync();
+
+        for (var i = 0; i < 8; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal("loaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(6, app.World.Children(zone).Count);
+        Assert.Equal(25f, ((float[])app.World.Get(app.World.FindBySceneId("zone/node_0")!.Value, CoreComponents.Transform)!["translation"]!)[0]);
+
+        // 2. Multi-step hot-reload while WantsLoad == true must honor maxDespawnEntitiesPerStep=2 across every step!
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        await app.Assets.WriteFileAsync("Assets/Zone.scene", Encoding.UTF8.GetBytes(MakeMultiEntityScene("hr20000001", 40f)));
+        app.Assets.Reload("icicle.scene:hr20000001");
+        await app.Assets.SettledAsync();
+
+        app.Step(1.0 / 60.0);
+        Assert.Equal("unloading", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(4, app.World.Children(zone).Count);
+
+        app.Step(1.0 / 60.0);
+        Assert.Equal("unloading", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(2, app.World.Children(zone).Count);
+
+        app.Step(1.0 / 60.0);
+        Assert.Equal("loading", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Empty(app.World.Children(zone));
+
+        for (var i = 0; i < 4; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal("loaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(40f, ((float[])app.World.Get(app.World.FindBySceneId("zone/node_0")!.Value, CoreComponents.Transform)!["translation"]!)[0]);
+
+        // 3. Leaving unloadRadius mid-hot-reload cancels pending reload and cascade-releases the scene cleanly!
+        await app.Assets.WriteFileAsync("Assets/Zone.scene", Encoding.UTF8.GetBytes(MakeMultiEntityScene("hr20000001", 55f)));
+        app.Assets.Reload("icicle.scene:hr20000001");
+        await app.Assets.SettledAsync();
+
+        app.Step(1.0 / 60.0);
+        Assert.Equal("unloading", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(4, app.World.Children(zone).Count);
+
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 500f, 0f, 0f })));
+        for (var i = 0; i < 6; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal("unloaded", app.World.Get(zone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Empty(app.World.Children(zone));
+        Assert.Equal(AssetState.Released, app.Assets.GetInfo("icicle.scene:hr20000001")!.State);
+    }
+
+    [Fact]
+    public async Task GlobalTransformOnlyEntitiesWorkForFallbackCameraAndMatchVolumeMathMatrixOf()
+    {
+        static float[] TranslateMatrix(float x, float y, float z) =>
+            [1f, 0f, 0f, x, 0f, 1f, 0f, y, 0f, 0f, 1f, z];
+
+        const string zoneToml = """
+            id = "gt10000001"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.Transform" = 1
+
+            [[entities]]
+            id = "marker"
+            [entities.components."icicle.Transform"]
+            translation = [3.0, 0.0, 0.0]
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["Assets/Zone.scene"] = zoneToml,
+        });
+        var fakeCamera = ComponentDefinition.Define(
+            "icicle.Camera",
+            ComponentSchema.Create(
+                ("order", FieldSchema.I32),
+                ("target", FieldSchema.EnumOf("window", "image"))));
+        var camPlugin = new PluginDefinition("icicle.testcam_gt", register: [fakeCamera]);
+        var plugin = new PluginDefinition("game.gt_only", register: [src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [WorldStreamingPlugin.Instance, camPlugin, plugin]));
+        await app.StartAsync();
+
+        // 1. GlobalTransform-only fallback Camera (no Transform component: TransformSlot < 0, GlobalTransformSlot >= 0).
+        var cam = app.World.Spawn(
+            fakeCamera.Init(("order", 0), ("target", "window")),
+            CoreComponents.GlobalTransform.Init(("matrix", TranslateMatrix(200f, 0f, 0f))));
+        Assert.Null(app.World.Get(cam, CoreComponents.Transform));
+
+        var originZone = app.World.Spawn(
+            CoreComponents.SceneId.Init("origin_zone"),
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(
+                ("scene", "icicle.scene:gt10000001"),
+                ("loadRadius", 15f),
+                ("unloadRadius", 25f)));
+
+        var farZone = app.World.Spawn(
+            CoreComponents.SceneId.Init("far_zone"),
+            CoreComponents.Transform.Init(("translation", new[] { 200f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(
+                ("scene", "icicle.scene:gt10000001"),
+                ("loadRadius", 15f),
+                ("unloadRadius", 25f)));
+
+        for (var i = 0; i < 4; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal("unloaded", app.World.Get(originZone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal("loaded", app.World.Get(farZone, WorldStreamingComponents.SubSceneState)!["state"]);
+        var marker = app.World.FindBySceneId("far_zone/marker")!.Value;
+        var markerMat = (float[])app.World.Get(marker, CoreComponents.GlobalTransform)!["matrix"]!;
+        Assert.Equal(203f, markerMat[3], 3);
+
+        // 2. Direct ReadEntityMatrixInto parity with VolumeMath.MatrixOf for GlobalTransform-only and all-zero GlobalTransform entities.
+        var gtOnly = app.World.Spawn(CoreComponents.GlobalTransform.Init(("matrix", TranslateMatrix(42f, -7f, 9f))));
+        var zeroGtOnly = app.World.Spawn(CoreComponents.GlobalTransform.Init(("matrix", new float[12])));
+        var mat = new float[12];
+
+        WorldStreamingPlugin.ReadEntityMatrixInto(app.World, gtOnly, mat);
+        Assert.Equal(VolumeMath.MatrixOf(app.World, gtOnly), mat);
+        Assert.Equal(42f, mat[3]);
+
+        WorldStreamingPlugin.ReadEntityMatrixInto(app.World, zeroGtOnly, mat);
+        Assert.Equal(VolumeMath.MatrixOf(app.World, zeroGtOnly), mat);
+        Assert.Equal(1f, mat[0]);
+        Assert.Equal(0f, mat[3]);
+
+        // 3. Explicit GlobalTransform on StreamingSource and SubScene takes precedence over local Transform when Transform is not dirty.
+        var source = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            WorldStreamingComponents.StreamingSource.Init());
+        app.Step(1.0 / 60.0); // propagates initial Transform so Transform is clean
+        app.World.Insert(source, CoreComponents.GlobalTransform.Init(("matrix", TranslateMatrix(200f, 0f, 0f))));
+        for (var i = 0; i < 3; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal("loaded", app.World.Get(farZone, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal("unloaded", app.World.Get(originZone, WorldStreamingComponents.SubSceneState)!["state"]);
+    }
+
+    [Fact]
+    public async Task SameStepOuterAndNestedSubSceneUnloadReleasesSharedDependenciesWithoutLeak()
+    {
+        var texKind = AssetKindDefinition.DefineSync<string>(
+            "game.texture",
+            extensions: [".tex"],
+            decode: static (bytes, _) => Encoding.UTF8.GetString(bytes));
+        var texRefComp = ComponentDefinition.Define(
+            "game.TexRef",
+            ComponentSchema.Create(("tex", FieldSchema.AssetRef("game.texture"))));
+
+        const string innerToml = """
+            id = "sd10000002"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.Transform" = 1
+            "game.TexRef" = 1
+
+            [[entities]]
+            id = "inner_prop"
+            [entities.components."icicle.Transform"]
+            translation = [1.0, 0.0, 0.0]
+            [entities.components."game.TexRef"]
+            tex = "game.texture:sd10000001"
+            """;
+
+        const string outerToml = """
+            id = "sd10000003"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.Transform" = 1
+            "icicle.Volume" = 1
+            "icicle.SubScene" = 1
+            "game.TexRef" = 1
+
+            [[entities]]
+            id = "outer_prop"
+            [entities.components."icicle.Transform"]
+            translation = [0.0, 0.0, 0.0]
+            [entities.components."game.TexRef"]
+            tex = "game.texture:sd10000001"
+
+            [[entities]]
+            id = "inner_sub"
+            [entities.components."icicle.Transform"]
+            translation = [0.0, 0.0, 0.0]
+            [entities.components."icicle.Volume"]
+            [entities.components."icicle.SubScene"]
+            scene = "icicle.scene:sd10000002"
+            loadRadius = 100.0
+            unloadRadius = 120.0
+            pin = true
+            cascadeRelease = true
+            """;
+
+        const string siblingToml = """
+            id = "sd10000004"
+            format = "icicle.scene@1"
+
+            [components]
+            "icicle.Transform" = 1
+            "game.TexRef" = 1
+
+            [[entities]]
+            id = "sib_prop"
+            [entities.components."icicle.Transform"]
+            translation = [2.0, 0.0, 0.0]
+            [entities.components."game.TexRef"]
+            tex = "game.texture:sd10000001"
+            """;
+
+        var src = MemoryAssetSource.FromText("game.mem", new Dictionary<string, string>
+        {
+            ["Assets/Shared.tex"] = "id = \"sd10000001\"\npixels = 1\n",
+            ["Assets/Inner.scene"] = innerToml,
+            ["Assets/Outer.scene"] = outerToml,
+            ["Assets/Sibling.scene"] = siblingToml,
+        });
+        var plugin = new PluginDefinition("game.shared_dep_unload", register: [texKind, texRefComp, src]);
+
+        await using var app = App.Create(new AppOptions(Plugins: [WorldStreamingPlugin.Instance, plugin]));
+        await app.StartAsync();
+
+        var source = app.World.Spawn(
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            WorldStreamingComponents.StreamingSource.Init());
+
+        var outer = app.World.Spawn(
+            CoreComponents.SceneId.Init("outer"),
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(
+                ("scene", "icicle.scene:sd10000003"),
+                ("loadRadius", 20f),
+                ("unloadRadius", 30f),
+                ("cascadeRelease", true)));
+
+        for (var i = 0; i < 8; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        var innerEnt = app.World.FindBySceneId("outer/inner_sub")!.Value;
+        Assert.Equal("loaded", app.World.Get(outer, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal("loaded", app.World.Get(innerEnt, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal(AssetState.Ready, app.Assets.GetInfo("game.texture:sd10000001")!.State);
+
+        // Move far away so Outer and nested Inner complete unloading on the SAME Step!
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 500f, 0f, 0f })));
+        app.Step(1.0 / 60.0); // Outer + Inner both finish unloading and queue batch CascadeRelease
+        Assert.Equal("unloaded", app.World.Get(outer, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.False(app.World.Alive(innerEnt));
+
+        app.Step(1.0 / 60.0); // ApplyPending commits queued releases
+        Assert.Equal(AssetState.Released, app.Assets.GetInfo("icicle.scene:sd10000003")!.State);
+        Assert.Equal(AssetState.Released, app.Assets.GetInfo("icicle.scene:sd10000002")!.State);
+        Assert.Equal(AssetState.Released, app.Assets.GetInfo("game.texture:sd10000001")!.State);
+
+        // 2. Same-step unload of sibling SubScenes while a pinned third SubScene still holds Shared.tex keeps Shared.tex Ready.
+        var subB = app.World.Spawn(
+            CoreComponents.SceneId.Init("sub_b"),
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(
+                ("scene", "icicle.scene:sd10000004"),
+                ("loadRadius", 20f),
+                ("unloadRadius", 30f),
+                ("cascadeRelease", true)));
+        var subPinned = app.World.Spawn(
+            CoreComponents.SceneId.Init("sub_pinned"),
+            CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })),
+            VolumeComponents.Volume.Init(),
+            WorldStreamingComponents.SubScene.Init(
+                ("scene", "icicle.scene:sd10000002"),
+                ("loadRadius", 20f),
+                ("unloadRadius", 30f),
+                ("pin", true),
+                ("cascadeRelease", true)));
+
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 0f, 0f, 0f })));
+        for (var i = 0; i < 8; i++)
+        {
+            app.Step(1.0 / 60.0);
+            await app.Assets.SettledAsync();
+        }
+        Assert.Equal("loaded", app.World.Get(outer, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal("loaded", app.World.Get(subB, WorldStreamingComponents.SubSceneState)!["state"]);
+        Assert.Equal("loaded", app.World.Get(subPinned, WorldStreamingComponents.SubSceneState)!["state"]);
+
+        app.World.Insert(source, CoreComponents.Transform.Init(("translation", new[] { 500f, 0f, 0f })));
+        app.Step(1.0 / 60.0);
+        app.Step(1.0 / 60.0);
+        Assert.Equal(AssetState.Released, app.Assets.GetInfo("icicle.scene:sd10000003")!.State);
+        Assert.Equal(AssetState.Released, app.Assets.GetInfo("icicle.scene:sd10000004")!.State);
+        Assert.Equal(AssetState.Ready, app.Assets.GetInfo("icicle.scene:sd10000002")!.State);
+        Assert.Equal(AssetState.Ready, app.Assets.GetInfo("game.texture:sd10000001")!.State);
+    }
 }

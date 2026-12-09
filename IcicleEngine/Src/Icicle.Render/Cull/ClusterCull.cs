@@ -52,6 +52,8 @@ public sealed record ViewCullFrame
     public required int TotalCapacity { get; init; }
     /// <summary>Sum of primary prepass bucket capacities; falls back to <see cref="TotalCapacity"/> when &lt;= 0.</summary>
     public int PrimaryCapacity { get; init; }
+    /// <summary>Additional cluster count for non-opaque instances (e.g. transparent meshes) included in GPU chunk expansion.</summary>
+    public int ExtraCullClusters { get; init; }
     public required IGpuBuffer BasesBuffer { get; init; }
     public required GraphBuffer InstanceBuffer { get; init; }
     public required GraphBuffer MaterialBuffer { get; init; }
@@ -957,10 +959,11 @@ fn append_bucket(b: u32, slot: u32, c: u32) {
         var feedbackPages = _geometry.UsedPages;
         var primaryCapacity = frame.PrimaryCapacity > 0 ? frame.PrimaryCapacity : frame.TotalCapacity;
         var maxClusters = Math.Max(64, primaryCapacity);
+        var chunkClusters = (int)Math.Min(int.MaxValue, (long)Math.Max(0, primaryCapacity) + Math.Max(0, frame.ExtraCullClusters));
         var work = GetWorkBuffer(
             graph,
             frame.ViewId,
-            Math.Max(64, _instances.Length + (maxClusters + ChunkSize - 1) / ChunkSize),
+            Math.Max(64, _instances.Length + (Math.Max(maxClusters, chunkClusters) + ChunkSize - 1) / ChunkSize),
             maxClusters,
             feedbackPages == 0 ? 0 : Math.Max(64, feedbackPages));
 

@@ -68,8 +68,56 @@ public static partial class RenderPlugin
         public void Setup(IGraphBuilder graph) => inner.Setup(graph);
     }
 
+    private sealed class PostFrameHookList
+    {
+        private readonly Lock _gate = new();
+        private readonly List<Action> _hooks = [];
+
+        public IDisposable Add(Action hook)
+        {
+            lock (_gate) _hooks.Add(hook);
+            return new HookSubscription(this, hook);
+        }
+
+        private void Remove(Action hook)
+        {
+            lock (_gate) _hooks.Remove(hook);
+        }
+
+        public void RunAll()
+        {
+            Action[]? snapshot;
+            lock (_gate)
+            {
+                if (_hooks.Count == 0) return;
+                snapshot = _hooks.Count == 1 ? [_hooks[0]] : [.. _hooks];
+            }
+            for (var i = 0; i < snapshot.Length; i++)
+                snapshot[i]();
+        }
+
+        private sealed class HookSubscription(PostFrameHookList list, Action hook) : IDisposable
+        {
+            private int _disposed;
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                    list.Remove(hook);
+            }
+        }
+    }
+
     private static readonly ConditionalWeakTable<World, WorldRuntime> Runtimes = new();
+    private static readonly ConditionalWeakTable<World, PostFrameHookList> PostFrameHooks = new();
     private static readonly QueryTerm[] CameraTerms = [QueryTerm.Read(CameraComponents.Camera)];
+
+    /// <summary>Registers a hook invoked at the end of <see cref="RenderFrameSystem"/> while <see cref="App"/> still holds its step gate.</summary>
+    internal static IDisposable AddPostFrameHook(World world, Action hook)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        ArgumentNullException.ThrowIfNull(hook);
+        return PostFrameHooks.GetOrCreateValue(world).Add(hook);
+    }
 
     private static void ConfigurePresentation(IPresentationTarget? target, GpuSession session)
     {
@@ -360,6 +408,9 @@ public static partial class RenderPlugin
             state.Dispatches = state.Graph.DispatchCount;
             state.Passes = state.Graph.RecordedPassCount;
             state.Snapshot = null;
+
+            if (PostFrameHooks.TryGetValue(world, out var postFrameHooks))
+                postFrameHooks.RunAll();
 
             if (converging) world.GetObjectResource<IRedrawRequest>(CoreResources.RedrawRequest)?.Request();
             if (state.Session.Pipelines.HasPending)
@@ -1152,6 +1203,7 @@ public static partial class RenderPlugin
         },
         dispose: static (ctx, _) =>
         {
+            PostFrameHooks.Remove(ctx.World);
             if (Runtimes.TryGetValue(ctx.World, out var rt))
             {
                 rt.Dispose();

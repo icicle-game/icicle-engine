@@ -162,61 +162,74 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
 
     private static readonly ConditionalWeakTable<TexturePages, HdriSkyResources> HdriCache = new();
 
-    internal static void DisposeForPages(TexturePages pages)
+    private static HdriSkyResources GetHdriResources(GpuSession session, TexturePages pages)
     {
-        if (HdriCache.TryGetValue(pages, out var res))
+        if (HdriCache.TryGetValue(pages, out var existing))
+            return existing;
+
+        var res = CreateHdriResources(session, pages);
+        if (session.IsDisposed)
+        {
+            res.Dispose();
+            return res;
+        }
+        if (!HdriCache.TryAdd(pages, res))
+        {
+            res.Dispose();
+            return HdriCache.TryGetValue(pages, out var winner) ? winner : res;
+        }
+        session.OnDispose(() =>
         {
             HdriCache.Remove(pages);
             res.Dispose();
-        }
+        });
+        return res;
     }
 
-    private static HdriSkyResources GetHdriResources(GpuSession session, TexturePages pages) =>
-        HdriCache.GetValue(pages, p =>
+    private static HdriSkyResources CreateHdriResources(GpuSession session, TexturePages pages)
+    {
+        var device = session.Device;
+        var group0Layout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
         {
-            var device = session.Device;
-            var group0Layout = device.CreateBindGroupLayout(new GpuBindGroupLayoutDescriptor
-            {
-                Label = "icicle.sky.g0",
-                Entries =
-                [
-                    new() { Binding = 0, Visibility = GpuShaderStage.Fragment, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
-                    new() { Binding = 1, Visibility = GpuShaderStage.Fragment, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Depth, ViewDimension = GpuTextureViewDimension.D2 } },
-                ],
-            });
-            var pipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor
-            {
-                Label = "icicle.sky.layout",
-                BindGroupLayouts = [group0Layout, p.Layout],
-            });
-            var libs = new ShaderLibraries();
-            libs.Add(p.Library);
-            libs.Add(HdriSkyLibrary);
-            var pipeline = session.Pipelines.Render(
-                $"{FeatureId}/hdri/{session.Tier}",
-                new RenderPipelineRequest(
-                    () => libs.Link("icicle_sky", session.Tier, device.Features),
-                    new RenderPipelineState
-                    {
-                        Label = $"{FeatureId}/hdri",
-                        Layout = pipeLayout,
-                        Vertex = new VertexStageState { EntryPoint = "vs" },
-                        Fragment = new FragmentStageState
-                        {
-                            EntryPoint = "fs",
-                            Targets =
-                            [
-                                new GpuColorTargetState
-                                {
-                                    Format = GpuTextureFormat.Rgba16Float,
-                                    Blend = new GpuBlendState { Color = Over, Alpha = Over },
-                                },
-                            ],
-                        },
-                    }));
-            session.OnDispose(() => DisposeForPages(p));
-            return new HdriSkyResources(group0Layout, pipeLayout, pipeline);
+            Label = "icicle.sky.g0",
+            Entries =
+            [
+                new() { Binding = 0, Visibility = GpuShaderStage.Fragment, Buffer = new GpuBufferBindingLayout { Type = GpuBufferBindingType.Uniform } },
+                new() { Binding = 1, Visibility = GpuShaderStage.Fragment, Texture = new GpuTextureBindingLayout { SampleType = GpuTextureSampleType.Depth, ViewDimension = GpuTextureViewDimension.D2 } },
+            ],
         });
+        var pipeLayout = device.CreatePipelineLayout(new GpuPipelineLayoutDescriptor
+        {
+            Label = "icicle.sky.layout",
+            BindGroupLayouts = [group0Layout, pages.Layout],
+        });
+        var libs = new ShaderLibraries();
+        libs.Add(pages.Library);
+        libs.Add(HdriSkyLibrary);
+        var pipeline = session.Pipelines.Render(
+            $"{FeatureId}/hdri/{session.Tier}",
+            new RenderPipelineRequest(
+                () => libs.Link("icicle_sky", session.Tier, device.Features),
+                new RenderPipelineState
+                {
+                    Label = $"{FeatureId}/hdri",
+                    Layout = pipeLayout,
+                    Vertex = new VertexStageState { EntryPoint = "vs" },
+                    Fragment = new FragmentStageState
+                    {
+                        EntryPoint = "fs",
+                        Targets =
+                        [
+                            new GpuColorTargetState
+                            {
+                                Format = GpuTextureFormat.Rgba16Float,
+                                Blend = new GpuBlendState { Color = Over, Alpha = Over },
+                            },
+                        ],
+                    },
+                }));
+        return new HdriSkyResources(group0Layout, pipeLayout, pipeline);
+    }
 
     public static IViewFeature Create(GpuSession session, IFrameInputs frame, Func<Renderer?>? getRenderer = null) =>
         new DelegateViewFeature(

@@ -228,7 +228,7 @@ fn picked(position: vec4f) -> u32 {
                     toRender.Add(new RenderView("pick", pickPath, pk.Into, new GpuColor(0, 0, 0, 0)));
                 }
 
-                state.Graph.Render(toRender, new RenderFrameOptions { Advances = false });
+                state.Graph.Render(toRender, new RenderFrameOptions { Advances = false, RetainPool = true });
                 if (messages)
                     state.ScreenOverlay?.Draw([(window, copy, rendered)]);
             })).ConfigureAwait(false);
