@@ -142,7 +142,7 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
         GpuBlendFactor.One,
         GpuBlendFactor.OneMinusSrcAlpha);
 
-    private sealed class HdriSkyResources(
+    internal sealed class HdriSkyResources(
         IGpuBindGroupLayout group0Layout,
         IGpuPipelineLayout pipeLayout,
         CachedPipeline<IGpuRenderPipeline> pipeline) : IDisposable
@@ -160,30 +160,31 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
         }
     }
 
+    private static readonly Lock HdriCacheLock = new();
     private static readonly ConditionalWeakTable<TexturePages, HdriSkyResources> HdriCache = new();
 
-    private static HdriSkyResources GetHdriResources(GpuSession session, TexturePages pages)
+    internal static HdriSkyResources? GetHdriResources(GpuSession session, TexturePages pages)
     {
+        if (session.IsDisposed) return null;
         if (HdriCache.TryGetValue(pages, out var existing))
             return existing;
 
-        var res = CreateHdriResources(session, pages);
-        if (session.IsDisposed)
+        HdriSkyResources created;
+        lock (HdriCacheLock)
         {
-            res.Dispose();
-            return res;
-        }
-        if (!HdriCache.TryAdd(pages, res))
-        {
-            res.Dispose();
-            return HdriCache.TryGetValue(pages, out var winner) ? winner : res;
+            if (HdriCache.TryGetValue(pages, out existing))
+                return existing;
+            if (session.IsDisposed)
+                return null;
+            created = CreateHdriResources(session, pages);
+            HdriCache.Add(pages, created);
         }
         session.OnDispose(() =>
         {
-            HdriCache.Remove(pages);
-            res.Dispose();
+            lock (HdriCacheLock) HdriCache.Remove(pages);
+            created.Dispose();
         });
-        return res;
+        return session.IsDisposed ? null : created;
     }
 
     private static HdriSkyResources CreateHdriResources(GpuSession session, TexturePages pages)
@@ -340,6 +341,7 @@ fn sky_eval_analytic(mode: u32, dir: vec3f) -> vec4f {
                 {
                     var pages = renderer.Pages;
                     var res = GetHdriResources(session, pages);
+                    if (res is null) return;
                     var tableBuf = graph.TryPublished<GraphBuffer>(PublishedResources.TexturePages)
                         ?? graph.ImportBuffer("icicle.sky.textureTable", renderer.Textures.Upload(session));
                     var depthTex = depth.Value;

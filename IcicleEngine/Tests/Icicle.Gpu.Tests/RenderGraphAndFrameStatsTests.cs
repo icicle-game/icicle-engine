@@ -906,4 +906,31 @@ public sealed class RenderGraphAndFrameStatsTests
         Assert.Equal(["last", "first"], ran);
         Assert.True(adapter.LastDevice!.Destroyed);
     }
+
+    [Fact]
+    public void BorrowedGpuSessionDisposeStillDisposesResourcesWhenDestroyThrows()
+    {
+        var device = new FakeGpuDevice([]);
+        var session = GpuSession.CreateBorrowed(device);
+        var buf = session.CreateBuffer(new GpuBufferDescriptor { Label = "b", Size = 16, Usage = GpuBufferUsage.Uniform });
+        var tex = session.CreateTexture(new GpuTextureDescriptor
+        {
+            Label = "t",
+            Size = new(4, 4),
+            Format = GpuTextureFormat.Rgba8Unorm,
+            Usage = GpuTextureUsage.TextureBinding,
+        });
+
+        var rawBuf = GpuUnwrap.Unwrap<FakeGpuBuffer>(buf);
+        var rawTex = GpuUnwrap.Unwrap<FakeGpuTexture>(tex);
+        rawBuf.ThrowOnDestroy = true;
+        rawTex.ThrowOnDestroy = true;
+
+        var agg = Assert.Throws<AggregateException>(() => session.Dispose());
+        Assert.Equal(2, agg.InnerExceptions.Count);
+        Assert.True(rawBuf.Destroyed);
+        Assert.True(rawBuf.Disposed);
+        Assert.True(rawTex.Destroyed);
+        Assert.True(rawTex.Disposed);
+    }
 }

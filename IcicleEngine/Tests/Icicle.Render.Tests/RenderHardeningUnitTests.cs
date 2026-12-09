@@ -396,6 +396,101 @@ public sealed class RenderHardeningUnitTests
         Assert.False(store.HasPendingWork);
     }
 
+    [Fact]
+    public async Task SkyFeature_GetHdriResources_SkipsDisposedSessionWithoutRegisteringPipelineAndDeduplicatesParallelCalls()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+
+        // 1. Already-disposed session must return null without registering into PipelineCache.
+        var disposedSession = await GpuSession.CreateAsync(gpu);
+        var disposedPages = new TexturePages(
+            disposedSession,
+            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1),
+            bindGroup: 1);
+        disposedSession.Dispose();
+
+        var afterDispose = Icicle.Render.Features.SkyFeature.GetHdriResources(disposedSession, disposedPages);
+        Assert.Null(afterDispose);
+        Assert.Empty(disposedSession.Pipelines.Entries());
+        disposedPages.Dispose();
+
+        // 2. Concurrent calls on a live session share a single resource instance and compile cleanly.
+        using var liveSession = await GpuSession.CreateAsync(gpu);
+        using var livePages = new TexturePages(
+            liveSession,
+            new TexturePageGroup(GpuTextureFormat.Rgba8UnormSrgb, 1, 1),
+            bindGroup: 1);
+
+        var start = new ManualResetEventSlim(false);
+        var tasks = Enumerable.Range(0, 8)
+            .Select(_ => Task.Run(() =>
+            {
+                start.Wait();
+                return Icicle.Render.Features.SkyFeature.GetHdriResources(liveSession, livePages);
+            }))
+            .ToArray();
+        start.Set();
+        var results = await Task.WhenAll(tasks);
+
+        Assert.All(results, r => Assert.NotNull(r));
+        Assert.All(results, r => Assert.Same(results[0], r));
+        await liveSession.Pipelines.ReadyAsync();
+        Assert.Equal(PipelineStatus.Ready, results[0]!.Pipeline.Status);
+        Assert.NotNull(results[0]!.Pipeline.Pipeline);
+    }
+
+    [Fact]
+    public async Task ReflectionProbeRuntimeStore_ReleaseSlot_DoesNotThrowWhenPagesLackSrgbWhiteAtlas()
+    {
+        using var gpu = NativeWebGpu.CreateNativeGpu(GpuAdapterPreference.Software);
+        using var session = await GpuSession.CreateAsync(gpu);
+        using var pages = new TexturePages(
+            session,
+            new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 1, 1),
+            bindGroup: 1,
+            groups: [new TexturePageGroup(GpuTextureFormat.Rgba8Unorm, 256, 4)]);
+        using var textures = new TextureTable();
+        using var store = new ReflectionProbeRuntimeStore();
+
+        var env = BuildSolidEnv(new Vector3(0.5f, 0.5f, 1f));
+        store.SetBaked(77UL, env);
+        IReadOnlyList<ExtractedReflectionProbe> probes =
+        [
+            new ExtractedReflectionProbe(
+                77UL,
+                Vector3.Zero,
+                Vector3.UnitX,
+                Vector3.UnitY,
+                Vector3.UnitZ,
+                new Vector3(2f, 2f, 2f),
+                0.25f,
+                true,
+                1f,
+                0,
+                Vector3.Zero,
+                0u,
+                null),
+        ];
+
+        var (_, count) = store.SyncAndPack(probes, session, pages, textures);
+        Assert.Equal(1, count);
+
+        // Clearing releases the GPU slot; must not throw even when TexturePages has no sRGB White page.
+        var ex = Record.Exception(() => store.Clear(77UL));
+        Assert.Null(ex);
+    }
+
+    [Fact]
+    public void ClusterCuller_ComputeWorkChunkBudget_DoesNotOverflowAtIntMaxValue()
+    {
+        var budget = Icicle.Render.Cull.ClusterCuller.ComputeWorkChunkBudget(
+            instanceCount: 2,
+            primaryCapacity: int.MaxValue,
+            extraCullClusters: 100);
+        var expected = (int)(2L + ((long)int.MaxValue + 100L + 63L) / 64L);
+        Assert.Equal(expected, budget);
+    }
+
     private sealed class MemoryAssetSource(string id, string prefix, Dictionary<string, byte[]> files) : IAssetSource
     {
         public string Id { get; } = id;
